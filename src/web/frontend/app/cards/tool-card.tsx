@@ -20,7 +20,13 @@ import { PreviewableImage } from "../images/image-preview";
 import { CodeBlock } from "../shell/code-block";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { type Block, type CardView, mapTool } from "./map-tool";
-import { isStandaloneTool, splitToolCalls, type ToolState, toolState } from "./tool-state";
+import {
+	isStandaloneTool,
+	type ResolvedToolCall,
+	splitResolvedToolCalls,
+	type ToolState,
+	toolState,
+} from "./tool-state";
 
 type Call = Extract<ContentPart, { type: "toolCall" }>;
 const stateLabels: Record<ToolState, string> = {
@@ -336,21 +342,25 @@ export const ToolCard = memo(function ToolCard({
 });
 
 function CollapsedToolGroup({
-	calls,
-	results,
+	items,
 	live,
 	format,
+	forceOpen = false,
 }: {
-	calls: Call[];
-	results: Map<string, Message>;
+	items: ResolvedToolCall[];
 	live?: boolean;
 	format?: TranscriptFormat;
+	forceOpen?: boolean;
 }) {
-	const [open, setOpen] = useState(format === "png");
-	const entries = calls.map((call) => {
-		const result = results.get(call.id);
-		return { call, result, view: result ? mapTool(call, result) : undefined };
-	});
+	const [open, setOpen] = useState(format === "png" || forceOpen);
+	useEffect(() => {
+		if (forceOpen) setOpen(true);
+	}, [forceOpen]);
+	const entries = items.map(({ call, result }) => ({
+		call,
+		result,
+		view: result ? mapTool(call, result) : undefined,
+	}));
 	const states = entries.map((entry) => entry.view?.status);
 	const failed = states.includes("error");
 	const degraded = states.includes("degraded");
@@ -384,48 +394,57 @@ function CollapsedToolGroup({
 									? "检查返回部分结果"
 									: "已完成检查"}
 					</RunningLight>
-					<small>{calls.length} 次工具调用</small>
+					<small>{items.length} 次工具调用</small>
 				</>
 			}
 		>
-			{entries.map(({ call, result, view }) => (
-				<ToolCard key={call.id} call={call} result={result} precomputedView={view} live={live} format={format} />
+			{entries.map(({ call, result, view }, index) => (
+				<ToolCard
+					key={`${index}-${call.id}`}
+					call={call}
+					result={result}
+					precomputedView={view}
+					live={live}
+					format={format}
+				/>
 			))}
 		</TranscriptDisclosure>
 	);
 }
 
-// 调用数组含单次执行时间，逐项引用和结果表不变时跳过重绘。
+// 调用数组含单次执行时间，逐项调用和配对结果引用不变时跳过重绘。
 export const ToolGroup = memo(
 	function ToolGroup({
-		calls,
-		results,
+		items,
 		live,
 		format,
+		locateToolCallId,
 	}: {
-		calls: Call[];
-		results: Map<string, Message>;
+		items: ResolvedToolCall[];
 		live?: boolean;
 		format?: TranscriptFormat;
+		locateToolCallId?: string;
 	}) {
 		return (
 			<>
-				{splitToolCalls(calls, results).map((segment, index) =>
-					segment.kind === "standalone" ? (
+				{splitResolvedToolCalls(items).map((segment, index) =>
+					segment.kind === "standalone" || segment.items.length === 1 ? (
 						<ToolCard
-							key={`${index}-${segment.calls[0].id}`}
-							call={segment.calls[0]}
-							result={results.get(segment.calls[0].id)}
+							key={`${index}-${segment.items[0].call.id}`}
+							call={segment.items[0].call}
+							result={segment.items[0].result}
 							live={live}
 							format={format}
 						/>
 					) : (
 						<CollapsedToolGroup
-							key={`${index}-${segment.calls[0].id}`}
-							calls={segment.calls}
-							results={results}
+							key={`${index}-${segment.items[0].call.id}`}
+							items={segment.items}
 							live={live}
 							format={format}
+							forceOpen={Boolean(
+								locateToolCallId && segment.items.some(({ call }) => call.id === locateToolCallId),
+							)}
 						/>
 					),
 				)}
@@ -433,9 +452,11 @@ export const ToolGroup = memo(
 		);
 	},
 	(prev, next) =>
-		prev.results === next.results &&
 		prev.live === next.live &&
 		prev.format === next.format &&
-		prev.calls.length === next.calls.length &&
-		prev.calls.every((call, index) => call === next.calls[index]),
+		prev.locateToolCallId === next.locateToolCallId &&
+		prev.items.length === next.items.length &&
+		prev.items.every(
+			(item, index) => item.call === next.items[index]?.call && item.result === next.items[index]?.result,
+		),
 );

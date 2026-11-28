@@ -16,6 +16,7 @@ import { DefaultModelPicker } from "../settings/default-model-picker";
 import { modelListRows } from "../settings/model-list";
 import { moveModel, normalizeScope, toggleModel } from "../settings/model-scope";
 import {
+	focusSettingsStop,
 	querySettingsRouteStops,
 	SettingsLoadState,
 	SettingsSection,
@@ -82,7 +83,7 @@ export default function ModelPreferences() {
 				const idx = el ? focusables.indexOf(el) : -1;
 				if (idx < 0) return;
 				const next = event.key === "ArrowUp" ? focusables[idx - 1] : focusables[idx + 1];
-				next?.focus();
+				focusSettingsStop(next);
 			}
 		}
 		el.addEventListener("keydown", onProviderTriggerKeyDown, true);

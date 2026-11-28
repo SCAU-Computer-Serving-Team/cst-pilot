@@ -19,7 +19,7 @@
 | `disk` | Win32 `GetDiskFreeSpaceExW` + 存储 IOCTL（NVMe/ATA/盘符映射/SetupAPI）+ WMI 回退 + `$MFT` + 并行 `walk.rs` | `diagnostics_contract.rs` + `storage_scan.rs` + `live_windows_tools.rs` | SATA/USB-SAT/RST 控制器、断连 SMB、4Kn、BitLocker 锁定卷 |
 | `fffind` | `ignore` 并行遍历（上限 8 线程）+ `globset` + 相关性打分 + `PathGuardSession` | `fff.rs` 单测 + `tools_and_security.rs` | 十万级超大目录实机基准 |
 | `ffgrep` | `ignore` 并行遍历 + `memchr` + `regex::bytes` + `encoding_rs`（UTF-16 / GB18030）+ `256 MiB` 降级保护 | `fff.rs` 单测 + `tools_and_security.rs` | 超大日志目录并发取消回归 |
-| `sys` | `NtQuerySystemInformation(5)` + Win32 原生 `overview` + PDH（含路径缓存与 `PhysicalDisk`）+ `Toolhelp32` + `nvidia-smi` + 并行双卡 `cst-lhm-host.exe` | `diagnostics_contract.rs` + `sys_load.rs` + `live_windows_tools.rs` + `lhm-host/test.ps1` | 物理双显卡（核显+独显）实机、英文 Windows、WinPE |
+| `sys` | `NtQuerySystemInformation(5)` + Win32 原生 `overview` + PDH（含路径缓存与 `PhysicalDisk`）+ `Toolhelp32` + `nvidia-smi` | `diagnostics_contract.rs` + `sys_load.rs` + `live_windows_tools.rs` | 英文 Windows、WinPE |
 | `startup` | Win32 注册表 + 启动文件夹 + Win32 SCM（WMI 回退） | `diagnostics_contract.rs` + `live_windows_tools.rs` | 损坏 `StartupApproved` 二进制、WinPE 环境 |
 | `eventlog` | Win32 `EvtQuery` / `EvtNext(64)` / `EvtRenderEventValues` / 延迟 `EvtFormatMessage` + 本机偏移 RFC3339 | `diagnostics_contract.rs` + `events.rs` 单测 + `live_windows_tools.rs` | 10 万条大通道、缺失消息 DLL、EventLog 服务停用 |
 | `driver` | WMI PnP + Win32 SCM（核心服务）+ SetupAPI（四类签名驱动）+ `YYYY-MM-DD` 日期格式化 | `diagnostics_contract.rs` + `live_windows_tools.rs` | USB PSSD、蓝牙外设、多厂商虚拟驱动实机 |
@@ -61,8 +61,8 @@
 | `T17` | `sys(proc)` `NtQuerySystemInformation` 全覆盖 | 性能 / 语义 | 普通权限多核主机执行 `proc(top=15)` | L1 / L2 | 总耗时 ≈ 1.25 s；进程覆盖率 100%（含系统与受保护进程）；按 `(pid, created)` 防复用；仅 Top-N 填充 `path`；`cpuPct` ∈ `0–100` |
 | `T18` | `sys(io)` 共享快照与 PDH 同窗 | 性能 / 语义 | 叠加顺序读写负载执行 `sys(io)` | L1 / L2 | 物理盘 PDH 与进程双采重叠在同一 `1.2 s` 窗口，总耗时 ≈ 1.3–1.6 s；排除 `_Total`；单侧失败降级保留另一侧 |
 | `T19` | `sys(gpu)` `Toolhelp32`、零负载过滤与空错误省略 | 性能 / 语义 | 中英文 Windows 运行，含空闲引擎与短命 GPU 进程 | L1 / L2 / L3 | `Toolhelp32` 进程名 < 25 ms；`engines[]` 仅含 `gpuPct > 0` 项；无计数器错误时省略 `counterErrors`；PDH 路径缓存复用 |
-| `T20` | `sys(gpu)` 双显卡并行核显与单位字段 | 兼容 / 语义 | 单独显、核显+独显双卡、纯核显、LHM 失败 | L1 / L2 / L3 | 检测到非 NVIDIA 物理显卡时并行采集 `lhmGpu` 且不丢失 `nvidia`；`sensors[]` 均含 `unit`；LHM 失败写入 `lhmGpu.error` |
-| `T21` | `sys(sensor)` LHM 隔离、单位与频率 | 兼容 / 语义 | 有/无 `cst-lhm-host.exe`、睿频 >100%、辅助进程超时 | L1 / L2 / L3 | `sensors[]` 附 `unit`（上限 200）；热区保留 `[-50, 150]`°C；频率保留 `>100%`；正常省略 `counterErrors`；子进程超时由 Job Object 销毁 |
+| `T20` | `sys(gpu)` 引擎聚合与 NVIDIA 状态 | 兼容 / 语义 | 单独显、核显、无 `nvidia-smi`、`nvidia-smi` 失败 | L1 / L2 / L3 | 每进程 `gpuPct` 取跨适配器最繁忙引擎；`engines[]` 仅保留正负载样本；`nvidia-smi` 失败返回 `{ error }` 且标记 `degraded` |
+| `T21` | `sys(sensor)` ACPI 热区与逻辑核频率 | 兼容 / 语义 | 热区过滤、睿频 >100%、单路计数器失败 | L1 / L2 / L3 | 热区保留 `[-50, 150]`°C；频率保留 `>100%`；正常省略 `counterErrors`；单路失败保留另一路数据并标 `degraded` |
 | `T22` | `startup` SCM 提速与禁用三态 | 性能 / 语义 | 含 `Run` 启用/禁用、同名 `RunOnce`、超 140 字服务路径 | L1 / L2 | SCM 枚举自启服务 < 150 ms（0 失败）；`RunOnce` 不继承 `Run` 禁用；超长 `path` 以 `…` 截断 |
 | `T23` | `eventlog` `EvtRenderEventValues` 与本机时区 | 性能 / 语义 | 真实 `System` + `Application` 通道查询 | L1 / L2 | `events[].time` 为本机带偏移 RFC3339（与 `bootTime` 对齐）；`EvtNext(64)` 延迟格式化；`provider` 本地正则匹配与原始 `FILETIME` 排序 |
 | `T24` | `eventlog` 场景过滤、详文截断与全败错误 | 兼容 / 语义 | `boot`/`crash`/`service`/`disk`/`security`/`detail` 超 2 万字、全通道失败与单通道失败 | L1 / L2 | `detail` 超 20,000 字附 `msgTruncated: true` 与 `originalChars`；`security` 非管理员返 `degraded: true`；全部通道失败返 `isError: true`，部分失败返 `degraded: true` |

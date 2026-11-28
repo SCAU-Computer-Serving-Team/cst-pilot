@@ -93,7 +93,7 @@ cst-pilot/
 |-- agent/
 |   |-- .runtime/              Pi 运行时，由 pi.cmd 调用
 |   `-- home/                  扩展、技能、配置与预构建 Web 界面
-|-- pwsh/, lhm/                  便携诊断程序
+|-- pwsh/                      便携诊断程序
 |-- assets/, doc/, licenses/   品牌资源、文档与第三方许可
 |-- README.md, LICENSE, THIRD-PARTY-NOTICES.md
 `-- VERSION, SHA256SUMS, BUILD-INFO.json

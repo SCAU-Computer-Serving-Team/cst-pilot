@@ -6,15 +6,7 @@ import { Type } from "typebox";
 import { collectionNotice } from "./pwsh-data.ts";
 import { diagnosticResult, OUTPUT_GUIDELINE, throwOnError } from "./result.ts";
 import { asRecord, createPwshRunner, execFileP } from "./runtime.ts";
-import {
-	buildGpuCommand,
-	buildIoCommand,
-	buildProcessCommand,
-	LHM_DLL,
-	LHM_GPU_CMD,
-	OVERVIEW_CMD,
-	SENSOR_CMD,
-} from "./sys-commands.ts";
+import { buildGpuCommand, buildIoCommand, buildProcessCommand, OVERVIEW_CMD, SENSOR_CMD } from "./sys-commands.ts";
 
 /**
  * sys - 只读系统检查工具（cst-pilot 定制）
@@ -25,14 +17,10 @@ import {
  * - scope=gpu  : 每进程 GPU 利用率（GPU Engine 计数器按 pid 聚合，
  *   偶发无效采样时自动重试 1 次）+ 每进程专用显存（GPU Process Memory）
  *   + 显卡适配器清单（Win32_VideoController，含虚拟显示）；检测到 nvidia-smi
- *   （系统驱动自带）则附显卡温度 / 功耗 / 显存 / 驱动版本；无 NVIDIA 时改用
- *   LHM 用户态附核显 / 其他卡传感器（lhmGpu）。均不需要管理员权限。
+ *   （系统驱动自带）则附显卡温度 / 功耗 / 显存 / 驱动版本。均不需要管理员权限。
  * - scope=io   : 每物理盘队列 / 忙碌 / 吞吐 + 每进程读写 IO 速率 Top N
  *   （Win32_Process 累计 IO 计数差分，避开 PerfProc 慢路径）。免管理员。
- * - scope=sensor: 温度 / 风扇 / 电压，数据源 LibreHardwareMonitorLib（LHM，
- *   开源硬件传感器库，DLL 打包在仓库 lhm\）。GPU 传感器免管理员；
- *   CPU / 主板传感器的内核级读取依赖 PawnIO 驱动（LHM 0.9.6 起不再内置
- *   WinRing0），未装 PawnIO 或非管理员时自动降级只报可用部分。
+ * - scope=sensor: ACPI 热区温度与逻辑核频率百分比（系统性能计数器）。
  * - scope=overview: 整机负载概况（R4）。物理内存用量 + CPU 总占用率 +
  *   页面文件状态 + 开机时长 + 内核内存池 + 机型信息
  *   （厂商 / 型号 / CPU / BIOS）。免管理员，纯快照。
@@ -110,19 +98,6 @@ async function nvidiaStatus(signal?: AbortSignal) {
 	}
 }
 
-/** LHM 只开 GPU 的精简查询：无 NVIDIA 独显时的核显 / 其他卡降级路径。
- *  部分老核显 LHM 读不出传感器——返回空 hardware/sensors，
- *  语义区别于 nvidia: null（"未检出 NVIDIA 独显"），由 notice 说明。 */
-
-async function lhmGpuStatus(signal?: AbortSignal) {
-	signal?.throwIfAborted();
-	if (!existsSync(LHM_DLL)) return { hardware: [], sensors: [], notice: "LHM DLL 缺失，GPU 传感器不可读" };
-	const r = asRecord(await runPwsh(LHM_GPU_CMD, { timeoutMs: 20000, signal }));
-	if (r && typeof r.error === "string")
-		return { hardware: [], sensors: [], notice: `${collectionNotice(r)}LHM 读取失败: ${r.error}` };
-	return { hardware: Array.isArray(r.hardware) ? r.hardware : [], sensors: Array.isArray(r.sensors) ? r.sensors : [] };
-}
-
 async function collectGpu(topN: number, signal?: AbortSignal) {
 	signal?.throwIfAborted();
 	// GPU Engine 计数器偶发无效采样（实测观察到过）：失败重试 1 次再收敛为 {error}。
@@ -134,11 +109,7 @@ async function collectGpu(topN: number, signal?: AbortSignal) {
 			? asRecord(await runPwsh(buildGpuCommand(topN), { signal }))
 			: first;
 	const out: Record<string, unknown> = { ...r, nvidia: nv };
-	if (!nv || !Array.isArray(nv)) out.lhmGpu = await lhmGpuStatus(signal);
-	if (r.error && !Array.isArray(nv)) {
-		const lhm = asRecord(out.lhmGpu ?? {});
-		if (!Array.isArray(lhm.sensors) || lhm.sensors.length === 0) throwOnError(r);
-	}
+	if (r.error && !Array.isArray(nv)) throwOnError(r);
 	if (
 		r?.error ||
 		asRecord(r.counterErrors ?? {}).engine ||
@@ -152,8 +123,8 @@ async function collectGpu(topN: number, signal?: AbortSignal) {
 		(Array.isArray(nv)
 			? `nvidia=NVIDIA 显卡状态数组，按 uuid/pciBusId 区分每张卡。`
 			: nv?.error
-				? `nvidia.error=NVIDIA 状态采集失败，传感器补充见 lhmGpu。`
-				: `nvidia=null=nvidia-smi 不存在；GPU 传感器见 lhmGpu，hardware 为空不代表没有显卡。`) +
+				? `nvidia.error=NVIDIA 状态采集失败。`
+				: `nvidia=null=nvidia-smi 不存在。`) +
 		`gpuPct 为该进程跨适配器最繁忙引擎的利用率，不累加并行引擎；engines 保留各适配器/引擎的样本。计数器或数据源失败见 counterErrors/error，其他结果仍可用。`;
 	return out;
 }
@@ -181,40 +152,32 @@ async function collectIo(topN: number, signal?: AbortSignal) {
 }
 
 /* ------------------------------------------------------------------ */
-/* scope=sensor · 温度 / 风扇 / 电压 / 频率（LHM + 系统计数器）          */
+/* scope=sensor · ACPI 热区与逻辑核频率百分比（系统性能计数器）          */
 /* ------------------------------------------------------------------ */
-
-// LHM 读取 CPU、GPU、主板的可用传感器；CPU/主板的内核级读取依赖 PawnIO 与权限。
-// 热区和频率来自性能计数器；频率值为各逻辑核当前频率占最大频率的百分比。
 
 async function collectSensor(signal?: AbortSignal) {
 	signal?.throwIfAborted();
-	if (!existsSync(LHM_DLL)) {
-		return { error: `未找到 LHM DLL（${LHM_DLL}），sensor scope 不可用` };
-	}
 	const r = asRecord(await runPwsh(SENSOR_CMD, { timeoutMs: 30000, signal }));
 	if (r && typeof r.error === "string") return { error: r.error };
-	// 保留实际采集错误，不根据权限或驱动检测结果推断已返回哪些传感器。
 	const cErr = asRecord(r.counterErrors ?? {});
+	const thermalErr = typeof cErr.thermal === "string" && cErr.thermal.trim() ? cErr.thermal.trim() : undefined;
+	const freqErr = typeof cErr.frequency === "string" && cErr.frequency.trim() ? cErr.frequency.trim() : undefined;
+	if (thermalErr && freqErr) {
+		return { error: `传感器性能计数器采集失败：${thermalErr}；${freqErr}` };
+	}
+	const degraded = Boolean(r.degraded || thermalErr || freqErr);
 	const out: Record<string, unknown> = {
-		degraded: r.degraded,
+		degraded: degraded || undefined,
 		collectionErrors: r.collectionErrors,
-		admin: r.admin,
-		pawnio: r.pawnio,
-		hardware: r.hardware,
-		sensorCount: Array.isArray(r.sensors) ? r.sensors.length : 0,
-		sensors: r.sensors,
 		thermalZones: r.thermalZones,
 		frequency: r.frequency,
 	};
-	if (cErr.thermal || cErr.frequency) out.counterErrors = cErr;
+	if (thermalErr || freqErr) out.counterErrors = cErr;
 	out.notice =
-		collectionNotice(r) +
-		`sensors=LHM 读取到的 Temperature/Fan/Voltage 传感器，value 单位分别为 °C、RPM、V；过滤非有限值，最多返回 200 项。` +
+		collectionNotice({ ...r, degraded }) +
 		`thermalZones=ACPI 热区，tempC 单位 °C，passivePct 为被动限制百分比；frequency=各逻辑核当前频率占最大频率的百分比。` +
-		`admin=当前管理员权限，pawnio=PawnIO 服务注册项检测结果。CPU/主板传感器读取依赖内核驱动、权限和硬件支持；本工具不安装驱动，可读项以 sensors 为准。` +
-		(cErr.thermal || cErr.frequency
-			? `计数器读取失败：${[cErr.thermal, cErr.frequency].filter(Boolean).join("；")}。失败来源见 counterErrors，对应空值为采集缺失。`
+		(thermalErr || freqErr
+			? `计数器读取失败：${[thermalErr, freqErr].filter(Boolean).join("；")}。失败来源见 counterErrors，对应空值为采集缺失。`
 			: "");
 	return out;
 }
@@ -245,17 +208,17 @@ export default function registerSys(pi: ExtensionAPI) {
 		name: "sys",
 		label: "System Check",
 		description:
-			"只读系统检查工具，按 scope 选择子功能（不传默认 overview）：overview=整机负载快照（内存/CPU/页面文件/内存池/机型/开机时长）；proc=进程内存与 CPU 占用 Top N（含可执行文件路径）；io=每盘队列/吞吐 + 每进程 IO 速率 Top N（磁盘与进程 IO 采样）；gpu=每进程 GPU 利用率与显存排行（附适配器清单；有 NVIDIA 时附显卡状态，无 NVIDIA 时附核显/其他卡传感器）；sensor=可读温度/风扇/电压、热区与频率百分比。字段与采集范围见 skill「sys」。" +
+			"只读系统检查工具，按 scope 选择子功能（不传默认 overview）：overview=整机负载快照（内存/CPU/页面文件/内存池/机型/开机时长）；proc=进程内存与 CPU 占用 Top N（含可执行文件路径）；io=每盘队列/吞吐 + 每进程 IO 速率 Top N（磁盘与进程 IO 采样）；gpu=每进程 GPU 利用率与显存排行（附适配器清单；有 NVIDIA 时附显卡状态）；sensor=ACPI 热区与逻辑核频率百分比。字段与采集范围见 skill「sys」。" +
 			" 输出 JSON 最多 50 KiB，超限标注 outputTruncated；请缩小查询范围获取省略内容。",
 		promptSnippet:
-			"Query overall system load, running processes, disk IO, GPU load, and hardware sensors (read-only)",
+			"Query overall system load, running processes, disk IO, GPU load, and ACPI thermal zones / CPU frequency (read-only)",
 		promptGuidelines: [
 			OUTPUT_GUIDELINE,
 			"Use sys scope=overview (or omit scope) when the user asks whether the machine is loaded/sluggish overall: gives RAM usage, total CPU load, pagefile pressure, kernel memory pool, machine model (vendor/model/CPU/BIOS), and uptime in one snapshot.",
 			"Use sys scope=proc when the user asks who is using memory/CPU or whether a process is hogging resources.",
 			"Use sys scope=io when the machine feels slow but CPU and memory look idle: shows per-disk busy/queue/read-write throughput and which processes are doing disk IO.",
 			"Use sys scope=gpu when the user asks about GPU load, VRAM usage, GPU temperature, or which graphics card the machine has (adapters list shows real and virtual display adapters).",
-			"Use sys scope=sensor to read available temperatures, fan speeds, voltages, thermal zones, and per-core frequency percentages. CPU/motherboard sensor availability depends on hardware, kernel drivers, and permissions; only returned readings are available.",
+			"Use sys scope=sensor to read ACPI thermal zones and per-core frequency percentages.",
 		],
 		parameters: Type.Object({
 			scope: Type.Optional(StringEnum(["overview", "proc", "gpu", "sensor", "io"] as const)),

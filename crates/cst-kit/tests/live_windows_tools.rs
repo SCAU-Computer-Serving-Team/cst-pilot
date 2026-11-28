@@ -321,12 +321,7 @@ fn live_ls_sorting_omitted_zero_byte_and_junction() {
 #[ignore = "live Windows API reliability test"]
 fn live_sys_all_five_scopes() {
     let source = WindowsSource;
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .unwrap()
-        .to_path_buf();
-    let hw = NativeHardware::new(Some(repo_root));
+    let hw = NativeHardware::new();
 
     // 1. overview
     let t0 = Instant::now();
@@ -463,19 +458,13 @@ fn live_sys_all_five_scopes() {
     .expect("sys(sensor)");
     let sensor_ms = t4.elapsed().as_millis();
     let s = &sensor_res["sensor"];
-    let sensors = s["sensors"].as_array().unwrap();
-    assert!(sensors.len() <= 200);
-    assert_eq!(s["sensorCount"].as_u64(), Some(sensors.len() as u64));
     for tz in s["thermalZones"].as_array().unwrap() {
         let temp = tz["tempC"].as_f64().unwrap();
         assert!((-50.0..=150.0).contains(&temp));
     }
     println!(
-        "[live] sys(sensor): {}ms, admin={}, pawnio={}, sensorCount={}, thermalZones={}, freqCores={}, counterErrors={}, collectionErrors={:?}",
+        "[live] sys(sensor): {}ms, thermalZones={}, freqCores={}, counterErrors={}, collectionErrors={:?}",
         sensor_ms,
-        s["admin"],
-        s["pawnio"],
-        sensors.len(),
         s["thermalZones"].as_array().unwrap().len(),
         s["frequency"]["cores"],
         s["counterErrors"],

@@ -84,7 +84,7 @@ type Block =
 |---|---|---|
 | `disk` | 概览组（`space/info/health/all`）<br>排行组（`usage`） | `space[]`、`volumes[]`、`physicalDisks[]`、`smart[]` 生成字段组。`usage` 将 `topDirs`、`topFiles`、`extAgg`、`staleFiles` 生成排行组，保留 `infoNotice`、`smartErrors`、`degradedFrom` |
 | `ls` | 排行组 | `path/totalChildren/totalSize/method` 生成概况字段组，`entries[]` 生成大小排行组。任一子项不完整时 `pct` 保持为空 |
-| `sys` | 特殊组件（`overview`）<br>排行组（`proc/gpu/io`）<br>概览组（`sensor`） | `overview` 走常驻组件（内存 MiB 换算 GiB）。`proc` 生成双排行，`gpu` 生成进程排行与适配器／NVIDIA／LHM 字段组，`io` 生成磁盘与进程排行，`sensor` 生成传感器、热区与频率字段组 |
+| `sys` | 特殊组件（`overview`）<br>排行组（`proc/gpu/io`）<br>概览组（`sensor`） | `overview` 走常驻组件（内存 MiB 换算 GiB）。`proc` 生成双排行，`gpu` 生成进程排行与适配器／NVIDIA 字段组，`io` 生成磁盘与进程排行，`sensor` 生成热区与频率字段组 |
 | `startup` | 概览组 | 生成自启概况、`regItems[]`（映射禁用三态）、`startupFolders[]` 与 `services[]` 字段组 |
 | `eventlog` | 概览组（列表类）<br>原文块（`detail`） | 列表类将 `events[]` 与 `counts[]` 分别转为字段组和来源排行组，附权限降级提示。`detail` 生成事件头字段组加 `msg` 原文块 |
 | `driver` | 概览组 | `problem/find` 生成设备与汇总字段组。`core` 按网卡、蓝牙、音频、显示、服务、驱动分组。`external` 按外设与可移动盘分组 |

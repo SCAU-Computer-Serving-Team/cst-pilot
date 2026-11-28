@@ -600,21 +600,6 @@ fn run_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
         copy_required_file(&fonts_src.join(name), &kit_dir.join(rel))?;
     }
 
-    // Copy external diagnostic tool (`lhm`) if present
-    let lhm_src = if root.join("app/tools/lhm").is_dir() {
-        root.join("app/tools/lhm")
-    } else {
-        root.join("lhm")
-    };
-    if lhm_src.is_dir() {
-        copy_dir_filtered(&lhm_src, &kit_dir.join("app/tools/lhm"), |rel| {
-            let lower = rel.to_lowercase();
-            !lower
-                .split('/')
-                .any(|part| matches!(part, "obj" | "test" | "tests" | "src"))
-        })?;
-    }
-
     // 4. Redline & metadata scan using shared `cst-updater` validator + canonical defaults check
     println!("[xtask] Validating clean release tree...");
     let sums = cst_updater::verify::scan_clean_dist_tree(&kit_dir, &args.version)?;

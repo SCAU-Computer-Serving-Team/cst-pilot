@@ -191,8 +191,8 @@ fn turn_segments_special_isolation_and_running_light_parity() {
         Some("已完成 1 次工具调用")
     );
 
-    // Intermediate assistant prose before tool calls stays inside the collapsible `Process`
-    // segment (web parity), so live working progress can be folded cleanly under `process-start`.
+    // Intermediate assistant prose before tool calls stays visible outside collapsible tool
+    // segments, so prose reports are never folded under "已完成 N 次工具调用".
     let prose_before_tool = vec![
         json!({
             "id": "u-c",
@@ -231,17 +231,21 @@ fn turn_segments_special_isolation_and_running_light_parity() {
     assert_eq!(prose_split.total_duration_ms, 2100);
     assert_eq!(prose_split.final_text, "C 盘目前剩余 74.2 GB。");
     let prose_segs = build_turn_segments_with_results(prose_split.process, &prose_results);
-    // [0] collapsible `process-start` containing intermediate prose + 1 tool call
-    assert_eq!(prose_segs.len(), 1);
+    // [0] `process-start` duration header (empty), [1] visible prose, [2] collapsible 1-tool process segment
+    assert_eq!(prose_segs.len(), 3);
     assert_eq!(prose_segs[0].kind, TurnSegmentKind::Process);
-    assert_eq!(prose_segs[0].parts.len(), 2);
-    assert!(prose_segs[0].expansion_anchor().is_some());
+    assert!(prose_segs[0].parts.is_empty());
+    assert_eq!(prose_segs[1].kind, TurnSegmentKind::Visible);
+    assert_eq!(prose_segs[1].parts.len(), 1);
+    assert_eq!(prose_segs[2].kind, TurnSegmentKind::Process);
+    assert_eq!(prose_segs[2].parts.len(), 1);
+    assert!(prose_segs[2].expansion_anchor().is_some());
     assert_eq!(
-        process_segment_label(&prose_segs[0].parts, &prose_results, false).as_deref(),
+        process_segment_label(&prose_segs[2].parts, &prose_results, false).as_deref(),
         Some("已完成 1 次工具调用")
     );
     assert!(!segment_is_running(
-        &prose_segs[0].parts,
+        &prose_segs[2].parts,
         &prose_results,
         true,
         true,
@@ -1601,8 +1605,35 @@ async fn message_actions_direct_fork_queue_edit_backfill_scroll_anchor_and_ime_c
             .read(cx)
             .inline_edit_textarea()
             .expect("inline bubble textarea must be active");
+        // Whitespace-only edit (unchanged after trim) closes inline edit without regenerating.
         inline_ta.update(cx, |st, cx| {
-            st.set_value("修改后的你好", window, cx);
+            st.set_value("  你好  ", window, cx);
+        });
+        window.render_frame(cx);
+        window.click("user-inline-edit-submit-u-0", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("user-inline-edit-bubble-u-0").is_none(),
+            "whitespace-only edit must close inline edit without submitting"
+        );
+    })
+    .unwrap();
+    assert_eq!(backend.state.lock().unwrap().navigated_entries.len(), 1);
+    assert_eq!(backend.state.lock().unwrap().sent_messages.len(), 1);
+
+    cx.update_window(win_handle, |_, window, cx| {
+        window.click("user-edit-btn-u-0", cx);
+        window.render_frame(cx);
+        let inline_ta = shell
+            .read(cx)
+            .workbench()
+            .read(cx)
+            .message_list()
+            .read(cx)
+            .inline_edit_textarea()
+            .expect("inline bubble textarea must be active");
+        inline_ta.update(cx, |st, cx| {
+            st.set_value("  修改后的你好  ", window, cx);
         });
         window.render_frame(cx);
         window.click("user-inline-edit-submit-u-0", cx);

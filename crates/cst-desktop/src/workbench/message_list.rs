@@ -506,6 +506,8 @@ pub struct MessageListView {
     expanded_compactions: BTreeSet<String>,
     expanded_error_details: BTreeSet<String>,
     tool_card_expansion: BTreeMap<String, bool>,
+    expanded_tool_groups: BTreeSet<String>,
+    tool_group_focus_handles: BTreeMap<String, gpui::FocusHandle>,
     expanded_tool_raw: BTreeSet<String>,
     expanded_special_details: BTreeSet<(String, String)>,
     exported_runbooks: BTreeMap<String, cst_client::tool_presenter::RunbookDeliveryView>,
@@ -546,6 +548,8 @@ impl MessageListView {
             expanded_compactions: BTreeSet::new(),
             expanded_error_details: BTreeSet::new(),
             tool_card_expansion: BTreeMap::new(),
+            expanded_tool_groups: BTreeSet::new(),
+            tool_group_focus_handles: BTreeMap::new(),
             expanded_tool_raw: BTreeSet::new(),
             expanded_special_details: BTreeSet::new(),
             exported_runbooks: BTreeMap::new(),
@@ -650,6 +654,8 @@ impl MessageListView {
         self.expanded_compactions.clear();
         self.expanded_error_details.clear();
         self.tool_card_expansion.clear();
+        self.expanded_tool_groups.clear();
+        self.tool_group_focus_handles.clear();
         self.expanded_tool_raw.clear();
         self.expanded_special_details.clear();
         self.exported_runbooks.clear();
@@ -960,19 +966,21 @@ impl MessageListView {
             return;
         };
         let edited_text = edit.textarea.read(cx).value().to_string();
-        if edited_text.trim().is_empty() && edit.user_images.is_empty() {
+        let edited_trimmed = edited_text.trim();
+        if edited_trimmed.is_empty() && edit.user_images.is_empty() {
             return;
         }
-        if edited_text == edit.original_text {
+        if edited_trimmed == edit.original_text.trim() {
             self.inline_edit = None;
             cx.notify();
             return;
         }
+        let edited_payload = edited_trimmed.to_owned();
         let edit = self.inline_edit.take().expect("checked inline_edit");
         self.retry_user_turn(
             edit.session_id,
             edit.user_entry_id,
-            edited_text,
+            edited_payload,
             edit.user_images,
             cx,
         );
@@ -1338,7 +1346,7 @@ impl MessageListView {
                 ))
                 .child(icon_action_24(
                     format!("user-inline-edit-submit-{turn_key}"),
-                    "保存并发送",
+                    "保存并重新生成",
                     IconName::Check,
                     palette.accent_ink,
                     submit_disabled,
@@ -3208,26 +3216,400 @@ impl MessageListView {
                 .into_any_element()
             }
             ConversationPart::Tools(calls) => {
-                let mut group_col = div().w_full().flex().flex_col().gap(space::XS);
-                for call in calls {
-                    group_col = group_col.child(self.render_normal_tool_row(
-                        call,
-                        tool_results.get(&call.id),
+                if calls.len() <= 1 {
+                    let mut group_col = div().w_full().flex().flex_col().gap(space::XS);
+                    for call in calls {
+                        group_col = group_col.child(self.render_normal_tool_row(
+                            call,
+                            tool_results.get(&call.id),
+                            messages_generation,
+                            live,
+                            running_light_allowed,
+                            started_at,
+                            mono_family.clone(),
+                            palette,
+                            entity,
+                            window,
+                            cx,
+                        ));
+                    }
+                    group_col.into_any_element()
+                } else {
+                    self.render_collapsed_tool_group(
+                        calls,
+                        tool_results,
                         messages_generation,
                         live,
                         running_light_allowed,
                         started_at,
-                        mono_family.clone(),
+                        mono_family,
                         palette,
                         entity,
                         window,
                         cx,
-                    ));
+                    )
                 }
-                group_col.into_any_element()
             }
             _ => div().into_any_element(),
         }
+    }
+
+    fn summarize_tool_group_status(
+        &self,
+        calls: &[ToolCallPart],
+        tool_results: &BTreeMap<String, Value>,
+        result_revision: u64,
+        live: bool,
+        palette: &DesktopPalette,
+    ) -> (IconName, gpui_kit::Hsla, &'static str, bool) {
+        let mut all_finished = true;
+        let mut any_failed = false;
+        let mut any_degraded = false;
+        for call in calls {
+            let Some(res_val) = tool_results.get(&call.id) else {
+                all_finished = false;
+                continue;
+            };
+            if res_val
+                .get("isError")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                any_failed = true;
+                continue;
+            }
+            let status = self.client.with_presenter_cache(|cache| {
+                if let Some(hit) = cache.get_cached_normal(&call.id, result_revision) {
+                    return hit.status;
+                }
+                let input = to_tool_call_input(call);
+                let parsed_res = ToolResultInput::from_message_json(res_val);
+                cache
+                    .get_or_map_normal(&input, &parsed_res, result_revision)
+                    .status
+            });
+            match status {
+                cst_client::tool_presenter::CardStatus::Error => any_failed = true,
+                cst_client::tool_presenter::CardStatus::Degraded => any_degraded = true,
+                cst_client::tool_presenter::CardStatus::Success => {}
+            }
+        }
+
+        if !all_finished {
+            if live {
+                (
+                    IconName::LoaderCircle,
+                    palette.accent_ink,
+                    "正在调用多个工具…",
+                    true,
+                )
+            } else {
+                (
+                    IconName::TriangleAlert,
+                    palette.status_warning,
+                    "检查未完成",
+                    false,
+                )
+            }
+        } else if any_failed {
+            (
+                IconName::CircleAlert,
+                palette.status_danger,
+                "部分检查失败",
+                false,
+            )
+        } else if any_degraded {
+            (
+                IconName::TriangleAlert,
+                palette.status_warning,
+                "检查返回部分结果",
+                false,
+            )
+        } else {
+            (
+                IconName::CircleCheck,
+                palette.status_success,
+                "已完成检查",
+                false,
+            )
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_collapsed_tool_group(
+        &mut self,
+        calls: &[ToolCallPart],
+        tool_results: &BTreeMap<String, Value>,
+        messages_generation: u64,
+        live: bool,
+        running_light_allowed: bool,
+        started_at: Instant,
+        mono_family: SharedString,
+        palette: &DesktopPalette,
+        entity: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let first_id = &calls[0].id;
+        let group_key = format!("tool-group-{first_id}");
+        let is_open = self.expanded_tool_groups.contains(&group_key);
+        let (status_icon, status_color, status_title, is_running) = self
+            .summarize_tool_group_status(calls, tool_results, messages_generation, live, palette);
+        let count_suffix = format!(" · {} 次工具调用", calls.len());
+        let full_label = format!("{status_title}{count_suffix}");
+
+        let hdr_id = SharedString::from(format!("tool-group-hdr-{first_id}"));
+        let (hdr_hovered, hdr_hs) =
+            motion::PointerFlag::keyed(format!("hover-tool-group-hdr-{first_id}"), window, cx);
+        let hdr_hover_t = motion::animated_state_progress(
+            format!("tool-group-hdr-{first_id}"),
+            hdr_hovered,
+            window,
+            cx,
+        );
+        let hdr_fg = motion::lerp_hsla(palette.text_secondary, palette.text_primary, hdr_hover_t);
+
+        let status_icon_el = if is_running {
+            motion::animated_spinner(
+                format!("tool-group-spin-{first_id}"),
+                px(16.0),
+                status_color,
+                running_light_allowed,
+                window,
+                cx,
+            )
+            .into_any_element()
+        } else {
+            Icon::new(status_icon)
+                .size(px(16.0))
+                .text_color(status_color)
+                .into_any_element()
+        };
+
+        let title_el = if is_running {
+            render_running_light_label_with_scale(
+                &full_label,
+                running_light_allowed,
+                started_at,
+                hdr_fg,
+                palette.text_primary,
+                scale::UI,
+                window,
+            )
+            .into_any_element()
+        } else {
+            div()
+                .min_w_0()
+                .truncate()
+                .child(cjk_inline_label(full_label.clone()))
+                .into_any_element()
+        };
+
+        let ent_toggle = entity.clone();
+        let key_toggle = group_key.clone();
+        let ent_key = entity.clone();
+        let key_kbd = group_key.clone();
+        let group_focus = self
+            .tool_group_focus_handles
+            .entry(group_key.clone())
+            .or_insert_with(|| cx.focus_handle())
+            .clone();
+        let header_row = apply_scale(div(), scale::UI)
+            .id(hdr_id.clone())
+            .test_support()
+            .track_focus(&group_focus)
+            .a11y_toggle_button(hdr_id, full_label, is_open)
+            .w_full()
+            .h(height::COMPACT)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::SM)
+            .text_color(hdr_fg)
+            .on_hover(move |active, w, cx| {
+                if *active {
+                    motion::PointerFlag::enter(&hdr_hs, w, cx);
+                } else {
+                    motion::PointerFlag::set(&hdr_hs, false, cx);
+                }
+            })
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers == gpui::Modifiers::default()
+                    && !event.is_held
+                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                {
+                    cx.stop_propagation();
+                    let k = key_kbd.clone();
+                    ent_key.update(cx, |this, cx| {
+                        this.auto_follow_bottom = false;
+                        if !this.expanded_tool_groups.remove(&k) {
+                            this.expanded_tool_groups.insert(k);
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .on_click(move |_, _, cx| {
+                let k = key_toggle.clone();
+                ent_toggle.update(cx, |this, cx| {
+                    this.auto_follow_bottom = false;
+                    if !this.expanded_tool_groups.remove(&k) {
+                        this.expanded_tool_groups.insert(k);
+                    }
+                    cx.notify();
+                });
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .min_w_0()
+                    .child(status_icon_el)
+                    .child(title_el),
+            )
+            .child(motion::animated_chevron(
+                format!("tool-group-{first_id}"),
+                is_open,
+                false,
+                px(16.0),
+                hdr_fg,
+                window,
+                cx,
+            ));
+
+        let mut shell = div()
+            .id(SharedString::from(format!("tool-group-{first_id}")))
+            .test_support()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(header_row);
+
+        if let Some(animated_body) = motion::animated_collapse_with_exit(
+            format!("tool-group-body-{first_id}"),
+            is_open,
+            window,
+            cx,
+            |interactive, window, cx| {
+                let mut children_col = div().flex_1().min_w_0().flex().flex_col().gap(space::XS);
+                if interactive {
+                    for call in calls {
+                        children_col = children_col.child(self.render_normal_tool_row(
+                            call,
+                            tool_results.get(&call.id),
+                            messages_generation,
+                            live,
+                            running_light_allowed,
+                            started_at,
+                            mono_family.clone(),
+                            palette,
+                            entity,
+                            window,
+                            cx,
+                        ));
+                    }
+                } else {
+                    for call in calls {
+                        children_col = children_col.child(self.render_normal_tool_row_inert_item(
+                            call,
+                            tool_results.get(&call.id),
+                            messages_generation,
+                            live,
+                            mono_family.clone(),
+                            palette,
+                        ));
+                    }
+                }
+
+                // `16px` rail + `8px` gap = exact `24px` indent (`DESIGN.md` & `9.desktop.md`).
+                let guide_rail = div()
+                    .w(px(16.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .justify_center()
+                    .pt(px(2.0))
+                    .pb(px(4.0))
+                    .child(
+                        div()
+                            .w(px(2.0))
+                            .h_full()
+                            .rounded(radius::FULL)
+                            .bg(palette.border_subtle),
+                    );
+
+                div()
+                    .w_full()
+                    .pt(space::XS)
+                    .flex()
+                    .gap(space::SM)
+                    .child(guide_rail)
+                    .child(children_col)
+                    .into_any_element()
+            },
+        ) {
+            shell = shell.child(animated_body);
+        }
+
+        shell.into_any_element()
+    }
+
+    fn render_normal_tool_row_inert_item(
+        &self,
+        call: &ToolCallPart,
+        tool_result_val: Option<&Value>,
+        result_revision: u64,
+        live: bool,
+        mono_family: SharedString,
+        palette: &DesktopPalette,
+    ) -> gpui_kit::AnyElement {
+        let duration_ms = tool_result_val
+            .and_then(|v| {
+                v.get("durationMs")
+                    .or_else(|| v.get("details").and_then(|d| d.get("durationMs")))
+                    .or_else(|| v.get("details").and_then(|d| d.get("elapsedMs")))
+            })
+            .and_then(Value::as_u64);
+        let is_err = tool_result_val
+            .and_then(|v| v.get("isError"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let standalone = is_standalone_tool(call, tool_result_val);
+        let is_expanded = self
+            .tool_card_expansion
+            .get(&format!("tool-card-{}", call.id))
+            .copied()
+            .unwrap_or(standalone);
+        let is_raw_expanded = self
+            .expanded_tool_raw
+            .contains(&format!("tool-raw-{}", call.id));
+        let card_view = if is_expanded {
+            tool_result_val.map(|res_val| {
+                self.client.with_presenter_cache(|cache| {
+                    if let Some(hit) = cache.get_cached_normal(&call.id, result_revision) {
+                        return hit;
+                    }
+                    let input = to_tool_call_input(call);
+                    let parsed_res = ToolResultInput::from_message_json(res_val);
+                    cache.get_or_map_normal(&input, &parsed_res, result_revision)
+                })
+            })
+        } else {
+            None
+        };
+        render_normal_tool_row_inert(
+            &call.name,
+            Some(&call.arguments),
+            card_view.as_deref(),
+            duration_ms,
+            tool_result_val.is_some(),
+            is_err,
+            live,
+            is_expanded,
+            is_raw_expanded,
+            mono_family,
+            palette,
+        )
     }
 }
 
@@ -3327,6 +3709,17 @@ impl Render for MessageListView {
             if let Some(ref tcid) = target.tool_call_id {
                 self.tool_card_expansion
                     .insert(format!("tool-card-{tcid}"), true);
+                for segment in &turns[target.turn_idx].segments {
+                    for tp in &segment.parts {
+                        if let ConversationPart::Tools(calls) = &tp.part
+                            && calls.len() >= 2
+                            && calls.iter().any(|c| c.id == *tcid)
+                        {
+                            self.expanded_tool_groups
+                                .insert(format!("tool-group-{}", calls[0].id));
+                        }
+                    }
+                }
             }
 
             let now = cx.background_executor().now();
@@ -3793,60 +4186,109 @@ impl MessageListView {
                 .into_any_element()
             }
             ConversationPart::Tools(calls) => {
-                let mut group_col = div().w_full().flex().flex_col().gap(space::XS);
-                for call in calls {
-                    let tool_result_val = tool_results.get(&call.id);
-                    let duration_ms = tool_result_val
-                        .and_then(|v| {
-                            v.get("durationMs")
-                                .or_else(|| v.get("details").and_then(|d| d.get("durationMs")))
-                                .or_else(|| v.get("details").and_then(|d| d.get("elapsedMs")))
-                        })
-                        .and_then(Value::as_u64);
-                    let is_err = tool_result_val
-                        .and_then(|v| v.get("isError"))
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let standalone = is_standalone_tool(call, tool_result_val);
-                    let is_expanded = self
-                        .tool_card_expansion
-                        .get(&format!("tool-card-{}", call.id))
-                        .copied()
-                        .unwrap_or(standalone);
-                    let is_raw_expanded = self
-                        .expanded_tool_raw
-                        .contains(&format!("tool-raw-{}", call.id));
-                    let card_view = if is_expanded {
-                        tool_result_val.map(|res_val| {
-                            self.client.with_presenter_cache(|cache| {
-                                if let Some(hit) =
-                                    cache.get_cached_normal(&call.id, result_revision)
-                                {
-                                    return hit;
-                                }
-                                let input = to_tool_call_input(call);
-                                let parsed_res = ToolResultInput::from_message_json(res_val);
-                                cache.get_or_map_normal(&input, &parsed_res, result_revision)
+                if calls.len() <= 1 {
+                    let mut group_col = div().w_full().flex().flex_col().gap(space::XS);
+                    for call in calls {
+                        group_col = group_col.child(self.render_normal_tool_row_inert_item(
+                            call,
+                            tool_results.get(&call.id),
+                            result_revision,
+                            live,
+                            mono_family.clone(),
+                            palette,
+                        ));
+                    }
+                    group_col.into_any_element()
+                } else {
+                    let first_id = &calls[0].id;
+                    let group_key = format!("tool-group-{first_id}");
+                    let is_open = self.expanded_tool_groups.contains(&group_key);
+                    let (status_icon, status_color, status_title, _) = self
+                        .summarize_tool_group_status(
+                            calls,
+                            tool_results,
+                            result_revision,
+                            live,
+                            palette,
+                        );
+                    let full_label = format!("{status_title} · {} 次工具调用", calls.len());
+                    let header_row = apply_scale(div(), scale::UI)
+                        .w_full()
+                        .h(height::COMPACT)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(space::SM)
+                        .text_color(palette.text_secondary)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(space::SM)
+                                .min_w_0()
+                                .child(
+                                    Icon::new(status_icon)
+                                        .size(px(16.0))
+                                        .text_color(status_color),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(cjk_inline_label(full_label)),
+                                ),
+                        )
+                        .child(
+                            Icon::new(if is_open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
                             })
-                        })
-                    } else {
-                        None
-                    };
-                    group_col = group_col.child(render_normal_tool_row_inert(
-                        &call.name,
-                        Some(&call.arguments),
-                        card_view.as_deref(),
-                        duration_ms,
-                        tool_result_val.is_some(),
-                        is_err,
-                        live,
-                        is_expanded,
-                        is_raw_expanded,
-                        mono_family.clone(),
-                        palette,
-                    ));
+                            .size(px(16.0))
+                            .text_color(palette.text_secondary),
+                        );
+
+                    let mut shell = div().w_full().flex().flex_col().child(header_row);
+                    if is_open {
+                        let mut children_col =
+                            div().flex_1().min_w_0().flex().flex_col().gap(space::XS);
+                        for call in calls {
+                            children_col =
+                                children_col.child(self.render_normal_tool_row_inert_item(
+                                    call,
+                                    tool_results.get(&call.id),
+                                    result_revision,
+                                    live,
+                                    mono_family.clone(),
+                                    palette,
+                                ));
+                        }
+                        let guide_rail = div()
+                            .w(px(16.0))
+                            .flex_shrink_0()
+                            .flex()
+                            .justify_center()
+                            .pt(px(2.0))
+                            .pb(px(4.0))
+                            .child(
+                                div()
+                                    .w(px(2.0))
+                                    .h_full()
+                                    .rounded(radius::FULL)
+                                    .bg(palette.border_subtle),
+                            );
+                        shell = shell.child(
+                            div()
+                                .w_full()
+                                .pt(space::XS)
+                                .flex()
+                                .gap(space::SM)
+                                .child(guide_rail)
+                                .child(children_col),
+                        );
+                    }
+                    shell.into_any_element()
                 }
-                group_col.into_any_element()
             }
             _ => div().into_any_element(),
         }

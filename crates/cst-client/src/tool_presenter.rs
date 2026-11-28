@@ -562,17 +562,12 @@ fn base_field_title(key: &str) -> Option<&'static str> {
         "vramUsedMB" => "显存已用",
         "vramTotalMB" => "显存总量",
         "utilPct" => "使用率",
-        "sensors" => "传感器",
-        "hw" => "硬件",
-        "sensorCount" => "传感器数量",
         "thermalZones" | "zone" => "热区",
         "passivePct" => "被动散热",
         "tempC" => "温度",
         "frequency" => "频率",
         "avgPctOfMax" => "平均频率",
         "minPctOfMax" => "最低频率",
-        "admin" => "管理员",
-        "pawnio" => "PawnIO",
         "devices" => "设备",
         "class" => "设备类",
         "errorCode" => "错误码",
@@ -852,7 +847,6 @@ fn is_nullable_key(key: &str) -> bool {
         key,
         "smart"
             | "nvidia"
-            | "lhmGpu"
             | "mem"
             | "pool"
             | "machine"
@@ -863,7 +857,6 @@ fn is_nullable_key(key: &str) -> bool {
             | "omitted"
             | "counts"
             | "events"
-            | "sensors"
             | "devices"
             | "removable"
             | "entries"
@@ -984,7 +977,6 @@ fn group_heading(key: &str, entry: &Map<String, Value>, index: usize) -> Option<
             }
         }
         "claims" => format!("主张判断 · {}", index + 1),
-        "sensors" => format!("传感器 · {}", first_non_empty(&[entry.get("name")], &idx1)),
         "pagefile" => format!(
             "页面文件 · {}",
             first_non_empty(&[entry.get("name")], &idx1)

@@ -1,6 +1,7 @@
 import { Brain } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ToolGroup } from "../cards/tool-card";
+import type { ResolvedToolCall } from "../cards/tool-state";
 import type { ContentPart, Message } from "../data/web-state";
 import { CodeBlock } from "../shell/code-block";
 import type { TurnPart } from "./conversation-parts";
@@ -8,6 +9,7 @@ import { Markdown } from "./markdown";
 import { RunningLight } from "./running-light";
 import { StreamWords } from "./stream-words";
 import { TranscriptDisclosure, type TranscriptFormat } from "./transcript-disclosure";
+import { mergeConsecutiveToolParts } from "./turn-segments";
 
 export function Thinking({
 	part,
@@ -61,6 +63,7 @@ export function ProcessSegment({
 	results,
 	format,
 	forceOpen = false,
+	locateToolCallId,
 }: {
 	parts: TurnPart[];
 	live: boolean;
@@ -69,10 +72,12 @@ export function ProcessSegment({
 	results: Map<string, Map<string, Message>>;
 	format?: TranscriptFormat;
 	forceOpen?: boolean;
+	locateToolCallId?: string;
 }) {
 	const [open, setOpen] = useState(format === "png" || live || forceOpen),
 		[touched, setTouched] = useState(false),
 		[opened, setOpened] = useState(!!format || live || forceOpen);
+	const renderedItems = useMemo(() => mergeConsecutiveToolParts(parts, results), [parts, results]);
 	// 运行时或搜索命中定位时立即挂载；首次展开后保留节点和工具内部状态。
 	if ((live || forceOpen) && !opened) setOpened(true);
 	useEffect(() => {
@@ -100,21 +105,20 @@ export function ProcessSegment({
 		>
 			{opened && (
 				<div className="turn-process-body">
-					{parts.map(({ entry, final, part }, index) => {
-						const key = `${entry.message.timestamp}-${index}`;
-						if (part.kind === "thinking")
-							return <Thinking key={key} part={part.part} live={live && final} format={format} />;
-						if (part.kind === "tools")
+					{renderedItems.map((item) => {
+						if (item.kind === "thinking")
+							return <Thinking key={item.key} part={item.part} live={live && item.final} format={format} />;
+						if (item.kind === "tools")
 							return (
 								<ToolGroup
-									key={key}
-									calls={part.calls}
-									results={results.get(entry.id ?? `stamp:${entry.message.timestamp}`) ?? new Map()}
-									live={live && final}
+									key={item.key}
+									items={item.items as ResolvedToolCall[]}
+									live={live && item.final}
 									format={format}
+									locateToolCallId={locateToolCallId}
 								/>
 							);
-						return part.kind === "text" ? <Markdown key={key} text={part.text} /> : null;
+						return <Markdown key={item.key} text={item.text} />;
 					})}
 					{waiting && (
 						<span className="t-shimmer" data-text="......">

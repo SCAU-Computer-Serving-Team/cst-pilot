@@ -77,9 +77,9 @@
 |---|---|
 | `overview` | `cpuTotalPct`（200 ms `GetSystemTimes` 双采）、`logicalCores`、`mem: { totalMB, usedMB, freeMB, usedPct }`、`pagefile[]: { name, allocMB, usedMB, peakMB }[]`、`pool: { nonpagedMB, pagedMB }`、`machine: { vendor, model, cpu, physicalCores, bios, biosDate }`、`uptime: { bootTime, text, totalHours }` |
 | `proc` | `cores`、`totalProcs`、`intervalSec`、`byCpu[]: { name, pid, wsMB, cpuPct, path }[]`、`byMem[]`（同结构；`NtQuerySystemInformation(5)` 全量采样，仅 Top-N 填充 `path`） |
-| `gpu` | `byGpuPct[]: { pid, name: string\|null, gpuPct, engtypes, engines[]: { adapter, type, gpuPct }[] }[]`（`engines` 仅保留 `gpuPct > 0`）、`byDedicatedMB[]: { pid, name: string\|null, dedicatedMB }[]`、`engineSamples`、`adapters[]: { name, vendor, driver, status, bus }[]`、`nvidia: { name, uuid, pciBusId, tempC, powerW, vramUsedMB, vramTotalMB, utilPct, driver }[] \| { error } \| null`、可选 `lhmGpu: { hardware, sensors: { hw, name, type, unit, value }[], error?, degraded?, collectionErrors? }`、可选非空 `counterErrors` |
+| `gpu` | `byGpuPct[]: { pid, name: string\|null, gpuPct, engtypes, engines[]: { adapter, type, gpuPct }[] }[]`（`engines` 仅保留 `gpuPct > 0`）、`byDedicatedMB[]: { pid, name: string\|null, dedicatedMB }[]`、`engineSamples`、`adapters[]: { name, vendor, driver, status, bus }[]`、`nvidia: { name, uuid, pciBusId, tempC, powerW, vramUsedMB, vramTotalMB, utilPct, driver }[] \| { error } \| null`、可选非空 `counterErrors` |
 | `io` | `intervalSec`、`totalProcs`、`disks[]: { disk, queueLen, busyPct, readKBs, writeKBs }[]`（PDH `PhysicalDisk`，排除 `_Total`）、`byIo[]: { name, pid, ioKBs }[]`（`NtQuerySystemInformation(5)` 双采差分） |
-| `sensor` | `admin`、`pawnio`、`hardware[]`、`sensorCount`、`sensors[]: { hw, name, type, unit, value }[]`、`thermalZones[]: { zone, tempC, passivePct }[]`、`frequency: { cores, minPctOfMax, avgPctOfMax }`、可选非空 `counterErrors` |
+| `sensor` | `thermalZones[]: { zone, tempC, passivePct }[]`、`frequency: { cores, minPctOfMax, avgPctOfMax }`、可选非空 `counterErrors` |
 
 ## startup
 

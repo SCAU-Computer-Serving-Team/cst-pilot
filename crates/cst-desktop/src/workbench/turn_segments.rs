@@ -564,6 +564,22 @@ fn push_turn_segment_item(
     if let Some(prev) = segments.last_mut()
         && prev.kind == kind
     {
+        if kind == TurnSegmentKind::Process
+            && matches!(item.part, ConversationPart::Tools(_))
+            && matches!(
+                prev.parts.last(),
+                Some(last_part) if matches!(last_part.part, ConversationPart::Tools(_))
+            )
+        {
+            if let ConversationPart::Tools(new_calls) = item.part
+                && let Some(last_part) = prev.parts.last_mut()
+                && let ConversationPart::Tools(prev_calls) = &mut last_part.part
+            {
+                prev_calls.extend(new_calls);
+                last_part.is_final_entry |= item.is_final_entry;
+            }
+            return;
+        }
         prev.parts.push(item);
         return;
     }
@@ -612,7 +628,7 @@ pub fn build_turn_segments_with_results(
                 if !text.trim().is_empty() {
                     push_turn_segment_item(
                         &mut segments,
-                        TurnSegmentKind::Process,
+                        TurnSegmentKind::Visible,
                         item,
                         (part_idx, 0),
                     );
@@ -709,7 +725,6 @@ pub fn process_segment_label(
         .iter()
         .filter(|tp| match &tp.part {
             ConversationPart::Thinking(t) => t.redacted || !t.thinking.trim().is_empty(),
-            ConversationPart::Text(s) => !s.trim().is_empty(),
             ConversationPart::Tools(c) => !c.is_empty(),
             _ => false,
         })

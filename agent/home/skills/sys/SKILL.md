@@ -1,6 +1,6 @@
 ---
 name: sys
-description: sys 工具的参数与返回字段说明。覆盖 scope 枚举含义、参数定义、五个 scope 的数据来源、采样方式、耗时与字段语义、CPU 核心温度不可得的原因。
+description: sys 工具的参数与返回字段说明。覆盖 scope 枚举含义、参数定义、五个 scope 的数据来源、采样方式、耗时与字段语义。
 ---
 
 # sys 工具说明
@@ -27,8 +27,8 @@ description: sys 工具的参数与返回字段说明。覆盖 scope 枚举含�
 ## scope=gpu：GPU 状态
 
 1. 数据来源：`GPU Engine` 与 `GPU Process Memory` 性能计数器按 pid 聚合（通过 Windows PDH 将英文路径转换为本地化路径；偶发无效采样会自动重试 1 次）；适配器清单取 `Win32_VideoController`；检测到 `nvidia-smi`（系统驱动自带）时并行附带显卡状态
-2. 字段：`byGpuPct`（每进程 GPU 利用率 Top N，`engtypes` 为该进程用到的引擎类型清单，如 3d / copy / videodecode / videoencode）/ `byDedicatedMB`（每进程专用显存 Top N）/ `adapters`（显卡适配器清单：name / vendor / driver / status / bus）/ `nvidia`（每张 NVIDIA 卡的状态数组，含 uuid / pciBusId / 温度 / 功耗 / 显存 / 利用率 / 驱动版本；程序不存在为 null，调用失败保留 error）/ `engineSamples`（聚合前原始实例数）/ `lhmGpu`（nvidia-smi 不存在或失败时出现，LHM 用户态读的核显 / 其他卡原始传感器）
-3. 字段语义：`gpuPct` 是该进程跨适配器最繁忙引擎的瞬时利用率，不累加并行引擎；`engines` 保留适配器和引擎样本；`nvidia: null` 只说明 nvidia-smi 不存在，不代表没有显卡；`adapters.bus` 是设备 ID 的总线前缀，需结合设备名、厂商与机型识别，USB 也可能是实体显示设备；`lhmGpu.hardware` 为空仅表示未枚举到可读硬件，不能代替 adapters 判断。每进程利用率是否可用还需检查计数器错误
+2. 字段：`byGpuPct`（每进程 GPU 利用率 Top N，`engtypes` 为该进程用到的引擎类型清单，如 3d / copy / videodecode / videoencode）/ `byDedicatedMB`（每进程专用显存 Top N）/ `adapters`（显卡适配器清单：name / vendor / driver / status / bus）/ `nvidia`（每张 NVIDIA 卡的状态数组，含 uuid / pciBusId / 温度 / 功耗 / 显存 / 利用率 / 驱动版本；程序不存在为 null，调用失败保留 error）/ `engineSamples`（聚合前原始实例数）
+3. 字段语义：`gpuPct` 是该进程跨适配器最繁忙引擎的瞬时利用率，不累加并行引擎；`engines` 保留适配器和引擎样本；`nvidia: null` 只说明 nvidia-smi 不存在，不代表没有显卡；`adapters.bus` 是设备 ID 的总线前缀，需结合设备名、厂商与机型识别，USB 也可能是实体显示设备。每进程利用率是否可用还需检查计数器错误
 
 ## scope=io：磁盘 IO 定位
 
@@ -36,12 +36,11 @@ description: sys 工具的参数与返回字段说明。覆盖 scope 枚举含�
 2. 字段：`disks`（每物理盘：`disk` / `queueLen` 队列深度 / `busyPct` 忙碌百分比 / `readKBs` / `writeKBs`，按忙碌度降序）/ `byIo`（每进程读+写 IO 速率 Top N：`name` / `pid` / `ioKBs`）/ `intervalSec` / `totalProcs`
 3. 判读：持续高忙碌度与排队可提示 IO 瓶颈。低吞吐不能单独证明碎片或坏盘，需结合访问模式、SMART 与事件日志。进程 IO 和物理盘吞吐口径不同；byIo 空数组在无活动且采集成功时合法。首次调用可能包含计数器预热
 
-## scope=sensor：温度 / 风扇 / 电压 / 降频
+## scope=sensor：ACPI 热区与处理器频率
 
-1. 数据来源（一条 pwsh 命令内顺序取三路）：LibreHardwareMonitorLib 用户态读取（DLL 随仓库 `lhm\` 分发，GPU 类传感器免管理员）；`Thermal Zone Information` 性能计数器（热区温度，开尔文已转摄氏度）；`Processor Information` 的 `% of Maximum Frequency` 计数器
-2. 字段：`sensors`（hw / name / type / value，type 为 Temperature / Fan / Voltage）/ `thermalZones`（zone / tempC / passivePct）/ `frequency`（cores / minPctOfMax / avgPctOfMax）/ `admin` / `pawnio` / `hardware`（检测到的硬件名）/ `counterErrors`（仅计数器读取失败时出现：thermal / frequency 附原因）
+1. 数据来源：`Thermal Zone Information` 性能计数器（热区温度，开尔文已转摄氏度）与 `Processor Information` 的 `% of Maximum Frequency` 计数器
+2. 字段：`thermalZones`（zone / tempC / passivePct）/ `frequency`（cores / minPctOfMax / avgPctOfMax）/ `counterErrors`（仅计数器读取失败时出现：thermal / frequency 附原因）
 3. 字段语义：`passivePct` < 100 表示该热区正在被动降热；`minPctOfMax` 是各核当前频率占最大频率的最低百分比——过热降频与省电降频都表现为低值，该值需结合 CPU 负载解读；`counterErrors` 出现时，对应字段为空是读取失败，不代表机器没有热区 / 降频计数器
-4. 能力边界：工具包不安装内核驱动，不保证 CPU 核心温度、主板风扇和电压可读。目标机已有 PawnIO 且权限足够时，可能返回更多传感器。低频率即使伴随高负载，也不能单独确认过热
 
 ## 通用约定
 

@@ -58,6 +58,12 @@ export function AssistantContent({
 									/>
 								) : part.kind === "image" ? (
 									<MessageImage key={`${entry.id}-image-${partIndex}`} part={part.part} format={format} />
+								) : part.kind === "text" && part.text.trim() ? (
+									<Markdown
+										key={`${entry.id ?? entry.message.timestamp}-text-${partIndex}`}
+										text={part.text}
+										live={live && final}
+									/>
 								) : null,
 							)}
 						</div>
@@ -81,6 +87,7 @@ export function AssistantContent({
 						results={resultsByTurn}
 						format={format}
 						forceOpen={segmentHasLocate}
+						locateToolCallId={locateToolCallId}
 					/>
 				) : null;
 			})}

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ContentPart, Message } from "../data/web-state.ts";
 import { splitTurn, type TurnEntry, type TurnPart } from "./conversation-parts.ts";
-import { processSegmentLabel, turnSegments } from "./turn-segments.ts";
+import { mergeConsecutiveToolParts, processSegmentLabel, turnSegments } from "./turn-segments.ts";
 
 const entry: TurnEntry = {
 	id: "entry",
@@ -23,7 +23,7 @@ const empty = new Map<string, Map<string, Message>>();
 const partsOf = (content: ContentPart[]): TurnPart[] =>
 	splitTurn([{ ...entry, message: { ...entry.message, content } }]).process;
 
-test("特殊工具两侧过程分开，正文归属保持规格", () => {
+test("特殊工具两侧过程分开，中间正文常驻外显不被工具段折叠", () => {
 	const split = splitTurn([entry]);
 	assert.equal(split.finalText, "最终正文");
 	const segments = turnSegments(split.process);
@@ -32,8 +32,12 @@ test("特殊工具两侧过程分开，正文归属保持规格", () => {
 		["process", "visible", "process"],
 	);
 	assert.deepEqual(
+		segments[1]?.parts.map((part) => part.part.kind),
+		["special", "text"],
+	);
+	assert.deepEqual(
 		segments[2]?.parts.map((part) => part.part.kind),
-		["text", "tools"],
+		["tools"],
 	);
 });
 
@@ -103,7 +107,7 @@ for (const [name, args] of [
 	["bitlocker", { scope: "unlock" }],
 	["bitlocker", { scope: "decrypt" }],
 ] as const) {
-	test(`${name} ${"scope" in args ? args.scope : ""}：独立呈现，后续思考与正文不显示零次工具调用`, () => {
+	test(`${name} ${"scope" in args ? args.scope : ""}：独立呈现，中间正文外显，后续思考不显示零次工具调用`, () => {
 		const content: ContentPart[] = [
 			{ type: "toolCall", name, id: "special-1", arguments: args },
 			{ type: "thinking", thinking: "保留工具之后的思考" },
@@ -120,9 +124,13 @@ for (const [name, args] of [
 			["process", "visible", "process", "visible", "process"],
 		);
 		assert.equal(segments[0]?.key, "process-start");
+		assert.deepEqual(
+			segments[3]?.parts.map((part) => part.part.kind),
+			["special", "text"],
+		);
 		for (const live of [true, false]) {
 			assert.equal(processSegmentLabel(segments[2]!.parts, empty, live), "思考过程");
-			assert.equal(processSegmentLabel(segments[4]!.parts, empty, live), "处理过程");
+			assert.equal(processSegmentLabel(segments[4]!.parts, empty, live), undefined);
 		}
 	});
 }
@@ -142,4 +150,37 @@ test("纯正文与仅特殊工具轮次保留工作时长入口", () => {
 		segments.map((segment) => segment.kind),
 		["process", "visible"],
 	);
+});
+
+test("跨相邻助手消息合并连续工具时保留各自配对结果，重复 callId 不串用", () => {
+	const firstEntry: TurnEntry = {
+		id: "asst-1",
+		message: {
+			role: "assistant",
+			timestamp: 10,
+			content: [{ type: "toolCall", name: "ls", id: "call-dup", arguments: { path: "C:\\" } }],
+		},
+	};
+	const secondEntry: TurnEntry = {
+		id: "asst-2",
+		message: {
+			role: "assistant",
+			timestamp: 20,
+			content: [{ type: "toolCall", name: "ls", id: "call-dup", arguments: { path: "D:\\" } }],
+		},
+	};
+	const firstResult: Message = { role: "toolResult", timestamp: 11, content: "first-result" };
+	const secondResult: Message = { role: "toolResult", timestamp: 21, content: "second-result" };
+	const results = new Map<string, Map<string, Message>>([
+		["asst-1", new Map([["call-dup", firstResult]])],
+		["asst-2", new Map([["call-dup", secondResult]])],
+	]);
+	const merged = mergeConsecutiveToolParts(splitTurn([firstEntry, secondEntry]).process, results);
+	assert.equal(merged.length, 1);
+	assert.equal(merged[0]?.kind, "tools");
+	if (merged[0]?.kind === "tools") {
+		assert.equal(merged[0].items.length, 2);
+		assert.equal(merged[0].items[0]?.result?.content, "first-result");
+		assert.equal(merged[0].items[1]?.result?.content, "second-result");
+	}
 });

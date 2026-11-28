@@ -683,8 +683,10 @@ async fn headless_tools_17_cards_bitlocker_400_retry_ime_restore_unknown_review_
         ml.update(cx, |m, cx| m.scroll_to_top(cx));
         window.render_frame(cx);
 
-        // Live turn process segment (`running: true`) starts expanded by default and can be collapsed & re-expanded
-        assert!(window.find("normal-tool-hdr-tc-disk").visible());
+        // Live turn process segment (`running: true`) starts expanded by default, while its
+        // consecutive ordinary tool group (`tc-disk` + `tc-disk-running`) starts collapsed.
+        assert!(window.find("tool-group-hdr-tc-disk").visible());
+        assert!(window.try_find("normal-tool-hdr-tc-disk").is_none());
         window.click("process-hdr-u-tools:process-start", cx);
     })
     .unwrap();
@@ -692,8 +694,16 @@ async fn headless_tools_17_cards_bitlocker_400_retry_ime_restore_unknown_review_
     cx.update_window(win_handle, |_, window, cx| {
         window.refresh();
         window.render_frame(cx);
-        assert!(window.try_find("normal-tool-hdr-tc-disk").is_none());
+        assert!(window.try_find("tool-group-hdr-tc-disk").is_none());
         window.click("process-hdr-u-tools:process-start", cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(260));
+    cx.update_window(win_handle, |_, window, cx| {
+        window.refresh();
+        window.render_frame(cx);
+        assert!(window.find("tool-group-hdr-tc-disk").visible());
+        window.click("tool-group-hdr-tc-disk", cx);
     })
     .unwrap();
     cx.executor().advance_clock(Duration::from_millis(260));

@@ -1,4 +1,4 @@
-use super::hardware::{CounterBatch, CounterSet, HardwareSource, LhmMode};
+use super::hardware::{CounterBatch, CounterSet, HardwareSource};
 use super::win_native::{
     CIMV2, Control, DiagnosticSource, NativeError, ProcessSample, add_errors, collect, number,
     rounded,
@@ -264,25 +264,6 @@ fn counter_errors(batch: &CounterBatch) -> Value {
     }
     json!(errors)
 }
-fn has_non_nvidia_physical_adapter(adapters: &[Value]) -> bool {
-    adapters.iter().any(|r| {
-        let bus = r["PNPDeviceID"]
-            .as_str()
-            .and_then(|v| v.split('\\').next())
-            .unwrap_or_default();
-        let is_physical = bus.eq_ignore_ascii_case("PCI") || bus.eq_ignore_ascii_case("ACPI");
-        if !is_physical {
-            return false;
-        }
-        let vendor = r["AdapterCompatibility"]
-            .as_str()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let name = r["Name"].as_str().unwrap_or_default().to_ascii_lowercase();
-        !vendor.contains("nvidia") && !name.contains("nvidia")
-    })
-}
-
 pub fn gpu(
     source: &dyn DiagnosticSource,
     hardware: &dyn HardwareSource,
@@ -303,20 +284,13 @@ pub fn gpu(
             Vec::new()
         }
     };
-    let probe_lhm_parallel = adapters_failed || has_non_nvidia_physical_adapter(&adapters);
-    let (mut counters, nvidia, lhm_parallel) = std::thread::scope(|scope| {
+    let (mut counters, nvidia) = std::thread::scope(|scope| {
         let nv = scope.spawn(|| hardware.nvidia(control));
-        let lhm_handle =
-            probe_lhm_parallel.then(|| scope.spawn(|| hardware.lhm(LhmMode::Gpu, control)));
         let first = batch(hardware, CounterSet::Gpu, control);
         let nv_res = nv
             .join()
             .unwrap_or_else(|_| Err("NVIDIA 采集子任务异常退出。".into()));
-        let lhm_res = lhm_handle.map(|h| {
-            h.join()
-                .unwrap_or_else(|_| Err("LHM 采集子任务异常退出。".into()))
-        });
-        (first, nv_res, lhm_res)
+        (first, nv_res)
     });
     control.check()?;
     if counters.errors.iter().any(|e| e.source == "engine")
@@ -366,25 +340,9 @@ pub fn gpu(
             json!({"error":e})
         }
     };
-    let lhm_outcome =
-        lhm_parallel.or_else(|| (!nvidia.is_array()).then(|| hardware.lhm(LhmMode::Gpu, control)));
-    let mut lhm_failed = false;
-    if let Some(outcome) = lhm_outcome {
-        match outcome {
-            Ok(v) => {
-                errors.extend(lhm_errors(&v));
-                value["lhmGpu"] = sanitize_lhm(&v, LhmMode::Gpu);
-            }
-            Err(e) => {
-                lhm_failed = true;
-                value["lhmGpu"] = json!({"hardware":[],"sensors":[],"error":e});
-                errors.push(error("LHM", &e));
-            }
-        }
-    }
     value["nvidia"] = nvidia;
     errors.extend(counters.errors);
-    if !pdh_ok && adapters_failed && !nvidia_has_data && lhm_failed {
+    if !pdh_ok && adapters_failed && !nvidia_has_data {
         return Err("GPU 诊断所有采集源均失败。".into());
     }
     add_errors(&mut value, errors);
@@ -472,125 +430,26 @@ fn gpu_result_with_names(
     by_mem.truncate(top);
     let mut out = json!({"engineSamples":counters.samples.iter().filter(|s|s.counter=="engine").count(),"byGpuPct":by_pct,"byDedicatedMB":by_mem,
         "adapters":adapters.iter().map(|r|json!({"name":r["Name"],"vendor":r["AdapterCompatibility"],"driver":r["DriverVersion"],"status":r["Status"],"bus":r["PNPDeviceID"].as_str().and_then(|v|v.split('\\').next())})).collect::<Vec<_>>(),
-        "notice":"GPU 利用率取每进程跨适配器最繁忙的单一引擎，不累加并行引擎；engines 仅保留非零负载引擎样本。byDedicatedMB 仅聚合大于 1 MiB 的专用显存实例。nvidia 为按 uuid/pciBusId 区分的独显状态；检测到非 NVIDIA 物理显卡或 nvidia 缺失时由 lhmGpu 补充。空 hardware 不代表没有显卡，失败来源见 counterErrors/collectionErrors。"});
+        "notice":"GPU 利用率取每进程跨适配器最繁忙的单一引擎，不累加并行引擎；engines 仅保留非零负载引擎样本。byDedicatedMB 仅聚合大于 1 MiB 的专用显存实例。nvidia 为按 uuid/pciBusId 区分的 NVIDIA 显卡状态，null 表示系统无 nvidia-smi。失败来源见 counterErrors/collectionErrors。"});
     if !counters.errors.is_empty() {
         out["counterErrors"] = counter_errors(counters);
     }
     out
 }
-pub fn sensor(
-    source: &dyn DiagnosticSource,
-    hardware: &dyn HardwareSource,
-    control: &Control,
-) -> Result<Value, String> {
-    let (counters, lhm) = std::thread::scope(|scope| {
-        let lhm = scope.spawn(|| hardware.lhm(LhmMode::Sensor, control));
-        (
-            batch(hardware, CounterSet::Sensor, control),
-            lhm.join()
-                .unwrap_or_else(|_| Err("LHM 采集子任务异常退出。".into())),
-        )
-    });
+pub fn sensor(hardware: &dyn HardwareSource, control: &Control) -> Result<Value, String> {
+    let counters = batch(hardware, CounterSet::Sensor, control);
     control.check()?;
-    let mut errors = counters.errors.clone();
-    let mut status = |r: Result<bool, NativeError>| match r {
-        Ok(v) => json!(v),
-        Err(e) => {
-            errors.push(e);
-            Value::Null
-        }
-    };
-    let admin = status(source.admin());
-    let pawnio = status(hardware.pawnio());
+    let errors = counters.errors.clone();
     let pdh_ok = !counters.samples.is_empty() || counters.errors.is_empty();
-    let lhm_ok = lhm.is_ok();
-    if !pdh_ok && !lhm_ok {
-        return Err("传感器与硬件监控采集全部失败。".into());
+    if !pdh_ok {
+        return Err("ACPI 热区与处理器频率采集全部失败。".into());
     }
-    let mut value = sensor_result(
-        &counters,
-        &lhm.as_ref()
-            .ok()
-            .cloned()
-            .unwrap_or_else(|| json!({"hardware":[],"sensors":[]})),
-    );
-    value["admin"] = admin;
-    value["pawnio"] = pawnio;
-    match lhm {
-        Err(e) => errors.push(error("LHM", &e)),
-        Ok(v) => errors.extend(lhm_errors(&v)),
-    }
+    let mut value = sensor_result(&counters);
     add_errors(&mut value, errors);
     control.check()?;
     Ok(value)
 }
-fn lhm_errors(value: &Value) -> Vec<NativeError> {
-    value["collectionErrors"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .take(16)
-        .map(|e| NativeError {
-            source: format!("LHM/{}", e["source"].as_str().unwrap_or("hardware")),
-            code: None,
-            message: e["message"]
-                .as_str()
-                .unwrap_or("传感器采集失败。")
-                .to_owned(),
-        })
-        .collect()
-}
-fn lhm_unit(sensor_type: &str) -> &'static str {
-    match sensor_type {
-        "Temperature" => "°C",
-        "Load" => "%",
-        "Clock" => "MHz",
-        "Power" => "W",
-        "Fan" => "RPM",
-        "Voltage" => "V",
-        "SmallData" => "MB",
-        "Data" => "GB",
-        _ => "",
-    }
-}
-
-pub fn sanitize_lhm(value: &Value, mode: LhmMode) -> Value {
-    let types: &[&str] = match mode {
-        LhmMode::Sensor => &["Temperature", "Fan", "Voltage"],
-        LhmMode::Gpu => &[
-            "Temperature",
-            "Load",
-            "Clock",
-            "Power",
-            "Fan",
-            "SmallData",
-            "Data",
-        ],
-    };
-    let sensors:Vec<Value>=value["sensors"].as_array().into_iter().flatten().filter(|s|{
-        s["hw"].is_string() && s["name"].is_string() && s["type"].as_str().is_some_and(|t|types.contains(&t)) && s["value"].as_f64().is_some_and(f64::is_finite)
-    }).take(200).map(|s|{
-        let ty = s["type"].as_str().unwrap_or_default();
-        json!({"hw":s["hw"],"name":s["name"],"type":ty,"unit":lhm_unit(ty),"value":rounded(s["value"].as_f64().unwrap(),2)})
-    }).collect();
-    let hardware: Vec<_> = value["hardware"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .take(200)
-        .collect();
-    let mut out = json!({"hardware":hardware,"sensors":sensors});
-    if value["collectionErrors"].is_array()
-        && !value["collectionErrors"].as_array().unwrap().is_empty()
-    {
-        out["collectionErrors"] = value["collectionErrors"].clone();
-        out["degraded"] = json!(true);
-    }
-    out
-}
-pub fn sensor_result(batch: &CounterBatch, lhm: &Value) -> Value {
-    let mut out = sanitize_lhm(lhm, LhmMode::Sensor);
+pub fn sensor_result(batch: &CounterBatch) -> Value {
     let mut zones = BTreeMap::<String, (Option<f64>, Option<f64>)>::new();
     let mut frequency = Vec::new();
     for s in &batch.samples {
@@ -618,21 +477,22 @@ pub fn sensor_result(batch: &CounterBatch, lhm: &Value) -> Value {
             _ => {}
         }
     }
-    out["sensorCount"] = json!(out["sensors"].as_array().map_or(0, Vec::len));
-    out["thermalZones"] = json!(
-        zones
+    let mut out = json!({
+        "thermalZones": zones
             .into_iter()
             .filter_map(|(zone, (temp, passive))| Some(
                 json!({"zone":zone,"tempC":temp?,"passivePct":passive})
             ))
-            .collect::<Vec<_>>()
-    );
-    out["frequency"] = json!({"cores":frequency.len(),"minPctOfMax":frequency.iter().copied().reduce(f64::min).map(|v|rounded(v,1)),"avgPctOfMax":(!frequency.is_empty()).then(||rounded(frequency.iter().sum::<f64>()/frequency.len() as f64,1))});
+            .collect::<Vec<_>>(),
+        "frequency": {
+            "cores": frequency.len(),
+            "minPctOfMax": frequency.iter().copied().reduce(f64::min).map(|v| rounded(v, 1)),
+            "avgPctOfMax": (!frequency.is_empty()).then(|| rounded(frequency.iter().sum::<f64>() / frequency.len() as f64, 1)),
+        },
+        "notice": "thermalZones 为 ACPI 热区（K 转 °C，仅保留 -50～150°C），frequency 为各逻辑核频率占最大频率的百分比（睿频可超 100%）。低频率可能来自省电空闲，须结合 CPU 负载判读。",
+    });
     if !batch.errors.is_empty() {
         out["counterErrors"] = counter_errors(batch);
     }
-    out["notice"] = json!(
-        "sensors 为 LHM 返回的温度（°C）、风扇（RPM）与电压（V），仅保留有限值，最多 200 项。thermalZones 为 ACPI 热区（K 转 °C，仅保留 -50～150°C），frequency 为各逻辑核频率占最大频率的百分比。admin 与 pawnio 只描述权限和注册项；可读项以返回的读数为准，空值为采集缺失。本工具不安装驱动。"
-    );
     out
 }

@@ -202,7 +202,8 @@ fn resolve(cwd: &Path, input: &str) -> Result<PathBuf, String> {
     }
     let normalized = normalize_path_input(input);
     let target = cwd.join(normalized);
-    let meta = std::fs::symlink_metadata(&target).map_err(|_| "目标目录无法读取。")?;
+    let meta = std::fs::symlink_metadata(&target)
+        .map_err(|err| super::walk::map_dir_metadata_err(&err))?;
     if super::walk::linked(&meta) || !meta.is_dir() {
         return Err("目标必须是目录且不能是链接或重解析点。".into());
     }
@@ -221,5 +222,20 @@ mod tests {
         assert_eq!(normalize_path_input(" d: "), "d:\\");
         assert_eq!(normalize_path_input("C:\\Windows"), "C:\\Windows");
         assert_eq!(normalize_path_input("sub\\dir"), "sub\\dir");
+    }
+
+    #[test]
+    fn resolve_distinguishes_empty_dir_and_missing_dir() {
+        let base = std::env::temp_dir().join(format!("cst-resolve-{}", uuid::Uuid::new_v4()));
+        let empty = base.join("empty_sub");
+        std::fs::create_dir_all(&empty).unwrap();
+
+        let resolved = resolve(&base, "empty_sub").unwrap();
+        assert_eq!(resolved, empty.canonicalize().unwrap());
+
+        let missing_err = resolve(&base, "does_not_exist").unwrap_err();
+        assert_eq!(missing_err, "目标目录不存在。");
+
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

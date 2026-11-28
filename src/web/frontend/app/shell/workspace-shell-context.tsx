@@ -5,6 +5,7 @@ export type WorkspaceShellState = {
 	collapsed: boolean;
 	overlay: boolean;
 	appActive: boolean;
+	lastWorkspacePath: string;
 	expandSidebar: () => void;
 	expandButtonRef: RefObject<HTMLButtonElement | null>;
 };

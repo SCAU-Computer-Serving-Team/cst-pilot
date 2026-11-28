@@ -52,8 +52,8 @@
 
 - **sys overview**：优先通过 Win32 原生接口采集内存（`GlobalMemoryStatusEx`）、内核池（`GetPerformanceInfo`）、开机时长（`GetTickCount64`）、页面文件（`K32EnumPageFilesW`）、核心数（`GetLogicalProcessorInformationEx`）与注册表机型／BIOS，CPU 总占用采用 `GetSystemTimes` 200 ms 短窗双采样。原生接口缺失单项时回退 WMI。
 - **sys proc / io 双采样**：`proc` 与 `io` 共用 `NtQuerySystemInformation(SystemProcessInformation)` 单次全量进程快照，覆盖全部系统与受保护进程，按 `(pid, create_time)` 差分防 PID 复用，仅对 `proc` 最终 Top-N 进程复用单缓冲复核创建时间后查询路径。`io` 物理盘指标走 PDH `PhysicalDisk`，与进程双采样共用约 `1.2 s` 窗口。`NtQuerySystemInformation` 不可用时 `proc` 回退 `Toolhelp32`，`io` 回退 WMI。
-- **sys gpu 聚合与双显卡核显补充**：每进程 `gpuPct` 取跨适配器最繁忙单一引擎利用率，`engines[]` 仅保留 `gpuPct > 0` 样本。专用显存仅统计大于 1 MiB 的实例。进程名映射使用 `CreateToolhelp32Snapshot`。适配器查询失败或检测到非 NVIDIA 物理显示适配器时，在 PDH `1.2 s` 窗口内并行执行 `lhm(Gpu)` 与 `nvidia-smi`；其余情况在 `nvidia` 非数组时补查 `lhm(Gpu)`（传感器可读性取决于硬件与权限，不保证双卡均有读数）。LHM 传感器统一附 `unit` 字段，采集失败写入 `lhmGpu.error`。PDH 本地化计数器路径在进程内缓存复用。
-- **sys sensor 能力边界**：零安装约束下不安装 WinRing0 或 PawnIO 内核驱动，并行读取随包 LHM 的温度、风扇、电压传感器（附 `unit`，上限 200 项）与 PDH ACPI 热区（−50～150°C）、逻辑核频率百分比（保留 >100% 睿频值）。
+- **sys gpu 聚合**：每进程 `gpuPct` 取跨适配器最繁忙单一引擎利用率，`engines[]` 仅保留 `gpuPct > 0` 样本。专用显存仅统计大于 1 MiB 的实例。进程名映射使用 `CreateToolhelp32Snapshot`。在 PDH `1.2 s` 窗口内并行执行 `nvidia-smi` 读取 NVIDIA 显卡状态。PDH 本地化计数器路径在进程内缓存复用。
+- **sys sensor 能力边界**：通过 PDH 读取 ACPI 热区（−50～150°C）与逻辑核频率百分比（保留 >100% 睿频值）。
 - **startup 禁用三态与 SCM**：采集 HKLM/HKCU 的 `Run`、`RunOnce`、`Wow6432Node\Run`、启动文件夹与自动启动服务。自启服务优先经 Win32 SCM（`EnumServicesStatusExW` 与 `QueryServiceConfigW`）枚举，失败回退 WMI。关联 `StartupApproved` 首字节奇偶判读 `disabled`（`true` / `false` / `null`），不将 `Run` 的禁用记录套给同名 `RunOnce`。超 140 字符的 `path` 截断并附 `…`。
 
 ### eventlog 与 driver

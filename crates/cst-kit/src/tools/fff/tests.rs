@@ -1538,6 +1538,69 @@ fn v1_and_v4_sol_review_regressions_cr_preservation_50kib_match_priority_and_usn
 }
 
 #[test]
+fn ffgrep_regex_line_end_anchor_matches_crlf_across_encodings_and_modes() {
+    let ws = TempWorkspace::new("crlf-anchor");
+    let guard = ws.guard();
+    ws.write(
+        "hosts-utf8.txt",
+        b"# 127.0.0.1 localhost\r\n127.0.0.1\tlocalhost\r\n127.0.0.1 localhost.localdomain\r\n",
+    );
+
+    // UTF-16LE with BOM and CRLF line endings.
+    let mut u16_bytes = vec![0xFFu8, 0xFEu8];
+    for ch in "127.0.0.1   localhost\r\nother\r\n".encode_utf16() {
+        u16_bytes.extend_from_slice(&ch.to_le_bytes());
+    }
+    ws.write("hosts-utf16.txt", &u16_bytes);
+
+    // Bare trailing CR at EOF (no LF): preserved as literal CR, matched with `\r?$`.
+    ws.write("bare-cr.txt", b"127.0.0.1 localhost\r");
+
+    let cancel = CancellationToken::new();
+    let single_path = super::normalize_path(&ws.path("hosts-utf8.txt"));
+    let single = grep_files(
+        &guard,
+        &ws.root,
+        ffgrep_in(json!({
+            "path": single_path,
+            "pattern": r"^127\.0\.0\.1\s+localhost$",
+        })),
+        &cancel,
+    )
+    .unwrap();
+    let single_matches = single["matches"].as_array().unwrap();
+    assert_eq!(single_matches.len(), 1);
+    assert_eq!(single_matches[0]["line"], 2);
+    assert_eq!(single_matches[0]["text"], "127.0.0.1\tlocalhost");
+
+    // Directory mode matches both UTF-8 CRLF and UTF-16LE CRLF files.
+    let dir_res = grep_files(
+        &guard,
+        &ws.root,
+        ffgrep_in(json!({
+            "path": ws.root_str(),
+            "pattern": r"^127\.0\.0\.1\s+localhost$",
+        })),
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(dir_res["matches"].as_array().unwrap().len(), 2);
+
+    // Optional `\r?$` also matches bare trailing CR at EOF.
+    let dir_cr_res = grep_files(
+        &guard,
+        &ws.root,
+        ffgrep_in(json!({
+            "path": ws.root_str(),
+            "pattern": r"^127\.0\.0\.1\s+localhost\r?$",
+        })),
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(dir_cr_res["matches"].as_array().unwrap().len(), 3);
+}
+
+#[test]
 fn v7_mft_slot_pool_queues_five_volumes_respects_cancel_and_evicts_idle_lru() {
     use std::sync::Arc;
     use std::sync::atomic::Ordering;

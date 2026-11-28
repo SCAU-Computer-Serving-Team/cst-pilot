@@ -1,6 +1,6 @@
 # 便携发行与构建架构
 
-本页说明共享可变字体同步、LHM 隔离采集器发布与 Rust 在线升级事务管线，并列出随包外部组件的维护约束。发行要求与红线见 [SPEC.md](SPEC.md)。
+本页说明共享可变字体同步与 Rust 在线升级事务管线，并列出过渡期装配约束。发行要求与红线见 [SPEC.md](SPEC.md)。
 
 ## 字体构建与分发
 
@@ -12,12 +12,6 @@
 | 字符集与字重 | 保留原版全部 30,926 个 Unicode 码位与 `wght 250–900` 连续字重轴，覆盖常用与生僻汉字、简繁字符及中西文符号 |
 | 双端共享托管 | 统一落盘至 `assets/fonts/`（ZIP 压缩后约 `8.6 MB`）。GPUI 桌面端直接加载该文件，`cst-server` 将 `/fonts/*` 映射至 `assets/fonts/*` 供本机浏览器读取，`agent/home/extensions/web/static/` 不重复存放字体副本 |
 | 导出与回退 | PNG 导出由本机浏览器加载内置可变字体渲染截图；离线 HTML 导出仅内嵌轻量等宽字体 `JetBrains Mono`，正文字体回退本机字体栈。罕见扩展字符与彩色 Emoji 交由系统回退链渲染 |
-
-## Rust LHM 辅助程序发布
-
-`crates/cst-kit/lhm-host/publish.ps1` 将 C# 采集源码发布为 `win-x64` 自包含 .NET 10.0.14 程序，输出可执行文件、运行时与许可证至 `lhm/host/`。中间编译产物与 NuGet 缓存写入仓库外显式指定的 `WorkDirectory`，构建期间关闭 .NET CLI 遥测与开发证书生成。
-
-辅助程序在独立加载上下文中解析上级目录 `lhm/` 中的 `LibreHardwareMonitorLib.dll` 及其依赖，由 Rust 诊断模块挂起启动并绑定 Job Object 控制。
 
 ## Rust 升级包准备
 
@@ -75,9 +69,8 @@
 | `publish-release` | 仅从环境变量 `CST_RELEASE_ADMIN_TOKEN` 读取令牌，在内存中固定归档快照、复核 SHA-256 与包内 `.rdata` 通道标记防止跨通道误发，经本地回环地址上传并在激活后复验公开清单签名与归档 `HEAD` |
 | `release` | 一键发布入口：要求可信构建证明或带外核准的 `--expected-archive-sha256` 固定归档摘要，解包前锁定哈希并对同一不可变快照完成 PE32+ `.rdata` 信任根、标准预置配置、干净树红线、双重签名与 `VerifiedPackage` 自验；指定 `--ssh-host` 时不绑定本机端口，直接经系统 OpenSSH `-W` 标准流推送内存快照并复验公网接口 |
 
-## 随包外部组件与过渡期装配
+## 过渡期装配
 
 | 组件或脚本 | 用途与维护约束 |
 |---|---|
-| `lhm/` 与 `lhm/host/` | `LibreHardwareMonitorLib.dll`（MPL-2.0）及 .NET 10 自包含隔离采集宿主。遵循零安装约束不附带 PawnIO 驱动，保留 `DiskInfoToolkit.dll` 等依赖便于后续扩展 |
 | `pack/pack.mjs`（阶段 11 前过渡） | 校验锁文件、构建 Web 前端并同步共享可变字体、执行 `checkReleaseTree` / `checkReleaseContent` 红线扫描及 `_smoke` 隔离冒烟，最后生成 ZIP 并复核 `SHA256SUMS` |

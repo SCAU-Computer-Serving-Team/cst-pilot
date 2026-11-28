@@ -1438,6 +1438,14 @@ pub fn usage(
     usage_with_filter(root, top, control, limits, &SensitivePathFilter::default())
 }
 
+pub(super) fn map_dir_metadata_err(err: &std::io::Error) -> String {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => "目标目录不存在。".into(),
+        std::io::ErrorKind::PermissionDenied => "目标目录无权限访问。".into(),
+        _ => "目标目录无法读取。".into(),
+    }
+}
+
 pub fn usage_with_filter(
     root: &Path,
     top: usize,
@@ -1445,7 +1453,7 @@ pub fn usage_with_filter(
     limits: WalkLimits,
     filter: &SensitivePathFilter,
 ) -> Result<Value, String> {
-    let meta = fs::symlink_metadata(root).map_err(|_| "目标目录无法读取。")?;
+    let meta = fs::symlink_metadata(root).map_err(|err| map_dir_metadata_err(&err))?;
     if linked(&meta) || !meta.is_dir() {
         return Err("目标必须是目录且不能是链接或重解析点。".into());
     }
@@ -1865,7 +1873,9 @@ mod win_walk {
 
     fn is_enum_eof(err: &windows::core::Error) -> bool {
         let code = err.code().0 as u32 & 0xFFFF;
-        code == ERROR_NO_MORE_FILES.0 || code == ERROR_HANDLE_EOF.0
+        code == ERROR_NO_MORE_FILES.0
+            || code == ERROR_HANDLE_EOF.0
+            || code == ERROR_FILE_NOT_FOUND.0
     }
 
     fn is_findfirst_empty(err: &windows::core::Error) -> bool {
@@ -1932,7 +1942,10 @@ mod win_walk {
             Err(DirOpenError::ReparseOrCrossVolume) => {
                 return Err("目标必须是目录且不能是链接或重解析点。".into());
             }
-            Err(DirOpenError::AccessDenied | DirOpenError::Other) => {
+            Err(DirOpenError::AccessDenied) => {
+                return Err("目标目录无权限访问。".into());
+            }
+            Err(DirOpenError::Other) => {
                 return Err("无法列出目标目录。".into());
             }
         };

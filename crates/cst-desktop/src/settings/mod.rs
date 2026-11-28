@@ -887,16 +887,9 @@ impl SettingsView {
         closed
     }
 
-    pub fn focus_primary_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        match self.category {
-            SettingsCategory::Preferences => self
-                .preferences_tab
-                .update(cx, |pt, cx| pt.focus_primary_input(window, cx)),
-            SettingsCategory::Providers => self
-                .providers_tab
-                .update(cx, |pt, cx| pt.focus_primary_input(window, cx)),
-            SettingsCategory::General | SettingsCategory::Shortcuts => false,
-        }
+    /// Settings forms are selected with arrow keys and activated via Enter rather than `Ctrl+J`.
+    pub fn focus_primary_input(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        false
     }
 }
 

@@ -1,5 +1,5 @@
 use cst_kit::diagnostics::hardware::{
-    CounterBatch, CounterSample, CounterSet, HardwareSource, LhmMode, NativeHardware, parse_nvidia,
+    CounterBatch, CounterSample, CounterSet, HardwareSource, parse_nvidia,
 };
 use cst_kit::diagnostics::win_native::{
     Control, DiagnosticSource, EventQuery, EventRead, EventVisitor, NativeError, ProcessSample,
@@ -68,9 +68,6 @@ struct Hardware {
     batches: Mutex<VecDeque<Result<CounterBatch, String>>>,
     calls: AtomicUsize,
     nvidia: Result<Option<Value>, String>,
-    lhm: Result<Value, String>,
-    lhm_calls: AtomicUsize,
-    pawnio: Result<bool, NativeError>,
 }
 impl Default for Hardware {
     fn default() -> Self {
@@ -78,9 +75,6 @@ impl Default for Hardware {
             batches: Mutex::new(VecDeque::new()),
             calls: AtomicUsize::new(0),
             nvidia: Ok(None),
-            lhm: Ok(json!({"hardware":[],"sensors":[]})),
-            lhm_calls: AtomicUsize::new(0),
-            pawnio: Ok(false),
         }
     }
 }
@@ -94,17 +88,9 @@ impl HardwareSource for Hardware {
             .pop_front()
             .unwrap_or_else(|| Ok(CounterBatch::default()))
     }
-    fn pawnio(&self) -> Result<bool, NativeError> {
-        self.pawnio.clone()
-    }
     fn nvidia(&self, control: &Control) -> Result<Option<Value>, String> {
         control.check()?;
         self.nvidia.clone()
-    }
-    fn lhm(&self, _: LhmMode, control: &Control) -> Result<Value, String> {
-        control.check()?;
-        self.lhm_calls.fetch_add(1, Ordering::SeqCst);
-        self.lhm.clone()
     }
 }
 fn sample(counter: &str, instance: &str, value: f64) -> CounterSample {
@@ -225,39 +211,7 @@ fn gpu_uses_busiest_engine_across_adapters_and_filters_one_mib_instances() {
     assert!(value.get("counterErrors").is_none());
 }
 #[test]
-fn gpu_dual_adapter_probes_lhm_in_parallel_adds_units_and_uses_error_key() {
-    let source = Source::default();
-    source.queries.lock().unwrap().insert(
-        "Win32_VideoController".into(),
-        VecDeque::from([Ok(vec![
-            json!({"Name":"NVIDIA RTX","AdapterCompatibility":"NVIDIA","PNPDeviceID":"PCI\\VEN_10DE"}),
-            json!({"Name":"AMD Radeon Graphics","AdapterCompatibility":"Advanced Micro Devices","PNPDeviceID":"PCI\\VEN_1002"}),
-        ])]),
-    );
-    let hardware = Hardware {
-        nvidia: Ok(Some(json!([{"uuid":"nv-1"}]))),
-        lhm: Ok(json!({
-            "hardware": ["AMD Radeon"],
-            "sensors": [{"hw":"AMD Radeon","name":"GPU Core","type":"Temperature","value":42.5}]
-        })),
-        ..Hardware::default()
-    };
-    let value = sys_load::gpu(&source, &hardware, 10, &ctl()).unwrap();
-    assert_eq!(hardware.lhm_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(value["lhmGpu"]["sensors"][0]["unit"], "°C");
-    assert!(value["nvidia"].is_array());
-    // When LHM fails, lhmGpu reports `error` instead of `notice`.
-    let hardware_err = Hardware {
-        nvidia: Ok(None),
-        lhm: Err("LHM 失败".into()),
-        ..Hardware::default()
-    };
-    let failed = sys_load::gpu(&Source::default(), &hardware_err, 10, &ctl()).unwrap();
-    assert_eq!(failed["lhmGpu"]["error"], "LHM 失败");
-    assert!(failed["lhmGpu"].get("notice").is_none());
-}
-#[test]
-fn gpu_retries_engine_once_but_does_not_repeat_nvidia_or_discard_lhm_errors() {
+fn gpu_retries_engine_once_and_preserves_nvidia_error() {
     let hardware = Hardware {
         batches: Mutex::new(VecDeque::from([
             Ok(CounterBatch {
@@ -267,17 +221,13 @@ fn gpu_retries_engine_once_but_does_not_repeat_nvidia_or_discard_lhm_errors() {
             Ok(CounterBatch::default()),
         ])),
         nvidia: Err("驱动无响应".into()),
-        lhm: Ok(
-            json!({"hardware":["integrated"],"sensors":[{"hw":"integrated","name":"temperature","type":"Temperature","value":44}],"collectionErrors":[{"source":"Update","message":"partial"}]}),
-        ),
         ..Hardware::default()
     };
     let value = sys_load::gpu(&Source::default(), &hardware, 10, &ctl()).unwrap();
     assert_eq!(hardware.calls.load(Ordering::SeqCst), 2);
-    assert_eq!(hardware.lhm_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(value["lhmGpu"]["sensors"][0]["value"], 44.0);
+    assert_eq!(value["nvidia"]["error"], "驱动无响应");
     assert_eq!(value["degraded"], true);
-    assert_eq!(value["collectionErrors"].as_array().unwrap().len(), 2);
+    assert_eq!(value["collectionErrors"].as_array().unwrap().len(), 1);
 }
 #[test]
 fn gpu_partial_engine_samples_do_not_retry_or_lose_memory() {
@@ -327,7 +277,7 @@ fn gpu_successful_engine_retry_keeps_first_memory_samples() {
 }
 
 #[test]
-fn gpu_memory_error_does_not_retry_and_nvidia_success_skips_lhm() {
+fn gpu_memory_error_does_not_retry() {
     let hardware = Hardware {
         batches: Mutex::new(VecDeque::from([Ok(CounterBatch {
             samples: vec![],
@@ -338,12 +288,10 @@ fn gpu_memory_error_does_not_retry_and_nvidia_success_skips_lhm() {
     };
     let value = sys_load::gpu(&Source::default(), &hardware, 10, &ctl()).unwrap();
     assert_eq!(hardware.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(hardware.lhm_calls.load(Ordering::SeqCst), 0);
-    assert!(value.get("lhmGpu").is_none());
     assert_eq!(value["degraded"], true);
 }
 #[test]
-fn sensor_filters_nonfinite_types_and_limits_readings_without_inferring_from_driver() {
+fn sensor_filters_nonfinite_thermal_zones_and_computes_frequency_stats() {
     let batch = CounterBatch {
         samples: vec![
             sample("thermal", "a", 303.15),
@@ -358,65 +306,46 @@ fn sensor_filters_nonfinite_types_and_limits_readings_without_inferring_from_dri
         ],
         errors: vec![],
     };
-    let mut sensors: Vec<_> = (0..250)
-        .map(|i| json!({"hw":"CPU","name":format!("T{i}"),"type":"Temperature","value":51.123}))
-        .collect();
-    sensors.insert(
-        0,
-        json!({"hw":"CPU","name":"N","type":"Voltage","value":null}),
-    );
-    sensors.insert(0, json!({"hw":"CPU","name":"N","type":"Load","value":1}));
     let hardware = Hardware {
         batches: Mutex::new(VecDeque::from([Ok(batch)])),
-        lhm: Ok(json!({"hardware":["CPU"],"sensors":sensors})),
-        pawnio: Ok(false),
         ..Hardware::default()
     };
-    let value = sys_load::sensor(&Source::default(), &hardware, &ctl()).unwrap();
-    assert_eq!(value["pawnio"], false);
-    assert_eq!(value["admin"], false);
-    assert_eq!(value["sensorCount"], 200);
-    assert_eq!(value["sensors"][0]["value"], 51.12);
+    let value = sys_load::sensor(&hardware, &ctl()).unwrap();
     assert_eq!(value["thermalZones"].as_array().unwrap().len(), 1);
     assert_eq!(value["thermalZones"][0]["tempC"], 30.0);
+    assert_eq!(value["thermalZones"][0]["passivePct"], 30.0);
     assert_eq!(value["frequency"]["cores"], 2);
     assert_eq!(value["frequency"]["avgPctOfMax"], 90.0);
     assert_eq!(value["frequency"]["minPctOfMax"], 55.0);
+    assert!(value.get("counterErrors").is_none());
+    assert!(value.get("degraded").is_none());
 }
 #[test]
-fn missing_lhm_keeps_counter_data_and_pawnio_error_is_not_reported_as_absent() {
+fn sensor_retains_partial_counter_data_when_one_counter_fails() {
     let hardware = Hardware {
-        lhm: Err("DLL 缺失".into()),
-        pawnio: Err(err("PawnIO")),
         batches: Mutex::new(VecDeque::from([Ok(CounterBatch {
             samples: vec![sample("thermal", "acpi", 300.15)],
             errors: vec![err("frequency")],
         })])),
         ..Hardware::default()
     };
-    let value = sys_load::sensor(&Source::default(), &hardware, &ctl()).unwrap();
-    assert!(value["pawnio"].is_null());
+    let value = sys_load::sensor(&hardware, &ctl()).unwrap();
     assert_eq!(value["thermalZones"][0]["tempC"], 27.0);
     assert_eq!(value["frequency"]["cores"], 0);
     assert!(value["frequency"]["minPctOfMax"].is_null());
-    assert_eq!(value["collectionErrors"].as_array().unwrap().len(), 3);
+    assert_eq!(value["collectionErrors"].as_array().unwrap().len(), 1);
     assert_eq!(value["degraded"], true);
 }
 #[test]
-fn sensor_retains_lhm_partial_failures_alongside_counter_errors() {
+fn sensor_errors_when_all_counters_fail() {
     let hardware = Hardware {
-        lhm: Ok(
-            json!({"hardware":["CPU"],"sensors":[],"collectionErrors":[{"source":"CPU","message":"update error"}]}),
-        ),
         batches: Mutex::new(VecDeque::from([Ok(CounterBatch {
             samples: vec![],
-            errors: vec![err("thermal")],
+            errors: vec![err("thermal"), err("frequency")],
         })])),
         ..Hardware::default()
     };
-    let value = sys_load::sensor(&Source::default(), &hardware, &ctl()).unwrap();
-    assert_eq!(value["collectionErrors"].as_array().unwrap().len(), 2);
-    assert_eq!(value["degraded"], true);
+    assert!(sys_load::sensor(&hardware, &ctl()).is_err());
 }
 #[test]
 fn nvidia_csv_retains_multiple_cards_and_unavailable_numeric_values() {
@@ -443,12 +372,6 @@ fn all_sys_scopes_are_registered_and_cancel_before_collection() {
         );
         assert_eq!(hardware.calls.load(Ordering::SeqCst), 0);
     }
-    assert!(
-        NativeHardware::new(None)
-            .lhm(LhmMode::Sensor, &ctl())
-            .unwrap_err()
-            .contains("未配置")
-    );
 }
 
 #[tokio::test]
@@ -479,17 +402,4 @@ async fn dropped_diagnostic_request_cancels_worker_without_cancelling_parent() {
             .unwrap()
     );
     assert!(!parent.is_cancelled());
-}
-
-#[cfg(windows)]
-#[test]
-#[ignore = "由 lhm-host/test.ps1 构建模拟 DLL 后显式执行"]
-fn lhm_host_fixture_is_loaded_through_real_job_object() {
-    let root = std::env::var_os("CST_TEST_LHM_ROOT").expect("fixture root");
-    let hardware = NativeHardware::new(Some(root.into()));
-    let sensor = hardware.lhm(LhmMode::Sensor, &ctl()).unwrap();
-    assert_eq!(sensor["sensors"].as_array().unwrap().len(), 200);
-    assert_eq!(sensor["sensors"][0]["type"], "Temperature");
-    let gpu = hardware.lhm(LhmMode::Gpu, &ctl()).unwrap();
-    assert_eq!(gpu["sensors"][0]["type"], "Load");
 }

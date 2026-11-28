@@ -155,7 +155,6 @@ fn files() -> BTreeMap<String, Vec<u8>> {
         ),
         ("LICENSE".into(), b"MIT".to_vec()),
         ("THIRD-PARTY-NOTICES.md".into(), b"license notices".to_vec()),
-        ("app/licenses/MPL-2.0.txt".into(), b"MPL-2.0".to_vec()),
         ("app/licenses/ntfs-ng-LICENSE.txt".into(), b"MIT".to_vec()),
         ("app/licenses/pi-LICENSE.txt".into(), b"MIT".to_vec()),
         (

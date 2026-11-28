@@ -3,11 +3,20 @@ import { Settings as SettingsIcon } from "lucide-react";
 import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
 import { useGlobalEvents } from "../data/web-state";
-import { querySettingsRouteStops, SettingsFeedback, SettingsLink } from "../settings/settings-frame";
+import {
+	enterSettingsInputEditMode,
+	focusSettingsStop,
+	isEditableSettingsInput,
+	querySettingsRouteStops,
+	SettingsFeedback,
+	SettingsLink,
+} from "../settings/settings-frame";
 import { invalidateSetting, preloadSettings, settingsPaths } from "../settings/settings-resource-cache";
+import { hasActiveBlockingModal, hasActiveBlockingPopover } from "../shell/input-shortcuts";
 import { usePointerMutex } from "../shell/kbd-focus";
 import { resolveToolbarNavKey } from "../shell/keyboard-navigation";
-import { SidebarHeaderToggle } from "../shell/workspace-shell-context";
+import { hasOpenDismissiblePanel } from "../shell/panel-dismiss";
+import { SidebarHeaderToggle, useWorkspaceShell } from "../shell/workspace-shell-context";
 
 const tabs = [
 	{ to: "/settings/general", label: "常规" },
@@ -15,15 +24,16 @@ const tabs = [
 	{ to: "/settings/models", label: "模型偏好" },
 	{ to: "/settings/shortcuts", label: "快捷键" },
 ];
-const NON_TEXT_INPUT_TYPES = new Set(["checkbox", "radio", "button", "submit", "reset", "range", "color", "file"]);
+const ROW_SIBLING_CONTAINER_SELECTOR =
+	".settings-flat-row, .settings-custom-field, .settings-custom-table-row, .settings-section-actions, .settings-custom-actions, .settings-danger-zone, .settings-custom-remove";
 
 export default function Settings() {
 	const { pathname } = useLocation();
 	const navigate = useNavigate();
+	const shell = useWorkspaceShell();
 	const cleanPath = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
-	const activePath = ["/settings/add", "/settings/provider", "/settings/custom"].includes(cleanPath)
-		? "/settings"
-		: cleanPath;
+	const isSubpage = ["/settings/add", "/settings/provider", "/settings/custom"].includes(cleanPath);
+	const activePath = isSubpage ? "/settings" : cleanPath;
 	const index = tabs.findIndex((tab) => tab.to === activePath);
 	const tabStopIdx = index >= 0 ? index : 1;
 	const [navigation, setNavigation] = useState({ pathname, index, direction: 0 });
@@ -49,7 +59,7 @@ export default function Settings() {
 			routeRef.current?.querySelector<HTMLElement>(".settings-shortcuts-pane");
 		if (!first) return false;
 		setNavKbdActive(false);
-		first.focus();
+		focusSettingsStop(first);
 		return true;
 	}, []);
 
@@ -112,6 +122,59 @@ export default function Settings() {
 	}
 
 	useEffect(() => {
+		function onRouteKeyDownCapture(event: KeyboardEvent) {
+			const routeEl = routeRef.current;
+			if (!routeEl || event.isComposing || event.keyCode === 229) return;
+			const active = document.activeElement as HTMLElement | null;
+			if (!active || !routeEl.contains(active)) return;
+			if (active.closest('[role="dialog"], [data-slot="popover"]')) return;
+			if (!isEditableSettingsInput(active)) return;
+
+			const isNavSelected = active.dataset.kbdNav === "true";
+			const noMods = !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
+
+			if (!isNavSelected) {
+				if (
+					event.key === "Escape" &&
+					noMods &&
+					!event.repeat &&
+					!hasOpenDismissiblePanel() &&
+					!hasActiveBlockingModal(document) &&
+					!hasActiveBlockingPopover(document) &&
+					!document.querySelector(".palette-scrim, .standby-scrim")
+				) {
+					event.preventDefault();
+					event.stopPropagation();
+					event.stopImmediatePropagation();
+					active.dataset.kbdNav = "true";
+				}
+				return;
+			}
+
+			// 表单输入框处于键盘选中态：Enter 进入输入态，方向键继续移动，Esc 放行给页面返回，拦截所有编辑与快捷键改动。
+			if (event.key === "Enter" && noMods) {
+				event.preventDefault();
+				event.stopPropagation();
+				event.stopImmediatePropagation();
+				if (!event.repeat) enterSettingsInputEditMode(active);
+				return;
+			}
+			const isEditShortcut =
+				(event.ctrlKey || event.metaKey) &&
+				!event.altKey &&
+				["v", "x", "z", "y", "backspace", "delete"].includes(event.key.toLowerCase());
+			if (
+				isEditShortcut ||
+				(!event.ctrlKey &&
+					!event.altKey &&
+					!event.metaKey &&
+					(event.key.length === 1 || event.key === "Backspace" || event.key === "Delete"))
+			) {
+				event.preventDefault();
+				event.stopPropagation();
+			}
+		}
+
 		function onRouteKeyDown(event: KeyboardEvent) {
 			const routeEl = routeRef.current;
 			if (
@@ -119,7 +182,6 @@ export default function Settings() {
 				event.defaultPrevented ||
 				event.isComposing ||
 				event.keyCode === 229 ||
-				(event.key !== "ArrowUp" && event.key !== "ArrowDown") ||
 				event.altKey ||
 				event.ctrlKey ||
 				event.metaKey ||
@@ -127,21 +189,19 @@ export default function Settings() {
 			) {
 				return;
 			}
+			const isVertical = event.key === "ArrowUp" || event.key === "ArrowDown";
+			const isHorizontal = event.key === "ArrowLeft" || event.key === "ArrowRight";
+			if (!isVertical && !isHorizontal) return;
+
 			const active = document.activeElement as HTMLElement | null;
 			if (!active || !routeEl.contains(active)) return;
 			if (active.closest('[role="dialog"], [data-slot="popover"]')) return;
 			if (active.tagName === "TEXTAREA" || active.tagName === "SELECT") return;
-			if (active instanceof HTMLInputElement && !NON_TEXT_INPUT_TYPES.has(active.type)) {
-				if (event.key === "ArrowUp") {
-					if ((active.selectionStart ?? 0) !== 0 || (active.selectionEnd ?? 0) !== 0) return;
-				} else {
-					const end = active.value.length;
-					if ((active.selectionStart ?? 0) !== end || (active.selectionEnd ?? 0) !== end) return;
-				}
-			}
+			if (isEditableSettingsInput(active) && active.dataset.kbdNav !== "true") return;
+
 			const isShortcutsPane = active.classList.contains("settings-shortcuts-pane");
 			if (isShortcutsPane) {
-				if (event.key === "ArrowDown") return;
+				if (event.key !== "ArrowUp") return;
 				const scroller = active.closest<HTMLElement>(".settings-scroll");
 				if (scroller && scroller.scrollTop > 0) return;
 				const currentTab = navRef.current?.querySelector<HTMLElement>(
@@ -154,7 +214,22 @@ export default function Settings() {
 				}
 				return;
 			}
+
 			const stopEl = active.closest<HTMLElement>('[role="option"]') ?? active;
+			if (isHorizontal) {
+				const rowContainer = stopEl.closest<HTMLElement>(ROW_SIBLING_CONTAINER_SELECTOR);
+				if (!rowContainer) return;
+				const rowStops = querySettingsRouteStops(rowContainer);
+				const rowIdx = rowStops.indexOf(stopEl);
+				if (rowIdx < 0) return;
+				const next = event.key === "ArrowLeft" ? rowStops[rowIdx - 1] : rowStops[rowIdx + 1];
+				if (next) {
+					event.preventDefault();
+					focusSettingsStop(next);
+				}
+				return;
+			}
+
 			const focusables = querySettingsRouteStops(routeEl);
 			const idx = focusables.indexOf(stopEl);
 			if (idx < 0) return;
@@ -170,16 +245,92 @@ export default function Settings() {
 					}
 				} else {
 					event.preventDefault();
-					focusables[idx - 1]?.focus();
+					focusSettingsStop(focusables[idx - 1]);
 				}
 			} else if (idx + 1 < focusables.length) {
 				event.preventDefault();
-				focusables[idx + 1]?.focus();
+				focusSettingsStop(focusables[idx + 1]);
 			}
 		}
+
+		function onRoutePointerDownCapture(event: PointerEvent) {
+			const routeEl = routeRef.current;
+			const target = event.target instanceof Element ? event.target : null;
+			if (!routeEl || !target || !routeEl.contains(target)) return;
+			if (isEditableSettingsInput(target)) {
+				delete target.dataset.kbdNav;
+			}
+		}
+
+		function onRouteFocusOut(event: FocusEvent) {
+			const target = event.target instanceof Element ? event.target : null;
+			if (isEditableSettingsInput(target)) {
+				delete target.dataset.kbdNav;
+			}
+		}
+
+		function onRouteBlockBrowseMutation(event: Event) {
+			const routeEl = routeRef.current;
+			const target = event.target instanceof Element ? event.target : null;
+			if (!routeEl || !target || !routeEl.contains(target)) return;
+			if (isEditableSettingsInput(target) && target.dataset.kbdNav === "true") {
+				event.preventDefault();
+			}
+		}
+
+		window.addEventListener("keydown", onRouteKeyDownCapture, true);
 		window.addEventListener("keydown", onRouteKeyDown);
-		return () => window.removeEventListener("keydown", onRouteKeyDown);
+		window.addEventListener("beforeinput", onRouteBlockBrowseMutation, true);
+		window.addEventListener("paste", onRouteBlockBrowseMutation, true);
+		window.addEventListener("cut", onRouteBlockBrowseMutation, true);
+		window.addEventListener("drop", onRouteBlockBrowseMutation, true);
+		window.addEventListener("pointerdown", onRoutePointerDownCapture, true);
+		window.addEventListener("focusout", onRouteFocusOut, true);
+		return () => {
+			window.removeEventListener("keydown", onRouteKeyDownCapture, true);
+			window.removeEventListener("keydown", onRouteKeyDown);
+			window.removeEventListener("beforeinput", onRouteBlockBrowseMutation, true);
+			window.removeEventListener("paste", onRouteBlockBrowseMutation, true);
+			window.removeEventListener("cut", onRouteBlockBrowseMutation, true);
+			window.removeEventListener("drop", onRouteBlockBrowseMutation, true);
+			window.removeEventListener("pointerdown", onRoutePointerDownCapture, true);
+			window.removeEventListener("focusout", onRouteFocusOut, true);
+		};
 	}, []);
+
+	// 顶层设置页在非输入态且无弹层时按 Esc 返回进入设置前的页面（子页由 SettingsHeading 返回 /settings）。
+	useEffect(() => {
+		if (isSubpage || shell?.appActive || shell?.overlay) return;
+		const onTopLevelEscape = (event: KeyboardEvent) => {
+			if (
+				event.key !== "Escape" ||
+				event.defaultPrevented ||
+				event.isComposing ||
+				event.keyCode === 229 ||
+				event.altKey ||
+				event.ctrlKey ||
+				event.metaKey ||
+				event.shiftKey ||
+				event.repeat ||
+				hasOpenDismissiblePanel() ||
+				hasActiveBlockingModal(document) ||
+				hasActiveBlockingPopover(document) ||
+				document.querySelector(
+					'.palette-scrim, .standby-scrim, [role="dialog"], [role="alertdialog"], [role="menu"]',
+				)
+			) {
+				return;
+			}
+			const active = document.activeElement as HTMLElement | null;
+			const isBrowseInput = isEditableSettingsInput(active) && active.dataset.kbdNav === "true";
+			if (isEditableSettingsInput(active) && !isBrowseInput) return;
+			event.preventDefault();
+			if (isBrowseInput) event.stopPropagation();
+			void navigate(shell?.lastWorkspacePath ?? "/", { viewTransition: true });
+		};
+		window.addEventListener("keydown", onTopLevelEscape, true);
+		return () => window.removeEventListener("keydown", onTopLevelEscape, true);
+	}, [isSubpage, navigate, shell?.appActive, shell?.lastWorkspacePath, shell?.overlay]);
 
 	useEffect(() => {
 		void preloadSettings();
