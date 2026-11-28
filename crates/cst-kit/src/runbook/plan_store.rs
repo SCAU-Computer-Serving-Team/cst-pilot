@@ -99,6 +99,14 @@ impl RunbookStore {
             if let Some(plan) = &previous
                 && Some(plan.version) != input.base_version
             {
+                if let Some(requested) = input.base_version
+                    && requested > plan.version
+                {
+                    return Err(format!(
+                        "方案版本 {requested} 不存在，当前最新版本为 {}。",
+                        plan.version
+                    ));
+                }
                 return Err(format!(
                     "方案已有新版本 {}，请核对最新命令后再修订。",
                     plan.version
@@ -197,6 +205,12 @@ impl RunbookStore {
             move |plan_storage, plans_rel, root_storage, cancel| {
                 let mut plan = if require_latest {
                     let latest_plan = latest(plan_storage, plans_rel, &runbook_id, cancel)?;
+                    if version > latest_plan.version {
+                        return Err(format!(
+                            "方案版本 {version} 不存在，当前最新版本为 {}。",
+                            latest_plan.version
+                        ));
+                    }
                     if latest_plan.version != version {
                         return Err(format!(
                             "方案已有新版本 {}，请核对后导出最新版本。",
@@ -474,4 +488,109 @@ fn plan_value(plan: &Plan) -> Result<Value, String> {
     let mut value = serde_json::to_value(plan).map_err(|_| "方案结果无法编码。")?;
     value["items"] = json!(plan.commands.len());
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runbook::model::{Level, RunbookItem, Shell};
+
+    #[tokio::test]
+    async fn export_and_revise_distinguish_nonexistent_version_from_stale_version() {
+        let root = std::env::temp_dir().join(format!("cst-runbook-ver-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = RunbookStore::new(&root).unwrap();
+        let cancel = CancellationToken::new();
+
+        let created = store
+            .plan(
+                PlanInput {
+                    title: "版本测试".into(),
+                    level: Level::Safe,
+                    items: vec![RunbookItem {
+                        shell: Shell::Powershell,
+                        admin: false,
+                        summary: "查看版本".into(),
+                        command: "Write-Output ok".into(),
+                    }],
+                    runbook_id: None,
+                    base_version: None,
+                    date: Some("2026-11-29".into()),
+                    export_txt: false,
+                },
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        let id = created["runbook"]["runbookId"].as_str().unwrap().to_owned();
+
+        let export_future = store
+            .deliver(
+                DeliverInput {
+                    runbook_id: id.clone(),
+                    version: 9,
+                },
+                cancel.clone(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(export_future, "方案版本 9 不存在，当前最新版本为 1。");
+
+        let revise_future = store
+            .plan(
+                PlanInput {
+                    title: "版本测试".into(),
+                    level: Level::Safe,
+                    items: vec![RunbookItem {
+                        shell: Shell::Powershell,
+                        admin: false,
+                        summary: "查看版本".into(),
+                        command: "Write-Output v2".into(),
+                    }],
+                    runbook_id: Some(id.clone()),
+                    base_version: Some(9),
+                    date: None,
+                    export_txt: false,
+                },
+                cancel.clone(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(revise_future, "方案版本 9 不存在，当前最新版本为 1。");
+
+        // Advance to v2, then exporting stale v1 still reports newer version available.
+        store
+            .plan(
+                PlanInput {
+                    title: "版本测试".into(),
+                    level: Level::Safe,
+                    items: vec![RunbookItem {
+                        shell: Shell::Powershell,
+                        admin: false,
+                        summary: "查看版本".into(),
+                        command: "Write-Output v2".into(),
+                    }],
+                    runbook_id: Some(id.clone()),
+                    base_version: Some(1),
+                    date: None,
+                    export_txt: false,
+                },
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        let export_stale = store
+            .deliver(
+                DeliverInput {
+                    runbook_id: id,
+                    version: 1,
+                },
+                cancel,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(export_stale, "方案已有新版本 2，请核对后导出最新版本。");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -1,7 +1,4 @@
-import { join } from "node:path";
-import { COUNTER_HELPERS, psString } from "./pwsh-data.ts";
-import { ROOT_DIR } from "./runtime.ts";
-export const LHM_DLL = join(ROOT_DIR, "lhm", "LibreHardwareMonitorLib.dll");
+import { COUNTER_HELPERS } from "./pwsh-data.ts";
 
 export const buildProcessCommand = (topN: number) => `
 $ErrorActionPreference = 'SilentlyContinue'
@@ -104,42 +101,6 @@ $byMem = @($mem | Where-Object { $_.CookedValue -gt 1MB } | ForEach-Object {
 ConvertTo-Json @{ engineSamples = @($eng).Count; adapters = $ad; byGpuPct = $byPct; byDedicatedMB = $byMem; counterErrors = @{ engine = $engErr; memory = $memErr } } -Depth 6
 `;
 
-export const LHM_GPU_CMD = `
-$ErrorActionPreference = 'Stop'
-try { Add-Type -Path ${psString(LHM_DLL)} } catch { ConvertTo-Json @{ error = ('LHM DLL 加载失败: ' + $_.Exception.Message) } -Depth 2; exit }
-$c = New-Object LibreHardwareMonitor.Hardware.Computer
-$c.IsCpuEnabled = $false
-$c.IsGpuEnabled = $true
-$c.IsMemoryEnabled = $false
-$c.IsMotherboardEnabled = $false
-$c.IsStorageEnabled = $false
-$c.IsControllerEnabled = $false
-$c.IsPsuEnabled = $false
-$c.IsBatteryEnabled = $false
-try { $c.Open() } catch { ConvertTo-Json @{ error = ('LHM Open 失败: ' + $_.Exception.Message) } -Depth 2; exit }
-$sensors = @()
-$hwSeen = @()
-foreach ($hw in $c.Hardware) {
-  try { $hw.Update() } catch {}
-  if ("$($hw.HardwareType)" -like 'Gpu*') { $hwSeen += $hw.Name }
-  $all = @($hw.Sensors)
-  foreach ($sub in $hw.SubHardware) { try { $sub.Update() } catch {}; $all += @($sub.Sensors) }
-  foreach ($s in $all) {
-    $t = "$($s.SensorType)"
-    if ($t -in 'Temperature','Load','Clock','Power','Fan','SmallData','Data' -and $null -ne $s.Value -and -not [double]::IsNaN([double]$s.Value) -and -not [double]::IsInfinity([double]$s.Value)) {
-      $sensors += [pscustomobject]@{
-        hw    = $hw.Name
-        name  = $s.Name
-        type  = $t
-        value = [math]::Round($s.Value, 2)
-      }
-    }
-  }
-}
-$c.Close()
-ConvertTo-Json @{ hardware = $hwSeen; sensors = $sensors } -Depth 3
-`;
-
 export const buildIoCommand = (topN: number) => `
 $ErrorActionPreference = 'SilentlyContinue'
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
@@ -178,42 +139,6 @@ ConvertTo-Json @{ intervalSec = [math]::Round($iv, 2); disks = $disks; byIo = $b
 export const SENSOR_CMD = `
 ${COUNTER_HELPERS}
 $ErrorActionPreference = 'Stop'
-$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-$pawnio = Test-Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\PawnIO'
-try { Add-Type -Path ${psString(LHM_DLL)} } catch { ConvertTo-Json @{ error = ('LHM DLL 加载失败: ' + $_.Exception.Message) } -Depth 2; exit }
-$c = New-Object LibreHardwareMonitor.Hardware.Computer
-$c.IsCpuEnabled = $true
-$c.IsGpuEnabled = $true
-$c.IsMotherboardEnabled = $true
-$c.IsMemoryEnabled = $false
-$c.IsStorageEnabled = $false
-$c.IsControllerEnabled = $false
-$c.IsPsuEnabled = $false
-$c.IsBatteryEnabled = $false
-try { $c.Open() } catch { ConvertTo-Json @{ error = ('LHM Open 失败: ' + $_.Exception.Message) } -Depth 2; exit }
-$sensors = @()
-$hwSeen = @()
-foreach ($hw in $c.Hardware) {
-  try { $hw.Update() } catch {}
-  $hwSeen += $hw.Name
-  $all = @($hw.Sensors)
-  foreach ($sub in $hw.SubHardware) { try { $sub.Update() } catch {}; $all += @($sub.Sensors) }
-  foreach ($s in $all) {
-    $t = "$($s.SensorType)"
-    if ($t -in 'Temperature','Fan','Voltage' -and $null -ne $s.Value -and -not [double]::IsNaN([double]$s.Value) -and -not [double]::IsInfinity([double]$s.Value)) {
-      $sensors += [pscustomobject]@{
-        hw    = $hw.Name
-        name  = $s.Name
-        type  = $t
-        value = [math]::Round($s.Value, 2)
-      }
-    }
-    if ($sensors.Count -ge 200) { break }
-  }
-  if ($sensors.Count -ge 200) { break }
-}
-$c.Close()
-
 # 热区（免管理员）：温度 K→°C，被动降热百分比
 $zoneErr = $null; $freqErr = $null
 $zones = @()
@@ -248,7 +173,7 @@ try {
   }
 } catch { $freqErr = $_.Exception.Message }
 
-ConvertTo-Json @{ admin = $isAdmin; pawnio = [bool]$pawnio; hardware = $hwSeen; sensors = $sensors; thermalZones = $zones; frequency = @{ cores = $fCores; minPctOfMax = $fMin; avgPctOfMax = $fAvg }; counterErrors = @{ thermal = $zoneErr; frequency = $freqErr } } -Depth 4
+ConvertTo-Json @{ thermalZones = $zones; frequency = @{ cores = $fCores; minPctOfMax = $fMin; avgPctOfMax = $fAvg }; counterErrors = @{ thermal = $zoneErr; frequency = $freqErr } } -Depth 4
 `;
 
 export const OVERVIEW_CMD = `

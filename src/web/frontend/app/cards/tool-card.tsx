@@ -340,13 +340,18 @@ function CollapsedToolGroup({
 	results,
 	live,
 	format,
+	forceOpen = false,
 }: {
 	calls: Call[];
 	results: Map<string, Message>;
 	live?: boolean;
 	format?: TranscriptFormat;
+	forceOpen?: boolean;
 }) {
-	const [open, setOpen] = useState(format === "png");
+	const [open, setOpen] = useState(format === "png" || forceOpen);
+	useEffect(() => {
+		if (forceOpen) setOpen(true);
+	}, [forceOpen]);
 	const entries = calls.map((call) => {
 		const result = results.get(call.id);
 		return { call, result, view: result ? mapTool(call, result) : undefined };
@@ -402,16 +407,18 @@ export const ToolGroup = memo(
 		results,
 		live,
 		format,
+		locateToolCallId,
 	}: {
 		calls: Call[];
 		results: Map<string, Message>;
 		live?: boolean;
 		format?: TranscriptFormat;
+		locateToolCallId?: string;
 	}) {
 		return (
 			<>
 				{splitToolCalls(calls, results).map((segment, index) =>
-					segment.kind === "standalone" ? (
+					segment.kind === "standalone" || segment.calls.length === 1 ? (
 						<ToolCard
 							key={`${index}-${segment.calls[0].id}`}
 							call={segment.calls[0]}
@@ -426,6 +433,7 @@ export const ToolGroup = memo(
 							results={results}
 							live={live}
 							format={format}
+							forceOpen={Boolean(locateToolCallId && segment.calls.some((call) => call.id === locateToolCallId))}
 						/>
 					),
 				)}
@@ -436,6 +444,7 @@ export const ToolGroup = memo(
 		prev.results === next.results &&
 		prev.live === next.live &&
 		prev.format === next.format &&
+		prev.locateToolCallId === next.locateToolCallId &&
 		prev.calls.length === next.calls.length &&
 		prev.calls.every((call, index) => call === next.calls[index]),
 );

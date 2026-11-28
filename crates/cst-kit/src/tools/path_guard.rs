@@ -264,7 +264,7 @@ impl PathGuardSession {
             return Err("不支持检索 UNC 网络共享或网络映射盘。".into());
         }
         if has_git_component(path) {
-            return Err(denied());
+            return Err(git_search_excluded());
         }
         self.verify_requested(path)?;
         reject_symlink_ancestors(path)?;
@@ -288,7 +288,7 @@ impl PathGuardSession {
                 return Err("不支持检索 UNC 网络共享或网络映射盘。".into());
             }
             if has_git_component(&resolved) {
-                return Err(denied());
+                return Err(git_search_excluded());
             }
             self.verify_resolved_strict(&resolved, meta)?;
             let (vol_serial, index64) = meta.legacy_id.unwrap_or((0, 0));
@@ -337,7 +337,7 @@ impl PathGuardSession {
             }
             let (resolved, meta) = inspect_path(path).map_err(|_| "目标路径无法读取。")?;
             if has_git_component(&resolved) {
-                return Err(denied());
+                return Err(git_search_excluded());
             }
             self.verify_resolved_strict(&resolved, meta)?;
             Ok(VerifiedSearchEntry {
@@ -610,7 +610,7 @@ impl PathGuardSession {
         self.record_check();
         let path = path.as_ref();
         self.verify_requested(path)?;
-        let file = open_read_handle(path).map_err(|_| "目标文件无法打开。")?;
+        let file = open_read_handle(path).map_err(|err| classify_open_file_error(path, &err))?;
         let (resolved, meta) = inspect_opened_file(&file, path).map_err(|_| denied())?;
         if meta.unhydrated {
             return Err("目标文件无法打开。".into());
@@ -1293,6 +1293,26 @@ fn denied() -> String {
     "权限拒绝：禁止读取或枚举凭据文件与运行态目录。".into()
 }
 
+fn git_search_excluded() -> String {
+    "目标路径位于 .git 目录内，不在文件检索范围内。".into()
+}
+
+fn classify_open_file_error(path: &Path, err: &io::Error) -> String {
+    if err.kind() == io::ErrorKind::NotFound {
+        return "目标文件不存在。".into();
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && !meta.file_type().is_symlink()
+        && meta.is_dir()
+    {
+        return "目标路径不是普通文件。".into();
+    }
+    if err.kind() == io::ErrorKind::PermissionDenied {
+        return "目标文件无权限访问。".into();
+    }
+    "目标文件无法打开。".into()
+}
+
 pub(crate) fn path_key(path: &Path) -> String {
     let value = path.to_string_lossy();
     #[cfg(windows)]
@@ -1516,5 +1536,39 @@ mod tests {
         assert!(reject_unsafe_windows_path(Path::new(r"\\?\UNC\.\pipe\demo")).is_err());
         assert!(reject_unsafe_windows_path(Path::new(r"\\?\UNC\?\GLOBALROOT\demo")).is_err());
         assert!(reject_unsafe_windows_path(Path::new(r"\\?\UNC\fileserver\share\a.log")).is_ok());
+    }
+
+    #[test]
+    fn open_file_distinguishes_missing_and_directory_and_git_search_uses_specific_message() {
+        let root = std::env::temp_dir().join(format!("cst-guard-msg-{}", uuid::Uuid::new_v4()));
+        let sub_dir = root.join("sub");
+        let git_dir = root.join(".git");
+        let state_dir = root.join(".state");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        std::fs::create_dir_all(&git_dir).unwrap();
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::write(git_dir.join("ORIG_HEAD"), b"0000\n").unwrap();
+
+        let guard = PathGuard::new(&root).unwrap();
+        let session = guard.session();
+
+        let missing_err = session.open_file(root.join("missing.txt")).unwrap_err();
+        assert_eq!(missing_err, "目标文件不存在。");
+
+        let dir_err = session.open_file(&sub_dir).unwrap_err();
+        assert_eq!(dir_err, "目标路径不是普通文件。");
+
+        let git_err = session
+            .verify_search_root(&git_dir.join("ORIG_HEAD"))
+            .unwrap_err();
+        assert_eq!(git_err, "目标路径位于 .git 目录内，不在文件检索范围内。");
+
+        let state_err = session.verify_search_root(&state_dir).unwrap_err();
+        assert_eq!(
+            state_err,
+            "权限拒绝：禁止读取或枚举凭据文件与运行态目录。"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

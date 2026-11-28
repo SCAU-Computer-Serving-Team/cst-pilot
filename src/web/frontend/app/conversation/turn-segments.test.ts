@@ -23,7 +23,7 @@ const empty = new Map<string, Map<string, Message>>();
 const partsOf = (content: ContentPart[]): TurnPart[] =>
 	splitTurn([{ ...entry, message: { ...entry.message, content } }]).process;
 
-test("特殊工具两侧过程分开，正文归属保持规格", () => {
+test("特殊工具两侧过程分开，中间正文常驻外显不被工具段折叠", () => {
 	const split = splitTurn([entry]);
 	assert.equal(split.finalText, "最终正文");
 	const segments = turnSegments(split.process);
@@ -32,8 +32,12 @@ test("特殊工具两侧过程分开，正文归属保持规格", () => {
 		["process", "visible", "process"],
 	);
 	assert.deepEqual(
+		segments[1]?.parts.map((part) => part.part.kind),
+		["special", "text"],
+	);
+	assert.deepEqual(
 		segments[2]?.parts.map((part) => part.part.kind),
-		["text", "tools"],
+		["tools"],
 	);
 });
 
@@ -103,7 +107,7 @@ for (const [name, args] of [
 	["bitlocker", { scope: "unlock" }],
 	["bitlocker", { scope: "decrypt" }],
 ] as const) {
-	test(`${name} ${"scope" in args ? args.scope : ""}：独立呈现，后续思考与正文不显示零次工具调用`, () => {
+	test(`${name} ${"scope" in args ? args.scope : ""}：独立呈现，中间正文外显，后续思考不显示零次工具调用`, () => {
 		const content: ContentPart[] = [
 			{ type: "toolCall", name, id: "special-1", arguments: args },
 			{ type: "thinking", thinking: "保留工具之后的思考" },
@@ -120,9 +124,13 @@ for (const [name, args] of [
 			["process", "visible", "process", "visible", "process"],
 		);
 		assert.equal(segments[0]?.key, "process-start");
+		assert.deepEqual(
+			segments[3]?.parts.map((part) => part.part.kind),
+			["special", "text"],
+		);
 		for (const live of [true, false]) {
 			assert.equal(processSegmentLabel(segments[2]!.parts, empty, live), "思考过程");
-			assert.equal(processSegmentLabel(segments[4]!.parts, empty, live), "处理过程");
+			assert.equal(processSegmentLabel(segments[4]!.parts, empty, live), undefined);
 		}
 	});
 }

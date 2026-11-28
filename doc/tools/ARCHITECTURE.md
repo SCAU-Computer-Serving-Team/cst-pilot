@@ -14,7 +14,6 @@ flowchart LR
     Kit --> BitLocker["bitlocker/\nZeroizing 密码 + PacketPrivacy WMI + 同卷锁"]
 
     Diag --> Job["native_job.rs (Kill-on-Close Job Object)"]
-    Job --> Bin["cst-lhm-host.exe (.NET 10)"]
 ```
 
 | 子目录 | 核心文件与职责 |
@@ -34,11 +33,11 @@ flowchart LR
 1. **分层原生采集与 WMI 后备**：
    - `sys(proc)` 与 `sys(io)` 共享 `NtQuerySystemInformation(5)` 全量进程快照，编译期以 `offset_of!` 校验 x64 结构偏移；`sys(proc)` 仅对最终 Top-N 进程复用 32 KiB 缓冲查路径；`sys(io)` 物理盘吞吐走 PDH `PhysicalDisk`，与进程双采样重叠于同一 `1.2 s` 窗口。
    - `sys(overview)` 使用 `GetSystemTimes` 200 ms 双采样、`GlobalMemoryStatusEx`、`GetPerformanceInfo`、`GetTickCount64`、`K32EnumPageFilesW`、`GetLogicalProcessorInformationEx` 与注册表读取机型／BIOS。
-   - `sys(gpu)` 先读适配器列表，存在非 NVIDIA 物理显卡时在 PDH `1.2 s` 窗口内并行执行 `lhm(Gpu)` 与 `nvidia-smi`；进程名走 `CreateToolhelp32Snapshot`；PDH 本地化路径在进程内缓存复用。
+   - `sys(gpu)` 在 PDH `1.2 s` 窗口内并行执行 `nvidia-smi` 读取 NVIDIA 显卡状态；进程名走 `CreateToolhelp32Snapshot`；PDH 本地化路径在进程内缓存复用。
    - `startup` 与 `driver(core)` 的服务列表走 SCM，签名驱动走 SetupAPI；`eventlog` 走 `EvtNext(64)` + `EvtRenderEventValues` 并复用渲染与消息缓冲。
    - 任意原生接口返回不支持或失败时按子项回退 WMI 并记录错误，不影响其余成功字段。
 2. **有界阻塞与无泄漏槽位**：COM/WMI、Win32 与 Event Log 运行在隔离阻塞线程中，逐批检查取消令牌与时间预算。超时返回后未退出的底层调用继续持有槽位直至自然返回，防止线程堆积。SMART 单次最多查询 256 块物理盘；事件日志单通道扫描上限 100,000 条。
-3. **Job Object 受控子进程（`native_job.rs`）**：调用 `app/tools/lhm/host/cst-lhm-host.exe`（上限 20 秒）时以挂起方式无 Shell 创建进程，绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 后恢复运行。取消、超时或主进程崩溃时由内核立即终止整个子进程树。
+3. **Job Object 受控子进程（`native_job.rs`）**：调用 `nvidia-smi.exe`（上限 8 秒）时以挂起方式无 Shell 创建进程，绑定 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 后恢复运行。取消、超时或主进程崩溃时由内核立即终止整个子进程树。
 
 ## 共享目录大小缓存（`VolumeIndex`）
 

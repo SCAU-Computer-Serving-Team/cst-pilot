@@ -196,6 +196,51 @@ fn parse_token_window_input(raw: &str) -> Option<u64> {
     (out > 0).then_some(out)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DetailTarget {
+    Back,
+    AuthMethod,
+    AccountIdInput,
+    GatewayIdInput,
+    BaseUrlInput,
+    ResetUrl,
+    SaveUrl,
+    ApiKeyInput,
+    SaveApiKey,
+    OAuthAction,
+    OAuthPromptInput,
+    OAuthPromptSubmit,
+    ModelSearchBtn,
+    ModelRefreshBtn,
+    ModelSearchInput,
+    Model(String),
+    RemoveCredentials,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EditorTarget {
+    Back,
+    ProviderNameInput,
+    ProviderIdInput,
+    ProtocolTrigger,
+    BaseUrlInput,
+    ApiKeyInput,
+    ModelSearchBtn,
+    ModelRefreshBtn,
+    ModelAddBtn,
+    ModelSearchInput,
+    RowIdInput(usize),
+    RowNameInput(usize),
+    RowContextWindow(usize),
+    RowMaxTokens(usize),
+    RowReasoning(usize),
+    RowImage(usize),
+    RowRemove(usize),
+    CancelBtn,
+    SaveBtn,
+    RemoveProvider,
+}
+
 #[derive(Debug, Clone)]
 pub enum ProvidersTabEvent {
     OpenLoginOrAccount { signed_in: bool },
@@ -241,12 +286,15 @@ pub struct ProvidersTabView {
     hdr_add_model_btn_focus: FocusHandle,
     editor_cancel_focus: FocusHandle,
     editor_save_focus: FocusHandle,
+    editor_nav_focus: FocusHandle,
+    editor_selected_target: EditorTarget,
     editor_kbd_active: bool,
     suppress_focus_kbd_for: Option<FocusHandle>,
     editor_last_pointer: Option<Point<Pixels>>,
     editor_tracker: KbdDynamicBoundsTracker,
     detail_list_focus: FocusHandle,
     detail_selected_idx: usize,
+    detail_selected_target: Option<DetailTarget>,
     detail_kbd_active: bool,
     detail_last_pointer: Option<Point<Pixels>>,
     detail_tracker: KbdDynamicBoundsTracker,
@@ -321,9 +369,10 @@ impl ProvidersTabView {
         let oauth_prompt_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入授权码"));
 
         let mut subs = vec![
-            cx.subscribe(
+            cx.subscribe_in(
                 &search_input,
-                |this, _, event: &InputEvent, cx| match event {
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => {
                         this.detail_selected_idx = 0;
                         cx.notify();
@@ -331,18 +380,42 @@ impl ProvidersTabView {
                     InputEvent::Focus => {
                         this.dismiss_click_outside_dropdowns(cx);
                     }
+                    InputEvent::PressEnter { .. }
+                        if !crate::sessions::input_is_composing(&this.search_input, window, cx) =>
+                    {
+                        if this.creating_new_custom || this.inline_edit_mode {
+                            this.exit_editor_input_mode(EditorTarget::ModelSearchInput, window, cx);
+                        } else if this.active_provider_id.is_some() {
+                            this.exit_detail_input_mode(DetailTarget::ModelSearchInput, window, cx);
+                        }
+                    }
                     _ => {}
                 },
             ),
-            cx.subscribe(
+            cx.subscribe_in(
                 &add_search_input,
-                |this, _, event: &InputEvent, cx| match event {
+                window,
+                |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => {
                         this.list_selected_idx = 0;
                         cx.notify();
                     }
                     InputEvent::Focus => {
                         this.dismiss_click_outside_dropdowns(cx);
+                    }
+                    InputEvent::PressEnter { .. }
+                        if this.adding_provider
+                            && !crate::sessions::input_is_composing(
+                                &this.add_search_input,
+                                window,
+                                cx,
+                            ) =>
+                    {
+                        this.list_selected_idx = 1;
+                        this.list_kbd_active = true;
+                        this.list_last_pointer = Some(window.mouse_position());
+                        this.list_focus.focus(window, cx);
+                        cx.notify();
                     }
                     _ => {}
                 },
@@ -355,9 +428,15 @@ impl ProvidersTabView {
                 }
             }),
         );
-        for inp in [&provider_id_input, &provider_name_input] {
-            subs.push(
-                cx.subscribe(inp, |this, _, event: &InputEvent, cx| match event {
+        for (inp, target) in [
+            (&provider_id_input, EditorTarget::ProviderIdInput),
+            (&provider_name_input, EditorTarget::ProviderNameInput),
+        ] {
+            let inp_clone = inp.clone();
+            subs.push(cx.subscribe_in(
+                inp,
+                window,
+                move |this, _, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => {
                         this.form_error = None;
                         this.key_error = None;
@@ -366,9 +445,15 @@ impl ProvidersTabView {
                     InputEvent::Focus => {
                         this.dismiss_click_outside_dropdowns(cx);
                     }
+                    InputEvent::PressEnter { .. }
+                        if (this.creating_new_custom || this.inline_edit_mode)
+                            && !crate::sessions::input_is_composing(&inp_clone, window, cx) =>
+                    {
+                        this.exit_editor_input_mode(target, window, cx);
+                    }
                     _ => {}
-                }),
-            );
+                },
+            ));
         }
         subs.push(cx.subscribe_in(
             &base_url_input,
@@ -383,18 +468,16 @@ impl ProvidersTabView {
                     this.dismiss_click_outside_dropdowns(cx);
                 }
                 InputEvent::PressEnter { .. }
-                    if !this.inline_edit_mode
-                        && this.active_provider_id.is_some()
-                        && !crate::sessions::input_is_composing(
-                            &this.base_url_input,
-                            window,
-                            cx,
-                        ) =>
+                    if !crate::sessions::input_is_composing(&this.base_url_input, window, cx) =>
                 {
-                    if this.read_key(cx).is_empty() {
-                        this.save_builtin_endpoint(false, window, cx);
-                    } else {
-                        this.save_builtin_api_key(window, cx);
+                    if this.creating_new_custom || this.inline_edit_mode {
+                        this.exit_editor_input_mode(EditorTarget::BaseUrlInput, window, cx);
+                    } else if this.active_provider_id.is_some() {
+                        if this.read_key(cx).is_empty() {
+                            this.save_builtin_endpoint(false, window, cx);
+                        } else {
+                            this.save_builtin_api_key(window, cx);
+                        }
                     }
                 }
                 _ => {}
@@ -438,15 +521,13 @@ impl ProvidersTabView {
                     this.dismiss_click_outside_dropdowns(cx);
                 }
                 InputEvent::PressEnter { .. }
-                    if !this.inline_edit_mode
-                        && this.active_provider_id.is_some()
-                        && !crate::sessions::input_is_composing(
-                            &this.api_key_input,
-                            window,
-                            cx,
-                        ) =>
+                    if !crate::sessions::input_is_composing(&this.api_key_input, window, cx) =>
                 {
-                    this.save_builtin_api_key(window, cx);
+                    if this.creating_new_custom || this.inline_edit_mode {
+                        this.exit_editor_input_mode(EditorTarget::ApiKeyInput, window, cx);
+                    } else if this.active_provider_id.is_some() {
+                        this.save_builtin_api_key(window, cx);
+                    }
                 }
                 _ => {}
             },
@@ -568,12 +649,15 @@ impl ProvidersTabView {
             hdr_add_model_btn_focus,
             editor_cancel_focus,
             editor_save_focus,
+            editor_nav_focus: cx.focus_handle().tab_stop(true),
+            editor_selected_target: EditorTarget::ProviderNameInput,
             editor_kbd_active: false,
             suppress_focus_kbd_for: None,
             editor_last_pointer: None,
             editor_tracker: KbdDynamicBoundsTracker::new(),
             detail_list_focus: cx.focus_handle().tab_stop(true),
             detail_selected_idx: 0,
+            detail_selected_target: None,
             detail_kbd_active: false,
             detail_last_pointer: None,
             detail_tracker: KbdDynamicBoundsTracker::new(),
@@ -695,7 +779,50 @@ impl ProvidersTabView {
         self.detail_kbd_active
     }
 
+    pub fn is_editor_kbd_active(&self) -> bool {
+        self.editor_kbd_active
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn is_api_key_input_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.api_key_input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn is_provider_name_input_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.provider_name_input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn is_provider_id_input_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.provider_id_input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn api_key_draft_value(&self, cx: &gpui::App) -> String {
+        self.api_key_input.read(cx).value().to_string()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn provider_name_draft_value(&self, cx: &gpui::App) -> String {
+        self.provider_name_input.read(cx).value().to_string()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn provider_id_draft_value(&self, cx: &gpui::App) -> String {
+        self.provider_id_input.read(cx).value().to_string()
+    }
+
     pub fn open_new_custom_provider(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_new_custom_provider_with_mode(true, window, cx);
+    }
+
+    pub fn open_new_custom_provider_with_mode(
+        &mut self,
+        from_keyboard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.page_slide.start(1.0, cx);
         self.body_scroll.set_offset(point(px(0.0), px(0.0)));
         self.cancel_builtin_oauth_if_pending(cx);
@@ -715,9 +842,11 @@ impl ProvidersTabView {
         self.clear_key(window, cx);
         self.search_input
             .update(cx, |i, cx| i.set_value("", window, cx));
-        self.append_blank_editable_row(window, cx);
-        self.provider_name_input
-            .update(cx, |i, cx| i.focus(window, cx));
+        self.append_blank_editable_row(false, window, cx);
+        self.editor_selected_target = EditorTarget::ProviderNameInput;
+        self.editor_kbd_active = from_keyboard;
+        self.editor_last_pointer = from_keyboard.then(|| window.mouse_position());
+        self.editor_nav_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -772,12 +901,7 @@ impl ProvidersTabView {
         if self.creating_new_custom || self.inline_edit_mode {
             self.editor_kbd_active = from_keyboard;
             self.editor_last_pointer = from_keyboard.then(|| window.mouse_position());
-            if from_keyboard {
-                self.back_btn_focus.focus(window, cx);
-            } else {
-                let h = self.back_btn_focus.clone();
-                self.focus_handle_silently(&h, window, cx);
-            }
+            self.editor_nav_focus.focus(window, cx);
         } else if self.active_provider_id.is_some() {
             self.detail_kbd_active = from_keyboard;
             self.detail_last_pointer = from_keyboard.then(|| window.mouse_position());
@@ -813,18 +937,13 @@ impl ProvidersTabView {
         }
         self.editor_kbd_active = from_keyboard;
         self.editor_last_pointer = from_keyboard.then(|| window.mouse_position());
-        if let Some(next_row) = self
-            .editable_rows
-            .get(idx)
-            .or_else(|| self.editable_rows.last())
-        {
-            next_row.id_input.update(cx, |i, cx| i.focus(window, cx));
-        } else if from_keyboard {
-            self.hdr_add_model_btn_focus.focus(window, cx);
+        if !self.editable_rows.is_empty() {
+            let next_idx = idx.min(self.editable_rows.len() - 1);
+            self.editor_selected_target = EditorTarget::RowIdInput(next_idx);
         } else {
-            let add_btn = self.hdr_add_model_btn_focus.clone();
-            self.focus_handle_silently(&add_btn, window, cx);
+            self.editor_selected_target = EditorTarget::ModelAddBtn;
         }
+        self.editor_nav_focus.focus(window, cx);
         cx.notify();
     }
 
@@ -845,7 +964,19 @@ impl ProvidersTabView {
         }
         self.confirm_remove = false;
         self.remove_confirm_kbd_active = false;
-        self.remove_trigger_focus.focus(window, cx);
+        if self.creating_new_custom || self.inline_edit_mode {
+            self.editor_selected_target = EditorTarget::RemoveProvider;
+            self.editor_kbd_active = true;
+            self.editor_last_pointer = Some(window.mouse_position());
+            self.editor_nav_focus.focus(window, cx);
+        } else if self.active_provider_id.is_some() {
+            self.detail_selected_target = Some(DetailTarget::RemoveCredentials);
+            self.detail_kbd_active = true;
+            self.detail_last_pointer = Some(window.mouse_position());
+            self.detail_list_focus.focus(window, cx);
+        } else {
+            self.remove_trigger_focus.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -888,15 +1019,17 @@ impl ProvidersTabView {
 
     pub fn focus_from_tabbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.creating_new_custom || self.inline_edit_mode {
+            self.editor_selected_target = EditorTarget::Back;
             self.editor_kbd_active = true;
             self.editor_last_pointer = Some(window.mouse_position());
-            self.back_btn_focus.focus(window, cx);
+            self.editor_nav_focus.focus(window, cx);
         } else if self.adding_provider {
             self.list_selected_idx = 0;
             self.list_kbd_active = true;
             self.list_last_pointer = Some(window.mouse_position());
             self.list_focus.focus(window, cx);
         } else if self.active_provider_id.is_some() {
+            self.detail_selected_target = Some(DetailTarget::Back);
             self.detail_selected_idx = 0;
             self.detail_kbd_active = true;
             self.detail_last_pointer = Some(window.mouse_position());
@@ -911,12 +1044,156 @@ impl ProvidersTabView {
         cx.notify();
     }
 
+    pub(super) fn exit_editor_input_mode(
+        &mut self,
+        target: EditorTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor_selected_target = target;
+        self.editor_kbd_active = true;
+        self.editor_last_pointer = Some(window.mouse_position());
+        if target == EditorTarget::ProtocolTrigger {
+            self.protocol_trigger_focus.focus(window, cx);
+        } else {
+            self.editor_nav_focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn exit_detail_input_mode(
+        &mut self,
+        target: DetailTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.detail_selected_target = Some(target);
+        self.detail_kbd_active = true;
+        self.detail_last_pointer = Some(window.mouse_position());
+        self.detail_list_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn focused_editor_input_target(
+        &self,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> Option<EditorTarget> {
+        if self
+            .provider_name_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            return Some(EditorTarget::ProviderNameInput);
+        }
+        if self
+            .provider_id_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            return Some(EditorTarget::ProviderIdInput);
+        }
+        if self
+            .base_url_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            return Some(EditorTarget::BaseUrlInput);
+        }
+        if self
+            .api_key_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            return Some(EditorTarget::ApiKeyInput);
+        }
+        if self.search_visible
+            && self
+                .search_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        {
+            return Some(EditorTarget::ModelSearchInput);
+        }
+        for (idx, row) in self.editable_rows.iter().enumerate() {
+            if row.id_input.read(cx).focus_handle(cx).is_focused(window) {
+                return Some(EditorTarget::RowIdInput(idx));
+            }
+            if row.name_input.read(cx).focus_handle(cx).is_focused(window) {
+                return Some(EditorTarget::RowNameInput(idx));
+            }
+        }
+        None
+    }
+
+    fn focused_detail_input_target(
+        &self,
+        window: &Window,
+        cx: &gpui::App,
+    ) -> Option<DetailTarget> {
+        if self
+            .account_id_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            return Some(DetailTarget::AccountIdInput);
+        }
+        if self
+            .gateway_id_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            return Some(DetailTarget::GatewayIdInput);
+        }
+        if self
+            .base_url_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            return Some(DetailTarget::BaseUrlInput);
+        }
+        if self
+            .api_key_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
+        {
+            return Some(DetailTarget::ApiKeyInput);
+        }
+        if self.oauth_prompt_id.is_some()
+            && self
+                .oauth_prompt_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        {
+            return Some(DetailTarget::OAuthPromptInput);
+        }
+        if self.search_visible
+            && self
+                .search_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+        {
+            return Some(DetailTarget::ModelSearchInput);
+        }
+        None
+    }
+
     pub fn dismiss_topmost(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.protocol_dropdown_open {
             self.protocol_dropdown_open = false;
             self.protocol_kbd_active = false;
-            self.protocol_trigger_focus.focus(window, cx);
-            cx.notify();
+            self.exit_editor_input_mode(EditorTarget::ProtocolTrigger, window, cx);
             return true;
         }
         if let Some((row_idx, kind)) = self.inline_token_edit.take() {
@@ -937,39 +1214,35 @@ impl ProvidersTabView {
                 .focus_handle(cx)
                 .is_focused(window)
         {
-            if self.add_search_input.read(cx).value().is_empty() {
-                self.list_kbd_active = true;
-                self.list_last_pointer = Some(window.mouse_position());
-                self.list_focus.focus(window, cx);
-            } else {
-                self.add_search_input
-                    .update(cx, |i, cx| i.set_value("", window, cx));
-            }
+            self.list_selected_idx = 1;
+            self.list_kbd_active = true;
+            self.list_last_pointer = Some(window.mouse_position());
+            self.list_focus.focus(window, cx);
             cx.notify();
             return true;
         }
+        if (self.creating_new_custom || self.inline_edit_mode)
+            && let Some(target) = self.focused_editor_input_target(window, cx)
+        {
+            self.exit_editor_input_mode(target, window, cx);
+            return true;
+        }
+        if !self.inline_edit_mode
+            && self.active_provider_id.is_some()
+            && let Some(target) = self.focused_detail_input_target(window, cx)
+        {
+            self.exit_detail_input_mode(target, window, cx);
+            return true;
+        }
         if self.search_visible {
-            let search_focused = self
-                .search_input
-                .read(cx)
-                .focus_handle(cx)
-                .is_focused(window);
-            if search_focused && !self.search_input.read(cx).value().is_empty() {
-                self.search_input
-                    .update(cx, |i, cx| i.set_value("", window, cx));
+            self.search_visible = false;
+            self.search_input
+                .update(cx, |i, cx| i.set_value("", window, cx));
+            if !self.inline_edit_mode && self.active_provider_id.is_some() {
+                self.exit_detail_input_mode(DetailTarget::ModelSearchBtn, window, cx);
             } else {
-                self.search_visible = false;
-                self.search_input
-                    .update(cx, |i, cx| i.set_value("", window, cx));
-                if !self.inline_edit_mode && self.active_provider_id.is_some() {
-                    self.detail_kbd_active = true;
-                    self.detail_last_pointer = Some(window.mouse_position());
-                    self.detail_list_focus.focus(window, cx);
-                } else {
-                    self.hdr_search_btn_focus.focus(window, cx);
-                }
+                self.exit_editor_input_mode(EditorTarget::ModelSearchBtn, window, cx);
             }
-            cx.notify();
             return true;
         }
         if self.creating_new_custom
@@ -990,67 +1263,17 @@ impl ProvidersTabView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(row) = self.editable_rows.get(row_idx) {
-            self.editor_kbd_active = true;
-            self.editor_last_pointer = Some(window.mouse_position());
-            match kind {
-                TokenFieldKind::ContextWindow => row.cw_focus.focus(window, cx),
-                TokenFieldKind::MaxTokens => row.mt_focus.focus(window, cx),
-            }
+        if row_idx < self.editable_rows.len() {
+            let target = match kind {
+                TokenFieldKind::ContextWindow => EditorTarget::RowContextWindow(row_idx),
+                TokenFieldKind::MaxTokens => EditorTarget::RowMaxTokens(row_idx),
+            };
+            self.exit_editor_input_mode(target, window, cx);
         }
     }
 
-    pub fn focus_primary_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.inline_token_edit.is_some() {
-            self.inline_token_input
-                .update(cx, |inp, cx| inp.focus(window, cx));
-            cx.notify();
-            return true;
-        }
-        if self.protocol_dropdown_open {
-            return false;
-        }
-        if self.adding_provider {
-            self.add_search_input
-                .update(cx, |inp, cx| inp.focus(window, cx));
-            cx.notify();
-            return true;
-        }
-        if self.creating_new_custom || self.inline_edit_mode {
-            self.provider_name_input
-                .update(cx, |inp, cx| inp.focus(window, cx));
-            cx.notify();
-            return true;
-        }
-        if self.search_visible {
-            self.search_input
-                .update(cx, |inp, cx| inp.focus(window, cx));
-            cx.notify();
-            return true;
-        }
-        if let Some(ref pid) = self.active_provider_id {
-            let is_oauth_only = self
-                .client
-                .snapshot()
-                .auth_providers
-                .as_ref()
-                .and_then(|list| list.iter().find(|p| &p.id == pid))
-                .is_some_and(|p| !p.supports_api_key && p.supports_oauth);
-            if is_oauth_only {
-                self.oauth_btn_focus.focus(window, cx);
-            } else if matches!(
-                pid.as_str(),
-                "cloudflare-workers-ai" | "cloudflare-ai-gateway"
-            ) {
-                self.account_id_input
-                    .update(cx, |inp, cx| inp.focus(window, cx));
-            } else {
-                self.api_key_input
-                    .update(cx, |inp, cx| inp.focus(window, cx));
-            }
-            cx.notify();
-            return true;
-        }
+    /// Settings forms are activated via arrow-key selection + Enter rather than `Ctrl+J`.
+    pub fn focus_primary_input(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
         false
     }
 
@@ -1174,7 +1397,9 @@ impl ProvidersTabView {
         self.confirm_remove = false;
         self.remove_confirm_kbd_active = false;
         self.detail_selected_idx = 0;
+        self.detail_selected_target = None;
         self.detail_kbd_active = false;
+        self.editor_selected_target = EditorTarget::ProviderNameInput;
         self.editor_kbd_active = false;
         self.suppress_focus_kbd_for = None;
         self.list_tracker.cancel_pending_scroll();
@@ -1421,8 +1646,10 @@ impl ProvidersTabView {
 
         if is_custom {
             self.loading = true;
-            self.provider_name_input
-                .update(cx, |i, cx| i.focus(window, cx));
+            self.editor_selected_target = EditorTarget::ProviderNameInput;
+            self.editor_kbd_active = from_keyboard;
+            self.editor_last_pointer = from_keyboard.then(|| window.mouse_position());
+            self.editor_nav_focus.focus(window, cx);
             let generation = self.generation;
             let client = self.client.clone();
             cx.spawn_in(window, async move |weak, cx| {
@@ -1446,21 +1673,37 @@ impl ProvidersTabView {
                 });
             })
             .detach();
-        } else if is_configured {
+        } else {
             self.detail_selected_idx = 0;
+            self.detail_selected_target = if is_configured {
+                snap.models
+                    .as_ref()
+                    .and_then(|m| {
+                        m.catalog
+                            .iter()
+                            .find(|mc| mc.provider == provider_id)
+                            .map(|mc| DetailTarget::Model(format!("{}/{}", mc.provider, mc.id)))
+                    })
+                    .or_else(|| {
+                        if use_oauth {
+                            Some(DetailTarget::OAuthAction)
+                        } else {
+                            Some(DetailTarget::ApiKeyInput)
+                        }
+                    })
+            } else if use_oauth {
+                Some(DetailTarget::OAuthAction)
+            } else if matches!(
+                provider_id.as_str(),
+                "cloudflare-workers-ai" | "cloudflare-ai-gateway"
+            ) {
+                Some(DetailTarget::AccountIdInput)
+            } else {
+                Some(DetailTarget::ApiKeyInput)
+            };
             self.detail_kbd_active = from_keyboard;
             self.detail_last_pointer = from_keyboard.then(|| window.mouse_position());
             self.detail_list_focus.focus(window, cx);
-        } else if use_oauth {
-            self.oauth_btn_focus.focus(window, cx);
-        } else if matches!(
-            provider_id.as_str(),
-            "cloudflare-workers-ai" | "cloudflare-ai-gateway"
-        ) {
-            self.account_id_input
-                .update(cx, |i, cx| i.focus(window, cx));
-        } else {
-            self.api_key_input.update(cx, |i, cx| i.focus(window, cx));
         }
         cx.notify();
     }
@@ -1521,7 +1764,31 @@ impl ProvidersTabView {
                 let reasoning_focus = cx.focus_handle().tab_stop(true);
                 let image_focus = cx.focus_handle().tab_stop(true);
                 let remove_focus = cx.focus_handle().tab_stop(true);
-                let row_subs = Self::bind_editor_row_focus_subs(
+                let mut row_subs = vec![
+                    cx.subscribe_in(&id_inp, window, |this, ent, event: &InputEvent, window, cx| {
+                        if matches!(event, InputEvent::PressEnter { .. })
+                            && !crate::sessions::input_is_composing(&ent, window, cx)
+                            && let Some(row_idx) = this
+                                .editable_rows
+                                .iter()
+                                .position(|r| r.id_input == *ent)
+                        {
+                            this.exit_editor_input_mode(EditorTarget::RowIdInput(row_idx), window, cx);
+                        }
+                    }),
+                    cx.subscribe_in(&name_inp, window, |this, ent, event: &InputEvent, window, cx| {
+                        if matches!(event, InputEvent::PressEnter { .. })
+                            && !crate::sessions::input_is_composing(&ent, window, cx)
+                            && let Some(row_idx) = this
+                                .editable_rows
+                                .iter()
+                                .position(|r| r.name_input == *ent)
+                        {
+                            this.exit_editor_input_mode(EditorTarget::RowNameInput(row_idx), window, cx);
+                        }
+                    }),
+                ];
+                row_subs.extend(Self::bind_editor_row_focus_subs(
                     [
                         &cw_focus,
                         &mt_focus,
@@ -1531,7 +1798,7 @@ impl ProvidersTabView {
                     ],
                     window,
                     cx,
-                );
+                ));
                 self.editable_rows.push(EditableModelRow {
                     id_input: id_inp,
                     name_input: name_inp,
@@ -1577,7 +1844,12 @@ impl ProvidersTabView {
             .collect()
     }
 
-    fn append_blank_editable_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn append_blank_editable_row(
+        &mut self,
+        from_keyboard: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.inline_edit_mode || self.loading || self.saving {
             return;
         }
@@ -1591,16 +1863,52 @@ impl ProvidersTabView {
         let image_focus = cx.focus_handle().tab_stop(true);
         let remove_focus = cx.focus_handle().tab_stop(true);
         let mut subs = vec![
-            cx.subscribe(&id_input, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
-            cx.subscribe(&name_input, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
+            cx.subscribe_in(
+                &id_input,
+                window,
+                |this, ent, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. }
+                        if !crate::sessions::input_is_composing(&ent, window, cx) =>
+                    {
+                        if let Some(row_idx) = this
+                            .editable_rows
+                            .iter()
+                            .position(|r| r.id_input == *ent)
+                        {
+                            this.exit_editor_input_mode(
+                                EditorTarget::RowIdInput(row_idx),
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &name_input,
+                window,
+                |this, ent, event: &InputEvent, window, cx| match event {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. }
+                        if !crate::sessions::input_is_composing(&ent, window, cx) =>
+                    {
+                        if let Some(row_idx) = this
+                            .editable_rows
+                            .iter()
+                            .position(|r| r.name_input == *ent)
+                        {
+                            this.exit_editor_input_mode(
+                                EditorTarget::RowNameInput(row_idx),
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                    _ => {}
+                },
+            ),
         ];
         subs.extend(Self::bind_editor_row_focus_subs(
             [
@@ -1613,7 +1921,7 @@ impl ProvidersTabView {
             window,
             cx,
         ));
-        id_input.update(cx, |i, cx| i.focus(window, cx));
+        let new_idx = self.editable_rows.len();
         self.editable_rows.push(EditableModelRow {
             id_input,
             name_input,
@@ -1629,7 +1937,11 @@ impl ProvidersTabView {
             is_new: true,
             _subs: subs,
         });
-        cx.notify();
+        if from_keyboard {
+            self.exit_editor_input_mode(EditorTarget::RowIdInput(new_idx), window, cx);
+        } else {
+            cx.notify();
+        }
     }
 
     fn trigger_refresh_models(&mut self, cx: &mut Context<Self>) {
@@ -2367,6 +2679,7 @@ impl Render for ProvidersTabView {
                 .relative()
                 .left(slide_dx)
                 .opacity(slide_opacity)
+                .track_focus(&self.editor_nav_focus)
                 .flex()
                 .flex_col()
                 .gap(space::GROUP)
@@ -2398,6 +2711,7 @@ impl Render for ProvidersTabView {
                         cx.notify();
                     }
                 }))
+                .on_key_down(cx.listener(Self::handle_editor_key_down))
                 .child(
                     div()
                         .w_full()
@@ -2461,13 +2775,15 @@ impl Render for ProvidersTabView {
             #[derive(Clone)]
             enum AddCatalogTarget {
                 Custom,
+                SearchInput,
                 Provider(String),
                 ToggleExpand,
             }
-            // Keyboard nav list: 0 = 自定义提供商, 1..=visible_avail = providers, trailing = 查看全部/收起
+            // Keyboard nav list: 0 = 自定义提供商, 1 = 搜索输入框, 2.. = providers, trailing = 查看全部/收起
             let mut kbd_targets: Vec<AddCatalogTarget> =
-                Vec::with_capacity(visible_avail.len() + 2);
+                Vec::with_capacity(visible_avail.len() + 3);
             kbd_targets.push(AddCatalogTarget::Custom);
+            kbd_targets.push(AddCatalogTarget::SearchInput);
             for p in &visible_avail {
                 kbd_targets.push(AddCatalogTarget::Provider(p.id.clone()));
             }
@@ -2494,6 +2810,7 @@ impl Render for ProvidersTabView {
             } else if list_focused && self.list_kbd_active && total_kbd_items > 0 {
                 let key = match kbd_targets[clamped_idx] {
                     AddCatalogTarget::Custom => "add-row-0".to_owned(),
+                    AddCatalogTarget::SearchInput => "add-row-search".to_owned(),
                     AddCatalogTarget::Provider(_) => format!("add-row-{clamped_idx}"),
                     AddCatalogTarget::ToggleExpand => "add-row-expand".to_owned(),
                 };
@@ -2552,7 +2869,7 @@ impl Render for ProvidersTabView {
                 })
                 .on_click(cx.listener(|this, _, w, cx| {
                     this.list_kbd_active = false;
-                    this.open_new_custom_provider(w, cx);
+                    this.open_new_custom_provider_with_mode(false, w, cx);
                 }))
                 .on_prepaint(move |bounds, _, _| tr_custom.set("add-row-0", bounds))
                 .child(
@@ -2601,7 +2918,7 @@ impl Render for ProvidersTabView {
                 for (idx, prov) in visible_avail.iter().enumerate() {
                     let pid = prov.id.clone();
                     let tr = self.list_tracker.clone();
-                    let row_slot = idx + 1;
+                    let row_slot = idx + 2;
                     let track_key = SharedString::from(format!("add-row-{row_slot}"));
                     let row_id = SharedString::from(format!("provider-add-row-{pid}"));
                     let row_kbd_selected = list_focused && kbd_active && clamped_idx == row_slot;
@@ -2695,7 +3012,7 @@ impl Render for ProvidersTabView {
                 }
                 if can_collapse {
                     let expanded = self.providers_expanded;
-                    let expand_slot = visible_avail.len() + 1;
+                    let expand_slot = visible_avail.len() + 2;
                     let expand_kbd_selected =
                         list_focused && kbd_active && clamped_idx == expand_slot;
                     let tr_exp = self.list_tracker.clone();
@@ -2823,6 +3140,7 @@ impl Render for ProvidersTabView {
                             this.list_kbd_active = true;
                             this.list_last_pointer = Some(w.mouse_position());
                             let scroll_key = match kbd_targets.get(next) {
+                                Some(AddCatalogTarget::SearchInput) => "add-row-search".to_owned(),
                                 Some(AddCatalogTarget::ToggleExpand) => "add-row-expand".to_owned(),
                                 _ => format!("add-row-{next}"),
                             };
@@ -2840,7 +3158,15 @@ impl Render for ProvidersTabView {
                             cx.stop_propagation();
                             match kbd_targets.get(idx) {
                                 Some(AddCatalogTarget::Custom) => {
-                                    this.open_new_custom_provider(w, cx)
+                                    this.open_new_custom_provider_with_mode(true, w, cx)
+                                }
+                                Some(AddCatalogTarget::SearchInput) => {
+                                    if ev.keystroke.key.as_str() == "enter" {
+                                        this.list_kbd_active = false;
+                                        this.add_search_input
+                                            .update(cx, |i, cx| i.focus(w, cx));
+                                        cx.notify();
+                                    }
                                 }
                                 Some(AddCatalogTarget::Provider(pid)) => {
                                     this.select_provider(pid.clone(), true, w, cx)
@@ -2851,16 +3177,16 @@ impl Render for ProvidersTabView {
                                     this.list_kbd_active = true;
                                     this.list_last_pointer = Some(w.mouse_position());
                                     if expanding {
-                                        this.list_selected_idx = ADD_COLLAPSED_LIMIT + 1;
+                                        this.list_selected_idx = ADD_COLLAPSED_LIMIT + 2;
                                         scroll_dynamic_target_into_view(
                                             &this.body_scroll,
                                             &this.list_tracker,
-                                            format!("add-row-{}", ADD_COLLAPSED_LIMIT + 1),
+                                            format!("add-row-{}", ADD_COLLAPSED_LIMIT + 2),
                                             16.0,
                                             w,
                                         );
                                     } else {
-                                        this.list_selected_idx = ADD_COLLAPSED_LIMIT + 1;
+                                        this.list_selected_idx = ADD_COLLAPSED_LIMIT + 2;
                                         scroll_dynamic_target_into_view(
                                             &this.body_scroll,
                                             &this.list_tracker,
@@ -2966,7 +3292,8 @@ impl Render for ProvidersTabView {
                                 .text_color(palette.text_primary)
                                 .child("可添加的提供商"),
                         )
-                        .child(
+                        .child({
+                            let tr_add_search = self.list_tracker.clone();
                             div()
                                 .id("providers-add-search-box")
                                 .w_full()
@@ -2980,6 +3307,9 @@ impl Render for ProvidersTabView {
                                 .flex()
                                 .items_center()
                                 .gap(space::SM)
+                                .on_prepaint(move |bounds, _, _| {
+                                    tr_add_search.set("add-row-search", bounds)
+                                })
                                 .capture_action(cx.listener(
                                     move |this, _: &MoveDown, window, cx| {
                                         if this
@@ -2993,7 +3323,7 @@ impl Render for ProvidersTabView {
                                                 cx,
                                             )
                                         {
-                                            let target_idx = usize::from(has_visible_avail);
+                                            let target_idx = if has_visible_avail { 2 } else { 1 };
                                             this.list_selected_idx = target_idx;
                                             this.list_kbd_active = true;
                                             this.list_last_pointer = Some(window.mouse_position());
@@ -3001,7 +3331,11 @@ impl Render for ProvidersTabView {
                                             scroll_dynamic_target_into_view(
                                                 &this.body_scroll,
                                                 &this.list_tracker,
-                                                format!("add-row-{target_idx}"),
+                                                if has_visible_avail {
+                                                    "add-row-2".to_owned()
+                                                } else {
+                                                    "add-row-search".to_owned()
+                                                },
                                                 16.0,
                                                 window,
                                             );
@@ -3055,8 +3389,8 @@ impl Render for ProvidersTabView {
                                             .focus_bordered(false)
                                             .p_0(),
                                     ),
-                                ),
-                        )
+                                )
+                        })
                         .child(avail_rows),
                 )
                 .child(render_gliding_dynamic_indicator(
@@ -3161,21 +3495,155 @@ impl Render for ProvidersTabView {
                 })
                 .collect();
 
-            #[derive(Clone)]
-            enum DetailTarget {
-                Model(String),
-                RemoveCredentials,
+            let is_cf_workers = pid_owned == "cloudflare-workers-ai";
+            let is_cf_gateway = pid_owned == "cloudflare-ai-gateway";
+            let is_cloudflare = is_cf_workers || is_cf_gateway;
+            let cur_url_val = self.base_url_input.read(cx).value().trim().to_owned();
+            let cur_key_empty = self.read_key(cx).is_empty();
+            let url_differs_from_default = configured_base_url.is_some()
+                || (!default_base_url.is_empty()
+                    && cur_url_val.trim_end_matches('/') != default_base_url.trim_end_matches('/'));
+            let url_differs_from_effective =
+                cur_url_val.trim_end_matches('/') != effective_base_url.trim_end_matches('/');
+            let has_stale_override = configured_base_url.is_some();
+
+            // Build all interactive stops in exact top-to-bottom visual order: `(group_id, target)`.
+            let mut detail_stops: Vec<(usize, DetailTarget)> = Vec::new();
+            let mut next_group = 0usize;
+            let mut push_group = |items: &[DetailTarget]| {
+                if !items.is_empty() {
+                    let g = next_group;
+                    next_group += 1;
+                    for item in items {
+                        detail_stops.push((g, item.clone()));
+                    }
+                }
+            };
+
+            push_group(&[DetailTarget::Back]);
+            if is_dual_auth {
+                push_group(&[DetailTarget::AuthMethod]);
             }
-            let mut detail_targets: Vec<DetailTarget> = catalog_models
-                .iter()
-                .map(|m| DetailTarget::Model(format!("{}/{}", m.provider, m.id)))
-                .collect();
+            let shows_readonly_url = matches!(
+                endpoint_mode,
+                "multi_endpoint" | "managed_oauth" | "cloudflare_template"
+            ) && !(is_cloudflare && !use_oauth);
+            if shows_readonly_url && has_stale_override {
+                push_group(&[DetailTarget::ResetUrl]);
+            }
+            if use_oauth {
+                push_group(&[DetailTarget::OAuthAction]);
+                if self.oauth_prompt_id.is_some() {
+                    push_group(&[
+                        DetailTarget::OAuthPromptInput,
+                        DetailTarget::OAuthPromptSubmit,
+                    ]);
+                }
+            } else {
+                if is_cloudflare {
+                    push_group(&[DetailTarget::AccountIdInput]);
+                    if is_cf_gateway {
+                        push_group(&[DetailTarget::GatewayIdInput]);
+                    }
+                    if has_stale_override {
+                        push_group(&[DetailTarget::ResetUrl]);
+                    }
+                }
+                if endpoint_mode == "single" {
+                    let mut url_row = vec![DetailTarget::BaseUrlInput];
+                    if url_differs_from_default {
+                        url_row.push(DetailTarget::ResetUrl);
+                    }
+                    if url_differs_from_effective && cur_key_empty {
+                        url_row.push(DetailTarget::SaveUrl);
+                    }
+                    push_group(&url_row);
+                }
+                push_group(&[DetailTarget::ApiKeyInput, DetailTarget::SaveApiKey]);
+            }
+            push_group(&[DetailTarget::ModelSearchBtn, DetailTarget::ModelRefreshBtn]);
+            if self.search_visible {
+                push_group(&[DetailTarget::ModelSearchInput]);
+            }
+            for m in &catalog_models {
+                push_group(&[DetailTarget::Model(format!("{}/{}", m.provider, m.id))]);
+            }
             if can_remove {
-                detail_targets.push(DetailTarget::RemoveCredentials);
+                push_group(&[DetailTarget::RemoveCredentials]);
             }
-            let detail_clamped_idx = self
-                .detail_selected_idx
-                .min(detail_targets.len().saturating_sub(1));
+            drop(push_group);
+            let first_model_stop_idx = detail_stops
+                .iter()
+                .position(|(_, t)| matches!(t, DetailTarget::Model(_)))
+                .unwrap_or(detail_stops.len());
+
+            let detail_clamped_idx = if let Some(ref target) = self.detail_selected_target {
+                detail_stops
+                    .iter()
+                    .position(|(_, t)| t == target)
+                    .unwrap_or_else(|| {
+                        self.detail_selected_idx
+                            .min(detail_stops.len().saturating_sub(1))
+                    })
+            } else {
+                self.detail_selected_idx
+                    .min(detail_stops.len().saturating_sub(1))
+            };
+            self.detail_selected_idx = detail_clamped_idx;
+            let detail_spec_for_target = |idx: usize, target: &DetailTarget| -> KbdDynamicSpec {
+                match target {
+                    DetailTarget::Back => {
+                        KbdDynamicSpec::control("back-btn", KbdRailPlacement::BottomCenter)
+                    }
+                    DetailTarget::AuthMethod => KbdDynamicSpec::hairline_row("detail-auth-method"),
+                    DetailTarget::AccountIdInput => KbdDynamicSpec::hairline_row("detail-acc-row"),
+                    DetailTarget::GatewayIdInput => KbdDynamicSpec::hairline_row("detail-gw-row"),
+                    DetailTarget::BaseUrlInput => KbdDynamicSpec::hairline_row("detail-url-row"),
+                    DetailTarget::ResetUrl => {
+                        KbdDynamicSpec::control("detail-reset-url", KbdRailPlacement::LeftOutside)
+                    }
+                    DetailTarget::SaveUrl => {
+                        KbdDynamicSpec::control("detail-save-url", KbdRailPlacement::LeftOutside)
+                            .with_tone(KbdTone::Accent)
+                    }
+                    DetailTarget::ApiKeyInput => KbdDynamicSpec::hairline_row("detail-key-row"),
+                    DetailTarget::SaveApiKey => {
+                        KbdDynamicSpec::control("detail-save-key", KbdRailPlacement::LeftOutside)
+                            .with_tone(KbdTone::Accent)
+                    }
+                    DetailTarget::OAuthAction => {
+                        KbdDynamicSpec::control("detail-oauth-btn", KbdRailPlacement::LeftOutside)
+                            .with_tone(KbdTone::Accent)
+                    }
+                    DetailTarget::OAuthPromptInput => {
+                        KbdDynamicSpec::hairline_row("detail-oauth-prompt-row")
+                    }
+                    DetailTarget::OAuthPromptSubmit => KbdDynamicSpec::control(
+                        "detail-oauth-prompt-submit",
+                        KbdRailPlacement::LeftOutside,
+                    )
+                    .with_tone(KbdTone::Accent),
+                    DetailTarget::ModelSearchBtn => KbdDynamicSpec::control(
+                        "detail-hdr-search",
+                        KbdRailPlacement::BottomCenter,
+                    ),
+                    DetailTarget::ModelRefreshBtn => KbdDynamicSpec::control(
+                        "detail-hdr-refresh",
+                        KbdRailPlacement::BottomCenter,
+                    ),
+                    DetailTarget::ModelSearchInput => {
+                        KbdDynamicSpec::hairline_row("detail-search-row")
+                    }
+                    DetailTarget::Model(_) => {
+                        let model_row_idx = idx.saturating_sub(first_model_stop_idx);
+                        KbdDynamicSpec::hairline_row(format!("detail-row-{model_row_idx}"))
+                    }
+                    DetailTarget::RemoveCredentials => {
+                        KbdDynamicSpec::control("rm-trigger", KbdRailPlacement::LeftOutside)
+                            .with_tone(KbdTone::Danger)
+                    }
+                }
+            };
             let detail_list_focused = self.detail_list_focus.is_focused(window);
             let detail_kbd = self.detail_kbd_active;
             let active_detail_spec = if !detail_kbd {
@@ -3220,16 +3688,11 @@ impl Render for ProvidersTabView {
                     KbdDynamicSpec::control("rm-trigger", KbdRailPlacement::LeftOutside)
                         .with_tone(KbdTone::Danger),
                 )
-            } else if detail_list_focused && !detail_targets.is_empty() {
-                match detail_targets[detail_clamped_idx] {
-                    DetailTarget::Model(_) => Some(KbdDynamicSpec::hairline_row(format!(
-                        "detail-row-{detail_clamped_idx}"
-                    ))),
-                    DetailTarget::RemoveCredentials => Some(
-                        KbdDynamicSpec::control("rm-trigger", KbdRailPlacement::LeftOutside)
-                            .with_tone(KbdTone::Danger),
-                    ),
-                }
+            } else if detail_list_focused && !detail_stops.is_empty() {
+                Some(detail_spec_for_target(
+                    detail_clamped_idx,
+                    &detail_stops[detail_clamped_idx].1,
+                ))
             } else {
                 None
             };
@@ -3254,9 +3717,6 @@ impl Render for ProvidersTabView {
                 .read(cx)
                 .focus_handle(cx)
                 .is_focused(window);
-            let is_cf_workers = pid_owned == "cloudflare-workers-ai";
-            let is_cf_gateway = pid_owned == "cloudflare-ai-gateway";
-            let is_cloudflare = is_cf_workers || is_cf_gateway;
 
             let mut model_rows = div().w_full().flex().flex_col();
             if catalog_models.is_empty() {
@@ -3333,7 +3793,9 @@ impl Render for ProvidersTabView {
                             })
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 this.detail_kbd_active = false;
-                                this.detail_selected_idx = row_idx;
+                                this.detail_selected_idx = first_model_stop_idx + row_idx;
+                                this.detail_selected_target =
+                                    Some(DetailTarget::Model(fid_row.clone()));
                                 this.detail_list_focus.focus(w, cx);
                                 if is_configured {
                                     this.toggle_builtin_model_enabled(fid_row.clone(), cx);
@@ -3430,7 +3892,7 @@ impl Render for ProvidersTabView {
             let tr_save = self.detail_tracker.clone();
             let tr_hdr_search = self.detail_tracker.clone();
             let tr_hdr_refresh = self.detail_tracker.clone();
-            let has_detail_targets = !detail_targets.is_empty();
+            let has_detail_models = !catalog_models.is_empty();
 
             return div()
                 .id("settings-providers-tab")
@@ -3461,21 +3923,19 @@ impl Render for ProvidersTabView {
                     }
                 }))
                 .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, w, cx| {
-                    if !this.detail_list_focus.is_focused(w) {
+                    if !this.detail_list_focus.is_focused(w)
+                        || ev.keystroke.modifiers != gpui::Modifiers::default()
+                    {
                         return;
                     }
-                    if !ev.is_held
-                        && ev.keystroke.modifiers == gpui::Modifiers::default()
-                        && ev.keystroke.key.as_str() == "backspace"
-                    {
+                    let key = ev.keystroke.key.as_str();
+                    if !ev.is_held && key == "backspace" {
                         cx.stop_propagation();
                         this.return_to_provider_list(true, w, cx);
                         return;
                     }
-                    if detail_targets.is_empty() {
-                        if ev.keystroke.modifiers == gpui::Modifiers::default()
-                            && ev.keystroke.key.as_str() == "up"
-                        {
+                    if detail_stops.is_empty() {
+                        if key == "up" {
                             this.detail_kbd_active = false;
                             cx.stop_propagation();
                             cx.emit(ProvidersTabEvent::ReturnToTabBar);
@@ -3483,58 +3943,214 @@ impl Render for ProvidersTabView {
                         }
                         return;
                     }
-                    let cur = this.detail_selected_idx.min(detail_targets.len() - 1);
-                    if ev.keystroke.modifiers == gpui::Modifiers::default()
-                        && ev.keystroke.key.as_str() == "up"
-                        && cur == 0
-                    {
+                    let cur = this
+                        .detail_selected_target
+                        .as_ref()
+                        .and_then(|target| detail_stops.iter().position(|(_, t)| t == target))
+                        .unwrap_or_else(|| this.detail_selected_idx.min(detail_stops.len() - 1));
+                    let (cur_group, ref cur_target) = detail_stops[cur];
+
+                    let move_to = |this: &mut Self, next: usize, w: &mut Window, cx: &mut Context<Self>| {
+                        let target = detail_stops[next].1.clone();
+                        let scroll_key = match &target {
+                            DetailTarget::Back => "back-btn".to_owned(),
+                            DetailTarget::AuthMethod => "detail-auth-method".to_owned(),
+                            DetailTarget::AccountIdInput => "detail-acc-row".to_owned(),
+                            DetailTarget::GatewayIdInput => "detail-gw-row".to_owned(),
+                            DetailTarget::BaseUrlInput => "detail-url-row".to_owned(),
+                            DetailTarget::ResetUrl => "detail-reset-url".to_owned(),
+                            DetailTarget::SaveUrl => "detail-save-url".to_owned(),
+                            DetailTarget::ApiKeyInput => "detail-key-row".to_owned(),
+                            DetailTarget::SaveApiKey => "detail-save-key".to_owned(),
+                            DetailTarget::OAuthAction => "detail-oauth-btn".to_owned(),
+                            DetailTarget::OAuthPromptInput => "detail-oauth-prompt-row".to_owned(),
+                            DetailTarget::OAuthPromptSubmit => "detail-oauth-prompt-submit".to_owned(),
+                            DetailTarget::ModelSearchBtn => "detail-hdr-search".to_owned(),
+                            DetailTarget::ModelRefreshBtn => "detail-hdr-refresh".to_owned(),
+                            DetailTarget::ModelSearchInput => "detail-search-row".to_owned(),
+                            DetailTarget::Model(_) => {
+                                format!("detail-row-{}", next.saturating_sub(first_model_stop_idx))
+                            }
+                            DetailTarget::RemoveCredentials => "rm-trigger".to_owned(),
+                        };
+                        this.detail_selected_idx = next;
+                        this.detail_selected_target = Some(target);
+                        this.detail_kbd_active = true;
+                        this.detail_last_pointer = Some(w.mouse_position());
+                        scroll_dynamic_target_into_view(
+                            &this.body_scroll,
+                            &this.detail_tracker,
+                            scroll_key,
+                            16.0,
+                            w,
+                        );
                         cx.stop_propagation();
-                        if this.search_visible {
-                            this.search_input.update(cx, |i, cx| i.focus(w, cx));
-                            this.detail_kbd_active = false;
-                            cx.notify();
-                        } else {
-                            this.detail_kbd_active = false;
-                            cx.emit(ProvidersTabEvent::ReturnToTabBar);
-                            cx.notify();
+                        cx.notify();
+                    };
+
+                    match key {
+                        "up" => {
+                            let prev_group_last = detail_stops[..cur]
+                                .iter()
+                                .rposition(|(g, _)| *g < cur_group);
+                            if let Some(last_in_prev) = prev_group_last {
+                                let prev_group = detail_stops[last_in_prev].0;
+                                let first_in_prev = detail_stops
+                                    .iter()
+                                    .position(|(g, _)| *g == prev_group)
+                                    .unwrap_or(last_in_prev);
+                                move_to(this, first_in_prev, w, cx);
+                            } else {
+                                this.detail_kbd_active = false;
+                                cx.stop_propagation();
+                                cx.emit(ProvidersTabEvent::ReturnToTabBar);
+                                cx.notify();
+                            }
                         }
-                        return;
-                    }
-                    match resolve_menu_nav_key(
-                        ev.keystroke.key.as_str(),
-                        ev.keystroke.modifiers,
-                        ev.is_held,
-                        cur,
-                        detail_targets.len(),
-                        false,
-                    ) {
-                        KbdMenuStep::Move(next) => {
-                            this.detail_selected_idx = next;
-                            this.detail_kbd_active = true;
-                            this.detail_last_pointer = Some(w.mouse_position());
-                            let scroll_key = match detail_targets.get(next) {
-                                Some(DetailTarget::RemoveCredentials) => "rm-trigger".to_owned(),
-                                _ => format!("detail-row-{next}"),
-                            };
-                            scroll_dynamic_target_into_view(
-                                &this.body_scroll,
-                                &this.detail_tracker,
-                                scroll_key,
-                                16.0,
-                                w,
-                            );
-                            cx.stop_propagation();
-                            cx.notify();
+                        "down" => {
+                            if let Some(next_idx) = detail_stops
+                                .iter()
+                                .enumerate()
+                                .skip(cur + 1)
+                                .find_map(|(i, (g, _))| (*g > cur_group).then_some(i))
+                            {
+                                move_to(this, next_idx, w, cx);
+                            }
                         }
-                        KbdMenuStep::Activate(idx) => {
+                        "left" => {
+                            if matches!(cur_target, DetailTarget::AuthMethod) && is_dual_auth {
+                                if !this.auth_method_oauth {
+                                    this.auth_method_oauth = true;
+                                    this.key_error = None;
+                                    this.detail_kbd_active = true;
+                                    this.detail_last_pointer = Some(w.mouse_position());
+                                    cx.notify();
+                                }
+                                cx.stop_propagation();
+                            } else if cur > 0 && detail_stops[cur - 1].0 == cur_group {
+                                move_to(this, cur - 1, w, cx);
+                            }
+                        }
+                        "right" => {
+                            if matches!(cur_target, DetailTarget::AuthMethod) && is_dual_auth {
+                                if this.auth_method_oauth {
+                                    this.cancel_builtin_oauth_if_pending(cx);
+                                    this.auth_method_oauth = false;
+                                    this.key_error = None;
+                                    this.detail_kbd_active = true;
+                                    this.detail_last_pointer = Some(w.mouse_position());
+                                    cx.notify();
+                                }
+                                cx.stop_propagation();
+                            } else if cur + 1 < detail_stops.len()
+                                && detail_stops[cur + 1].0 == cur_group
+                            {
+                                move_to(this, cur + 1, w, cx);
+                            }
+                        }
+                        "home" => {
+                            move_to(this, 0, w, cx);
+                        }
+                        "end" => {
+                            move_to(this, detail_stops.len() - 1, w, cx);
+                        }
+                        "enter" | "space" if !ev.is_held => {
+                            let is_enter = key == "enter";
                             cx.stop_propagation();
-                            match detail_targets.get(idx) {
-                                Some(DetailTarget::Model(fid)) if is_configured => {
+                            match cur_target {
+                                DetailTarget::Back => {
+                                    this.return_to_provider_list(true, w, cx);
+                                }
+                                DetailTarget::AuthMethod if is_dual_auth => {
+                                    if this.auth_method_oauth {
+                                        this.cancel_builtin_oauth_if_pending(cx);
+                                        this.auth_method_oauth = false;
+                                    } else {
+                                        this.auth_method_oauth = true;
+                                    }
+                                    this.key_error = None;
+                                    this.detail_kbd_active = true;
+                                    this.detail_last_pointer = Some(w.mouse_position());
+                                    cx.notify();
+                                }
+                                DetailTarget::AccountIdInput if is_enter => {
+                                    this.detail_kbd_active = false;
+                                    this.detail_selected_target =
+                                        Some(DetailTarget::AccountIdInput);
+                                    this.account_id_input.update(cx, |i, cx| i.focus(w, cx));
+                                    cx.notify();
+                                }
+                                DetailTarget::GatewayIdInput if is_enter => {
+                                    this.detail_kbd_active = false;
+                                    this.detail_selected_target =
+                                        Some(DetailTarget::GatewayIdInput);
+                                    this.gateway_id_input.update(cx, |i, cx| i.focus(w, cx));
+                                    cx.notify();
+                                }
+                                DetailTarget::BaseUrlInput if is_enter => {
+                                    this.detail_kbd_active = false;
+                                    this.detail_selected_target = Some(DetailTarget::BaseUrlInput);
+                                    this.base_url_input.update(cx, |i, cx| i.focus(w, cx));
+                                    cx.notify();
+                                }
+                                DetailTarget::ResetUrl => {
+                                    this.save_builtin_endpoint(true, w, cx);
+                                }
+                                DetailTarget::SaveUrl => {
+                                    this.save_builtin_endpoint(false, w, cx);
+                                }
+                                DetailTarget::ApiKeyInput if is_enter => {
+                                    this.detail_kbd_active = false;
+                                    this.detail_selected_target = Some(DetailTarget::ApiKeyInput);
+                                    this.api_key_input.update(cx, |i, cx| i.focus(w, cx));
+                                    cx.notify();
+                                }
+                                DetailTarget::SaveApiKey => {
+                                    this.save_builtin_api_key(w, cx);
+                                }
+                                DetailTarget::OAuthAction => {
+                                    this.start_builtin_oauth(w, cx);
+                                }
+                                DetailTarget::OAuthPromptInput if is_enter => {
+                                    this.detail_kbd_active = false;
+                                    this.detail_selected_target =
+                                        Some(DetailTarget::OAuthPromptInput);
+                                    this.oauth_prompt_input.update(cx, |i, cx| i.focus(w, cx));
+                                    cx.notify();
+                                }
+                                DetailTarget::OAuthPromptSubmit => {
+                                    this.submit_builtin_oauth_prompt(w, cx);
+                                }
+                                DetailTarget::ModelSearchBtn => {
+                                    this.search_visible = !this.search_visible;
+                                    if this.search_visible {
+                                        this.detail_kbd_active = false;
+                                        this.detail_selected_target =
+                                            Some(DetailTarget::ModelSearchInput);
+                                        this.search_input.update(cx, |i, cx| i.focus(w, cx));
+                                    } else {
+                                        this.search_input.update(cx, |i, cx| i.set_value("", w, cx));
+                                        this.detail_kbd_active = true;
+                                        this.detail_last_pointer = Some(w.mouse_position());
+                                    }
+                                    cx.notify();
+                                }
+                                DetailTarget::ModelRefreshBtn => {
+                                    this.trigger_refresh_models(cx);
+                                }
+                                DetailTarget::ModelSearchInput if is_enter => {
+                                    this.detail_kbd_active = false;
+                                    this.detail_selected_target =
+                                        Some(DetailTarget::ModelSearchInput);
+                                    this.search_input.update(cx, |i, cx| i.focus(w, cx));
+                                    cx.notify();
+                                }
+                                DetailTarget::Model(fid) if is_configured => {
                                     this.detail_kbd_active = true;
                                     this.detail_last_pointer = Some(w.mouse_position());
                                     this.toggle_builtin_model_enabled(fid.clone(), cx);
                                 }
-                                Some(DetailTarget::RemoveCredentials) if can_remove => {
+                                DetailTarget::RemoveCredentials if can_remove => {
                                     this.open_remove_confirm(w, cx);
                                 }
                                 _ => {}
@@ -3591,18 +4207,17 @@ impl Render for ProvidersTabView {
                 )
                 // 24px gap -> frameless 52px hairline rows (no `连接与凭据` heading)
                 .child({
+                    let tr_auth = self.detail_tracker.clone();
+                    let tr_acc = self.detail_tracker.clone();
+                    let tr_gw = self.detail_tracker.clone();
+                    let tr_url = self.detail_tracker.clone();
+                    let tr_key = self.detail_tracker.clone();
                     let tr_oauth = self.detail_tracker.clone();
+                    let tr_oauth_prompt = self.detail_tracker.clone();
+                    let tr_oauth_submit = self.detail_tracker.clone();
                     let tr_save_url = self.detail_tracker.clone();
                     let tr_reset_url = self.detail_tracker.clone();
                     let oauth_focused = self.oauth_btn_focus.is_focused(window);
-                    let cur_url_val = self.base_url_input.read(cx).value().trim().to_owned();
-                    let cur_key_empty = self.read_key(cx).is_empty();
-                    let url_differs_from_default = configured_base_url.is_some()
-                        || (!default_base_url.is_empty()
-                            && cur_url_val.trim_end_matches('/')
-                                != default_base_url.trim_end_matches('/'));
-                    let url_differs_from_effective = cur_url_val.trim_end_matches('/')
-                        != effective_base_url.trim_end_matches('/');
                     let cur_acc = self.account_id_input.read(cx).value().trim().to_owned();
                     let cur_gw = self.gateway_id_input.read(cx).value().trim().to_owned();
                     let cf_preview = if is_cf_gateway {
@@ -3636,7 +4251,6 @@ impl Render for ProvidersTabView {
                         })
                         .unwrap_or_else(|| "官方默认".to_owned())
                         .into();
-                    let has_stale_override = configured_base_url.is_some();
 
                     div()
                         .mt(px(24.0))
@@ -3654,6 +4268,9 @@ impl Render for ProvidersTabView {
                                 .items_center()
                                 .justify_between()
                                 .gap(space::LG)
+                                .on_prepaint(move |bounds, _, _| {
+                                    tr_auth.set("detail-auth-method", bounds)
+                                })
                                 .child(
                                     apply_scale(div(), scale::UI)
                                         .w(px(184.0))
@@ -3859,10 +4476,11 @@ impl Render for ProvidersTabView {
                                 .gap(space::LG)
                                 .capture_action(cx.listener(
                                     move |this, _: &MoveDown, window, cx| {
-                                        if has_detail_targets
+                                        if has_detail_models
                                             && this.oauth_btn_focus.is_focused(window)
                                         {
-                                            this.detail_selected_idx = 0;
+                                            this.detail_selected_idx = first_model_stop_idx;
+                                            this.detail_selected_target = None;
                                             this.detail_kbd_active = true;
                                             this.detail_last_pointer =
                                                 Some(window.mouse_position());
@@ -3949,6 +4567,9 @@ impl Render for ProvidersTabView {
                                 .flex()
                                 .items_center()
                                 .gap(space::LG)
+                                .on_prepaint(move |bounds, _, _| {
+                                    tr_oauth_prompt.set("detail-oauth-prompt-row", bounds)
+                                })
                                 .child(
                                     apply_scale(div(), scale::UI)
                                         .w(px(184.0))
@@ -3984,6 +4605,10 @@ impl Render for ProvidersTabView {
                                         .on_click(cx.listener(|this, _, w, cx| {
                                             this.submit_builtin_oauth_prompt(w, cx);
                                         }))
+                                        .on_prepaint(move |bounds, _, _| {
+                                            tr_oauth_submit
+                                                .set("detail-oauth-prompt-submit", bounds)
+                                        })
                                         .child(cjk_inline_label("提交")),
                                 )
                         }))
@@ -4000,6 +4625,9 @@ impl Render for ProvidersTabView {
                                 .flex()
                                 .items_center()
                                 .gap(space::LG)
+                                .on_prepaint(move |bounds, _, _| {
+                                    tr_acc.set("detail-acc-row", bounds)
+                                })
                                 .child(
                                     apply_scale(div(), scale::UI)
                                         .w(px(184.0))
@@ -4036,6 +4664,9 @@ impl Render for ProvidersTabView {
                                 .flex()
                                 .items_center()
                                 .gap(space::LG)
+                                .on_prepaint(move |bounds, _, _| {
+                                    tr_gw.set("detail-gw-row", bounds)
+                                })
                                 .child(
                                     apply_scale(div(), scale::UI)
                                         .w(px(184.0))
@@ -4125,6 +4756,9 @@ impl Render for ProvidersTabView {
                                 .flex()
                                 .items_center()
                                 .gap(space::LG)
+                                .on_prepaint(move |bounds, _, _| {
+                                    tr_url.set("detail-url-row", bounds)
+                                })
                                 .child(
                                     apply_scale(div(), scale::UI)
                                         .w(px(184.0))
@@ -4220,9 +4854,12 @@ impl Render for ProvidersTabView {
                                 .flex()
                                 .items_center()
                                 .gap(space::LG)
+                                .on_prepaint(move |bounds, _, _| {
+                                    tr_key.set("detail-key-row", bounds)
+                                })
                                 .capture_action(cx.listener(
                                     move |this, _: &MoveDown, window, cx| {
-                                        if has_detail_targets
+                                        if has_detail_models
                                             && this
                                                 .api_key_input
                                                 .read(cx)
@@ -4234,7 +4871,8 @@ impl Render for ProvidersTabView {
                                                 cx,
                                             )
                                         {
-                                            this.detail_selected_idx = 0;
+                                            this.detail_selected_idx = first_model_stop_idx;
+                                            this.detail_selected_target = None;
                                             this.detail_kbd_active = true;
                                             this.detail_last_pointer =
                                                 Some(window.mouse_position());
@@ -4482,6 +5120,7 @@ impl Render for ProvidersTabView {
                                 .focus_handle(cx)
                                 .is_focused(window);
                             let search_focus_ent = self.search_input.clone();
+                            let tr_detail_search = self.detail_tracker.clone();
                             div()
                                 .id("providers-builtin-search-box")
                                 .w_full()
@@ -4495,9 +5134,12 @@ impl Render for ProvidersTabView {
                                 .flex()
                                 .items_center()
                                 .gap(space::SM)
+                                .on_prepaint(move |bounds, _, _| {
+                                    tr_detail_search.set("detail-search-row", bounds)
+                                })
                                 .capture_action(cx.listener(
                                     move |this, _: &MoveDown, window, cx| {
-                                        if has_detail_targets
+                                        if has_detail_models
                                             && this
                                                 .search_input
                                                 .read(cx)
@@ -4509,7 +5151,8 @@ impl Render for ProvidersTabView {
                                                 cx,
                                             )
                                         {
-                                            this.detail_selected_idx = 0;
+                                            this.detail_selected_idx = first_model_stop_idx;
+                                            this.detail_selected_target = None;
                                             this.detail_kbd_active = true;
                                             this.detail_last_pointer =
                                                 Some(window.mouse_position());

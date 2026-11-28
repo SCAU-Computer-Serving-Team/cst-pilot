@@ -1003,7 +1003,6 @@ async fn app_update_routes_check_prepare_cancel_and_launch_guards() {
         ),
         ("LICENSE".into(), b"MIT".to_vec()),
         ("THIRD-PARTY-NOTICES.md".into(), b"notices".to_vec()),
-        ("app/licenses/MPL-2.0.txt".into(), b"MPL-2.0".to_vec()),
         ("app/licenses/ntfs-ng-LICENSE.txt".into(), b"MIT".to_vec()),
         ("app/licenses/pi-LICENSE.txt".into(), b"MIT".to_vec()),
         (

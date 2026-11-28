@@ -140,16 +140,6 @@ impl KitLayout {
         }
     }
 
-    pub fn lhm_dir(&self) -> PathBuf {
-        let app_lhm = self.tools_dir().join("lhm");
-        if app_lhm.is_dir() || !self.is_dev_workspace() {
-            app_lhm
-        } else {
-            let dev_lhm = self.root.join("lhm");
-            if dev_lhm.is_dir() { dev_lhm } else { app_lhm }
-        }
-    }
-
     pub fn desktop_exe(&self) -> PathBuf {
         self.root.join("cst-pilot.exe")
     }

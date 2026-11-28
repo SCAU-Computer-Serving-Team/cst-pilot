@@ -33,18 +33,20 @@ export function processSegmentLabel(
 	const meaningful = parts.filter(({ part }) =>
 		part.kind === "thinking"
 			? part.part.redacted || part.part.thinking.trim()
-			: part.kind === "text"
-				? part.text.trim()
-				: part.kind === "tools" && part.calls.length,
+			: part.kind === "tools" && part.calls.length,
 	);
 	if (!meaningful.length) return undefined;
 	return meaningful.every(({ part }) => part.kind === "thinking") ? "思考过程" : "处理过程";
 }
-/** 特殊组件持续挂载；相邻过程独立折叠，始终保留第一段工作时长入口。 */
+/** 特殊组件、附图与助手正文持续外显；相邻思考与普通工具独立折叠，始终保留第一段工作时长入口。 */
 export function turnSegments(process: TurnPart[]): TurnSegment[] {
 	const segments: TurnSegment[] = [];
 	for (const item of process) {
-		const kind = item.part.kind === "special" || item.part.kind === "image" ? "visible" : "process";
+		if (item.part.kind === "text" && !item.part.text.trim()) continue;
+		const kind =
+			item.part.kind === "special" || item.part.kind === "image" || item.part.kind === "text"
+				? "visible"
+				: "process";
 		const previous = segments.at(-1);
 		if (previous?.kind === kind) previous.parts.push(item);
 		else

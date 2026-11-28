@@ -29,7 +29,7 @@ use win_native::{Control, DiagnosticSource, WindowsSource};
 pub fn definitions(root: &std::path::Path) -> Vec<ToolDefinition> {
     let source: Arc<dyn DiagnosticSource> = Arc::new(WindowsSource);
     let mut tools = common_definitions(source.clone());
-    tools.push(sys::definition(root, source.clone()));
+    tools.push(sys::definition(source.clone()));
     tools.extend(storage_tools::definitions(root, source));
     tools
 }

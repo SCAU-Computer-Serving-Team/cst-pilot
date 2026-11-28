@@ -2,11 +2,7 @@ use super::{Control, CounterBatch, CounterSample, CounterSet, NativeError};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 use windows::Win32::System::Performance::*;
-use windows::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW,
-};
 use windows::core::{PCWSTR, PWSTR};
 
 static LOCALIZED_PATHS: OnceLock<Mutex<HashMap<&'static str, Vec<u16>>>> = OnceLock::new();
@@ -240,34 +236,6 @@ fn error(key: &str, message: String) -> NativeError {
         message,
     }
 }
-pub fn pawnio() -> Result<bool, NativeError> {
-    let mut key = HKEY::default();
-    let path = wide(r"SYSTEM\CurrentControlSet\Services\PawnIO");
-    let status = unsafe {
-        RegOpenKeyExW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(path.as_ptr()),
-            Some(0),
-            KEY_READ,
-            &mut key,
-        )
-    };
-    if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
-        return Ok(false);
-    }
-    if status.is_err() {
-        return Err(NativeError {
-            source: "PawnIO".into(),
-            code: Some(status.0),
-            message: "PawnIO 服务注册项无法读取。".into(),
-        });
-    }
-    unsafe {
-        let _ = RegCloseKey(key);
-    }
-    Ok(true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

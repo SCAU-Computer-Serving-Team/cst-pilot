@@ -16,6 +16,7 @@ import {
 import { BlueHour } from "../shell/blue-hour";
 import { ConnectionStatus } from "../shell/connection-status";
 import { focusableElements, resolveDialogTabTarget } from "../shell/dialog-focus";
+import { hasActiveBlockingModal, hasActiveBlockingPopover, resolveGlobalShellShortcut } from "../shell/input-shortcuts";
 import { Notification, NotificationRegion } from "../shell/notification";
 import { SessionsProvider, useWorkspaceSessions } from "../shell/sessions-context";
 import { Sidebar } from "../shell/shell";
@@ -263,9 +264,6 @@ export default function WorkspaceLayout() {
 
 const OVERLAY_ESC_GUARD =
 	'dialog[open], .session-menu, .popover, [data-slot="popover-dialog"], .summary-scrim, .palette-scrim, .sidebar[data-managing]';
-const PALETTE_MODAL_BLOCKERS = "dialog[open], .summary-scrim";
-const PALETTE_POPOVER_BLOCKERS =
-	'.session-menu, .popover:not([data-exiting="true"]), .select__popover:not([data-exiting="true"]), [data-slot="popover-dialog"]';
 
 type ShellToast = {
 	kind: "success" | "warning" | "danger";
@@ -328,6 +326,11 @@ function WorkspaceShell({
 	}
 	const activeSessionId = useMemo(() => (preview ? undefined : extractActiveSessionId(pathname)), [pathname, preview]);
 	const hasActiveSession = activeSessionId !== undefined;
+	const lastWorkspacePathRef = useRef("/");
+	if (!settings && pathname !== "/_export") {
+		lastWorkspacePathRef.current = pathname;
+	}
+	const lastWorkspacePath = lastWorkspacePathRef.current;
 	const sidebarRef = useRef<HTMLElement | null>(null);
 	const collapseButtonRef = useRef<HTMLButtonElement | null>(null);
 	const expandButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -345,8 +348,8 @@ function WorkspaceShell({
 		[changeCollapsed],
 	);
 	const shellContext = useMemo(
-		() => ({ collapsed, overlay, appActive, expandSidebar, expandButtonRef }),
-		[collapsed, overlay, appActive, expandSidebar],
+		() => ({ collapsed, overlay, appActive, lastWorkspacePath, expandSidebar, expandButtonRef }),
+		[collapsed, overlay, appActive, lastWorkspacePath, expandSidebar],
 	);
 
 	// 全局双快捷面板（Ctrl+P / Ctrl+O）与全局快捷键状态。
@@ -418,70 +421,75 @@ function WorkspaceShell({
 		return () => controller.abort();
 	}, [paletteMode, activeChannel]);
 
-	useEffect(() => {
-		if (!activeChannel) return;
+	const globalShortcutStateRef = useRef({
+		activeChannel,
+		paletteMode,
+		collapsed,
+		overlay,
+		changeCollapsed,
+		closeSidebar,
+		navigate,
+	});
+	globalShortcutStateRef.current = {
+		activeChannel,
+		paletteMode,
+		collapsed,
+		overlay,
+		changeCollapsed,
+		closeSidebar,
+		navigate,
+	};
+
+	// 常驻 window 捕获阶段监听：在页面激活期间永不随路由或面板开关卸载重绑，独立于当前焦点元素。
+	useLayoutEffect(() => {
 		const onGlobalKeyDown = (event: KeyboardEvent) => {
-			if (event.isComposing || event.keyCode === 229) return;
-			if (document.querySelector(PALETTE_MODAL_BLOCKERS)) return;
-			if (paletteMode === null && document.querySelector(PALETTE_POPOVER_BLOCKERS)) return;
-			const key = event.key.toLowerCase();
-			const captureReturnFocus = () => {
-				if (paletteMode !== null) return;
-				paletteNavigatedRef.current = false;
-				paletteReturnFocusRef.current =
-					document.activeElement instanceof HTMLElement && document.activeElement !== document.body
-						? document.activeElement
-						: null;
-			};
-			if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
-				if (key === "p") {
-					event.preventDefault();
-					event.stopPropagation();
-					if (!event.repeat) {
-						captureReturnFocus();
-						setPaletteMode((current) => (current === "commands" ? null : "commands"));
-					}
-					return;
-				}
-				if (key === "o") {
-					event.preventDefault();
-					event.stopPropagation();
-					if (!event.repeat) {
-						captureReturnFocus();
-						setPaletteMode((current) => (current === "quick_open" ? null : "quick_open"));
-					}
-					return;
-				}
-				if (paletteMode !== null) return;
-				if (key === "b") {
-					event.preventDefault();
-					if (!event.repeat) {
-						if (!collapsed && overlay) closeSidebar(true);
-						else changeCollapsed(!collapsed);
-					}
-					return;
-				}
-				if (event.key === "," || event.key === "，" || event.code === "Comma") {
-					event.preventDefault();
-					if (!event.repeat) {
-						if (overlay) closeSidebar(false);
-						navigate("/settings", { viewTransition: true });
-					}
-					return;
-				}
-			}
-			if (paletteMode !== null) return;
-			if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && key === "n") {
+			const state = globalShortcutStateRef.current;
+			if (!state.activeChannel) return;
+			const action = resolveGlobalShellShortcut(event);
+			if (!action) return;
+			if (hasActiveBlockingModal(document)) return;
+			if (state.paletteMode === null && hasActiveBlockingPopover(document)) return;
+
+			if (action === "palette_commands" || action === "palette_quick_open") {
 				event.preventDefault();
+				event.stopPropagation();
 				if (!event.repeat) {
-					if (overlay) closeSidebar(false);
-					navigate("/", { viewTransition: true });
+					if (state.paletteMode === null) {
+						paletteNavigatedRef.current = false;
+						paletteReturnFocusRef.current =
+							document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+								? document.activeElement
+								: null;
+					}
+					const nextMode: PaletteMode = action === "palette_commands" ? "commands" : "quick_open";
+					setPaletteMode((current) => (current === nextMode ? null : nextMode));
 				}
+				return;
+			}
+
+			if (state.paletteMode !== null) return;
+			event.preventDefault();
+			event.stopPropagation();
+			if (event.repeat) return;
+
+			if (action === "toggle_sidebar") {
+				if (!state.collapsed && state.overlay) state.closeSidebar(true);
+				else state.changeCollapsed(!state.collapsed);
+				return;
+			}
+			if (action === "open_settings") {
+				if (state.overlay) state.closeSidebar(false);
+				state.navigate("/settings", { viewTransition: true });
+				return;
+			}
+			if (action === "new_session") {
+				if (state.overlay) state.closeSidebar(false);
+				state.navigate("/", { viewTransition: true });
 			}
 		};
 		window.addEventListener("keydown", onGlobalKeyDown, true);
 		return () => window.removeEventListener("keydown", onGlobalKeyDown, true);
-	}, [activeChannel, paletteMode, collapsed, overlay, changeCollapsed, closeSidebar, navigate]);
+	}, []);
 
 	const executePaletteTarget = useCallback(
 		(target: PaletteTarget) => {

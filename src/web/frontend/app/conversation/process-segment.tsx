@@ -1,5 +1,5 @@
 import { Brain } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ToolGroup } from "../cards/tool-card";
 import type { ContentPart, Message } from "../data/web-state";
 import { CodeBlock } from "../shell/code-block";
@@ -8,6 +8,50 @@ import { Markdown } from "./markdown";
 import { RunningLight } from "./running-light";
 import { StreamWords } from "./stream-words";
 import { TranscriptDisclosure, type TranscriptFormat } from "./transcript-disclosure";
+
+type ToolCall = Extract<ContentPart, { type: "toolCall" }>;
+
+type RenderedProcessItem =
+	| { kind: "thinking"; key: string; part: Extract<ContentPart, { type: "thinking" }>; final: boolean }
+	| { kind: "text"; key: string; text: string }
+	| { kind: "tools"; key: string; calls: ToolCall[]; results: Map<string, Message>; final: boolean };
+
+function mergeConsecutiveToolParts(
+	parts: TurnPart[],
+	results: Map<string, Map<string, Message>>,
+): RenderedProcessItem[] {
+	const items: RenderedProcessItem[] = [];
+	for (let index = 0; index < parts.length; index++) {
+		const { entry, final, part } = parts[index]!;
+		const key = `${entry.message.timestamp}-${index}`;
+		if (part.kind === "thinking") {
+			items.push({ kind: "thinking", key, part: part.part, final });
+			continue;
+		}
+		if (part.kind === "text") {
+			items.push({ kind: "text", key, text: part.text });
+			continue;
+		}
+		if (part.kind === "tools") {
+			const entryResults = results.get(entry.id ?? `stamp:${entry.message.timestamp}`);
+			const prev = items.at(-1);
+			if (prev?.kind === "tools") {
+				prev.calls.push(...part.calls);
+				prev.final = prev.final || final;
+				if (entryResults) {
+					for (const [callId, message] of entryResults) prev.results.set(callId, message);
+				}
+			} else {
+				const mergedResults = new Map<string, Message>();
+				if (entryResults) {
+					for (const [callId, message] of entryResults) mergedResults.set(callId, message);
+				}
+				items.push({ kind: "tools", key, calls: [...part.calls], results: mergedResults, final });
+			}
+		}
+	}
+	return items;
+}
 
 export function Thinking({
 	part,
@@ -61,6 +105,7 @@ export function ProcessSegment({
 	results,
 	format,
 	forceOpen = false,
+	locateToolCallId,
 }: {
 	parts: TurnPart[];
 	live: boolean;
@@ -69,10 +114,12 @@ export function ProcessSegment({
 	results: Map<string, Map<string, Message>>;
 	format?: TranscriptFormat;
 	forceOpen?: boolean;
+	locateToolCallId?: string;
 }) {
 	const [open, setOpen] = useState(format === "png" || live || forceOpen),
 		[touched, setTouched] = useState(false),
 		[opened, setOpened] = useState(!!format || live || forceOpen);
+	const renderedItems = useMemo(() => mergeConsecutiveToolParts(parts, results), [parts, results]);
 	// 运行时或搜索命中定位时立即挂载；首次展开后保留节点和工具内部状态。
 	if ((live || forceOpen) && !opened) setOpened(true);
 	useEffect(() => {
@@ -100,21 +147,21 @@ export function ProcessSegment({
 		>
 			{opened && (
 				<div className="turn-process-body">
-					{parts.map(({ entry, final, part }, index) => {
-						const key = `${entry.message.timestamp}-${index}`;
-						if (part.kind === "thinking")
-							return <Thinking key={key} part={part.part} live={live && final} format={format} />;
-						if (part.kind === "tools")
+					{renderedItems.map((item) => {
+						if (item.kind === "thinking")
+							return <Thinking key={item.key} part={item.part} live={live && item.final} format={format} />;
+						if (item.kind === "tools")
 							return (
 								<ToolGroup
-									key={key}
-									calls={part.calls}
-									results={results.get(entry.id ?? `stamp:${entry.message.timestamp}`) ?? new Map()}
-									live={live && final}
+									key={item.key}
+									calls={item.calls}
+									results={item.results}
+									live={live && item.final}
 									format={format}
+									locateToolCallId={locateToolCallId}
 								/>
 							);
-						return part.kind === "text" ? <Markdown key={key} text={part.text} /> : null;
+						return <Markdown key={item.key} text={item.text} />;
 					})}
 					{waiting && (
 						<span className="t-shimmer" data-text="......">

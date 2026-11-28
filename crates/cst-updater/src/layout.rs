@@ -22,7 +22,6 @@ pub const REQUIRED_FONT_FILES: &[&str] = &[
 ];
 
 pub const REQUIRED_APP_LICENSES: &[&str] = &[
-    "app/licenses/MPL-2.0.txt",
     "app/licenses/ntfs-ng-LICENSE.txt",
     "app/licenses/pi-LICENSE.txt",
     "app/licenses/puppeteer-LICENSE.txt",

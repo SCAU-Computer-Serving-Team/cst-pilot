@@ -107,7 +107,9 @@ export function ModelPicker({
 			setOpen(false);
 		}
 	}, [shell?.appActive]);
-	useEffect(() => {
+	const altMCallbacksRef = useRef({ onOpen, restorePriorFocus });
+	altMCallbacksRef.current = { onOpen, restorePriorFocus };
+	useLayoutEffect(() => {
 		const onAltM = (event: KeyboardEvent) => {
 			if (!isModelPickerShortcut(event)) return;
 			if (document.querySelector(".standby-scrim, .palette-scrim, dialog[open], .summary-scrim")) return;
@@ -117,7 +119,7 @@ export function ModelPicker({
 			if (openRef.current) {
 				navigation.current++;
 				setOpen(false);
-				restorePriorFocus(true);
+				altMCallbacksRef.current.restorePriorFocus(true);
 				return;
 			}
 			const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -133,11 +135,11 @@ export function ModelPicker({
 			setKbdActive(true);
 			setPage("main");
 			setOpen(true);
-			onOpen();
+			altMCallbacksRef.current.onOpen();
 		};
 		window.addEventListener("keydown", onAltM, true);
 		return () => window.removeEventListener("keydown", onAltM, true);
-	}, [onOpen, restorePriorFocus]);
+	}, []);
 	const panelDismiss = usePanelDismiss(
 		open,
 		() => {

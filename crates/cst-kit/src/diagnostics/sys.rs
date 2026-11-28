@@ -31,12 +31,7 @@ pub fn run(
     input: SysInput,
     control: &Control,
 ) -> Result<Value, String> {
-    run_with(
-        source,
-        &super::hardware::NativeHardware::new(None),
-        input,
-        control,
-    )
+    run_with(source, &super::hardware::NativeHardware::new(), input, control)
 }
 
 pub fn run_with(
@@ -50,7 +45,7 @@ pub fn run_with(
     match input.scope {
         SysScope::Io => Ok(json!({"io":super::sys_load::io(source,hardware,top,control)?})),
         SysScope::Gpu => Ok(json!({"gpu":super::sys_load::gpu(source,hardware,top,control)?})),
-        SysScope::Sensor => Ok(json!({"sensor":super::sys_load::sensor(source,hardware,control)?})),
+        SysScope::Sensor => Ok(json!({"sensor":super::sys_load::sensor(hardware,control)?})),
         SysScope::Overview => Ok(json!({"overview": overview(source,control)?})),
         SysScope::Proc => {
             let first = source.processes(control).map_err(|e| e.to_string())?;
@@ -361,16 +356,13 @@ fn overview(source: &dyn DiagnosticSource, control: &Control) -> Result<Value, S
 }
 
 pub fn definition(
-    root: &std::path::Path,
     source: std::sync::Arc<dyn DiagnosticSource>,
 ) -> pi_session::ToolDefinition {
-    let hardware = std::sync::Arc::new(super::hardware::NativeHardware::new(Some(
-        root.to_path_buf(),
-    )));
+    let hardware = std::sync::Arc::new(super::hardware::NativeHardware::new());
     let mut tool = pi_session::ToolDefinition::from_typed(
         "sys",
         "sys",
-        "只读系统检查：overview 整机概况、proc 进程 CPU/内存排行、io 物理盘与进程 I/O、gpu GPU 引擎与显存、sensor 温度/风扇/电压与频率。",
+        "只读系统检查：overview 整机概况、proc 进程 CPU/内存排行、io 物理盘与进程 I/O、gpu GPU 引擎与显存、sensor ACPI 热区与处理器频率。",
         move |_, input: SysInput, cancel, _, _| {
             let source = source.clone();
             let hardware = hardware.clone();
@@ -389,7 +381,10 @@ pub fn definition(
             }
         },
     );
-    tool.prompt_snippet=Some("只读查询整机负载、进程、磁盘 I/O、GPU 与可读传感器。遵循 notice 的采样口径，缺失或降级项不表示正常。".into());
+    tool.prompt_snippet = Some(
+        "只读查询整机负载、进程、磁盘 I/O、GPU 及 ACPI 热区与处理器频率。遵循 notice 的采样口径，缺失或降级项不表示正常。"
+            .into(),
+    );
     tool
 }
 

@@ -47,14 +47,6 @@ Rust CI 使用 `1.99.1` 工具链。日常任务中，Linux 运行工作区非�
 cargo test -p pi-ai live_deepseek_responses_roundtrip_with_tools --locked -- --ignored --exact
 ```
 
-LHM 隔离采集辅助程序需在安装 .NET 10 SDK 的构建机上验证，命令如下：
-
-```powershell
-./crates/cst-kit/lhm-host/test.ps1 -WorkDirectory E:/tmp/<YYYY-MM-DD>/lhm-tests
-```
-
-该脚本构建自包含辅助程序与模拟 DLL，在真实 Windows Job Object 中验证 `gpu` / `sensor` 双模式、非有限值过滤、200 项上限与异常关闭路径，不读取真实硬件。
-
 更新执行与宿主更新测试在 Windows 上运行，使用独立测试密钥与隔离目录编译的模拟主程序验证预写事务替换、15 秒健康检查超时与逆序回滚，不修改当前仓库。认证、BitLocker 与遥测网络测试均连接本机模拟服务（Mock OA、模拟加密卷、本机隔离 TLS 服务），不访问生产端点或宿主加密配置。
 
 ## 测试取舍与隔离原则
@@ -84,7 +76,7 @@ LHM 隔离采集辅助程序需在安装 .NET 10 SDK 的构建机上验证，命
 
 1. **B11** `sys(overview)`：CPU 在 `0–100` 之间，`mem.usedMB <= totalMB`，机型与开机时长准确。
 2. **B12** `sys(proc, top=15)`：`byCpu` 与 `byMem` 各不超过 15 项，按实际采样间隔计算 CPU，内存对应工作集 `wsMB`。
-3. **B13** `sys(gpu)`：适配器与设备管理器一致，单进程 `gpuPct` 取最繁忙单一引擎且不累加超 100，多独显按 `uuid / pciBusId` 区分，NVIDIA 缺失时由 LHM 补充。
+3. **B13** `sys(gpu)`：适配器与设备管理器一致，单进程 `gpuPct` 取最繁忙单一引擎且不累加超 100，多独显按 `uuid / pciBusId` 区分。
 4. **B14** `sys(sensor)`：单位准确，允许无可读传感器，`counterErrors` 如实反映热区或频率读取失败，低频不单独判定为过热。
 5. **B15** `sys(io)` 连续两次：记录冷／热耗时，明确区分物理盘吞吐与进程读写差分口径。
 6. **B16** `startup()`：注册表、启动文件夹、自启服务三类齐全。`disabled` 三态准确，不将 `Run` 的禁用记录套给同名 `RunOnce` 项。

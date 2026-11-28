@@ -1,6 +1,6 @@
 ---
 name: sys
-description: sys 实时系统状态：整机负载（overview）、进程排行（proc）、显卡与显存（gpu）、磁盘读写（io）、传感器与频率（sensor）。
+description: sys 实时系统状态：整机负载（overview）、进程排行（proc）、显卡与显存（gpu）、磁盘读写（io）、ACPI 热区与处理器频率（sensor）。
 ---
 
 # sys
@@ -15,7 +15,7 @@ description: sys 实时系统状态：整机负载（overview）、进程排行�
 | CPU 或内存占用高 | `sys({ scope: "proc", top? })` | 列出前 N 进程与路径，可与 `startup` 交叉核验 |
 | 画面掉帧、显存满或显卡异常 | `sys({ scope: "gpu", top? })` | 列出引擎负载、显存与各卡状态，核对计数错误 |
 | 磁盘读写高或卡顿伴随 IO | `sys({ scope: "io", top? })` | 列出各物理盘与进程 IO，必要时联查 `disk(health)` 与 `eventlog(disk)` |
-| 发烫、风扇异常或疑似降频 | `sys({ scope: "sensor" })` | 结合 CPU 负载判读温度、热区与频率，标明缺失项 |
+| 发烫或疑似降频 | `sys({ scope: "sensor" })` | 结合 CPU 负载判读 ACPI 热区与逻辑核频率，标明缺失项 |
 
 ## 参数
 
@@ -53,7 +53,6 @@ description: sys 实时系统状态：整机负载（overview）、进程排行�
 | `byDedicatedMB[]` | `pid`、`name`、`dedicatedMB`（仅聚合大于 1 MiB 的专用显存实例） |
 | `adapters[]` | `name`、`vendor`、`driver`、`status`、`bus`（总线前缀，USB 也可能是外接显示设备） |
 | `nvidia` | 各 NVIDIA 显卡数组（`name`、`uuid`、`pciBusId`、`tempC`、`powerW`、`vramUsedMB`、`vramTotalMB`、`utilPct`、`driver`）；无 `nvidia-smi` 为 `null`，调用失败为 `{ error }` |
-| `lhmGpu?` | 适配器查询失败或检测到非 NVIDIA 物理显卡时提前并行采集，否则仅在 `nvidia` 不是数组时事后补查。含 `hardware`、`sensors[]: { hw, name, type, unit, value }` 及可选 `error`、`degraded`、`collectionErrors`。不保证双显卡都有读数，`hardware` 为空仅表示未枚举到可读传感器 |
 
 ### io
 
@@ -67,12 +66,8 @@ description: sys 实时系统状态：整机负载（overview）、进程排行�
 
 | 字段 | 含义与口径 |
 |---|---|
-| `admin` / `pawnio` | 当前进程管理员状态 / PawnIO 注册项探测结果；探测失败时均可为 `null` |
-| `hardware[]` / `sensorCount` / `sensors[]` | 硬件名 / 传感器数量 / `hw`、`name`、`type`、`unit`、`value`（Temperature °C、Fan RPM、Voltage V，上限 200 项） |
 | `thermalZones[]` | `zone`、`tempC`（-50～150°C）、`passivePct`（`% Passive Limit` 读数，不能单独作为正在过热或被动降热的判据） |
 | `frequency` | `cores`（有效频率样本数）、`minPctOfMax`、`avgPctOfMax`（睿频可超 100%）。低频率既可能来自省电空闲也可能来自限频，须结合 CPU 负载判读 |
-
-工具不安装内核驱动，不保证 CPU 核心温度、主板风扇与电压一定可读。
 
 ## 错误与超时规则
 

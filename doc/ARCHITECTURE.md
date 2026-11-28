@@ -25,14 +25,12 @@ flowchart TB
         end
 
         Updater["独立更新器 (app/cst-updater.exe)"]
-        Bin["随包组件: app/tools/lhm/cst-lhm-host.exe"]
         State[("app/ · data/ · artifacts/ · .state/")]
     end
 
     Browser["机主浏览器 (React 19 + SharedWorker)"] <-->|"127.0.0.1 HTTP / 聚合 SSE"| Gate
     Client <-->|"127.0.0.1 HTTP / 双路 SSE"| Gate
     Core -->|"原生 Win32 / COM / WMI / PDH / EvtQuery"| WinOS["Windows 系统内核与服务"]
-    Core -->|"Job Object 受控子进程"| Bin
     Export <-->|"CDP 隔离上下文"| Edge["本机 Edge / Chrome"]
     ServerProc & Updater --> State
     Core <-->|"HTTPS"| CSTOA["CSTOA 认证、模型网关与发布源"]
@@ -45,12 +43,12 @@ flowchart TB
 |---|---|---|---|
 | `pi-core` | `crates/pi-{ai,agent,session,runtime}` | 多协议模型流、三阶段参数校验与 Agent 循环、JSONL v3 会话树与压缩、静态扩展接口、MCP/Codemode 及公开 SDK | [SPEC](pi-core/SPEC.md) · [ARCHITECTURE](pi-core/ARCHITECTURE.md) · [API](pi-core/API.md) |
 | `server` | `crates/cst-server`、`pi-web-rust.cmd` | 单实例服务发现、正交存活与通道状态机、本机 HTTP/SSE 路由、10 空闲会话 LRU 池、持久化收件箱与交互桥接 | [SPEC](server/SPEC.md) · [ARCHITECTURE](server/ARCHITECTURE.md) · [API](server/API.md) |
-| `tools` | `crates/cst-kit/src/{kit,tools,diagnostics,runbook,bitlocker}`、`app/skills/`、`lhm/` | 14 个开放工具白名单、统一 `elapsedMs` 与凭据/SSRF 拦截、Windows 原生软硬件采集（Win32/NT/SCM/SetupAPI/IOCTL、无条目上限并行目录遍历与默认 `$MFT`）、Exa/DeepSeek 联网检索、单工具 `runbook` 及原生加密 WMI BitLocker | [SPEC](tools/SPEC.md) · [ARCHITECTURE](tools/ARCHITECTURE.md) · [API](tools/API.md) |
+| `tools` | `crates/cst-kit/src/{kit,tools,diagnostics,runbook,bitlocker}`、`app/skills/` | 14 个开放工具白名单、统一 `elapsedMs` 与凭据/SSRF 拦截、Windows 原生软硬件采集（Win32/NT/SCM/SetupAPI/IOCTL、无条目上限并行目录遍历与默认 `$MFT`）、Exa/DeepSeek 联网检索、单工具 `runbook` 及原生加密 WMI BitLocker | [SPEC](tools/SPEC.md) · [ARCHITECTURE](tools/ARCHITECTURE.md) · [API](tools/API.md) |
 | `auth` | `crates/cst-kit/src/auth/`、`crates/cst-server/src/routes/{auth,models}.rs` | `cstoa` 设备码 OAuth 与 APIKEY 双路由、官方模型能力对齐、多服务异步授权流、自定义服务与 60 秒额度缓存 | [SPEC](auth/SPEC.md) · [ARCHITECTURE](auth/ARCHITECTURE.md) · [API](auth/API.md) |
 | `telemetry` | `crates/cst-kit/src/telemetry/`、`cst-pilot-server` | 会话统计累加、CSTOA 请求扣点核对、命名管道草稿存活证明、双端独立发送队列与 Go + SQLite 接收端 | [SPEC](telemetry/SPEC.md) · [ARCHITECTURE](telemetry/ARCHITECTURE.md) · [API](telemetry/API.md) · [OPERATIONS](telemetry/OPERATIONS.md) |
 | `web` | `src/web/frontend/`、`crates/cst-server/src/exports/`、`design/cst-pilot-web.pen` | React 19 单页应用、`SharedWorker` 32 会话分片聚合流、乐观发送状态机、工具卡片渲染及 PNG/离线 HTML 导出 | [SPEC](web/SPEC.md) · [ARCHITECTURE](web/ARCHITECTURE.md) · [API](web/API.md) |
 | `desktop` | `design/cst-pilot-desktop.pen`、`crates/{cst-client,cst-desktop}`（阶段 10 规划 `crates/cst-tui`） | 原生 GPUI 桌面工作台、单窗口 D3D11 着色器背景与毛玻璃、清零密码框及预留窗口内置 TUI 视图 | [SPEC](desktop/SPEC.md) · [ARCHITECTURE](desktop/ARCHITECTURE.md) |
-| `release` | `crates/cst-updater/`、`crates/cst-kit/src/update/`、`crates/xtask/`、`src/web/frontend/scripts/` | Ed25519 双重签名在线升级与独立更新器回滚、纯 Rust `xtask` 装配与干净发行树校验、共享可变字体分发及 LHM 自包含辅助程序发布 | [SPEC](release/SPEC.md) · [ARCHITECTURE](release/ARCHITECTURE.md) |
+| `release` | `crates/cst-updater/`、`crates/cst-kit/src/update/`、`crates/xtask/`、`src/web/frontend/scripts/` | Ed25519 双重签名在线升级与独立更新器回滚、纯 Rust `xtask` 装配与干净发行树校验及共享可变字体分发 | [SPEC](release/SPEC.md) · [ARCHITECTURE](release/ARCHITECTURE.md) |
 
 注：跨进程基础原语位于 `crates/cst-os`，独立更新器位于 `crates/cst-updater`，业务核心位于 `crates/cst-kit`，`crates/cst-desktop` 编译产出主程序 `cst-pilot.exe`。阶段 11 移除前，仓库冻结保留 `agent/home/extensions/` 与 `pack/`，供 `v0.6.2` 旧版对照。
 
@@ -71,7 +69,7 @@ Rust 主线按 `app/`（只读程序区）、`data/`（用户持久数据区，�
 | `app/prompts/APPEND_SYSTEM.md` | 项目级诊断提示词 | 随包只读分发，自动附加到系统提示词末尾 |
 | `app/skills/` | 10 份诊断、检索与交付技能说明 | 随包只读分发，供模型按需读取或通过 `/skill:<name>` 展开 |
 | `app/defaults/` | `settings`、`models-store`、`telemetry`、`web-search` 默认模板 | 随包只读分发，用于首次初始化与升级缺失字段合并 |
-| `app/fonts/`、`app/telemetry/`、`app/tools/lhm/` | 共享字体、遥测专用 CA / 币种表与 LHM 辅助程序 | 随包只读分发，在线升级随程序区验签替换 |
+| `app/fonts/`、`app/telemetry/` | 共享字体、遥测专用 CA / 币种表 | 随包只读分发，在线升级随程序区验签替换 |
 | `data/config/settings.json` | 默认模型、启用范围、思考强度 | 三端共用模型配置，按字段合并原子更新 |
 | `data/config/web.json` | Web 主题、方向键选中样式与空模型范围标记 | Web 独占，默认 `light` 与 `brackets`，串行原子替换 |
 | `data/config/desktop.json` | 桌面端主题、方向键选中样式、默认视图、侧栏状态与窗口几何 | 桌面端独占，按顶层 JSON 对象局部合并更新 |

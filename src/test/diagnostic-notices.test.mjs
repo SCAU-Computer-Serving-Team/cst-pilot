@@ -19,8 +19,6 @@ async function harness(t) {
   const extension = join(home, 'extensions/diagnostics');
   await mkdir(extension, { recursive: true });
   await cp(diagnostics, extension, { recursive: true });
-  await mkdir(join(kit, 'lhm'), { recursive: true });
-  await writeFile(join(kit, 'lhm/LibreHardwareMonitorLib.dll'), 'fixture-only');
   await writeFile(join(home, 'settings.json'), JSON.stringify({ defaultProjectTrust: 'never', packages: [] }));
   const fixture = join(kit, 'fixture.json');
   await writeFile(fixture, '{}');
@@ -32,7 +30,7 @@ export const PWSH='fixture-only';
 export function createPwshRunner(){return async function(command, invocation={}){
  invocation.signal?.throwIfAborted();
  const data=JSON.parse(readFileSync(${JSON.stringify(fixture)},'utf8'));
- const key=command.includes('$isAdmin =')?'sensor':command.includes('engineSamples')?'gpu':command.includes('cpuTotalPct')?'overview':command.includes('queueLen')?'io':command.includes('byCpu')?'proc':command.includes('regItems')?'startup':command.includes('connStatus')?'core':command.includes('IsCpuEnabled = $false')?'lhmGpu':null;
+ const key=command.includes('Thermal Zone Information')?'sensor':command.includes('engineSamples')?'gpu':command.includes('cpuTotalPct')?'overview':command.includes('queueLen')?'io':command.includes('byCpu')?'proc':command.includes('regItems')?'startup':command.includes('connStatus')?'core':null;
  if(!key || !Object.hasOwn(data,key))throw new Error('Unexpected collection command');
  return data[key];
 };}
@@ -65,33 +63,26 @@ export function createPwshRunner(){return async function(command, invocation={})
   };
 }
 
-test('传感器说明保留数据、权限和缺失，不根据驱动检测推断可读项', async t => {
+test('热区与频率说明保留数据与计数器错误，不推断过热', async t => {
   const run = await harness(t);
   const input = {
-    admin: true, pawnio: true, hardware: ['fixture CPU'], sensors: [], thermalZones: [],
+    thermalZones: [],
     frequency: { cores: 16, minPctOfMax: 30, avgPctOfMax: 35 },
     counterErrors: { thermal: 'fixture access denied', frequency: null },
     degraded: true, collectionErrors: [{ source: 'fixture', message: 'fixture denied' }],
   };
   const output = await run('sys', { scope: 'sensor' }, { sensor: input });
-  for (const key of ['admin', 'pawnio', 'hardware', 'sensors', 'thermalZones', 'frequency', 'counterErrors', 'degraded', 'collectionErrors']) {
+  for (const key of ['thermalZones', 'frequency', 'counterErrors', 'degraded', 'collectionErrors']) {
     assert.deepEqual(output[key], input[key]);
   }
-  assert.equal(output.sensorCount, 0);
-  assert.match(output.notice, /°C、RPM、V/);
-  assert.match(output.notice, /最多返回 200 项/);
+  assert.match(output.notice, /ACPI 热区/);
   assert.match(output.notice, /fixture access denied/);
-  assert.match(output.notice, /可读项以 sensors 为准/);
   assert.doesNotMatch(output.notice, /过热|功耗降频|不可得/);
-  input.admin = false;
-  input.pawnio = false;
   input.degraded = false;
   input.counterErrors.thermal = null;
-  input.sensors = [{ hw: 'fixture GPU', name: 'GPU Core', type: 'Temperature', value: 51 }];
+  input.thermalZones = [{ zone: 'TZ0', tempC: 32.5, passivePct: 100 }];
   const normal = await run('sys', { scope: 'sensor' }, { sensor: input });
-  assert.equal(normal.admin, false);
-  assert.deepEqual(normal.sensors, input.sensors);
-  assert.equal(normal.sensorCount, 1);
+  assert.deepEqual(normal.thermalZones, input.thermalZones);
   assert.equal(normal.counterErrors, undefined);
 });
 
@@ -106,7 +97,7 @@ test('负载、自启和设备返回说明保留口径与限制，不给出诊�
     ['sys', 'gpu', { engineSamples: 1, adapters: [{ name: 'fixture virtual display', bus: 'PCI', vendor: 'fixture' }], byGpuPct: [], byDedicatedMB: [], counterErrors: { engine: null, memory: null } }],
   ];
   for (const [name, scope, source] of cases) {
-    const output = await run(name, name === 'startup' ? {} : { scope }, { [scope]: source, lhmGpu: { hardware: [], sensors: [] } });
+    const output = await run(name, name === 'startup' ? {} : { scope }, { [scope]: source });
     for (const [key, value] of Object.entries(source)) assert.deepEqual(output[key], value);
   }
 });

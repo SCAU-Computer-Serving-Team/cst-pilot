@@ -84,6 +84,7 @@ pub struct PreferencesTabView {
     can_collapse_models: bool,
     pending_scroll_to_index: Option<usize>,
     default_trigger_focus: FocusHandle,
+    search_row_focus: FocusHandle,
     filter_trigger_focus: FocusHandle,
     select_all_focus: FocusHandle,
     refresh_btn_focus: FocusHandle,
@@ -123,25 +124,37 @@ impl PreferencesTabView {
         cx: &mut Context<Self>,
     ) -> Self {
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索模型…"));
-        let mut subscriptions = vec![cx.subscribe(
+        let mut subscriptions = vec![cx.subscribe_in(
             &search_input,
-            |this, _, event: &InputEvent, cx| match event {
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     cx.notify();
                 }
                 InputEvent::Focus => {
                     this.dismiss_dropdowns_on_outside_click(cx);
                 }
+                InputEvent::PressEnter { .. }
+                    if !crate::sessions::input_is_composing(&this.search_input, window, cx) =>
+                {
+                    this.controls_kbd_active = true;
+                    this.list_kbd_active = false;
+                    this.controls_last_pointer = Some(window.mouse_position());
+                    this.search_row_focus.focus(window, cx);
+                    cx.notify();
+                }
                 _ => {}
             },
         )];
         let default_trigger_focus = cx.focus_handle().tab_stop(true);
+        let search_row_focus = cx.focus_handle().tab_stop(true);
         let filter_trigger_focus = cx.focus_handle().tab_stop(true);
         let select_all_focus = cx.focus_handle().tab_stop(true);
         let refresh_btn_focus = cx.focus_handle().tab_stop(true);
         let expand_btn_focus = cx.focus_handle().tab_stop(true);
         for handle in [
             &default_trigger_focus,
+            &search_row_focus,
             &filter_trigger_focus,
             &select_all_focus,
             &refresh_btn_focus,
@@ -190,6 +203,7 @@ impl PreferencesTabView {
             can_collapse_models: false,
             pending_scroll_to_index: None,
             default_trigger_focus,
+            search_row_focus,
             filter_trigger_focus,
             select_all_focus,
             refresh_btn_focus,
@@ -218,6 +232,16 @@ impl PreferencesTabView {
         self.default_dropdown_open || self.filter_dropdown_open
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn is_search_input_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.search_input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn search_query_value(&self, cx: &gpui::App) -> String {
+        self.search_input.read(cx).value().to_string()
+    }
+
     pub fn is_any_input_composing(&self, window: &mut Window, cx: &mut gpui_kit::App) -> bool {
         crate::sessions::input_is_composing(&self.search_input, window, cx)
     }
@@ -238,16 +262,9 @@ impl PreferencesTabView {
         }
     }
 
-    pub fn focus_primary_input(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.has_dropdown() {
-            return false;
-        }
-        self.controls_kbd_active = false;
-        self.list_kbd_active = false;
-        self.search_input
-            .update(cx, |inp, cx| inp.focus(window, cx));
-        cx.notify();
-        true
+    /// Settings forms and filters are activated via arrow-key selection + Enter rather than `Ctrl+J`.
+    pub fn focus_primary_input(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        false
     }
 
     pub fn focus_from_tabbar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -295,22 +312,10 @@ impl PreferencesTabView {
             .focus_handle(cx)
             .is_focused(window)
         {
-            if !self.search_input.read(cx).value().is_empty() {
-                self.search_input
-                    .update(cx, |i, cx| i.set_value("", window, cx));
-            } else if !self.visible_row_ids.is_empty() {
-                let valid = self
-                    .selected_row_id
-                    .as_deref()
-                    .and_then(|id| self.visible_row_ids.iter().position(|v| v == id))
-                    .unwrap_or(0);
-                self.focus_list_at(valid, window, cx);
-            } else {
-                self.controls_kbd_active = true;
-                self.list_kbd_active = false;
-                self.controls_last_pointer = Some(window.mouse_position());
-                self.default_trigger_focus.focus(window, cx);
-            }
+            self.controls_kbd_active = true;
+            self.list_kbd_active = false;
+            self.controls_last_pointer = Some(window.mouse_position());
+            self.search_row_focus.focus(window, cx);
             cx.notify();
             return true;
         }
@@ -326,6 +331,9 @@ impl PreferencesTabView {
                 "pref-default-trigger",
                 KbdRailPlacement::BottomCenter,
             ));
+        }
+        if self.search_row_focus.is_focused(window) {
+            return Some(KbdDynamicSpec::hairline_row("pref-search-row"));
         }
         if self.select_all_focus.is_focused(window) {
             return Some(KbdDynamicSpec::control(
@@ -878,8 +886,9 @@ impl PreferencesTabView {
         if self.visible_row_ids.is_empty() {
             if ks.modifiers == gpui::Modifiers::default() && ks.key.as_str() == "up" {
                 self.list_kbd_active = false;
-                self.controls_kbd_active = false;
-                self.search_input.update(cx, |i, cx| i.focus(window, cx));
+                self.controls_kbd_active = true;
+                self.controls_last_pointer = Some(window.mouse_position());
+                self.search_row_focus.focus(window, cx);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -893,8 +902,9 @@ impl PreferencesTabView {
         if ks.modifiers == gpui::Modifiers::default() {
             if ks.key.as_str() == "up" && cur_vis_idx == 0 {
                 self.list_kbd_active = false;
-                self.controls_kbd_active = false;
-                self.search_input.update(cx, |i, cx| i.focus(window, cx));
+                self.controls_kbd_active = true;
+                self.controls_last_pointer = Some(window.mouse_position());
+                self.search_row_focus.focus(window, cx);
                 cx.stop_propagation();
                 cx.notify();
                 return;
@@ -1336,9 +1346,10 @@ impl Render for PreferencesTabView {
                                     cx.notify();
                                 }
                                 "down" => {
-                                    this.controls_kbd_active = false;
+                                    this.controls_kbd_active = true;
                                     this.list_kbd_active = false;
-                                    this.search_input.update(cx, |i, cx| i.focus(window, cx));
+                                    this.controls_last_pointer = Some(window.mouse_position());
+                                    this.search_row_focus.focus(window, cx);
                                     cx.stop_propagation();
                                     cx.notify();
                                 }
@@ -1729,6 +1740,7 @@ impl Render for PreferencesTabView {
             .is_focused(window);
         let search_has_text = !search_q.is_empty();
         let search_focus_ent = self.search_input.clone();
+        let tr_search_row = self.controls_tracker.clone();
 
         let search_filter_bar = div()
             .relative()
@@ -1747,12 +1759,58 @@ impl Render for PreferencesTabView {
             .child(
                 div()
                     .id("preferences-search-box")
+                    .track_focus(&self.search_row_focus)
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .flex()
                     .items_center()
                     .gap(space::SM)
+                    .on_prepaint(move |bounds, _, _| tr_search_row.set("pref-search-row", bounds))
+                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        if !this.search_row_focus.is_focused(window)
+                            || ev.keystroke.modifiers != gpui::Modifiers::default()
+                        {
+                            return;
+                        }
+                        match ev.keystroke.key.as_str() {
+                            "enter" if !ev.is_held => {
+                                this.controls_kbd_active = false;
+                                this.list_kbd_active = false;
+                                this.search_input.update(cx, |i, cx| i.focus(window, cx));
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                            "up" => {
+                                this.controls_kbd_active = true;
+                                this.list_kbd_active = false;
+                                this.controls_last_pointer = Some(window.mouse_position());
+                                this.default_trigger_focus.focus(window, cx);
+                                scroll_dynamic_target_into_view(
+                                    &this.body_scroll,
+                                    &this.controls_tracker,
+                                    "pref-default-trigger",
+                                    16.0,
+                                    window,
+                                );
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                            "down" if !this.visible_row_ids.is_empty() => {
+                                this.focus_list_at(0, window, cx);
+                                cx.stop_propagation();
+                            }
+                            "right" => {
+                                this.controls_kbd_active = true;
+                                this.list_kbd_active = false;
+                                this.controls_last_pointer = Some(window.mouse_position());
+                                this.filter_trigger_focus.focus(window, cx);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                            _ => {}
+                        }
+                    }))
                     .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
                         if this
                             .search_input
@@ -2024,9 +2082,11 @@ impl Render for PreferencesTabView {
                                             cx.notify();
                                         }
                                         "down" => {
-                                            this.controls_kbd_active = false;
-                                            this.search_input
-                                                .update(cx, |i, cx| i.focus(window, cx));
+                                            this.controls_kbd_active = true;
+                                            this.list_kbd_active = false;
+                                            this.controls_last_pointer =
+                                                Some(window.mouse_position());
+                                            this.search_row_focus.focus(window, cx);
                                             cx.stop_propagation();
                                             cx.notify();
                                         }

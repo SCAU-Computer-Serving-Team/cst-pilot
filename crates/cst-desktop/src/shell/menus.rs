@@ -358,9 +358,10 @@ impl AppShell {
                                 .hover(|s| {
                                     s.bg(palette.bg_item_hover).text_color(palette.text_primary)
                                 })
-                                .on_click(move |_, _, cx| {
+                                .on_click(move |_, window, cx| {
                                     ent.update(cx, |this, cx| {
-                                        this.activate_session_by_id(sid.clone(), cx)
+                                        this.activate_session_by_id(sid.clone(), cx);
+                                        this.root_focus.focus(window, cx);
                                     });
                                 })
                                 .into_any_element()

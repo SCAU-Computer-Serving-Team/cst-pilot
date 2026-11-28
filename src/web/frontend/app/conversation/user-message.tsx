@@ -106,13 +106,14 @@ export function UserMessage({
 	}
 	async function submitEdit() {
 		if (!entryId || !onRetryTurn || !canSubmitEdit) return;
-		if (draft === originalText) {
+		const trimmedDraft = draft.trim();
+		if (trimmedDraft === originalText.trim()) {
 			cancelEdit();
 			return;
 		}
 		setSubmitting(true);
 		try {
-			const ok = await onRetryTurn(entryId, draft, userImages);
+			const ok = await onRetryTurn(entryId, trimmedDraft, userImages);
 			if (mounted.current && ok) setEditing(false);
 		} finally {
 			if (mounted.current) setSubmitting(false);
@@ -143,7 +144,7 @@ export function UserMessage({
 									cancelEdit();
 									return;
 								}
-								if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+								if (event.key === "Enter" && (!event.shiftKey || event.ctrlKey || event.metaKey)) {
 									event.preventDefault();
 									void submitEdit();
 									return;
@@ -166,7 +167,7 @@ export function UserMessage({
 								disabled={!canSubmitEdit}
 								onClick={() => void submitEdit()}
 							>
-								{submitting ? "正在发送…" : "保存并重新发送"}
+								{submitting ? "正在生成…" : "保存并重新生成"}
 							</button>
 						</div>
 					</div>

@@ -370,6 +370,30 @@ impl AppShell {
             }));
         }
 
+        // Keep keyboard dispatch inside `CstAppShell` whenever a focused child view unmounts or blurs.
+        subscriptions.push(cx.on_focus_lost(window, |this, window, cx| {
+            this.restore_surface_focus(None, window, cx);
+        }));
+
+        // Enforce window-level global shortcuts whenever this window is active,
+        // independent of focused element, unmounted focus handles, or key context stack.
+        let shell_window = window.window_handle();
+        let weak_keys = cx.entity().downgrade();
+        subscriptions.push(cx.intercept_keystrokes(move |event, window, cx| {
+            if window.window_handle() != shell_window {
+                return;
+            }
+            let Some(shell) = weak_keys.upgrade() else {
+                return;
+            };
+            let handled = shell.update(cx, |this, cx| {
+                this.handle_global_keystroke(&event.keystroke, window, cx)
+            });
+            if handled {
+                cx.stop_propagation();
+            }
+        }));
+
         // Observe window bounds changes -> 300ms debounced PATCH to `/api/app/settings`
         subscriptions.push(cx.observe_window_bounds(window, |this, window, cx| {
             this.on_window_geometry_changed(window, cx);
@@ -956,6 +980,8 @@ impl AppShell {
             keep(&self.exit_trap_focus, &self.exit_cancel_focus)
         } else if self.snapshot.channel_mode == ChannelModeDto::WebActive {
             keep(&self.web_lock_trap_focus, &self.web_lock_switch_focus)
+        } else if self.web_switch_confirm.is_some() {
+            keep(&self.web_switch_trap_focus, &self.web_switch_cancel_focus)
         } else if self.update_dialog.open {
             if self.update_handoff_active() {
                 self.update_trap_focus.clone()
@@ -964,6 +990,10 @@ impl AppShell {
             }
         } else if self.missing_key_modal.is_some() {
             keep(&self.missing_key_trap_focus, &self.missing_key_cancel_focus)
+        } else if let Some(ref rm) = self.rename_modal {
+            keep(&self.rename_trap_focus, &rm.input.read(cx).focus_handle(cx))
+        } else if let Some(ref cp) = self.command_palette {
+            cp.read(cx).query_input().read(cx).focus_handle(cx)
         } else {
             prior
                 .filter(|focus| self.root_focus.contains(focus, window))
@@ -1833,6 +1863,98 @@ impl AppShell {
         }
     }
 
+    fn handle_new_session_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocks_workspace_shortcuts(cx) {
+            return;
+        }
+        let route_changed = self.route != ShellRoute::Home;
+        self.set_route(ShellRoute::Home, cx);
+        self.sidebar_batch_mode = false;
+        self.sidebar_selected_ids.clear();
+        if route_changed {
+            self.root_focus.focus(window, cx);
+        }
+        let c = self.client.clone();
+        cx.background_executor()
+            .spawn(async move {
+                let _ = c.activate_session(None).await;
+            })
+            .detach();
+        cx.notify();
+    }
+
+    fn handle_open_model_picker_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blocks_workspace_shortcuts(cx) {
+            return;
+        }
+        if matches!(self.route, ShellRoute::Home)
+            || (self.route == ShellRoute::Session && self.session_subview == SessionSubView::Chat)
+        {
+            let _ = self
+                .workbench
+                .update(cx, |wb, cx| wb.open_model_picker(window, cx));
+        }
+    }
+
+    fn handle_global_keystroke(
+        &mut self,
+        keystroke: &gpui::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let mods = keystroke.modifiers;
+        let ctrl_only =
+            mods.control && !mods.alt && !mods.shift && !mods.platform && !mods.function;
+        let alt_only =
+            mods.alt && !mods.control && !mods.shift && !mods.platform && !mods.function;
+        let no_mods =
+            !mods.control && !mods.alt && !mods.shift && !mods.platform && !mods.function;
+        let key = keystroke.key.as_str();
+
+        if ctrl_only {
+            if key.eq_ignore_ascii_case("p") {
+                self.toggle_command_palette(window, cx);
+                return true;
+            }
+            if key.eq_ignore_ascii_case("o") {
+                self.toggle_quick_open_palette(window, cx);
+                return true;
+            }
+            if key.eq_ignore_ascii_case("b") {
+                if !self.blocks_workspace_shortcuts(cx) {
+                    self.toggle_sidebar(window, cx);
+                }
+                return true;
+            }
+            if key.eq_ignore_ascii_case("n") {
+                self.handle_new_session_shortcut(window, cx);
+                return true;
+            }
+            if key == "," || key == "，" {
+                if !self.blocks_workspace_shortcuts(cx) {
+                    self.open_settings_route(None, true, window, cx);
+                }
+                return true;
+            }
+            if key.eq_ignore_ascii_case("j") {
+                let _ = self.focus_primary_input(window, cx);
+                return true;
+            }
+        } else if alt_only && key.eq_ignore_ascii_case("m") {
+            self.handle_open_model_picker_shortcut(window, cx);
+            return true;
+        } else if no_mods
+            && key == "escape"
+            && !self.root_focus.contains_focused(window, cx)
+        {
+            self.root_focus.focus(window, cx);
+            let _ = self.dismiss_topmost_surface(window, cx);
+            return true;
+        }
+
+        false
+    }
+
     pub fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.toggle_palette(PaletteMode::Commands, window, cx);
     }
@@ -1854,9 +1976,7 @@ impl AppShell {
             if palette_ent.read(cx).mode() == mode {
                 self.command_palette = None;
                 self.command_palette_sub = None;
-                if let Some(pf) = palette_ent.read(cx).prior_focus() {
-                    pf.focus(window, cx);
-                }
+                self.restore_surface_focus(palette_ent.read(cx).prior_focus(), window, cx);
                 cx.notify();
                 return;
             }
@@ -1993,12 +2113,17 @@ impl AppShell {
                         crate::workbench::message_list::latest_forkable_entry_id(sess)
                     {
                         let client = self.client.clone();
-                        cx.spawn(async move |weak, cx| {
+                        cx.spawn_in(window, async move |weak, cx| {
                             let res = client.fork_session(sid, eid).await;
                             let _ = client.refresh_globals().await;
-                            let _ = weak.update(cx, |this, cx| match res {
+                            let _ = weak.update_in(cx, |this, window, cx| match res {
                                 Ok(new_sid) if !new_sid.is_empty() => {
+                                    let route_changed = this.route != ShellRoute::Session
+                                        || this.session_subview != SessionSubView::Chat;
                                     this.activate_session_by_id(new_sid, cx);
+                                    if route_changed {
+                                        this.root_focus.focus(window, cx);
+                                    }
                                     this.show_top_notice("已从当前节点分支新会话", cx);
                                 }
                                 Ok(_) => {}
@@ -2014,7 +2139,13 @@ impl AppShell {
                 }
             }
             PaletteCommandTarget::OpenSession(sid) => {
+                let route_changed = self.route != ShellRoute::Session
+                    || self.session_subview != SessionSubView::Chat;
+                let session_changed = active_sid.as_deref() != Some(sid.as_str());
                 self.activate_session_by_id(sid, cx);
+                if route_changed || session_changed {
+                    self.root_focus.focus(window, cx);
+                }
             }
             PaletteCommandTarget::OpenExport(export_id) => {
                 let client = self.client.clone();
@@ -2029,9 +2160,13 @@ impl AppShell {
                 .detach();
             }
             PaletteCommandTarget::NewSession => {
+                let route_changed = self.route != ShellRoute::Home;
                 self.set_route(ShellRoute::Home, cx);
                 self.sidebar_batch_mode = false;
                 self.sidebar_selected_ids.clear();
+                if route_changed {
+                    self.root_focus.focus(window, cx);
+                }
                 let c = self.client.clone();
                 cx.background_executor()
                     .spawn(async move {
@@ -2322,11 +2457,7 @@ impl AppShell {
                 }
                 false
             }
-            ShellRoute::Settings => {
-                self.dismiss_click_outside_surfaces(cx);
-                self.settings_view
-                    .update(cx, |sv, cx| sv.focus_primary_input(window, cx))
-            }
+            ShellRoute::Settings => false,
             ShellRoute::Login => self
                 .login_view
                 .update(cx, |lv, cx| lv.focus_primary_input(window, cx)),
@@ -2371,9 +2502,7 @@ impl AppShell {
         }
         if let Some(palette_ent) = self.command_palette.take() {
             self.command_palette_sub = None;
-            if let Some(pf) = palette_ent.read(cx).prior_focus() {
-                pf.focus(window, cx);
-            }
+            self.restore_surface_focus(palette_ent.read(cx).prior_focus(), window, cx);
             cx.notify();
             return true;
         }
@@ -2472,6 +2601,7 @@ impl AppShell {
                 .workbench
                 .update(cx, |wb, cx| wb.blur_focused_composer(window, cx))
         {
+            self.root_focus.focus(window, cx);
             return true;
         }
         if self.route == ShellRoute::Session && self.session_subview != SessionSubView::Chat {
@@ -2809,15 +2939,17 @@ impl AppShell {
         cx.notify();
     }
 
-    fn return_after_credentials_saved(&mut self, cx: &mut Context<Self>) {
+    fn return_after_credentials_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target_opt) = self.pending_return_session_id.take() {
             match target_opt {
                 Some(sid) => {
                     // Return to original session WITHOUT auto-resending!
                     self.activate_session_by_id(sid, cx);
+                    self.root_focus.focus(window, cx);
                 }
                 None => {
                     self.set_route(ShellRoute::Home, cx);
+                    self.root_focus.focus(window, cx);
                     cx.notify();
                 }
             }
@@ -2833,7 +2965,12 @@ impl AppShell {
     ) {
         match event {
             WorkbenchEvent::ActivatedSession(sid) => {
+                let route_changed = self.route != ShellRoute::Session
+                    || self.session_subview != SessionSubView::Chat;
                 self.activate_session_by_id(sid.clone(), cx);
+                if route_changed {
+                    self.root_focus.focus(window, cx);
+                }
             }
             WorkbenchEvent::MissingCredentials { provider } => {
                 let active_sid = self
@@ -3048,7 +3185,7 @@ impl AppShell {
                 cx.notify();
             }
             SettingsViewEvent::CredentialsSaved => {
-                self.return_after_credentials_saved(cx);
+                self.return_after_credentials_saved(window, cx);
             }
             SettingsViewEvent::Notice(msg) => {
                 self.show_top_notice(msg.clone(), cx);
@@ -3089,9 +3226,10 @@ impl AppShell {
             }
             LoginViewEvent::CredentialsSavedReturn => {
                 if self.pending_return_session_id.is_some() {
-                    self.return_after_credentials_saved(cx);
+                    self.return_after_credentials_saved(window, cx);
                 } else {
                     self.set_route(ShellRoute::Home, cx);
+                    self.root_focus.focus(window, cx);
                     cx.notify();
                 }
             }
@@ -4098,20 +4236,8 @@ impl Render for AppShell {
                 }
                 this.toggle_sidebar(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &NewSession, _, cx| {
-                if this.blocks_workspace_shortcuts(cx) {
-                    return;
-                }
-                this.set_route(ShellRoute::Home, cx);
-                this.sidebar_batch_mode = false;
-                this.sidebar_selected_ids.clear();
-                let c = this.client.clone();
-                cx.background_executor()
-                    .spawn(async move {
-                        let _ = c.activate_session(None).await;
-                    })
-                    .detach();
-                cx.notify();
+            .on_action(cx.listener(|this, _: &NewSession, window, cx| {
+                this.handle_new_session_shortcut(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 if this.blocks_workspace_shortcuts(cx) {
@@ -4129,17 +4255,7 @@ impl Render for AppShell {
                 let _ = this.focus_primary_input(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenModelPicker, window, cx| {
-                if this.blocks_workspace_shortcuts(cx) {
-                    return;
-                }
-                if matches!(this.route, ShellRoute::Home)
-                    || (this.route == ShellRoute::Session
-                        && this.session_subview == SessionSubView::Chat)
-                {
-                    let _ = this
-                        .workbench
-                        .update(cx, |wb, cx| wb.open_model_picker(window, cx));
-                }
+                this.handle_open_model_picker_shortcut(window, cx);
             }))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 crate::sessions::consume_composing_escape(&this.sidebar_search_input, window, cx);

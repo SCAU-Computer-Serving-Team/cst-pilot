@@ -10,8 +10,6 @@ const PRIMARY_INPUT_SELECTORS = [
 	'.composer-input[contenteditable=""]',
 	".composer-input[contenteditable]",
 	".tree-search input",
-	`.settings-search input${TEXT_INPUT_EXCLUSIONS}`,
-	`.settings-workspace input${TEXT_INPUT_EXCLUSIONS}`,
 	`.login-panel input${TEXT_INPUT_EXCLUSIONS}`,
 ];
 
@@ -24,7 +22,18 @@ const POPOVER_INPUT_CONTAINERS = [
 
 const MODAL_INPUT_SELECTOR = `textarea, [contenteditable="true"], [contenteditable=""], [contenteditable], input${TEXT_INPUT_EXCLUSIONS}`;
 
-export function isModelPickerShortcut(event: {
+export type GlobalShellShortcutAction =
+	| "palette_commands"
+	| "palette_quick_open"
+	| "toggle_sidebar"
+	| "open_settings"
+	| "new_session";
+
+const GLOBAL_MODAL_BLOCKER_SELECTOR = "dialog[open], .summary-scrim";
+const GLOBAL_POPOVER_BLOCKER_SELECTOR = '.session-menu, .popover, .select__popover, [data-slot="popover-dialog"]';
+const INACTIVE_SURFACE_ANCESTOR_SELECTOR = '[data-exiting="true"], [inert], [hidden], [aria-hidden="true"]';
+
+type ShortcutKeyLike = {
 	ctrlKey: boolean;
 	altKey: boolean;
 	metaKey: boolean;
@@ -33,22 +42,59 @@ export function isModelPickerShortcut(event: {
 	code?: string;
 	isComposing?: boolean;
 	keyCode?: number;
-}): boolean {
+};
+
+/**
+ * 解析外壳级全局快捷键（独立于焦点位置与输入法英文/符号状态，仅排除输入法组合态与多余修饰键）。
+ */
+export function resolveGlobalShellShortcut(event: ShortcutKeyLike): GlobalShellShortcutAction | null {
+	if (event.isComposing || event.keyCode === 229) return null;
+	const key = event.key.toLowerCase();
+	if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+		if (key === "p" || event.code === "KeyP") return "palette_commands";
+		if (key === "o" || event.code === "KeyO") return "palette_quick_open";
+		if (key === "b" || event.code === "KeyB") return "toggle_sidebar";
+		if (event.key === "," || event.key === "，" || event.code === "Comma") return "open_settings";
+		return null;
+	}
+	if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+		if (key === "n" || event.code === "KeyN") return "new_session";
+	}
+	return null;
+}
+
+type QueryableElement = {
+	closest(selector: string): unknown;
+};
+
+type QueryableDocument = {
+	querySelectorAll(selector: string): Iterable<QueryableElement>;
+};
+
+function hasActiveSurface(doc: QueryableDocument, selector: string): boolean {
+	for (const node of doc.querySelectorAll(selector)) {
+		if (!node.closest(INACTIVE_SURFACE_ANCESTOR_SELECTOR)) return true;
+	}
+	return false;
+}
+
+/** 当前是否存在激活中的阻塞模态层（忽略退场中或 inert 节点）。 */
+export function hasActiveBlockingModal(doc: QueryableDocument): boolean {
+	return hasActiveSurface(doc, GLOBAL_MODAL_BLOCKER_SELECTOR);
+}
+
+/** 当前是否存在激活中的浮层菜单（忽略退场中或 inert 祖先下的 popover-dialog / session-menu）。 */
+export function hasActiveBlockingPopover(doc: QueryableDocument): boolean {
+	return hasActiveSurface(doc, GLOBAL_POPOVER_BLOCKER_SELECTOR);
+}
+
+export function isModelPickerShortcut(event: ShortcutKeyLike): boolean {
 	if (event.isComposing || event.keyCode === 229) return false;
 	if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
 	return event.key.toLowerCase() === "m" || event.code === "KeyM";
 }
 
-export function isFocusInputShortcut(event: {
-	ctrlKey: boolean;
-	altKey: boolean;
-	metaKey: boolean;
-	shiftKey: boolean;
-	key: string;
-	code?: string;
-	isComposing?: boolean;
-	keyCode?: number;
-}): boolean {
+export function isFocusInputShortcut(event: ShortcutKeyLike): boolean {
 	if (event.isComposing || event.keyCode === 229) return false;
 	if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return false;
 	return event.key.toLowerCase() === "j" || event.code === "KeyJ";

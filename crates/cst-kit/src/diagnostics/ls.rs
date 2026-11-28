@@ -50,7 +50,7 @@ pub fn run_with_filter(
     limits: WalkLimits,
     filter: &SensitivePathFilter,
 ) -> Result<Value, String> {
-    let meta = fs::symlink_metadata(target).map_err(|_| "目标目录无法读取。")?;
+    let meta = fs::symlink_metadata(target).map_err(|err| super::walk::map_dir_metadata_err(&err))?;
     if linked(&meta) || !meta.is_dir() {
         return Err("目标必须是目录且不能是链接或重解析点。".into());
     }
@@ -377,5 +377,26 @@ mod tests {
         assert_eq!(result["entries"][0]["bytes"], 4);
         assert!(result["entries"][0]["pct"].is_null());
         assert!(result["notice"].is_string());
+    }
+
+    #[test]
+    fn ls_returns_zero_children_on_empty_dir_and_distinguishes_not_found() {
+        let dir = std::env::temp_dir().join(format!("cst-ls-empty-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let control = Control::new(Default::default(), std::time::Duration::from_secs(3));
+        let index = VolumeIndex::new(std::sync::Arc::new(
+            super::super::volume::NativeScanSource::new(),
+        ));
+        let result = run(&index, &dir, 20, &control, WalkLimits::default()).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(result["totalChildren"], 0);
+        assert_eq!(result["entries"], json!([]));
+        assert_eq!(result["totalSize"], "0 B");
+        assert!(result.get("degraded").is_none());
+
+        let missing = std::env::temp_dir().join(format!("cst-ls-missing-{}", uuid::Uuid::new_v4()));
+        let err = run(&index, &missing, 20, &control, WalkLimits::default()).unwrap_err();
+        assert_eq!(err, "目标目录不存在。");
     }
 }

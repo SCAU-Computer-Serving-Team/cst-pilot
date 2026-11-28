@@ -2,6 +2,7 @@ import { ArrowLeft, CircleCheck, TriangleAlert, X } from "lucide-react";
 import { type ComponentProps, createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useGlobalEvents } from "../data/web-state";
+import { hasActiveBlockingModal, hasActiveBlockingPopover } from "../shell/input-shortcuts";
 import { Notification } from "../shell/notification";
 import { hasOpenDismissiblePanel } from "../shell/panel-dismiss";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
@@ -12,6 +13,31 @@ export const useSettingsFeedback = () => useContext(Feedback);
 
 const SETTINGS_ROUTE_STOP_SELECTOR =
 	'[tabindex="0"]:not(:disabled), button:not(:disabled):not([tabindex="-1"]), a[href]:not([tabindex="-1"]), input:not(:disabled):not([tabindex="-1"])';
+const NON_TEXT_INPUT_TYPES = new Set(["checkbox", "radio", "button", "submit", "reset", "range", "color", "file"]);
+
+export function isEditableSettingsInput(el: Element | null | undefined): el is HTMLInputElement {
+	return el instanceof HTMLInputElement && !NON_TEXT_INPUT_TYPES.has(el.type);
+}
+
+/** 方向键落到设置表单输入框时进入键盘选中态，按 Enter 后再进入输入态。 */
+export function focusSettingsStop(el: HTMLElement | null | undefined): void {
+	if (!el) return;
+	if (isEditableSettingsInput(el)) {
+		el.dataset.kbdNav = "true";
+	}
+	el.focus();
+}
+
+export function enterSettingsInputEditMode(el: HTMLInputElement): void {
+	delete el.dataset.kbdNav;
+	el.focus();
+	try {
+		const end = el.value.length;
+		el.setSelectionRange(end, end);
+	} catch {
+		/* number / email 等不支持 setSelectionRange 的输入类型保持原生光标。 */
+	}
+}
 
 export function querySettingsRouteStops(routeEl: ParentNode | null | undefined): HTMLElement[] {
 	if (!routeEl) return [];
@@ -153,8 +179,10 @@ export function SettingsHeading({
 				event.isComposing ||
 				event.keyCode === 229 ||
 				hasOpenDismissiblePanel() ||
+				hasActiveBlockingModal(document) ||
+				hasActiveBlockingPopover(document) ||
 				document.querySelector(
-					'.palette-scrim, .standby-scrim, .summary-scrim, dialog[open], .session-menu, .popover:not([data-exiting="true"]), .select__popover:not([data-exiting="true"]), [data-slot="popover-dialog"], [role="dialog"], [role="alertdialog"], [role="menu"]',
+					'.palette-scrim, .standby-scrim, [role="dialog"], [role="alertdialog"], [role="menu"]',
 				)
 			)
 				return;

@@ -2363,6 +2363,340 @@ async fn headless_settings_keyboard_navigation_complete(cx: &mut gpui_kit::TestA
 }
 
 #[gpui_kit::test]
+async fn headless_settings_form_arrow_enter_esc_and_no_ctrl_j(cx: &mut gpui_kit::TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = KitTempFixture::create();
+    let backend = Step6MockBackend::start();
+    {
+        let mut st = backend.state.lock().unwrap();
+        st.credential_ready = true;
+        st.rich_catalog = true;
+        st.enabled_models = Some(vec!["deepseek/m1".into(), "deepseek/m2".into()]);
+    }
+
+    let self_id = ProcessIdentity::current().unwrap();
+    let endpoint = VerifiedServerEndpoint {
+        kit_root: fixture.root.clone(),
+        pid: self_id.pid,
+        process_created: self_id.created,
+        port: backend.port,
+        version: "v0.1.0".into(),
+        http: AppHttpClient::new(backend.port, &backend.token).unwrap(),
+        spawned_by_client: false,
+    };
+    let handle = CstClient::from_verified_endpoint(backend.rt().handle(), endpoint, None).unwrap();
+    backend.rt().block_on(handle.refresh_globals()).unwrap();
+    backend.rt().block_on(handle.refresh_models(None)).unwrap();
+
+    let (win_handle, shell) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_shell_keys(cx);
+        open_desktop_shell_window_with_handle(handle.clone(), None, cx).unwrap()
+    });
+
+    let press = |cx: &mut gpui_kit::TestAppContext, key: &str| {
+        cx.update_window(win_handle, |_, window, cx| {
+            window.press(key, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+    };
+    let has_el = |cx: &mut gpui_kit::TestAppContext, id: &'static str| -> bool {
+        cx.update_window(win_handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(id).is_some()
+        })
+        .unwrap()
+    };
+
+    let initial_route = cx
+        .update_window(win_handle, |_, window, cx| {
+            window.render_frame(cx);
+            shell.read(cx).route()
+        })
+        .unwrap();
+
+    // 1. Built-in provider detail (DeepSeek): Ctrl+J does not activate typing; arrow selects API Key row,
+    // Enter enters typing mode, 1st Esc exits typing mode back to keyboard nav, 2nd Esc returns to Provider List.
+    press(cx, "ctrl-,");
+    press(cx, "right"); // Providers tab
+    press(cx, "down"); // index 1 (CSTOA)
+    press(cx, "down"); // index 2 (DeepSeek)
+    press(cx, "enter"); // Open DeepSeek detail
+    assert!(has_el(cx, "provider-model-chk-m1"));
+
+    press(cx, "ctrl-j");
+    cx.update_window(win_handle, |_, window, cx| {
+        let pt = shell
+            .read(cx)
+            .settings_view()
+            .read(cx)
+            .providers_tab()
+            .read(cx);
+        assert!(
+            pt.is_detail_kbd_active(),
+            "Ctrl+J must not activate Settings detail form inputs"
+        );
+        assert!(
+            !pt.is_api_key_input_focused(window, cx),
+            "Ctrl+J must leave API Key input unfocused"
+        );
+    })
+    .unwrap();
+
+    // From first model row: Up -> ModelSearchBtn -> ApiKeyInput (selected in keyboard nav, NOT typing mode)
+    press(cx, "up");
+    press(cx, "up");
+    cx.update_window(win_handle, |_, window, cx| {
+        let pt = shell
+            .read(cx)
+            .settings_view()
+            .read(cx)
+            .providers_tab()
+            .read(cx);
+        assert!(pt.is_detail_kbd_active());
+        assert!(
+            !pt.is_api_key_input_focused(window, cx),
+            "Arrow-selecting API Key row must stay in keyboard-nav mode until Enter"
+        );
+    })
+    .unwrap();
+
+    // Enter activates typing mode on API Key input; typing works; 1st Esc exits typing mode without leaving detail
+    press(cx, "enter");
+    cx.update_window(win_handle, |_, window, cx| {
+        let pt = shell
+            .read(cx)
+            .settings_view()
+            .read(cx)
+            .providers_tab()
+            .read(cx);
+        assert!(
+            pt.is_api_key_input_focused(window, cx),
+            "Enter on selected API Key row must enter typing mode"
+        );
+        window.input("sk-test-arrow-enter", cx);
+        window.render_frame(cx);
+        let pt = shell
+            .read(cx)
+            .settings_view()
+            .read(cx)
+            .providers_tab()
+            .read(cx);
+        assert_eq!(pt.api_key_draft_value(cx), "sk-test-arrow-enter");
+    })
+    .unwrap();
+    press(cx, "escape");
+    assert!(
+        has_el(cx, "provider-model-chk-m1"),
+        "1st Esc while typing in API Key must stay on provider detail page"
+    );
+    cx.update_window(win_handle, |_, window, cx| {
+        let pt = shell
+            .read(cx)
+            .settings_view()
+            .read(cx)
+            .providers_tab()
+            .read(cx);
+        assert!(
+            pt.is_detail_kbd_active(),
+            "1st Esc must restore keyboard-nav mode on provider detail"
+        );
+        assert!(!pt.is_api_key_input_focused(window, cx));
+    })
+    .unwrap();
+
+    // Arrow keys continue operating in keyboard-nav mode (Up -> BaseUrlInput, Down -> ApiKeyInput)
+    press(cx, "up");
+    press(cx, "down");
+    // 2nd Esc now leaves provider detail back to Provider List
+    press(cx, "escape");
+    assert!(
+        has_el(cx, "providers-cstoa-pinned-card"),
+        "2nd Esc in keyboard-nav mode must return to Provider List"
+    );
+
+    // 2. Custom Provider Editor: opens in keyboard-nav mode (no Ctrl+J), Enter -> type -> Esc -> arrow -> 2nd Esc
+    press(cx, "home"); // AddProvider row
+    press(cx, "enter"); // Add Provider Catalog
+    press(cx, "home"); // Custom Provider row
+    press(cx, "enter"); // Open Custom Provider Editor
+    assert!(has_el(cx, "providers-hairline-edit-table"));
+
+    press(cx, "ctrl-j");
+    cx.update_window(win_handle, |_, window, cx| {
+        let pt = shell
+            .read(cx)
+            .settings_view()
+            .read(cx)
+            .providers_tab()
+            .read(cx);
+        assert!(
+            pt.is_editor_kbd_active(),
+            "Custom provider editor must stay in keyboard-nav mode on open and ignore Ctrl+J"
+        );
+        assert!(!pt.is_provider_name_input_focused(window, cx));
+    })
+    .unwrap();
+
+    // Enter on 服务名称 enters typing mode -> type -> 1st Esc exits typing mode back to keyboard nav
+    press(cx, "enter");
+    cx.update_window(win_handle, |_, window, cx| {
+        let pt = shell
+            .read(cx)
+            .settings_view()
+            .read(cx)
+            .providers_tab()
+            .read(cx);
+        assert!(pt.is_provider_name_input_focused(window, cx));
+        window.input("Local Gateway", cx);
+        window.render_frame(cx);
+        let pt = shell
+            .read(cx)
+            .settings_view()
+            .read(cx)
+            .providers_tab()
+            .read(cx);
+        assert_eq!(pt.provider_name_draft_value(cx), "Local Gateway");
+    })
+    .unwrap();
+    press(cx, "escape");
+    assert!(
+        has_el(cx, "providers-hairline-edit-table"),
+        "1st Esc while typing in Custom Editor must stay on editor page"
+    );
+    cx.update_window(win_handle, |_, window, cx| {
+        let pt = shell
+            .read(cx)
+            .settings_view()
+            .read(cx)
+            .providers_tab()
+            .read(cx);
+        assert!(pt.is_editor_kbd_active());
+        assert!(!pt.is_provider_name_input_focused(window, cx));
+    })
+    .unwrap();
+
+    // Down -> 服务 ID -> Enter -> type -> Esc -> Down -> 接口协议 (real focus) -> Down -> Base URL -> Down -> API Key -> Enter
+    press(cx, "down");
+    press(cx, "enter");
+    cx.update_window(win_handle, |_, window, cx| {
+        let pt = shell
+            .read(cx)
+            .settings_view()
+            .read(cx)
+            .providers_tab()
+            .read(cx);
+        assert!(pt.is_provider_id_input_focused(window, cx));
+        window.input("local-gw", cx);
+        window.render_frame(cx);
+        let pt = shell
+            .read(cx)
+            .settings_view()
+            .read(cx)
+            .providers_tab()
+            .read(cx);
+        assert_eq!(pt.provider_id_draft_value(cx), "local-gw");
+    })
+    .unwrap();
+    press(cx, "escape");
+    press(cx, "down");
+    cx.update_window(win_handle, |_, window, _| {
+        assert_eq!(
+            window.find("custom-protocol-dropdown-trigger").focused(),
+            Some(true),
+            "Arrow-down onto protocol row must focus protocol dropdown trigger"
+        );
+    })
+    .unwrap();
+    press(cx, "down"); // Base URL
+    press(cx, "down"); // API Key
+    press(cx, "enter");
+    cx.update_window(win_handle, |_, window, cx| {
+        let pt = shell
+            .read(cx)
+            .settings_view()
+            .read(cx)
+            .providers_tab()
+            .read(cx);
+        assert!(pt.is_api_key_input_focused(window, cx));
+    })
+    .unwrap();
+    press(cx, "escape"); // 1st Esc exits API Key typing mode
+    assert!(has_el(cx, "providers-hairline-edit-table"));
+    press(cx, "escape"); // 2nd Esc returns to Provider List
+    assert!(has_el(cx, "providers-cstoa-pinned-card"));
+
+    // 3. Preferences tab search input: arrow selects row, Ctrl+J ignored, Enter types, 1st Esc exits typing, 2nd Esc exits Settings
+    press(cx, "home");
+    press(cx, "up"); // Back to VPWAF
+    press(cx, "right"); // Preferences tab
+    press(cx, "down"); // Default model trigger
+    press(cx, "down"); // Search row (keyboard-nav mode, NOT typing mode)
+    press(cx, "ctrl-j");
+    cx.update_window(win_handle, |_, window, cx| {
+        let pref = shell
+            .read(cx)
+            .settings_view()
+            .read(cx)
+            .preferences_tab()
+            .read(cx);
+        assert!(
+            !pref.is_search_input_focused(window, cx),
+            "Arrow-selecting Preferences search row or pressing Ctrl+J must not auto-enter typing mode"
+        );
+    })
+    .unwrap();
+    press(cx, "enter");
+    cx.update_window(win_handle, |_, window, cx| {
+        let pref = shell
+            .read(cx)
+            .settings_view()
+            .read(cx)
+            .preferences_tab()
+            .read(cx);
+        assert!(
+            pref.is_search_input_focused(window, cx),
+            "Enter on Preferences search row must enter typing mode"
+        );
+        window.input("m1", cx);
+        window.render_frame(cx);
+        let pref = shell
+            .read(cx)
+            .settings_view()
+            .read(cx)
+            .preferences_tab()
+            .read(cx);
+        assert_eq!(pref.search_query_value(cx), "m1");
+    })
+    .unwrap();
+    press(cx, "escape"); // 1st Esc exits typing mode back to keyboard nav on search row
+    cx.update_window(win_handle, |_, window, cx| {
+        assert_eq!(
+            shell.read(cx).route(),
+            ShellRoute::Settings,
+            "1st Esc in Preferences search input must keep user in Settings"
+        );
+        let pref = shell
+            .read(cx)
+            .settings_view()
+            .read(cx)
+            .preferences_tab()
+            .read(cx);
+        assert!(!pref.is_search_input_focused(window, cx));
+    })
+    .unwrap();
+    press(cx, "escape"); // 2nd Esc exits top-level Settings back to previous route
+    cx.update(|cx| {
+        assert_eq!(
+            shell.read(cx).route(),
+            initial_route,
+            "2nd Esc in Preferences keyboard-nav mode must return to previous page"
+        );
+    });
+}
+
+#[gpui_kit::test]
 async fn cold_start_available_update_stays_silent_without_auto_modal(
     cx: &mut gpui_kit::TestAppContext,
 ) {
@@ -2553,6 +2887,188 @@ async fn headless_palette_long_session_list_preserves_row_height_and_spacing(
 
         window.press("escape", cx);
         assert!(window.try_find("command-palette-modal-i70mz").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn headless_ctrl_o_route_switch_and_composer_blur_keep_global_shortcuts_alive(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = KitTempFixture::create();
+    let backend = Step6MockBackend::start();
+    let self_id = ProcessIdentity::current().unwrap();
+    let endpoint = VerifiedServerEndpoint {
+        kit_root: fixture.root.clone(),
+        pid: self_id.pid,
+        process_created: self_id.created,
+        port: backend.port,
+        version: "v0.1.0".into(),
+        http: AppHttpClient::new(backend.port, &backend.token).unwrap(),
+        spawned_by_client: false,
+    };
+    let handle = CstClient::from_verified_endpoint(backend.rt().handle(), endpoint, None).unwrap();
+    backend.rt().block_on(handle.refresh_globals()).unwrap();
+
+    let (win_handle, shell) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_shell_keys(cx);
+        open_desktop_shell_window_with_handle(handle.clone(), None, cx).unwrap()
+    });
+
+    // 1. Focus home composer (`Ctrl+J`), open session via `Ctrl+O` + `Enter` (unmounting home composer),
+    //    then immediately press `Ctrl+P` without any mouse click or move.
+    cx.update_window(win_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-j", cx);
+        window.render_frame(cx);
+        window.press("ctrl-o", cx);
+        assert!(window.find("command-palette-modal-i70mz").visible());
+    })
+    .unwrap();
+    cx.update_window(win_handle, |_, window, cx| {
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.update_window(win_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(shell.read(cx).route(), ShellRoute::Session);
+        assert!(window.try_find("command-palette-modal-i70mz").is_none());
+
+        window.press("ctrl-p", cx);
+        assert!(
+            window.try_find("command-palette-modal-i70mz").is_some(),
+            "Ctrl+P must open immediately after Ctrl+O switches from Home (focused composer) to Session"
+        );
+        window.press("escape", cx);
+        assert!(window.try_find("command-palette-modal-i70mz").is_none());
+    })
+    .unwrap();
+
+    // 2. Blur session composer via `Escape`, then immediately press `Ctrl+P`.
+    cx.update_window(win_handle, |_, window, cx| {
+        window.press("ctrl-j", cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.press("ctrl-p", cx);
+        assert!(
+            window.try_find("command-palette-modal-i70mz").is_some(),
+            "Ctrl+P must keep working after Esc blurs the composer"
+        );
+        window.press("escape", cx);
+    })
+    .unwrap();
+
+    // 3. Switch from Session (focused composer) to Home via `Ctrl+N`, then immediately open `Ctrl+O`.
+    cx.update_window(win_handle, |_, window, cx| {
+        window.press("ctrl-j", cx);
+        window.render_frame(cx);
+        window.press("ctrl-n", cx);
+        window.render_frame(cx);
+        assert_eq!(shell.read(cx).route(), ShellRoute::Home);
+        window.press("ctrl-o", cx);
+        assert!(
+            window.try_find("command-palette-modal-i70mz").is_some(),
+            "Ctrl+O must keep working immediately after Ctrl+N switches from Session to Home"
+        );
+        window.press("escape", cx);
+    })
+    .unwrap();
+
+    // 4. Open Settings (`Ctrl+,`), jump to a session via `Ctrl+O` + `Enter`, then immediately press `Ctrl+P`.
+    cx.update_window(win_handle, |_, window, cx| {
+        window.press("ctrl-,", cx);
+        window.render_frame(cx);
+        assert_eq!(shell.read(cx).route(), ShellRoute::Settings);
+        window.press("ctrl-o", cx);
+        assert!(window.find("command-palette-modal-i70mz").visible());
+    })
+    .unwrap();
+    cx.update_window(win_handle, |_, window, cx| {
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.update_window(win_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(shell.read(cx).route(), ShellRoute::Session);
+        window.press("ctrl-p", cx);
+        assert!(
+            window.try_find("command-palette-modal-i70mz").is_some(),
+            "Ctrl+P must open immediately after Ctrl+O switches from Settings to Session"
+        );
+        window.press("escape", cx);
+    })
+    .unwrap();
+
+    // 5. Repeat 8 consecutive rounds of `Ctrl+O -> Enter -> Ctrl+P -> Esc -> Ctrl+B -> Ctrl+B`
+    //    without any mouse movement, verifying shortcuts never degrade after 3-4 presses.
+    for round in 0..8 {
+        cx.update_window(win_handle, |_, window, cx| {
+            window.press("ctrl-o", cx);
+            assert!(
+                window.try_find("command-palette-modal-i70mz").is_some(),
+                "round {round}: Ctrl+O must open QuickOpen"
+            );
+        })
+        .unwrap();
+        cx.update_window(win_handle, |_, window, cx| {
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.update_window(win_handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("ctrl-p", cx);
+            assert!(
+                window.try_find("command-palette-modal-i70mz").is_some(),
+                "round {round}: Ctrl+P must open immediately after Ctrl+O + Enter"
+            );
+            window.press("escape", cx);
+            assert!(window.try_find("command-palette-modal-i70mz").is_none());
+            window.press("ctrl-b", cx);
+            window.render_frame(cx);
+            window.press("ctrl-b", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+    }
+
+    // 6. Explicit window.blur (focus completely None, outside `CstAppShell`):
+    //    window-level keystroke interception must keep every global shortcut working unconditionally.
+    cx.update_window(win_handle, |_, window, cx| {
+        window.blur(cx);
+        assert!(window.focused(cx).is_none());
+        window.press("ctrl-p", cx);
+        assert!(
+            window.try_find("command-palette-modal-i70mz").is_some(),
+            "Ctrl+P must work even when window focus is None"
+        );
+        window.blur(cx);
+        assert!(window.focused(cx).is_none());
+        window.press("escape", cx);
+        assert!(
+            window.try_find("command-palette-modal-i70mz").is_none(),
+            "Escape must dismiss open palette even if focus escaped CstAppShell"
+        );
+
+        window.blur(cx);
+        window.press("ctrl-,", cx);
+        window.render_frame(cx);
+        assert_eq!(shell.read(cx).route(), ShellRoute::Settings);
+
+        window.blur(cx);
+        window.press("ctrl-n", cx);
+        window.render_frame(cx);
+        assert_eq!(shell.read(cx).route(), ShellRoute::Home);
+
+        window.blur(cx);
+        window.press("ctrl-j", cx);
+        window.render_frame(cx);
+        assert!(
+            window.focused(cx).is_some(),
+            "Ctrl+J must refocus primary input even when focus is None"
+        );
     })
     .unwrap();
 }
