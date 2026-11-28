@@ -151,7 +151,7 @@ export default function Settings() {
 				return;
 			}
 
-			// 表单输入框处于键盘选中态：Enter 进入输入态，方向键继续移动，Esc 放行给页面返回，拦截误输入。
+			// 表单输入框处于键盘选中态：Enter 进入输入态，方向键继续移动，Esc 放行给页面返回，拦截所有编辑与快捷键改动。
 			if (event.key === "Enter" && noMods) {
 				event.preventDefault();
 				event.stopPropagation();
@@ -159,11 +159,16 @@ export default function Settings() {
 				if (!event.repeat) enterSettingsInputEditMode(active);
 				return;
 			}
-			if (
-				!event.ctrlKey &&
+			const isEditShortcut =
+				(event.ctrlKey || event.metaKey) &&
 				!event.altKey &&
-				!event.metaKey &&
-				(event.key.length === 1 || event.key === "Backspace" || event.key === "Delete")
+				["v", "x", "z", "y", "backspace", "delete"].includes(event.key.toLowerCase());
+			if (
+				isEditShortcut ||
+				(!event.ctrlKey &&
+					!event.altKey &&
+					!event.metaKey &&
+					(event.key.length === 1 || event.key === "Backspace" || event.key === "Delete"))
 			) {
 				event.preventDefault();
 				event.stopPropagation();
@@ -264,13 +269,30 @@ export default function Settings() {
 			}
 		}
 
+		function onRouteBlockBrowseMutation(event: Event) {
+			const routeEl = routeRef.current;
+			const target = event.target instanceof Element ? event.target : null;
+			if (!routeEl || !target || !routeEl.contains(target)) return;
+			if (isEditableSettingsInput(target) && target.dataset.kbdNav === "true") {
+				event.preventDefault();
+			}
+		}
+
 		window.addEventListener("keydown", onRouteKeyDownCapture, true);
 		window.addEventListener("keydown", onRouteKeyDown);
+		window.addEventListener("beforeinput", onRouteBlockBrowseMutation, true);
+		window.addEventListener("paste", onRouteBlockBrowseMutation, true);
+		window.addEventListener("cut", onRouteBlockBrowseMutation, true);
+		window.addEventListener("drop", onRouteBlockBrowseMutation, true);
 		window.addEventListener("pointerdown", onRoutePointerDownCapture, true);
 		window.addEventListener("focusout", onRouteFocusOut, true);
 		return () => {
 			window.removeEventListener("keydown", onRouteKeyDownCapture, true);
 			window.removeEventListener("keydown", onRouteKeyDown);
+			window.removeEventListener("beforeinput", onRouteBlockBrowseMutation, true);
+			window.removeEventListener("paste", onRouteBlockBrowseMutation, true);
+			window.removeEventListener("cut", onRouteBlockBrowseMutation, true);
+			window.removeEventListener("drop", onRouteBlockBrowseMutation, true);
 			window.removeEventListener("pointerdown", onRoutePointerDownCapture, true);
 			window.removeEventListener("focusout", onRouteFocusOut, true);
 		};
@@ -289,6 +311,7 @@ export default function Settings() {
 				event.ctrlKey ||
 				event.metaKey ||
 				event.shiftKey ||
+				event.repeat ||
 				hasOpenDismissiblePanel() ||
 				hasActiveBlockingModal(document) ||
 				hasActiveBlockingPopover(document) ||
@@ -299,12 +322,14 @@ export default function Settings() {
 				return;
 			}
 			const active = document.activeElement as HTMLElement | null;
-			if (isEditableSettingsInput(active) && active.dataset.kbdNav !== "true") return;
+			const isBrowseInput = isEditableSettingsInput(active) && active.dataset.kbdNav === "true";
+			if (isEditableSettingsInput(active) && !isBrowseInput) return;
 			event.preventDefault();
+			if (isBrowseInput) event.stopPropagation();
 			void navigate(shell?.lastWorkspacePath ?? "/", { viewTransition: true });
 		};
-		window.addEventListener("keydown", onTopLevelEscape);
-		return () => window.removeEventListener("keydown", onTopLevelEscape);
+		window.addEventListener("keydown", onTopLevelEscape, true);
+		return () => window.removeEventListener("keydown", onTopLevelEscape, true);
 	}, [isSubpage, navigate, shell?.appActive, shell?.lastWorkspacePath, shell?.overlay]);
 
 	useEffect(() => {

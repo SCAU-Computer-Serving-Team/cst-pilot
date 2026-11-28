@@ -1,7 +1,46 @@
 import { isStandaloneTool } from "../cards/tool-kind.ts";
-import type { Message } from "../data/web-state";
+import type { ContentPart, Message } from "../data/web-state";
 import type { TurnPart } from "./conversation-parts";
 export type TurnSegment = { kind: "process" | "visible"; parts: TurnPart[]; key: string };
+
+type ToolCall = Extract<ContentPart, { type: "toolCall" }>;
+
+export type RenderedProcessItem =
+	| { kind: "thinking"; key: string; part: Extract<ContentPart, { type: "thinking" }>; final: boolean }
+	| { kind: "text"; key: string; text: string }
+	| { kind: "tools"; key: string; items: { call: ToolCall; result: Message | undefined }[]; final: boolean };
+
+/** 合并相邻助手消息中的连续普通工具调用，同时保留每条调用各自对应消息的结果配对，避免重复 callId 串用。 */
+export function mergeConsecutiveToolParts(
+	parts: TurnPart[],
+	results: Map<string, Map<string, Message>>,
+): RenderedProcessItem[] {
+	const items: RenderedProcessItem[] = [];
+	for (let index = 0; index < parts.length; index++) {
+		const { entry, final, part } = parts[index]!;
+		const key = `${entry.message.timestamp}-${index}`;
+		if (part.kind === "thinking") {
+			items.push({ kind: "thinking", key, part: part.part, final });
+			continue;
+		}
+		if (part.kind === "text") {
+			items.push({ kind: "text", key, text: part.text });
+			continue;
+		}
+		if (part.kind === "tools") {
+			const entryResults = results.get(entry.id ?? `stamp:${entry.message.timestamp}`);
+			const resolved = part.calls.map((call) => ({ call, result: entryResults?.get(call.id) }));
+			const prev = items.at(-1);
+			if (prev?.kind === "tools") {
+				prev.items.push(...resolved);
+				prev.final = prev.final || final;
+			} else {
+				items.push({ kind: "tools", key, items: resolved, final });
+			}
+		}
+	}
+	return items;
+}
 
 function ordinaryResults(parts: TurnPart[], results: Map<string, Map<string, Message>>): (Message | undefined)[] {
 	const calls: (Message | undefined)[] = [];

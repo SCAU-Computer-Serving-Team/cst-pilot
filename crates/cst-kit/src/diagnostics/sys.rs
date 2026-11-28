@@ -31,7 +31,12 @@ pub fn run(
     input: SysInput,
     control: &Control,
 ) -> Result<Value, String> {
-    run_with(source, &super::hardware::NativeHardware::new(), input, control)
+    run_with(
+        source,
+        &super::hardware::NativeHardware::new(),
+        input,
+        control,
+    )
 }
 
 pub fn run_with(
@@ -355,9 +360,7 @@ fn overview(source: &dyn DiagnosticSource, control: &Control) -> Result<Value, S
     Ok(result)
 }
 
-pub fn definition(
-    source: std::sync::Arc<dyn DiagnosticSource>,
-) -> pi_session::ToolDefinition {
+pub fn definition(source: std::sync::Arc<dyn DiagnosticSource>) -> pi_session::ToolDefinition {
     let hardware = std::sync::Arc::new(super::hardware::NativeHardware::new());
     let mut tool = pi_session::ToolDefinition::from_typed(
         "sys",

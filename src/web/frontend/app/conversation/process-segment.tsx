@@ -1,6 +1,7 @@
 import { Brain } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { ToolGroup } from "../cards/tool-card";
+import type { ResolvedToolCall } from "../cards/tool-state";
 import type { ContentPart, Message } from "../data/web-state";
 import { CodeBlock } from "../shell/code-block";
 import type { TurnPart } from "./conversation-parts";
@@ -8,50 +9,7 @@ import { Markdown } from "./markdown";
 import { RunningLight } from "./running-light";
 import { StreamWords } from "./stream-words";
 import { TranscriptDisclosure, type TranscriptFormat } from "./transcript-disclosure";
-
-type ToolCall = Extract<ContentPart, { type: "toolCall" }>;
-
-type RenderedProcessItem =
-	| { kind: "thinking"; key: string; part: Extract<ContentPart, { type: "thinking" }>; final: boolean }
-	| { kind: "text"; key: string; text: string }
-	| { kind: "tools"; key: string; calls: ToolCall[]; results: Map<string, Message>; final: boolean };
-
-function mergeConsecutiveToolParts(
-	parts: TurnPart[],
-	results: Map<string, Map<string, Message>>,
-): RenderedProcessItem[] {
-	const items: RenderedProcessItem[] = [];
-	for (let index = 0; index < parts.length; index++) {
-		const { entry, final, part } = parts[index]!;
-		const key = `${entry.message.timestamp}-${index}`;
-		if (part.kind === "thinking") {
-			items.push({ kind: "thinking", key, part: part.part, final });
-			continue;
-		}
-		if (part.kind === "text") {
-			items.push({ kind: "text", key, text: part.text });
-			continue;
-		}
-		if (part.kind === "tools") {
-			const entryResults = results.get(entry.id ?? `stamp:${entry.message.timestamp}`);
-			const prev = items.at(-1);
-			if (prev?.kind === "tools") {
-				prev.calls.push(...part.calls);
-				prev.final = prev.final || final;
-				if (entryResults) {
-					for (const [callId, message] of entryResults) prev.results.set(callId, message);
-				}
-			} else {
-				const mergedResults = new Map<string, Message>();
-				if (entryResults) {
-					for (const [callId, message] of entryResults) mergedResults.set(callId, message);
-				}
-				items.push({ kind: "tools", key, calls: [...part.calls], results: mergedResults, final });
-			}
-		}
-	}
-	return items;
-}
+import { mergeConsecutiveToolParts } from "./turn-segments";
 
 export function Thinking({
 	part,
@@ -154,8 +112,7 @@ export function ProcessSegment({
 							return (
 								<ToolGroup
 									key={item.key}
-									calls={item.calls}
-									results={item.results}
+									items={item.items as ResolvedToolCall[]}
 									live={live && item.final}
 									format={format}
 									locateToolCallId={locateToolCallId}

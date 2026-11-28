@@ -199,10 +199,7 @@ impl ProvidersTabView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.protocol_dropdown_open
-            || self.inline_token_edit.is_some()
-            || self.confirm_remove
-        {
+        if self.protocol_dropdown_open || self.inline_token_edit.is_some() || self.confirm_remove {
             return;
         }
         let nav_container_focused = self.editor_nav_focus.is_focused(window);
@@ -233,31 +230,44 @@ impl ProvidersTabView {
         if stops.is_empty() {
             return;
         }
-        let cur = stops
-            .iter()
-            .position(|(_, _, t)| *t == active_target)
-            .unwrap_or(0);
-        let (cur_group, cur_col, cur_target) = stops[cur];
-
-        let move_to = |this: &mut Self, target: EditorTarget, w: &mut Window, cx: &mut Context<Self>| {
-            this.editor_selected_target = target;
-            this.editor_kbd_active = true;
-            this.editor_last_pointer = Some(w.mouse_position());
-            if target == EditorTarget::ProtocolTrigger {
-                this.protocol_trigger_focus.focus(w, cx);
-            } else if !this.editor_nav_focus.is_focused(w) {
-                this.editor_nav_focus.focus(w, cx);
+        let Some(cur) = stops.iter().position(|(_, _, t)| *t == active_target) else {
+            if matches!(key, "enter" | "space" | "f2") {
+                cx.stop_propagation();
+                return;
             }
-            scroll_dynamic_target_into_view(
-                &this.body_scroll,
-                &this.editor_tracker,
-                Self::editor_scroll_key(target),
-                16.0,
-                w,
-            );
+            let fallback = stops[0].2;
+            self.editor_selected_target = fallback;
+            self.editor_kbd_active = true;
+            self.editor_last_pointer = Some(window.mouse_position());
+            if !self.editor_nav_focus.is_focused(window) {
+                self.editor_nav_focus.focus(window, cx);
+            }
             cx.stop_propagation();
             cx.notify();
+            return;
         };
+        let (cur_group, cur_col, cur_target) = stops[cur];
+
+        let move_to =
+            |this: &mut Self, target: EditorTarget, w: &mut Window, cx: &mut Context<Self>| {
+                this.editor_selected_target = target;
+                this.editor_kbd_active = true;
+                this.editor_last_pointer = Some(w.mouse_position());
+                if target == EditorTarget::ProtocolTrigger {
+                    this.protocol_trigger_focus.focus(w, cx);
+                } else if !this.editor_nav_focus.is_focused(w) {
+                    this.editor_nav_focus.focus(w, cx);
+                }
+                scroll_dynamic_target_into_view(
+                    &this.body_scroll,
+                    &this.editor_tracker,
+                    Self::editor_scroll_key(target),
+                    16.0,
+                    w,
+                );
+                cx.stop_propagation();
+                cx.notify();
+            };
 
         match key {
             "up" => {
@@ -330,14 +340,19 @@ impl ProvidersTabView {
                     EditorTarget::Back | EditorTarget::CancelBtn => {
                         self.return_to_provider_list(true, window, cx);
                     }
-                    EditorTarget::ProviderNameInput if is_enter && !self.loading && !self.saving => {
+                    EditorTarget::ProviderNameInput
+                        if is_enter && !self.loading && !self.saving =>
+                    {
                         self.editor_kbd_active = false;
                         self.provider_name_input
                             .update(cx, |i, cx| i.focus(window, cx));
                         cx.notify();
                     }
                     EditorTarget::ProviderIdInput
-                        if is_enter && self.creating_new_custom && !self.loading && !self.saving =>
+                        if is_enter
+                            && self.creating_new_custom
+                            && !self.loading
+                            && !self.saving =>
                     {
                         self.editor_kbd_active = false;
                         self.provider_id_input
@@ -349,8 +364,7 @@ impl ProvidersTabView {
                     }
                     EditorTarget::BaseUrlInput if is_enter && !self.loading && !self.saving => {
                         self.editor_kbd_active = false;
-                        self.base_url_input
-                            .update(cx, |i, cx| i.focus(window, cx));
+                        self.base_url_input.update(cx, |i, cx| i.focus(window, cx));
                         cx.notify();
                     }
                     EditorTarget::ApiKeyInput if is_enter && !self.loading && !self.saving => {
@@ -422,8 +436,7 @@ impl ProvidersTabView {
                                 cx,
                             );
                         } else if let Some(row) = self.editable_rows.get_mut(idx) {
-                            row.max_tokens =
-                                cycle_token_preset(row.max_tokens, MAX_OUTPUT_PRESETS);
+                            row.max_tokens = cycle_token_preset(row.max_tokens, MAX_OUTPUT_PRESETS);
                             cx.notify();
                         }
                     }

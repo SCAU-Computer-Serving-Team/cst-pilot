@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ContentPart, Message } from "../data/web-state.ts";
 import { splitTurn, type TurnEntry, type TurnPart } from "./conversation-parts.ts";
-import { processSegmentLabel, turnSegments } from "./turn-segments.ts";
+import { mergeConsecutiveToolParts, processSegmentLabel, turnSegments } from "./turn-segments.ts";
 
 const entry: TurnEntry = {
 	id: "entry",
@@ -150,4 +150,37 @@ test("纯正文与仅特殊工具轮次保留工作时长入口", () => {
 		segments.map((segment) => segment.kind),
 		["process", "visible"],
 	);
+});
+
+test("跨相邻助手消息合并连续工具时保留各自配对结果，重复 callId 不串用", () => {
+	const firstEntry: TurnEntry = {
+		id: "asst-1",
+		message: {
+			role: "assistant",
+			timestamp: 10,
+			content: [{ type: "toolCall", name: "ls", id: "call-dup", arguments: { path: "C:\\" } }],
+		},
+	};
+	const secondEntry: TurnEntry = {
+		id: "asst-2",
+		message: {
+			role: "assistant",
+			timestamp: 20,
+			content: [{ type: "toolCall", name: "ls", id: "call-dup", arguments: { path: "D:\\" } }],
+		},
+	};
+	const firstResult: Message = { role: "toolResult", timestamp: 11, content: "first-result" };
+	const secondResult: Message = { role: "toolResult", timestamp: 21, content: "second-result" };
+	const results = new Map<string, Map<string, Message>>([
+		["asst-1", new Map([["call-dup", firstResult]])],
+		["asst-2", new Map([["call-dup", secondResult]])],
+	]);
+	const merged = mergeConsecutiveToolParts(splitTurn([firstEntry, secondEntry]).process, results);
+	assert.equal(merged.length, 1);
+	assert.equal(merged[0]?.kind, "tools");
+	if (merged[0]?.kind === "tools") {
+		assert.equal(merged[0].items.length, 2);
+		assert.equal(merged[0].items[0]?.result?.content, "first-result");
+		assert.equal(merged[0].items[1]?.result?.content, "second-result");
+	}
 });

@@ -178,6 +178,11 @@ export function SettingsHeading({
 				event.defaultPrevented ||
 				event.isComposing ||
 				event.keyCode === 229 ||
+				event.altKey ||
+				event.ctrlKey ||
+				event.metaKey ||
+				event.shiftKey ||
+				event.repeat ||
 				hasOpenDismissiblePanel() ||
 				hasActiveBlockingModal(document) ||
 				hasActiveBlockingPopover(document) ||
@@ -186,11 +191,15 @@ export function SettingsHeading({
 				)
 			)
 				return;
+			const active = document.activeElement as HTMLElement | null;
+			const isBrowseInput = active instanceof HTMLInputElement && active.dataset.kbdNav === "true";
+			if (active instanceof HTMLInputElement && !isBrowseInput) return;
 			event.preventDefault();
+			if (isBrowseInput) event.stopPropagation();
 			void navigate("/settings", { viewTransition: true });
 		};
-		window.addEventListener("keydown", onEscape);
-		return () => window.removeEventListener("keydown", onEscape);
+		window.addEventListener("keydown", onEscape, true);
+		return () => window.removeEventListener("keydown", onEscape, true);
 	}, [back, blockEscape, navigate, shell?.appActive, shell?.overlay]);
 	return (
 		<div className="settings-subpage-head">

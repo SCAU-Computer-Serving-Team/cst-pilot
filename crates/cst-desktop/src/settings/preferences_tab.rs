@@ -232,12 +232,13 @@ impl PreferencesTabView {
         self.default_dropdown_open || self.filter_dropdown_open
     }
 
-    #[cfg(feature = "test-support")]
     pub fn is_search_input_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.search_input.read(cx).focus_handle(cx).is_focused(window)
+        self.search_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
     }
 
-    #[cfg(feature = "test-support")]
     pub fn search_query_value(&self, cx: &gpui::App) -> String {
         self.search_input.read(cx).value().to_string()
     }

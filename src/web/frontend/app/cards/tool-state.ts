@@ -5,6 +5,7 @@ import { isStandaloneTool } from "./tool-kind.ts";
 export { isStandaloneTool } from "./tool-kind.ts";
 
 type Call = Extract<ContentPart, { type: "toolCall" }>;
+export type ResolvedToolCall = { call: Call; result: Message | undefined };
 export type ToolState = CardView["status"] | "pending" | "running" | "interrupted";
 
 export function toolState(
@@ -17,16 +18,27 @@ export function toolState(
 	return result.isError ? "error" : (status ?? "success");
 }
 
+export function splitResolvedToolCalls(
+	items: ResolvedToolCall[],
+): { kind: "group" | "standalone"; items: ResolvedToolCall[] }[] {
+	const segments: { kind: "group" | "standalone"; items: ResolvedToolCall[] }[] = [];
+	for (const item of items) {
+		const kind = isStandaloneTool(item.call, item.result) ? "standalone" : "group";
+		const last = segments.at(-1);
+		if (kind === "group" && last?.kind === "group") last.items.push(item);
+		else segments.push({ kind, items: [item] });
+	}
+	return segments;
+}
+
 export function splitToolCalls(
 	calls: Call[],
 	results: Map<string, Message>,
 ): { kind: "group" | "standalone"; calls: Call[] }[] {
-	const segments: { kind: "group" | "standalone"; calls: Call[] }[] = [];
-	for (const call of calls) {
-		const kind = isStandaloneTool(call, results.get(call.id)) ? "standalone" : "group";
-		const last = segments.at(-1);
-		if (kind === "group" && last?.kind === "group") last.calls.push(call);
-		else segments.push({ kind, calls: [call] });
-	}
-	return segments;
+	return splitResolvedToolCalls(calls.map((call) => ({ call, result: results.get(call.id) }))).map(
+		({ kind, items }) => ({
+			kind,
+			calls: items.map(({ call }) => call),
+		}),
+	);
 }

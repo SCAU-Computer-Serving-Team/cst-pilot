@@ -783,32 +783,35 @@ impl ProvidersTabView {
         self.editor_kbd_active
     }
 
-    #[cfg(feature = "test-support")]
     pub fn is_api_key_input_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.api_key_input.read(cx).focus_handle(cx).is_focused(window)
+        self.api_key_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
     }
 
-    #[cfg(feature = "test-support")]
     pub fn is_provider_name_input_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.provider_name_input.read(cx).focus_handle(cx).is_focused(window)
+        self.provider_name_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
     }
 
-    #[cfg(feature = "test-support")]
     pub fn is_provider_id_input_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.provider_id_input.read(cx).focus_handle(cx).is_focused(window)
+        self.provider_id_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window)
     }
 
-    #[cfg(feature = "test-support")]
     pub fn api_key_draft_value(&self, cx: &gpui::App) -> String {
         self.api_key_input.read(cx).value().to_string()
     }
 
-    #[cfg(feature = "test-support")]
     pub fn provider_name_draft_value(&self, cx: &gpui::App) -> String {
         self.provider_name_input.read(cx).value().to_string()
     }
 
-    #[cfg(feature = "test-support")]
     pub fn provider_id_draft_value(&self, cx: &gpui::App) -> String {
         self.provider_id_input.read(cx).value().to_string()
     }
@@ -1074,11 +1077,7 @@ impl ProvidersTabView {
         cx.notify();
     }
 
-    fn focused_editor_input_target(
-        &self,
-        window: &Window,
-        cx: &gpui::App,
-    ) -> Option<EditorTarget> {
+    fn focused_editor_input_target(&self, window: &Window, cx: &gpui::App) -> Option<EditorTarget> {
         if self
             .provider_name_input
             .read(cx)
@@ -1131,11 +1130,7 @@ impl ProvidersTabView {
         None
     }
 
-    fn focused_detail_input_target(
-        &self,
-        window: &Window,
-        cx: &gpui::App,
-    ) -> Option<DetailTarget> {
+    fn focused_detail_input_target(&self, window: &Window, cx: &gpui::App) -> Option<DetailTarget> {
         if self
             .account_id_input
             .read(cx)
@@ -1684,12 +1679,10 @@ impl ProvidersTabView {
                             .find(|mc| mc.provider == provider_id)
                             .map(|mc| DetailTarget::Model(format!("{}/{}", mc.provider, mc.id)))
                     })
-                    .or_else(|| {
-                        if use_oauth {
-                            Some(DetailTarget::OAuthAction)
-                        } else {
-                            Some(DetailTarget::ApiKeyInput)
-                        }
+                    .or(if use_oauth {
+                        Some(DetailTarget::OAuthAction)
+                    } else {
+                        Some(DetailTarget::ApiKeyInput)
                     })
             } else if use_oauth {
                 Some(DetailTarget::OAuthAction)
@@ -1765,28 +1758,40 @@ impl ProvidersTabView {
                 let image_focus = cx.focus_handle().tab_stop(true);
                 let remove_focus = cx.focus_handle().tab_stop(true);
                 let mut row_subs = vec![
-                    cx.subscribe_in(&id_inp, window, |this, ent, event: &InputEvent, window, cx| {
-                        if matches!(event, InputEvent::PressEnter { .. })
-                            && !crate::sessions::input_is_composing(&ent, window, cx)
-                            && let Some(row_idx) = this
-                                .editable_rows
-                                .iter()
-                                .position(|r| r.id_input == *ent)
-                        {
-                            this.exit_editor_input_mode(EditorTarget::RowIdInput(row_idx), window, cx);
-                        }
-                    }),
-                    cx.subscribe_in(&name_inp, window, |this, ent, event: &InputEvent, window, cx| {
-                        if matches!(event, InputEvent::PressEnter { .. })
-                            && !crate::sessions::input_is_composing(&ent, window, cx)
-                            && let Some(row_idx) = this
-                                .editable_rows
-                                .iter()
-                                .position(|r| r.name_input == *ent)
-                        {
-                            this.exit_editor_input_mode(EditorTarget::RowNameInput(row_idx), window, cx);
-                        }
-                    }),
+                    cx.subscribe_in(
+                        &id_inp,
+                        window,
+                        |this, ent, event: &InputEvent, window, cx| {
+                            if matches!(event, InputEvent::PressEnter { .. })
+                                && !crate::sessions::input_is_composing(ent, window, cx)
+                                && let Some(row_idx) =
+                                    this.editable_rows.iter().position(|r| r.id_input == *ent)
+                            {
+                                this.exit_editor_input_mode(
+                                    EditorTarget::RowIdInput(row_idx),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        },
+                    ),
+                    cx.subscribe_in(
+                        &name_inp,
+                        window,
+                        |this, ent, event: &InputEvent, window, cx| {
+                            if matches!(event, InputEvent::PressEnter { .. })
+                                && !crate::sessions::input_is_composing(ent, window, cx)
+                                && let Some(row_idx) =
+                                    this.editable_rows.iter().position(|r| r.name_input == *ent)
+                            {
+                                this.exit_editor_input_mode(
+                                    EditorTarget::RowNameInput(row_idx),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        },
+                    ),
                 ];
                 row_subs.extend(Self::bind_editor_row_focus_subs(
                     [
@@ -1869,12 +1874,10 @@ impl ProvidersTabView {
                 |this, ent, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => cx.notify(),
                     InputEvent::PressEnter { .. }
-                        if !crate::sessions::input_is_composing(&ent, window, cx) =>
+                        if !crate::sessions::input_is_composing(ent, window, cx) =>
                     {
-                        if let Some(row_idx) = this
-                            .editable_rows
-                            .iter()
-                            .position(|r| r.id_input == *ent)
+                        if let Some(row_idx) =
+                            this.editable_rows.iter().position(|r| r.id_input == *ent)
                         {
                             this.exit_editor_input_mode(
                                 EditorTarget::RowIdInput(row_idx),
@@ -1892,12 +1895,10 @@ impl ProvidersTabView {
                 |this, ent, event: &InputEvent, window, cx| match event {
                     InputEvent::Change => cx.notify(),
                     InputEvent::PressEnter { .. }
-                        if !crate::sessions::input_is_composing(&ent, window, cx) =>
+                        if !crate::sessions::input_is_composing(ent, window, cx) =>
                     {
-                        if let Some(row_idx) = this
-                            .editable_rows
-                            .iter()
-                            .position(|r| r.name_input == *ent)
+                        if let Some(row_idx) =
+                            this.editable_rows.iter().position(|r| r.name_input == *ent)
                         {
                             this.exit_editor_input_mode(
                                 EditorTarget::RowNameInput(row_idx),
@@ -1921,6 +1922,10 @@ impl ProvidersTabView {
             window,
             cx,
         ));
+        if !self.search_input.read(cx).value().is_empty() {
+            self.search_input
+                .update(cx, |i, cx| i.set_value("", window, cx));
+        }
         let new_idx = self.editable_rows.len();
         self.editable_rows.push(EditableModelRow {
             id_input,
@@ -3163,8 +3168,7 @@ impl Render for ProvidersTabView {
                                 Some(AddCatalogTarget::SearchInput) => {
                                     if ev.keystroke.key.as_str() == "enter" {
                                         this.list_kbd_active = false;
-                                        this.add_search_input
-                                            .update(cx, |i, cx| i.focus(w, cx));
+                                        this.add_search_input.update(cx, |i, cx| i.focus(w, cx));
                                         cx.notify();
                                     }
                                 }
@@ -3623,10 +3627,9 @@ impl Render for ProvidersTabView {
                         KbdRailPlacement::LeftOutside,
                     )
                     .with_tone(KbdTone::Accent),
-                    DetailTarget::ModelSearchBtn => KbdDynamicSpec::control(
-                        "detail-hdr-search",
-                        KbdRailPlacement::BottomCenter,
-                    ),
+                    DetailTarget::ModelSearchBtn => {
+                        KbdDynamicSpec::control("detail-hdr-search", KbdRailPlacement::BottomCenter)
+                    }
                     DetailTarget::ModelRefreshBtn => KbdDynamicSpec::control(
                         "detail-hdr-refresh",
                         KbdRailPlacement::BottomCenter,
@@ -3950,7 +3953,10 @@ impl Render for ProvidersTabView {
                         .unwrap_or_else(|| this.detail_selected_idx.min(detail_stops.len() - 1));
                     let (cur_group, ref cur_target) = detail_stops[cur];
 
-                    let move_to = |this: &mut Self, next: usize, w: &mut Window, cx: &mut Context<Self>| {
+                    let move_to = |this: &mut Self,
+                                   next: usize,
+                                   w: &mut Window,
+                                   cx: &mut Context<Self>| {
                         let target = detail_stops[next].1.clone();
                         let scroll_key = match &target {
                             DetailTarget::Back => "back-btn".to_owned(),
@@ -3964,7 +3970,9 @@ impl Render for ProvidersTabView {
                             DetailTarget::SaveApiKey => "detail-save-key".to_owned(),
                             DetailTarget::OAuthAction => "detail-oauth-btn".to_owned(),
                             DetailTarget::OAuthPromptInput => "detail-oauth-prompt-row".to_owned(),
-                            DetailTarget::OAuthPromptSubmit => "detail-oauth-prompt-submit".to_owned(),
+                            DetailTarget::OAuthPromptSubmit => {
+                                "detail-oauth-prompt-submit".to_owned()
+                            }
                             DetailTarget::ModelSearchBtn => "detail-hdr-search".to_owned(),
                             DetailTarget::ModelRefreshBtn => "detail-hdr-refresh".to_owned(),
                             DetailTarget::ModelSearchInput => "detail-search-row".to_owned(),
@@ -4129,7 +4137,8 @@ impl Render for ProvidersTabView {
                                             Some(DetailTarget::ModelSearchInput);
                                         this.search_input.update(cx, |i, cx| i.focus(w, cx));
                                     } else {
-                                        this.search_input.update(cx, |i, cx| i.set_value("", w, cx));
+                                        this.search_input
+                                            .update(cx, |i, cx| i.set_value("", w, cx));
                                         this.detail_kbd_active = true;
                                         this.detail_last_pointer = Some(w.mouse_position());
                                     }
@@ -4664,9 +4673,7 @@ impl Render for ProvidersTabView {
                                 .flex()
                                 .items_center()
                                 .gap(space::LG)
-                                .on_prepaint(move |bounds, _, _| {
-                                    tr_gw.set("detail-gw-row", bounds)
-                                })
+                                .on_prepaint(move |bounds, _, _| tr_gw.set("detail-gw-row", bounds))
                                 .child(
                                     apply_scale(div(), scale::UI)
                                         .w(px(184.0))

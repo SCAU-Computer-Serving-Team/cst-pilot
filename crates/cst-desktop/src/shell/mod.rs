@@ -1905,10 +1905,8 @@ impl AppShell {
         let mods = keystroke.modifiers;
         let ctrl_only =
             mods.control && !mods.alt && !mods.shift && !mods.platform && !mods.function;
-        let alt_only =
-            mods.alt && !mods.control && !mods.shift && !mods.platform && !mods.function;
-        let no_mods =
-            !mods.control && !mods.alt && !mods.shift && !mods.platform && !mods.function;
+        let alt_only = mods.alt && !mods.control && !mods.shift && !mods.platform && !mods.function;
+        let no_mods = !mods.control && !mods.alt && !mods.shift && !mods.platform && !mods.function;
         let key = keystroke.key.as_str();
 
         if ctrl_only {
@@ -1943,10 +1941,7 @@ impl AppShell {
         } else if alt_only && key.eq_ignore_ascii_case("m") {
             self.handle_open_model_picker_shortcut(window, cx);
             return true;
-        } else if no_mods
-            && key == "escape"
-            && !self.root_focus.contains_focused(window, cx)
-        {
+        } else if no_mods && key == "escape" && !self.root_focus.contains_focused(window, cx) {
             self.root_focus.focus(window, cx);
             let _ = self.dismiss_topmost_surface(window, cx);
             return true;

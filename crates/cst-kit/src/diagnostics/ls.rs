@@ -50,7 +50,8 @@ pub fn run_with_filter(
     limits: WalkLimits,
     filter: &SensitivePathFilter,
 ) -> Result<Value, String> {
-    let meta = fs::symlink_metadata(target).map_err(|err| super::walk::map_dir_metadata_err(&err))?;
+    let meta =
+        fs::symlink_metadata(target).map_err(|err| super::walk::map_dir_metadata_err(&err))?;
     if linked(&meta) || !meta.is_dir() {
         return Err("目标必须是目录且不能是链接或重解析点。".into());
     }

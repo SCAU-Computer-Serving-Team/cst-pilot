@@ -1564,10 +1564,7 @@ mod tests {
         assert_eq!(git_err, "目标路径位于 .git 目录内，不在文件检索范围内。");
 
         let state_err = session.verify_search_root(&state_dir).unwrap_err();
-        assert_eq!(
-            state_err,
-            "权限拒绝：禁止读取或枚举凭据文件与运行态目录。"
-        );
+        assert_eq!(state_err, "权限拒绝：禁止读取或枚举凭据文件与运行态目录。");
 
         let _ = std::fs::remove_dir_all(&root);
     }

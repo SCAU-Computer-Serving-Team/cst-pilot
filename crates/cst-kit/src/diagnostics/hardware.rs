@@ -1,6 +1,8 @@
 use super::win_native::{Control, NativeError};
 use serde_json::{Value, json};
-use std::path::{Path, PathBuf};
+#[cfg(any(test, windows))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
 
 #[cfg(windows)]
@@ -110,9 +112,7 @@ fn find_nvidia_smi(
 
 #[cfg(any(test, windows))]
 fn ensure_component(root: &Path, target: &Path) -> Result<(), String> {
-    let relative = target
-        .strip_prefix(root)
-        .map_err(|_| "组件路径越界。")?;
+    let relative = target.strip_prefix(root).map_err(|_| "组件路径越界。")?;
     let mut path = root.to_path_buf();
     for part in relative.components() {
         path.push(part);

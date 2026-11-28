@@ -166,18 +166,24 @@ async function collectSensor(signal?: AbortSignal) {
 	const r = asRecord(await runPwsh(SENSOR_CMD, { timeoutMs: 30000, signal }));
 	if (r && typeof r.error === "string") return { error: r.error };
 	const cErr = asRecord(r.counterErrors ?? {});
+	const thermalErr = typeof cErr.thermal === "string" && cErr.thermal.trim() ? cErr.thermal.trim() : undefined;
+	const freqErr = typeof cErr.frequency === "string" && cErr.frequency.trim() ? cErr.frequency.trim() : undefined;
+	if (thermalErr && freqErr) {
+		return { error: `传感器性能计数器采集失败：${thermalErr}；${freqErr}` };
+	}
+	const degraded = Boolean(r.degraded || thermalErr || freqErr);
 	const out: Record<string, unknown> = {
-		degraded: r.degraded,
+		degraded: degraded || undefined,
 		collectionErrors: r.collectionErrors,
 		thermalZones: r.thermalZones,
 		frequency: r.frequency,
 	};
-	if (cErr.thermal || cErr.frequency) out.counterErrors = cErr;
+	if (thermalErr || freqErr) out.counterErrors = cErr;
 	out.notice =
-		collectionNotice(r) +
+		collectionNotice({ ...r, degraded }) +
 		`thermalZones=ACPI 热区，tempC 单位 °C，passivePct 为被动限制百分比；frequency=各逻辑核当前频率占最大频率的百分比。` +
-		(cErr.thermal || cErr.frequency
-			? `计数器读取失败：${[cErr.thermal, cErr.frequency].filter(Boolean).join("；")}。失败来源见 counterErrors，对应空值为采集缺失。`
+		(thermalErr || freqErr
+			? `计数器读取失败：${[thermalErr, freqErr].filter(Boolean).join("；")}。失败来源见 counterErrors，对应空值为采集缺失。`
 			: "");
 	return out;
 }

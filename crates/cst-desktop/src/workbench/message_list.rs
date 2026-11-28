@@ -507,6 +507,7 @@ pub struct MessageListView {
     expanded_error_details: BTreeSet<String>,
     tool_card_expansion: BTreeMap<String, bool>,
     expanded_tool_groups: BTreeSet<String>,
+    tool_group_focus_handles: BTreeMap<String, gpui::FocusHandle>,
     expanded_tool_raw: BTreeSet<String>,
     expanded_special_details: BTreeSet<(String, String)>,
     exported_runbooks: BTreeMap<String, cst_client::tool_presenter::RunbookDeliveryView>,
@@ -548,6 +549,7 @@ impl MessageListView {
             expanded_error_details: BTreeSet::new(),
             tool_card_expansion: BTreeMap::new(),
             expanded_tool_groups: BTreeSet::new(),
+            tool_group_focus_handles: BTreeMap::new(),
             expanded_tool_raw: BTreeSet::new(),
             expanded_special_details: BTreeSet::new(),
             exported_runbooks: BTreeMap::new(),
@@ -653,6 +655,7 @@ impl MessageListView {
         self.expanded_error_details.clear();
         self.tool_card_expansion.clear();
         self.expanded_tool_groups.clear();
+        self.tool_group_focus_handles.clear();
         self.expanded_tool_raw.clear();
         self.expanded_special_details.clear();
         self.exported_runbooks.clear();
@@ -3294,16 +3297,41 @@ impl MessageListView {
 
         if !all_finished {
             if live {
-                (IconName::LoaderCircle, palette.accent_ink, "正在调用多个工具…", true)
+                (
+                    IconName::LoaderCircle,
+                    palette.accent_ink,
+                    "正在调用多个工具…",
+                    true,
+                )
             } else {
-                (IconName::TriangleAlert, palette.status_warning, "检查未完成", false)
+                (
+                    IconName::TriangleAlert,
+                    palette.status_warning,
+                    "检查未完成",
+                    false,
+                )
             }
         } else if any_failed {
-            (IconName::CircleAlert, palette.status_danger, "部分检查失败", false)
+            (
+                IconName::CircleAlert,
+                palette.status_danger,
+                "部分检查失败",
+                false,
+            )
         } else if any_degraded {
-            (IconName::TriangleAlert, palette.status_warning, "检查返回部分结果", false)
+            (
+                IconName::TriangleAlert,
+                palette.status_warning,
+                "检查返回部分结果",
+                false,
+            )
         } else {
-            (IconName::CircleCheck, palette.status_success, "已完成检查", false)
+            (
+                IconName::CircleCheck,
+                palette.status_success,
+                "已完成检查",
+                false,
+            )
         }
     }
 
@@ -3379,9 +3407,17 @@ impl MessageListView {
 
         let ent_toggle = entity.clone();
         let key_toggle = group_key.clone();
+        let ent_key = entity.clone();
+        let key_kbd = group_key.clone();
+        let group_focus = self
+            .tool_group_focus_handles
+            .entry(group_key.clone())
+            .or_insert_with(|| cx.focus_handle())
+            .clone();
         let header_row = apply_scale(div(), scale::UI)
             .id(hdr_id.clone())
             .test_support()
+            .track_focus(&group_focus)
             .a11y_toggle_button(hdr_id, full_label, is_open)
             .w_full()
             .h(height::COMPACT)
@@ -3395,6 +3431,22 @@ impl MessageListView {
                     motion::PointerFlag::enter(&hdr_hs, w, cx);
                 } else {
                     motion::PointerFlag::set(&hdr_hs, false, cx);
+                }
+            })
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                if event.keystroke.modifiers == gpui::Modifiers::default()
+                    && !event.is_held
+                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                {
+                    cx.stop_propagation();
+                    let k = key_kbd.clone();
+                    ent_key.update(cx, |this, cx| {
+                        this.auto_follow_bottom = false;
+                        if !this.expanded_tool_groups.remove(&k) {
+                            this.expanded_tool_groups.insert(k);
+                        }
+                        cx.notify();
+                    });
                 }
             })
             .on_click(move |_, _, cx| {
@@ -4174,7 +4226,11 @@ impl MessageListView {
                                 .items_center()
                                 .gap(space::SM)
                                 .min_w_0()
-                                .child(Icon::new(status_icon).size(px(16.0)).text_color(status_color))
+                                .child(
+                                    Icon::new(status_icon)
+                                        .size(px(16.0))
+                                        .text_color(status_color),
+                                )
                                 .child(
                                     div()
                                         .min_w_0()
@@ -4197,16 +4253,15 @@ impl MessageListView {
                         let mut children_col =
                             div().flex_1().min_w_0().flex().flex_col().gap(space::XS);
                         for call in calls {
-                            children_col = children_col.child(
-                                self.render_normal_tool_row_inert_item(
+                            children_col =
+                                children_col.child(self.render_normal_tool_row_inert_item(
                                     call,
                                     tool_results.get(&call.id),
                                     result_revision,
                                     live,
                                     mono_family.clone(),
                                     palette,
-                                ),
-                            );
+                                ));
                         }
                         let guide_rail = div()
                             .w(px(16.0))
