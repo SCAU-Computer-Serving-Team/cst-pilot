@@ -6,13 +6,7 @@ import { Type } from "typebox";
 import { collectionNotice } from "./pwsh-data.ts";
 import { diagnosticResult, OUTPUT_GUIDELINE, throwOnError } from "./result.ts";
 import { asRecord, createPwshRunner, execFileP } from "./runtime.ts";
-import {
-	buildGpuCommand,
-	buildIoCommand,
-	buildProcessCommand,
-	OVERVIEW_CMD,
-	SENSOR_CMD,
-} from "./sys-commands.ts";
+import { buildGpuCommand, buildIoCommand, buildProcessCommand, OVERVIEW_CMD, SENSOR_CMD } from "./sys-commands.ts";
 
 /**
  * sys - 只读系统检查工具（cst-pilot 定制）

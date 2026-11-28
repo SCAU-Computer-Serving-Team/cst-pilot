@@ -157,8 +157,13 @@ fn all_seventeen_open_tools_project_identically_to_shared_web_fixtures() {
         (
             "sys",
             json!({ "scope": "sensor" }),
-            Some(json!({ "sensor": { "sensors": [{ "name": "CPU Package", "tempC": 56 }] } })),
-            "传感器 · CPU Package",
+            Some(json!({
+                "sensor": {
+                    "thermalZones": [{ "zone": "TZ00", "tempC": 42.5, "passivePct": 100 }],
+                    "frequency": { "cores": 16, "minPctOfMax": 90.0, "avgPctOfMax": 98.5 }
+                }
+            })),
+            "热区 · TZ00",
         ),
         (
             "driver",
