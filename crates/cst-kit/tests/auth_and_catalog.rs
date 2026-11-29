@@ -171,6 +171,7 @@ async fn api_key_login_preserves_other_services_and_official_specs_without_remot
         assert_eq!(model.cost.input, 0.0);
         // Non-completions compatibility flags must never be sent to the gateway.
         assert_eq!(model.compat.as_ref().unwrap().force_adaptive_thinking, None);
+        assert_eq!(model.compat.as_ref().unwrap().omit_max_tokens, Some(true));
     }
     assert_eq!(
         models

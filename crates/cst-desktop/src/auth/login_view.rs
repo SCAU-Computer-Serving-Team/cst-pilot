@@ -1009,6 +1009,7 @@ impl LoginView {
 
         let generation = self.generation;
         let client = self.client.clone();
+        let is_cstoa = provider == "cstoa";
         cx.spawn_in(window, async move |weak, cx| {
             let res = client
                 .save_provider_api_key_with_cloudflare(
@@ -1033,7 +1034,11 @@ impl LoginView {
                             .update(cx, |input, cx| input.set_value("", window, cx));
                         this.gateway_id_input
                             .update(cx, |input, cx| input.set_value("", window, cx));
-                        cx.emit(LoginViewEvent::CredentialsSavedReturn);
+                        if is_cstoa {
+                            cx.emit(LoginViewEvent::NavigateToAccount);
+                        } else {
+                            cx.emit(LoginViewEvent::CredentialsSavedReturn);
+                        }
                     }
                     Err(ClientError::BadRequest { message, .. }) => {
                         this.api_key_error = Some(if message.is_empty() {
@@ -1535,11 +1540,15 @@ impl Render for LoginView {
             }
             LoginMethodTab::ApiKey => {
                 let key_providers: Vec<(String, String)> = {
-                    let from_snap: Vec<(String, String)> = providers
+                    let mut from_snap: Vec<(String, String)> = providers
                         .iter()
                         .filter(|p| p.supports_api_key && !p.custom.unwrap_or(false))
                         .map(|p| (p.id.clone(), p.name.clone()))
                         .collect();
+                    if let Some(pos) = from_snap.iter().position(|(id, _)| id == "cstoa") {
+                        let cstoa = from_snap.remove(pos);
+                        from_snap.insert(0, cstoa);
+                    }
                     if from_snap.is_empty() {
                         vec![
                             ("deepseek".into(), "DeepSeek".into()),

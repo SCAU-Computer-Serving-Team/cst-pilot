@@ -13,8 +13,8 @@ use base64::{
 };
 use bytes::Bytes;
 use cst_updater::layout::{
-    BUILD_INFO_PATH, REQUIRED_APP_LICENSES, REQUIRED_FONT_FILES, SERVER_EXE_PATH, SHA256SUMS_PATH,
-    UPDATER_EXE_PATH,
+    BUILD_INFO_PATH, LICENSE_PATH, REQUIRED_APP_LICENSES, REQUIRED_FONT_FILES, SERVER_EXE_PATH,
+    SHA256SUMS_PATH, THIRD_PARTY_NOTICES_PATH, UPDATER_EXE_PATH,
 };
 use cst_updater::manifest::{
     Archive, MANIFEST_DOMAIN, OFFICIAL_BETA_MANIFEST_URL, OFFICIAL_MANIFEST_URL,
@@ -315,8 +315,8 @@ pub fn verify_canonical_release_defaults(kit_dir: &Path) -> Result<(), String> {
         }
     }
     for rel in REQUIRED_APP_LICENSES.iter().copied().chain([
-        "LICENSE",
-        "THIRD-PARTY-NOTICES.md",
+        LICENSE_PATH,
+        THIRD_PARTY_NOTICES_PATH,
         "app/fonts/LICENSE.txt",
         "app/fonts/JetBrainsMono-OFL.txt",
     ]) {
@@ -2155,8 +2155,8 @@ fn verify_in_memory_zip_release_invariants(
         }
     }
     for rel in REQUIRED_APP_LICENSES.iter().copied().chain([
-        "LICENSE",
-        "THIRD-PARTY-NOTICES.md",
+        LICENSE_PATH,
+        THIRD_PARTY_NOTICES_PATH,
         "app/fonts/LICENSE.txt",
         "app/fonts/JetBrainsMono-OFL.txt",
     ]) {
@@ -4397,8 +4397,8 @@ mod tests {
                 format!("cst-pilot {version}\n").into_bytes(),
             ),
             ("app/BUILD-INFO.json".into(), build_info.into_bytes()),
-            ("LICENSE".into(), b"MIT".to_vec()),
-            ("THIRD-PARTY-NOTICES.md".into(), b"notices".to_vec()),
+            (LICENSE_PATH.into(), b"MIT".to_vec()),
+            (THIRD_PARTY_NOTICES_PATH.into(), b"notices".to_vec()),
             ("app/licenses/ntfs-ng-LICENSE.txt".into(), b"MIT".to_vec()),
             ("app/licenses/pi-LICENSE.txt".into(), b"MIT".to_vec()),
             (

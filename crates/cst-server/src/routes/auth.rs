@@ -161,6 +161,7 @@ pub async fn handle_auth_route(
                         .lock()
                         .expect("invalid_auth lock")
                         .remove(pid);
+                    maybe_promote_default_model_after_login(state, pid).await;
                     state.pool.global_events.publish(
                         "state",
                         &json!({ "type": "auth_changed", "providerId": pid }),
@@ -572,7 +573,8 @@ pub async fn handle_auth_route(
                                                 {
                                                     return Err("此 Provider 的会话正在执行，请完成后再修改 BaseURL".to_owned());
                                                 }
-                                                st.host
+                                                let login_res = st
+                                                    .host
                                                     .auth()
                                                     .with_provider_endpoint(
                                                         &pid_task,
@@ -589,9 +591,17 @@ pub async fn handle_auth_route(
                                                                 .map(|_| ())
                                                         },
                                                     )
-                                                    .await
+                                                    .await;
+                                                if login_res.is_ok() {
+                                                    maybe_promote_default_model_after_login(
+                                                        &st, &pid_task,
+                                                    )
+                                                    .await;
+                                                }
+                                                login_res
                                             } else {
-                                                st.host
+                                                let login_res = st
+                                                    .host
                                                     .auth()
                                                     .login_provider(
                                                         &pid_task,
@@ -599,7 +609,14 @@ pub async fn handle_auth_route(
                                                         interaction,
                                                     )
                                                     .await
-                                                    .map(|_| ())
+                                                    .map(|_| ());
+                                                if login_res.is_ok() {
+                                                    maybe_promote_default_model_after_login(
+                                                        &st, &pid_task,
+                                                    )
+                                                    .await;
+                                                }
+                                                login_res
                                             }
                                         })
                                     },
@@ -1032,6 +1049,7 @@ pub async fn handle_auth_route(
                                     .expect("invalid_auth lock")
                                     .remove(&pid_owned);
                                 st.host.auth().invalidate_provider_account(&pid_owned);
+                                maybe_promote_default_model_after_login(&st, &pid_owned).await;
                                 st.pool.global_events.publish(
                                     "state",
                                     &json!({
@@ -1039,7 +1057,7 @@ pub async fn handle_auth_route(
                                         "providerId": pid_owned,
                                     }),
                                 );
-                                if had_base_url {
+                                if had_base_url || pid_owned == "cstoa" {
                                     st.pool.global_events.publish(
                                         "state",
                                         &json!({
@@ -1105,6 +1123,56 @@ pub async fn handle_auth_route(
     }
 
     Ok(None)
+}
+
+/// Promotes `settings.json`'s global default model to a ready model from `provider_id` when
+/// the current default model has no usable credentials (e.g. fresh kit after CSTOA login).
+async fn maybe_promote_default_model_after_login(state: &ServerState, provider_id: &str) {
+    if provider_id.is_empty() {
+        return;
+    }
+    let _default_guard = state.locks.lock("model-default").await;
+    let Ok(settings) = state.pool.refresh_services().await else {
+        return;
+    };
+    let runtime = state.host.auth().runtime();
+    let (def_prov, def_mid) = crate::session::default_model_reference(&settings);
+    let marked_invalid = state
+        .pool
+        .invalid_auth
+        .lock()
+        .expect("invalid_auth lock")
+        .contains(&def_prov);
+    if !marked_invalid
+        && runtime.get_model(&def_prov, &def_mid).is_some()
+        && runtime.has_configured_auth(&def_prov)
+    {
+        return;
+    }
+    let available = runtime.get_available_models();
+    let chosen = available
+        .iter()
+        .find(|m| m.provider == provider_id && m.id == def_mid)
+        .or_else(|| available.iter().find(|m| m.provider == provider_id));
+    let Some(model) = chosen else {
+        return;
+    };
+    if settings
+        .set_default_model_and_provider(
+            &model.provider,
+            &model.id,
+            pi_runtime::SettingsScope::Global,
+        )
+        .is_ok()
+    {
+        state.pool.global_events.publish(
+            "state",
+            &json!({
+                "type": "settings_changed",
+                "scope": "shared",
+            }),
+        );
+    }
 }
 
 fn wrap_inline_text_prompts(

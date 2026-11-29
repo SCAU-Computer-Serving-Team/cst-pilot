@@ -260,6 +260,8 @@ pub struct ProviderCompat {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens_field: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub omit_max_tokens: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub requires_tool_result_name: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub requires_assistant_after_tool_result: Option<bool>,

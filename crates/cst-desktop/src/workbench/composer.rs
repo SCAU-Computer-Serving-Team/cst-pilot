@@ -2840,41 +2840,44 @@ impl Render for ComposerView {
             let ent_retry = entity.clone();
             let ent_acc = entity.clone();
             let prov_retry = cur_provider.clone();
-            div()
-                .absolute()
-                .right(px(36.0))
-                .bottom_full()
-                .pb(space::SM)
-                .child(render_context_quota_popover(
-                    ctx_open,
-                    ctx_progress,
-                    &cur_provider,
-                    context_usage,
-                    usage_stats,
-                    self.cached_quota.as_ref().filter(|_| {
-                        self.cached_quota_provider.as_deref() == Some(cur_provider.as_str())
-                    }),
-                    self.quota_loading
-                        && self.cached_quota_provider.as_deref() == Some(cur_provider.as_str()),
-                    mono_family.clone(),
-                    &palette,
-                    transparency_enabled,
-                    scale_factor,
-                    Rc::new(move |_, cx| {
-                        let p = prov_retry.clone();
-                        ent_retry.update(cx, |this, cx| {
-                            this.refresh_quota_for_provider(p, true, cx);
-                        });
-                    }),
-                    Rc::new(move |_, cx| {
-                        ent_acc.update(cx, |this, cx| {
-                            this.context_popover_open = false;
-                            this.context_prior_focus = None;
-                            cx.emit(ComposerHostEvent::OpenAccountPage);
-                            cx.notify();
-                        });
-                    }),
-                ))
+            gpui::deferred(
+                div()
+                    .absolute()
+                    .right(px(36.0))
+                    .bottom_full()
+                    .pb(space::SM)
+                    .child(render_context_quota_popover(
+                        ctx_open,
+                        ctx_progress,
+                        &cur_provider,
+                        context_usage,
+                        usage_stats,
+                        self.cached_quota.as_ref().filter(|_| {
+                            self.cached_quota_provider.as_deref() == Some(cur_provider.as_str())
+                        }),
+                        self.quota_loading
+                            && self.cached_quota_provider.as_deref() == Some(cur_provider.as_str()),
+                        mono_family.clone(),
+                        &palette,
+                        transparency_enabled,
+                        scale_factor,
+                        Rc::new(move |_, cx| {
+                            let p = prov_retry.clone();
+                            ent_retry.update(cx, |this, cx| {
+                                this.refresh_quota_for_provider(p, true, cx);
+                            });
+                        }),
+                        Rc::new(move |_, cx| {
+                            ent_acc.update(cx, |this, cx| {
+                                this.context_popover_open = false;
+                                this.context_prior_focus = None;
+                                cx.emit(ComposerHostEvent::OpenAccountPage);
+                                cx.notify();
+                            });
+                        }),
+                    )),
+            )
+            .with_priority(20)
         });
 
         let picker_open = self.picker_open;
@@ -2899,62 +2902,66 @@ impl Render for ComposerView {
             let ent_sel_t = entity.clone();
             let ent_move_p = entity.clone();
             let levels = active_thinking_levels(models_ref, &cur_provider, &cur_model_id);
-            div()
-                .absolute()
-                .right_0()
-                .bottom_full()
-                .pb(space::SM)
-                .flex()
-                .flex_col()
-                .items_end()
-                .justify_end()
-                .child(render_model_picker_popover(
-                    picker_open,
-                    picker_progress,
-                    self.picker_open_epoch,
-                    self.picker_page,
-                    self.picker_hi_idx,
-                    kbd_style,
-                    self.picker_kbd_active,
-                    self.picker_tracker.clone(),
-                    &self.picker_scroll,
-                    &scoped_models,
-                    &cur_provider,
-                    &cur_model_id,
-                    &cur_model_label,
-                    levels,
-                    &cur_thinking,
-                    &palette,
-                    transparency_enabled,
-                    scale_factor,
-                    Rc::new(move |next_page, _, cx| {
-                        ent_page.update(cx, |this, cx| {
-                            this.set_picker_page(next_page);
-                            cx.notify();
-                        });
-                    }),
-                    Rc::new(move |provider, model_id, _, cx| {
-                        ent_sel_m.update(cx, |this, cx| this.select_model(provider, model_id, cx));
-                    }),
-                    Rc::new(move |level, w, cx| {
-                        ent_sel_t.update(cx, |this, cx| this.select_thinking(level, w, cx));
-                    }),
-                    Rc::new(move |ev, _w, cx| {
-                        ent_move_p.update(cx, |this, cx| {
-                            if this.picker_kbd_active
-                                && pointer_moved_past_threshold(
-                                    &mut this.picker_last_pointer,
-                                    ev.position,
-                                )
-                            {
-                                this.picker_kbd_active = false;
+            gpui::deferred(
+                div()
+                    .absolute()
+                    .right_0()
+                    .bottom_full()
+                    .pb(space::SM)
+                    .flex()
+                    .flex_col()
+                    .items_end()
+                    .justify_end()
+                    .child(render_model_picker_popover(
+                        picker_open,
+                        picker_progress,
+                        self.picker_open_epoch,
+                        self.picker_page,
+                        self.picker_hi_idx,
+                        kbd_style,
+                        self.picker_kbd_active,
+                        self.picker_tracker.clone(),
+                        &self.picker_scroll,
+                        &scoped_models,
+                        &cur_provider,
+                        &cur_model_id,
+                        &cur_model_label,
+                        levels,
+                        &cur_thinking,
+                        &palette,
+                        transparency_enabled,
+                        scale_factor,
+                        Rc::new(move |next_page, _, cx| {
+                            ent_page.update(cx, |this, cx| {
+                                this.set_picker_page(next_page);
                                 cx.notify();
-                            }
-                        });
-                    }),
-                    window,
-                    cx,
-                ))
+                            });
+                        }),
+                        Rc::new(move |provider, model_id, _, cx| {
+                            ent_sel_m
+                                .update(cx, |this, cx| this.select_model(provider, model_id, cx));
+                        }),
+                        Rc::new(move |level, w, cx| {
+                            ent_sel_t.update(cx, |this, cx| this.select_thinking(level, w, cx));
+                        }),
+                        Rc::new(move |ev, _w, cx| {
+                            ent_move_p.update(cx, |this, cx| {
+                                if this.picker_kbd_active
+                                    && pointer_moved_past_threshold(
+                                        &mut this.picker_last_pointer,
+                                        ev.position,
+                                    )
+                                {
+                                    this.picker_kbd_active = false;
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                        window,
+                        cx,
+                    )),
+            )
+            .with_priority(20)
         });
 
         let right_cluster = div()

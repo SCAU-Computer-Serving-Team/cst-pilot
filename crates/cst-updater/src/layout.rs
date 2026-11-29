@@ -10,6 +10,9 @@ pub const SHA256SUMS_PATH: &str = "app/SHA256SUMS";
 pub const BUILD_INFO_PATH: &str = "app/BUILD-INFO.json";
 pub const SERVER_EXE_PATH: &str = "app/cst-server.exe";
 pub const UPDATER_EXE_PATH: &str = "app/cst-updater.exe";
+pub const DOCS_DIR: &str = "docs";
+pub const LICENSE_PATH: &str = "docs/LICENSE";
+pub const THIRD_PARTY_NOTICES_PATH: &str = "docs/THIRD-PARTY-NOTICES.md";
 
 pub use cst_os::REQUIRED_SKILL_NAMES;
 
@@ -181,14 +184,10 @@ pub fn classify(path: &str) -> Result<Area, String> {
     if MERGE_FILES.contains(&path) {
         return Ok(Area::Merge);
     }
-    let root_file = matches!(
+    let root_file = matches!(path, "cst-pilot.exe" | "VERSION");
+    let docs_allowed = matches!(
         path,
-        "cst-pilot.exe"
-            | "VERSION"
-            | "README.md"
-            | "CHANGELOG.md"
-            | "LICENSE"
-            | "THIRD-PARTY-NOTICES.md"
+        "docs/README.md" | "docs/CHANGELOG.md" | "docs/LICENSE" | "docs/THIRD-PARTY-NOTICES.md"
     );
     let app_allowed = if let Some(rest) = path.strip_prefix("app/") {
         !rest.contains('/')
@@ -203,7 +202,8 @@ pub fn classify(path: &str) -> Result<Area, String> {
     } else {
         false
     };
-    if root_file || app_allowed || (!path.contains('/') && lower.ends_with(".dll")) {
+    if root_file || docs_allowed || app_allowed || (!path.contains('/') && lower.ends_with(".dll"))
+    {
         Ok(Area::Program)
     } else {
         Err("升级包含程序白名单外的路径，用户数据不可随包替换。".into())
@@ -256,6 +256,7 @@ pub(crate) fn validate_release_dir_path(path: &str) -> Result<(), String> {
         return Err("发行目录包含运行状态或开发路径。".into());
     }
     let allowed = path == "app"
+        || path == DOCS_DIR
         || path == "app/telemetry"
         || path.strip_prefix("app/").is_some_and(|rest| {
             matches!(
@@ -407,8 +408,8 @@ pub fn validate_metadata(
         UPDATER_EXE_PATH,
         "VERSION",
         BUILD_INFO_PATH,
-        "LICENSE",
-        "THIRD-PARTY-NOTICES.md",
+        LICENSE_PATH,
+        THIRD_PARTY_NOTICES_PATH,
         "app/prompts/APPEND_SYSTEM.md",
         "app/telemetry/timserver_1.crt",
         "app/telemetry/currency.json",
@@ -442,9 +443,10 @@ pub fn validate_metadata(
     }
     let storage = Storage::new(root)?;
     let _pin = storage.pin_directory(Path::new("app"), false)?;
+    let _docs_pin = storage.pin_directory(Path::new(DOCS_DIR), false)?;
     for non_empty_lic in [
-        "LICENSE",
-        "THIRD-PARTY-NOTICES.md",
+        LICENSE_PATH,
+        THIRD_PARTY_NOTICES_PATH,
         "app/fonts/LICENSE.txt",
         "app/fonts/JetBrainsMono-OFL.txt",
     ] {

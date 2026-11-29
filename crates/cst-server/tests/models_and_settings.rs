@@ -1001,8 +1001,8 @@ async fn app_update_routes_check_prepare_cancel_and_launch_guards() {
             "app/BUILD-INFO.json".into(),
             br#"{"version":"v0.9.0"}"#.to_vec(),
         ),
-        ("LICENSE".into(), b"MIT".to_vec()),
-        ("THIRD-PARTY-NOTICES.md".into(), b"notices".to_vec()),
+        ("docs/LICENSE".into(), b"MIT".to_vec()),
+        ("docs/THIRD-PARTY-NOTICES.md".into(), b"notices".to_vec()),
         ("app/licenses/ntfs-ng-LICENSE.txt".into(), b"MIT".to_vec()),
         ("app/licenses/pi-LICENSE.txt".into(), b"MIT".to_vec()),
         (
@@ -1407,4 +1407,166 @@ async fn running_server_publishes_and_cleans_up_dynamically_bound_port() {
     assert_eq!(health["connected"], true);
     assert!(!discovery_file_path(&fixture.0).try_exists().unwrap());
     ServerInstanceLock::acquire(&fixture.0).expect("shutdown should release the instance lock");
+}
+
+#[tokio::test]
+async fn cstoa_api_key_login_promotes_unconfigured_default_model_without_overriding_ready_default()
+{
+    let fixture = TestKitDir::new();
+    let transport = Arc::new(CountingOaTransport::default());
+    transport.push_reply(
+        200,
+        json!({
+            "result": true,
+            "data": {
+                "memberId": "202425220607",
+                "name": "测试同学",
+                "balance": 2000,
+                "balanceAvailable": true
+            }
+        }),
+    );
+    transport.push_reply(200, json!({"data": [{"id": "deepseek-flash"}]}));
+
+    let oa = OaClient::with_transport(
+        "https://oa.example",
+        transport,
+        Arc::new(cst_kit::auth::oa::SystemClock),
+    )
+    .unwrap();
+    let kit = Kit::new(&fixture.0).unwrap();
+    let auth = AuthRuntime::create(&fixture.0, Channel::Gui, oa)
+        .await
+        .unwrap();
+    // Pick an unconfigured provider/model so host env keys (e.g. DEEPSEEK_API_KEY) cannot flake the test.
+    let (unconfigured_provider, unconfigured_model) = {
+        let rt = auth.runtime();
+        if !rt.has_configured_auth("deepseek") {
+            ("deepseek".to_owned(), "deepseek-flash".to_owned())
+        } else {
+            let m = rt
+                .get_all_models()
+                .into_iter()
+                .find(|m| m.provider != "cstoa" && !rt.has_configured_auth(&m.provider))
+                .expect("at least one builtin provider should be unconfigured");
+            (m.provider, m.id)
+        }
+    };
+    fs::write(
+        kit.config_dir().join("settings.json"),
+        json!({
+            "defaultProvider": unconfigured_provider,
+            "defaultModel": unconfigured_model
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let host = KitHost::new(
+        kit,
+        auth,
+        TelemetryOptions::default(),
+        UpdateOptions::Disabled,
+    )
+    .await
+    .unwrap();
+
+    let mut cfg = ServerConfig::new(&fixture.0);
+    cfg.port = Some(0);
+    cfg.acquire_instance_lock = false;
+    let server = RunningServer::start(host, cfg).await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // 1. Fresh kit starts with an unconfigured default model.
+    let before: Value = client
+        .get(format!("{}/api/models", server.base_url()))
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(before["defaultModel"]["provider"], unconfigured_provider);
+    assert_eq!(before["defaultModel"]["credentialReady"], false);
+
+    // 2. Logging in with CSTOA API key promotes defaultModel/selected to cstoa/deepseek-flash.
+    client
+        .put(format!("{}/api/auth/cstoa/api-key", server.base_url()))
+        .header("X-CST-Client", "app")
+        .header("Idempotency-Key", "cstoa-apikey-promote-1")
+        .bearer_auth(server.app_token())
+        .json(&json!({ "key": "test-cstoa-api-key" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let after: Value = client
+        .get(format!("{}/api/models", server.base_url()))
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after["defaultModel"]["provider"], "cstoa");
+    assert_eq!(after["defaultModel"]["id"], "deepseek-flash");
+    assert_eq!(after["defaultModel"]["credentialReady"], true);
+    assert_eq!(after["selected"]["provider"], "cstoa");
+    assert_eq!(after["selected"]["credentialReady"], true);
+
+    // 3. Creating a session with default model immediately succeeds.
+    let created: Value = client
+        .post(format!("{}/api/sessions", server.base_url()))
+        .header("X-CST-Client", "app")
+        .header("Idempotency-Key", "cstoa-apikey-session-1")
+        .bearer_auth(server.app_token())
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(created["id"].as_str().is_some_and(|s| !s.is_empty()));
+
+    // 4. Configuring another provider does NOT overwrite the already-ready cstoa default.
+    client
+        .put(format!("{}/api/auth/deepseek/api-key", server.base_url()))
+        .header("X-CST-Client", "app")
+        .header("Idempotency-Key", "deepseek-keep-cstoa-default-1")
+        .bearer_auth(server.app_token())
+        .json(&json!({ "key": "test-deepseek-key" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let after_second: Value = client
+        .get(format!("{}/api/models", server.base_url()))
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after_second["defaultModel"]["provider"], "cstoa");
+    assert_eq!(after_second["defaultModel"]["id"], "deepseek-flash");
+
+    server.shutdown().await;
 }

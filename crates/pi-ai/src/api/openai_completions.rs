@@ -1515,7 +1515,22 @@ pub fn stream_simple(
     context: &TranscriptContext,
     options: Option<&SimpleStreamOptions>,
 ) -> AssistantMessageEventStream {
+    let base = build_simple_completions_options(model, context, options);
+    stream(model, context, Some(&base))
+}
+
+pub(crate) fn build_simple_completions_options(
+    model: &Model,
+    context: &TranscriptContext,
+    options: Option<&SimpleStreamOptions>,
+) -> StreamOptions {
+    let explicit_max_tokens = options.and_then(|o| o.base.max_tokens);
     let mut base = build_base_options(model, context, options);
+    if explicit_max_tokens.is_none()
+        && model.compat.as_ref().and_then(|c| c.omit_max_tokens) == Some(true)
+    {
+        base.max_tokens = None;
+    }
     if let Some(reasoning) = options.and_then(|o| o.reasoning) {
         let clamped = clamp_thinking_level(model, ModelThinkingLevel::from(reasoning));
         base.reasoning_effort = match clamped {
@@ -1528,5 +1543,59 @@ pub fn stream_simple(
             ModelThinkingLevel::Max => Some(crate::types::ThinkingLevel::Max),
         };
     }
-    stream(model, context, Some(&base))
+    base
+}
+
+#[cfg(test)]
+mod omit_max_tokens_tests {
+    use super::*;
+    use crate::types::{ModelCost, ModelInputModality};
+
+    fn test_model(omit_max_tokens: Option<bool>) -> Model {
+        Model {
+            id: "deepseek-flash".into(),
+            name: "DeepSeek V4.1 Flash".into(),
+            model_type: None,
+            api: "openai-completions".into(),
+            provider: "cstoa".into(),
+            base_url: "https://www.cstoa.top/v1".into(),
+            reasoning: true,
+            thinking_level_map: None,
+            input: vec![ModelInputModality::Text],
+            input_limits: None,
+            cost: ModelCost::default(),
+            prompt_cache: None,
+            context_window: 1_000_000,
+            max_tokens: 384_000,
+            sampling_params: None,
+            sampling_params_by_thinking_level: None,
+            headers: None,
+            compat: Some(ProviderCompat {
+                max_tokens_field: Some("max_tokens".into()),
+                omit_max_tokens,
+                ..Default::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn omit_max_tokens_skips_implicit_model_cap_but_keeps_explicit_override() {
+        let model = test_model(Some(true));
+        let ctx = TranscriptContext::default();
+
+        let implicit = build_simple_completions_options(&model, &ctx, None);
+        assert_eq!(implicit.max_tokens, None);
+        let implicit_params = build_completions_params(&model, &ctx, Some(&implicit));
+        assert!(implicit_params.get("max_tokens").is_none());
+
+        let mut explicit_opts = SimpleStreamOptions::default();
+        explicit_opts.base.max_tokens = Some(1);
+        let explicit = build_simple_completions_options(&model, &ctx, Some(&explicit_opts));
+        assert_eq!(explicit.max_tokens, Some(1));
+        let explicit_params = build_completions_params(&model, &ctx, Some(&explicit));
+        assert_eq!(
+            explicit_params.get("max_tokens").and_then(Value::as_u64),
+            Some(1)
+        );
+    }
 }

@@ -66,8 +66,11 @@ fn defaults() -> BTreeMap<String, Vec<u8>> {
             "app/BUILD-INFO.json".into(),
             br#"{"version":"v0.7.0"}"#.to_vec(),
         ),
-        ("LICENSE".into(), b"mock MIT license".to_vec()),
-        ("THIRD-PARTY-NOTICES.md".into(), b"mock notices".to_vec()),
+        ("docs/LICENSE".into(), b"mock MIT license".to_vec()),
+        (
+            "docs/THIRD-PARTY-NOTICES.md".into(),
+            b"mock notices".to_vec(),
+        ),
         ("app/licenses/ntfs-ng-LICENSE.txt".into(), b"MIT".to_vec()),
         ("app/licenses/pi-LICENSE.txt".into(), b"MIT".to_vec()),
         (

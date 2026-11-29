@@ -506,7 +506,7 @@ fn run_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
     ] {
         let src = root.join(doc);
         if src.is_file() {
-            copy_required_file(&src, &kit_dir.join(doc))?;
+            copy_required_file(&src, &kit_dir.join(cst_updater::layout::DOCS_DIR).join(doc))?;
         }
     }
 

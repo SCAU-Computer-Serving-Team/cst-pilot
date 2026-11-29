@@ -115,6 +115,12 @@ impl Catalog {
                 }
             }
         }
+        // Avoid pre-consuming full `maxTokens` (e.g. 384k) against CSTOA gateway quota when
+        // callers did not pass an explicit output token limit.
+        if !value["compat"].is_object() {
+            value["compat"] = json!({});
+        }
+        value["compat"]["omitMaxTokens"] = json!(true);
         serde_json::from_value(value).map_err(|_| "模型规格格式无效。".into())
     }
     fn normalized(

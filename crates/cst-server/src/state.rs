@@ -190,6 +190,15 @@ impl ServerState {
                         "providerId": provider_id,
                     }),
                 );
+                if provider_id == "cstoa" {
+                    global_for_oauth.publish(
+                        "state",
+                        &json!({
+                            "type": "models_changed",
+                            "providerId": provider_id,
+                        }),
+                    );
+                }
             }
         });
 

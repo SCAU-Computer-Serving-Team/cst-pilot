@@ -12,7 +12,7 @@
 | 业务提示词与技能 | `app/prompts/APPEND_SYSTEM.md`、`app/skills/`（10 份维护技能说明），以及 `app/telemetry/` 下的专用证书 `timserver_1.crt` 与币种映射 `currency.json` |
 | 界面与字体资产 | `app/fonts/` 下的双端共享可变字体 `SourceHanSansCN-VF.otf`、`LICENSE.txt` 与桌面等宽字体 `JetBrainsMono-Regular.ttf`、`JetBrainsMono-Medium.ttf`、`JetBrainsMono-OFL.txt` |
 | 预置标准配置 | `app/defaults/` 提供干净 `settings.json`、双端 `telemetry.json`、默认免费 Exa MCP 且仅放行 `198.18.0.0/15` 的 `web-search.json`，以及补齐默认模型 `deepseek/deepseek-flash` 的离线 `models-store.json` |
-| 文档、许可与校验 | 根目录 `VERSION`、`README.md`、`CHANGELOG.md`、`LICENSE`、`THIRD-PARTY-NOTICES.md`、`doc/`，以及 `app/licenses/`、`app/BUILD-INFO.json` 与全树 `app/SHA256SUMS` |
+| 文档、许可与校验 | 根目录 `VERSION`、`docs/`（含 `README.md`、`CHANGELOG.md`、`LICENSE`、`THIRD-PARTY-NOTICES.md`），以及 `app/licenses/`、`app/BUILD-INFO.json` 与全树 `app/SHA256SUMS` |
 
 注：Rust 干净发行树由无凭据预编译的 `xtask dist` 生成校验；阶段 11 清退过渡期脚本前，`pack/pack.mjs` 继续维护冻结的 `v0.6.2` 布局回归检查。
 
