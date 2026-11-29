@@ -22,6 +22,7 @@ pub struct DiskInput {
     pub scope: DiskScope,
     pub drive: Option<String>,
     pub path: Option<String>,
+    #[schemars(range(min = 1, max = 100))]
     pub top: Option<usize>,
 }
 const PHYSICAL: &str = "SELECT FriendlyName,SerialNumber,MediaType,BusType,HealthStatus,OperationalStatus,Size,DeviceId FROM MSFT_PhysicalDisk";

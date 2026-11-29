@@ -3,6 +3,52 @@ use super::{core::BitLockerSource, model::*};
 use crate::diagnostics::win_native::{Control, NativeError};
 
 pub struct WindowsBitLocker;
+
+/// Windows HRESULT `FVE_E_NOT_ACTIVATED` (`0x80310008`): BitLocker is not enabled on the volume.
+const FVE_E_NOT_ACTIVATED: u32 = 0x8031_0008;
+
+/// Applies the result of `IsAutoUnlockKeyStored` (OS volume, `kind == 0`) or `IsAutoUnlockEnabled`
+/// (data volume, `kind != 0`). On an unencrypted, unprotected volume (`conversion_status == Some(0)`
+/// and `protection_status == Some(0)`), Windows returns `FVE_E_NOT_ACTIVATED` (`0x80310008`) because
+/// BitLocker is not enabled; treat that normal state as `false` rather than a collection error.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn apply_auto_unlock_outcome(
+    v: &mut Volume,
+    kind: u32,
+    outcome: Result<Option<bool>, NativeError>,
+    method: &str,
+) {
+    let set_value = |v: &mut Volume, val: Option<bool>| {
+        if kind == 0 {
+            v.auto_unlock_keys_stored = val;
+        } else {
+            v.auto_unlock_enabled = val;
+        }
+    };
+    match outcome {
+        Ok(Some(flag)) => set_value(v, Some(flag)),
+        Ok(None) => {
+            v.collection_errors.push(NativeError {
+                source: method.into(),
+                code: None,
+                message: "Windows 返回字段缺失".into(),
+            });
+            set_value(v, None);
+        }
+        Err(e)
+            if e.code == Some(FVE_E_NOT_ACTIVATED)
+                && v.conversion_status == Some(0)
+                && v.protection_status == Some(0) =>
+        {
+            set_value(v, Some(false));
+        }
+        Err(e) => {
+            v.collection_errors.push(e);
+            set_value(v, None);
+        }
+    }
+}
+
 #[cfg(not(windows))]
 impl BitLockerSource for WindowsBitLocker {
     fn snapshot(&self, _: &Control) -> Result<Snapshot, NativeError> {
@@ -341,20 +387,10 @@ mod native {
                 } else {
                     "IsAutoUnlockEnabled"
                 };
-                match self.read(&path, method, &[], control) {
-                    Ok(out) => {
-                        let value = boolean(&out, method);
-                        if value.is_none() {
-                            v.collection_errors.push(missing(method));
-                        }
-                        if kind == 0 {
-                            v.auto_unlock_keys_stored = value;
-                        } else {
-                            v.auto_unlock_enabled = value;
-                        }
-                    }
-                    Err(e) => v.collection_errors.push(e),
-                }
+                let outcome = self
+                    .read(&path, method, &[], control)
+                    .map(|out| boolean(&out, method));
+                apply_auto_unlock_outcome(&mut v, kind, outcome, method);
             }
             match self.read(
                 &path,
@@ -546,5 +582,80 @@ mod native {
                 matches!(Variant::from_variant(&other).unwrap(), Variant::String(s) if s == "unrelated")
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod auto_unlock_tests {
+    use super::*;
+
+    fn unencrypted_volume(kind: u32) -> Volume {
+        Volume {
+            volume_id: r"\\?\Volume{11111111-1111-1111-1111-111111111111}\".into(),
+            drive: Some(if kind == 0 { "C:".into() } else { "D:".into() }),
+            volume_type: Some(kind),
+            conversion_status: Some(0),
+            protection_status: Some(0),
+            ..Volume::default()
+        }
+    }
+
+    #[test]
+    fn not_activated_on_unencrypted_volume_sets_false_without_collection_error() {
+        let not_activated = NativeError {
+            source: "IsAutoUnlockEnabled".into(),
+            code: Some(FVE_E_NOT_ACTIVATED),
+            message: "Windows 方法返回失败".into(),
+        };
+
+        let mut os_vol = unencrypted_volume(0);
+        apply_auto_unlock_outcome(
+            &mut os_vol,
+            0,
+            Err(NativeError {
+                source: "IsAutoUnlockKeyStored".into(),
+                ..not_activated.clone()
+            }),
+            "IsAutoUnlockKeyStored",
+        );
+        assert_eq!(os_vol.auto_unlock_keys_stored, Some(false));
+        assert!(os_vol.collection_errors.is_empty());
+
+        let mut data_vol = unencrypted_volume(1);
+        apply_auto_unlock_outcome(&mut data_vol, 1, Err(not_activated), "IsAutoUnlockEnabled");
+        assert_eq!(data_vol.auto_unlock_enabled, Some(false));
+        assert!(data_vol.collection_errors.is_empty());
+    }
+
+    #[test]
+    fn not_activated_on_encrypted_volume_or_other_error_still_records_collection_error() {
+        let mut encrypted = unencrypted_volume(1);
+        encrypted.conversion_status = Some(1);
+        apply_auto_unlock_outcome(
+            &mut encrypted,
+            1,
+            Err(NativeError {
+                source: "IsAutoUnlockEnabled".into(),
+                code: Some(FVE_E_NOT_ACTIVATED),
+                message: "Windows 方法返回失败".into(),
+            }),
+            "IsAutoUnlockEnabled",
+        );
+        assert_eq!(encrypted.auto_unlock_enabled, None);
+        assert_eq!(encrypted.collection_errors.len(), 1);
+
+        let mut denied = unencrypted_volume(1);
+        apply_auto_unlock_outcome(
+            &mut denied,
+            1,
+            Err(NativeError {
+                source: "IsAutoUnlockEnabled".into(),
+                code: Some(0x8007_0005),
+                message: "访问被拒绝".into(),
+            }),
+            "IsAutoUnlockEnabled",
+        );
+        assert_eq!(denied.auto_unlock_enabled, None);
+        assert_eq!(denied.collection_errors.len(), 1);
     }
 }

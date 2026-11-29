@@ -23,6 +23,7 @@ pub enum SysScope {
 pub struct SysInput {
     #[serde(default)]
     pub scope: SysScope,
+    #[schemars(range(min = 1, max = 50))]
     pub top: Option<usize>,
 }
 
@@ -45,7 +46,12 @@ pub fn run_with(
     input: SysInput,
     control: &Control,
 ) -> Result<Value, String> {
-    let top = input.top.unwrap_or(10).clamp(1, 50);
+    if let Some(top) = input.top
+        && !(1..=50).contains(&top)
+    {
+        return Err("top 必须是 1–50 之间的整数。".into());
+    }
+    let top = input.top.unwrap_or(10);
     control.check()?;
     match input.scope {
         SysScope::Io => Ok(json!({"io":super::sys_load::io(source,hardware,top,control)?})),

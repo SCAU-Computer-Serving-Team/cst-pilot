@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 #[serde(deny_unknown_fields)]
 pub struct LsInput {
     pub path: String,
+    #[schemars(range(min = 1, max = 50))]
     pub top: Option<usize>,
 }
 

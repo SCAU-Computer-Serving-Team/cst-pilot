@@ -13,13 +13,12 @@ use cst_client::{
     SessionViewSnapshot,
 };
 use gpui::{
-    EntityInputHandler as _, FontWeight, HighlightStyle, Image, ImageSource, KeyDownEvent,
-    ObjectFit, ScrollEvent, ScrollHandle, StyledImage as _, StyledText,
+    EntityInputHandler as _, FontWeight, HighlightStyle, Hsla, Image, ImageSource, KeyDownEvent,
+    ObjectFit, ScrollEvent, ScrollHandle, StyledImage as _, StyledText, TextRun,
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::base::text::TextViewStyle;
-use gpui_kit::component::input::{Enter, InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{Enter, Textarea, TextareaState};
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
     App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _,
@@ -238,43 +237,46 @@ struct InlineBubbleEdit {
     _subscription: Subscription,
 }
 
-/// Estimates inline-editing user bubble dimensions `(bubble_width_px, text_height_px)` from live text
-/// so the bubble adapts smoothly while keeping its right-middle edge anchored.
-fn estimate_inline_bubble_size(text: &str, has_images: bool) -> (f32, f32) {
+/// Measures the live inline-editing user bubble width from GPUI's actual text shaping metrics so
+/// the bubble wraps edited text in real time without premature wrapping or clipping.
+fn measure_inline_bubble_width(text: &str, has_images: bool, window: &Window) -> f32 {
     const MAX_BUBBLE_W: f32 = 560.0;
-    const H_PAD: f32 = 32.0; // `px(space::LG)` = 16 * 2
-    const MAX_INNER_W: f32 = MAX_BUBBLE_W - H_PAD;
-    const LINE_H: f32 = 24.0; // `scale::BODY` line height
+    // Bubble horizontal padding (`12px` each side = `24px`) plus `Textarea::xsmall()` internal
+    // `input_px()` (`4px` each side = `8px`) matches the resting user bubble's `16px` text inset.
+    const BUBBLE_H_PAD: f32 = 24.0;
+    const TEXTAREA_INNER_H_PAD: f32 = 8.0;
+    // Caret and subpixel shaping headroom so single lines never soft-wrap prematurely.
+    const CARET_SAFETY_PX: f32 = 12.0;
+
+    let mut font = window.text_style().font();
+    font.weight = scale::BODY.weight;
 
     let mut max_line_w: f32 = 0.0;
-    let mut wrapped_lines: usize = 0;
-
     for raw_line in text.split('\n') {
-        let mut line_w: f32 = 0.0;
-        for ch in raw_line.chars() {
-            line_w += if !ch.is_ascii() {
-                16.2
-            } else if matches!(
-                ch,
-                'i' | 'l' | '1' | '.' | ',' | ':' | ';' | '\'' | '!' | ' '
-            ) {
-                5.8
-            } else if ch.is_ascii_uppercase() || matches!(ch, 'W' | 'M' | 'm' | 'w') {
-                11.0
-            } else {
-                9.2
-            };
+        let line = raw_line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
         }
-        max_line_w = max_line_w.max(line_w.min(MAX_INNER_W));
-        let visual_lines = ((line_w + 10.0) / MAX_INNER_W).ceil().max(1.0) as usize;
-        wrapped_lines += visual_lines;
+        let run = TextRun {
+            len: line.len(),
+            font: font.clone(),
+            color: Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped_w = f32::from(
+            window
+                .text_system()
+                .shape_line(line.to_owned().into(), scale::BODY.font_size, &[run], None)
+                .width,
+        )
+        .ceil();
+        max_line_w = max_line_w.max(shaped_w);
     }
 
     let min_w = if has_images { 168.0 } else { 72.0 };
-    let target_w = (max_line_w + 14.0 + H_PAD).clamp(min_w, MAX_BUBBLE_W);
-    let clamped_lines = wrapped_lines.clamp(1, 14);
-    let text_h = (clamped_lines as f32) * LINE_H;
-    (target_w, text_h)
+    (max_line_w + BUBBLE_H_PAD + TEXTAREA_INNER_H_PAD + CARET_SAFETY_PX).clamp(min_w, MAX_BUBBLE_W)
 }
 
 pub(crate) fn is_real_entry_id(id: &str) -> bool {
@@ -941,8 +943,11 @@ impl MessageListView {
         textarea.update(cx, |st, cx| {
             st.focus(window, cx);
         });
-        let sub = cx.subscribe(&textarea, |_, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
+        let mut last_live_text = user_text.clone();
+        let sub = cx.observe(&textarea, move |_, ta, cx| {
+            let current = ta.read(cx).value();
+            if current.as_ref() != last_live_text.as_str() {
+                last_live_text = current.to_string();
                 cx.notify();
             }
         });
@@ -1206,22 +1211,7 @@ impl MessageListView {
 
         if let Some(edit_textarea) = editing_textarea {
             let live_text = edit_textarea.read(cx).value().to_string();
-            let (target_w, target_text_h) =
-                estimate_inline_bubble_size(&live_text, img_row_opt.is_some());
-            let anim_w = transition(
-                SharedString::from(format!("inline-edit-w-{turn_key}")),
-                target_w,
-                Transition::new(motion::RESIZE).ease(motion::ease_out()),
-                window,
-                cx,
-            );
-            let anim_text_h = transition(
-                SharedString::from(format!("inline-edit-h-{turn_key}")),
-                target_text_h,
-                Transition::new(motion::RESIZE).ease(motion::ease_out()),
-                window,
-                cx,
-            );
+            let target_w = measure_inline_bubble_width(&live_text, img_row_opt.is_some(), window);
 
             let ent_submit_key = entity.clone();
             let ent_cancel_key = entity.clone();
@@ -1235,9 +1225,9 @@ impl MessageListView {
                     "user-inline-edit-bubble-{turn_key}"
                 )))
                 .test_support()
-                .w(px(anim_w))
-                .max_w(px(560.0))
-                .px(space::LG)
+                .w(px(target_w))
+                .max_w_full()
+                .px(px(12.0))
                 .py(space::MD)
                 .rounded(radius::ROW)
                 .bg(palette.bg_surface)
@@ -1297,7 +1287,7 @@ impl MessageListView {
             }
 
             edit_bubble = edit_bubble.child(
-                div().w_full().h(px(anim_text_h)).child(
+                div().w_full().min_h(scale::BODY.line_height).child(
                     Textarea::new(&edit_textarea)
                         .accessibility_id(SharedString::from(format!(
                             "user-inline-edit-input-{turn_key}"
@@ -1308,7 +1298,6 @@ impl MessageListView {
                         .bordered(false)
                         .p_0()
                         .w_full()
-                        .h_full()
                         .text_size(scale::BODY.font_size)
                         .line_height(scale::BODY.line_height),
                 ),

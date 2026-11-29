@@ -47,7 +47,7 @@ impl ContentMatcher {
             .case_insensitive(!sensitive)
             .size_limit(4 * 1024 * 1024)
             .build()
-            .map_err(|_| "内容检索正则表达式无效或过大。")?;
+            .map_err(map_regex_build_error)?;
         if is_literal {
             Ok(Self::LiteralInsensitive(re))
         } else {
@@ -60,6 +60,24 @@ impl ContentMatcher {
             Self::LiteralSensitive(finder) => finder.find(line).is_some(),
             Self::LiteralInsensitive(re) | Self::Regex(re) => re.is_match(line),
         }
+    }
+}
+
+fn map_regex_build_error(err: regex::Error) -> String {
+    match err {
+        regex::Error::CompiledTooBig(_) => {
+            "内容检索正则表达式编译后超出大小上限，请简化表达式。".into()
+        }
+        regex::Error::Syntax(msg) => {
+            if msg.contains("look-around") {
+                "内容检索不支持环视语法（如 (?=...)、(?<=...)），请改用普通正则或分步检索。".into()
+            } else if msg.contains("backreference") {
+                "内容检索不支持反向引用（如 \\1），请改用普通正则或分步检索。".into()
+            } else {
+                "内容检索正则表达式语法无效。".into()
+            }
+        }
+        _ => "内容检索正则表达式无效或过大。".into(),
     }
 }
 
@@ -1456,4 +1474,37 @@ fn entry_pre_skip(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod regex_error_tests {
+    use super::ContentMatcher;
+
+    #[test]
+    fn distinguishes_lookaround_backref_syntax_and_size_limit_errors() {
+        let lookahead = ContentMatcher::build("(?=Pilot)Pilot", false, false)
+            .err()
+            .expect("lookahead must fail");
+        assert!(lookahead.contains("环视"), "got: {lookahead}");
+
+        let lookbehind = ContentMatcher::build("(?<=CST) Pilot", false, false)
+            .err()
+            .expect("lookbehind must fail");
+        assert!(lookbehind.contains("环视"), "got: {lookbehind}");
+
+        let backref = ContentMatcher::build(r"(a)\1", false, false)
+            .err()
+            .expect("backreference must fail");
+        assert!(backref.contains("反向引用"), "got: {backref}");
+
+        let syntax = ContentMatcher::build("[", false, false)
+            .err()
+            .expect("invalid syntax must fail");
+        assert!(syntax.contains("语法无效"), "got: {syntax}");
+
+        let too_big = ContentMatcher::build("a{1000}{1000}", false, false)
+            .err()
+            .expect("oversized regex must fail");
+        assert!(too_big.contains("超出大小上限"), "got: {too_big}");
+    }
 }

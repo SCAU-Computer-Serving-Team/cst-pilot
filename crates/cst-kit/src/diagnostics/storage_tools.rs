@@ -37,11 +37,16 @@ pub fn definitions(root: &Path, source: Arc<dyn DiagnosticSource>) -> Vec<ToolDe
                     cancel.unwrap_or_default(),
                     Duration::from_secs(215),
                     move |_, (input, cwd), control| {
+                        if let Some(top) = input.top
+                            && !(1..=50).contains(&top)
+                        {
+                            return Err("top 必须是 1–50 之间的整数。".into());
+                        }
                         let target = resolve(&cwd, &input.path)?;
                         ls::run_with_filter(
                             &index,
                             &target,
-                            input.top.unwrap_or(20).clamp(1, 50),
+                            input.top.unwrap_or(20),
                             control,
                             WalkLimits::unbounded(),
                             &filter,
@@ -78,13 +83,18 @@ pub fn definitions(root: &Path, source: Arc<dyn DiagnosticSource>) -> Vec<ToolDe
                     cancel.unwrap_or_default(),
                     timeout,
                     move |source, (input, cwd), control| {
+                        if let Some(top) = input.top
+                            && !(1..=100).contains(&top)
+                        {
+                            return Err("top 必须是 1–100 之间的整数。".into());
+                        }
                         disk::normalize_drive(input.drive.as_deref())?;
                         if !matches!(input.scope, disk::DiskScope::Usage) {
                             return disk::run(source, input, control);
                         }
                         let target =
                             resolve(&cwd, input.path.as_deref().ok_or("usage 需要提供 path。")?)?;
-                        let top = input.top.unwrap_or(20).clamp(1, 100);
+                        let top = input.top.unwrap_or(20);
                         let usage = run_usage_with_filter(&index, &target, top, control, &filter)?;
                         Ok(serde_json::json!({"usage": usage}))
                     },

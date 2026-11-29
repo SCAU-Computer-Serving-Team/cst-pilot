@@ -527,7 +527,7 @@ a.context-more[target="_blank"] { cursor: pointer; }
 .tool-notice--default .tool-notice-icon { color: var(--text-secondary); }
 .tool-notice--warning .tool-notice-icon { color: var(--status-warning); }
 .tool-notice--danger .tool-notice-icon { color: var(--status-danger); }
-.tool-image { max-width: 100%; max-height: 500px; object-fit: contain; border: 1px solid var(--border-subtle); border-radius: var(--radius-row); }
+.tool-image { display: block; width: auto; height: auto; max-width: 100%; max-height: calc(var(--line-body) * 5); object-fit: contain; border: 1px solid var(--border-subtle); border-radius: var(--radius-row); }
 .tool-card [data-slot="card-content"] { padding: 0; }
 .tool-text .tool-raw, .tool-card .tool-raw { border: 1px solid var(--border-subtle); background: var(--bg-surface); color: var(--text-secondary); }
 .tool-card .tool-raw { margin: var(--space-inline) 0 0; color: var(--text-secondary); font-size: var(--font-caption); line-height: var(--line-caption); }

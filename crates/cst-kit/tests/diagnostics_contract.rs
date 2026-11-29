@@ -574,7 +574,7 @@ fn event_filters_counts_bounds_errors_and_detail_contract() {
     };
     let result = eventlog::run(
         &source,
-        input(json!({"scope":"query","provider":"^provider$","msg":"崩溃","hours":9999})),
+        input(json!({"scope":"query","provider":"^provider$","msg":"崩溃","hours":720})),
         &control(),
     )
     .unwrap();
@@ -1078,4 +1078,55 @@ fn driver_core_dmtf_date_rejects_non_ascii_and_invalid_calendar_without_panickin
     assert_eq!(drivers[0]["date"], "2026-02-28");
     assert_eq!(drivers[1]["date"], "2026年02月28日");
     assert_eq!(drivers[2]["date"], "20261345000000.000000+000");
+}
+
+#[test]
+fn diagnostic_numeric_range_bounds_reject_out_of_range_values_and_expose_schema_limits() {
+    let source = MockSource::default();
+    for bad in [
+        json!({"scope":"recent","hours":0}),
+        json!({"scope":"recent","hours":721}),
+        json!({"scope":"recent","top":0}),
+        json!({"scope":"recent","top":101}),
+    ] {
+        assert!(
+            eventlog::run(&source, input(bad.clone()), &control()).is_err(),
+            "eventlog must reject out-of-range input: {bad}"
+        );
+    }
+    for bad in [
+        json!({"scope":"proc","top":0}),
+        json!({"scope":"proc","top":51}),
+    ] {
+        assert!(
+            sys::run(&source, input(bad.clone()), &control()).is_err(),
+            "sys must reject out-of-range input: {bad}"
+        );
+    }
+
+    let defs = diagnostics::definitions(std::path::Path::new("."));
+    let schema_of = |name: &str| {
+        defs.iter()
+            .find(|d| d.name == name)
+            .expect("tool definition must exist")
+            .parameters
+            .clone()
+    };
+    let event_schema = schema_of("eventlog");
+    assert_eq!(event_schema["properties"]["hours"]["minimum"], 1);
+    assert_eq!(event_schema["properties"]["hours"]["maximum"], 720);
+    assert_eq!(event_schema["properties"]["top"]["minimum"], 1);
+    assert_eq!(event_schema["properties"]["top"]["maximum"], 100);
+
+    let sys_schema = schema_of("sys");
+    assert_eq!(sys_schema["properties"]["top"]["minimum"], 1);
+    assert_eq!(sys_schema["properties"]["top"]["maximum"], 50);
+
+    let ls_schema = schema_of("ls");
+    assert_eq!(ls_schema["properties"]["top"]["minimum"], 1);
+    assert_eq!(ls_schema["properties"]["top"]["maximum"], 50);
+
+    let disk_schema = schema_of("disk");
+    assert_eq!(disk_schema["properties"]["top"]["minimum"], 1);
+    assert_eq!(disk_schema["properties"]["top"]["maximum"], 100);
 }

@@ -90,6 +90,42 @@ pub type OpenLightboxFn = Rc<dyn Fn(LightboxImageTarget, &mut Window, &mut App)>
 pub type ToggleKeyFn = Rc<dyn Fn(String, &mut Window, &mut App)>;
 pub type CopyMarkedFn = Rc<dyn Fn(SharedString, &mut Window, &mut App)>;
 
+/// Maximum height for `read` tool inline image previews: 5 lines of body text (`5 × 24px = 120px`).
+const TOOL_IMAGE_MAX_HEIGHT_PX: f32 = 120.0;
+const TOOL_IMAGE_MAX_WIDTH_PX: f32 = 420.0;
+const TOOL_IMAGE_MIN_SIDE_PX: f32 = 24.0;
+
+fn decode_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+}
+
+/// Computes an aspect-preserving preview size capped at `TOOL_IMAGE_MAX_WIDTH_PX × TOOL_IMAGE_MAX_HEIGHT_PX`
+/// so tool-read images never clip inside collapsed/expanded tool cards.
+fn fit_tool_image_preview_size(natural: Option<(u32, u32)>) -> (f32, f32) {
+    let Some((w, h)) = natural else {
+        return (TOOL_IMAGE_MAX_HEIGHT_PX, TOOL_IMAGE_MAX_HEIGHT_PX);
+    };
+    if w == 0 || h == 0 {
+        return (TOOL_IMAGE_MAX_HEIGHT_PX, TOOL_IMAGE_MAX_HEIGHT_PX);
+    }
+    let nw = w as f32;
+    let nh = h as f32;
+    let scale = (TOOL_IMAGE_MAX_WIDTH_PX / nw)
+        .min(TOOL_IMAGE_MAX_HEIGHT_PX / nh)
+        .min(1.0);
+    let fit_w = (nw * scale)
+        .round()
+        .clamp(TOOL_IMAGE_MIN_SIDE_PX, TOOL_IMAGE_MAX_WIDTH_PX);
+    let fit_h = (nh * scale)
+        .round()
+        .clamp(TOOL_IMAGE_MIN_SIDE_PX, TOOL_IMAGE_MAX_HEIGHT_PX);
+    (fit_w, fit_h)
+}
+
 /// Renders an ordinary diagnostic tool card (`BuK2W` collapsed / `E9dWo9`, `VM8ko`, `VwO1J` expanded).
 #[allow(clippy::too_many_arguments)]
 pub fn render_normal_tool_card<V: 'static>(
@@ -394,6 +430,8 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                     base64::engine::general_purpose::STANDARD.decode(data.trim())
                                     && !bytes.is_empty()
                                 {
+                                    let natural_dims = decode_image_dimensions(&bytes);
+                                    let (fit_w, fit_h) = fit_tool_image_preview_size(natural_dims);
                                     let gpui_img = gpui_image_from_bytes(mime_type, bytes);
                                     let img_open = Arc::clone(&gpui_img);
                                     let lb_cb = Rc::clone(&on_open_lightbox);
@@ -405,8 +443,12 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                             .id(read_img_id.clone())
                                             .test_support()
                                             .a11y_button(read_img_id, "预览工具读取图片")
-                                            .w(px(300.0))
-                                            .h(px(132.0))
+                                            .w(px(fit_w + 2.0))
+                                            .h(px(fit_h + 2.0))
+                                            .max_w_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
                                             .rounded(radius::CONTROL)
                                             .border_1()
                                             .border_color(palette.border_subtle)
@@ -417,7 +459,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                                 (lb_cb)(
                                                     LightboxImageTarget {
                                                         title: SharedString::from("工具读取图片"),
-                                                        dimensions: None,
+                                                        dimensions: natural_dims,
                                                         image: Arc::clone(&img_open),
                                                         prior_focus: prior,
                                                     },
@@ -427,8 +469,11 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                             })
                                             .child(
                                                 img(ImageSource::Image(gpui_img))
-                                                    .size_full()
-                                                    .object_fit(ObjectFit::Contain),
+                                                    .w(px(fit_w))
+                                                    .h(px(fit_h))
+                                                    .max_w_full()
+                                                    .max_h(px(fit_h))
+                                                    .object_fit(ObjectFit::ScaleDown),
                                             ),
                                     );
                                 }
@@ -711,11 +756,17 @@ fn append_normal_tool_card_inert_blocks(
                 if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data.trim())
                     && !bytes.is_empty()
                 {
+                    let natural_dims = decode_image_dimensions(&bytes);
+                    let (fit_w, fit_h) = fit_tool_image_preview_size(natural_dims);
                     let gpui_img = gpui_image_from_bytes(mime_type, bytes);
                     right_col = right_col.child(
                         div()
-                            .w(px(300.0))
-                            .h(px(132.0))
+                            .w(px(fit_w + 2.0))
+                            .h(px(fit_h + 2.0))
+                            .max_w_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .rounded(radius::CONTROL)
                             .border_1()
                             .border_color(palette.border_subtle)
@@ -723,8 +774,11 @@ fn append_normal_tool_card_inert_blocks(
                             .overflow_hidden()
                             .child(
                                 img(ImageSource::Image(gpui_img))
-                                    .size_full()
-                                    .object_fit(ObjectFit::Contain),
+                                    .w(px(fit_w))
+                                    .h(px(fit_h))
+                                    .max_w_full()
+                                    .max_h(px(fit_h))
+                                    .object_fit(ObjectFit::ScaleDown),
                             ),
                     );
                 }
@@ -1212,4 +1266,33 @@ fn render_inline_commands_list_inert(
         );
     }
     col
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit_tool_image_preview_size;
+
+    #[test]
+    fn tool_image_preview_adapts_aspect_and_caps_at_five_body_lines() {
+        // Square app icon (`256×256`) fits cleanly within `120px` (5 body lines).
+        assert_eq!(
+            fit_tool_image_preview_size(Some((256, 256))),
+            (120.0, 120.0)
+        );
+        // Wide banner (`2000×447`) caps width at `420px` and scales height proportionally.
+        assert_eq!(
+            fit_tool_image_preview_size(Some((2000, 447))),
+            (420.0, 94.0)
+        );
+        // Tall portrait (`600×1800`) caps height at `120px` and scales width proportionally.
+        assert_eq!(
+            fit_tool_image_preview_size(Some((600, 1800))),
+            (40.0, 120.0)
+        );
+        // Small native image (`80×60`) stays at natural size without upscaling.
+        assert_eq!(fit_tool_image_preview_size(Some((80, 60))), (80.0, 60.0));
+        // Unknown or degenerate dimensions fall back to a `120×120` square cap.
+        assert_eq!(fit_tool_image_preview_size(None), (120.0, 120.0));
+        assert_eq!(fit_tool_image_preview_size(Some((0, 100))), (120.0, 120.0));
+    }
 }

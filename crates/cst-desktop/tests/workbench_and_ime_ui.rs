@@ -1632,6 +1632,39 @@ async fn message_actions_direct_fork_queue_edit_backfill_scroll_anchor_and_ime_c
             .read(cx)
             .inline_edit_textarea()
             .expect("inline bubble textarea must be active");
+        let short_bounds = window.find("user-inline-edit-bubble-u-0").bounds();
+        // Expanding single-line CJK text grows bubble width in real time without premature wrapping.
+        inline_ta.update(cx, |st, cx| {
+            st.set_value("测试一下各种工具，主要是边缘情况", window, cx);
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let cjk_bounds = window.find("user-inline-edit-bubble-u-0").bounds();
+        assert!(
+            f32::from(cjk_bounds.size.width) > f32::from(short_bounds.size.width) + 40.0,
+            "inline edit bubble width must expand in real time for longer CJK text: short={:?}, cjk={:?}",
+            short_bounds.size,
+            cjk_bounds.size
+        );
+        assert!(
+            (f32::from(cjk_bounds.size.height) - f32::from(short_bounds.size.height)).abs() <= 2.0,
+            "single-line CJK text must not wrap prematurely inside inline edit bubble: short={:?}, cjk={:?}",
+            short_bounds.size,
+            cjk_bounds.size
+        );
+        // Multi-line text grows bubble height via Textarea auto-grow to wrap all lines cleanly.
+        inline_ta.update(cx, |st, cx| {
+            st.set_value("第一行文字\n第二行文字\n第三行文字", window, cx);
+        });
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let multi_bounds = window.find("user-inline-edit-bubble-u-0").bounds();
+        assert!(
+            f32::from(multi_bounds.size.height) >= f32::from(short_bounds.size.height) + 40.0,
+            "multi-line inline edit bubble must expand vertically to contain all lines: short={:?}, multi={:?}",
+            short_bounds.size,
+            multi_bounds.size
+        );
         inline_ta.update(cx, |st, cx| {
             st.set_value("  修改后的你好  ", window, cx);
         });

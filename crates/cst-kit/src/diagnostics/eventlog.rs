@@ -25,7 +25,9 @@ pub enum EventScope {
 pub struct EventInput {
     #[serde(default)]
     pub scope: EventScope,
+    #[schemars(range(min = 1, max = 720))]
     pub hours: Option<u32>,
+    #[schemars(range(min = 1, max = 100))]
     pub top: Option<usize>,
     pub level: Option<String>,
     pub kind: Option<String>,
@@ -54,8 +56,18 @@ pub fn run(
     input: EventInput,
     control: &Control,
 ) -> Result<Value, String> {
-    let hours = input.hours.unwrap_or(24).clamp(1, 720);
-    let top = input.top.unwrap_or(100).clamp(1, 100);
+    if let Some(hours) = input.hours
+        && !(1..=720).contains(&hours)
+    {
+        return Err("hours 必须是 1–720 之间的整数。".into());
+    }
+    if let Some(top) = input.top
+        && !(1..=100).contains(&top)
+    {
+        return Err("top 必须是 1–100 之间的整数。".into());
+    }
+    let hours = input.hours.unwrap_or(24);
+    let top = input.top.unwrap_or(100);
     if let Some(log) = &input.log_name {
         validate_log(log)?;
     }
