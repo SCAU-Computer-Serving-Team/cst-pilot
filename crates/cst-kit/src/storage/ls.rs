@@ -1,10 +1,201 @@
 //! Thin lock-free `ls` query adapter over immutable `VolumeSnapshot` with per-subdirectory ACL isolation.
 
-use super::mft_snapshot::{DIR_FLAG_PRUNED, DIR_FLAG_REACHABLE, SnapshotPayload, VolumeSnapshot};
+use super::mft_snapshot::{
+    DIR_FLAG_PRUNED, DIR_FLAG_REACHABLE, FlatDirNode, FullFileSnapshot, LINK_FLAG_DROPPED_ALIAS,
+    SnapshotPayload, VolumeSnapshot,
+};
 use super::volume::{DirAclCheck, filter_ls_slots_by_acl, verify_dir_acl_and_identity};
+use crate::diagnostics::scan::hardlink_rank_key;
 use crate::diagnostics::volume_index::{VolumeIdentity, display_path};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+
+const OWNER_UNVISITED: u32 = u32::MAX;
+const OWNER_TARGET_SELF: u32 = u32::MAX - 1;
+const OWNER_OUTSIDE: u32 = u32::MAX - 2;
+
+fn resolve_dir_owner(
+    did: usize,
+    dirs: &[FlatDirNode],
+    owner: &mut [u32],
+    chain: &mut Vec<usize>,
+) -> u32 {
+    if did >= dirs.len() {
+        return OWNER_OUTSIDE;
+    }
+    if owner[did] != OWNER_UNVISITED {
+        return owner[did];
+    }
+    chain.clear();
+    let mut cur = did;
+    let resolved = loop {
+        let st = owner[cur];
+        if st != OWNER_UNVISITED {
+            break st;
+        }
+        let d = dirs[cur];
+        if (d.flags & DIR_FLAG_REACHABLE) == 0
+            || (d.flags & DIR_FLAG_PRUNED) != 0
+            || d.parent_dir == u32::MAX
+            || d.parent_dir as usize == cur
+            || d.parent_dir as usize >= dirs.len()
+            || chain.len() > 512
+        {
+            break OWNER_OUTSIDE;
+        }
+        chain.push(cur);
+        cur = d.parent_dir as usize;
+    };
+    for &node in chain.iter() {
+        owner[node] = resolved;
+    }
+    resolved
+}
+
+/// Computes per-verified-subdirectory hardlink adjustments `(deductions, additions)` so `ls`
+/// matches query-scoped hardlink attribution (`disk(usage)` and `walk`):
+/// - Deductions: direct child files of `target` whose whole-volume hardlink winner landed inside
+///   one of `verified_slots` (prevents double-counting with live direct files).
+/// - Additions (subdirectory queries only): multi-hardlink files whose whole-volume winner landed
+///   outside `target`, are not direct files of `target`, and have at least one link inside
+///   `verified_slots` (credits once to the deterministic lexicographically smallest link in scope).
+fn reconcile_ls_hardlinks(
+    full: &FullFileSnapshot,
+    target_did: u32,
+    direct_file_ids: &HashSet<u64>,
+    verified_slots: &[(usize, usize)],
+) -> (HashMap<usize, u64>, HashMap<usize, u64>) {
+    let mut dir_deductions: HashMap<usize, u64> = HashMap::new();
+    let mut dir_additions: HashMap<usize, u64> = HashMap::new();
+    if verified_slots.is_empty() || full.hardlink_winner_dir.is_empty() {
+        return (dir_deductions, dir_additions);
+    }
+
+    let is_whole_volume = target_did == full.root_dir_id;
+    let direct_hl_idxs: HashSet<u32> = direct_file_ids
+        .iter()
+        .filter_map(|fid| full.hardlink_file_refs.get(fid).copied())
+        .collect();
+    if is_whole_volume && direct_hl_idxs.is_empty() {
+        return (dir_deductions, dir_additions);
+    }
+
+    let n_dirs = full.dirs.len();
+    let mut owner = vec![OWNER_UNVISITED; n_dirs];
+    if (full.root_dir_id as usize) < n_dirs {
+        owner[full.root_dir_id as usize] = OWNER_OUTSIDE;
+    }
+    if (target_did as usize) < n_dirs {
+        owner[target_did as usize] = OWNER_TARGET_SELF;
+    }
+    for &(_, sub_did) in verified_slots {
+        if sub_did < n_dirs && sub_did < OWNER_OUTSIDE as usize {
+            owner[sub_did] = sub_did as u32;
+        }
+    }
+    let mut chain = Vec::with_capacity(32);
+
+    // 1. Direct-file reconciliation: deduct from any verified child subdir holding the winner.
+    for &file_idx in &direct_hl_idxs {
+        let Some(&win_dir) = full.hardlink_winner_dir.get(&u64::from(file_idx)) else {
+            continue;
+        };
+        let bytes = full.file_storage_bytes(file_idx as usize);
+        if bytes == 0 {
+            continue;
+        }
+        let win_owner = resolve_dir_owner(win_dir as usize, &full.dirs, &mut owner, &mut chain);
+        if win_owner < OWNER_OUTSIDE {
+            *dir_deductions.entry(win_owner as usize).or_insert(0) += bytes;
+        }
+    }
+
+    if is_whole_volume {
+        return (dir_deductions, dir_additions);
+    }
+
+    // 2. Scoped cross-boundary hardlink attribution for subdirectory queries.
+    let mut in_scope_extra: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (eidx, lk) in full.extra_links.iter().enumerate() {
+        if (lk.flags & LINK_FLAG_DROPPED_ALIAS) != 0 || lk.parent_dir == u32::MAX {
+            continue;
+        }
+        let sub_owner =
+            resolve_dir_owner(lk.parent_dir as usize, &full.dirs, &mut owner, &mut chain);
+        if sub_owner < OWNER_OUTSIDE {
+            in_scope_extra.entry(lk.file_idx).or_default().push(eidx);
+        }
+    }
+
+    let mut candidates: Vec<(u32, u32, u32, u16)> = Vec::with_capacity(4);
+    for (&fi_u64, &win_dir) in &full.hardlink_winner_dir {
+        let file_idx = fi_u64 as u32;
+        if direct_hl_idxs.contains(&file_idx) {
+            continue;
+        }
+        let win_owner = resolve_dir_owner(win_dir as usize, &full.dirs, &mut owner, &mut chain);
+        if win_owner != OWNER_OUTSIDE {
+            continue;
+        }
+        let Some(f) = full.files.get(file_idx as usize) else {
+            continue;
+        };
+        let bytes = full.file_storage_bytes(file_idx as usize);
+        if bytes == 0 {
+            continue;
+        }
+
+        candidates.clear();
+        if f.parent_dir != u32::MAX && f.name_len > 0 {
+            let sub_owner =
+                resolve_dir_owner(f.parent_dir as usize, &full.dirs, &mut owner, &mut chain);
+            if sub_owner < OWNER_OUTSIDE {
+                candidates.push((sub_owner, f.parent_dir, f.name_off, f.name_len));
+            }
+        }
+        if let Some(list) = in_scope_extra.get(&file_idx) {
+            for &eidx in list {
+                let lk = full.extra_links[eidx];
+                let sub_owner = owner[lk.parent_dir as usize];
+                if sub_owner < OWNER_OUTSIDE {
+                    candidates.push((sub_owner, lk.parent_dir, lk.name_off, lk.name_len));
+                }
+            }
+        }
+        if candidates.is_empty() {
+            continue;
+        }
+
+        let first_sub = candidates[0].0;
+        let winning_sub = if candidates.iter().all(|c| c.0 == first_sub) {
+            first_sub
+        } else {
+            let mut best: Option<(u32, String, String)> = None;
+            for &(sub_owner, pdir, name_off, name_len) in &candidates {
+                let Some(rel) = full.dir_rel_path(pdir as usize, '\\') else {
+                    continue;
+                };
+                let name = full.slice_name(name_off, name_len);
+                let replace = match &best {
+                    None => true,
+                    Some((_, best_rel, best_name)) => {
+                        hardlink_rank_key(&rel, name) < hardlink_rank_key(best_rel, best_name)
+                    }
+                };
+                if replace {
+                    best = Some((sub_owner, rel, name.to_owned()));
+                }
+            }
+            match best {
+                Some((sub_owner, _, _)) => sub_owner,
+                None => continue,
+            }
+        };
+        *dir_additions.entry(winning_sub as usize).or_insert(0) += bytes;
+    }
+
+    (dir_deductions, dir_additions)
+}
 
 /// Direct child descriptor passed from `diagnostics::ls` for coherent batch lookup.
 pub struct LsChildQuery<'a> {
@@ -102,34 +293,14 @@ pub fn lookup_ls_children(
                     verify_dir_acl_and_identity(&child_path, serial, expected_ref)
                 })?;
 
-            // Reconcile any direct child file whose hardlink winner landed inside one of the
-            // verified child subdirectories so `totalSize` never double-counts that file.
-            let mut dir_deductions: HashMap<usize, u64> = HashMap::new();
-            if !direct_file_ids.is_empty() && !verified_slots.is_empty() {
-                for &fid in direct_file_ids {
-                    let Some(&file_idx) = full.hardlink_file_refs.get(&fid) else {
-                        continue;
-                    };
-                    let Some(&win_dir) = full.hardlink_winner_dir.get(&u64::from(file_idx)) else {
-                        continue;
-                    };
-                    let bytes = full.file_storage_bytes(file_idx as usize);
-                    if bytes == 0 {
-                        continue;
-                    }
-                    for &(_, sub_did) in &verified_slots {
-                        if full.is_descendant_or_self(win_dir, sub_did as u32) {
-                            *dir_deductions.entry(sub_did).or_insert(0) += bytes;
-                            break;
-                        }
-                    }
-                }
-            }
+            let (dir_deductions, dir_additions) =
+                reconcile_ls_hardlinks(full, target_did, direct_file_ids, &verified_slots);
 
             for (slot, did) in verified_slots {
                 let raw = full.dirs[did].subtree_bytes;
                 let deduct = dir_deductions.get(&did).copied().unwrap_or(0);
-                results[slot] = Some(("dir", raw.saturating_sub(deduct)));
+                let add = dir_additions.get(&did).copied().unwrap_or(0);
+                results[slot] = Some(("dir", raw.saturating_sub(deduct).saturating_add(add)));
             }
 
             Some((
@@ -202,5 +373,203 @@ pub fn lookup_ls_children(
                 acl_incomplete || unknown_incomplete,
             ))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::fast_u64_map_with_capacity;
+    use crate::storage::mft_snapshot::{FILE_FLAG_HAS_EXTRA_LINKS, FlatExtraLink, FlatFileNode};
+
+    fn push_name(arena: &mut Vec<u8>, s: &str) -> (u32, u16) {
+        let off = arena.len() as u32;
+        arena.extend_from_slice(s.as_bytes());
+        (off, s.len() as u16)
+    }
+
+    #[test]
+    fn scoped_hardlink_reconciliation_credits_cross_boundary_links_and_avoids_double_count() {
+        let mut arena = Vec::new();
+        let (inf_off, inf_len) = push_name(&mut arena, "INF");
+        let (sys_off, sys_len) = push_name(&mut arena, "System32");
+        let (ds_off, ds_len) = push_name(&mut arena, "DriverStore");
+        let (pkg_off, pkg_len) = push_name(&mut arena, "pkg");
+        let (drv_off, drv_len) = push_name(&mut arena, "spool");
+        let (f0_off, f0_len) = push_name(&mut arena, "shared.dll");
+        let (f1_off, f1_len) = push_name(&mut arena, "direct_and_sub.dll");
+        let (f2_off, f2_len) = push_name(&mut arena, "local_deduct.dll");
+        let (f3_off, f3_len) = push_name(&mut arena, "ALIAS~1.DLL");
+
+        // Dir tree:
+        // 0: root
+        // 1: INF (outside System32, lexicographically before System32)
+        // 2: System32 (target)
+        // 3: System32\DriverStore (verified child 0)
+        // 4: System32\DriverStore\pkg
+        // 5: System32\spool (verified child 1; lexicographically after DriverStore\pkg)
+        let dirs = vec![
+            FlatDirNode {
+                file_ref: 5,
+                subtree_bytes: 0,
+                parent_dir: u32::MAX,
+                name_off: 0,
+                name_len: 0,
+                depth: 0,
+                flags: DIR_FLAG_REACHABLE,
+                _pad: 0,
+            },
+            FlatDirNode {
+                file_ref: 10,
+                subtree_bytes: 3_000,
+                parent_dir: 0,
+                name_off: inf_off,
+                name_len: inf_len,
+                depth: 1,
+                flags: DIR_FLAG_REACHABLE,
+                _pad: 0,
+            },
+            FlatDirNode {
+                file_ref: 20,
+                subtree_bytes: 500,
+                parent_dir: 0,
+                name_off: sys_off,
+                name_len: sys_len,
+                depth: 1,
+                flags: DIR_FLAG_REACHABLE,
+                _pad: 0,
+            },
+            FlatDirNode {
+                file_ref: 30,
+                subtree_bytes: 0,
+                parent_dir: 2,
+                name_off: ds_off,
+                name_len: ds_len,
+                depth: 2,
+                flags: DIR_FLAG_REACHABLE,
+                _pad: 0,
+            },
+            FlatDirNode {
+                file_ref: 40,
+                subtree_bytes: 0,
+                parent_dir: 3,
+                name_off: pkg_off,
+                name_len: pkg_len,
+                depth: 3,
+                flags: DIR_FLAG_REACHABLE,
+                _pad: 0,
+            },
+            FlatDirNode {
+                file_ref: 50,
+                subtree_bytes: 500,
+                parent_dir: 2,
+                name_off: drv_off,
+                name_len: drv_len,
+                depth: 2,
+                flags: DIR_FLAG_REACHABLE,
+                _pad: 0,
+            },
+        ];
+
+        // File 0 (1000 B): whole-volume winner in INF (dir 1); extra links in DriverStore\pkg (dir 4)
+        //   and drivers (dir 5). Under System32 scope, DriverStore\pkg < drivers -> +1000 to dir 3.
+        // File 1 (2000 B): whole-volume winner in INF (dir 1); extra link in drivers (dir 5), AND
+        //   present as a direct file of System32 (in `direct_file_ids`) -> must NOT be added to dir 5.
+        // File 2 (500 B): whole-volume winner in drivers (dir 5), AND present as a direct file of
+        //   System32 -> must be deducted (-500) from dir 5.
+        let files = vec![
+            FlatFileNode {
+                size_bytes: 1_000,
+                parent_dir: 1,
+                name_off: f0_off,
+                mtime_secs: 1,
+                name_len: f0_len,
+                flags: FILE_FLAG_HAS_EXTRA_LINKS,
+            },
+            FlatFileNode {
+                size_bytes: 2_000,
+                parent_dir: 1,
+                name_off: f1_off,
+                mtime_secs: 1,
+                name_len: f1_len,
+                flags: FILE_FLAG_HAS_EXTRA_LINKS,
+            },
+            FlatFileNode {
+                size_bytes: 500,
+                parent_dir: 5,
+                name_off: f2_off,
+                mtime_secs: 1,
+                name_len: f2_len,
+                flags: FILE_FLAG_HAS_EXTRA_LINKS,
+            },
+        ];
+        let extra_links = vec![
+            FlatExtraLink {
+                file_idx: 0,
+                parent_dir: 4,
+                name_off: f0_off,
+                name_len: f0_len,
+                flags: 0,
+            },
+            FlatExtraLink {
+                file_idx: 0,
+                parent_dir: 5,
+                name_off: f0_off,
+                name_len: f0_len,
+                flags: 0,
+            },
+            // Dropped DOS alias in dir 3 must be ignored.
+            FlatExtraLink {
+                file_idx: 1,
+                parent_dir: 3,
+                name_off: f3_off,
+                name_len: f3_len,
+                flags: LINK_FLAG_DROPPED_ALIAS,
+            },
+            FlatExtraLink {
+                file_idx: 1,
+                parent_dir: 5,
+                name_off: f1_off,
+                name_len: f1_len,
+                flags: 0,
+            },
+        ];
+
+        let mut hardlink_file_refs = fast_u64_map_with_capacity(3);
+        hardlink_file_refs.insert(100, 0);
+        hardlink_file_refs.insert(101, 1);
+        hardlink_file_refs.insert(102, 2);
+
+        let mut hardlink_winner_dir = fast_u64_map_with_capacity(3);
+        hardlink_winner_dir.insert(0, 1);
+        hardlink_winner_dir.insert(1, 1);
+        hardlink_winner_dir.insert(2, 5);
+
+        let full = FullFileSnapshot {
+            root_dir_id: 0,
+            files,
+            dirs,
+            extra_links,
+            name_arena: arena,
+            ref_to_dir: fast_u64_map_with_capacity(0),
+            cloud_local_bytes: fast_u64_map_with_capacity(0),
+            hardlink_file_refs,
+            hardlink_winner_dir,
+            dir_mtimes: vec![0; 6],
+        };
+
+        // Whole-volume root query: no cross-boundary additions.
+        let (root_ded, root_add) =
+            reconcile_ls_hardlinks(&full, 0, &HashSet::new(), &[(0, 1), (1, 2)]);
+        assert!(root_ded.is_empty());
+        assert!(root_add.is_empty());
+
+        // Subdirectory query on System32 (dir 2) with direct files 101 and 102.
+        let direct: HashSet<u64> = [101, 102].into_iter().collect();
+        let (ded, add) = reconcile_ls_hardlinks(&full, 2, &direct, &[(0, 3), (1, 5)]);
+        assert_eq!(add.get(&3).copied(), Some(1_000));
+        assert_eq!(add.get(&5).copied(), None);
+        assert_eq!(ded.get(&5).copied(), Some(500));
+        assert_eq!(ded.get(&3).copied(), None);
     }
 }

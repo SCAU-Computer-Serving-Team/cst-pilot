@@ -130,6 +130,55 @@ fn live_c_drive_ls_usage_and_acl_isolation_stay_on_native_index() {
     assert_eq!(usage_c["method"], "native-mft", "usage C:\\: {usage_c}");
     assert!(usage_c.get("degradedFrom").is_none());
 
+    // 3b. Subdirectory scoped hardlink consistency (`C:\Windows\System32`):
+    // `ls` and `disk(usage)` on the same warm snapshot must report matching `DriverStore` size.
+    let sys32 = Path::new(r"C:\Windows\System32");
+    if sys32.is_dir() {
+        let ls_sys32 = ls::run(
+            &prod_index,
+            sys32,
+            10,
+            &control(60),
+            WalkLimits::unbounded(),
+        )
+        .expect("ls System32");
+        let usage_sys32 = storage_tools::run_usage(&prod_index, sys32, 10, &control(60))
+            .expect("disk(usage, System32)");
+        assert_eq!(ls_sys32["method"], "native-index");
+        assert_eq!(usage_sys32["method"], "native-mft");
+        let ls_ds_gb = ls_sys32["entries"]
+            .as_array()
+            .and_then(|arr| {
+                arr.iter().find(|e| {
+                    e["name"]
+                        .as_str()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("DriverStore"))
+                })
+            })
+            .and_then(|e| e["bytes"].as_u64())
+            .map(|b| (b as f64 / 1073741824.0 * 100.0).round() / 100.0);
+        let usage_ds_gb = usage_sys32["topDirs"]
+            .as_array()
+            .and_then(|arr| {
+                arr.iter().find(|e| {
+                    e["path"]
+                        .as_str()
+                        .is_some_and(|p| p.eq_ignore_ascii_case(r"C:\Windows\System32\DriverStore"))
+                })
+            })
+            .and_then(|e| e["sizeGB"].as_f64());
+        println!(
+            "[LIVE] System32 parity: ls total={} DriverStore={ls_ds_gb:?} GiB | usage totalGB={} DriverStore={usage_ds_gb:?} GiB",
+            ls_sys32["totalSize"], usage_sys32["totalGB"]
+        );
+        if let (Some(a), Some(b)) = (ls_ds_gb, usage_ds_gb) {
+            assert!(
+                (a - b).abs() <= 0.01,
+                "DriverStore size mismatch between ls ({a}) and disk(usage) ({b})"
+            );
+        }
+    }
+
     // 4. Cold deep subdirectory (`LOCALAPPDATA`) after explicit cache invalidation:
     // must automatically rebuild `$MFT` snapshot instead of falling back to 60s walk.
     if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {

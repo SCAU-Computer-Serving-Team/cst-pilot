@@ -1,5 +1,5 @@
-//! Single-flight 2-volume LRU cache for immutable `Arc<VolumeSnapshot>` with 180s idle eviction
-//! and zero nested locks.
+//! Single-flight multi-volume LRU cache for immutable `Arc<VolumeSnapshot>` with resident memory
+//! budget, 180s idle eviction, and zero nested locks.
 
 use super::freshness::{
     SNAPSHOT_TTL, UsnOverlayCandidate, UsnProbeOutcome, probe_usn_since, used_bytes_drifted,
@@ -15,8 +15,12 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
-/// Maximum resident snapshots held in memory simultaneously (3-volume LRU reduces cross-drive thrashing).
-pub const MAX_CACHED_VOLUMES: usize = 3;
+/// Maximum resident snapshots held in memory simultaneously (6-volume LRU prevents thrashing on
+/// multi-drive workstations, bounded together with `MAX_CACHED_BYTES`).
+pub const MAX_CACHED_VOLUMES: usize = 6;
+/// Maximum total estimated resident bytes across cached volume snapshots (512 MiB).
+/// Always retains at least the newly inserted snapshot even if a single giant volume exceeds it.
+pub const MAX_CACHED_BYTES: usize = 512 * 1024 * 1024;
 /// Idle eviction threshold; unused volume snapshots are unloaded after 180 seconds.
 pub const IDLE_EVICT_TTL: Duration = Duration::from_secs(180);
 
@@ -95,11 +99,13 @@ impl BuildFlight {
 struct CachedEntry {
     snapshot: Arc<VolumeSnapshot>,
     last_access: Instant,
+    access_seq: u64,
 }
 
 struct CacheState {
     entries: HashMap<String, CachedEntry>,
     flights: HashMap<(String, VolumeIdentity), Arc<BuildFlight>>,
+    next_seq: u64,
 }
 
 impl CacheState {
@@ -107,7 +113,31 @@ impl CacheState {
         Self {
             entries: HashMap::new(),
             flights: HashMap::new(),
+            next_seq: 0,
         }
+    }
+
+    fn bump_seq(&mut self) -> u64 {
+        self.next_seq = self.next_seq.wrapping_add(1);
+        self.next_seq
+    }
+
+    fn total_estimated_bytes(&self) -> usize {
+        self.entries
+            .values()
+            .map(|e| e.snapshot.estimated_bytes)
+            .fold(0usize, usize::saturating_add)
+    }
+
+    fn touch_and_get(&mut self, drive_upper: &str) -> Option<Arc<VolumeSnapshot>> {
+        if !self.entries.contains_key(drive_upper) {
+            return None;
+        }
+        let seq = self.bump_seq();
+        let entry = self.entries.get_mut(drive_upper)?;
+        entry.last_access = Instant::now();
+        entry.access_seq = seq;
+        Some(Arc::clone(&entry.snapshot))
     }
 
     fn evict_idle(&mut self, now: Instant, idle_ttl: Duration) {
@@ -115,20 +145,32 @@ impl CacheState {
             .retain(|_, entry| now.saturating_duration_since(entry.last_access) < idle_ttl);
     }
 
-    fn insert_lru(&mut self, drive_upper: String, snapshot: Arc<VolumeSnapshot>, max_vols: usize) {
+    fn insert_lru(
+        &mut self,
+        drive_upper: String,
+        snapshot: Arc<VolumeSnapshot>,
+        max_vols: usize,
+        max_bytes: usize,
+    ) {
         let now = Instant::now();
+        let seq = self.bump_seq();
+        let newest = drive_upper.clone();
         self.entries.insert(
             drive_upper,
             CachedEntry {
                 snapshot,
                 last_access: now,
+                access_seq: seq,
             },
         );
-        while self.entries.len() > max_vols {
+        while self.entries.len() > 1
+            && (self.entries.len() > max_vols || self.total_estimated_bytes() > max_bytes)
+        {
             let Some(oldest_key) = self
                 .entries
                 .iter()
-                .min_by_key(|(_, e)| e.last_access)
+                .filter(|(k, _)| k.as_str() != newest.as_str())
+                .min_by_key(|(_, e)| e.access_seq)
                 .map(|(k, _)| k.clone())
             else {
                 break;
@@ -144,19 +186,26 @@ impl CacheState {
 pub struct StorageSnapshotCache {
     state: Mutex<CacheState>,
     max_volumes: usize,
+    max_bytes: usize,
     idle_ttl: Duration,
 }
 
 impl StorageSnapshotCache {
     pub fn global() -> &'static Self {
         static GLOBAL: OnceLock<StorageSnapshotCache> = OnceLock::new();
-        GLOBAL.get_or_init(|| Self::with_limits(MAX_CACHED_VOLUMES, IDLE_EVICT_TTL))
+        GLOBAL
+            .get_or_init(|| Self::with_budget(MAX_CACHED_VOLUMES, MAX_CACHED_BYTES, IDLE_EVICT_TTL))
     }
 
     pub fn with_limits(max_volumes: usize, idle_ttl: Duration) -> Self {
+        Self::with_budget(max_volumes, MAX_CACHED_BYTES, idle_ttl)
+    }
+
+    pub fn with_budget(max_volumes: usize, max_bytes: usize, idle_ttl: Duration) -> Self {
         Self {
             state: Mutex::new(CacheState::new()),
             max_volumes: max_volumes.max(1),
+            max_bytes: max_bytes.max(1),
             idle_ttl,
         }
     }
@@ -165,7 +214,7 @@ impl StorageSnapshotCache {
     pub fn insert_for_test(&self, snapshot: Arc<VolumeSnapshot>) {
         if let Ok(mut guard) = self.state.lock() {
             let drive = snapshot.drive_upper.clone();
-            guard.insert_lru(drive, snapshot, self.max_volumes);
+            guard.insert_lru(drive, snapshot, self.max_volumes, self.max_bytes);
         }
     }
 
@@ -225,11 +274,10 @@ impl StorageSnapshotCache {
                 return Ok(None);
             };
             guard.evict_idle(Instant::now(), self.idle_ttl);
-            let Some(entry) = guard.entries.get_mut(&drive_upper) else {
+            let Some(snap) = guard.touch_and_get(&drive_upper) else {
                 return Ok(None);
             };
-            entry.last_access = Instant::now();
-            Arc::clone(&entry.snapshot)
+            snap
         };
 
         let current_id =
@@ -323,10 +371,7 @@ impl StorageSnapshotCache {
                 return Err(MftFallbackReason::IoError("缓存状态锁异常".into()));
             };
             guard.evict_idle(Instant::now(), self.idle_ttl);
-            guard.entries.get_mut(&drive_upper).map(|e| {
-                e.last_access = Instant::now();
-                Arc::clone(&e.snapshot)
-            })
+            guard.touch_and_get(&drive_upper)
         };
 
         if let Some(snap) = cached {
@@ -562,7 +607,12 @@ impl StorageSnapshotCache {
                 guard.flights.remove(&key);
             }
             if let FlightOutcome::Ready(ref snap) = waited {
-                guard.insert_lru(drive_upper, Arc::clone(snap), self.max_volumes);
+                guard.insert_lru(
+                    drive_upper,
+                    Arc::clone(snap),
+                    self.max_volumes,
+                    self.max_bytes,
+                );
             }
         }
         match waited {
@@ -570,5 +620,93 @@ impl StorageSnapshotCache {
             FlightOutcome::Failed(reason) => Err(reason),
             FlightOutcome::Cancelled => Err(MftFallbackReason::TimedOut),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::fast_u64_map_with_capacity;
+    use crate::storage::mft_snapshot::{
+        DIR_FLAG_REACHABLE, FlatDirNode, FullFileSnapshot, SnapshotPayload, SnapshotQuality,
+    };
+
+    fn dummy_snapshot(drive: &str, estimated_bytes: usize) -> Arc<VolumeSnapshot> {
+        let full = FullFileSnapshot {
+            root_dir_id: 0,
+            files: Vec::new(),
+            dirs: vec![FlatDirNode {
+                file_ref: 5,
+                subtree_bytes: 0,
+                parent_dir: u32::MAX,
+                name_off: 0,
+                name_len: 0,
+                depth: 0,
+                flags: DIR_FLAG_REACHABLE,
+                _pad: 0,
+            }],
+            extra_links: Vec::new(),
+            name_arena: Vec::new(),
+            ref_to_dir: fast_u64_map_with_capacity(1),
+            cloud_local_bytes: fast_u64_map_with_capacity(0),
+            hardlink_file_refs: fast_u64_map_with_capacity(0),
+            hardlink_winner_dir: fast_u64_map_with_capacity(0),
+            dir_mtimes: vec![0],
+        };
+        Arc::new(VolumeSnapshot {
+            drive_upper: drive.to_ascii_uppercase(),
+            identity: VolumeIdentity {
+                serial: 1,
+                filesystem: "NTFS".into(),
+                root_created: 1,
+                volume_guid: None,
+            },
+            built_at: Instant::now(),
+            used_bytes_at_build: Some(0),
+            usn_anchor: None,
+            quality: SnapshotQuality::default(),
+            estimated_bytes,
+            payload: SnapshotPayload::Full(full),
+        })
+    }
+
+    #[test]
+    fn default_lru_retains_five_drives_and_evicts_oldest_on_seventh() {
+        let cache =
+            StorageSnapshotCache::with_budget(MAX_CACHED_VOLUMES, MAX_CACHED_BYTES, IDLE_EVICT_TTL);
+        for d in ["C:", "D:", "E:", "F:", "G:"] {
+            cache.insert_for_test(dummy_snapshot(d, 40 * 1024 * 1024));
+        }
+        assert_eq!(cache.cached_drives(), vec!["C:", "D:", "E:", "F:", "G:"]);
+
+        cache.insert_for_test(dummy_snapshot("H:", 40 * 1024 * 1024));
+        assert_eq!(
+            cache.cached_drives(),
+            vec!["C:", "D:", "E:", "F:", "G:", "H:"]
+        );
+
+        cache.insert_for_test(dummy_snapshot("I:", 40 * 1024 * 1024));
+        assert_eq!(
+            cache.cached_drives(),
+            vec!["D:", "E:", "F:", "G:", "H:", "I:"]
+        );
+    }
+
+    #[test]
+    fn memory_budget_evicts_oldest_while_keeping_newest_snapshot() {
+        let cache = StorageSnapshotCache::with_budget(6, 100, IDLE_EVICT_TTL);
+        cache.insert_for_test(dummy_snapshot("C:", 40));
+        cache.insert_for_test(dummy_snapshot("D:", 40));
+        assert_eq!(cache.cached_drives(), vec!["C:", "D:"]);
+
+        // Inserting E: (50) pushes total to 130 > 100 -> evicts C:, keeping D: + E: (90 <= 100).
+        cache.insert_for_test(dummy_snapshot("E:", 50));
+        assert_eq!(cache.cached_drives(), vec!["D:", "E:"]);
+        assert_eq!(cache.cached_estimated_bytes(), 90);
+
+        // Single oversized snapshot F: (200 > 100) evicts older entries but stays resident itself.
+        cache.insert_for_test(dummy_snapshot("F:", 200));
+        assert_eq!(cache.cached_drives(), vec!["F:"]);
+        assert_eq!(cache.cached_estimated_bytes(), 200);
     }
 }
