@@ -207,10 +207,8 @@ impl SettingsView {
                 }
             },
         ));
-        subs.push(cx.subscribe_in(
-            &tools_tab,
-            window,
-            |this, _, ev, window, cx| match ev {
+        subs.push(
+            cx.subscribe_in(&tools_tab, window, |this, _, ev, window, cx| match ev {
                 ToolsTabEvent::ReturnToTabBar => {
                     this.focus_tab_bar_from_content(window, cx);
                 }
@@ -220,8 +218,8 @@ impl SettingsView {
                 ToolsTabEvent::ErrorMessage(msg) => {
                     cx.emit(SettingsViewEvent::ErrorMessage(msg.clone()));
                 }
-            },
-        ));
+            }),
+        );
         subs.push(cx.on_focus(&tab_bar_focus, window, |this, window, cx| {
             let suppressed = this
                 .suppress_focus_kbd_for

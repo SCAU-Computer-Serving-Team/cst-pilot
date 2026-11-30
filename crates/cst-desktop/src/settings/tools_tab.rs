@@ -414,7 +414,12 @@ impl ToolsTabView {
         cx.notify();
     }
 
-    fn patch_immediate(&mut self, patch: Value, notice: Option<&'static str>, cx: &mut Context<Self>) {
+    fn patch_immediate(
+        &mut self,
+        patch: Value,
+        notice: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
         if self.saving {
             return;
         }
@@ -610,7 +615,10 @@ impl ToolsTabView {
                     provider_obj.insert("deepType".into(), json!(self.exa_deep_type.as_str()));
                     root.insert("deepTimeoutMs".into(), json!(self.exa_deep_timeout_ms));
                 }
-                root.insert("providers".into(), json!({ "exa": Value::Object(provider_obj) }));
+                root.insert(
+                    "providers".into(),
+                    json!({ "exa": Value::Object(provider_obj) }),
+                );
             }
             ToolsSubpage::Deepseek => {
                 let official = is_official_deepseek_url(&base_url);
@@ -772,20 +780,21 @@ impl ToolsTabView {
             .unwrap_or(0);
         let (cur_group, cur_target) = stops[cur];
 
-        let move_to = |this: &mut Self, target: ToolsMainTarget, w: &mut Window, cx: &mut Context<Self>| {
-            this.main_selected_target = target;
-            this.main_kbd_active = true;
-            this.main_last_pointer = Some(w.mouse_position());
-            scroll_dynamic_target_into_view(
-                &this.body_scroll,
-                &this.main_tracker,
-                this.main_scroll_key(target),
-                16.0,
-                w,
-            );
-            cx.stop_propagation();
-            cx.notify();
-        };
+        let move_to =
+            |this: &mut Self, target: ToolsMainTarget, w: &mut Window, cx: &mut Context<Self>| {
+                this.main_selected_target = target;
+                this.main_kbd_active = true;
+                this.main_last_pointer = Some(w.mouse_position());
+                scroll_dynamic_target_into_view(
+                    &this.body_scroll,
+                    &this.main_tracker,
+                    this.main_scroll_key(target),
+                    16.0,
+                    w,
+                );
+                cx.stop_propagation();
+                cx.notify();
+            };
 
         match key {
             "up" => {
@@ -1248,7 +1257,7 @@ impl ToolsTabView {
         kbd_active: bool,
         tracker: KbdDynamicBoundsTracker,
         palette: &DesktopPalette,
-        on_change: Rc<dyn Fn(bool, &mut Window, &mut gpui::App)>,
+        on_change: ToggleCallback,
     ) -> impl IntoElement {
         let on_enable = on_change.clone();
         let on_disable = on_change;
@@ -1628,16 +1637,11 @@ impl ToolsTabView {
                     .flex_col()
                     .gap(space::SM)
                     .child(
-                        div()
-                            .w_full()
-                            .h(px(28.0))
-                            .flex()
-                            .items_end()
-                            .child(
-                                apply_scale(div(), scale::BODY_SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .child("联网检索"),
-                            ),
+                        div().w_full().h(px(28.0)).flex().items_end().child(
+                            apply_scale(div(), scale::BODY_SEMIBOLD)
+                                .text_color(palette.text_primary)
+                                .child("联网检索"),
+                        ),
                     )
                     .child(
                         div()
@@ -1836,8 +1840,7 @@ impl ToolsTabView {
             "未配置".to_owned()
         };
 
-        let ds_official_url =
-            is_official_deepseek_url(self.base_url_input.read(cx).value().trim());
+        let ds_official_url = is_official_deepseek_url(self.base_url_input.read(cx).value().trim());
         let ds_reuse_active = ds_official_url && self.ds_reuse_model_key;
         let ds_reuse_label = if !ds_official_url {
             "仅官方服务地址支持复用模型密钥"
@@ -2063,7 +2066,11 @@ impl ToolsTabView {
                                 .test_support()
                                 .a11y_button(
                                     "tools-subpage-test-btn",
-                                    if self.testing { "测试中" } else { "测试连接" },
+                                    if self.testing {
+                                        "测试中"
+                                    } else {
+                                        "测试连接"
+                                    },
                                 )
                                 .h(height::COMPACT)
                                 .px(space::XS)
@@ -2075,8 +2082,7 @@ impl ToolsTabView {
                                     if sub_kbd {
                                         s
                                     } else {
-                                        s.bg(palette.bg_item_hover)
-                                            .text_color(palette.text_primary)
+                                        s.bg(palette.bg_item_hover).text_color(palette.text_primary)
                                     }
                                 })
                                 .on_click(cx.listener(|this, _, w, cx| {
@@ -2148,8 +2154,7 @@ impl ToolsTabView {
                                     if sub_kbd {
                                         s
                                     } else {
-                                        s.bg(palette.bg_item_hover)
-                                            .text_color(palette.text_primary)
+                                        s.bg(palette.bg_item_hover).text_color(palette.text_primary)
                                     }
                                 })
                                 .on_click(cx.listener(|this, _, w, cx| {
@@ -2380,8 +2385,7 @@ impl ToolsTabView {
                 .child(deep_rows)
         });
 
-        let active_sub_spec =
-            sub_kbd.then(|| self.sub_spec_for_target(self.sub_selected_target));
+        let active_sub_spec = sub_kbd.then(|| self.sub_spec_for_target(self.sub_selected_target));
 
         div()
             .id("settings-tools-subpage")
@@ -2421,46 +2425,42 @@ impl ToolsTabView {
                     .flex_col()
                     .gap(space::MD)
                     .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .child(
-                                div()
-                                    .id("tools-subpage-back-btn")
-                                    .test_support()
-                                    .a11y_button("tools-subpage-back-btn", "返回工具配置")
-                                    .h(px(24.0))
-                                    .px(space::XS)
-                                    .ml(px(-4.0))
-                                    .rounded(radius::CONTROL)
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .text_color(palette.text_secondary)
-                                    .hover(move |s| {
-                                        if sub_kbd {
-                                            s
-                                        } else {
-                                            s.text_color(palette.text_primary)
-                                        }
-                                    })
-                                    .on_click(cx.listener(|this, _, w, cx| {
-                                        this.close_subpage_with_mode(false, w, cx);
-                                    }))
-                                    .on_prepaint(move |bounds, _, _| {
-                                        tr_back.set("tools-sub-back", bounds)
-                                    })
-                                    .child(
-                                        Icon::new(IconName::ArrowLeft)
-                                            .size(px(14.0))
-                                            .text_color(palette.text_muted),
-                                    )
-                                    .child(
-                                        apply_scale(div(), scale::UI)
-                                            .child(cjk_inline_label("工具配置")),
-                                    ),
-                            ),
+                        div().w_full().flex().items_center().child(
+                            div()
+                                .id("tools-subpage-back-btn")
+                                .test_support()
+                                .a11y_button("tools-subpage-back-btn", "返回工具配置")
+                                .h(px(24.0))
+                                .px(space::XS)
+                                .ml(px(-4.0))
+                                .rounded(radius::CONTROL)
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .text_color(palette.text_secondary)
+                                .hover(move |s| {
+                                    if sub_kbd {
+                                        s
+                                    } else {
+                                        s.text_color(palette.text_primary)
+                                    }
+                                })
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.close_subpage_with_mode(false, w, cx);
+                                }))
+                                .on_prepaint(move |bounds, _, _| {
+                                    tr_back.set("tools-sub-back", bounds)
+                                })
+                                .child(
+                                    Icon::new(IconName::ArrowLeft)
+                                        .size(px(14.0))
+                                        .text_color(palette.text_muted),
+                                )
+                                .child(
+                                    apply_scale(div(), scale::UI)
+                                        .child(cjk_inline_label("工具配置")),
+                                ),
+                        ),
                     )
                     .child(
                         div()
@@ -2551,7 +2551,11 @@ impl ToolsTabView {
                             .test_support()
                             .a11y_button(
                                 "tools-subpage-save-btn",
-                                if self.saving { "正在保存" } else { "保存变更" },
+                                if self.saving {
+                                    "正在保存"
+                                } else {
+                                    "保存变更"
+                                },
                             )
                             .h(height::CONTROL)
                             .px(space::MD)
@@ -2571,9 +2575,7 @@ impl ToolsTabView {
                                 this.sub_kbd_active = false;
                                 this.save_subpage(w, cx);
                             }))
-                            .on_prepaint(move |bounds, _, _| {
-                                tr_save.set("tools-sub-save", bounds)
-                            })
+                            .on_prepaint(move |bounds, _, _| tr_save.set("tools-sub-save", bounds))
                             .child(cjk_inline_label(if self.saving {
                                 "保存中…"
                             } else {
@@ -2610,7 +2612,9 @@ impl Render for ToolsTabView {
             Some(page) => self
                 .render_subpage(page, mono_family, &palette, window, cx)
                 .into_any_element(),
-            None => self.render_main_view(&palette, window, cx).into_any_element(),
+            None => self
+                .render_main_view(&palette, window, cx)
+                .into_any_element(),
         };
         div()
             .relative()
@@ -2621,6 +2625,9 @@ impl Render for ToolsTabView {
     }
 }
 
+type ToggleCallback = Rc<dyn Fn(bool, &mut Window, &mut gpui::App)>;
+type ClickCallback = Rc<dyn Fn(&mut Window, &mut gpui::App)>;
+
 #[allow(clippy::too_many_arguments)]
 fn render_light_chip(
     id: SharedString,
@@ -2630,7 +2637,7 @@ fn render_light_chip(
     kbd_active: bool,
     palette: &DesktopPalette,
     tracker: KbdDynamicBoundsTracker,
-    on_click: Rc<dyn Fn(&mut Window, &mut gpui::App)>,
+    on_click: ClickCallback,
 ) -> impl IntoElement {
     let mut chip = apply_scale(div(), if active { scale::UI_MEDIUM } else { scale::UI })
         .id(id.clone())

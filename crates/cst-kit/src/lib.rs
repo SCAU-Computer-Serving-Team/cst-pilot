@@ -4,6 +4,7 @@ pub mod bitlocker;
 pub mod diagnostics;
 pub mod kit;
 pub mod runbook;
+pub mod storage;
 pub mod telemetry;
 pub mod tools;
 pub mod update;

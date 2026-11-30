@@ -1519,7 +1519,10 @@ impl AppHttpClient {
             provider_id: provider_id.map(str::trim).filter(|s| !s.is_empty()),
             api: api.map(str::trim).filter(|s| !s.is_empty()),
             base_url: base_url.map(str::trim).filter(|s| !s.is_empty()),
-            key: key.as_ref().map(|s| s.as_str().trim()).filter(|s| !s.is_empty()),
+            key: key
+                .as_ref()
+                .map(|s| s.as_str().trim())
+                .filter(|s| !s.is_empty()),
             account_id: account_id.map(str::trim).filter(|s| !s.is_empty()),
             gateway_id: gateway_id.map(str::trim).filter(|s| !s.is_empty()),
         })?;
@@ -1592,7 +1595,10 @@ impl AppHttpClient {
 
         let body = secret_json_body(&WebSearchProbeBody {
             provider,
-            api_key: api_key.as_ref().map(|s| s.as_str().trim()).filter(|s| !s.is_empty()),
+            api_key: api_key
+                .as_ref()
+                .map(|s| s.as_str().trim())
+                .filter(|s| !s.is_empty()),
             base_url: base_url.map(str::trim).filter(|s| !s.is_empty()),
             reuse_model_api_key,
         })?;

@@ -197,8 +197,7 @@ pub fn render_runbook_card<V: 'static>(
         // 2. `24px` Plain-text attributes bar (`g5GxvF` — zero colored capsules!)
         .child({
             let copy_all_btn = (props.commands.len() > 1).then(|| {
-                let all_copy_id =
-                    SharedString::from(format!("runbook-copy-all-{}", props.call_id));
+                let all_copy_id = SharedString::from(format!("runbook-copy-all-{}", props.call_id));
                 let all_copied = is_copied_fn(all_copy_id.as_ref());
                 let all_cmds = props
                     .commands

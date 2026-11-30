@@ -4,7 +4,11 @@ use cst_kit::diagnostics::volume_index::{
     ScanSource, VolumeIdentity, VolumeIndex, display_path, path_key,
 };
 use cst_kit::diagnostics::win_native::Control;
-use cst_kit::diagnostics::{ls, mft, scan, storage_tools, walk};
+use cst_kit::diagnostics::{ls, scan, walk};
+use cst_kit::storage::mft_snapshot::{
+    DIR_FLAG_PRUNED, SnapshotPayload, build_from_mft, build_from_mft_with_cutoffs,
+};
+use cst_kit::storage::usage::query_usage;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -103,7 +107,6 @@ fn mock_snapshot(root: &str, dirs: &[(&str, u64)], files: &[(&str, u64)]) -> sca
         identity: None,
         captured_at: Instant::now(),
         method: scan::ScanMethod::NativeMft,
-        mft_index: None,
         dirs: dir_map,
         files: file_map,
         total,
@@ -175,32 +178,6 @@ fn topn_is_descending_bounded_and_deterministic() {
         top.sorted().iter().map(|r| r.bytes).collect::<Vec<_>>(),
         vec![999, 998, 997]
     );
-}
-
-#[test]
-fn default_production_gate_enables_mft_and_subdirectories_run_unbounded_walk() {
-    // Unless CST_DISABLE_MFT=1 is set in the process environment, production VolumeIndex enables
-    // raw $MFT for elevated local NTFS volume roots, while subdirectories run unbounded walk.
-    if std::env::var("CST_DISABLE_MFT").is_ok() {
-        return;
-    }
-    let fixture = Fixture::new();
-    fs::write(fixture.0.join("sample.bin"), [1u8; 4096]).unwrap();
-    let source = Arc::new(MockScan::new(mock_snapshot("C:\\", &[("C:\\", 12)], &[])));
-    let prod = VolumeIndex::new_production(source.clone());
-    assert!(prod.allows_mft());
-    let usage = storage_tools::run_usage(&prod, &fixture.0, 10, &control()).unwrap();
-    assert_eq!(usage["method"], "native-walk");
-    assert!(usage.get("degradedFrom").is_none());
-    assert!(usage["stats"].get("budget").is_none());
-    assert_eq!(source.calls.load(Ordering::SeqCst), 0);
-    assert!(
-        prod.scan(Path::new("C:\\"), true, &control())
-            .unwrap()
-            .is_some()
-    );
-    assert!(prod.cached(Path::new("C:\\")).is_some());
-    assert_eq!(source.calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -390,25 +367,6 @@ fn delayed_volume_probe_cannot_revive_identity_after_newer_probe_fails() {
     source.release.wait();
     assert!(removed.is_none());
     assert!(!pending.join().unwrap());
-}
-
-#[test]
-fn subtree_refresh_removes_stale_descendants_and_invalidates_ancestor_totals() {
-    let mut first = mock_snapshot(
-        "C:\\",
-        &[("C:\\", 100), ("C:\\data\\", 100)],
-        &[("C:\\data\\old.bin", 2 * 1024 * 1024)],
-    );
-    first.identity = Some(id(1));
-    let next = mock_snapshot(
-        "C:\\data",
-        &[("C:\\data\\", 20)],
-        &[("C:\\data\\new.bin", 3 * 1024 * 1024)],
-    );
-    let result = first.merge(&next);
-    assert!(!result.files.contains_key("C:\\DATA\\OLD.BIN"));
-    assert!(result.files.contains_key("C:\\DATA\\NEW.BIN"));
-    assert!(!result.dirs.contains_key("C:"));
 }
 
 #[test]
@@ -1047,46 +1005,106 @@ fn mft_synthetic_dump_verifies_fileref_prunes_reparse_rejects_damaged_and_dedups
         }),
     );
 
-    let mft_ok = ntfs_ng::mft::Mft::from_file_with_record_size(dump.clone(), 1024).unwrap();
-    let snap = mft::scan_mft_source("C:", &mft_ok, &control()).unwrap();
-    // Total must equal 60 MiB (hardlink counted once in dir_a, junction descendant pruned, cloud-only=0)
-    assert_eq!(snap.total, stale_bytes);
-    assert_eq!(snap.stale.len(), 1);
-    assert_eq!(snap.stale[0].path, r"C:\dir_a\old.bin");
-    assert_eq!(snap.top_files.len(), 2);
-    assert_eq!(snap.top_files[0].path, r"C:\dir_a\old.bin");
+    // Also inject one normal user file missing unnamed `$DATA` (record 27) to verify per-entry
+    // fault tolerance never aborts the whole volume.
+    put(
+        &mut dump,
+        27,
+        build_mft_record(27, 1, false, |r, p| {
+            push_resident_attr(r, p, 0x10, &encode_std_info(1_700_000_000));
+            push_resident_attr(r, p, 0x30, &encode_file_name(21, 3, "no_data.sys"));
+        }),
+    );
 
-    // Verify FileReference (48-bit record + 16-bit sequence) + PathPolicy::LIVE cross-check:
+    let mft_ok = ntfs_ng::mft::Mft::from_file_with_record_size(dump.clone(), 1024).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let snap = build_from_mft(
+        "C:",
+        id(1),
+        &mft_ok,
+        Some(stale_bytes),
+        None,
+        &scan::SensitivePathFilter::default(),
+        &CancellationToken::new(),
+        deadline,
+    )
+    .unwrap();
+    assert_eq!(snap.quality.missing_data_count, 1);
+    let full = snap
+        .as_full()
+        .expect("small synthetic MFT must build FullFileSnapshot");
+    // Total must equal 60 MiB (hardlink counted once in dir_a, junction descendant pruned, cloud-only=0)
+    assert_eq!(
+        full.dirs[full.root_dir_id as usize].subtree_bytes,
+        stale_bytes
+    );
+
+    // Verify FileReference (48-bit record + 16-bit sequence) + path cross-check:
     let file_id_dir_a = (2u64 << 48) | 20u64;
     let file_id_wrong_seq = (99u64 << 48) | 20u64;
     let file_id_junc = (4u64 << 48) | 22u64;
-    assert_eq!(
-        snap.lookup_dir(Some(file_id_dir_a), Path::new(r"C:\dir_a")),
-        Some(stale_bytes)
+    let did_a = full
+        .locate_dir(Some(file_id_dir_a), "dir_a")
+        .expect("dir_a must resolve by exact file_id");
+    assert_eq!(full.dirs[did_a as usize].subtree_bytes, stale_bytes);
+    assert!(
+        !full.ref_to_dir.contains_key(&file_id_wrong_seq),
+        "sequence mismatch must reject direct file_ref lookup"
     );
-    assert_eq!(
-        snap.lookup_dir(Some(file_id_wrong_seq), Path::new(r"C:\dir_a")),
-        None,
-        "sequence mismatch must reject cache hit"
-    );
-    assert_eq!(
-        snap.lookup_dir(Some(file_id_dir_a), Path::new(r"C:\renamed_dir")),
-        None,
+    assert!(
+        full.locate_dir(Some(file_id_dir_a), "renamed_dir")
+            .is_none(),
         "path mismatch must reject cache hit"
     );
-    assert_eq!(
-        snap.lookup_dir(Some(file_id_junc), Path::new(r"C:\junc_dir")),
-        None,
-        "pruned reparse directory must never return cached bytes"
+    let did_junc = full
+        .locate_dir(Some(file_id_junc), "junc_dir")
+        .expect("junc_dir exists in dir table");
+    assert_ne!(
+        full.dirs[did_junc as usize].flags & DIR_FLAG_PRUNED,
+        0,
+        "reparse directory must be marked pruned"
     );
 
-    // Corrupt record 26 with invalid signature -> Summary.damaged > 0 must refuse publishing snapshot!
+    // Verify adaptive dual-tier cutoff switches seamlessly to `DirSummarySnapshot` and preserves totals.
+    let dir_snap = build_from_mft_with_cutoffs(
+        "C:",
+        id(1),
+        &mft_ok,
+        Some(stale_bytes),
+        None,
+        &scan::SensitivePathFilter::default(),
+        &CancellationToken::new(),
+        deadline,
+        10,
+        100,
+    )
+    .unwrap();
+    match &dir_snap.payload {
+        SnapshotPayload::DirSummary(summary) => {
+            assert_eq!(summary.total_bytes, stale_bytes);
+            assert_eq!(summary.stale.len(), 1);
+            assert_eq!(summary.stale[0].path, r"C:\dir_a\old.bin");
+            assert_eq!(summary.top_files[0].path, r"C:\dir_a\old.bin");
+        }
+        SnapshotPayload::Full(_) => panic!("cutoff=10 must select DirSummarySnapshot"),
+    }
+
+    // Corrupt record 26 with invalid signature -> corrupt ratio 1/32 (3.1% > 1%) must refuse publishing!
     dump[26 * 1024..26 * 1024 + 4].copy_from_slice(b"BAAD");
     let mft_bad = ntfs_ng::mft::Mft::from_file_with_record_size(dump, 1024).unwrap();
-    let err = mft::scan_mft_source("C:", &mft_bad, &control())
-        .err()
-        .expect("damaged MFT record must fail integrity gate");
-    assert!(err.contains("损坏"));
+    let err = build_from_mft(
+        "C:",
+        id(1),
+        &mft_bad,
+        None,
+        None,
+        &scan::SensitivePathFilter::default(),
+        &CancellationToken::new(),
+        deadline,
+    )
+    .err()
+    .expect("damaged MFT exceeding 1% threshold must fail integrity gate");
+    assert!(err.to_reason_string().contains("损坏"));
 }
 
 #[test]
@@ -1423,24 +1441,37 @@ fn mft_synthetic_dump_hides_sensitive_kit_paths_while_preserving_totals() {
     );
 
     let mft_ok = ntfs_ng::mft::Mft::from_file_with_record_size(dump, 1024).unwrap();
-    let snap = mft::scan_mft_source("C:", &mft_ok, &control()).unwrap();
-    assert_eq!(snap.total, (80 + 70 + 65 + 60) * mib);
+    let snap = build_from_mft_with_cutoffs(
+        "C:",
+        id(1),
+        &mft_ok,
+        None,
+        None,
+        &scan::SensitivePathFilter::default(),
+        &CancellationToken::new(),
+        Instant::now() + Duration::from_secs(20),
+        10,
+        100,
+    )
+    .unwrap();
+    let SnapshotPayload::DirSummary(summary) = &snap.payload else {
+        panic!("expected DirSummarySnapshot");
+    };
+    assert_eq!(summary.total_bytes, (80 + 70 + 65 + 60) * mib);
     assert!(
-        snap.top_dirs
+        summary
+            .top_dirs
             .iter()
             .all(|d| !d.path.to_ascii_lowercase().contains(".state"))
     );
-    assert_eq!(snap.top_files.len(), 1);
-    assert_eq!(snap.top_files[0].path, r"C:\data\config\settings.json");
-    assert_eq!(snap.stale.len(), 1);
-    assert_eq!(snap.stale[0].path, r"C:\data\config\settings.json");
-    // Real MftIndex FileReference (48-bit record 20 + 16-bit seq 1) still resolves `.state`
-    // bytes so `ls` `native-index` keeps `.state` volume in `totalSize` while hiding the name.
+    assert_eq!(summary.top_files.len(), 1);
+    assert_eq!(summary.top_files[0].path, r"C:\data\config\settings.json");
+    assert_eq!(summary.stale.len(), 1);
+    assert_eq!(summary.stale[0].path, r"C:\data\config\settings.json");
+    // `.state` directory bytes remain indexed so `ls` keeps volume in `totalSize` while hiding name.
     let state_ref = (1u64 << 48) | 20u64;
-    assert_eq!(
-        snap.lookup_dir(Some(state_ref), Path::new(r"C:\.state")),
-        Some(80 * mib)
-    );
+    let state_did = summary.locate_dir(Some(state_ref), ".state").unwrap();
+    assert_eq!(summary.dirs[state_did as usize].subtree_bytes, 80 * mib);
 }
 
 #[test]
@@ -1606,12 +1637,31 @@ fn custom_data_dir_layout_hides_credentials_across_walk_ls_and_mft() {
         Some(Path::new(r"C:\profile\telemetry")),
     );
     let mft_ok = ntfs_ng::mft::Mft::from_file_with_record_size(dump, 1024).unwrap();
-    let snap = mft::scan_mft_source_with_filter("C:", &mft_ok, &control(), &mft_filter).unwrap();
-    assert_eq!(snap.total, (90 + 70 + 60) * mib);
-    assert_eq!(snap.top_files.len(), 1);
-    assert_eq!(snap.top_files[0].path, r"C:\profile\config\settings.json");
-    assert_eq!(snap.stale.len(), 1);
-    assert_eq!(snap.stale[0].path, r"C:\profile\config\settings.json");
+    let snap = build_from_mft_with_cutoffs(
+        "C:",
+        id(1),
+        &mft_ok,
+        None,
+        None,
+        &mft_filter,
+        &CancellationToken::new(),
+        Instant::now() + Duration::from_secs(20),
+        10,
+        100,
+    )
+    .unwrap();
+    let SnapshotPayload::DirSummary(summary) = &snap.payload else {
+        panic!("expected DirSummarySnapshot");
+    };
+    assert_eq!(summary.total_bytes, (90 + 70 + 60) * mib);
+    assert_eq!(summary.top_files.len(), 1);
+    assert_eq!(
+        summary.top_files[0].path,
+        r"C:\profile\config\settings.json"
+    );
+    assert_eq!(summary.stale.len(), 1);
+    assert_eq!(summary.stale[0].path, r"C:\profile\config\settings.json");
+    let _ = query_usage;
 }
 
 #[test]

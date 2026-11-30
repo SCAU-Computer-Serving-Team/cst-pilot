@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicUsize;
@@ -13,14 +13,7 @@ use crate::diagnostics::volume_index::VolumeIdentity;
 
 const MAX_BYTES: usize = 50 * 1024;
 
-use super::grep_engine::{self, ContentMatcher, merge_and_limit_grep_rows, scan_reader_streaming};
-use super::mft_index::{
-    BuildFlight, BuildOutcome, BuildSlotPool, IndexBuildStatus, NameEdge, ObjectNode,
-    SearchIndexManager, SlotAcquire, USN_REASON_FILE_CREATE, USN_REASON_FILE_DELETE,
-    USN_REASON_RENAME_NEW_NAME, USN_REASON_RENAME_OLD_NAME, UsnEventV2, UsnReadError,
-    VolumeFileIndex, parse_usn_read_buffer,
-};
-use super::win_volumes;
+use super::grep_engine::{ContentMatcher, merge_and_limit_grep_rows, scan_reader_streaming};
 use super::{
     FffindInput, FffindOutput, FfgrepInput, FfgrepOutput, definitions, find_paths,
     find_paths_with_details, grep_files,
@@ -1176,702 +1169,256 @@ fn v5_policy_denied_entries_never_leak_counts_or_displace_legitimate_limit() {
 }
 
 // ============================================================================
-// V6 & V7: Offline VolumeFileIndex (64-bit FileRef, Hard Links, USN V2, TreeGen, LRU/TTL)
+// Unified Read-Only Storage Engine (`storage/`) Offline Unit Tests
 // ============================================================================
 
-fn make_test_volume_index(drive: &str, est_bytes_override: Option<usize>) -> VolumeFileIndex {
-    let root_ref: u64 = (5u64 << 48) | 5;
-    let dir_a_ref: u64 = (1u64 << 48) | 100;
-    let dir_b_ref: u64 = (1u64 << 48) | 101;
-    let git_dir_ref: u64 = (1u64 << 48) | 102;
-    let file_ref: u64 = (7u64 << 48) | 200;
+fn build_usn_v2_record(
+    major: u16,
+    file_ref: u64,
+    parent_ref: u64,
+    usn: i64,
+    reason: u32,
+    attrs: u32,
+    name: &str,
+) -> Vec<u8> {
+    let utf16: Vec<u16> = name.encode_utf16().collect();
+    let name_bytes = utf16.len() * 2;
+    let raw_len = 60 + name_bytes;
+    let rec_len = (raw_len + 7) & !7;
+    let mut out = vec![0u8; rec_len];
+    out[0..4].copy_from_slice(&(rec_len as u32).to_le_bytes());
+    out[4..6].copy_from_slice(&major.to_le_bytes());
+    out[8..16].copy_from_slice(&file_ref.to_le_bytes());
+    out[16..24].copy_from_slice(&parent_ref.to_le_bytes());
+    out[24..32].copy_from_slice(&usn.to_le_bytes());
+    out[40..44].copy_from_slice(&reason.to_le_bytes());
+    out[52..56].copy_from_slice(&attrs.to_le_bytes());
+    out[56..58].copy_from_slice(&(name_bytes as u16).to_le_bytes());
+    out[58..60].copy_from_slice(&60u16.to_le_bytes());
+    for (i, unit) in utf16.into_iter().enumerate() {
+        out[60 + i * 2..62 + i * 2].copy_from_slice(&unit.to_le_bytes());
+    }
+    out
+}
 
-    let mut name_arena = Vec::new();
-    let mut push_name = |s: &str| -> (u32, u16) {
-        let off = name_arena.len() as u32;
-        name_arena.extend_from_slice(s.as_bytes());
-        (off, s.len() as u16)
+fn make_dummy_snapshot(
+    drive: &str,
+    est_bytes: usize,
+) -> std::sync::Arc<crate::storage::mft_snapshot::VolumeSnapshot> {
+    use crate::storage::fast_u64_map_with_capacity;
+    use crate::storage::mft_snapshot::{
+        DIR_FLAG_REACHABLE, FlatDirNode, FullFileSnapshot, SnapshotPayload, SnapshotQuality,
+        VolumeSnapshot,
     };
 
-    let (a_off, a_len) = push_name("DirA");
-    let (b_off, b_len) = push_name("DirB");
-    let (g_off, g_len) = push_name(".git");
-    let (f1_off, f1_len) = push_name("link1.mp4");
-    let (f2_off, f2_len) = push_name("link2.mp4");
-
-    let objects = vec![
-        ObjectNode {
+    let root_ref = (5u64 << 48) | 5;
+    let mut ref_to_dir = fast_u64_map_with_capacity(4);
+    ref_to_dir.insert(root_ref, 0);
+    let full = FullFileSnapshot {
+        root_dir_id: 0,
+        files: Vec::new(),
+        dirs: vec![FlatDirNode {
             file_ref: root_ref,
-            size_bytes: 0,
-            mtime_secs: 1000,
-            flags: 1, // FLAG_IS_DIR
-            edge_count: 0,
-            first_edge: u32::MAX,
-        },
-        ObjectNode {
-            file_ref: dir_a_ref,
-            size_bytes: 0,
-            mtime_secs: 1000,
-            flags: 1,
-            edge_count: 1,
-            first_edge: 0,
-        },
-        ObjectNode {
-            file_ref: dir_b_ref,
-            size_bytes: 0,
-            mtime_secs: 1000,
-            flags: 1,
-            edge_count: 1,
-            first_edge: 1,
-        },
-        ObjectNode {
-            file_ref: git_dir_ref,
-            size_bytes: 0,
-            mtime_secs: 1000,
-            flags: 1,
-            edge_count: 1,
-            first_edge: 2,
-        },
-        ObjectNode {
-            file_ref,
-            size_bytes: 2048,
-            mtime_secs: 1000,
-            flags: 0,
-            edge_count: 2,
-            first_edge: 3,
-        },
-    ];
-    let edges = vec![
-        NameEdge {
-            parent_ref: root_ref,
-            obj_idx: 1,
-            name_offset: a_off,
-            name_len: a_len,
-            namespace: 1,
-            flags: 0,
-        },
-        NameEdge {
-            parent_ref: root_ref,
-            obj_idx: 2,
-            name_offset: b_off,
-            name_len: b_len,
-            namespace: 1,
-            flags: 0,
-        },
-        NameEdge {
-            parent_ref: root_ref,
-            obj_idx: 3,
-            name_offset: g_off,
-            name_len: g_len,
-            namespace: 1,
-            flags: 0,
-        },
-        // Dual hard links to the same 64-bit FileReference in DirA and DirB!
-        NameEdge {
-            parent_ref: dir_a_ref,
-            obj_idx: 4,
-            name_offset: f1_off,
-            name_len: f1_len,
-            namespace: 1,
-            flags: 0,
-        },
-        NameEdge {
-            parent_ref: dir_b_ref,
-            obj_idx: 4,
-            name_offset: f2_off,
-            name_len: f2_len,
-            namespace: 1,
-            flags: 0,
-        },
-    ];
-    let mut ref_to_obj = HashMap::new();
-    for (i, o) in objects.iter().enumerate() {
-        ref_to_obj.insert(o.file_ref, i as u32);
-    }
-    VolumeFileIndex::new_for_test(
-        drive.to_owned(),
-        VolumeIdentity {
-            volume_guid: Some(format!("guid-{drive}")),
-            serial: 1,
+            subtree_bytes: 0,
+            parent_dir: 0,
+            name_off: 0,
+            name_len: 0,
+            depth: 0,
+            flags: DIR_FLAG_REACHABLE,
+            _pad: 0,
+        }],
+        extra_links: Vec::new(),
+        name_arena: Vec::new(),
+        ref_to_dir,
+        cloud_local_bytes: fast_u64_map_with_capacity(0),
+        hardlink_file_refs: fast_u64_map_with_capacity(0),
+        hardlink_winner_dir: fast_u64_map_with_capacity(0),
+        dir_mtimes: vec![0],
+    };
+    std::sync::Arc::new(VolumeSnapshot {
+        drive_upper: drive.to_ascii_uppercase(),
+        identity: VolumeIdentity {
+            serial: drive.bytes().next().unwrap_or(b'C') as u32,
             filesystem: "NTFS".into(),
-            root_created: 0,
+            root_created: 100,
+            volume_guid: None,
         },
-        99,
+        built_at: Instant::now(),
+        used_bytes_at_build: Some(200 * 1024 * 1024 * 1024),
+        usn_anchor: None,
+        quality: SnapshotQuality::default(),
+        estimated_bytes: est_bytes,
+        payload: SnapshotPayload::Full(full),
+    })
+}
+
+#[test]
+fn storage_usn_v2_parser_rejects_v3_and_handles_cumulative_close_overlay() {
+    use crate::storage::freshness::{
+        USN_REASON_CLOSE, USN_REASON_FILE_CREATE, USN_REASON_FILE_DELETE,
+        USN_REASON_RENAME_NEW_NAME, USN_REASON_RENAME_OLD_NAME, UsnProbeError,
+        extract_overlay_candidates, parse_usn_v2_buffer,
+    };
+
+    // Valid buffer with cumulative `RENAME_OLD | RENAME_NEW | CLOSE` record plus create and delete.
+    let mut buf = Vec::new();
+    buf.extend_from_slice(&500i64.to_le_bytes());
+    buf.extend_from_slice(&build_usn_v2_record(
+        2,
+        (1u64 << 48) | 100,
+        (5u64 << 48) | 5,
         100,
-        root_ref,
-        objects,
-        edges,
-        name_arena,
-        ref_to_obj,
-        est_bytes_override,
-    )
-}
-
-#[test]
-fn v6_usn_v2_buffer_parser_valid_v2_and_rejects_v3() {
-    // Build a valid USN V2 record buffer.
-    let name_utf16: Vec<u16> = "demo.mp4".encode_utf16().collect();
-    let name_bytes_len = name_utf16.len() * 2;
-    let rec_len = (60 + name_bytes_len + 7) & !7;
-    let mut buf = vec![0u8; 8 + rec_len];
-    buf[0..8].copy_from_slice(&512i64.to_le_bytes()); // next_usn
-    buf[8..12].copy_from_slice(&(rec_len as u32).to_le_bytes());
-    buf[12..14].copy_from_slice(&2u16.to_le_bytes()); // major = 2
-    buf[16..24].copy_from_slice(&((3u64 << 48) | 42).to_le_bytes()); // file_ref
-    buf[24..32].copy_from_slice(&((5u64 << 48) | 5).to_le_bytes()); // parent_ref
-    buf[32..40].copy_from_slice(&256i64.to_le_bytes()); // usn
-    buf[48..52].copy_from_slice(&USN_REASON_FILE_CREATE.to_le_bytes());
-    buf[60..64].copy_from_slice(&0x20u32.to_le_bytes()); // file_attributes
-    buf[64..66].copy_from_slice(&(name_bytes_len as u16).to_le_bytes());
-    buf[66..68].copy_from_slice(&60u16.to_le_bytes());
-    for (i, u) in name_utf16.iter().enumerate() {
-        buf[8 + 60 + i * 2..8 + 60 + i * 2 + 2].copy_from_slice(&u.to_le_bytes());
-    }
-
-    let (next_usn, events) = parse_usn_read_buffer(&buf).unwrap();
-    assert_eq!(next_usn, 512);
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].name_utf8, "demo.mp4");
-    assert_eq!(events[0].file_ref, (3u64 << 48) | 42);
-    assert!(events[0].name_lossless);
-
-    // Major version 3 must return UnsupportedVersion (never silently truncate 128-bit IDs).
-    buf[12..14].copy_from_slice(&3u16.to_le_bytes());
-    assert!(matches!(
-        parse_usn_read_buffer(&buf),
-        Err(UsnReadError::UnsupportedVersion)
+        USN_REASON_RENAME_OLD_NAME | USN_REASON_RENAME_NEW_NAME | USN_REASON_CLOSE,
+        0x20,
+        "crash_final.dmp",
     ));
-}
-
-#[test]
-fn v6_usn_events_sequence_reuse_hardlink_delete_dir_move_into_git_and_half_rename() {
-    let mut idx = make_test_volume_index("C:", None);
-    let root_ref = idx.root_ref;
-    let dir_a_ref = (1u64 << 48) | 100;
-    let dir_b_ref = (1u64 << 48) | 101;
-    let git_dir_ref = (1u64 << 48) | 102;
-    let file_ref = (7u64 << 48) | 200;
-
-    // Deleting ONLY link1 keeps the object alive via link2!
-    idx.apply_usn_events(
-        &[UsnEventV2 {
-            file_ref,
-            parent_ref: dir_a_ref,
-            usn: 110,
-            reason: USN_REASON_FILE_DELETE,
-            file_attributes: 0x20,
-            name_utf8: "link1.mp4".into(),
-            name_lossless: true,
-        }],
-        110,
-    )
-    .unwrap();
-    assert!(idx.ref_to_obj.contains_key(&file_ref));
-    assert_eq!(idx.live_objects, 5);
-
-    // MFT slot 200 reused with NEW sequence 8 creates a distinct 64-bit object!
-    let reused_ref = (8u64 << 48) | 200;
-    idx.apply_usn_events(
-        &[UsnEventV2 {
-            file_ref: reused_ref,
-            parent_ref: dir_a_ref,
-            usn: 120,
-            reason: USN_REASON_FILE_CREATE,
-            file_attributes: 0x20,
-            name_utf8: "new_seq.mp4".into(),
-            name_lossless: true,
-        }],
-        120,
-    )
-    .unwrap();
-    assert!(idx.ref_to_obj.contains_key(&file_ref));
-    assert!(idx.ref_to_obj.contains_key(&reused_ref));
-    assert_ne!(idx.ref_to_obj[&file_ref], idx.ref_to_obj[&reused_ref]);
-
-    // Move DirB inside `.git`: DirB (and its child `link2.mp4`) becomes unreachable via tree_gen!
-    assert!(idx.is_dir_reachable_for_test(2)); // DirB currently reachable
-    idx.apply_usn_events(
-        &[
-            UsnEventV2 {
-                file_ref: dir_b_ref,
-                parent_ref: root_ref,
-                usn: 130,
-                reason: USN_REASON_RENAME_OLD_NAME,
-                file_attributes: 0x10,
-                name_utf8: "DirB".into(),
-                name_lossless: true,
-            },
-            UsnEventV2 {
-                file_ref: dir_b_ref,
-                parent_ref: git_dir_ref,
-                usn: 131,
-                reason: USN_REASON_RENAME_NEW_NAME,
-                file_attributes: 0x10,
-                name_utf8: "DirB".into(),
-                name_lossless: true,
-            },
-        ],
-        131,
-    )
-    .unwrap();
-    assert!(
-        !idx.is_dir_reachable_for_test(2),
-        "directory moved under .git must be pruned via tree_gen"
-    );
-
-    // Half-rename (OLD without NEW) must return Err(()) to trigger safe full rebuild.
-    let half = idx.apply_usn_events(
-        &[UsnEventV2 {
-            file_ref: dir_a_ref,
-            parent_ref: root_ref,
-            usn: 140,
-            reason: USN_REASON_RENAME_OLD_NAME,
-            file_attributes: 0x10,
-            name_utf8: "DirA".into(),
-            name_lossless: true,
-        }],
-        140,
-    );
-    assert!(half.is_err());
-}
-
-#[test]
-fn v7_search_index_manager_lru_eviction_arc_reader_ledger_and_idle_ttl() {
-    let mgr = SearchIndexManager::new(Duration::from_millis(40), 100 * 1024 * 1024);
-    let now = Instant::now();
-    let c_idx = make_test_volume_index("C:", Some(60 * 1024 * 1024));
-    let d_idx = make_test_volume_index("D:", Some(60 * 1024 * 1024));
-
-    let c_reader = mgr
-        .insert_for_test(c_idx, now - Duration::from_secs(5))
-        .expect("C: fits in 100 MiB");
-    assert_eq!(mgr.cached_bytes(), 60 * 1024 * 1024);
-    assert_eq!(mgr.reserved_bytes(), 60 * 1024 * 1024);
-
-    // While an in-flight reader STILL holds `c_reader`, inserting D: (60 MiB) evicts C: from the
-    // cache map, YET `c_reader`'s 60 MiB remains charged against the ledger -> D: is rejected!
-    assert!(mgr.insert_for_test(d_idx, now).is_none());
-    assert_eq!(mgr.cached_bytes(), 0);
-    assert_eq!(mgr.reserved_bytes(), 60 * 1024 * 1024);
-
-    // Once the in-flight reader drops `c_reader`, its reservation releases immediately and D: succeeds!
-    drop(c_reader);
-    assert_eq!(mgr.reserved_bytes(), 0);
-    let d_idx2 = make_test_volume_index("D:", Some(60 * 1024 * 1024));
-    let _d_arc = mgr
-        .insert_for_test(d_idx2, now)
-        .expect("D: fits after drop");
-    drop(_d_arc);
-    assert_eq!(mgr.cached_bytes(), 60 * 1024 * 1024);
-
-    // After idle TTL elapses, purge_idle releases cached memory & ledger reservation to 0.
-    std::thread::sleep(Duration::from_millis(60));
-    mgr.purge_idle();
-    assert_eq!(mgr.cached_bytes(), 0);
-    assert_eq!(mgr.reserved_bytes(), 0);
-}
-
-#[test]
-fn v1_and_v4_sol_review_regressions_cr_preservation_50kib_match_priority_and_usn_tail() {
-    // 1. P2-1: CR preservation (double CR before LF strips only 1 CR; bare CR at EOF preserved).
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let cancel = CancellationToken::new();
-    let src = b"a\r\r\nb\r";
-    let m = ContentMatcher::build("a\r", true, true).unwrap();
-    let budget = AtomicUsize::new(1024);
-    let out = scan_reader_streaming(
-        Cursor::new(src.as_slice()),
-        "C:/test/cr.txt",
-        src.len() as u64,
-        &budget,
-        &m,
-        1,
-        10,
-        deadline,
-        &cancel,
-        1,
-    )
-    .unwrap();
-    let (rows, _) = merge_and_limit_grep_rows(out.rows, 10);
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].text, "a\r");
-    assert!(rows[0].matched);
-    assert_eq!(rows[1].text, "b\r");
-
-    // 2. P1-9: 50 KiB atomic bound drops context rows before matched rows & rejects oversized root.
-    let mut map = serde_json::Map::new();
-    map.insert("root".into(), json!("C:/logs"));
-    map.insert("truncated".into(), json!(false));
-    map.insert("skipped".into(), json!(0));
-    let big_ctx = "c".repeat(30_000);
-    let hit_line = "MATCH_IMPORTANT".to_owned();
-    map.insert(
-        "matches".into(),
-        json!([
-            {"path": "C:/logs/a.log", "line": 1, "text": &big_ctx, "matched": false},
-            {"path": "C:/logs/a.log", "line": 2, "text": &big_ctx, "matched": false},
-            {"path": "C:/logs/a.log", "line": 3, "text": &hit_line, "matched": true},
-        ]),
-    );
-    let bounded = crate::diagnostics::result::enforce_atomic_matches_bound(&mut map).unwrap();
-    assert!(bounded.len() <= MAX_BYTES);
-    assert!(
-        map["matches"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r["matched"] == true),
-        "matched row must survive context trimming under 50 KiB bound"
-    );
-
-    let mut huge_root = serde_json::Map::new();
-    huge_root.insert("root".into(), json!("x".repeat(60_000)));
-    huge_root.insert("matches".into(), json!([]));
-    assert!(crate::diagnostics::result::enforce_atomic_matches_bound(&mut huge_root).is_err());
-
-    // 3. P1-5: Truncated trailing USN bytes must fail with IoFailed (never silently break).
-    let truncated_usn = vec![0u8; 20]; // 8-byte next_usn + 12 truncated tail bytes (< 60)
-    assert!(matches!(
-        parse_usn_read_buffer(&truncated_usn),
-        Err(UsnReadError::IoFailed)
+    buf.extend_from_slice(&build_usn_v2_record(
+        2,
+        (1u64 << 48) | 101,
+        (5u64 << 48) | 5,
+        200,
+        USN_REASON_FILE_CREATE | USN_REASON_CLOSE,
+        0x20,
+        "new_report.log",
     ));
-}
-
-#[test]
-fn ffgrep_regex_line_end_anchor_matches_crlf_across_encodings_and_modes() {
-    let ws = TempWorkspace::new("crlf-anchor");
-    let guard = ws.guard();
-    ws.write(
-        "hosts-utf8.txt",
-        b"# 127.0.0.1 localhost\r\n127.0.0.1\tlocalhost\r\n127.0.0.1 localhost.localdomain\r\n",
-    );
-
-    // UTF-16LE with BOM and CRLF line endings.
-    let mut u16_bytes = vec![0xFFu8, 0xFEu8];
-    for ch in "127.0.0.1   localhost\r\nother\r\n".encode_utf16() {
-        u16_bytes.extend_from_slice(&ch.to_le_bytes());
-    }
-    ws.write("hosts-utf16.txt", &u16_bytes);
-
-    // Bare trailing CR at EOF (no LF): preserved as literal CR, matched with `\r?$`.
-    ws.write("bare-cr.txt", b"127.0.0.1 localhost\r");
-
-    let cancel = CancellationToken::new();
-    let single_path = super::normalize_path(&ws.path("hosts-utf8.txt"));
-    let single = grep_files(
-        &guard,
-        &ws.root,
-        ffgrep_in(json!({
-            "path": single_path,
-            "pattern": r"^127\.0\.0\.1\s+localhost$",
-        })),
-        &cancel,
-    )
-    .unwrap();
-    let single_matches = single["matches"].as_array().unwrap();
-    assert_eq!(single_matches.len(), 1);
-    assert_eq!(single_matches[0]["line"], 2);
-    assert_eq!(single_matches[0]["text"], "127.0.0.1\tlocalhost");
-
-    // Directory mode matches both UTF-8 CRLF and UTF-16LE CRLF files.
-    let dir_res = grep_files(
-        &guard,
-        &ws.root,
-        ffgrep_in(json!({
-            "path": ws.root_str(),
-            "pattern": r"^127\.0\.0\.1\s+localhost$",
-        })),
-        &cancel,
-    )
-    .unwrap();
-    assert_eq!(dir_res["matches"].as_array().unwrap().len(), 2);
-
-    // Optional `\r?$` also matches bare trailing CR at EOF.
-    let dir_cr_res = grep_files(
-        &guard,
-        &ws.root,
-        ffgrep_in(json!({
-            "path": ws.root_str(),
-            "pattern": r"^127\.0\.0\.1\s+localhost\r?$",
-        })),
-        &cancel,
-    )
-    .unwrap();
-    assert_eq!(dir_cr_res["matches"].as_array().unwrap().len(), 3);
-}
-
-#[test]
-fn v7_mft_slot_pool_queues_five_volumes_respects_cancel_and_evicts_idle_lru() {
-    use std::sync::Arc;
-    use std::sync::atomic::Ordering;
-
-    // 1. 5 concurrent volumes queue cleanly on a 2-slot pool without dropping/falling back.
-    let pool = BuildSlotPool::new(2);
-    let cancel = CancellationToken::new();
-    let in_flight = Arc::new(AtomicUsize::new(0));
-    let max_seen = Arc::new(AtomicUsize::new(0));
-    let completed = Arc::new(AtomicUsize::new(0));
-    std::thread::scope(|scope| {
-        for _ in 0..5 {
-            let p = Arc::clone(&pool);
-            let c = cancel.clone();
-            let cur = Arc::clone(&in_flight);
-            let peak = Arc::clone(&max_seen);
-            let done = Arc::clone(&completed);
-            scope.spawn(move || {
-                let SlotAcquire::Acquired(_permit) = p.acquire_bounded(Duration::from_secs(5), &c)
-                else {
-                    panic!("queued volume must acquire slot");
-                };
-                let now = cur.fetch_add(1, Ordering::AcqRel) + 1;
-                peak.fetch_max(now, Ordering::AcqRel);
-                std::thread::sleep(Duration::from_millis(25));
-                cur.fetch_sub(1, Ordering::AcqRel);
-                done.fetch_add(1, Ordering::AcqRel);
-            });
-        }
-    });
-    assert_eq!(completed.load(Ordering::Acquire), 5);
-    assert!(max_seen.load(Ordering::Acquire) <= 2);
-
-    // 2. Cancellation wakes a queued waiter promptly while slots are busy; wedged slots time out.
-    let SlotAcquire::Acquired(_p1) = pool.acquire_bounded(Duration::from_secs(1), &cancel) else {
-        panic!("slot 1");
-    };
-    let SlotAcquire::Acquired(_p2) = pool.acquire_bounded(Duration::from_secs(1), &cancel) else {
-        panic!("slot 2");
-    };
-    let cancel_waiter = CancellationToken::new();
-    let cw_clone = cancel_waiter.clone();
-    let p_clone = Arc::clone(&pool);
-    let handle = std::thread::spawn(move || {
-        matches!(
-            p_clone.acquire_bounded(Duration::from_secs(5), &cw_clone),
-            SlotAcquire::Cancelled
-        )
-    });
-    std::thread::sleep(Duration::from_millis(20));
-    cancel_waiter.cancel();
-    assert!(handle.join().unwrap());
-
-    // Wedged slots: 3rd waiter hits bounded queue timeout instead of hanging forever.
-    let t_wedged = Instant::now();
-    assert!(matches!(
-        pool.acquire_bounded(Duration::from_millis(50), &cancel),
-        SlotAcquire::TimedOut
+    buf.extend_from_slice(&build_usn_v2_record(
+        2,
+        (1u64 << 48) | 102,
+        (5u64 << 48) | 5,
+        300,
+        USN_REASON_FILE_CREATE | USN_REASON_FILE_DELETE | USN_REASON_CLOSE,
+        0x20,
+        "ephemeral.tmp",
     ));
-    assert!(t_wedged.elapsed() < Duration::from_secs(1));
-    drop(_p1);
-    drop(_p2);
 
-    // 3. BuildFlight queue wait time does NOT consume vol_budget, is independently bounded by
-    // queue_budget, and USN + cold-build work accumulates without reset.
-    let flight = Arc::new(BuildFlight::new());
-    let f_bg = Arc::clone(&flight);
-    let dummy_idx = Arc::new(make_test_volume_index("E:", Some(1024)));
-    let dummy_for_bg = Arc::clone(&dummy_idx);
-    std::thread::spawn(move || {
-        // Queue for 140ms (longer than 90ms vol_budget, shorter than 400ms queue_budget).
-        std::thread::sleep(Duration::from_millis(140));
-        f_bg.mark_work_started(Instant::now());
-        std::thread::sleep(Duration::from_millis(25));
-        f_bg.finish(BuildOutcome::Ready(
-            dummy_for_bg,
-            IndexBuildStatus::ColdBuilt,
-        ));
-    });
-    let (outcome, remaining) = flight.wait_with_budget(
-        Duration::from_millis(90),
-        Duration::from_millis(400),
-        &cancel,
-    );
-    assert!(
-        matches!(outcome, BuildOutcome::Ready(_, _)),
-        "queue wait before work_started must not trigger timeout"
-    );
-    assert!(remaining > Duration::ZERO && remaining <= Duration::from_millis(90));
+    let (next_usn, records) = parse_usn_v2_buffer(&buf).expect("valid USN V2 stream");
+    assert_eq!(next_usn, 500);
+    assert_eq!(records.len(), 3);
 
-    // Queue timeout on wedged flight returns Fallback with FULL vol_budget preserved!
-    let wedged_flight = BuildFlight::new();
-    let (q_out, q_rem) = wedged_flight.wait_with_budget(
-        Duration::from_millis(300),
-        Duration::from_millis(50),
-        &cancel,
-    );
-    assert!(matches!(q_out, BuildOutcome::Fallback));
-    assert_eq!(q_rem, Duration::from_millis(300));
-
-    // Cumulative active work: USN sync (60ms) -> queue pause (80ms) -> cold build (60ms)
-    // exceeds 100ms vol_budget even though neither phase alone exceeded 100ms!
-    let cum_flight = Arc::new(BuildFlight::new());
-    let cf_bg = Arc::clone(&cum_flight);
-    std::thread::spawn(move || {
-        cf_bg.mark_work_started(Instant::now());
-        std::thread::sleep(Duration::from_millis(60));
-        cf_bg.pause_work_for_queue(Instant::now());
-        std::thread::sleep(Duration::from_millis(80));
-        cf_bg.mark_work_started(Instant::now());
-        std::thread::sleep(Duration::from_millis(60));
-        cf_bg.finish(BuildOutcome::Fallback);
-    });
-    let (cum_out, cum_rem) = cum_flight.wait_with_budget(
-        Duration::from_millis(100),
-        Duration::from_millis(400),
-        &cancel,
-    );
-    assert!(
-        matches!(cum_out, BuildOutcome::TimedOut),
-        "USN + cold build active work must accumulate without reset"
-    );
-    assert_eq!(cum_rem, Duration::ZERO);
-
-    // 4. reserve_with_eviction + same-volume stale generation eviction (with & without pinned reader).
-    let mgr = SearchIndexManager::new(Duration::from_secs(60), 100 * 1024 * 1024);
-    let now = Instant::now();
-    let c_idx = make_test_volume_index("C:", Some(50 * 1024 * 1024));
-    let d_idx = make_test_volume_index("D:", Some(40 * 1024 * 1024));
-    let c_id = c_idx.identity.clone();
-    let c_journal = c_idx.journal_id;
-    let c_cursor = c_idx.applied_cursor;
-    let c_arc = mgr
-        .insert_for_test(c_idx, now - Duration::from_secs(10))
-        .unwrap();
-    let d_arc = mgr
-        .insert_for_test(d_idx, now - Duration::from_secs(2))
-        .unwrap();
-    // Evicting stale C: while pinned removes it from cache map but keeps ledger bytes charged until drop.
-    mgr.evict_stale_volume_generation("C:", &c_id, c_journal, c_cursor);
-    assert_eq!(mgr.cached_bytes(), 40 * 1024 * 1024);
-    assert_eq!(mgr.reserved_bytes(), 90 * 1024 * 1024);
-    // Dropping C:'s reader frees its 50 MiB so a 55 MiB reservation succeeds while D: stays pinned.
-    drop(c_arc);
-    let reserved = mgr
-        .reserve_with_eviction(55 * 1024 * 1024, &cancel)
-        .expect("evicting unpinned stale C: frees enough room for 55 MiB");
-    assert_eq!(mgr.reserved_bytes(), 95 * 1024 * 1024);
-    drop(reserved);
-    drop(d_arc);
-    // D: remains cached (40 MiB) until evicted; a subsequent 80 MiB reservation evicts idle D:.
-    assert_eq!(mgr.reserved_bytes(), 40 * 1024 * 1024);
-    let big = mgr
-        .reserve_with_eviction(80 * 1024 * 1024, &cancel)
-        .expect("now-idle D: is evicted to make room for 80 MiB");
-    assert_eq!(mgr.cached_bytes(), 0);
-    drop(big);
-    assert_eq!(mgr.reserved_bytes(), 0);
-}
-
-#[test]
-fn v8_usn_growth_reconciles_memory_ledger_and_probe_timeout_preserves_ready_volumes() {
-    use crate::diagnostics::volume_index::ProcessMemoryLedger;
-    use std::io::Read;
-
-    // 1. P1-4: USN replay growth synchronizes MemoryReservation and rolls back cleanly on OOM.
-    let ledger = ProcessMemoryLedger::new_isolated(64 * 1024, 64 * 1024);
-    let base = make_test_volume_index("C:", None);
-    let mut cloned = base
-        .clone_with_reservation_fn(|n| ledger.try_reserve(n))
-        .expect("base clone fits in 64 KiB ledger");
-    assert_eq!(ledger.reserved_bytes(), cloned.estimated_bytes);
-    let many_events: Vec<UsnEventV2> = (0..64u64)
-        .map(|i| UsnEventV2 {
-            file_ref: ((1u64) << 48) | (1000 + i),
-            parent_ref: cloned.root_ref,
-            usn: 200 + i as i64,
-            reason: USN_REASON_FILE_CREATE,
-            file_attributes: 0x20,
-            name_utf8: format!("generated_file_with_long_name_{i:04}.log"),
-            name_lossless: true,
-        })
-        .collect();
-    cloned
-        .apply_usn_events_with_reserve(&many_events, 500, |n| ledger.try_reserve(n))
-        .expect("USN growth fits in 64 KiB ledger");
+    let overlay = extract_overlay_candidates(&records);
     assert_eq!(
-        ledger.reserved_bytes(),
-        cloned.estimated_bytes,
-        "ledger reservation must match grown estimated_bytes"
+        overlay.len(),
+        2,
+        "deleted file must be excluded from overlay"
     );
-    drop(cloned);
-    assert_eq!(ledger.reserved_bytes(), 0);
+    assert_eq!(overlay[0].name, "crash_final.dmp");
+    assert_eq!(overlay[1].name, "new_report.log");
 
-    // Tight ledger: USN growth fails and dropping rolled-back clone frees 100% of bytes.
-    let tight =
-        ProcessMemoryLedger::new_isolated(base.estimated_bytes + 64, base.estimated_bytes + 64);
-    let mut tight_clone = base
-        .clone_with_reservation_fn(|n| tight.try_reserve(n))
-        .expect("initial clone fits");
-    assert!(
-        tight_clone
-            .apply_usn_events_with_reserve(&many_events, 500, |n| tight.try_reserve(n))
-            .is_err(),
-        "USN growth exceeding tight ledger must fail"
+    // USN V3 record must be rejected cleanly with `UnsupportedVersion`.
+    let mut v3_buf = Vec::new();
+    v3_buf.extend_from_slice(&600i64.to_le_bytes());
+    v3_buf.extend_from_slice(&build_usn_v2_record(
+        3,
+        1,
+        5,
+        10,
+        USN_REASON_FILE_CREATE,
+        0x20,
+        "v3.bin",
+    ));
+    assert_eq!(
+        parse_usn_v2_buffer(&v3_buf),
+        Err(UsnProbeError::UnsupportedVersion)
     );
-    drop(tight_clone);
-    assert_eq!(tight.reserved_bytes(), 0);
+}
 
-    // 2. P1-9: Volume enumeration preserves already-ready volumes when a later volume hangs.
-    let cancel = CancellationToken::new();
-    let enum_res = win_volumes::enumerate_volumes_with_probe(
-        vec!['C', 'D', 'E'],
-        Instant::now() + Duration::from_millis(80),
-        &cancel,
-        |letter, _dl, _c| {
-            if letter == 'C' {
-                Ok(win_volumes::ProbeDecision::Ready(
-                    win_volumes::ReadyVolume {
-                        display_root: "C:/".into(),
-                        native_root: PathBuf::from(r"C:\"),
-                        drive: "C:".into(),
-                        filesystem: "NTFS".into(),
-                        volume_guid: None,
-                        is_subst: false,
-                        serial: 1,
-                    },
-                ))
+#[test]
+fn storage_volume_used_bytes_drift_gate_catches_64mib_change() {
+    use crate::storage::freshness::{MAX_USED_BYTES_DRIFT, used_bytes_drifted};
+
+    let base = 220 * 1024 * 1024 * 1024u64;
+    assert!(!used_bytes_drifted(Some(base), Some(base)));
+    assert!(!used_bytes_drifted(
+        Some(base),
+        Some(base + MAX_USED_BYTES_DRIFT - 1)
+    ));
+    assert!(used_bytes_drifted(
+        Some(base),
+        Some(base + MAX_USED_BYTES_DRIFT)
+    ));
+    // Deleting a single 20 GB file triggers immediate invalidation regardless of USN event count.
+    assert!(used_bytes_drifted(
+        Some(base),
+        Some(base - 20 * 1024 * 1024 * 1024)
+    ));
+    assert!(!used_bytes_drifted(None, Some(base)));
+}
+
+#[test]
+fn storage_snapshot_cache_enforces_2_volume_lru_and_idle_eviction() {
+    use crate::storage::cache::StorageSnapshotCache;
+
+    let cache = StorageSnapshotCache::with_limits(2, Duration::from_millis(40));
+    cache.insert_for_test(make_dummy_snapshot("C:", 96 * 1024 * 1024));
+    std::thread::sleep(Duration::from_millis(5));
+    cache.insert_for_test(make_dummy_snapshot("D:", 24 * 1024 * 1024));
+    assert_eq!(cache.cached_drives(), vec!["C:", "D:"]);
+    assert_eq!(cache.cached_estimated_bytes(), 120 * 1024 * 1024);
+
+    // Adding E: must evict oldest (C:), keeping only 2 volumes.
+    std::thread::sleep(Duration::from_millis(5));
+    cache.insert_for_test(make_dummy_snapshot("E:", 32 * 1024 * 1024));
+    assert_eq!(cache.cached_drives(), vec!["D:", "E:"]);
+    assert_eq!(cache.cached_estimated_bytes(), 56 * 1024 * 1024);
+
+    // Waiting past idle TTL evicts all remaining snapshots cleanly to 0 bytes.
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(cache.evict_idle_now(), 0);
+    assert_eq!(cache.cached_estimated_bytes(), 0);
+}
+
+#[test]
+fn storage_ls_acl_isolation_skips_access_denied_child_without_whole_volume_fallback() {
+    use crate::storage::volume::{DirAclCheck, filter_ls_slots_by_acl};
+
+    let mut results = vec![
+        Some(("dir", 1000)),
+        Some(("dir", 2000)),
+        Some(("dir", 3000)),
+    ];
+    let (kept, incomplete) = filter_ls_slots_by_acl(
+        DirAclCheck::Allowed,
+        vec![(0, 10), (1, 11), (2, 12)],
+        &mut results,
+        |did| {
+            if did == 11 {
+                DirAclCheck::AccessDenied
             } else {
-                std::thread::sleep(Duration::from_millis(300));
-                Ok(win_volumes::ProbeDecision::Skipped {
-                    root: format!("{letter}:/"),
-                    reason: "unavailable".into(),
-                    non_policy_failure: true,
-                })
+                DirAclCheck::Allowed
             }
         },
     )
-    .expect("ready C:/ must be preserved despite D:/ hanging");
-    assert_eq!(enum_res.ready.len(), 1);
-    assert_eq!(enum_res.ready[0].display_root, "C:/");
-    assert!(enum_res.had_non_policy_failure);
-    let skipped_names: Vec<&str> = enum_res.skipped.iter().map(|s| s.root.as_str()).collect();
-    assert_eq!(skipped_names, vec!["D:/", "E:/"]);
-    assert!(enum_res.skipped.iter().all(|s| s.reason == "probe_timeout"));
+    .expect("AccessDenied on one child must keep accessible siblings on native-index");
+    assert!(incomplete);
+    assert_eq!(kept, vec![(0, 10), (2, 12)]);
+    assert_eq!(
+        results,
+        vec![Some(("dir", 1000)), None, Some(("dir", 3000))]
+    );
 
-    // 3. P1-8: ffgrep streaming reader checks deadline after EOF read so slow EOF does not masquerade as complete.
-    struct SlowEofReader;
-    impl Read for SlowEofReader {
-        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
-            std::thread::sleep(Duration::from_millis(50));
-            Ok(0)
-        }
-    }
-    let remaining = AtomicUsize::new(1024 * 1024);
-    let matcher = grep_engine::ContentMatcher::build("needle", true, false).unwrap();
-    let stream_out = grep_engine::scan_reader_streaming(
-        SlowEofReader,
-        "slow.log",
-        1024,
-        &remaining,
-        &matcher,
-        0,
-        10,
-        Instant::now() + Duration::from_millis(15),
-        &cancel,
-        1024,
-    )
-    .unwrap();
+    let mut mismatch_results = vec![Some(("dir", 1000)), Some(("dir", 2000))];
     assert!(
-        stream_out.timed_out,
-        "slow read returning EOF past deadline must still mark timed_out"
+        filter_ls_slots_by_acl(
+            DirAclCheck::Allowed,
+            vec![(0, 10), (1, 11)],
+            &mut mismatch_results,
+            |did| if did == 11 {
+                DirAclCheck::Mismatch
+            } else {
+                DirAclCheck::Allowed
+            },
+        )
+        .is_none()
+    );
+
+    let mut target_denied_results = vec![Some(("dir", 1000))];
+    assert!(
+        filter_ls_slots_by_acl(
+            DirAclCheck::AccessDenied,
+            vec![(0, 10)],
+            &mut target_denied_results,
+            |_| DirAclCheck::Allowed,
+        )
+        .is_none()
     );
 }

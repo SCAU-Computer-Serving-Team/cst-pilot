@@ -1,73 +1,59 @@
-# `ls` 与 `disk` 存储诊断重构优化
+# `ls` 与 `disk` 存储诊断引擎设计
 
-本文记录阶段 9.3 阶段 1 中 `ls` 与 `disk` 存储诊断工具的底层重构背景、架构决策与实测对比。架构决策见 [ADR-014](../ADR.md#adr-014移除-wiztree存储诊断改用纯-rust-mft-与-win32-ioctl)，工程实施清单见 [9.3.optimization.md](../rust/plan/9.3.optimization.md)。
+本文记录 `ls` 与 `disk` 存储诊断工具的统一架构、数据契约与实测性能。架构决策见 [ADR-014](../ADR.md#adr-014移除-wiztree存储诊断改用纯-rust-mft-与-win32-ioctl) 与 [ADR-034](../ADR.md#adr-034统一存储诊断与文件检索引擎改用单遍流式不可变快照)。
 
-## 一、背景
+## 一、架构分层
 
-重构前，`ls` 与 `disk` 在许可合规、便携介质安全、采集延迟和统计口径四方面存在瓶颈：
+`ls`、`disk(usage)` 与 `fffind` 共用 `crates/cst-kit/src/storage/` 统一只读存储引擎，全链路纯 Rust 实现，零临时文件落盘，适配只读介质。
 
-1. **第三方商用许可与体积负担**：随包分发的 `wiztree/` 目录共占 `18.83 MiB`（`WizTree64.exe` `10.46 MB`、`WizTree.exe` `7.02 MB`、61 个语言包 `1.34 MB`）。官方分发许可规定免费版仅限个人使用，随应用对外分发须年付 US$1,200 商业订阅。
-2. **临时文件写盘与解析低效**：每次全盘扫描先向 `.state/tmp/wiztree/` 写入 `3.1–40.8 MB` 临时 CSV（整盘可达数百 MB），在只读或写保护 U 盘上直接失败。旧解析器每行重建 `csv::ReaderBuilder`，解析 `WinSxS` 的 `40.8 MB` CSV 耗时 `5,177 ms`；旧缓存以 `HashMap<String, u64>` 存储全大写路径，百万目录易触发 `128 MiB` 内存上限。
-3. **单线程遍历耗时高且口径失真**：旧 `walk.rs` 单线程逐项调用 `read_dir` 与 `symlink_metadata`，扫描 `C:\Program Files` 需 `9.44 s`，扫描 `C:\Windows\WinSxS` 耗时 `30.04 s` 并逼近 30 秒截断。同时缺少硬链接去重与 OneDrive 云占位识别，容易造成空间虚高或触发云文件下载。
-4. **WMI 通道覆盖不足与延迟高**：`disk` 通过 WMI 查询盘符映射耗时 `96.43 ms`；`disk(health)` 组合查询 `MSFT_PhysicalDisk` 与逐盘 SMART WQL 耗时 `186.54 ms`，且普通权限下返回 0 行健康指标。
+```mermaid
+flowchart TD
+    LS["ls（直接子项枚举 + 单子目录 ACL 隔离）"] --> GATE["freshness 门控<br/>GetDiskFreeSpaceExW 27us + 只读 USN 探测"]
+    USAGE["disk(usage)（整卷/子树 TopN · 扩展名 · 陈旧文件）"] --> GATE
+    FIND["fffind（全盘/目录检索 + PathGuard 活体验证）"] --> GATE
+    GATE --> CACHE["cache 单飞缓存<br/>2 卷 LRU · 180s 空闲回收 · 零嵌套锁"]
+    CACHE --> SNAP["mft_snapshot 单遍流式构建<br/>R<=6M: FullFileSnapshot<br/>6M<R<=20M: DirSummarySnapshot"]
+    LS -.->|"结构化 MftFallbackReason 回退"| WALK["walk 标准 Win32 并行遍历<br/>CreateFileW + FileIdBothDirectoryInfo"]
+    USAGE -.->|"结构化 MftFallbackReason 回退"| WALK
+    FIND -.->|"结构化 MftFallbackReason 回退"| WALK
+```
 
-## 二、决策
+## 二、核心机制
 
-全仓移除 `WizTree` 调用与打包产物，改用纯 Rust 与 Windows 原生系统接口分层实现：
+1. **单遍流式不可变快照（`ntfs-ng = "=0.1.2"`）**：管理员权限下的本地 NTFS 卷（未设 `CST_DISABLE_MFT=1`）通过 `ntfs-ng::Scan` 有界窗口（`window(16)`）单遍流式解析 `$MFT`，合并 `$ATTRIBUTE_LIST` 扩展记录并过滤 DOS 8.3 短名别名。单边文件主名称直接内联进 `FlatFileNode`（24 B），目录存入 `FlatDirNode`（32 B），云占位本地占用写入独立侧表，目录查找使用 `FastU64Hasher`。快照通过 `Arc<VolumeSnapshot>` 原子发布，查询全程无锁并发。
+2. **双档自适应容量**：
+   - `R <= 6,000,000`：构建 `FullFileSnapshot`，同时服务 `ls`、`disk(usage)` 与 `fffind`。
+   - `6,000,000 < R <= 20,000,000`：自动降档为 `DirSummarySnapshot`，流式累加目录字节与在线 Top-100 大文件/扩展名/陈旧文件统计，不保留全量文件表；`fffind` 对该卷直接走并行遍历。
+   - `R > 20,000,000`：直接以结构化原因回退并行遍历。
+3. **三重正交失效门控与 2 卷 LRU**：访问缓存前校验卷身份（卷序列号与设备路径），并检查三项失效条件：
+   - 卷已用空间变化 `|used_now - used_at_build| >= 64 MiB`（`GetDiskFreeSpaceExW` 单次 P50 `26.8 µs`），保障整卷未重建时净误差严格小于 `64 MiB`。
+   - 只读探测 USN 变更条数 `>= 5,000` 或日志换代/溢出。
+   - 距构建超过 `120 s` TTL。
+   触发任一条件即淘汰旧 `Arc` 并整卷重建。缓存上限 2 卷 LRU，空闲 `180 s` 自动回收。
+4. **单条目容错与单子目录 ACL 隔离**：缺失未命名 `$DATA` 或孤儿父引用的单条 MFT 记录安全记 `0` 字节并累计入 `SnapshotQuality`，仅在卷级元数据损坏（损坏率 `> 1%` 或缺根目录 record 5）时回退遍历。`ls` 对每个直接子目录执行轻量权限核验，单个 `ERROR_ACCESS_DENIED` 子目录（如 `C:\System Volume Information`、`C:\Windows\CSC`）仅隐去自身大小并标 `incomplete = true`，其余可读子项保持 `native-index`。
+5. **标准 Win32 并行遍历回退**：非提权、非 NTFS、UNC、冷普通子目录及 `$MFT` 回退路径统一走 `CreateFileW` + `FileIdBothDirectoryInfo` 8 线程有界遍历（不支持时回退 `FindFirstFileExW`）。受外层 215 秒超时与 `CancelSynchronousIo` 取消控制，完成确定性硬链接去重并跳过云占位目录与符号链接。
+6. **`disk` 原生存储 IOCTL 分层回退**：`space` 使用线程错误模式守卫、`GetDriveTypeW` 与远程卷 2 秒超时隔离；`info` 优先调用 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 与 SetupAPI；`health` 核验物理盘序列号后直读 NVMe Log `0x02` 与只读 ATA SMART，受限控制器回退单次批量 WMI `MSFT_StorageReliabilityCounter`。输出字段对齐 [API.md](../tools/API.md)。
 
-1. **移除 `WizTree` 并保留发布防线**：清理 Rust 工作区、Web 测试、`launcher.ps1`、`pack/` 与过渡扩展中的全部 `WizTree` 逻辑。`cst-updater` 与 `pack/release-checks.mjs` 保留对退役路径 `wiztree/`、`app/tools/wiztree/` 的发布拒收校验，以及旧版安装原位升级清退和失败回滚保障。
-2. **纯 Rust `$MFT` 整盘直读（`ntfs-ng = "=0.1.2"`）**：管理员权限下的本地 NTFS 根目录默认启用 `$MFT` 直读（设置 `CST_DISABLE_MFT=1` 可关闭）。通过自定义投影采集 `Summary` 校验完整性，遇损坏、未映射记录或超 `512 MiB` 工作集即拒绝发布并自动回退目录遍历。合法快照复用 `DirectoryIndex` 写入进程内 `VolumeIndex` 缓存（120 秒有效，上限 4 卷 / `128 MiB`，按卷序列号与挂载信息防换盘串用），暂不接入 USN Journal 以避免修改系统日志。
-3. **无条目上限的并行 Win32 目录遍历**：子目录、普通权限、非 NTFS 卷、UNC 路径与 `$MFT` 失败回退统一走 `FileIdBothDirectoryInfo` 并行遍历（不支持时回退 `FindFirstFileExW`）。生产路径取消人为条目数与 30 秒内层截断，统一受外层 215 秒超时与 `CancelSynchronousIo` 取消控制。全局最多 8 个工作线程（单次最多 6 个），在单次系统调用中同时取得逻辑大小、分配量、重解析标签与 `FileId`，完成跨目录确定性硬链接去重并跳过云占位目录与符号链接。
-4. **`disk` 原生存储 IOCTL 分层回退**：`space` 使用线程错误模式守卫、`GetDriveTypeW` 与远程卷 2 秒短超时隔离；`info` 优先调用变长 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`（全量校验 extent）与 SetupAPI；`health` 在核验物理盘序列号后直读 NVMe Log `0x02` 与只读 ATA SMART，受限控制器回退单次批量 WMI `MSFT_StorageReliabilityCounter`。输出字段保持对齐 [API.md](../tools/API.md)。
+## 三、实测基准
 
-## 三、实测数据与结论
+测试主机为 16 逻辑核 / 31.79 GiB RAM Windows 11，配备 2 块 1 TB 512e NVMe SSD（5 个 NTFS 分区，`C:` 213 万记录 / 165 万文件）。
 
-### 3.1 测试环境
+### 3.1 独立进程快照内存与构建耗时（Release）
 
-- **测试日期**：`2026-11-24`（全仓清理与文档收口 `2026-11-25`）。
-- **主机配置**：16 逻辑核 Windows 11 主机，2 块 1 TB 512e NVMe SSD（`Samsung SSD 970 EVO 1TB`、`WD Blue SN580 1TB`），5 个未加密 NTFS 分区（`C:`–`G:`）。
-- **测试口径**：Release 构建，目录遍历预热 OS 缓存后取 3 轮中位数，`disk` 接口取 20 轮端到端 P95。
+| 记录规模 `R` | 快照档位 | 终态常驻内存 | 构建峰值 Commit | 构建耗时 | 吞吐 |
+|---:|---|---:|---:|---:|---:|
+| 1M | `FullFileSnapshot` | `48.9 MiB` | `90.4 MiB` | `312 ms` | `3.21M rec/s` |
+| 2M（典型系统盘） | `FullFileSnapshot` | `96.7 MiB` | `145.8 MiB` | `613 ms` | `3.26M rec/s` |
+| 4M（重度开发盘） | `FullFileSnapshot` | `191.6 MiB` | `259.6 MiB` | `1,422 ms` | `2.81M rec/s` |
+| 8M（4TB 常规盘） | `DirSummarySnapshot` | `85.5 MiB` | `166.8 MiB` | `2,252 ms` | `3.55M rec/s` |
+| 16M（4TB 极端盘） | `DirSummarySnapshot` | `170.6 MiB` | `293.0 MiB` | `4,488 ms` | `3.56M rec/s` |
 
-### 3.2 目录遍历前后对比（`ls` / `disk(usage)`）
+### 3.2 并发查询、缓存轮换与 Win32 遍历
 
-| 测试目录与规模 | 优化前单线程 `walk.rs` | 优化前 `WizTree64`（`/admin=0` + CSV） | 8 线程 `HandleIdBoth` 原型 | 生产 Release `native-walk` | 说明 |
-|---|---:|---:|---:|---:|---|
-| `crates/`（87 目录 / 506 文件） | `86.0 ms`（冷） | `3,246.9 ms` | `8.7 ms`（`9.9×`） | — | 较非提权 `WizTree64` 快 `373×` |
-| `C:\Windows\System32`（1,560 目录 / 23,996 文件） | `1,770.8 ms`（冷 `7,430 ms`） | `1,995.2 ms`（含 `3.1 MB` CSV） | `44.0 ms`（`40.3×`） | `167.6 ms`（`10.6×`） | 原型去重 318 条硬链接 |
-| `C:\Program Files`（8,302 目录 / 83,787 文件） | `9,443.1 ms`（冷 `19,420 ms`） | `4,913.8 ms`（含 `11.9 MB` CSV） | `316.2 ms`（`29.9×`） | `393.4 ms`（`24.0×`） | 达成 `≤ 500 ms` 目标，完整输出四类排行 |
-| `C:\Windows\WinSxS`（107,223 目录 / 132,998 文件） | `30,036.9 ms`（触及 30 秒截断） | `21,283.5 ms`（含 `40.8 MB` CSV） | `4,534.5 ms`（`6.6×`） | `12.37 s`（`2.4×`） | 完整扫完 24 万项无截断；原型去重 14,298 条硬链接（`17.72 -> 16.35 GiB`） |
-
-4 槽并发取消实测：触发取消后 `32.1 ms` 退出，紧邻的 `disk(space)` 在 `4.3 ms` 内恢复响应。
-
-### 3.3 纯 Rust `$MFT` 引擎与热 `ls` 实测（`ntfs-ng v0.1.2`）
-
-合成 8 线程解析压测：50 万记录（`488.3 MiB`）总耗时 `99.0–118.0 ms`（`424–505` 万记录/秒）；100 万记录（`976.6 MiB`）总耗时 `317.9–338.6 ms`（`295–315` 万记录/秒）。
-
-管理员提权真实 NVMe 分区实测：
-
-| 指标项 | 实测对象与规模 | 实测结果 | 备注 |
-|---|---|---|---|
-| `C:\` 冷扫（`native-mft`） | `2,123,652` 记录 / `1,647,375` 文件 / `214.80 GB` | `4.61–5.91 s` | 估算缓存 `58.26 MiB`，进程 Working Set `8.6 -> 97.5 MiB`，全周期峰值 `411.86 MiB`（Commit `444.33 MiB`） |
-| 热 `ls`（`native-index`） | `C:\` / `C:\Windows` / `C:\Program Files` | `2.2–22.5 ms` | 全部命中卷缓存；`Program Files` 统计 `35.76 GB`，与提权 `walk` `35.8 GB` 一致 |
-| `D:\` 取消与复扫恢复 | `418,508` 记录 / `355,687` 文件 / `174.70 GB` | 取消 `31.3 ms`，紧邻复扫 `1,333.3 ms` | 估算缓存 `7.98 MiB`，双卷常驻 Working Set `107.3 MiB` |
-
-### 3.4 `disk` 原生 IOCTL 前后对比
-
-| 能力项 | 优化前（WMI） | 优化后（Win32 IOCTL，Release 20 轮 P95） | 变化说明 |
-|---|---:|---:|---|
-| `disk(space)`（5 卷） | `1.27 ms` | `0.6 ms` | 叠加 `GetDriveTypeW` 与防弹窗守卫 |
-| 盘符 → 物理盘映射 | `96.43 ms` | `0.19 ms`（隔离原型） | 提速 `499×`，替代正则解析 |
-| `disk(health)`（2 块 NVMe） | `186.54 ms`（普通权限 0 行） | 非提权 `6.9 ms` / 提权 `10.2 ms` | 提速 `20×` 以上，普通权限直出 2 块盘 6 项核心健康字段 |
-| `disk(info, C:)` / `disk(all, C:)` | — | `151.0 ms` / `118.7 ms` | Storage WMI `MSFT_PhysicalDisk` 在本机约 `84–151 ms` |
-
-### 3.5 发行包体积与零落盘对比
-
-| 指标 | 优化前 | 优化后（`xtask dist --profile release`） |
+| 测试项 | 规模与条件 | 实测结果 |
 |---|---|---|
-| 随包 `WizTree` 体积 | `18.83 MiB`（双架构可执行文件 + 61 语言包） | `0` 文件与目录，新增纯文本 `ntfs-ng` MIT 许可证 |
-| 整包产物规模 | 含 `WizTree` 与临时目录 | 42 文件，解包 `105.76 MiB` / ZIP `43.14 MiB` |
-| 扫描磁盘写入 | 每次写入 `3.1–40.8 MB` 以上临时 CSV | 零临时文件落盘，适配只读介质 |
-
-### 3.6 结论与待补验证边界
-
-本次重构消除了 `WizTree` 分发许可风险与临时文件写盘，将主流目录遍历压缩至百毫秒级，并在普通权限下打通 NVMe 健康度直读。本机环境为双 512e NVMe 未加密卷，4Kn 原生扇区盘、BitLocker 加密与锁定两态、SATA/USB-SAT/RST 控制器、真实断连 UNC 与热拔插换盘纳入阶段 `1E` 实机验收（见 [TASKS.md](../TASKS.md#阶段-93-分阶段执行清单)）。
+| 8 线程无锁并发混合查询 | 200 万记录快照上并发执行 40 次 `ls` + 40 次 `disk(usage)` + 40 次 `fffind` | 总耗时 `364.2 ms`；`ls` P50 `10.5 µs`，`usage` P50 `14.26 ms`，`fffind` P50 `36.94 ms`；零额外堆增长 |
+| 4 卷轮换与空闲回收 | 依次构建 `2.0M -> 0.5M -> 0.7M -> 1.5M`，2 卷 LRU 上限 | 历史峰值锁定 `158.3 MiB`，空闲回收后降至 `4.2 MiB` |
+| `GetDiskFreeSpaceExW` 体积门控 | 10,000 次真实 `C:\` 调用 | P50 `26.8 µs` / P95 `86.6 µs` |
+| 标准 Win32 8 线程遍历 | `crates/`、`System32`（2.4 万文件）、`Program Files`（8.4 万文件） | `2.24 ms` / `25.76 ms` / `190.93 ms` |
+| `disk` 原生 IOCTL（20 轮 P95） | `disk(space)` 5 卷 / `disk(health)` 2 块 NVMe | `0.6 ms` / 非提权 `6.9 ms`（提权 `10.2 ms`） |

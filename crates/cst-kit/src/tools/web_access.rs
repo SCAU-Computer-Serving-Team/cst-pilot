@@ -1106,11 +1106,12 @@ impl WebAccess {
             let mut failed_reasons: Vec<String> = Vec::new();
             let mut first_result: Option<(WebSearchProvider, Vec<Result<ParsedSearch, String>>)> =
                 None;
-            let mut resolved: Option<(
+            type ResolvedBatch = (
                 WebSearchProvider,
                 Option<String>,
                 Vec<Result<ParsedSearch, String>>,
-            )> = None;
+            );
+            let mut resolved: Option<ResolvedBatch> = None;
 
             for &provider in &candidates {
                 let batch = self

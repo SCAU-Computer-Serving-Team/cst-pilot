@@ -3,7 +3,6 @@ pub mod driver;
 pub mod eventlog;
 pub mod hardware;
 pub mod ls;
-pub mod mft;
 pub mod native_job;
 pub mod result;
 pub mod scan;

@@ -2556,7 +2556,9 @@ impl ProvidersTabView {
             .auth_providers
             .as_ref()
             .and_then(|list| list.iter().find(|p| p.id == provider));
-        let endpoint_mode = entry.and_then(|p| p.endpoint_mode.as_deref()).unwrap_or("single");
+        let endpoint_mode = entry
+            .and_then(|p| p.endpoint_mode.as_deref())
+            .unwrap_or("single");
         let base_url = if endpoint_mode == "single" {
             let b = self.base_url_input.read(cx).value().trim().to_owned();
             (!b.is_empty()).then_some(b)
@@ -3706,8 +3708,8 @@ impl Render for ProvidersTabView {
             let has_stale_override = configured_base_url.is_some();
 
             // Build all interactive stops in exact top-to-bottom visual order: `(group_id, target)`.
-            let has_saved_api_key = is_configured
-                && prov_entry.and_then(|p| p.auth_type.as_deref()) != Some("oauth");
+            let has_saved_api_key =
+                is_configured && prov_entry.and_then(|p| p.auth_type.as_deref()) != Some("oauth");
             let mut detail_stops: Vec<(usize, DetailTarget)> = Vec::new();
             let mut next_group = 0usize;
             let mut push_group = |items: &[DetailTarget]| {

@@ -309,7 +309,9 @@ impl AuthRuntime {
             Some(k)
         } else if let Some(id) = pid {
             if origin_changed {
-                return fail("修改服务地址后不能复用已保存密钥，请先输入新 API 密钥再测试。".into());
+                return fail(
+                    "修改服务地址后不能复用已保存密钥，请先输入新 API 密钥再测试。".into(),
+                );
             }
             self.runtime
                 .resolve_request_api_key(id)
@@ -327,7 +329,12 @@ impl AuthRuntime {
         };
 
         if pid == Some("cstoa") && !origin_changed {
-            return match self.catalog.client.validate_key(api_key.as_str(), cancel).await {
+            return match self
+                .catalog
+                .client
+                .validate_key(api_key.as_str(), cancel)
+                .await
+            {
                 Ok(()) => ok_res("连接成功。"),
                 Err(msg) => fail(msg),
             };

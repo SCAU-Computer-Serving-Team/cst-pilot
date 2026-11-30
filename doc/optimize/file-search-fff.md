@@ -1,22 +1,22 @@
 # `fffind` 与 `ffgrep` 参数、契约与引擎设计
 
-本文定义面向 Windows 客户机故障诊断的 `fffind` 与 `ffgrep` 独立工具接口、全电脑高速扫描架构、大模型侧完整 JSON 契约与实现验收标准。安全基线见 [ADR-018](../ADR.md#adr-018文件检索采用单次基线单句柄核验与无状态并行多编码引擎)，工具总览见 [tools/SPEC.md](../tools/SPEC.md) 与 [tools/API.md](../tools/API.md)。
+本文定义面向 Windows 客户机故障诊断的 `fffind` 与 `ffgrep` 独立工具接口、全电脑高速扫描架构、大模型侧完整 JSON 契约与实现验收标准。安全基线见 [ADR-018](../ADR.md#adr-018文件检索采用单次基线单句柄核验与无状态并行多编码引擎) 与 [ADR-034](../ADR.md#adr-034统一存储诊断与文件检索引擎改用单遍流式不可变快照)，工具总览见 [tools/SPEC.md](../tools/SPEC.md) 与 [tools/API.md](../tools/API.md)。
 
 ## 一、工具定位与设计目标
 
-`fffind` 定位为全电脑级路径与文件属性检索引擎，强制显式传入扫描范围（`path: "*"` 扫描全电脑，或传入盘符与目录子树），提权 NTFS 卷支持紧凑内存索引加 USN Journal 增量同步，其余场景走多盘并行 Win32 目录枚举。`ffgrep` 定位为指定路径下的多编码正文检索引擎，强制显式传入 `pattern` 与 `path`，支持文件包含过滤、时间过滤与单文件大日志流式扫描。
+`fffind` 定位为全电脑级路径与文件属性检索引擎，强制显式传入扫描范围（`path: "*"` 扫描全电脑，或传入盘符与目录子树），提权 NTFS 卷共用 `storage/` 统一不可变 `$MFT` 快照与只读 USN Overlay 加速，其余场景走多盘并行 Win32 目录枚举。`ffgrep` 定位为指定路径下的多编码正文检索引擎，强制显式传入 `pattern` 与 `path`，支持文件包含过滤、时间过滤与单文件大日志流式扫描。
 
 | 维度 | `fffind`（路径与属性检索） | `ffgrep`（文件内容检索） |
 |---|---|---|
 | 必填参数 | `path`（`"*"` 扫描本机全部就绪固定盘与可移动盘，或指定盘符/目录/文件） | `pattern`、`path`（目录或单个文件路径） |
 | 可选筛选项 | `pattern`、`kind`、`ext`、`exclude`、`maxDepth`、`modifiedWithinHours`、`minSizeMiB`、`maxSizeMiB`、`sortBy`、`caseSensitive`、`limit`、`timeoutSec` | `include`、`exclude`、`modifiedWithinHours`、`literal`、`caseSensitive`、`context`、`limit`、`timeoutSec` |
-| 执行引擎 | 阶段 1 落地受控多盘并行 Win32 `FileIdBothDirectoryInfo` 双梯队遍历；阶段 2 按独立安全与一致性门禁启用提权 NTFS 并发 `$MFT` 索引 + USN 增量同步（受 `CST_DISABLE_MFT=1` 统一熔断） | 目录模式并行遍历（单文件上限 `10 MiB`）；单文件模式解除 `10 MiB` 跳过限制，改为 `256 KiB` 持久化解码器分块流式扫描 |
-| 忽略与网络策略 | 关闭宿主 `.gitignore`/`.ignore`；固定跳过 `.git`、重解析目录与云占位目录；首版在触发 I/O 前拒绝 UNC 与网络映射盘 | 与 `fffind` 一致，额外跳过云占位文件与解码后含 NUL 的二进制文件 |
-| 截断与降级策略 | 取消 50 万条目上限；每卷在开始扫描时独立起算 `timeoutSec`（默认 30 秒，范围 1 至 180 秒），超时与超限保留已核验高分结果，按固定优先级输出 `truncatedReason`；仅覆盖或质量受损时置 `degraded: true` | 保留 `256 MiB` 读取预算与可配置 `timeoutSec`（默认 30 秒，范围 1 至 180 秒）；触及预算或超时保留已提交命中行并标 `truncatedReason` 与 `degraded: true` |
+| 执行引擎 | 提权本地 NTFS 卷在记录数 `<= 6,000,000` 时复用 `storage/` 不可变 `FullFileSnapshot` 与只读 `USN_RECORD_V2` Overlay（受 `CST_DISABLE_MFT=1` 统一熔断）；其余卷走多盘并行 Win32 `FileIdBothDirectoryInfo` 双梯队遍历 | 目录模式并行遍历（单文件上限 `10 MiB`）；单文件模式解除 `10 MiB` 跳过限制，改为 `256 KiB` 持久化解码器分块流式扫描 |
+| 忽略与网络策略 | 关闭宿主 `.gitignore`/`.ignore`；固定跳过 `.git`、重解析目录与云占位目录；在触发 I/O 前拒绝 UNC 与网络映射盘 | 与 `fffind` 一致，额外跳过云占位文件与解码后含 NUL 的二进制文件 |
+| 截断与降级策略 | 取消条目上限；每卷在开始扫描时独立起算 `timeoutSec`（默认 30 秒，范围 1 至 180 秒），超时与超限保留已核验高分结果，按固定优先级输出 `truncatedReason`；仅覆盖或质量受损时置 `degraded: true` | 保留 `256 MiB` 读取预算与可配置 `timeoutSec`（默认 30 秒，范围 1 至 180 秒）；触及预算或超时保留已提交命中行并标 `truncatedReason` 与 `degraded: true` |
 
 ## 二、`fffind` 全电脑扫描架构与健壮性设计
 
-`fffind` 采用纯 Rust 内存扁平索引与原生 Win32 目录枚举双模架构，不引入外部二进制，不向磁盘写入索引文件。为保证线上稳定性，新契约与受控 Win32 并行遍历先行交付，`$MFT + USN` 内存索引按独立一致性与授权门禁启用。
+`fffind` 与 `ls`、`disk(usage)` 共用 `crates/cst-kit/src/storage/` 纯 Rust 只读引擎，零磁盘临时文件。
 
 ```mermaid
 flowchart TD
@@ -25,43 +25,44 @@ flowchart TD
     Scope -- "否" --> SingleVol["校验显式根(不跟随重解析点/拒 UNC)"]
     EnumVol --> PerVol["按卷并发调度(全局线程与队列预算)"]
     SingleVol --> PerVol
-    PerVol --> Gate{"提权 + 本地 NTFS + 启用 USN<br/>且未设 CST_DISABLE_MFT=1?"}
-    Gate -- "是" --> CacheHit{"不可变 Arc 代际命中<br/>且卷身份与日志代际一致?"}
-    CacheHit -- "否" --> ColdMft["1. 绑定卷句柄先读 (JournalId, U0)<br/>2. ntfs-ng 并发扫 $MFT 建对象与名称边<br/>3. 读 U1 重放 [U0, U1) 并原子发布"]
-    CacheHit -- "是" --> UsnSync["FSCTL_READ_USN_JOURNAL(V2) 增量同步<br/>子树移动失效剪枝缓存 / 溢出则重建"]
-    ColdMft --> QueryMem["不可变索引过滤并按全序筛选入榜候选"]
-    UsnSync --> QueryMem
+    PerVol --> Gate{"提权 + 本地 NTFS<br/>且未设 CST_DISABLE_MFT=1?"}
+    Gate -- "是" --> CacheHit{"FullFileSnapshot 命中<br/>卷身份一致且 ΔUsed < 64 MiB?"}
+    CacheHit -- "否" --> ColdMft["单遍流式扫 $MFT(window=16)<br/>记录 usn_anchor 与 used_at_build<br/>R<=6M 发布 FullFileSnapshot"]
+    CacheHit -- "是" --> UsnOverlay["只读拉取 [usn_anchor, now] USN_RECORD_V2<br/>k<=5000 提取新建/改名候选 Overlay<br/>k>5000 或日志换代则整卷重建"]
+    ColdMft --> QueryMem["无锁线性扫描快照 + Overlay 候选"]
+    UsnOverlay --> QueryMem
     Gate -- "否" --> WinWalk["多盘并行 Win32 FileIdBothDirectoryInfo<br/>单互斥量保护 high(BFS)/low(LIFO)/active/stop"]
-    QueryMem --> Guard["可能入榜候选逐条搜索守卫单句柄核验<br/>核对卷/身份/根边界/属性后占堆槽"]
+    QueryMem --> Guard["可能入榜候选逐条 PathGuard 单句柄核验<br/>核对卷/身份/根边界/属性后占堆槽"]
     WinWalk --> Guard
     Guard --> Out["整条裁剪 50 KiB 并同步输出 structured_content"]
 ```
 
-### 2.1 对象与名称边分离的紧凑内存索引 `VolumeFileIndex`
+### 2.1 单遍流式不可变快照 `FullFileSnapshot`
 
-NTFS 文件引用包含 48 位记录号与 16 位序列号，且硬链接文件同时挂载在多个父目录中。每卷索引采用不可变 `Arc<VolumeFileIndex>` 代际，并将对象元数据与目录名称边分离存储，消除槽位复用错配与硬链接漏检。
+每卷快照构建完成后以 `Arc<VolumeSnapshot>` 原子发布，全程只读无写锁。97% 单边文件的主名称直接内联进 `FlatFileNode`，仅 3% 多硬链接额外边写入 `extra_links`，兼顾高密度与顺序扫描缓存局部性。
 
-| 结构成员 | 布局与设计要点 | 100 万对象估算 | 200 万对象估算 | 职责 |
+| 结构成员 | 布局与设计要点 | 100 万记录实测 | 200 万记录实测 | 职责 |
 |---|---|---:|---:|---|
-| `objects: Vec<ObjectNode>` | `file_ref: u64`（含 48 位记录号与 16 位序列号）、`size_bytes: u64`、`mtime_secs: i64`、`flags: u16`、`edge_count: u16`、`first_edge: u32`（32 B） | `30.5 MiB` | `61.0 MiB` | 按完整 64 位引用存放对象逻辑字节、修改时间与属性位（目录、重解析、云占位、元数据待补查、墓碑） |
-| `edges: Vec<NameEdge>` | `parent_ref: u64`、`obj_idx: u32`、`name_offset: u32`、`name_len: u16`、`namespace: u8`、`flags: u8`（20 B，对齐 24 B） | `22.9 MiB` | `45.8 MiB` | 保留全部真实硬链接，单独去除明确 DOS 8.3 短名别名，记录原生 UTF-16/WTF-8 名称以便精确复核 |
-| `name_arena: Vec<u8>` | 连续字节池（均值按 `16 B` 计） | `15.3 MiB` | `30.5 MiB` | 集中存放原始名称字节，零零散堆分配 |
-| `ref_to_obj` 稀疏映射 | 键为完整 64 位 `FileReference`、值为经校验内部槽位 `u32` | `12.0 MiB` | `24.0 MiB` | 供 USN 按完整引用 `O(1)` 定位，避免稀疏高槽号数组膨胀与槽位复用误命中 |
-| **合计估算** | 含对象、名称边、名称池与稀疏映射 | **`80–85 MiB`** | **`160–170 MiB`** | 纯进程堆内存，零磁盘写入 |
+| `files: Vec<FlatFileNode>` | `size_bytes: u64`、`parent_dir: u32`、`name_off: u32`、`mtime_secs: u32`、`name_len: u16`、`flags: u16`（24 B） | `17.7 MiB` | `35.5 MiB` | 存文件逻辑大小、主父目录、修改时间与标记位 |
+| `dirs: Vec<FlatDirNode>` | `file_ref: u64`、`subtree_bytes: u64`、`parent_dir: u32`、`name_off: u32`、`name_len: u16`、`depth: u16`、`flags: u16`（32 B） | `3.8 MiB` | `7.6 MiB` | 存目录树结构、预聚合子树字节与深度 |
+| `extra_links: Vec<FlatExtraLink>` | `file_idx: u32`、`parent_dir: u32`、`name_off: u32`、`name_len: u16`、`flags: u16`（16 B） | `0.4 MiB` | `0.7 MiB` | 仅存硬链接的额外名称边，零漏检 |
+| `name_arena: Vec<u8>` | 连续 UTF-8 名称字节池 | `19.4 MiB` | `38.8 MiB` | 集中存放过滤 DOS 别名后的名称字节 |
+| `ref_to_dir`（`FastU64Map`） | 仅映射目录 `file_ref -> dir_idx` | `2.0 MiB` | `4.0 MiB` | 快速定位子树根与 USN 父目录 |
+| **合计（含对齐与侧表）** | `cloud_local_bytes` 独立侧表存云占位本地大小 | **`48.9 MiB`** | **`96.7 MiB`** | 构建峰值仅 `145.8 MiB`（2M 卷） |
 
-内存预算、并发单飞与生命周期规则如下：
+缓存与生命周期规则如下：
 
-1. **进程级统一内存账本与按需淘汰**：进程级磁盘与搜索缓存合计上限 `384 MiB`（既有存储 `VolumeIndex` 快照上限 `128 MiB`，搜索索引池上限 `256 MiB`，单卷记录上限 `4,000,000` 条）。预算计入实际分配容量、构建临时内存与仍被在途读者持有的旧代际。冷建或增量同步预留内存遇到剩余额度不足时，优先按访问时间 LRU 淘汰未被活跃读者持有的空闲缓存卷，保障多盘顺序冷建顺利通过 `$MFT` 路径，同时保持在途读者的不可变快照不受影响。
-2. **服务级空闲回收**：按实际查询访问时间维护 `180 s` 空闲 TTL，由服务级定时清理任务统一卸载超时卷的 `Arc` 引用；验收以缓存持有字节量归零为准，不强求操作系统立即收回进程 RSS。
-3. **单飞构建、有界槽位排队与锁外启动**：冷建与 USN 刷新按 `(drive, VolumeIdentity)` 合并订阅（复用 `VolumeIndex` 引用计数单飞模式，最后一位调用方取消时才中止底层构建）。在状态锁内登记 `Flight`，在锁外调用可失败的 `std::thread::Builder::spawn` 启动构建线程并核验卷身份，防止启动失败、慢盘阻塞或 panic 锁死状态机；通过 RAII 终态守卫保证启动失败或 panic 立即发布终态并唤醒全部订阅者。并发冷建槽位上限为 2，超额卷在槽位条件变量队列中等待并响应取消信号；排队等待独立受 `min(2 × timeoutSec, 180)` 秒上限保护（避免慢盘卡死后续卷），且不扣减单卷扫描预算；同一卷的 USN 刷新、冷建与目录回退累计共享该卷剩余的 `timeoutSec` 预算。
-4. **不可变代际发布**：冷建与同步在锁外构造新不可变 `Arc<VolumeFileIndex>`，锁内短交换并核对卷身份、日志代际与已消费游标，禁止旧任务覆盖新代际，读者全程无锁读取。
+1. **2 卷 LRU 与双档降档**：缓存按访问时间维护上限 2 卷 LRU，淘汰时直接释放旧 `Arc`，在途并发读者不受影响。记录数超过 `6,000,000` 的卷自动降档为 `DirSummarySnapshot`（仅服务 `ls`/`disk(usage)`），`fffind` 直接走 Win32 并行遍历。
+2. **空闲回收**：按最后访问时间维护 `180 s` 空闲 TTL，清理任务卸载超时卷的 `Arc` 引用。
+3. **单飞构建与零嵌套锁**：冷建按 `(drive, VolumeIdentity)` 单飞合并，最后一位订阅者取消时才中止底层构建；线程启动与 `$MFT` I/O 全在锁外执行，RAII 终态守卫确保错误或 panic 立即唤醒等待者。单卷超时预算独立起算（默认 30 秒，范围 1 至 180 秒）。
 
-### 2.2 提权 NTFS 卷：USN 屏障冷建与增量同步
+### 2.2 只读 USN Overlay 与失效门控
 
-1. **防漏事件冷建屏障**：冷建前先绑定只读卷句柄（`\\?\Volume{...}`，实测管理员 `GENERIC_READ` 访问掩码），先调用 `FSCTL_QUERY_USN_JOURNAL` 读取 `(JournalId, U0)`，再经 `ntfs-ng` 扫描 `$MFT`（同时提取目录与文件的 `mtime`，不复用缺少目录时间的窄化存储投影），扫完后读取高水位 `U1`，重放 `[U0, U1)` 并按完整 64 位引用回查受影响对象，最后以 `(VolumeIdentity, JournalId, applied_cursor)` 原子发布。任一步骤失败（日志未启用、游标失效、日志重建、读不到高水位或补查超预算）则丢弃未发布代际并回退 Win32 遍历。
-2. **USN V2 增量同步与元数据补查**：仅处理 NTFS USN V2 记录，遇不支持版本（如 V3 128 位标识）直接回退遍历，禁止截断标识。读取返回的续读游标不得越过尚未应用的记录。由于 USN 记录不含 `sizeBytes` 与实际 `LastWriteTime`，数据修改、基本属性变更、关闭与硬链接事件仅标记对象元数据待补查，在查询命中或批量同步时按完整引用补查；未关闭写句柄不承诺最终大小与时间。硬链接变更或重命名缺半边时重读该对象完整名称集合。
-3. **树代际剪枝与防过期**：可达性、深度与剪枝状态绑定树代际 `tree_gen`。目录改名进出 `.git`、卷内移入 `.state/` 或变更为重解析/云占位目录时，失效受影响子树的路径、深度与剪枝缓存并在新代际重算（或查询时沿同代际父链判定）；孤儿、环或父序列不符的分支拒绝发布。
-4. **未启用 USN 卷策略**：全程不调用 `FSCTL_CREATE_USN_JOURNAL` 修改系统日志。未启用 USN 的卷首版直接走 Win32 并行遍历，不保留 60 秒静态旧快照，避免新建或删除文件被静默漏检。
+1. **永不原地修改快照**：构建快照前在卷句柄上读取初始 `(JournalId, usn_anchor)` 与 `GetDiskFreeSpaceExW` 已用字节 `used_at_build`，全链路不调用 `FSCTL_CREATE_USN_JOURNAL`。
+2. **三重失效与轻量 Overlay**：`fffind` 命中 `FullFileSnapshot` 时，先校验卷身份与 `ΔUsedBytes < 64 MiB`，再只读读取 `[usn_anchor, now]` 的 `USN_RECORD_V2` 记录：
+   - 变更条数 `k <= 5,000`：按 `CREATE | RENAME_NEW` 提取新增或改名候选，经 `pattern`/`ext` 预筛后与快照命中合并，统一送入 `PathGuard` 活体单句柄核验（已删、改名离开或超出范围的条目在 `PathGuard` 打开时自然剔除）。
+   - 变更条数 `k > 5,000`、遇 V3/不支持版本、日志换代或卷占用变化 `>= 64 MiB`：丢弃旧快照并重建新 `Arc`；未启用 USN 且快照超龄时直接走 Win32 遍历。
+3. **累积 `CLOSE` 掩码安全**：同一条 `USN_RECORD_V2` 同时携带 `RENAME_OLD | RENAME_NEW | CLOSE` 时只读提取目标路径候选交由 `PathGuard` 复核，无状态机失同步风险。
 
 ### 2.3 普通权限、非 NTFS 卷与并发终止模型
 

@@ -1,7 +1,5 @@
 mod grep_engine;
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) mod mft_index;
-mod walk_engine;
+pub(crate) mod walk_engine;
 mod win_volumes;
 
 use std::cmp::Ordering;
@@ -312,7 +310,7 @@ pub fn grep_files(
     Ok(model_val)
 }
 
-fn find_paths_with_details(
+pub fn find_paths_with_details(
     guard: &PathGuard,
     cwd: &Path,
     input: FffindInput,
@@ -446,51 +444,59 @@ fn find_paths_with_details(
 
     #[cfg(windows)]
     if let Some((drive, subtree_rel)) =
-        mft_index::split_windows_drive_and_subtree(&verified_root.canonical_path)
+        crate::storage::volume::split_windows_drive_and_subtree(&verified_root.canonical_path)
     {
-        if crate::diagnostics::volume::volume_identity(&drive)
+        if crate::storage::volume::query_volume_identity(&drive)
             .is_ok_and(|id| id.filesystem.eq_ignore_ascii_case("NTFS"))
         {
             single_root_mft_eligible = true;
         }
-        let mgr = mft_index::SearchIndexManager::global();
-        match mgr.get_or_build_windows(&drive, false, per_vol_budget, cancel)? {
-            mft_index::MftVolumeResult::Ready {
-                index: idx,
-                status,
-                deadline: vol_deadline,
-            } => {
-                let (mft_cands, mft_limit, mft_skipped, mft_timed_out) = idx.query(
+        let cache = crate::storage::cache::StorageSnapshotCache::global();
+        let vol_deadline = Instant::now() + per_vol_budget;
+        match cache.get_or_build_for_fffind(&drive, false, cancel, vol_deadline) {
+            Ok(acquired) => {
+                let status_str = acquired.status;
+                match crate::storage::fff_adapter::query_fffind(
+                    &acquired,
                     &session,
                     &verified_root,
                     subtree_rel.as_deref(),
                     &spec,
                     vol_deadline,
                     cancel,
-                )?;
-                candidates = mft_cands;
-                truncated_by_limit = mft_limit;
-                skipped = mft_skipped;
-                timed_out = mft_timed_out;
-                method = "mft-index";
-                let mut st_map = Map::new();
-                st_map.insert(
-                    format!("{drive}/"),
-                    json!(match status {
-                        mft_index::IndexBuildStatus::ColdBuilt => "cold-built",
-                        mft_index::IndexBuildStatus::UsnSynced => "usn-synced",
-                    }),
-                );
-                vol_index_status = Some(st_map);
-                handled_by_mft = true;
+                ) {
+                    Ok((mft_cands, mft_limit, mft_skipped, mft_timed_out)) => {
+                        candidates = mft_cands;
+                        truncated_by_limit = mft_limit;
+                        skipped = mft_skipped;
+                        timed_out = mft_timed_out;
+                        method = "mft-index";
+                        let mut st_map = Map::new();
+                        st_map.insert(format!("{drive}/"), json!(status_str));
+                        vol_index_status = Some(st_map);
+                        handled_by_mft = true;
+                    }
+                    Err(crate::storage::fff_adapter::MftQueryErr::DirOnlyFallback) => {
+                        walk_budget = vol_deadline.saturating_duration_since(Instant::now());
+                    }
+                    Err(crate::storage::fff_adapter::MftQueryErr::Cancelled) => {
+                        return Err("文件检索已取消。".into());
+                    }
+                }
             }
-            mft_index::MftVolumeResult::TimedOut => {
+            Err(crate::storage::MftFallbackReason::TimedOut) => {
+                if cancel.is_cancelled() {
+                    return Err("文件检索已取消。".into());
+                }
                 timed_out = true;
                 method = "mft-index";
                 handled_by_mft = true;
             }
-            mft_index::MftVolumeResult::Fallback { remaining_budget } => {
-                walk_budget = remaining_budget;
+            Err(_) => {
+                if cancel.is_cancelled() {
+                    return Err("文件检索已取消。".into());
+                }
+                walk_budget = vol_deadline.saturating_duration_since(Instant::now());
             }
         }
     }
@@ -628,7 +634,7 @@ fn run_whole_pc_find(
     let mut timed_out = false;
     let mut skipped_count = 0usize;
 
-    let mgr = mft_index::SearchIndexManager::global();
+    let cache = crate::storage::cache::StorageSnapshotCache::global();
     let mut mft_candidates_vols = Vec::new();
 
     for vol in enumeration.ready {
@@ -655,9 +661,7 @@ fn run_whole_pc_find(
         if is_ntfs_local {
             mft_eligible_roots.insert(vol.display_root.clone());
         }
-        if is_ntfs_local
-            && crate::diagnostics::mft::mft_enabled()
-            && cst_os::is_elevated().unwrap_or(false)
+        if is_ntfs_local && crate::storage::mft_enabled() && cst_os::is_elevated().unwrap_or(false)
         {
             mft_candidates_vols.push((vol, verified_root));
         } else {
@@ -670,8 +674,7 @@ fn run_whole_pc_find(
         }
     }
 
-    // Dispatch NTFS MFT volumes concurrently; cold builds queue on `BuildSlotPool` (bounded) and
-    // each volume accumulates active USN + cold-build work against `per_vol_budget`.
+    // Dispatch NTFS MFT volumes concurrently via unified read-only `StorageSnapshotCache`.
     enum MftVolDispatch {
         Queried {
             display_root: String,
@@ -679,7 +682,7 @@ fn run_whole_pc_find(
             truncated_by_limit: bool,
             skipped: usize,
             timed_out: bool,
-            status: mft_index::IndexBuildStatus,
+            status: &'static str,
         },
         TimedOut {
             display_root: String,
@@ -690,50 +693,71 @@ fn run_whole_pc_find(
     if !mft_candidates_vols.is_empty() {
         std::thread::scope(|scope| {
             for (vol, verified_root) in mft_candidates_vols {
-                let mgr_ref = &mgr;
+                let cache_ref = cache;
                 let spec_ref = &spec;
                 let outcomes_ref = &mft_outcomes;
                 scope.spawn(move || {
-                    let res = match mgr_ref.get_or_build_windows(
+                    let vol_deadline = Instant::now() + per_vol_budget;
+                    let res = match cache_ref.get_or_build_for_fffind(
                         &vol.drive,
                         vol.is_subst,
-                        per_vol_budget,
                         cancel,
+                        vol_deadline,
                     ) {
-                        Ok(mft_index::MftVolumeResult::Ready {
-                            index: idx,
-                            status,
-                            deadline: vol_deadline,
-                        }) => match idx.query(
-                            session,
-                            &verified_root,
-                            None,
-                            spec_ref,
-                            vol_deadline,
-                            cancel,
-                        ) {
-                            Ok((cands, lim, sk, to)) => Ok(MftVolDispatch::Queried {
-                                display_root: vol.display_root,
-                                candidates: cands,
-                                truncated_by_limit: lim,
-                                skipped: sk,
-                                timed_out: to,
-                                status,
-                            }),
-                            Err(e) => Err(e),
-                        },
-                        Ok(mft_index::MftVolumeResult::TimedOut) => Ok(MftVolDispatch::TimedOut {
-                            display_root: vol.display_root,
-                        }),
-                        Ok(mft_index::MftVolumeResult::Fallback { remaining_budget }) => {
-                            Ok(MftVolDispatch::Fallback(walk_engine::WalkRootTarget {
-                                display_root: vol.display_root,
-                                verified_root,
-                                is_volume_root: !vol.is_subst,
-                                budget: remaining_budget,
-                            }))
+                        Ok(acquired) => {
+                            let status = acquired.status;
+                            match crate::storage::fff_adapter::query_fffind(
+                                &acquired,
+                                session,
+                                &verified_root,
+                                None,
+                                spec_ref,
+                                vol_deadline,
+                                cancel,
+                            ) {
+                                Ok((cands, lim, sk, to)) => Ok(MftVolDispatch::Queried {
+                                    display_root: vol.display_root,
+                                    candidates: cands,
+                                    truncated_by_limit: lim,
+                                    skipped: sk,
+                                    timed_out: to,
+                                    status,
+                                }),
+                                Err(crate::storage::fff_adapter::MftQueryErr::DirOnlyFallback) => {
+                                    Ok(MftVolDispatch::Fallback(walk_engine::WalkRootTarget {
+                                        display_root: vol.display_root,
+                                        verified_root,
+                                        is_volume_root: !vol.is_subst,
+                                        budget: vol_deadline
+                                            .saturating_duration_since(Instant::now()),
+                                    }))
+                                }
+                                Err(crate::storage::fff_adapter::MftQueryErr::Cancelled) => {
+                                    Err("文件检索已取消。".into())
+                                }
+                            }
                         }
-                        Err(e) => Err(e),
+                        Err(crate::storage::MftFallbackReason::TimedOut) => {
+                            if cancel.is_cancelled() {
+                                Err("文件检索已取消。".into())
+                            } else {
+                                Ok(MftVolDispatch::TimedOut {
+                                    display_root: vol.display_root,
+                                })
+                            }
+                        }
+                        Err(_) => {
+                            if cancel.is_cancelled() {
+                                Err("文件检索已取消。".into())
+                            } else {
+                                Ok(MftVolDispatch::Fallback(walk_engine::WalkRootTarget {
+                                    display_root: vol.display_root,
+                                    verified_root,
+                                    is_volume_root: !vol.is_subst,
+                                    budget: vol_deadline.saturating_duration_since(Instant::now()),
+                                }))
+                            }
+                        }
                     };
                     if let Ok(mut guard) = outcomes_ref.lock() {
                         guard.push(res);
@@ -758,13 +782,7 @@ fn run_whole_pc_find(
                 truncated_by_limit |= lim;
                 skipped_count += sk;
                 timed_out |= to;
-                vol_index_status.insert(
-                    display_root.clone(),
-                    json!(match status {
-                        mft_index::IndexBuildStatus::ColdBuilt => "cold-built",
-                        mft_index::IndexBuildStatus::UsnSynced => "usn-synced",
-                    }),
-                );
+                vol_index_status.insert(display_root.clone(), json!(status));
                 if to {
                     mft_partial_roots.push(display_root);
                 } else {
@@ -845,7 +863,7 @@ fn should_suggest_admin_retry(has_mft_eligible_target: bool) -> bool {
     #[cfg(windows)]
     {
         has_mft_eligible_target
-            && crate::diagnostics::mft::mft_enabled()
+            && crate::storage::mft_enabled()
             && matches!(cst_os::is_elevated(), Ok(false))
     }
     #[cfg(not(windows))]

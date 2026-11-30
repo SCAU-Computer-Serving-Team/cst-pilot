@@ -1,11 +1,9 @@
-use super::mft::MftIndex;
 use super::volume_index::{VolumeIdentity, display_path, in_tree, path_key};
 use super::win_native::rounded;
 use serde_json::{Value, json};
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BinaryHeap, HashMap};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
 use std::time::Instant;
 
 pub const MIB: u64 = 1024 * 1024;
@@ -522,7 +520,6 @@ pub struct ScanSnapshot {
     pub identity: Option<VolumeIdentity>,
     pub captured_at: Instant,
     pub method: ScanMethod,
-    pub mft_index: Option<Arc<MftIndex>>,
     pub dirs: HashMap<String, u64>,
     pub files: HashMap<String, u64>,
     pub total: u64,
@@ -542,7 +539,6 @@ impl Default for ScanSnapshot {
             identity: None,
             captured_at: Instant::now(),
             method: ScanMethod::NativeMft,
-            mft_index: None,
             dirs: HashMap::new(),
             files: HashMap::new(),
             total: 0,
@@ -559,10 +555,6 @@ impl Default for ScanSnapshot {
 
 impl ScanSnapshot {
     pub fn estimated_bytes(&self) -> usize {
-        let index_bytes = self
-            .mft_index
-            .as_ref()
-            .map_or(0, |idx| idx.estimated_bytes());
         let map_bytes = self
             .dirs
             .keys()
@@ -570,23 +562,15 @@ impl ScanSnapshot {
             .sum::<usize>()
             .saturating_add(self.files.keys().map(|k| k.len() + 48).sum::<usize>())
             .saturating_add(self.extensions.len().saturating_mul(64));
-        index_bytes.saturating_add(map_bytes).saturating_add(4096)
+        map_bytes.saturating_add(4096)
     }
 
     pub fn covers_target(&self, target: &Path) -> bool {
-        if let Some(mft) = &self.mft_index {
-            mft.covers_path(target)
-        } else {
-            self.dirs.contains_key(&path_key(target))
-        }
+        self.dirs.contains_key(&path_key(target))
     }
 
-    pub fn lookup_dir(&self, file_id: Option<u64>, path: &Path) -> Option<u64> {
-        if let Some(mft) = &self.mft_index {
-            mft.lookup_dir(file_id, path)
-        } else {
-            self.dirs.get(&path_key(path)).copied()
-        }
+    pub fn lookup_dir(&self, _file_id: Option<u64>, path: &Path) -> Option<u64> {
+        self.dirs.get(&path_key(path)).copied()
     }
 
     pub fn lookup_file(&self, path: &Path) -> Option<u64> {
@@ -594,9 +578,6 @@ impl ScanSnapshot {
     }
 
     pub fn merge(&self, incoming: &Self) -> Self {
-        if incoming.mft_index.is_some() {
-            return incoming.clone();
-        }
         let mut merged = incoming.clone();
         let root = path_key(Path::new(&incoming.root));
         for (key, bytes) in &self.dirs {

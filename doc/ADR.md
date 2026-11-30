@@ -226,3 +226,15 @@
 - **结论**：双端设置页导航栏（`VPWAF`）在「模型偏好」与「快捷键」间新增「工具配置」面板，当前承载联网检索配置。`web-search.json` 新增 `providerOrder` 按优先级依次调用并跳过停用项（兼容旧 `defaultProvider`/`fallbackProvider`）；`ExaConfig` 新增 `deepSearchEnabled`，仅在配置 API 密钥后可启用并展开深度档位与深度超时配置，无密钥默认免费回退且不暴露为开关，界面不暴露正文抓取策略及其他低频检索参数。服务端新增 `POST /api/auth/test`，桌面端与 Web 端提供商凭据行统一接入实时「测试连接」并遵守换源禁复用旧密钥边界。
 - **依据**：优先级列表天然适配未来扩展更多检索提供商，收口 Exa 深度检索费用与耗时边界，补齐模型凭据配置前的即时连通验证。
 - **放弃**：固定主备两下拉；界面暴露免费回退开关、抓取策略与全量低频检索参数；仅借模型目录刷新替代独立密钥探测。
+
+## ADR-034：统一存储诊断与文件检索引擎改用单遍流式不可变快照
+
+- **日期 / 状态**：`2026-11-30` · 已拍板
+- **结论**：将 `ls`、`disk(usage)` 与 `fffind` 统一收口到 `crates/cst-kit/src/storage/` 只读存储引擎，删除既有双套 `$MFT` 实现，冻结五条不变量：
+  1. **单遍流式不可变快照**：基于 `ntfs-ng` 有界窗口（`window(16)`）与 `FastU64Hasher` 单遍构建 `Arc<VolumeSnapshot>`，主名称边内联至 24 B `FlatFileNode` 与 32 B `FlatDirNode`，云占位本地字节写入侧表，发布后全程无锁只读。
+  2. **双档自适应容量**：卷记录数 `R <= 6,000,000` 构建 `FullFileSnapshot`；`6,000,000 < R <= 20,000,000` 自动降档为 `DirSummarySnapshot`（仅保留目录树与在线 Top-100 堆，`fffind` 回退并行遍历）；`R > 20,000,000` 回退并行遍历。
+  3. **三重正交失效门控与 2 卷 LRU**：访问缓存前通过 `GetDiskFreeSpaceExW` 检查卷占用变化（`ΔUsedBytes >= 64 MiB`）、只读探测 USN 事件增量（`>= 5,000` 条或日志换代）与 `120 s` TTL，触发任一条件即重建新 `Arc`；`fffind` 在 `<= 5,000` 条变更内通过只读 `USN_RECORD_V2` Overlay 提取候选交 `PathGuard` 活体验证。缓存上限 2 卷 LRU，空闲 `180 s` 回收，单飞构建零嵌套锁。
+  4. **单条目容错与 ACL 隔离**：缺失未命名 `$DATA` 或孤儿父引用的单条记录计入 `SnapshotQuality` 并安全记 `0` 字节，仅在卷级元数据损坏（损坏率 `> 1%` 或缺根目录）时回退遍历；`ls` 遇单个 `ERROR_ACCESS_DENIED` 子目录仅隐去该子目录大小并标 `incomplete = true`，其余可读兄弟保留 `native-index`。
+  5. **标准 Win32 并行遍历回退**：`walk` 统一使用标准 Win32 `CreateFileW` + `FileIdBothDirectoryInfo`（8 线程有界池、`CancelSynchronousIo` 取消、确定性硬链接去重），取消手写 `NtCreateFile` 相对句柄与 400ms 探针自动升级，统一输出结构化 `MftFallbackReason`。
+- **依据**：独立进程 Rust Release 实测表明，200 万记录系统盘常驻内存从 `128.5 MiB` 降至 `96.7 MiB`，构建峰值从 `273.0 MiB` 降至 `145.8 MiB`（`-46.6%`），构建提速 `1.87×`；1,600 万记录 4TB 极端盘降档后终态仅 `170.6 MiB`、峰值 `293.0 MiB`。`GetDiskFreeSpaceExW` P50 耗时 `26.8 µs`，`CreateFileW` 在 8.4 万文件目录上较 `NtCreateFile` 仅差 `33.5 ms` 且消除高危未文档化 FFI。彻底移除原地写锁、USN 改图与 `OpenFileById` 补查后，从结构上消除并发死锁、半更新中毒与整卷误熔断。
+- **放弃**：跨工具共享可变 `RwLock` 索引图；USN 原地回放与 `OpenFileById` 异步补查状态机；跨锁字节预留账本；手写 `NtCreateFile` 相对句柄；400ms 探针升级。

@@ -984,7 +984,10 @@ impl LoginView {
             self.provider_index = 0;
             return choices;
         }
-        if !choices.iter().any(|(id, _)| id == &self.selected_provider_id) {
+        if !choices
+            .iter()
+            .any(|(id, _)| id == &self.selected_provider_id)
+        {
             let next_id = choices[0].0.clone();
             self.selected_provider_id = next_id.clone();
             self.provider_index = 0;
@@ -1649,12 +1652,11 @@ impl Render for LoginView {
                 col.into_any_element()
             }
             LoginMethodTab::ApiKey => {
-                let key_providers =
-                    self.reconcile_api_key_provider(
-                        snap.auth_providers.as_deref().map(Vec::as_slice),
-                        window,
-                        cx,
-                    );
+                let key_providers = self.reconcile_api_key_provider(
+                    snap.auth_providers.as_deref().map(Vec::as_slice),
+                    window,
+                    cx,
+                );
                 let selected_provider_name = key_providers
                     .iter()
                     .find(|(pid, _)| pid == &self.selected_provider_id)

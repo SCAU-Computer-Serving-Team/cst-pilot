@@ -1,13 +1,31 @@
 use super::scan::SensitivePathFilter;
 use super::volume::NativeScanSource;
-use super::volume_index::{VolumeIndex, is_volume_root};
+use super::volume_index::{VolumeIndex, drive_key, is_volume_root, path_key};
 use super::walk::WalkLimits;
 use super::win_native::{Control, DiagnosticSource};
 use super::{disk, ls};
+use crate::storage::MftFallbackReason;
+use crate::storage::cache::StorageSnapshotCache;
+use crate::storage::usage::query_usage;
+use crate::storage::volume::{query_dir_file_id, query_volume_identity};
 use pi_session::ToolDefinition;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Returns `true` when `target` is a volume root (`C:\`) or a top-level volume directory (`C:\Users`,
+/// `C:\Windows`, etc., depth <= 1) that benefits from cold-building the whole-volume `$MFT` snapshot.
+pub(crate) fn is_cold_mft_worthy_dir(target: &Path) -> bool {
+    if is_volume_root(target) {
+        return true;
+    }
+    let key = path_key(target);
+    let Some(rest) = key.get(2..) else {
+        return false;
+    };
+    let trimmed = rest.trim_matches('\\');
+    !trimmed.is_empty() && !trimmed.contains('\\')
+}
 
 pub fn definitions(root: &Path, source: Arc<dyn DiagnosticSource>) -> Vec<ToolDefinition> {
     let filter = Arc::new(
@@ -105,7 +123,7 @@ pub fn definitions(root: &Path, source: Arc<dyn DiagnosticSource>) -> Vec<ToolDe
         },
     );
     disk.prompt_snippet = Some(
-        "查询磁盘空间、设备、SMART 或整卷/目录树占用；管理员权限下本地 NTFS 根目录默认直读 $MFT 整盘索引，其余场景自动使用原生并行目录遍历。"
+        "查询磁盘空间、设备、SMART 或整卷/目录树占用；管理员权限下本地 NTFS 卷使用统一只读 $MFT 不可变快照加速根目录及大型目录，其余场景使用标准 Win32 并行目录遍历。"
             .into(),
     );
     vec![ls, disk]
@@ -133,17 +151,91 @@ pub fn run_usage_with_filter(
     control: &Control,
     filter: &SensitivePathFilter,
 ) -> Result<serde_json::Value, String> {
-    // MFT acceleration is enabled by default for elevated local NTFS volume roots (kill-switched
-    // via `CST_DISABLE_MFT=1`). Regular subdirectories, non-NTFS volumes, UNC paths, and
-    // non-elevated runs go directly to unbounded parallel Win32 directory walk without spurious
-    // `degradedFrom`.
-    let attempt = if index.allows_mft()
-        && is_volume_root(target)
+    let elevated_ntfs = index.allows_mft()
         && cst_os::is_elevated().unwrap_or(false)
         && index
             .filesystem(target)
-            .is_some_and(|fs| fs.eq_ignore_ascii_case("NTFS"))
+            .is_some_and(|fs| fs.eq_ignore_ascii_case("NTFS"));
+
+    // Production native Windows path: use the unified read-only `StorageSnapshotCache`.
+    if index.uses_unified_mft()
+        && elevated_ntfs
+        && let Some(drive) = drive_key(target)
     {
+        let cache = StorageSnapshotCache::global();
+        let deadline = Instant::now() + Duration::from_secs(90).min(control.remaining());
+        let dir_file_id = query_dir_file_id(target);
+
+        let snap_res = match cache.get_hot_for_storage(&drive, &control.cancel, deadline) {
+            Ok(Some(hot)) => Ok(Some(hot)),
+            Ok(None) if is_cold_mft_worthy_dir(target) => cache
+                .get_or_build_for_storage(&drive, filter, &control.cancel, deadline)
+                .map(Some),
+            Ok(None) => Ok(None),
+            Err(reason) => Err(reason),
+        };
+
+        match snap_res {
+            Ok(Some(snapshot)) => {
+                control.check()?;
+                if let Some((expected_id, val)) =
+                    query_usage(&snapshot, dir_file_id, target, top, filter, control)?
+                {
+                    if query_volume_identity(&drive).ok().as_ref() == Some(&expected_id) {
+                        return Ok(val);
+                    }
+                    let mut fallback = super::walk::usage_with_filter(
+                        target,
+                        top,
+                        control,
+                        WalkLimits::unbounded(),
+                        filter,
+                    )?;
+                    fallback["degradedFrom"] = serde_json::json!(
+                        MftFallbackReason::VolumeIdentityChanged.to_degraded_from()
+                    );
+                    fallback["degraded"] = serde_json::json!(true);
+                    return Ok(fallback);
+                }
+                let mut fallback = super::walk::usage_with_filter(
+                    target,
+                    top,
+                    control,
+                    WalkLimits::unbounded(),
+                    filter,
+                )?;
+                fallback["degradedFrom"] =
+                    serde_json::json!(MftFallbackReason::TargetNotFound.to_degraded_from());
+                fallback["degraded"] = serde_json::json!(true);
+                return Ok(fallback);
+            }
+            Ok(None) => {
+                return super::walk::usage_with_filter(
+                    target,
+                    top,
+                    control,
+                    WalkLimits::unbounded(),
+                    filter,
+                );
+            }
+            Err(reason) => {
+                control.check()?;
+                let mut fallback = super::walk::usage_with_filter(
+                    target,
+                    top,
+                    control,
+                    WalkLimits::unbounded(),
+                    filter,
+                )?;
+                fallback["degradedFrom"] = serde_json::json!(reason.to_degraded_from());
+                fallback["degraded"] = serde_json::json!(true);
+                return Ok(fallback);
+            }
+        }
+    }
+
+    // Injected-mock `VolumeIndex` path (used by offline unit tests with `MockScan`).
+    let attempt = if elevated_ntfs && is_volume_root(target) {
         let scan = Control::new(
             control.cancel.child_token(),
             Duration::from_secs(180).min(control.remaining()),
@@ -232,6 +324,14 @@ mod tests {
         assert_eq!(normalize_path_input(" d: "), "d:\\");
         assert_eq!(normalize_path_input("C:\\Windows"), "C:\\Windows");
         assert_eq!(normalize_path_input("sub\\dir"), "sub\\dir");
+    }
+
+    #[test]
+    fn cold_mft_worthy_matches_root_and_top_level_dirs_only() {
+        assert!(is_cold_mft_worthy_dir(Path::new(r"C:\")));
+        assert!(is_cold_mft_worthy_dir(Path::new(r"C:\Windows")));
+        assert!(is_cold_mft_worthy_dir(Path::new(r"C:\Users\")));
+        assert!(!is_cold_mft_worthy_dir(Path::new(r"C:\Users\Tim\Desktop")));
     }
 
     #[test]

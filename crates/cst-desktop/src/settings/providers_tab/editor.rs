@@ -1555,7 +1555,11 @@ impl ProvidersTabView {
                                         },
                                     )
                                     .track_focus(&self.test_key_btn_focus)
-                                    .mr(if has_saved_custom_key { px(0.0) } else { px(-8.0) })
+                                    .mr(if has_saved_custom_key {
+                                        px(0.0)
+                                    } else {
+                                        px(-8.0)
+                                    })
                                     .h(height::COMPACT)
                                     .px(space::SM)
                                     .rounded(radius::CONTROL)
@@ -1589,7 +1593,11 @@ impl ProvidersTabView {
                                     })),
                             )
                             .children(has_saved_custom_key.then(|| {
-                                let label = if self.editing_key { "取消" } else { "更换密钥" };
+                                let label = if self.editing_key {
+                                    "取消"
+                                } else {
+                                    "更换密钥"
+                                };
                                 apply_scale(div(), scale::UI_MEDIUM)
                                     .id("providers-custom-edit-key-btn")
                                     .test_support()

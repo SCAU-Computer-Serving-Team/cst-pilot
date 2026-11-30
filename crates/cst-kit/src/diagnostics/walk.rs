@@ -13,7 +13,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_GLOBAL_WALK_WORKERS: usize = 8;
-const MAX_PER_SCAN_WORKERS: usize = 6;
+const MAX_PER_SCAN_WORKERS: usize = 8;
 const MAX_DIR_DEPTH: usize = 1024;
 const MAX_DENIED_PATHS: usize = 50;
 const MAX_EXTENSION_KEYS: usize = 65_536;
@@ -423,12 +423,17 @@ pub struct DirectFileSeed {
 struct WalkQueue {
     state: Mutex<(Vec<usize>, usize, bool)>, // (pending_dir_ids, active_workers, stop)
     cv: Condvar,
+    pending_approx: AtomicUsize,
+    active_approx: AtomicUsize,
 }
 impl WalkQueue {
     fn new(initial_ids: Vec<usize>) -> Self {
+        let initial_len = initial_ids.len();
         Self {
             state: Mutex::new((initial_ids, 0, false)),
             cv: Condvar::new(),
+            pending_approx: AtomicUsize::new(initial_len),
+            active_approx: AtomicUsize::new(0),
         }
     }
     fn pop(&self) -> Option<usize> {
@@ -438,7 +443,9 @@ impl WalkQueue {
                 return None;
             }
             if let Some(id) = guard.0.pop() {
+                self.pending_approx.store(guard.0.len(), Ordering::Relaxed);
                 guard.1 += 1;
+                self.active_approx.store(guard.1, Ordering::Relaxed);
                 return Some(id);
             }
             if guard.1 == 0 {
@@ -446,6 +453,9 @@ impl WalkQueue {
             }
             guard = self.cv.wait(guard).ok()?;
         }
+    }
+    fn global_len_approx(&self) -> usize {
+        self.pending_approx.load(Ordering::Relaxed)
     }
     fn push_batch(&self, ids: &[usize]) {
         if ids.is_empty() {
@@ -456,6 +466,7 @@ impl WalkQueue {
                 return;
             }
             guard.0.extend_from_slice(ids);
+            self.pending_approx.store(guard.0.len(), Ordering::Relaxed);
             if guard.0.len() == 1 {
                 self.cv.notify_one();
             } else {
@@ -466,6 +477,7 @@ impl WalkQueue {
     fn done_one(&self) {
         if let Ok(mut guard) = self.state.lock() {
             guard.1 = guard.1.saturating_sub(1);
+            self.active_approx.store(guard.1, Ordering::Relaxed);
             if guard.1 == 0 && (guard.0.is_empty() || guard.2) {
                 self.cv.notify_all();
             }
@@ -475,6 +487,7 @@ impl WalkQueue {
         if let Ok(mut guard) = self.state.lock() {
             guard.2 = true;
             guard.0.clear();
+            self.pending_approx.store(0, Ordering::Relaxed);
             self.cv.notify_all();
         }
     }
@@ -580,6 +593,9 @@ impl SharedState {
             #[cfg(not(windows))]
             root_canonical,
         }
+    }
+    fn should_stop(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire) || self.exhausted.load(Ordering::Acquire)
     }
     #[cfg(windows)]
     fn expected_final_key(&self, dir_path: &Path) -> Option<String> {
@@ -748,7 +764,8 @@ fn walk_forest(
     let root_canonical = scope_root.canonicalize().ok();
     let desired = std::thread::available_parallelism()
         .map_or(4, std::num::NonZeroUsize::get)
-        .min(MAX_PER_SCAN_WORKERS);
+        .saturating_sub(2)
+        .clamp(1, MAX_PER_SCAN_WORKERS);
     let permits = WorkerPermits::acquire(desired);
     let workers_n = permits.total_threads();
 
@@ -818,6 +835,7 @@ fn walk_forest(
         });
 
         let mut handles = Vec::with_capacity(workers_n);
+        let share_threshold = workers_n.saturating_mul(2);
         for _ in 0..workers_n {
             let shared_ref = &shared;
             let queue_ref = &queue;
@@ -828,67 +846,94 @@ fn walk_forest(
                 #[cfg(windows)]
                 let _cancel_guard = cancel_ref.register_current_thread();
                 #[cfg(windows)]
-                let mut dir_buf = vec![0u64; 8192]; // 64 KiB, 8-byte aligned
+                let mut dir_buf = vec![0u64; 16_384]; // 128 KiB, 8-byte aligned
                 let mut local_files: Vec<FileRecord> = Vec::new();
-                while let Some(dir_id) = queue_ref.pop() {
+                let mut local_stack: Vec<usize> = Vec::new();
+                while let Some(seed_dir_id) = queue_ref.pop() {
                     let mut active_guard = ActiveDirGuard {
                         queue: queue_ref,
                         panicked: &shared_ref.worker_panicked,
                         completed: false,
                     };
-                    if shared_ref.cancelled.load(Ordering::Acquire)
-                        || shared_ref.exhausted.load(Ordering::Acquire)
-                    {
-                        queue_ref.stop();
-                        active_guard.completed = true;
+                    local_stack.push(seed_dir_id);
+                    while let Some(dir_id) = local_stack.pop() {
+                        if shared_ref.should_stop() {
+                            local_stack.clear();
+                            queue_ref.stop();
+                            break;
+                        }
+                        #[cfg(windows)]
+                        let (dir_path, depth, root_slot, expected_file_id) = {
+                            let dirs = shared_ref.dirs.lock().expect("dirs mutex");
+                            let rec = &dirs[dir_id];
+                            (
+                                rec.path.clone(),
+                                rec.depth,
+                                rec.root_slot,
+                                rec.expected_file_id,
+                            )
+                        };
+                        #[cfg(not(windows))]
+                        let (dir_path, depth, root_slot, expected_dev_ino) = {
+                            let dirs = shared_ref.dirs.lock().expect("dirs mutex");
+                            (
+                                dirs[dir_id].path.clone(),
+                                dirs[dir_id].depth,
+                                dirs[dir_id].root_slot,
+                                dirs[dir_id].expected_dev_ino,
+                            )
+                        };
+                        #[cfg(windows)]
+                        let subdirs = win_walk::scan_dir_win(
+                            dir_id,
+                            &dir_path,
+                            depth,
+                            root_slot,
+                            expected_file_id,
+                            &mut dir_buf,
+                            shared_ref,
+                            control,
+                            &mut local_files,
+                        );
+                        #[cfg(not(windows))]
+                        let subdirs = scan_dir_portable(
+                            dir_id,
+                            &dir_path,
+                            depth,
+                            root_slot,
+                            expected_dev_ino,
+                            shared_ref,
+                            control,
+                            &mut local_files,
+                        );
+                        if !subdirs.is_empty() {
+                            let child_ids = shared_ref.add_subdirs(dir_id, depth + 1, subdirs);
+                            if workers_n > 1
+                                && (queue_ref.global_len_approx() < share_threshold
+                                    || child_ids.len() > 2)
+                            {
+                                let keep = 1.min(child_ids.len());
+                                local_stack.extend_from_slice(&child_ids[..keep]);
+                                if child_ids.len() > keep {
+                                    queue_ref.push_batch(&child_ids[keep..]);
+                                }
+                            } else {
+                                local_stack.extend_from_slice(&child_ids);
+                                if workers_n > 1
+                                    && local_stack.len() > 8
+                                    && queue_ref.global_len_approx() < share_threshold
+                                {
+                                    let split = local_stack.len() / 2;
+                                    queue_ref.push_batch(&local_stack[split..]);
+                                    local_stack.truncate(split);
+                                }
+                            }
+                        }
+                    }
+                    active_guard.completed = true;
+                    if shared_ref.should_stop() {
                         break;
                     }
-                    #[cfg(windows)]
-                    let (dir_path, depth, root_slot, expected_file_id) = {
-                        let dirs = shared_ref.dirs.lock().expect("dirs mutex");
-                        (
-                            dirs[dir_id].path.clone(),
-                            dirs[dir_id].depth,
-                            dirs[dir_id].root_slot,
-                            dirs[dir_id].expected_file_id,
-                        )
-                    };
-                    #[cfg(not(windows))]
-                    let (dir_path, depth, root_slot, expected_dev_ino) = {
-                        let dirs = shared_ref.dirs.lock().expect("dirs mutex");
-                        (
-                            dirs[dir_id].path.clone(),
-                            dirs[dir_id].depth,
-                            dirs[dir_id].root_slot,
-                            dirs[dir_id].expected_dev_ino,
-                        )
-                    };
-                    #[cfg(windows)]
-                    let subdirs = win_walk::scan_dir_win(
-                        dir_id,
-                        &dir_path,
-                        depth,
-                        root_slot,
-                        expected_file_id,
-                        &mut dir_buf,
-                        shared_ref,
-                        control,
-                        &mut local_files,
-                    );
-                    #[cfg(not(windows))]
-                    let subdirs = scan_dir_portable(
-                        dir_id,
-                        &dir_path,
-                        depth,
-                        root_slot,
-                        expected_dev_ino,
-                        shared_ref,
-                        control,
-                        &mut local_files,
-                    );
-                    let child_ids = shared_ref.add_subdirs(dir_id, depth + 1, subdirs);
-                    queue_ref.push_batch(&child_ids);
-                    active_guard.completed = true;
                 }
                 if !local_files.is_empty()
                     && let Ok(mut out) = all_files_ref.lock()
@@ -1303,8 +1348,6 @@ pub fn measure_ls_subdirs_with_filter(
         budget.incomplete = true;
         return Ok(vec![None; subdir_paths.len()]);
     }
-    // dir_id 0 is `parent_root` (holds direct file seeds for unified dedup);
-    // dir_id 1..=subdir_paths.len() are the direct subdirectories queued for parallel traversal.
     let mut initial_dirs = Vec::with_capacity(1 + subdir_paths.len());
     initial_dirs.push(DirRecord {
         parent: None,
@@ -1331,9 +1374,6 @@ pub fn measure_ls_subdirs_with_filter(
         });
         initial_queue.push(id);
     }
-    // Seed direct files into dir_id 0; because `path_key(parent_root)` is a strict prefix of every
-    // child directory key, direct files win hardlink ties deterministically and sibling subtrees
-    // never double-count them.
     let seed_files: Vec<FileRecord> = direct_files
         .iter()
         .map(|f| FileRecord {
@@ -1601,7 +1641,7 @@ mod win_walk {
     const DRIVE_REMOTE: u32 = 4;
     const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
 
-    struct OwnedHandle(HANDLE);
+    pub(super) struct OwnedHandle(HANDLE);
     impl Drop for OwnedHandle {
         fn drop(&mut self) {
             if self.0 != INVALID_HANDLE_VALUE && !self.0.is_invalid() {
@@ -1949,7 +1989,7 @@ mod win_walk {
                 return Err("无法列出目标目录。".into());
             }
         };
-        let mut buf = vec![0u64; 8192]; // 64 KiB aligned
+        let mut buf = vec![0u64; 16_384]; // 128 KiB aligned
         let buf_bytes = std::mem::size_of_val(buf.as_slice());
         let mut out = Vec::new();
         let mut first_batch = true;
@@ -2177,16 +2217,17 @@ mod win_walk {
         control: &Control,
         local_files: &mut Vec<FileRecord>,
     ) -> Vec<DiscoveredSubdir> {
-        if shared.cancelled.load(Ordering::Acquire) || shared.exhausted.load(Ordering::Acquire) {
+        if shared.should_stop() {
             return Vec::new();
         }
         let expected_final = shared.expected_final_key(dir_path);
-        let handle = match open_dir_handle_checked(
+        let open_res = open_dir_handle_checked(
             dir_path,
             shared.expected_vol_serial,
             expected_file_id,
             expected_final.as_deref(),
-        ) {
+        );
+        let handle = match open_res {
             Ok(h) => {
                 shared.mark_root_started(root_slot);
                 h
@@ -2202,13 +2243,13 @@ mod win_walk {
                 return Vec::new();
             }
         };
+        let files_start = local_files.len();
         let buf_bytes = std::mem::size_of_val(buf);
-        let mut subdirs = Vec::new();
+        let mut subdirs: Vec<DiscoveredSubdir> = Vec::new();
         let mut first_batch = true;
         let mut processed = 0usize;
         loop {
-            if shared.cancelled.load(Ordering::Acquire) || shared.exhausted.load(Ordering::Acquire)
-            {
+            if shared.should_stop() {
                 if processed == 0 {
                     shared.mark_root_unreadable(root_slot);
                 }
@@ -2231,6 +2272,7 @@ mod win_walk {
                     if first_batch && corrupted && parsed.is_empty() {
                         // Keep the verified handle alive and re-check identity around fallback enumeration.
                         let _verified = handle;
+                        let expected_final = shared.expected_final_key(dir_path);
                         return scan_dir_findfirst(
                             dir_id,
                             dir_path,
@@ -2252,7 +2294,7 @@ mod win_walk {
                             if processed == 0 {
                                 shared.mark_root_unreadable(root_slot);
                             }
-                            return subdirs;
+                            return Vec::new();
                         }
                         processed += 1;
                         let logical = item.end_of_file.max(0) as u64;
@@ -2262,8 +2304,9 @@ mod win_walk {
                                 if depth + 1 >= MAX_DIR_DEPTH {
                                     shared.mark_incomplete();
                                 } else {
+                                    let path = dir_path.join(OsString::from_wide(&item.name_u16));
                                     subdirs.push(DiscoveredSubdir {
-                                        path: dir_path.join(OsString::from_wide(&item.name_u16)),
+                                        path,
                                         file_id: (item.file_id != 0).then_some(item.file_id),
                                     });
                                 }
@@ -2297,6 +2340,7 @@ mod win_walk {
                 Err(e) if is_enum_eof(&e) => break,
                 Err(e) if first_batch && is_info_class_unsupported(&e) => {
                     let _verified = handle;
+                    let expected_final = shared.expected_final_key(dir_path);
                     return scan_dir_findfirst(
                         dir_id,
                         dir_path,
@@ -2321,6 +2365,19 @@ mod win_walk {
                     break;
                 }
             }
+        }
+        // Post-enumeration scope check: if this directory (or an ancestor) moved out of expected
+        // location mid-enumeration, discard its file contributions and children & mark incomplete.
+        if let Some(exp) = expected_final.as_deref()
+            && final_path_key(handle.0).as_deref() != Some(exp)
+        {
+            local_files.truncate(files_start);
+            shared.mark_root_unreadable(root_slot);
+            shared.mark_incomplete();
+            return Vec::new();
+        }
+        if shared.should_stop() {
+            return Vec::new();
         }
         subdirs
     }

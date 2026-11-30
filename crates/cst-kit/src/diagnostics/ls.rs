@@ -1,16 +1,23 @@
 use super::scan::{ScanSnapshot, SensitivePathFilter, format_bytes, hardlink_rank_key};
-use super::volume_index::{VolumeIndex, display_path, is_volume_root};
+use super::storage_tools::is_cold_mft_worthy_dir;
+use super::volume_index::{VolumeIdentity, VolumeIndex, display_path, drive_key, is_volume_root};
 use super::walk::{
     DirectChild, DirectChildKind, DirectFileSeed, WalkBudget, WalkLimits, linked,
     list_direct_children, measure_ls_subdirs_with_filter, should_dedup_hardlinks,
 };
 use super::win_native::{Control, rounded};
+use crate::storage::cache::StorageSnapshotCache;
+use crate::storage::ls::{LsChildQuery, lookup_ls_children};
+use crate::storage::mft_snapshot::VolumeSnapshot;
+use crate::storage::volume::{query_dir_file_id, query_volume_identity};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -58,40 +65,76 @@ pub fn run_with_filter(
     }
     let mut budget = WalkBudget::new(limits);
 
-    // Use warm volume snapshot when allowed by the index (enabled by default for elevated local
-    // NTFS volumes, bypassed when `CST_DISABLE_MFT=1`).
     let mut mft_degraded_from: Option<String> = None;
-    let snapshot = if !index.allows_mft() {
-        None
-    } else if let Some(cached) = index.cached(target) {
-        Some(cached)
-    } else if is_volume_root(target) {
-        let scan_control = Control::new(
-            control.cancel.child_token(),
-            std::time::Duration::from_secs(180).min(control.remaining()),
-        );
-        match index.scan(target, false, &scan_control) {
-            Ok(snapshot) => snapshot,
-            Err(err) => {
-                control.check()?;
-                mft_degraded_from = Some(format!("native-mft: {err}"));
-                None
-            }
-        }
+    let mut unified_snapshot: Option<Arc<VolumeSnapshot>> = None;
+    let mut legacy_snapshot: Option<Arc<ScanSnapshot>> = None;
+
+    let unified_eligible_drive = if index.uses_unified_mft()
+        && cst_os::is_elevated().unwrap_or(false)
+        && index
+            .filesystem(target)
+            .is_some_and(|fs| fs.eq_ignore_ascii_case("NTFS"))
+    {
+        drive_key(target)
     } else {
         None
     };
 
-    // Single call-level budget starts before enumerating direct children.
+    // Enumerate direct children FIRST so subsequent snapshot lookup / freshness check is
+    // strictly >= the live directory listing.
     let page = list_direct_children(target, &mut budget, control)?;
+
+    if let Some(drive) = unified_eligible_drive.as_deref() {
+        let cache = StorageSnapshotCache::global();
+        let deadline = Instant::now() + Duration::from_secs(90).min(control.remaining());
+        match cache.get_hot_for_storage(drive, &control.cancel, deadline) {
+            Ok(Some(hot)) => unified_snapshot = Some(hot),
+            Ok(None) if is_cold_mft_worthy_dir(target) => {
+                match cache.get_or_build_for_storage(drive, filter, &control.cancel, deadline) {
+                    Ok(built) => unified_snapshot = Some(built),
+                    Err(reason) => {
+                        control.check()?;
+                        mft_degraded_from = Some(reason.to_degraded_from());
+                    }
+                }
+            }
+            Ok(None) => {}
+            Err(reason) => {
+                control.check()?;
+                mft_degraded_from = Some(reason.to_degraded_from());
+            }
+        }
+    } else if index.allows_mft() {
+        // Offline injected-mock `VolumeIndex` path.
+        legacy_snapshot = if let Some(cached) = index.cached(target) {
+            Some(cached)
+        } else if is_volume_root(target) {
+            let scan_control = Control::new(
+                control.cancel.child_token(),
+                Duration::from_secs(180).min(control.remaining()),
+            );
+            match index.scan(target, false, &scan_control) {
+                Ok(snap) => snap,
+                Err(err) => {
+                    control.check()?;
+                    mft_degraded_from = Some(format!("native-mft: {err}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+    }
+
     measure(
         index,
         target,
         top,
         control,
         &mut budget,
-        snapshot.as_deref(),
-        mft_degraded_from.as_deref(),
+        legacy_snapshot.as_deref(),
+        unified_snapshot.as_deref(),
+        mft_degraded_from,
         page.entries,
         page.truncated,
         filter,
@@ -105,8 +148,9 @@ fn measure(
     top: usize,
     control: &Control,
     budget: &mut WalkBudget,
-    snapshot: Option<&ScanSnapshot>,
-    mft_degraded_from: Option<&str>,
+    legacy_snapshot: Option<&ScanSnapshot>,
+    unified_snapshot: Option<&VolumeSnapshot>,
+    mft_degraded_from: Option<String>,
     entries: impl IntoIterator<Item = Result<DirectChild, ()>>,
     children_truncated: bool,
     filter: &SensitivePathFilter,
@@ -120,8 +164,8 @@ fn measure(
         direct_children.push(child);
     }
 
-    // Deduplicate same-directory NTFS hardlinks deterministically (matching `walk.rs` & `mft.rs`)
-    // so direct-file totals, `pct` denominators, and `direct_file_seeds` never double-count.
+    // Deduplicate same-directory NTFS hardlinks deterministically so direct-file totals and
+    // `direct_file_seeds` never double-count.
     let dedup_direct = should_dedup_hardlinks(target);
     let mut attributed_file_bytes: Vec<Option<u64>> =
         direct_children.iter().map(|c| c.bytes).collect();
@@ -156,13 +200,49 @@ fn measure(
         }
     }
 
-    // Decide cleanly between pure `native-index` (every direct subdirectory resolved from one
-    // coherent volume snapshot) vs pure `walk` (single query-scoped parallel traversal sharing
-    // one hardlink dedup table across direct files and all sibling subtrees — never mixing
-    // whole-volume hardlink ownership with local subtree ownership).
-    let mut all_dirs_cached = snapshot.is_some();
+    let target_file_id = if unified_snapshot.is_some() {
+        query_dir_file_id(target)
+    } else {
+        None
+    };
+    let direct_file_ids: HashSet<u64> = if dedup_direct {
+        direct_children
+            .iter()
+            .filter(|c| c.kind == DirectChildKind::File)
+            .filter_map(|c| c.file_id.filter(|&id| id != 0))
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let ls_queries: Vec<LsChildQuery<'_>> = direct_children
+        .iter()
+        .map(|c| LsChildQuery {
+            path: c.path.as_path(),
+            file_id: c.file_id,
+            is_dir: c.kind == DirectChildKind::Dir,
+            is_unknown: c.kind == DirectChildKind::Unknown,
+        })
+        .collect();
+
+    let mut all_dirs_cached = false;
+    let mut unified_identity: Option<VolumeIdentity> = None;
+    let mut cached_unified_entries: Vec<Option<(&'static str, u64)>> =
+        vec![None; direct_children.len()];
     let mut cached_dir_sizes: Vec<Option<u64>> = vec![None; direct_children.len()];
-    if let Some(snap) = snapshot {
+
+    if let Some(snap) = unified_snapshot {
+        if let Some((identity, resolved, index_incomplete)) =
+            lookup_ls_children(snap, target_file_id, target, &direct_file_ids, &ls_queries)
+        {
+            all_dirs_cached = true;
+            unified_identity = Some(identity);
+            cached_unified_entries = resolved;
+            if index_incomplete {
+                budget.incomplete = true;
+            }
+        }
+    } else if let Some(snap) = legacy_snapshot {
+        all_dirs_cached = true;
         for (idx, child) in direct_children.iter().enumerate() {
             if child.kind == DirectChildKind::Dir {
                 if let Some(bytes) = snap.lookup_dir(child.file_id, &child.path) {
@@ -201,7 +281,6 @@ fn measure(
             }
         }
         if !subdir_paths.is_empty() {
-            walked = true;
             let measured = measure_ls_subdirs_with_filter(
                 target,
                 &direct_file_seeds,
@@ -210,6 +289,7 @@ fn measure(
                 control,
                 filter,
             )?;
+            walked = true;
             for (slot, idx) in subdir_indices.into_iter().enumerate() {
                 walked_dir_sizes[idx] = measured.get(slot).copied().flatten();
                 if walked_dir_sizes[idx].is_none() {
@@ -231,14 +311,28 @@ fn measure(
             DirectChildKind::Dir => {
                 if all_dirs_cached {
                     used_cache = true;
-                    ("dir", cached_dir_sizes[idx])
+                    if unified_identity.is_some() {
+                        let bytes = cached_unified_entries[idx].map(|(_, b)| b);
+                        if bytes.is_none() {
+                            budget.incomplete = true;
+                        }
+                        ("dir", bytes)
+                    } else {
+                        ("dir", cached_dir_sizes[idx])
+                    }
                 } else {
                     ("dir", walked_dir_sizes[idx])
                 }
             }
             DirectChildKind::File => ("file", attributed_file_bytes[idx]),
             DirectChildKind::Unknown => {
-                if all_dirs_cached && let Some(snap) = snapshot {
+                if all_dirs_cached
+                    && unified_identity.is_some()
+                    && let Some((kind, size)) = cached_unified_entries[idx]
+                {
+                    used_cache = true;
+                    (kind, Some(size))
+                } else if all_dirs_cached && let Some(snap) = legacy_snapshot {
                     let cached_dir = snap.lookup_dir(child.file_id, &child.path);
                     let cached_file = snap.lookup_file(&child.path);
                     match (cached_dir, cached_file) {
@@ -275,8 +369,15 @@ fn measure(
         });
     }
 
-    if used_cache && snapshot.is_some_and(|snapshot| !index.is_current(snapshot, target)) {
-        return Err("目录读取期间卷身份变化，请重试。".into());
+    if used_cache {
+        if let Some(expected) = unified_identity.as_ref() {
+            let current = drive_key(target).and_then(|d| query_volume_identity(&d).ok());
+            if current.as_ref() != Some(expected) {
+                return Err("目录读取期间卷身份变化，请重试。".into());
+            }
+        } else if legacy_snapshot.is_some_and(|snapshot| !index.is_current(snapshot, target)) {
+            return Err("目录读取期间卷身份变化，请重试。".into());
+        }
     }
     items.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
     let mut result = json!({
@@ -367,6 +468,7 @@ mod tests {
             10,
             &control,
             &mut budget,
+            None,
             None,
             None,
             entries,

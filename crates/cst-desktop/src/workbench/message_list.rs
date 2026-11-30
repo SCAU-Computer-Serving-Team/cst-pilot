@@ -2032,16 +2032,15 @@ impl MessageListView {
                 });
             }),
             |this, cid, _, cx| {
-                let notice =
-                    if cid.as_ref().contains("bitlocker") || cid.as_ref().contains("key") {
-                        "已复制密钥 ID"
-                    } else if cid.as_ref().contains("copy-all") {
-                        "已复制全部命令"
-                    } else if cid.as_ref().contains("runbook") {
-                        "已复制命令"
-                    } else {
-                        "已复制内容"
-                    };
+                let notice = if cid.as_ref().contains("bitlocker") || cid.as_ref().contains("key") {
+                    "已复制密钥 ID"
+                } else if cid.as_ref().contains("copy-all") {
+                    "已复制全部命令"
+                } else if cid.as_ref().contains("runbook") {
+                    "已复制命令"
+                } else {
+                    "已复制内容"
+                };
                 this.record_copied(cid, notice, cx);
             },
             |msg, cx| {

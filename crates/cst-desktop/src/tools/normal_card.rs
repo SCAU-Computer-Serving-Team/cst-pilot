@@ -588,15 +588,14 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                         (IconName::Info, palette.text_secondary)
                                     }
                                 };
-                                right_col = right_col.child(
-                                    super::render_selectable_tool_notice_line(
+                                right_col =
+                                    right_col.child(super::render_selectable_tool_notice_line(
                                         format!("norm-notice-{call_id}-{blk_idx}"),
                                         icon,
                                         color,
                                         text.clone(),
                                         palette,
-                                    ),
-                                );
+                                    ));
                             }
                             ToolBlock::Text { text, .. } => {
                                 let txt_copy_id = SharedString::from(format!(
@@ -1234,7 +1233,9 @@ fn render_listing_table(
             )
         } else {
             (
-                name_div.truncate().child(SharedString::from(item.name.clone())),
+                name_div
+                    .truncate()
+                    .child(SharedString::from(item.name.clone())),
                 metrics_div.child(SharedString::from(metrics_text)),
             )
         };

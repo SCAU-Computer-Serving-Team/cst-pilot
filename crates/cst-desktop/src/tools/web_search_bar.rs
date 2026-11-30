@@ -276,8 +276,8 @@ pub fn render_web_search_bar(
                 }
 
                 for (f_idx, row) in props.fields.iter().enumerate() {
-                    let k_div = apply_scale(div(), scale::CAPTION)
-                        .text_color(palette.text_secondary);
+                    let k_div =
+                        apply_scale(div(), scale::CAPTION).text_color(palette.text_secondary);
                     let v_div = apply_scale(div(), scale::CAPTION)
                         .flex_1()
                         .min_w_0()

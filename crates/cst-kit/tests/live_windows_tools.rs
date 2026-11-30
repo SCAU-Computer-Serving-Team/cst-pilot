@@ -1535,14 +1535,15 @@ async fn live_stage93_1a_1b_benchmarks() {
 #[ignore = "live Windows stage 9.3 1C elevated $MFT gate (requires Admin; unset CST_DISABLE_MFT)"]
 fn live_stage93_1c_elevated_mft_gate() {
     use cst_kit::diagnostics::result::diagnostic_result;
-    use cst_kit::diagnostics::{mft, storage_tools, walk};
+    use cst_kit::diagnostics::{storage_tools, walk};
+    use cst_kit::storage;
 
     assert!(
         cst_os::is_elevated().unwrap_or(false),
         "live_stage93_1c_elevated_mft_gate must run in an elevated Administrator process"
     );
     assert!(
-        mft::mft_enabled(),
+        storage::mft_enabled(),
         "unset CST_DISABLE_MFT before running the 1C elevated gate"
     );
 
