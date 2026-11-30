@@ -1022,7 +1022,10 @@ fn aggregate_deterministic(
 ) -> Result<WalkOutcome, String> {
     let dir_count = dirs.len();
     let dir_keys: Vec<String> = if dedup_hardlinks {
-        dirs.iter().map(|d| path_key(&d.path)).collect()
+        // Keep original case for the same final tie-break as the MFT snapshot.
+        dirs.iter()
+            .map(|d| display_path(&d.path).replace('/', "\\"))
+            .collect()
     } else {
         Vec::new()
     };
@@ -2715,6 +2718,53 @@ mod tests {
             ),
             WinEntryClass::ReparseOrCloudSkipped
         );
+    }
+
+    #[test]
+    fn hardlink_owner_for_case_distinct_dirs_does_not_depend_on_walk_order() {
+        let dirs = ["C:\\scope\\lower", "C:\\scope\\LOWER"].map(|path| DirRecord {
+            parent: None,
+            path: PathBuf::from(path),
+            depth: 0,
+            root_slot: None,
+            #[cfg(windows)]
+            expected_file_id: None,
+            #[cfg(not(windows))]
+            expected_dev_ino: None,
+        });
+        let control = Control::new(Default::default(), Duration::from_secs(5));
+        for order in [[0, 1], [1, 0]] {
+            let files = order
+                .into_iter()
+                .map(|dir_id| FileRecord {
+                    file_id: 1,
+                    dir_id,
+                    bytes: 4096,
+                    modified_unix: 0,
+                    name: "linked.bin".into(),
+                })
+                .collect();
+            let outcome = aggregate_deterministic(
+                &dirs,
+                &[],
+                &[],
+                files,
+                Vec::new(),
+                2,
+                false,
+                false,
+                true,
+                true,
+                2,
+                &SensitivePathFilter::default(),
+                &control,
+            )
+            .unwrap();
+            assert_eq!(
+                outcome.top_files[0].path,
+                display_path(&dirs[1].path.join("linked.bin"))
+            );
+        }
     }
 
     #[test]

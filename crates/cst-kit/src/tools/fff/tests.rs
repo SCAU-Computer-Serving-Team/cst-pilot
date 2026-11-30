@@ -1378,10 +1378,10 @@ fn storage_ls_acl_isolation_skips_access_denied_child_without_whole_volume_fallb
     ];
     let (kept, incomplete) = filter_ls_slots_by_acl(
         DirAclCheck::Allowed,
-        vec![(0, 10), (1, 11), (2, 12)],
+        vec![(0, 10), (1, 10), (2, 12)],
         &mut results,
-        |did| {
-            if did == 11 {
+        |slot, _| {
+            if slot == 1 {
                 DirAclCheck::AccessDenied
             } else {
                 DirAclCheck::Allowed
@@ -1402,7 +1402,7 @@ fn storage_ls_acl_isolation_skips_access_denied_child_without_whole_volume_fallb
             DirAclCheck::Allowed,
             vec![(0, 10), (1, 11)],
             &mut mismatch_results,
-            |did| if did == 11 {
+            |_, did| if did == 11 {
                 DirAclCheck::Mismatch
             } else {
                 DirAclCheck::Allowed
@@ -1417,7 +1417,7 @@ fn storage_ls_acl_isolation_skips_access_denied_child_without_whole_volume_fallb
             DirAclCheck::AccessDenied,
             vec![(0, 10)],
             &mut target_denied_results,
-            |_| DirAclCheck::Allowed,
+            |_, _| DirAclCheck::Allowed,
         )
         .is_none()
     );

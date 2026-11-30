@@ -60,6 +60,8 @@ pub const LINK_FLAG_LOSSY_NAME: u16 = 1 << 0;
 pub const LINK_FLAG_DOS_ONLY: u16 = 1 << 1;
 pub const LINK_FLAG_DROPPED_ALIAS: u16 = 1 << 2;
 
+pub(super) const MAX_DIR_PATH_DEPTH: u16 = 513;
+
 /// Compact 24-byte file node with inlined primary name edge.
 /// Stores logical EOF size in `size_bytes`; cloud placeholder local bytes live in the side map.
 #[derive(Clone, Copy, Debug)]
@@ -168,9 +170,9 @@ impl FullFileSnapshot {
         }
         let mut parts: Vec<&str> = Vec::with_capacity(usize::from(d.depth).min(32));
         let mut cur = dir_id;
-        let mut hops = 0usize;
+        let mut hops = 0u16;
         while cur as u32 != self.root_dir_id {
-            if hops > 512 {
+            if hops == MAX_DIR_PATH_DEPTH {
                 return None;
             }
             hops += 1;

@@ -20,7 +20,7 @@ pub fn filter_ls_slots_by_acl(
     target_status: DirAclCheck,
     slot_dids: Vec<(usize, usize)>,
     results: &mut [Option<(&'static str, u64)>],
-    mut check_child: impl FnMut(usize) -> DirAclCheck,
+    mut check_child: impl FnMut(usize, usize) -> DirAclCheck,
 ) -> Option<(Vec<(usize, usize)>, bool)> {
     if target_status != DirAclCheck::Allowed {
         return None;
@@ -28,7 +28,7 @@ pub fn filter_ls_slots_by_acl(
     let mut verified = Vec::with_capacity(slot_dids.len());
     let mut incomplete = false;
     for (slot, did) in slot_dids {
-        match check_child(did) {
+        match check_child(slot, did) {
             DirAclCheck::Allowed => verified.push((slot, did)),
             DirAclCheck::AccessDenied => {
                 results[slot] = None;

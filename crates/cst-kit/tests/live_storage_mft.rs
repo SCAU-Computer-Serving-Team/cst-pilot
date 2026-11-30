@@ -5,6 +5,7 @@
 
 #![cfg(windows)]
 
+use cst_kit::diagnostics::scan::gib;
 use cst_kit::diagnostics::volume::NativeScanSource;
 use cst_kit::diagnostics::volume_index::VolumeIndex;
 use cst_kit::diagnostics::walk::WalkLimits;
@@ -15,9 +16,12 @@ use cst_kit::storage::cache::StorageSnapshotCache;
 use cst_kit::tools::fff::{FffindInput, find_paths_with_details};
 use cst_kit::tools::path_guard::PathGuard;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
+
+// Both acceptance tests mutate the same process-wide C: snapshot cache.
+static C_DRIVE_TEST: Mutex<()> = Mutex::new(());
 
 fn control(secs: u64) -> Control {
     Control::new(CancellationToken::new(), Duration::from_secs(secs))
@@ -47,6 +51,7 @@ fn process_private_mib() -> f64 {
 #[test]
 #[ignore = "requires elevated Administrator Windows shell with NTFS C:\\"]
 fn live_c_drive_ls_usage_and_acl_isolation_stay_on_native_index() {
+    let _test = C_DRIVE_TEST.lock().unwrap_or_else(|err| err.into_inner());
     assert!(
         cst_os::is_elevated().unwrap_or(false),
         "must run in an elevated Administrator shell"
@@ -133,51 +138,41 @@ fn live_c_drive_ls_usage_and_acl_isolation_stay_on_native_index() {
     // 3b. Subdirectory scoped hardlink consistency (`C:\Windows\System32`):
     // `ls` and `disk(usage)` on the same warm snapshot must report matching `DriverStore` size.
     let sys32 = Path::new(r"C:\Windows\System32");
-    if sys32.is_dir() {
-        let ls_sys32 = ls::run(
-            &prod_index,
-            sys32,
-            10,
-            &control(60),
-            WalkLimits::unbounded(),
-        )
-        .expect("ls System32");
-        let usage_sys32 = storage_tools::run_usage(&prod_index, sys32, 10, &control(60))
-            .expect("disk(usage, System32)");
-        assert_eq!(ls_sys32["method"], "native-index");
-        assert_eq!(usage_sys32["method"], "native-mft");
-        let ls_ds_gb = ls_sys32["entries"]
-            .as_array()
-            .and_then(|arr| {
-                arr.iter().find(|e| {
-                    e["name"]
-                        .as_str()
-                        .is_some_and(|n| n.eq_ignore_ascii_case("DriverStore"))
-                })
-            })
-            .and_then(|e| e["bytes"].as_u64())
-            .map(|b| (b as f64 / 1073741824.0 * 100.0).round() / 100.0);
-        let usage_ds_gb = usage_sys32["topDirs"]
-            .as_array()
-            .and_then(|arr| {
-                arr.iter().find(|e| {
-                    e["path"]
-                        .as_str()
-                        .is_some_and(|p| p.eq_ignore_ascii_case(r"C:\Windows\System32\DriverStore"))
-                })
-            })
-            .and_then(|e| e["sizeGB"].as_f64());
-        println!(
-            "[LIVE] System32 parity: ls total={} DriverStore={ls_ds_gb:?} GiB | usage totalGB={} DriverStore={usage_ds_gb:?} GiB",
-            ls_sys32["totalSize"], usage_sys32["totalGB"]
-        );
-        if let (Some(a), Some(b)) = (ls_ds_gb, usage_ds_gb) {
-            assert!(
-                (a - b).abs() <= 0.01,
-                "DriverStore size mismatch between ls ({a}) and disk(usage) ({b})"
-            );
-        }
-    }
+    let ls_sys32 = ls::run(
+        &prod_index,
+        sys32,
+        50,
+        &control(60),
+        WalkLimits::unbounded(),
+    )
+    .expect("ls System32");
+    let usage_sys32 = storage_tools::run_usage(&prod_index, sys32, 50, &control(60))
+        .expect("disk(usage, System32)");
+    assert_eq!(ls_sys32["method"], "native-index");
+    assert_eq!(usage_sys32["method"], "native-mft");
+    let ls_ds_bytes = ls_sys32["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| {
+            e["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case("DriverStore"))
+        })
+        .and_then(|e| e["bytes"].as_u64())
+        .expect("ls must report a size for DriverStore");
+    let usage_ds_gb = usage_sys32["topDirs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| {
+            e["path"]
+                .as_str()
+                .is_some_and(|p| p.eq_ignore_ascii_case(r"C:\Windows\System32\DriverStore"))
+        })
+        .and_then(|e| e["sizeGB"].as_f64())
+        .expect("disk(usage) must report a size for DriverStore");
+    assert_eq!(gib(ls_ds_bytes), usage_ds_gb, "DriverStore size mismatch");
 
     // 4. Cold deep subdirectory (`LOCALAPPDATA`) after explicit cache invalidation:
     // must automatically rebuild `$MFT` snapshot instead of falling back to 60s walk.
@@ -212,6 +207,7 @@ fn live_c_drive_ls_usage_and_acl_isolation_stay_on_native_index() {
 #[test]
 #[ignore = "requires elevated Administrator Windows shell with NTFS C:\\"]
 fn live_fffind_overlay_and_64mib_volume_drift_invalidation() {
+    let _test = C_DRIVE_TEST.lock().unwrap_or_else(|err| err.into_inner());
     assert!(cst_os::is_elevated().unwrap_or(false));
     assert!(storage::mft_enabled());
 

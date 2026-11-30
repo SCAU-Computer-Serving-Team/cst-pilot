@@ -77,7 +77,7 @@ impl BuildFlight {
             .map_err(|_| MftFallbackReason::IoError("缓存等待状态异常".into()))?;
         loop {
             if cancel.is_cancelled() {
-                return Ok(FlightOutcome::Cancelled);
+                return Err(MftFallbackReason::TimedOut);
             }
             if let Some(res) = guard.as_ref() {
                 return Ok(res.clone());
@@ -114,6 +114,19 @@ impl CacheState {
             entries: HashMap::new(),
             flights: HashMap::new(),
             next_seq: 0,
+        }
+    }
+
+    fn remove_flight(&mut self, key: &(String, VolumeIdentity), flight: &Arc<BuildFlight>) -> bool {
+        if self
+            .flights
+            .get(key)
+            .is_some_and(|current| Arc::ptr_eq(current, flight))
+        {
+            self.flights.remove(key);
+            true
+        } else {
+            false
         }
     }
 
@@ -257,6 +270,17 @@ impl StorageSnapshotCache {
         }
     }
 
+    fn invalidate_candidate(&self, drive: &str, candidate: &Arc<VolumeSnapshot>) {
+        if let Ok(mut guard) = self.state.lock()
+            && guard
+                .entries
+                .get(drive)
+                .is_some_and(|entry| Arc::ptr_eq(&entry.snapshot, candidate))
+        {
+            guard.entries.remove(drive);
+        }
+    }
+
     /// Looks up a hot cached snapshot without building if absent.
     /// Runs the triple freshness gate (`VolumeIdentity` + `TTL` + `ΔUsedBytes < 64 MiB` + USN count).
     pub fn get_hot_for_storage(
@@ -283,16 +307,16 @@ impl StorageSnapshotCache {
         let current_id =
             query_volume_identity(&drive_upper).map_err(MftFallbackReason::VolumeOpenFailed)?;
         if candidate.identity != current_id {
-            self.invalidate(&drive_upper);
+            self.invalidate_candidate(&drive_upper, &candidate);
             return Ok(None);
         }
         if candidate.built_at.elapsed() >= SNAPSHOT_TTL {
-            self.invalidate(&drive_upper);
+            self.invalidate_candidate(&drive_upper, &candidate);
             return Ok(None);
         }
         let used_now = query_volume_used_bytes(&drive_upper);
         if used_bytes_drifted(candidate.used_bytes_at_build, used_now) {
-            self.invalidate(&drive_upper);
+            self.invalidate_candidate(&drive_upper, &candidate);
             return Ok(None);
         }
         if let Some(anchor) = candidate.usn_anchor {
@@ -305,7 +329,7 @@ impl StorageSnapshotCache {
             ) {
                 UsnProbeOutcome::Fresh { .. } | UsnProbeOutcome::NoJournal => {}
                 UsnProbeOutcome::NeedRebuild(_) => {
-                    self.invalidate(&drive_upper);
+                    self.invalidate_candidate(&drive_upper, &candidate);
                     return Ok(None);
                 }
             }
@@ -397,7 +421,7 @@ impl StorageSnapshotCache {
                                 });
                             }
                             UsnProbeOutcome::NeedRebuild(_) => {
-                                self.invalidate(&drive_upper);
+                                self.invalidate_candidate(&drive_upper, &snap);
                             }
                             UsnProbeOutcome::NoJournal => {
                                 // Without USN, avoid serving stale snapshots to `fffind`.
@@ -412,10 +436,10 @@ impl StorageSnapshotCache {
                         ));
                     }
                 } else {
-                    self.invalidate(&drive_upper);
+                    self.invalidate_candidate(&drive_upper, &snap);
                 }
             } else {
-                self.invalidate(&drive_upper);
+                self.invalidate_candidate(&drive_upper, &snap);
             }
         }
 
@@ -454,6 +478,42 @@ impl StorageSnapshotCache {
         })
     }
 
+    fn unsubscribe_flight(&self, key: &(String, VolumeIdentity), flight: &Arc<BuildFlight>) {
+        // A timeout can race with worker completion. Remove the flight even if it already
+        // finished, so it cannot retain a snapshot outside the LRU budget with no waiters.
+        let last = flight.subscribers.fetch_sub(1, Ordering::AcqRel) == 1
+            && self.state.lock().is_ok_and(|mut guard| {
+                flight.subscribers.load(Ordering::Acquire) == 0 && guard.remove_flight(key, flight)
+            });
+        if last {
+            flight.cancel.cancel();
+        }
+    }
+
+    fn publish_flight(
+        &self,
+        key: &(String, VolumeIdentity),
+        flight: &Arc<BuildFlight>,
+        outcome: &FlightOutcome,
+    ) {
+        // Only the first waiter to retire the registered flight can change the cache.
+        if let Ok(mut guard) = self.state.lock()
+            && guard.remove_flight(key, flight)
+            && let FlightOutcome::Ready(snap) = outcome
+            && guard
+                .entries
+                .get(&key.0)
+                .is_none_or(|entry| entry.snapshot.built_at <= snap.built_at)
+        {
+            guard.insert_lru(
+                key.0.clone(),
+                Arc::clone(snap),
+                self.max_volumes,
+                self.max_bytes,
+            );
+        }
+    }
+
     fn build_single_flight(
         &self,
         drive_upper: String,
@@ -487,22 +547,7 @@ impl StorageSnapshotCache {
         }
         impl Drop for SubGuard<'_> {
             fn drop(&mut self) {
-                if self.flight.subscribers.fetch_sub(1, Ordering::AcqRel) == 1
-                    && let Ok(mut guard) = self.cache.state.lock()
-                    && self.flight.subscribers.load(Ordering::Acquire) == 0
-                {
-                    let done = self.flight.outcome.lock().is_ok_and(|g| g.is_some());
-                    if !done {
-                        self.flight.cancel.cancel();
-                        if guard
-                            .flights
-                            .get(&self.key)
-                            .is_some_and(|a| Arc::ptr_eq(a, &self.flight))
-                        {
-                            guard.flights.remove(&self.key);
-                        }
-                    }
-                }
+                self.cache.unsubscribe_flight(&self.key, &self.flight);
             }
         }
         let _sub = SubGuard {
@@ -582,14 +627,6 @@ impl StorageSnapshotCache {
                     finish.outcome = Some(outcome);
                 });
             if let Err(err) = spawn_res {
-                if let Ok(mut guard) = self.state.lock()
-                    && guard
-                        .flights
-                        .get(&key)
-                        .is_some_and(|a| Arc::ptr_eq(a, &flight))
-                {
-                    guard.flights.remove(&key);
-                }
                 flight.finish(FlightOutcome::Failed(MftFallbackReason::IoError(format!(
                     "无法启动 $MFT 构建线程：{err}"
                 ))));
@@ -597,24 +634,7 @@ impl StorageSnapshotCache {
         }
 
         let waited = flight.wait(cancel, deadline)?;
-        if let Ok(mut guard) = self.state.lock() {
-            if guard
-                .flights
-                .get(&key)
-                .is_some_and(|a| Arc::ptr_eq(a, &flight))
-                && flight.outcome.lock().is_ok_and(|g| g.is_some())
-            {
-                guard.flights.remove(&key);
-            }
-            if let FlightOutcome::Ready(ref snap) = waited {
-                guard.insert_lru(
-                    drive_upper,
-                    Arc::clone(snap),
-                    self.max_volumes,
-                    self.max_bytes,
-                );
-            }
-        }
+        self.publish_flight(&key, &flight, &waited);
         match waited {
             FlightOutcome::Ready(snap) => Ok(snap),
             FlightOutcome::Failed(reason) => Err(reason),
@@ -708,5 +728,93 @@ mod tests {
         cache.insert_for_test(dummy_snapshot("F:", 200));
         assert_eq!(cache.cached_drives(), vec!["F:"]);
         assert_eq!(cache.cached_estimated_bytes(), 200);
+    }
+
+    #[test]
+    fn exact_budget_uses_access_order_after_a_hit() {
+        let mut state = CacheState::new();
+        state.insert_lru("C:".into(), dummy_snapshot("C:", 50), 6, 100);
+        state.insert_lru("D:".into(), dummy_snapshot("D:", 50), 6, 100);
+        assert_eq!(state.entries.len(), 2);
+        assert!(state.touch_and_get("C:").is_some());
+
+        state.insert_lru("E:".into(), dummy_snapshot("E:", 50), 6, 100);
+        assert!(state.entries.contains_key("C:"));
+        assert!(!state.entries.contains_key("D:"));
+        assert!(state.entries.contains_key("E:"));
+        assert_eq!(state.total_estimated_bytes(), 100);
+    }
+
+    #[test]
+    fn late_waiter_cannot_republish_an_old_snapshot_or_evict_another_volume() {
+        let cache = StorageSnapshotCache::with_budget(6, 100, IDLE_EVICT_TTL);
+        let old = dummy_snapshot("C:", 200);
+        let key = (old.drive_upper.clone(), old.identity.clone());
+        let flight = Arc::new(BuildFlight::new());
+        cache
+            .state
+            .lock()
+            .unwrap()
+            .flights
+            .insert(key.clone(), Arc::clone(&flight));
+        let outcome = FlightOutcome::Ready(old);
+        cache.publish_flight(&key, &flight, &outcome);
+        assert_eq!(cache.cached_estimated_bytes(), 200);
+
+        cache.invalidate("C:");
+        let current = dummy_snapshot("C:", 50);
+        cache.insert_for_test(Arc::clone(&current));
+        cache.insert_for_test(dummy_snapshot("D:", 50));
+        cache.publish_flight(&key, &flight, &outcome);
+
+        {
+            let mut state = cache.state.lock().unwrap();
+            assert!(Arc::ptr_eq(&state.touch_and_get("C:").unwrap(), &current));
+            assert!(state.entries.contains_key("D:"));
+        }
+        cache.invalidate("C:");
+        cache.publish_flight(&key, &flight, &outcome);
+        assert_eq!(cache.cached_drives(), vec!["D:"]);
+    }
+
+    #[test]
+    fn a_cancelled_last_waiter_does_not_leave_a_ready_flight_outside_the_budget() {
+        let cache = StorageSnapshotCache::with_budget(6, 100, IDLE_EVICT_TTL);
+        let snapshot = dummy_snapshot("C:", 200);
+        let key = (snapshot.drive_upper.clone(), snapshot.identity.clone());
+        let flight = Arc::new(BuildFlight::new());
+        flight.subscribers.store(1, Ordering::Release);
+        cache
+            .state
+            .lock()
+            .unwrap()
+            .flights
+            .insert(key.clone(), Arc::clone(&flight));
+        flight.finish(FlightOutcome::Ready(snapshot));
+
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        assert!(matches!(
+            flight.wait(&cancel, Instant::now()),
+            Err(MftFallbackReason::TimedOut)
+        ));
+        cache.unsubscribe_flight(&key, &flight);
+        let state = cache.state.lock().unwrap();
+        assert!(state.flights.is_empty());
+        assert!(state.entries.is_empty());
+    }
+
+    #[test]
+    fn stale_freshness_probe_only_invalidates_the_snapshot_it_checked() {
+        let cache = StorageSnapshotCache::with_limits(6, IDLE_EVICT_TTL);
+        let old = dummy_snapshot("C:", 70);
+        cache.insert_for_test(Arc::clone(&old));
+        let current = dummy_snapshot("C:", 80);
+        cache.insert_for_test(Arc::clone(&current));
+
+        cache.invalidate_candidate("C:", &old);
+        assert_eq!(cache.cached_estimated_bytes(), 80);
+        cache.invalidate_candidate("C:", &current);
+        assert!(cache.cached_drives().is_empty());
     }
 }

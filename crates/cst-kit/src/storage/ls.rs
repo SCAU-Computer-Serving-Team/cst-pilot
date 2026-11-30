@@ -2,7 +2,7 @@
 
 use super::mft_snapshot::{
     DIR_FLAG_PRUNED, DIR_FLAG_REACHABLE, FlatDirNode, FullFileSnapshot, LINK_FLAG_DROPPED_ALIAS,
-    SnapshotPayload, VolumeSnapshot,
+    MAX_DIR_PATH_DEPTH, SnapshotPayload, VolumeSnapshot,
 };
 use super::volume::{DirAclCheck, filter_ls_slots_by_acl, verify_dir_acl_and_identity};
 use crate::diagnostics::scan::hardlink_rank_key;
@@ -36,10 +36,11 @@ fn resolve_dir_owner(
         let d = dirs[cur];
         if (d.flags & DIR_FLAG_REACHABLE) == 0
             || (d.flags & DIR_FLAG_PRUNED) != 0
-            || d.parent_dir == u32::MAX
-            || d.parent_dir as usize == cur
-            || d.parent_dir as usize >= dirs.len()
-            || chain.len() > 512
+            // The snapshot builder and usage ignore hardlinks whose parent path cannot be reconstructed.
+            || d.depth > MAX_DIR_PATH_DEPTH
+            || dirs
+                .get(d.parent_dir as usize)
+                .is_none_or(|parent| parent.depth >= d.depth)
         {
             break OWNER_OUTSIDE;
         }
@@ -106,7 +107,8 @@ fn reconcile_ls_hardlinks(
         }
         let win_owner = resolve_dir_owner(win_dir as usize, &full.dirs, &mut owner, &mut chain);
         if win_owner < OWNER_OUTSIDE {
-            *dir_deductions.entry(win_owner as usize).or_insert(0) += bytes;
+            let total = dir_deductions.entry(win_owner as usize).or_default();
+            *total = total.saturating_add(bytes);
         }
     }
 
@@ -191,7 +193,8 @@ fn reconcile_ls_hardlinks(
                 None => continue,
             }
         };
-        *dir_additions.entry(winning_sub as usize).or_insert(0) += bytes;
+        let total = dir_additions.entry(winning_sub as usize).or_default();
+        *total = total.saturating_add(bytes);
     }
 
     (dir_deductions, dir_additions)
@@ -285,12 +288,8 @@ pub fn lookup_ls_children(
             }
 
             let (verified_slots, acl_incomplete) =
-                filter_ls_slots_by_acl(target_acl, slot_dids, &mut results, |did| {
-                    let expected_ref = full.dirs[did].file_ref;
-                    let rel = full.dir_rel_path(did, '\\').unwrap_or_default();
-                    let child_path =
-                        Path::new(&format!("{}\\{rel}", snapshot.drive_upper)).to_path_buf();
-                    verify_dir_acl_and_identity(&child_path, serial, expected_ref)
+                filter_ls_slots_by_acl(target_acl, slot_dids, &mut results, |slot, did| {
+                    verify_dir_acl_and_identity(queries[slot].path, serial, full.dirs[did].file_ref)
                 })?;
 
             let (dir_deductions, dir_additions) =
@@ -300,6 +299,10 @@ pub fn lookup_ls_children(
                 let raw = full.dirs[did].subtree_bytes;
                 let deduct = dir_deductions.get(&did).copied().unwrap_or(0);
                 let add = dir_additions.get(&did).copied().unwrap_or(0);
+                if raw == u64::MAX && deduct != 0 {
+                    // A saturated subtree loses the bytes needed to undo whole-volume attribution.
+                    return None;
+                }
                 results[slot] = Some(("dir", raw.saturating_sub(deduct).saturating_add(add)));
             }
 
@@ -356,12 +359,12 @@ pub fn lookup_ls_children(
             }
 
             let (verified_slots, acl_incomplete) =
-                filter_ls_slots_by_acl(target_acl, slot_dids, &mut results, |did| {
-                    let expected_ref = summary.dirs[did].file_ref;
-                    let rel = summary.dir_rel_path(did, '\\').unwrap_or_default();
-                    let child_path =
-                        Path::new(&format!("{}\\{rel}", snapshot.drive_upper)).to_path_buf();
-                    verify_dir_acl_and_identity(&child_path, serial, expected_ref)
+                filter_ls_slots_by_acl(target_acl, slot_dids, &mut results, |slot, did| {
+                    verify_dir_acl_and_identity(
+                        queries[slot].path,
+                        serial,
+                        summary.dirs[did].file_ref,
+                    )
                 })?;
 
             for (slot, did) in verified_slots {
@@ -388,8 +391,7 @@ mod tests {
         (off, s.len() as u16)
     }
 
-    #[test]
-    fn scoped_hardlink_reconciliation_credits_cross_boundary_links_and_avoids_double_count() {
+    fn hardlink_snapshot() -> FullFileSnapshot {
         let mut arena = Vec::new();
         let (inf_off, inf_len) = push_name(&mut arena, "INF");
         let (sys_off, sys_len) = push_name(&mut arena, "System32");
@@ -545,7 +547,7 @@ mod tests {
         hardlink_winner_dir.insert(1, 1);
         hardlink_winner_dir.insert(2, 5);
 
-        let full = FullFileSnapshot {
+        FullFileSnapshot {
             root_dir_id: 0,
             files,
             dirs,
@@ -556,8 +558,12 @@ mod tests {
             hardlink_file_refs,
             hardlink_winner_dir,
             dir_mtimes: vec![0; 6],
-        };
+        }
+    }
 
+    #[test]
+    fn scoped_hardlink_reconciliation_credits_cross_boundary_links_and_avoids_double_count() {
+        let full = hardlink_snapshot();
         // Whole-volume root query: no cross-boundary additions.
         let (root_ded, root_add) =
             reconcile_ls_hardlinks(&full, 0, &HashSet::new(), &[(0, 1), (1, 2)]);
@@ -571,5 +577,62 @@ mod tests {
         assert_eq!(add.get(&5).copied(), None);
         assert_eq!(ded.get(&5).copied(), Some(500));
         assert_eq!(ded.get(&3).copied(), None);
+    }
+
+    fn extend_link_to_depth(
+        full: &mut FullFileSnapshot,
+        mut parent_dir: u32,
+        depth: u16,
+    ) -> FlatExtraLink {
+        let mut node = full.dirs[4];
+        for depth in full.dirs[parent_dir as usize].depth + 1..=depth {
+            node.parent_dir = parent_dir;
+            node.depth = depth;
+            parent_dir = full.dirs.len() as u32;
+            full.dirs.push(node);
+        }
+        FlatExtraLink {
+            parent_dir,
+            ..full.extra_links[0]
+        }
+    }
+
+    #[test]
+    fn too_deep_link_does_not_poison_shallower_owners() {
+        let mut full = hardlink_snapshot();
+        let shallow_link = extend_link_to_depth(&mut full, 4, 4);
+        let deep_link = extend_link_to_depth(&mut full, shallow_link.parent_dir, 516);
+        full.extra_links[0] = shallow_link;
+        full.extra_links.insert(0, deep_link);
+        let (_, add) =
+            reconcile_ls_hardlinks(&full, 2, &HashSet::from([101, 102]), &[(0, 3), (1, 5)]);
+        assert_eq!(add, HashMap::from([(3, 1_000)]));
+    }
+
+    #[test]
+    fn single_owner_still_excludes_dos_aliases_and_unreconstructible_paths() {
+        let mut full = hardlink_snapshot();
+        let deep_link = extend_link_to_depth(&mut full, 4, 514);
+        // Leave file 0 with just an out-of-scope primary, a deep link and a dropped alias.
+        full.extra_links[0] = deep_link;
+        full.extra_links[1].flags = LINK_FLAG_DROPPED_ALIAS;
+        let (_, add) =
+            reconcile_ls_hardlinks(&full, 2, &HashSet::from([101, 102]), &[(0, 3), (1, 5)]);
+        assert!(add.is_empty());
+
+        full.extra_links[0].parent_dir = full.dirs[deep_link.parent_dir as usize].parent_dir;
+        let (_, add) =
+            reconcile_ls_hardlinks(&full, 2, &HashSet::from([101, 102]), &[(0, 3), (1, 5)]);
+        assert_eq!(add, HashMap::from([(3, 1_000)]));
+    }
+
+    #[test]
+    fn hardlink_additions_saturate_like_usage_totals() {
+        let mut full = hardlink_snapshot();
+        full.files[0].size_bytes = u64::MAX;
+        full.extra_links[1].parent_dir = 4;
+        full.extra_links[3].parent_dir = 4;
+        let (_, add) = reconcile_ls_hardlinks(&full, 2, &HashSet::from([102]), &[(0, 3)]);
+        assert_eq!(add, HashMap::from([(3, u64::MAX)]));
     }
 }
