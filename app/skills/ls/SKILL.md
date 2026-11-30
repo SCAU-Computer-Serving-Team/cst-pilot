@@ -28,16 +28,17 @@ description: ls 目录直接子项大小浏览，按体积倒序查看子目录�
 |---|---|
 | `path` | 规范化目录路径 |
 | `totalChildren` / `totalSize` | 可见直接子项总数与已统计大小合计；结果不完整时 `totalSize` 为下界 |
-| `method` | 全部直接子目录命中同卷有效 120 秒快照且实际使用快照时返回 `native-index`；其余场景整次走并行遍历并返回 `walk`，不混用两套口径 |
-| `entries[]` | 按已知归属字节降序排列：`name`、`type`（`dir` / `file` / `unknown`）、`bytes`、`size`、`pct`。文件通常使用实时枚举值，但返回 `bytes` 是归属大小：同目录重复硬链接可归属 0 字节，部分 `unknown` 项在索引分支可由快照补齐。不可打开或跳过项保留 `bytes: null` |
+| `method` | 管理员本地 NTFS 卷下命中或自动重建同卷 `$MFT` 快照时返回 `native-index`；其余场景（普通权限、非 NTFS、网络路径或索引回退）整次走并行遍历并返回 `walk`，不混用两套口径 |
+| `entries[]` | 按已知归属字节降序排列：`name`、`type`（`dir` / `file` / `unknown`）、`bytes`、`size`、`pct`。文件通常使用实时枚举值，但返回 `bytes` 是归属大小：同目录重复硬链接可归属 0 字节，部分 `unknown` 项在索引分支可由快照补齐。无权限目录或跳过项保留 `bytes: null`；只要存在任一不完整项，全部 `pct` 置 `null` |
 | `omitted` | 可见项超出 `top` 时出现，含 `count`、`unknownCount`、`size`、`note`。`unknownCount > 0` 时不可将省略项视为小文件 |
 | `childrenTruncated` | 可选布尔值，直接子项枚举触及预算上限时为 `true` |
-| `degraded` / `degradedFrom` | 整卷索引回退或任一子项不完整时为 `true`，回退原因见 `degradedFrom`。仅索引回退不表示遍历本身也不完整，须看 `pct` 与 `notice` |
+| `degraded` / `degradedFrom` | 整卷索引回退或任一子项不完整（如单子目录权限受限、链接或云占位）时置 `degraded: true`，仅索引回退时附 `degradedFrom`。须结合 `method`、`pct` 与 `notice` 判读 |
 | `notice` / `elapsedMs` | 不完整原因或敏感路径隐藏说明 / 顶层整数毫秒耗时 |
 
 ## 缓存、去重与超时规则
 
-1. 管理员查询本地 NTFS 卷根且无缓存时尝试建立 120 秒卷缓存（索引阶段最多 180 秒），缓存按卷身份与有效期校验，切换查询路径不会刷新缓存。
-2. 硬链接去重范围随引擎不同：`walk` 在本次查询范围内去重（直接文件与兄弟子目录共享去重表），`native-index` 采用整卷归属。禁止拿两次扫描结果直接做精确差分。
-3. 跳过符号链接、目录联接与云占位目录。任一子项不完整或总量为 0 时全部 `pct` 置 `null`。工具包敏感路径名在明细中隐去，体积仍计入 `totalSize`。
-4. 外层超时上限 215 秒；超时、目录不可读或扫描期间卷身份变化返回 `isError: true`（`{"error", "elapsedMs"}`）。结果不完整时明确标注下界，缩小目录层级逐级查看。
+1. 管理员查询本地 NTFS 卷（无论卷根还是任意深度子目录）时，统一复用或自动重建进程内只读 `$MFT` 卷快照（3 卷 LRU，无实质变更时 300 秒有效，空闲 180 秒回收；卷占用变动 `>= 64 MiB` 或 USN 变更 `>= 5,000` 条即自动重扫，无需手动预热卷根）。
+2. 单个无权限子目录（如 `System Volume Information`、`CSC`）仅隐去自身大小并标 `degraded: true` 与 `pct: null`，其余可读兄弟仍保持 `native-index`。
+3. 硬链接去重范围随引擎不同：`walk` 在本次查询范围内去重（直接文件与兄弟子目录共享去重表），`native-index` 采用整卷归属。禁止拿两次扫描结果直接做精确差分。
+4. 跳过符号链接、目录联接与云占位目录。任一子项不完整或总量为 0 时全部 `pct` 置 `null`。工具包敏感路径名在明细中隐去，体积仍计入 `totalSize`。
+5. 外层超时上限 215 秒；超时、目录不可读或扫描期间卷身份变化返回 `isError: true`（`{"error", "elapsedMs"}`）。普通权限下大目录结果不完整时明确标注下界，缩小目录层级逐级查看。

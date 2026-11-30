@@ -9,8 +9,9 @@ use tokio_util::sync::CancellationToken;
 pub const MAX_USED_BYTES_DRIFT: u64 = 64 * 1024 * 1024;
 /// Maximum USN events scanned read-only before triggering a clean full snapshot rebuild.
 pub const MAX_USN_OVERLAY_EVENTS: usize = 5_000;
-/// Maximum snapshot age for `ls` / `disk(usage)` before triggering a clean rebuild.
-pub const SNAPSHOT_TTL: Duration = Duration::from_secs(120);
+/// Maximum snapshot age for `ls` / `disk(usage)` when neither volume drift (`>= 64 MiB`) nor
+/// USN change count (`>= 5,000`) has triggered an earlier rebuild.
+pub const SNAPSHOT_TTL: Duration = Duration::from_secs(300);
 
 pub const USN_REASON_DATA_OVERWRITE: u32 = 0x0000_0001;
 pub const USN_REASON_DATA_EXTEND: u32 = 0x0000_0002;

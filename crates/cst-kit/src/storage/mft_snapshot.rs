@@ -927,7 +927,7 @@ fn build_full_snapshot<S: ReadAt + Sync>(
                     } else {
                         (0u64, 0u32, 0u16, 0u16)
                     };
-                    if rec.reparse_tag.is_some() || rec.is_cloud_recall {
+                    if rec.reparse_tag.is_some() {
                         dflags |= DIR_FLAG_REPARSE;
                     }
                     let did = dirs.len() as u32;
@@ -1315,10 +1315,10 @@ fn compute_file_flags(
         flags |= FILE_FLAG_REPARSE;
         if is_cloud_reparse_tag(tag) {
             flags |= FILE_FLAG_CLOUD_HYDRATED;
+            if is_cloud_recall {
+                flags |= FILE_FLAG_CLOUD_RECALL;
+            }
         }
-    }
-    if is_cloud_recall {
-        flags |= FILE_FLAG_CLOUD_RECALL | FILE_FLAG_CLOUD_HYDRATED;
     }
     if !has_data {
         flags |= FILE_FLAG_MISSING_DATA;
@@ -1649,7 +1649,7 @@ fn build_dir_summary_snapshot<S: ReadAt + Sync>(
                     } else {
                         (0u64, 0u32, 0u16, 0u16)
                     };
-                    if rec.reparse_tag.is_some() || rec.is_cloud_recall {
+                    if rec.reparse_tag.is_some() {
                         dflags |= DIR_FLAG_REPARSE;
                     }
                     let did = dirs.len() as u32;
@@ -1669,9 +1669,7 @@ fn build_dir_summary_snapshot<S: ReadAt + Sync>(
                     let Some(first) = rlinks.first() else {
                         continue;
                     };
-                    let bytes = if rec.is_cloud_recall {
-                        rec.size_bytes.min(rec.allocated_bytes)
-                    } else if let Some(tag) = rec.reparse_tag {
+                    let bytes = if let Some(tag) = rec.reparse_tag {
                         if is_cloud_reparse_tag(tag) {
                             rec.size_bytes.min(rec.allocated_bytes)
                         } else {

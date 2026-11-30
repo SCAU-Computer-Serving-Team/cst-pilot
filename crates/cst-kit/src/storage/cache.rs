@@ -15,8 +15,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
-/// Maximum resident snapshots held in memory simultaneously (benchmarked cap = 158 MiB across 4 drives).
-pub const MAX_CACHED_VOLUMES: usize = 2;
+/// Maximum resident snapshots held in memory simultaneously (3-volume LRU reduces cross-drive thrashing).
+pub const MAX_CACHED_VOLUMES: usize = 3;
 /// Idle eviction threshold; unused volume snapshots are unloaded after 180 seconds.
 pub const IDLE_EVICT_TTL: Duration = Duration::from_secs(180);
 

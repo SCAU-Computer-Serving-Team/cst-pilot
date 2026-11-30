@@ -11,7 +11,7 @@ flowchart TD
     LS["ls（直接子项枚举 + 单子目录 ACL 隔离）"] --> GATE["freshness 门控<br/>GetDiskFreeSpaceExW 27us + 只读 USN 探测"]
     USAGE["disk(usage)（整卷/子树 TopN · 扩展名 · 陈旧文件）"] --> GATE
     FIND["fffind（全盘/目录检索 + PathGuard 活体验证）"] --> GATE
-    GATE --> CACHE["cache 单飞缓存<br/>2 卷 LRU · 180s 空闲回收 · 零嵌套锁"]
+    GATE --> CACHE["cache 单飞缓存<br/>3 卷 LRU · 180s 空闲回收 · 零嵌套锁"]
     CACHE --> SNAP["mft_snapshot 单遍流式构建<br/>R<=6M: FullFileSnapshot<br/>6M<R<=20M: DirSummarySnapshot"]
     LS -.->|"结构化 MftFallbackReason 回退"| WALK["walk 标准 Win32 并行遍历<br/>CreateFileW + FileIdBothDirectoryInfo"]
     USAGE -.->|"结构化 MftFallbackReason 回退"| WALK
@@ -25,13 +25,13 @@ flowchart TD
    - `R <= 6,000,000`：构建 `FullFileSnapshot`，同时服务 `ls`、`disk(usage)` 与 `fffind`。
    - `6,000,000 < R <= 20,000,000`：自动降档为 `DirSummarySnapshot`，流式累加目录字节与在线 Top-100 大文件/扩展名/陈旧文件统计，不保留全量文件表；`fffind` 对该卷直接走并行遍历。
    - `R > 20,000,000`：直接以结构化原因回退并行遍历。
-3. **三重正交失效门控与 2 卷 LRU**：访问缓存前校验卷身份（卷序列号与设备路径），并检查三项失效条件：
+3. **三重正交失效门控与 3 卷 LRU**：访问缓存前校验卷身份（卷序列号与设备路径），并检查三项失效条件：
    - 卷已用空间变化 `|used_now - used_at_build| >= 64 MiB`（`GetDiskFreeSpaceExW` 单次 P50 `26.8 µs`），保障整卷未重建时净误差严格小于 `64 MiB`。
    - 只读探测 USN 变更条数 `>= 5,000` 或日志换代/溢出。
-   - 距构建超过 `120 s` TTL。
-   触发任一条件即淘汰旧 `Arc` 并整卷重建。缓存上限 2 卷 LRU，空闲 `180 s` 自动回收。
+   - 距构建超过 `300 s` TTL。
+   触发任一条件或缓存未命中时，无论查询卷根还是任意深度子目录，均自动淘汰旧 `Arc` 并整卷重建。缓存上限 3 卷 LRU，空闲 `180 s` 自动回收。
 4. **单条目容错与单子目录 ACL 隔离**：缺失未命名 `$DATA` 或孤儿父引用的单条 MFT 记录安全记 `0` 字节并累计入 `SnapshotQuality`，仅在卷级元数据损坏（损坏率 `> 1%` 或缺根目录 record 5）时回退遍历。`ls` 对每个直接子目录执行轻量权限核验，单个 `ERROR_ACCESS_DENIED` 子目录（如 `C:\System Volume Information`、`C:\Windows\CSC`）仅隐去自身大小并标 `incomplete = true`，其余可读子项保持 `native-index`。
-5. **标准 Win32 并行遍历回退**：非提权、非 NTFS、UNC、冷普通子目录及 `$MFT` 回退路径统一走 `CreateFileW` + `FileIdBothDirectoryInfo` 8 线程有界遍历（不支持时回退 `FindFirstFileExW`）。受外层 215 秒超时与 `CancelSynchronousIo` 取消控制，完成确定性硬链接去重并跳过云占位目录与符号链接。
+5. **标准 Win32 并行遍历回退**：非提权、非 NTFS、UNC 及 `$MFT` 回退路径统一走 `CreateFileW` + `FileIdBothDirectoryInfo` 8 线程有界遍历（不支持时回退 `FindFirstFileExW`）。受外层 215 秒超时与 `CancelSynchronousIo` 取消控制，完成确定性硬链接去重并跳过云占位目录与符号链接。
 6. **`disk` 原生存储 IOCTL 分层回退**：`space` 使用线程错误模式守卫、`GetDriveTypeW` 与远程卷 2 秒超时隔离；`info` 优先调用 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 与 SetupAPI；`health` 核验物理盘序列号后直读 NVMe Log `0x02` 与只读 ATA SMART，受限控制器回退单次批量 WMI `MSFT_StorageReliabilityCounter`。输出字段对齐 [API.md](../tools/API.md)。
 
 ## 三、实测基准

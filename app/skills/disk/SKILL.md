@@ -40,7 +40,7 @@ description: disk 磁盘容量、硬盘识别与卷信息、SMART 健康度、�
 
 | 字段 | 含义与判读 |
 |---|---|
-| `method` | `native-mft`（管理员本地 NTFS 卷根整卷索引，写入 120 秒卷缓存供 `ls` 复用）或 `native-walk`（子目录、普通权限、非 NTFS、网络路径或索引回退后的并行遍历） |
+| `method` | `native-mft`（管理员本地 NTFS 卷根与任意子目录共用只读 `$MFT` 快照，缓存未命中、过期或发生 `>= 64 MiB` / `>= 5,000` USN 变更时自动重建）或 `native-walk`（普通权限、非 NTFS、网络路径或索引回退后的并行遍历） |
 | `root` / `totalGB` | 扫描根路径与整树大小（GiB）。`usage` 内所有 `*GB` 默认保留 2 位小数，极小非零值自动提高小数位 |
 | `topDirs[]` | `path`、`sizeGB`、`pct`（按原始字节计算，不可用已舍入的 `totalGB` 复算）。跨深度目录父子体积不可相加；总字节数为 0 或扫描不完整时 `pct` 为 `null` |
 | `topFiles[]` | 始终为数组，每项含 `path`、`sizeGB`、UTC 时间 `modified` |
@@ -55,4 +55,4 @@ description: disk 磁盘容量、硬盘识别与卷信息、SMART 健康度、�
 
 1. 本地 NTFS 执行确定性硬链接去重，跨目录硬链接只归属一个确定路径。
 2. 跳过符号链接与重解析目录。完全驻留云文件计逻辑大小，在线或部分驻留云占位文件按本地分配量计入（分配量未知时跳过），不下钻云占位目录。工具包敏感路径名在排行与 `denied` 中隐去，体积仍计入 `totalGB`。
-3. `space`、`info`、`health` 与 `all` 超时上限 30 秒；`usage` 外层超时 215 秒（索引阶段最多 180 秒）。超时或整次执行期失败返回 `isError: true`（`{"error", "elapsedMs"}`）；`usage` 超时或截断时缩小目标目录或改用 `ls` 逐级查看。
+3. `space`、`info`、`health` 与 `all` 超时上限 30 秒；`usage` 外层超时 215 秒。超时或整次执行期失败返回 `isError: true`（`{"error", "elapsedMs"}`）；普通权限或非 NTFS 大目录遍历超时或截断时缩小目标目录或改用 `ls` 逐级查看。

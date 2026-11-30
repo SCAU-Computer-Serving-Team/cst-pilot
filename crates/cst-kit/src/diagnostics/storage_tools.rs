@@ -1,6 +1,6 @@
 use super::scan::SensitivePathFilter;
 use super::volume::NativeScanSource;
-use super::volume_index::{VolumeIndex, drive_key, is_volume_root, path_key};
+use super::volume_index::{VolumeIndex, drive_key, is_volume_root};
 use super::walk::WalkLimits;
 use super::win_native::{Control, DiagnosticSource};
 use super::{disk, ls};
@@ -12,20 +12,6 @@ use pi_session::ToolDefinition;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-/// Returns `true` when `target` is a volume root (`C:\`) or a top-level volume directory (`C:\Users`,
-/// `C:\Windows`, etc., depth <= 1) that benefits from cold-building the whole-volume `$MFT` snapshot.
-pub(crate) fn is_cold_mft_worthy_dir(target: &Path) -> bool {
-    if is_volume_root(target) {
-        return true;
-    }
-    let key = path_key(target);
-    let Some(rest) = key.get(2..) else {
-        return false;
-    };
-    let trimmed = rest.trim_matches('\\');
-    !trimmed.is_empty() && !trimmed.contains('\\')
-}
 
 pub fn definitions(root: &Path, source: Arc<dyn DiagnosticSource>) -> Vec<ToolDefinition> {
     let filter = Arc::new(
@@ -157,7 +143,8 @@ pub fn run_usage_with_filter(
             .filesystem(target)
             .is_some_and(|fs| fs.eq_ignore_ascii_case("NTFS"));
 
-    // Production native Windows path: use the unified read-only `StorageSnapshotCache`.
+    // Production native Windows path: use the unified read-only `StorageSnapshotCache` for both
+    // volume roots and arbitrary subdirectories, rebuilding on cache miss or freshness invalidation.
     if index.uses_unified_mft()
         && elevated_ntfs
         && let Some(drive) = drive_key(target)
@@ -166,17 +153,8 @@ pub fn run_usage_with_filter(
         let deadline = Instant::now() + Duration::from_secs(90).min(control.remaining());
         let dir_file_id = query_dir_file_id(target);
 
-        let snap_res = match cache.get_hot_for_storage(&drive, &control.cancel, deadline) {
-            Ok(Some(hot)) => Ok(Some(hot)),
-            Ok(None) if is_cold_mft_worthy_dir(target) => cache
-                .get_or_build_for_storage(&drive, filter, &control.cancel, deadline)
-                .map(Some),
-            Ok(None) => Ok(None),
-            Err(reason) => Err(reason),
-        };
-
-        match snap_res {
-            Ok(Some(snapshot)) => {
+        match cache.get_or_build_for_storage(&drive, filter, &control.cancel, deadline) {
+            Ok(snapshot) => {
                 control.check()?;
                 if let Some((expected_id, val)) =
                     query_usage(&snapshot, dir_file_id, target, top, filter, control)?
@@ -208,15 +186,6 @@ pub fn run_usage_with_filter(
                     serde_json::json!(MftFallbackReason::TargetNotFound.to_degraded_from());
                 fallback["degraded"] = serde_json::json!(true);
                 return Ok(fallback);
-            }
-            Ok(None) => {
-                return super::walk::usage_with_filter(
-                    target,
-                    top,
-                    control,
-                    WalkLimits::unbounded(),
-                    filter,
-                );
             }
             Err(reason) => {
                 control.check()?;
@@ -324,14 +293,6 @@ mod tests {
         assert_eq!(normalize_path_input(" d: "), "d:\\");
         assert_eq!(normalize_path_input("C:\\Windows"), "C:\\Windows");
         assert_eq!(normalize_path_input("sub\\dir"), "sub\\dir");
-    }
-
-    #[test]
-    fn cold_mft_worthy_matches_root_and_top_level_dirs_only() {
-        assert!(is_cold_mft_worthy_dir(Path::new(r"C:\")));
-        assert!(is_cold_mft_worthy_dir(Path::new(r"C:\Windows")));
-        assert!(is_cold_mft_worthy_dir(Path::new(r"C:\Users\")));
-        assert!(!is_cold_mft_worthy_dir(Path::new(r"C:\Users\Tim\Desktop")));
     }
 
     #[test]

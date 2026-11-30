@@ -129,6 +129,35 @@ fn live_c_drive_ls_usage_and_acl_isolation_stay_on_native_index() {
     );
     assert_eq!(usage_c["method"], "native-mft", "usage C:\\: {usage_c}");
     assert!(usage_c.get("degradedFrom").is_none());
+
+    // 4. Cold deep subdirectory (`LOCALAPPDATA`) after explicit cache invalidation:
+    // must automatically rebuild `$MFT` snapshot instead of falling back to 60s walk.
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        let deep_path = Path::new(&local_app_data);
+        if deep_path.is_dir() {
+            StorageSnapshotCache::global().invalidate("C:");
+            let td = Instant::now();
+            let deep_ls = ls::run(
+                &prod_index,
+                deep_path,
+                20,
+                &control(120),
+                WalkLimits::unbounded(),
+            )
+            .expect("cold deep ls(LOCALAPPDATA)");
+            let deep_ms = td.elapsed().as_secs_f64() * 1000.0;
+            println!(
+                "[LIVE] cold deep ls({local_app_data}): {deep_ms:.1} ms | method={} | totalSize={}",
+                deep_ls["method"], deep_ls["totalSize"]
+            );
+            assert_eq!(
+                deep_ls["method"], "native-index",
+                "cold deep subdir must auto-build $MFT: {deep_ls}"
+            );
+            assert!(deep_ls.get("degradedFrom").is_none());
+            assert!(deep_ms < 6_000.0, "cold deep ls took {deep_ms:.1} ms");
+        }
+    }
 }
 
 #[test]

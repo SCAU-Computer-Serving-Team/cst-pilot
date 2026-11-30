@@ -1,5 +1,4 @@
 use super::scan::{ScanSnapshot, SensitivePathFilter, format_bytes, hardlink_rank_key};
-use super::storage_tools::is_cold_mft_worthy_dir;
 use super::volume_index::{VolumeIdentity, VolumeIndex, display_path, drive_key, is_volume_root};
 use super::walk::{
     DirectChild, DirectChildKind, DirectFileSeed, WalkBudget, WalkLimits, linked,
@@ -87,18 +86,8 @@ pub fn run_with_filter(
     if let Some(drive) = unified_eligible_drive.as_deref() {
         let cache = StorageSnapshotCache::global();
         let deadline = Instant::now() + Duration::from_secs(90).min(control.remaining());
-        match cache.get_hot_for_storage(drive, &control.cancel, deadline) {
-            Ok(Some(hot)) => unified_snapshot = Some(hot),
-            Ok(None) if is_cold_mft_worthy_dir(target) => {
-                match cache.get_or_build_for_storage(drive, filter, &control.cancel, deadline) {
-                    Ok(built) => unified_snapshot = Some(built),
-                    Err(reason) => {
-                        control.check()?;
-                        mft_degraded_from = Some(reason.to_degraded_from());
-                    }
-                }
-            }
-            Ok(None) => {}
+        match cache.get_or_build_for_storage(drive, filter, &control.cancel, deadline) {
+            Ok(built) => unified_snapshot = Some(built),
             Err(reason) => {
                 control.check()?;
                 mft_degraded_from = Some(reason.to_degraded_from());
