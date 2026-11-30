@@ -710,12 +710,19 @@ impl WebSearchSettingsStore {
         provider: cst_kit::tools::web_access::WebSearchProvider,
         candidate_api_key: Option<String>,
         candidate_base_url: Option<String>,
+        candidate_reuse_model_key: Option<bool>,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<Value, SettingsError> {
         let web = cst_kit::tools::web_access::WebAccess::from_config(&self.file)
             .map_err(SettingsError::ConfigurationUnavailable)?;
         Ok(web
-            .probe_provider(provider, candidate_api_key, candidate_base_url, cancel)
+            .probe_provider(
+                provider,
+                candidate_api_key,
+                candidate_base_url,
+                candidate_reuse_model_key,
+                cancel,
+            )
             .await)
     }
 }

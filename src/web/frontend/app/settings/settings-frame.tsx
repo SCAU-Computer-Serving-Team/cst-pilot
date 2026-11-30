@@ -49,6 +49,7 @@ export function querySettingsRouteStops(routeEl: ParentNode | null | undefined):
 function resourceForSettingsRoute(path: string): string | undefined {
 	if (path === "/settings/general") return "/api/settings";
 	if (path === "/settings/models") return "/api/models";
+	if (path === "/settings/tools") return "/api/settings/web-search";
 	if (path === "/settings" || path === "/settings/add" || path === "/settings/provider" || path === "/settings/custom")
 		return "/api/auth";
 	return undefined;

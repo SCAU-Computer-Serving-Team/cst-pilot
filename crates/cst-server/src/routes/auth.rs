@@ -45,15 +45,31 @@ pub async fn handle_auth_route(
         let configured_urls = auth.read_configured_base_urls().map_err(ApiError::from)?;
         let mut cf_envs: std::collections::BTreeMap<String, pi_ai::ProviderEnv> =
             std::collections::BTreeMap::new();
-        for cf_id in ["cloudflare-workers-ai", "cloudflare-ai-gateway"] {
-            if credentials
-                .iter()
-                .any(|c| c.provider_id == cf_id && c.auth_type == AuthType::ApiKey)
+        let mut masked_keys: std::collections::BTreeMap<String, String> =
+            std::collections::BTreeMap::new();
+        for cred in &credentials {
+            if cred.auth_type == AuthType::ApiKey
                 && let Ok(Some(pi_ai::Credential::ApiKey(api))) =
-                    runtime.credentials().read(cf_id).await
-                && let Some(env) = api.env
+                    runtime.credentials().read(&cred.provider_id).await
             {
-                cf_envs.insert(cf_id.to_owned(), env);
+                if let Some(masked) = api.key.as_deref().and_then(cst_kit::auth::mask_api_key) {
+                    masked_keys.insert(cred.provider_id.clone(), masked);
+                }
+                if matches!(
+                    cred.provider_id.as_str(),
+                    "cloudflare-workers-ai" | "cloudflare-ai-gateway"
+                ) && let Some(env) = api.env
+                {
+                    cf_envs.insert(cred.provider_id.clone(), env);
+                }
+            }
+        }
+        for cid in &custom_ids {
+            if !masked_keys.contains_key(cid)
+                && let Ok(Some(detail)) = auth.custom_provider_checked(cid)
+                && let Some(masked) = detail.get("apiKeyMasked").and_then(Value::as_str)
+            {
+                masked_keys.insert(cid.clone(), masked.to_owned());
             }
         }
         let invalid_auth = state
@@ -112,6 +128,7 @@ pub async fn handle_auth_route(
                     "endpointSummary": meta.endpoint_summary,
                     "cloudflareAccountId": meta.cloudflare_account_id,
                     "cloudflareGatewayId": meta.cloudflare_gateway_id,
+                    "apiKeyMasked": masked_keys.get(pid),
                 })
             })
             .collect();
@@ -121,6 +138,72 @@ pub async fn handle_auth_route(
             &json!({ "providers": providers }),
             method,
         )));
+    }
+
+    if pathname == "/api/auth/test" && *method == Method::POST {
+        let body = read_json_body(raw_body, 128 * 1024)?;
+        let Some(obj) = body.as_object() else {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "连接测试参数无效",
+            ));
+        };
+        if obj.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "providerId" | "api" | "baseUrl" | "key" | "accountId" | "gatewayId"
+            )
+        }) {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "连接测试参数无效",
+            ));
+        }
+        let read_opt_str = |field: &str, max_len: usize| -> Result<Option<String>, ApiError> {
+            match obj.get(field) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(s)) if s.len() <= max_len => Ok(Some(s.clone())),
+                _ => Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "连接测试参数格式无效",
+                )),
+            }
+        };
+        let provider_id = read_opt_str("providerId", 128)?;
+        if let Some(ref pid) = provider_id
+            && !pid.trim().is_empty()
+            && !is_valid_provider_id_key(pid.trim())
+        {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "请求的模型服务 ID 无效",
+            ));
+        }
+        let api = read_opt_str("api", 64)?;
+        let base_url = read_opt_str("baseUrl", 2048)?;
+        let key = read_opt_str("key", 8192)?.map(Zeroizing::new);
+        let account_id = read_opt_str("accountId", 256)?;
+        let gateway_id = read_opt_str("gatewayId", 256)?;
+        let probed = state
+            .host
+            .auth()
+            .probe_api_key_connection(
+                cst_kit::auth::ProviderProbeInput {
+                    provider_id,
+                    api,
+                    base_url,
+                    key,
+                    account_id,
+                    gateway_id,
+                },
+                conn_cancel,
+            )
+            .await;
+        return Ok(Some(json_response(StatusCode::OK, &probed, method)));
     }
 
     if pathname == "/api/auth/custom" && *method == Method::POST {

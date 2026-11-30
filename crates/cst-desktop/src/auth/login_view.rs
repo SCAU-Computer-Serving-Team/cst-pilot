@@ -180,7 +180,7 @@ impl LoginView {
             qr_expires_at_ms: 0,
             qr_loading: false,
             qr_error: None,
-            selected_provider_id: "deepseek".into(),
+            selected_provider_id: "cstoa".into(),
             api_key_input,
             base_url_input,
             account_id_input,
@@ -207,6 +207,8 @@ impl LoginView {
             self.enter_opacity = 1.0;
             self.enter_dx = px(0.0);
             self.enter_dy = px(0.0);
+            self.selected_provider_id = "cstoa".into();
+            self.provider_index = 0;
             self.set_tab_inner(LoginMethodTab::CstoaQr, false, cx);
         } else if self.tab == LoginMethodTab::CstoaQr {
             self.start_cstoa_qr_flow(cx);
@@ -216,6 +218,10 @@ impl LoginView {
 
     pub fn open_tab_without_slide(&mut self, tab: LoginMethodTab, cx: &mut Context<Self>) {
         self.tab_slide = motion::PageSlide::default();
+        if tab == LoginMethodTab::ApiKey {
+            self.selected_provider_id = "cstoa".into();
+            self.provider_index = 0;
+        }
         self.set_tab_inner(tab, false, cx);
     }
 
@@ -263,8 +269,25 @@ impl LoginView {
         self.oauth_prompt_secret = false;
         self.oauth_submitting = false;
         self.oauth_error = None;
-        let selected_pid = self.selected_provider_id.clone();
         let snap = self.client.snapshot();
+        if let Some(list) = snap.auth_providers.as_ref()
+            && !list.iter().any(|p| {
+                p.id == self.selected_provider_id
+                    && p.supports_api_key
+                    && !p.custom.unwrap_or(false)
+            })
+            && let Some(first) = list
+                .iter()
+                .find(|p| p.id == "cstoa" && p.supports_api_key && !p.custom.unwrap_or(false))
+                .or_else(|| {
+                    list.iter()
+                        .find(|p| p.supports_api_key && !p.custom.unwrap_or(false))
+                })
+        {
+            self.selected_provider_id = first.id.clone();
+            self.provider_index = 0;
+        }
+        let selected_pid = self.selected_provider_id.clone();
         let sel_entry = snap
             .auth_providers
             .as_ref()
@@ -922,8 +945,96 @@ impl LoginView {
         self.dismiss_dropdown(window, cx);
     }
 
+    fn available_api_key_providers(
+        snap_providers: Option<&[cst_client::ProviderStatusDto]>,
+    ) -> Vec<(String, String)> {
+        match snap_providers {
+            None => vec![
+                ("cstoa".into(), "计维CSTOA".into()),
+                ("deepseek".into(), "DeepSeek".into()),
+                ("openai".into(), "OpenAI".into()),
+                ("anthropic".into(), "Anthropic".into()),
+            ],
+            Some(list) => {
+                let mut out: Vec<(String, String)> = list
+                    .iter()
+                    .filter(|p| p.supports_api_key && !p.custom.unwrap_or(false))
+                    .map(|p| (p.id.clone(), p.name.clone()))
+                    .collect();
+                if let Some(pos) = out.iter().position(|(id, _)| id == "cstoa") {
+                    let cstoa = out.remove(pos);
+                    out.insert(0, cstoa);
+                }
+                out
+            }
+        }
+    }
+
+    /// Reconciles `selected_provider_id` and `provider_index` against the latest provider snapshot
+    /// so async snapshot arrivals or removed providers never desync displayed label vs submit target.
+    fn reconcile_api_key_provider(
+        &mut self,
+        snap_providers: Option<&[cst_client::ProviderStatusDto]>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<(String, String)> {
+        let choices = Self::available_api_key_providers(snap_providers);
+        if choices.is_empty() {
+            self.provider_dropdown_open = false;
+            self.provider_index = 0;
+            return choices;
+        }
+        if !choices.iter().any(|(id, _)| id == &self.selected_provider_id) {
+            let next_id = choices[0].0.clone();
+            self.selected_provider_id = next_id.clone();
+            self.provider_index = 0;
+            self.provider_dropdown_open = false;
+            let entry = snap_providers.and_then(|list| list.iter().find(|p| p.id == next_id));
+            let initial_url = entry
+                .and_then(|p| {
+                    p.configured_base_url
+                        .clone()
+                        .or_else(|| p.default_base_url.clone())
+                })
+                .unwrap_or_default();
+            let initial_acc = entry
+                .and_then(|p| p.cloudflare_account_id.clone())
+                .unwrap_or_default();
+            let initial_gw = entry
+                .and_then(|p| p.cloudflare_gateway_id.clone())
+                .unwrap_or_default();
+            self.base_url_input
+                .update(cx, |input, cx| input.set_value(initial_url, window, cx));
+            self.account_id_input
+                .update(cx, |input, cx| input.set_value(initial_acc, window, cx));
+            self.gateway_id_input
+                .update(cx, |input, cx| input.set_value(initial_gw, window, cx));
+        } else if self.provider_index >= choices.len() {
+            self.provider_index = choices
+                .iter()
+                .position(|(id, _)| id == &self.selected_provider_id)
+                .unwrap_or(0);
+        }
+        choices
+    }
+
     fn submit_api_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving_key || !self.active || self.tab != LoginMethodTab::ApiKey {
+            return;
+        }
+        let snap = self.client.snapshot();
+        let choices = self.reconcile_api_key_provider(
+            snap.auth_providers.as_deref().map(Vec::as_slice),
+            window,
+            cx,
+        );
+        if choices.is_empty()
+            || !choices
+                .iter()
+                .any(|(id, _)| id == &self.selected_provider_id)
+        {
+            self.api_key_error = Some("当前无支持 API Key 的服务提供商。".into());
+            cx.notify();
             return;
         }
         let provider = self.selected_provider_id.clone();
@@ -960,7 +1071,6 @@ impl LoginView {
         }
         self.dismiss_dropdown(window, cx);
         self.api_key_error = None;
-        let snap = self.client.snapshot();
         let sel_entry = snap
             .auth_providers
             .as_ref()
@@ -1539,31 +1649,17 @@ impl Render for LoginView {
                 col.into_any_element()
             }
             LoginMethodTab::ApiKey => {
-                let key_providers: Vec<(String, String)> = {
-                    let mut from_snap: Vec<(String, String)> = providers
-                        .iter()
-                        .filter(|p| p.supports_api_key && !p.custom.unwrap_or(false))
-                        .map(|p| (p.id.clone(), p.name.clone()))
-                        .collect();
-                    if let Some(pos) = from_snap.iter().position(|(id, _)| id == "cstoa") {
-                        let cstoa = from_snap.remove(pos);
-                        from_snap.insert(0, cstoa);
-                    }
-                    if from_snap.is_empty() {
-                        vec![
-                            ("deepseek".into(), "DeepSeek".into()),
-                            ("openai".into(), "OpenAI".into()),
-                            ("anthropic".into(), "Anthropic".into()),
-                        ]
-                    } else {
-                        from_snap
-                    }
-                };
+                let key_providers =
+                    self.reconcile_api_key_provider(
+                        snap.auth_providers.as_deref().map(Vec::as_slice),
+                        window,
+                        cx,
+                    );
                 let selected_provider_name = key_providers
                     .iter()
                     .find(|(pid, _)| pid == &self.selected_provider_id)
                     .map(|(_, pname)| pname.clone())
-                    .unwrap_or_else(|| self.selected_provider_id.clone());
+                    .unwrap_or_else(|| "无可用服务提供商".to_owned());
 
                 let provider_menu_p = motion::surface_presence(
                     "login-apikey-provider-pop-p",

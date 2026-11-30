@@ -8,9 +8,10 @@ use zeroize::Zeroizing;
 
 use crate::error::ClientError;
 use crate::state::{
-    AccountStatusDto, AppHealthDto, DesktopSettingsDto, DesktopSettingsPatchDto,
-    LifecycleReportDto, MissingKeyClaimDto, ModelsSnapshot, ProviderStatusDto, SessionSummary,
-    UiHintsDto, UpdateStateDto, UpdateStatusDto, WebOpenDto,
+    AccountStatusDto, AppHealthDto, ConnectionProbeResultDto, DesktopSettingsDto,
+    DesktopSettingsPatchDto, LifecycleReportDto, MissingKeyClaimDto, ModelsSnapshot,
+    ProviderStatusDto, SessionSummary, UiHintsDto, UpdateStateDto, UpdateStatusDto, WebOpenDto,
+    WebSearchSettingsDto,
 };
 
 /// Loopback HTTP client pinned to `127.0.0.1:<port>` with environment proxies disabled,
@@ -1487,6 +1488,129 @@ impl AppHttpClient {
             Some(Duration::from_secs(10)),
         )
         .await
+    }
+
+    pub async fn test_provider_connection(
+        &self,
+        provider_id: Option<&str>,
+        api: Option<&str>,
+        base_url: Option<&str>,
+        key: Option<zeroize::Zeroizing<String>>,
+        account_id: Option<&str>,
+        gateway_id: Option<&str>,
+    ) -> Result<ConnectionProbeResultDto, ClientError> {
+        #[derive(serde::Serialize)]
+        struct ProbeBody<'a> {
+            #[serde(rename = "providerId", skip_serializing_if = "Option::is_none")]
+            provider_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            api: Option<&'a str>,
+            #[serde(rename = "baseUrl", skip_serializing_if = "Option::is_none")]
+            base_url: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            key: Option<&'a str>,
+            #[serde(rename = "accountId", skip_serializing_if = "Option::is_none")]
+            account_id: Option<&'a str>,
+            #[serde(rename = "gatewayId", skip_serializing_if = "Option::is_none")]
+            gateway_id: Option<&'a str>,
+        }
+
+        let body = secret_json_body(&ProbeBody {
+            provider_id: provider_id.map(str::trim).filter(|s| !s.is_empty()),
+            api: api.map(str::trim).filter(|s| !s.is_empty()),
+            base_url: base_url.map(str::trim).filter(|s| !s.is_empty()),
+            key: key.as_ref().map(|s| s.as_str().trim()).filter(|s| !s.is_empty()),
+            account_id: account_id.map(str::trim).filter(|s| !s.is_empty()),
+            gateway_id: gateway_id.map(str::trim).filter(|s| !s.is_empty()),
+        })?;
+        drop(key);
+        let val = self
+            .request_json_body(
+                Method::POST,
+                "/api/auth/test",
+                Some(body),
+                None,
+                Some(Duration::from_secs(15)),
+            )
+            .await?;
+        serde_json::from_value(val).map_err(|e| ClientError::Server {
+            status: 200,
+            code: "invalid_response".into(),
+            message: format!("解析连接测试响应失败：{e}"),
+        })
+    }
+
+    pub async fn get_web_search_settings(&self) -> Result<WebSearchSettingsDto, ClientError> {
+        self.request_json(
+            Method::GET,
+            "/api/settings/web-search",
+            None,
+            None,
+            Some(Duration::from_secs(10)),
+        )
+        .await
+    }
+
+    pub async fn patch_web_search_settings(
+        &self,
+        patch: &Value,
+    ) -> Result<WebSearchSettingsDto, ClientError> {
+        let body = secret_json_body(patch)?;
+        let val = self
+            .request_json_body(
+                Method::PATCH,
+                "/api/settings/web-search",
+                Some(body),
+                None,
+                Some(Duration::from_secs(15)),
+            )
+            .await?;
+        serde_json::from_value(val).map_err(|e| ClientError::Server {
+            status: 200,
+            code: "invalid_response".into(),
+            message: format!("解析联网检索配置响应失败：{e}"),
+        })
+    }
+
+    pub async fn test_web_search_provider(
+        &self,
+        provider: &str,
+        api_key: Option<zeroize::Zeroizing<String>>,
+        base_url: Option<&str>,
+        reuse_model_api_key: Option<bool>,
+    ) -> Result<ConnectionProbeResultDto, ClientError> {
+        #[derive(serde::Serialize)]
+        struct WebSearchProbeBody<'a> {
+            provider: &'a str,
+            #[serde(rename = "apiKey", skip_serializing_if = "Option::is_none")]
+            api_key: Option<&'a str>,
+            #[serde(rename = "baseUrl", skip_serializing_if = "Option::is_none")]
+            base_url: Option<&'a str>,
+            #[serde(rename = "reuseModelApiKey", skip_serializing_if = "Option::is_none")]
+            reuse_model_api_key: Option<bool>,
+        }
+
+        let body = secret_json_body(&WebSearchProbeBody {
+            provider,
+            api_key: api_key.as_ref().map(|s| s.as_str().trim()).filter(|s| !s.is_empty()),
+            base_url: base_url.map(str::trim).filter(|s| !s.is_empty()),
+            reuse_model_api_key,
+        })?;
+        drop(api_key);
+        let val = self
+            .request_json_body(
+                Method::POST,
+                "/api/settings/web-search/test",
+                Some(body),
+                None,
+                Some(Duration::from_secs(35)),
+            )
+            .await?;
+        serde_json::from_value(val).map_err(|e| ClientError::Server {
+            status: 200,
+            code: "invalid_response".into(),
+            message: format!("解析联网检索探测响应失败：{e}"),
+        })
     }
 }
 

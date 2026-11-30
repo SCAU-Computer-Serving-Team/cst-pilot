@@ -180,4 +180,341 @@ impl AuthRuntime {
             }))
             .await
     }
+
+    /// Lightweight zero-token connection probe for a model provider API key (saved or unsaved).
+    /// Changing the base URL origin without supplying a new explicit key never sends the saved key.
+    pub async fn probe_api_key_connection(
+        &self,
+        input: ProviderProbeInput,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> serde_json::Value {
+        use std::time::{Duration, Instant};
+
+        use pi_ai::CredentialStore;
+        use serde_json::json;
+
+        let started = Instant::now();
+        let fail = |msg: String| {
+            json!({
+                "ok": false,
+                "latencyMs": started.elapsed().as_millis() as u64,
+                "message": msg,
+            })
+        };
+        let ok_res = |msg: &str| {
+            json!({
+                "ok": true,
+                "latencyMs": started.elapsed().as_millis() as u64,
+                "message": msg,
+            })
+        };
+
+        let pid = input
+            .provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let provider_meta = pid.and_then(|id| self.runtime.models().get_provider(id));
+        let probe_model = provider_meta.as_ref().and_then(|p| {
+            let models = p.get_models();
+            models
+                .iter()
+                .find(|m| {
+                    !m.base_url.trim().is_empty()
+                        && matches!(m.api.as_str(), "openai-completions" | "openai-responses")
+                })
+                .or_else(|| {
+                    models.iter().find(|m| {
+                        !m.base_url.trim().is_empty()
+                            && matches!(
+                                m.api.as_str(),
+                                "anthropic-messages" | "google-generative-ai"
+                            )
+                    })
+                })
+                .or_else(|| models.iter().find(|m| !m.base_url.trim().is_empty()))
+                .cloned()
+        });
+        let inferred_api = input
+            .api
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| probe_model.as_ref().map(|m| m.api.clone()))
+            .unwrap_or_else(|| "openai-completions".to_owned());
+
+        let (effective_saved_base, has_configured_override, cf_env) = if let Some(id) = pid {
+            let is_custom = self
+                .custom_providers()
+                .map(|v| v.iter().any(|c| c == id))
+                .unwrap_or(false);
+            let configured_urls = self.read_configured_base_urls().unwrap_or_default();
+            let env = self
+                .runtime
+                .credentials()
+                .read(id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|c| match c {
+                    Credential::ApiKey(api) => api.env,
+                    Credential::OAuth(_) => None,
+                });
+            let meta = self.provider_endpoint_metadata(
+                id,
+                is_custom,
+                configured_urls.get(id).cloned(),
+                env.as_ref(),
+            );
+            let has_override = meta.configured_base_url.is_some();
+            let base = meta
+                .configured_base_url
+                .or(meta.default_base_url)
+                .or_else(|| probe_model.as_ref().map(|m| m.base_url.clone()));
+            (base, has_override, env)
+        } else {
+            (None, false, None)
+        };
+
+        let candidate_base = input
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let origin_changed = match (candidate_base.as_deref(), effective_saved_base.as_deref()) {
+            (Some(cand), Some(saved)) => {
+                let o1 = url::Url::parse(cand)
+                    .ok()
+                    .map(|u| u.origin().ascii_serialization());
+                let o2 = url::Url::parse(saved)
+                    .ok()
+                    .map(|u| u.origin().ascii_serialization());
+                o1 != o2
+            }
+            _ => false,
+        };
+
+        let explicit_key = input
+            .key
+            .as_ref()
+            .map(|k| k.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| zeroize::Zeroizing::new(s.to_owned()));
+
+        let resolved_key = if let Some(k) = explicit_key {
+            Some(k)
+        } else if let Some(id) = pid {
+            if origin_changed {
+                return fail("修改服务地址后不能复用已保存密钥，请先输入新 API 密钥再测试。".into());
+            }
+            self.runtime
+                .resolve_request_api_key(id)
+                .await
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty())
+                .map(zeroize::Zeroizing::new)
+        } else {
+            None
+        };
+
+        let Some(api_key) = resolved_key else {
+            return fail("未配置 API 密钥，请先输入密钥后再测试。".into());
+        };
+
+        if pid == Some("cstoa") && !origin_changed {
+            return match self.catalog.client.validate_key(api_key.as_str(), cancel).await {
+                Ok(()) => ok_res("连接成功。"),
+                Err(msg) => fail(msg),
+            };
+        }
+
+        let (probe_url, headers): (String, Vec<(&'static str, String)>) = if pid
+            == Some("opencode-go")
+            && candidate_base.is_none()
+            && !has_configured_override
+            && !origin_changed
+        {
+            (
+                "https://opencode.ai/zen/go/v1/usage".to_owned(),
+                vec![
+                    ("Authorization", format!("Bearer {}", api_key.as_str())),
+                    ("Accept", "application/json".to_owned()),
+                ],
+            )
+        } else {
+            let Some(mut raw_base) = candidate_base.or(effective_saved_base) else {
+                return fail("缺少服务地址，请先填写有效的 HTTPS 服务地址。".into());
+            };
+            let acc = input
+                .account_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| pi_ai::get_provider_env("CLOUDFLARE_ACCOUNT_ID", cf_env.as_ref()));
+            let gw = input
+                .gateway_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| pi_ai::get_provider_env("CLOUDFLARE_GATEWAY_ID", cf_env.as_ref()));
+            if let Some(a) = acc {
+                raw_base = raw_base
+                    .replace("{account_id}", &a)
+                    .replace("${CLOUDFLARE_ACCOUNT_ID}", &a);
+            }
+            if let Some(g) = gw {
+                raw_base = raw_base
+                    .replace("{gateway_id}", &g)
+                    .replace("${CLOUDFLARE_GATEWAY_ID}", &g);
+            }
+            if raw_base.contains("{account_id}")
+                || raw_base.contains("${CLOUDFLARE_ACCOUNT_ID}")
+                || raw_base.contains("{gateway_id}")
+                || raw_base.contains("${CLOUDFLARE_GATEWAY_ID}")
+            {
+                return fail("请先填写 Cloudflare Account ID / Gateway ID 后再测试连接。".into());
+            }
+            let validated_url = match oa::validate_base(&raw_base) {
+                Ok(u) => u,
+                Err(msg) => return fail(msg),
+            };
+            let base_trimmed = validated_url.as_str().trim_end_matches('/');
+
+            match inferred_api.as_str() {
+                "anthropic-messages" => {
+                    let u = if base_trimmed.ends_with("/v1") {
+                        format!("{base_trimmed}/models")
+                    } else {
+                        format!("{base_trimmed}/v1/models")
+                    };
+                    (
+                        u,
+                        vec![
+                            ("x-api-key", api_key.as_str().to_owned()),
+                            ("anthropic-version", "2023-06-01".to_owned()),
+                            ("Accept", "application/json".to_owned()),
+                        ],
+                    )
+                }
+                "google-generative-ai" => (
+                    format!("{base_trimmed}/models"),
+                    vec![
+                        ("x-goog-api-key", api_key.as_str().to_owned()),
+                        ("Accept", "application/json".to_owned()),
+                    ],
+                ),
+                _ => (
+                    format!("{base_trimmed}/models"),
+                    vec![
+                        ("Authorization", format!("Bearer {}", api_key.as_str())),
+                        ("Accept", "application/json".to_owned()),
+                    ],
+                ),
+            }
+        };
+
+        let client = match reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()
+        {
+            Ok(c) => c,
+            Err(_) => return fail("网络探测客户端初始化失败。".into()),
+        };
+
+        let mut req = client.get(&probe_url);
+        for (k, v) in headers {
+            req = req.header(k, v);
+        }
+
+        let resp = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return fail("连接测试已取消。".into()),
+            r = req.send() => r,
+        };
+
+        match resp {
+            Ok(r) => {
+                let status = r.status().as_u16();
+                if (200..300).contains(&status) {
+                    ok_res("连接成功。")
+                } else if status == 401 || status == 403 {
+                    fail(format!("API 密钥无效或无访问权限（HTTP {status}）。"))
+                } else if status == 429 {
+                    ok_res("连接成功（接口当前限流 HTTP 429）。")
+                } else if status == 404 || status == 405 {
+                    fail(format!(
+                        "服务地址不支持模型列表探测（HTTP {status}），请核对服务地址。"
+                    ))
+                } else {
+                    fail(format!("服务响应异常（HTTP {status}）。"))
+                }
+            }
+            Err(err) if err.is_timeout() => fail("连接超时，请检查网络或代理设置。".into()),
+            Err(_) => fail("无法连接到服务地址，请检查网络或服务地址。".into()),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct ProviderProbeInput {
+    pub provider_id: Option<String>,
+    pub api: Option<String>,
+    pub base_url: Option<String>,
+    pub key: Option<zeroize::Zeroizing<String>>,
+    pub account_id: Option<String>,
+    pub gateway_id: Option<String>,
+}
+
+/// Returns a safe, masked preview of an API key (never exposing the full secret).
+/// Shell-command references (`!...`) and env-var placeholders (`$...`) return `None`.
+pub fn mask_api_key(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.starts_with('!') || trimmed.starts_with('$') {
+        return None;
+    }
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() >= 10 {
+        let prefix = ["sk-", "exa-", "oc-", "gsk_", "xai-", "AIza"]
+            .iter()
+            .find(|p| trimmed.starts_with(*p))
+            .copied()
+            .unwrap_or("");
+        let tail: String = chars[chars.len() - 4..].iter().collect();
+        Some(format!("{prefix}••••••••{tail}"))
+    } else if chars.len() >= 6 {
+        let tail: String = chars[chars.len() - 2..].iter().collect();
+        Some(format!("••••••••{tail}"))
+    } else {
+        Some("••••••••".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::mask_api_key;
+
+    #[test]
+    fn mask_api_key_keeps_known_prefix_and_tail_only() {
+        assert_eq!(
+            mask_api_key("sk-1234567890abcd").as_deref(),
+            Some("sk-••••••••abcd")
+        );
+        assert_eq!(
+            mask_api_key("go_9876543210wxyz").as_deref(),
+            Some("••••••••wxyz")
+        );
+        assert_eq!(mask_api_key("short1").as_deref(), Some("••••••••t1"));
+        assert_eq!(mask_api_key("tiny").as_deref(), Some("••••••••"));
+        assert_eq!(mask_api_key("!get-secret"), None);
+        assert_eq!(mask_api_key("$MY_API_KEY"), None);
+        assert_eq!(mask_api_key("   "), None);
+    }
 }

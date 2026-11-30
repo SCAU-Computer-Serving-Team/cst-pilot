@@ -192,7 +192,7 @@ impl gpui::Render for ToolStateFixture {
                     }),
                     std::rc::Rc::new(|_, _, _| {}),
                     std::rc::Rc::new(|_, _, _| {}),
-                    |_, _, _| {},
+                    |_, _, _, _| {},
                     window,
                     cx,
                 ),
@@ -873,4 +873,282 @@ async fn headless_tools_17_cards_bitlocker_400_retry_ime_restore_unknown_review_
         );
     })
     .unwrap();
+}
+
+struct RunbookCopyFixture {
+    copied: Vec<String>,
+}
+
+impl gpui::Render for RunbookCopyFixture {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use cst_client::tool_presenter::{CommandItem, SpecialStatus};
+        use cst_desktop::tools::runbook_card::{RunbookCardProps, render_runbook_card};
+        let palette = cst_desktop::theme::DesktopThemeGlobal::current(cx).palette;
+        let commands = vec![
+            CommandItem {
+                summary: "清空 npm 缓存".into(),
+                shell: "cmd".into(),
+                admin: false,
+                command: "npm cache clean --force".into(),
+            },
+            CommandItem {
+                summary: "清理 pip 缓存".into(),
+                shell: "cmd".into(),
+                admin: false,
+                command: "pip cache purge".into(),
+            },
+        ];
+        let copied_list = self.copied.clone();
+        render_runbook_card(
+            RunbookCardProps {
+                call_id: "rb1",
+                entry_id: "e1",
+                status: SpecialStatus::Success,
+                title: "C盘清理-开发缓存",
+                summary: "待核对",
+                raw: "",
+                fields: &[],
+                commands: &commands,
+                level: "low",
+                version: Some(1),
+                planned: true,
+                delivery: None,
+                errors: &[],
+                details_expanded: false,
+                running_light_allowed: false,
+            },
+            "monospace".into(),
+            &palette,
+            &|id| copied_list.iter().any(|c| c == id),
+            std::rc::Rc::new(|_, _| {}),
+            std::rc::Rc::new(|_, _, _, _| {}),
+            std::rc::Rc::new(|_, _, _, _| {}),
+            |this: &mut Self, cid, _, cx| {
+                this.copied.push(cid.to_string());
+                cx.notify();
+            },
+            window,
+            cx,
+        )
+    }
+}
+
+#[gpui_kit::test]
+async fn runbook_copy_buttons_write_clipboard_without_reentrant_panic(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let win = cx.add_window(|_, _| RunbookCopyFixture { copied: Vec::new() });
+    let root = win.root(cx).unwrap();
+
+    // Click copy button on command 0
+    cx.update_window(win.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("runbook-cmd-copy-rb1-0", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("npm cache clean --force")
+        );
+    })
+    .unwrap();
+
+    // Click copy-all button
+    cx.update_window(win.into(), |_, window, cx| {
+        window.click("runbook-copy-all-rb1", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .as_deref(),
+            Some("npm cache clean --force\npip cache purge")
+        );
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        let copied = &root.read(cx).copied;
+        assert!(copied.iter().any(|id| id == "runbook-cmd-copy-rb1-0"));
+        assert!(copied.iter().any(|id| id == "runbook-copy-all-rb1"));
+    });
+}
+
+struct SelectableToolCardsFixture {
+    ls_result: cst_client::tool_presenter::ToolCardView,
+}
+
+impl gpui::Render for SelectableToolCardsFixture {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use cst_client::tool_presenter::{CommandItem, SpecialStatus};
+        use cst_desktop::tools::normal_card::render_normal_tool_card_with_args;
+        use cst_desktop::tools::runbook_card::{RunbookCardProps, render_runbook_card};
+        use gpui::{InteractiveElement as _, ParentElement as _, Styled as _, px};
+        use gpui_kit::TestSupportExt as _;
+
+        let palette = cst_desktop::theme::DesktopThemeGlobal::current(cx).palette;
+        let commands = vec![CommandItem {
+            summary: "清空 npm 缓存".into(),
+            shell: "powershell".into(),
+            admin: false,
+            command: "Remove-Item -LiteralPath $env:TEMP -Force".into(),
+        }];
+
+        gpui::div()
+            .size_full()
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .child(gpui_kit::base::TextSelectionLayer)
+            .child(
+                gpui::div()
+                    .id("drag-normal-card-box")
+                    .test_support()
+                    .w(px(640.0))
+                    .child(render_normal_tool_card_with_args(
+                        "ls-drag",
+                        "ls",
+                        Some(&json!({"path": "C:\\", "top": 20})),
+                        Some(120),
+                        true,
+                        false,
+                        false,
+                        false,
+                        None,
+                        Some(&self.ls_result),
+                        true,
+                        false,
+                        "monospace".into(),
+                        &palette,
+                        &|_| false,
+                        std::rc::Rc::new(|_, _, _| {}),
+                        std::rc::Rc::new(|_, _, _| {}),
+                        std::rc::Rc::new(|_, _, _| {}),
+                        |_, _, _, _| {},
+                        window,
+                        cx,
+                    )),
+            )
+            .child(
+                gpui::div()
+                    .id("drag-runbook-card-box")
+                    .test_support()
+                    .w(px(640.0))
+                    .child(render_runbook_card(
+                        RunbookCardProps {
+                            call_id: "rb-drag",
+                            entry_id: "e-drag",
+                            status: SpecialStatus::Success,
+                            title: "C盘清理方案",
+                            summary: "待核对",
+                            raw: "",
+                            fields: &[],
+                            commands: &commands,
+                            level: "safe",
+                            version: Some(1),
+                            planned: true,
+                            delivery: None,
+                            errors: &[],
+                            details_expanded: false,
+                            running_light_allowed: false,
+                        },
+                        "monospace".into(),
+                        &palette,
+                        &|_| false,
+                        std::rc::Rc::new(|_, _| {}),
+                        std::rc::Rc::new(|_, _, _, _| {}),
+                        std::rc::Rc::new(|_, _, _, _| {}),
+                        |_, _, _, _| {},
+                        window,
+                        cx,
+                    )),
+            )
+    }
+}
+
+#[gpui_kit::test]
+async fn tool_cards_support_mouse_drag_text_selection(cx: &mut gpui_kit::TestAppContext) {
+    use cst_client::tool_presenter::{ToolCallInput, ToolResultInput, map_tool};
+    use gpui::{Modifiers, MouseButton, point, px};
+    use gpui_kit::base::TextSelection;
+
+    cx.update(gpui_kit::init);
+    let call = ToolCallInput {
+        id: "ls-drag".into(),
+        name: "ls".into(),
+        arguments: serde_json::from_value(json!({"path": "C:\\", "top": 20})).unwrap(),
+        execution: None,
+    };
+    let result = ToolResultInput::from_message_json(&json!({
+        "details": {
+            "path": "C:\\",
+            "totalChildren": 2,
+            "totalSize": "147.29 GB",
+            "method": "native-index",
+            "entries": [
+                {"name": "Users", "type": "dir", "bytes": 117673748180_u64, "size": "109.59 GB", "pct": 74.4},
+                {"name": "Windows", "type": "dir", "bytes": 40478622095_u64, "size": "37.70 GB", "pct": 25.6}
+            ]
+        }
+    }));
+    let ls_result = map_tool(&call, &result);
+
+    let (_, vcx) = cx.add_window_view(|_, _| SelectableToolCardsFixture { ls_result });
+    vcx.update(|window, cx| {
+        window.render_frame(cx);
+    });
+
+    // 1. Drag-select across the command box inside runbook_card.
+    let cmd_bounds = vcx.update(|window, _| window.find("runbook-cmd-box-rb-drag-0").bounds());
+    let start = point(
+        cmd_bounds.left() + px(14.0),
+        cmd_bounds.top() + cmd_bounds.size.height / 2.0,
+    );
+    let end = point(
+        cmd_bounds.right() - px(44.0),
+        cmd_bounds.top() + cmd_bounds.size.height / 2.0,
+    );
+    vcx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    vcx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::default());
+    vcx.simulate_mouse_up(end, MouseButton::Left, Modifiers::default());
+    let selected_cmd = vcx.update(|window, cx| {
+        window.render_frame(cx);
+        TextSelection::selected_text(window, cx)
+    });
+    assert!(
+        selected_cmd.contains("Remove-Item"),
+        "expected drag-selected runbook command text (cmd_bounds={cmd_bounds:?}), got: {selected_cmd:?}"
+    );
+
+    // 2. Drag-select across the ls card body (fields + listing table) inside normal_card.
+    let normal_bounds = vcx.update(|window, _| window.find("drag-normal-card-box").bounds());
+    let n_start = point(
+        normal_bounds.left() + px(28.0),
+        normal_bounds.top() + px(36.0),
+    );
+    let n_end = point(
+        normal_bounds.right() - px(16.0),
+        normal_bounds.bottom() - px(4.0),
+    );
+    vcx.simulate_mouse_down(n_start, MouseButton::Left, Modifiers::default());
+    vcx.simulate_mouse_move(n_end, Some(MouseButton::Left), Modifiers::default());
+    vcx.simulate_mouse_up(n_end, MouseButton::Left, Modifiers::default());
+    let selected_ls = vcx.update(|window, cx| {
+        window.render_frame(cx);
+        TextSelection::selected_text(window, cx)
+    });
+    assert!(
+        selected_ls.contains("Users") && selected_ls.contains("109.59 GB"),
+        "expected drag-selected normal tool card listing text (normal_bounds={normal_bounds:?}), got: {selected_ls:?}"
+    );
 }

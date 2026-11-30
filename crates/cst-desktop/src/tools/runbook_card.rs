@@ -13,7 +13,9 @@ use crate::accessibility::A11yElementExt as _;
 use crate::theme::{
     DesktopPalette, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
 };
-use crate::tools::{render_special_details_section, render_tool_notice_line};
+use crate::tools::{
+    render_selectable_tool_notice_line, render_special_details_section, selectable_tool_text,
+};
 
 pub struct RunbookCardProps<'a> {
     pub call_id: &'a str,
@@ -75,7 +77,7 @@ pub fn render_runbook_card<V: 'static>(
     on_toggle_details: crate::tools::ToggleDetailsFn,
     on_open_runbook: OpenRunbookFn,
     on_export_runbook: ExportRunbookFn,
-    on_mark_copied: impl Fn(SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
+    on_mark_copied: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> gpui_kit::AnyElement {
@@ -152,9 +154,16 @@ pub fn render_runbook_card<V: 'static>(
                         )
                         .child(
                             apply_scale(div(), scale::BODY_MEDIUM)
-                                .truncate()
+                                .min_w_0()
+                                .overflow_x_hidden()
+                                .whitespace_nowrap()
+                                .cursor_text()
                                 .text_color(palette.text_primary)
-                                .child(cjk_inline_label(card_title.replace(['\r', '\n'], " "))),
+                                .child(selectable_tool_text(
+                                    format!("runbook-title-{}", props.call_id),
+                                    card_title.replace(['\r', '\n'], " "),
+                                    palette,
+                                )),
                         ),
                 )
                 .child(
@@ -186,20 +195,83 @@ pub fn render_runbook_card<V: 'static>(
                 ),
         )
         // 2. `24px` Plain-text attributes bar (`g5GxvF` — zero colored capsules!)
-        .child(
-            apply_scale(div(), scale::CAPTION)
-                .h(height::INLINE)
+        .child({
+            let copy_all_btn = (props.commands.len() > 1).then(|| {
+                let all_copy_id =
+                    SharedString::from(format!("runbook-copy-all-{}", props.call_id));
+                let all_copied = is_copied_fn(all_copy_id.as_ref());
+                let all_cmds = props
+                    .commands
+                    .iter()
+                    .map(|c| c.command.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let mark_all = on_mark_copied.clone();
+                let cid_all = all_copy_id.clone();
+                let motion_all = all_copy_id.clone();
+                apply_scale(div(), scale::CAPTION)
+                    .id(all_copy_id.clone())
+                    .test_support()
+                    .a11y_button(all_copy_id, "复制全部命令")
+                    .cursor(CursorStyle::PointingHand)
+                    .h(height::INLINE)
+                    .px(space::XS)
+                    .mr(px(-4.0))
+                    .rounded(radius::CONTROL)
+                    .flex()
+                    .items_center()
+                    .gap(space::XS)
+                    .flex_shrink_0()
+                    .text_color(if all_copied {
+                        palette.status_success
+                    } else {
+                        palette.text_secondary
+                    })
+                    .hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary))
+                    .on_click(cx.listener(move |view, _, w, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(all_cmds.clone()));
+                        mark_all(view, cid_all.clone(), w, cx);
+                    }))
+                    .child(motion::animated_copy_icon(
+                        motion_all,
+                        all_copied,
+                        px(12.0),
+                        if all_copied {
+                            palette.status_success
+                        } else {
+                            palette.text_secondary
+                        },
+                        window,
+                        cx,
+                    ))
+                    .child(cjk_inline_label(if all_copied {
+                        "已复制全部"
+                    } else {
+                        "复制全部"
+                    }))
+            });
+            div()
+                .min_h(height::INLINE)
                 .flex()
                 .items_center()
+                .justify_between()
                 .gap(space::MD)
-                .text_color(palette.text_secondary)
-                .child(SharedString::from(tier_label))
-                .child(SharedString::from(format!(
-                    "{} 条命令",
-                    props.commands.len()
-                )))
-                .child(SharedString::from(mode_text)),
-        );
+                .child(
+                    apply_scale(div(), scale::CAPTION)
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(space::MD)
+                        .text_color(palette.text_secondary)
+                        .child(SharedString::from(tier_label))
+                        .child(SharedString::from(format!(
+                            "{} 条命令",
+                            props.commands.len()
+                        )))
+                        .child(SharedString::from(mode_text)),
+                )
+                .children(copy_all_btn)
+        });
 
     let trimmed_summary = props.summary.trim();
     if !trimmed_summary.is_empty()
@@ -211,12 +283,17 @@ pub fn render_runbook_card<V: 'static>(
     {
         card = card.child(
             apply_scale(div(), scale::CAPTION)
+                .cursor_text()
                 .text_color(palette.text_secondary)
-                .child(SharedString::from(trimmed_summary.to_owned())),
+                .child(selectable_tool_text(
+                    format!("runbook-summary-{}", props.call_id),
+                    trimmed_summary.to_owned(),
+                    palette,
+                )),
         );
     }
 
-    // 3. Command entries (`TkDiu`): frameless `24px` description row + `40px` `4px`-radius `DXEuq` single-line command box
+    // 3. Command entries (`TkDiu`): frameless `24px` description row + `40px` `4px`-radius `DXEuq` command box
     if !props.commands.is_empty() {
         let mut cmd_col = div().w_full().flex().flex_col().gap(space::MD);
         for (idx, item) in props.commands.iter().enumerate() {
@@ -242,36 +319,59 @@ pub fn render_runbook_card<V: 'static>(
                     .gap(space::XS)
                     .child(
                         div()
-                            .h(height::INLINE)
+                            .min_h(height::INLINE)
                             .flex()
-                            .items_center()
+                            .items_start()
                             .justify_between()
                             .gap(space::MD)
                             .child(
                                 apply_scale(div(), scale::UI_MEDIUM)
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
+                                    .cursor_text()
                                     .text_color(palette.text_primary)
-                                    .child(SharedString::from(desc_str)),
+                                    .child(selectable_tool_text(
+                                        format!("runbook-desc-{}-{idx}", props.call_id),
+                                        desc_str,
+                                        palette,
+                                    )),
                             )
                             .child(
                                 apply_scale(div(), scale::CAPTION)
                                     .flex_shrink_0()
+                                    .pt(px(2.0))
+                                    .cursor_text()
                                     .text_color(palette.text_secondary)
-                                    .child(SharedString::from(meta_str)),
+                                    .child(selectable_tool_text(
+                                        format!("runbook-meta-{}-{idx}", props.call_id),
+                                        meta_str,
+                                        palette,
+                                    )),
                             ),
                     )
-                    .child(
+                    .child({
+                        let cmd_box_id = SharedString::from(format!(
+                            "runbook-cmd-box-{}-{}",
+                            props.call_id, idx
+                        ));
+                        let cid_motion = cid_click.clone();
                         div()
+                            .id(cmd_box_id)
+                            .test_support()
                             .w_full()
-                            .h(height::FIELD)
+                            .min_h(height::FIELD)
                             .pl(space::MD)
                             .pr(space::XS)
+                            .py(space::XS)
                             .rounded(radius::CONTROL)
                             .border_1()
-                            .border_color(palette.border_subtle)
+                            .border_color(if copied {
+                                palette.status_success
+                            } else {
+                                palette.border_subtle
+                            })
                             .bg(palette.bg_surface)
+                            .hover(|s| s.border_color(palette.border_strong))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -280,17 +380,21 @@ pub fn render_runbook_card<V: 'static>(
                                 apply_scale(div(), scale::CAPTION)
                                     .flex_1()
                                     .min_w_0()
-                                    .truncate()
+                                    .cursor_text()
                                     .font_family(mono_family.clone())
                                     .text_color(palette.text_primary)
-                                    .child(SharedString::from(item.command.clone())),
+                                    .child(selectable_tool_text(
+                                        format!("runbook-cmd-text-{}-{idx}", props.call_id),
+                                        item.command.clone(),
+                                        palette,
+                                    )),
                             )
-                            .child({
-                                let cid_motion = cid_click.clone();
+                            .child(
                                 div()
                                     .id(copy_id.clone())
                                     .test_support()
                                     .a11y_button(copy_id, copy_label)
+                                    .cursor(CursorStyle::PointingHand)
                                     .w(height::CONTROL)
                                     .h(height::CONTROL)
                                     .flex_shrink_0()
@@ -299,11 +403,12 @@ pub fn render_runbook_card<V: 'static>(
                                     .items_center()
                                     .justify_center()
                                     .hover(|s| s.bg(palette.bg_item_hover))
-                                    .on_click(cx.listener(move |_, _, w, cx| {
+                                    .on_click(cx.listener(move |view, _, w, cx| {
+                                        cx.stop_propagation();
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             cmd_str.clone(),
                                         ));
-                                        mark_cb(cid_click.clone(), w, cx);
+                                        mark_cb(view, cid_click.clone(), w, cx);
                                     }))
                                     .child(motion::animated_copy_icon(
                                         cid_motion,
@@ -316,9 +421,9 @@ pub fn render_runbook_card<V: 'static>(
                                         },
                                         window,
                                         cx,
-                                    ))
-                            }),
-                    ),
+                                    )),
+                            )
+                    }),
             );
         }
         card = card.child(cmd_col);
@@ -366,9 +471,16 @@ pub fn render_runbook_card<V: 'static>(
                         )
                         .child(
                             apply_scale(div(), scale::CAPTION)
-                                .truncate()
+                                .min_w_0()
+                                .overflow_x_hidden()
+                                .whitespace_nowrap()
+                                .cursor_text()
                                 .text_color(palette.accent_ink)
-                                .child(SharedString::from(file_label.replace(['\r', '\n'], " "))),
+                                .child(selectable_tool_text(
+                                    format!("runbook-file-label-{}", props.call_id),
+                                    file_label.replace(['\r', '\n'], " "),
+                                    palette,
+                                )),
                         ),
                 )
                 .child({
@@ -451,8 +563,9 @@ pub fn render_runbook_card<V: 'static>(
         );
     }
 
-    for err in props.errors {
-        card = card.child(render_tool_notice_line(
+    for (err_idx, err) in props.errors.iter().enumerate() {
+        card = card.child(render_selectable_tool_notice_line(
+            format!("runbook-err-{}-{err_idx}", props.call_id),
             IconName::TriangleAlert,
             palette.status_warning,
             err.clone(),

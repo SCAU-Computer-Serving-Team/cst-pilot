@@ -1,6 +1,6 @@
 import { apiJson } from "../data/api.ts";
 
-export const settingsPaths = ["/api/settings", "/api/auth", "/api/models"] as const;
+export const settingsPaths = ["/api/settings", "/api/auth", "/api/models", "/api/settings/web-search"] as const;
 
 type Listener = (value: unknown | undefined, error?: Error) => void;
 type Entry = {

@@ -31,6 +31,8 @@ pub enum WebSearchProvider {
 }
 
 impl WebSearchProvider {
+    pub const ALL: [Self; 2] = [Self::Exa, Self::Deepseek];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Exa => "exa",
@@ -140,6 +142,8 @@ pub struct ExaConfig {
     pub base_url: String,
     #[serde(default = "default_true")]
     pub allow_free_mcp_fallback: bool,
+    #[serde(default)]
+    pub deep_search_enabled: bool,
     #[serde(default = "default_exa_type")]
     pub default_type: String,
     #[serde(default = "default_exa_deep_type")]
@@ -161,6 +165,7 @@ impl Default for ExaConfig {
             api_key: String::new(),
             base_url: default_exa_base_url(),
             allow_free_mcp_fallback: true,
+            deep_search_enabled: false,
             default_type: default_exa_type(),
             deep_type: default_exa_deep_type(),
             content_view: default_exa_content_view(),
@@ -232,6 +237,8 @@ pub struct WebSearchConfig {
     pub version: u32,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default = "default_provider_order")]
+    pub provider_order: Vec<WebSearchProvider>,
     #[serde(default)]
     pub default_provider: WebSearchProvider,
     #[serde(default)]
@@ -257,8 +264,9 @@ impl Default for WebSearchConfig {
         Self {
             version: default_version(),
             enabled: true,
+            provider_order: default_provider_order(),
             default_provider: WebSearchProvider::Exa,
-            fallback_provider: None,
+            fallback_provider: Some(WebSearchProvider::Deepseek),
             timeout_ms: default_timeout_ms(),
             deep_timeout_ms: default_deep_timeout_ms(),
             max_concurrent: default_max_concurrent(),
@@ -272,6 +280,9 @@ impl Default for WebSearchConfig {
 
 fn default_version() -> u32 {
     2
+}
+fn default_provider_order() -> Vec<WebSearchProvider> {
+    WebSearchProvider::ALL.to_vec()
 }
 fn default_true() -> bool {
     true
@@ -361,7 +372,9 @@ impl WebSearchConfig {
         };
         let is_v2 = obj.get("version").and_then(Value::as_u64) == Some(2)
             || obj.contains_key("providers")
-            || obj.contains_key("defaultProvider");
+            || obj.contains_key("defaultProvider")
+            || obj.contains_key("providerOrder");
+        let has_explicit_order = obj.contains_key("providerOrder");
         let mut config = if is_v2 {
             serde_json::from_value::<Self>(raw)
                 .map_err(|_| "联网检索配置格式无效，请检查 web-search.json。")?
@@ -392,8 +405,61 @@ impl WebSearchConfig {
             cfg
         };
         config.version = 2;
+        if has_explicit_order {
+            config.normalize_provider_order();
+        } else {
+            config.sync_provider_order_from_legacy();
+        }
+        if config.providers.exa.api_key.trim().is_empty() {
+            config.providers.exa.deep_search_enabled = false;
+        }
         config.validate()?;
         Ok(config)
+    }
+
+    pub fn effective_provider_order(&self) -> Vec<WebSearchProvider> {
+        let mut order = Vec::with_capacity(WebSearchProvider::ALL.len());
+        for &p in &self.provider_order {
+            if !order.contains(&p) {
+                order.push(p);
+            }
+        }
+        for &p in &WebSearchProvider::ALL {
+            if !order.contains(&p) {
+                order.push(p);
+            }
+        }
+        order
+    }
+
+    pub fn is_provider_enabled(&self, provider: WebSearchProvider) -> bool {
+        match provider {
+            WebSearchProvider::Exa => self.providers.exa.enabled,
+            WebSearchProvider::Deepseek => self.providers.deepseek.enabled,
+        }
+    }
+
+    pub fn normalize_provider_order(&mut self) {
+        self.provider_order = self.effective_provider_order();
+        self.default_provider = self.provider_order[0];
+        self.fallback_provider = self.provider_order.get(1).copied();
+    }
+
+    fn sync_provider_order_from_legacy(&mut self) {
+        let mut order = vec![self.default_provider];
+        if let Some(fb) = self.fallback_provider
+            && !order.contains(&fb)
+        {
+            order.push(fb);
+        }
+        for &p in &WebSearchProvider::ALL {
+            if !order.contains(&p) {
+                order.push(p);
+            }
+        }
+        self.provider_order = order;
+        self.default_provider = self.provider_order[0];
+        self.fallback_provider = self.provider_order.get(1).copied();
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -478,14 +544,20 @@ impl WebSearchConfig {
 
         let mut exa_explicit_key = false;
         let mut exa_clear_key = false;
+        let mut exa_explicit_deep_true = false;
         let mut ds_explicit_key = false;
         let mut ds_clear_key = false;
         let mut ds_explicit_reuse_true = false;
+        let patch_has_order = obj.contains_key("providerOrder");
+        let patch_has_legacy_provider =
+            obj.contains_key("defaultProvider") || obj.contains_key("fallbackProvider");
 
         if let Some(providers_obj) = obj.get_mut("providers").and_then(Value::as_object_mut) {
             if let Some(exa_obj) = providers_obj.get_mut("exa").and_then(Value::as_object_mut) {
                 (exa_explicit_key, exa_clear_key) =
                     sanitize_provider_key_patch(exa_obj, old_exa_tail.as_deref(), "Exa")?;
+                exa_explicit_deep_true =
+                    exa_obj.get("deepSearchEnabled") == Some(&Value::Bool(true));
             }
             if let Some(ds_obj) = providers_obj
                 .get_mut("deepseek")
@@ -502,10 +574,24 @@ impl WebSearchConfig {
         let mut next: Self =
             serde_json::from_value(current).map_err(|_| "联网检索配置字段类型或枚举值无效。")?;
         next.version = 2;
+        if patch_has_order {
+            next.normalize_provider_order();
+        } else if patch_has_legacy_provider {
+            next.sync_provider_order_from_legacy();
+        } else {
+            next.normalize_provider_order();
+        }
         if exa_clear_key {
             next.providers.exa.api_key.clear();
+            next.providers.exa.deep_search_enabled = false;
         } else {
             next.providers.exa.api_key = next.providers.exa.api_key.trim().to_owned();
+        }
+        if next.providers.exa.api_key.is_empty() {
+            if exa_explicit_deep_true {
+                return Err("配置 Exa API Key 后才能启用深度检索。".into());
+            }
+            next.providers.exa.deep_search_enabled = false;
         }
         next.providers.exa.base_url = next
             .providers
@@ -833,6 +919,7 @@ impl WebAccess {
         provider: WebSearchProvider,
         candidate_api_key: Option<String>,
         candidate_base_url: Option<String>,
+        candidate_reuse_model_key: Option<bool>,
         cancel: CancellationToken,
     ) -> Value {
         let started = Instant::now();
@@ -894,6 +981,9 @@ impl WebAccess {
                     }
                     None => false,
                 };
+                if let Some(reuse) = candidate_reuse_model_key {
+                    config.providers.deepseek.reuse_model_api_key = reuse;
+                }
                 if let Some(u) = candidate_base_url {
                     let trimmed = u.trim().trim_end_matches('/').to_owned();
                     if base_url_origin(&trimmed) != old_origin && !explicit_key {
@@ -969,7 +1059,19 @@ impl WebAccess {
             return Err("每次提供 1–3 个非空检索词，每项不超过 4096 字节。".into());
         }
 
-        let primary = input.provider.unwrap_or(config.default_provider);
+        let candidates: Vec<WebSearchProvider> = if let Some(explicit) = input.provider {
+            vec![explicit]
+        } else {
+            let enabled_ordered: Vec<WebSearchProvider> = config
+                .effective_provider_order()
+                .into_iter()
+                .filter(|p| config.is_provider_enabled(*p))
+                .collect();
+            if enabled_ordered.is_empty() {
+                return Err("联网检索提供商已全部停用。".into());
+            }
+            enabled_ordered
+        };
         let mode = input.mode.unwrap_or(config.defaults.mode);
         let num_results = input
             .num_results
@@ -1001,32 +1103,19 @@ impl WebAccess {
         let transport = self.transport_for(&config);
 
         let (used_provider, degraded_from, outcomes) = {
-            let first = self
-                .run_batch_search(
-                    primary,
-                    &queries,
-                    &opts,
-                    &config,
-                    &transport,
-                    cancel.clone(),
-                )
-                .await;
-            let any_ok = first.iter().any(Result::is_ok);
-            if cancel.is_cancelled() {
-                return Err("联网检索已取消。".into());
-            }
-            if !any_ok
-                && input.provider.is_none()
-                && let Some(fallback) = config.fallback_provider
-                && fallback != primary
-            {
-                let first_reason = first
-                    .iter()
-                    .find_map(|r| r.as_ref().err().cloned())
-                    .unwrap_or_else(|| "主提供商检索失败".into());
-                let second = self
+            let mut failed_reasons: Vec<String> = Vec::new();
+            let mut first_result: Option<(WebSearchProvider, Vec<Result<ParsedSearch, String>>)> =
+                None;
+            let mut resolved: Option<(
+                WebSearchProvider,
+                Option<String>,
+                Vec<Result<ParsedSearch, String>>,
+            )> = None;
+
+            for &provider in &candidates {
+                let batch = self
                     .run_batch_search(
-                        fallback,
+                        provider,
                         &queries,
                         &opts,
                         &config,
@@ -1037,17 +1126,27 @@ impl WebAccess {
                 if cancel.is_cancelled() {
                     return Err("联网检索已取消。".into());
                 }
-                if second.iter().any(Result::is_ok) {
-                    (
-                        fallback,
-                        Some(format!("{}: {first_reason}", primary.as_str())),
-                        second,
-                    )
-                } else {
-                    (primary, None, first)
+                if batch.iter().any(Result::is_ok) {
+                    let degraded = (!failed_reasons.is_empty()).then(|| failed_reasons.join("；"));
+                    resolved = Some((provider, degraded, batch));
+                    break;
                 }
-            } else {
-                (primary, None, first)
+                let reason = batch
+                    .iter()
+                    .find_map(|r| r.as_ref().err().cloned())
+                    .unwrap_or_else(|| "检索失败".into());
+                failed_reasons.push(format!("{}: {reason}", provider.as_str()));
+                if first_result.is_none() {
+                    first_result = Some((provider, batch));
+                }
+            }
+
+            match resolved {
+                Some(hit) => hit,
+                None => {
+                    let (p, outcomes) = first_result.expect("at least one candidate");
+                    (p, None, outcomes)
+                }
             }
         };
         if cancel.is_cancelled() {
@@ -1199,10 +1298,29 @@ impl WebAccess {
     ) -> Result<ParsedSearch, String> {
         let exa = &config.providers.exa;
         let key = exa.api_key.trim();
-        let exa_type = match opts.mode {
-            SearchMode::Fast => "lite",
-            SearchMode::Auto => exa.default_type.as_str(),
-            SearchMode::Deep => exa.deep_type.as_str(),
+        let deep_allowed = !key.is_empty() && exa.deep_search_enabled;
+        let (exa_type, deep_downgraded) = match opts.mode {
+            SearchMode::Fast => ("lite", false),
+            SearchMode::Auto => {
+                let configured = exa.default_type.as_str();
+                if matches!(configured, "deep" | "deep-lite") && !deep_allowed {
+                    ("auto", true)
+                } else {
+                    (configured, false)
+                }
+            }
+            SearchMode::Deep => {
+                if deep_allowed {
+                    (exa.deep_type.as_str(), false)
+                } else {
+                    let non_deep = if matches!(exa.default_type.as_str(), "deep" | "deep-lite") {
+                        "auto"
+                    } else {
+                        exa.default_type.as_str()
+                    };
+                    (non_deep, true)
+                }
+            }
         };
         let timeout_ms = if matches!(exa_type, "deep" | "deep-lite") {
             config.deep_timeout_ms
@@ -1261,7 +1379,13 @@ impl WebAccess {
         if !(200..300).contains(&response.status) {
             return Err(format!("Exa 检索失败（HTTP {}）。", response.status));
         }
-        parse_exa_response(&response.body, config.defaults.max_excerpt_chars)
+        let mut parsed = parse_exa_response(&response.body, config.defaults.max_excerpt_chars)?;
+        if deep_downgraded {
+            parsed
+                .notices
+                .push("Exa 深度检索未开启，已按常规检索执行。".to_owned());
+        }
+        Ok(parsed)
     }
 
     async fn search_deepseek(
@@ -1363,7 +1487,13 @@ impl WebAccess {
             return Err("每次提供 1–5 个网页地址。".into());
         }
         let strategy = input.mode.unwrap_or(config.fetch_strategy);
-        let provider = input.provider.unwrap_or(config.default_provider);
+        let provider = input.provider.unwrap_or_else(|| {
+            config
+                .effective_provider_order()
+                .into_iter()
+                .find(|p| config.is_provider_enabled(*p))
+                .unwrap_or(config.default_provider)
+        });
         let max_chars = input
             .max_characters
             .unwrap_or(config.defaults.max_fetch_chars)
@@ -2631,5 +2761,140 @@ mod tests {
         assert!(cfg.validate().is_err());
         cfg.deep_timeout_ms = 4_999;
         assert!(cfg.validate().is_err());
+    }
+
+    #[tokio::test]
+    async fn exa_deep_search_flag_gates_paid_deep_mode_and_resets_on_clear() {
+        let mut cfg = WebSearchConfig::default();
+        assert!(!cfg.providers.exa.deep_search_enabled);
+        // Enabling deepSearchEnabled without an API key is rejected.
+        assert!(
+            cfg.apply_patch(json!({
+                "providers": { "exa": { "deepSearchEnabled": true } }
+            }))
+            .is_err()
+        );
+        // Setting an API key allows enabling deepSearchEnabled.
+        cfg.apply_patch(json!({
+            "providers": {
+                "exa": {
+                    "apiKey": "exa-live-key-1234",
+                    "deepSearchEnabled": true,
+                    "deepType": "deep-lite"
+                }
+            }
+        }))
+        .unwrap();
+        assert!(cfg.providers.exa.deep_search_enabled);
+
+        let transport = ScriptedTransport::new(|req| {
+            let body = req.body.unwrap_or(Value::Null);
+            let req_type = body["type"].as_str().unwrap_or("");
+            Ok(HttpResponse {
+                status: 200,
+                body: json!({
+                    "results": [{
+                        "title": format!("type={req_type}"),
+                        "url": "https://example.com",
+                        "highlights": ["ok"]
+                    }]
+                })
+                .to_string(),
+            })
+        });
+        let web = WebAccess::with_transport_and_config(transport.clone(), cfg.clone());
+        let res = web
+            .search(
+                SearchInput {
+                    query: Some("bsod".into()),
+                    mode: Some(SearchMode::Deep),
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["queries"][0]["results"][0]["title"], "type=deep-lite");
+        assert!(res.get("notice").is_none());
+
+        // Disabling deepSearchEnabled downgrades Deep to regular auto with a notice.
+        let mut cfg_off = cfg.clone();
+        cfg_off.providers.exa.deep_search_enabled = false;
+        let web_off = WebAccess::with_transport_and_config(transport, cfg_off);
+        let res_off = web_off
+            .search(
+                SearchInput {
+                    query: Some("bsod".into()),
+                    mode: Some(SearchMode::Deep),
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_off["queries"][0]["results"][0]["title"], "type=auto");
+        assert!(
+            res_off["notice"]
+                .as_str()
+                .unwrap_or("")
+                .contains("深度检索未开启")
+        );
+
+        // Clearing API key automatically turns deepSearchEnabled off.
+        cfg.apply_patch(json!({
+            "providers": { "exa": { "clearApiKey": true } }
+        }))
+        .unwrap();
+        assert!(!cfg.providers.exa.deep_search_enabled);
+    }
+
+    #[tokio::test]
+    async fn provider_order_prioritizes_and_skips_disabled_providers() {
+        let mut cfg = WebSearchConfig::default();
+        cfg.apply_patch(json!({
+            "providerOrder": ["deepseek", "exa"],
+            "providers": {
+                "deepseek": { "enabled": true, "apiKey": "ds-key-8888" },
+                "exa": { "enabled": true }
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            cfg.provider_order,
+            vec![WebSearchProvider::Deepseek, WebSearchProvider::Exa]
+        );
+        assert_eq!(cfg.default_provider, WebSearchProvider::Deepseek);
+        assert_eq!(cfg.fallback_provider, Some(WebSearchProvider::Exa));
+
+        // Disable first-priority provider: search skips directly to Exa without degradedFrom.
+        cfg.providers.deepseek.enabled = false;
+        let transport = ScriptedTransport::new(|req| {
+            if req.url.contains("mcp.exa.ai") {
+                Ok(HttpResponse {
+                    status: 200,
+                    body: json!({
+                        "result": {
+                            "content": [{ "type": "text", "text": "Title: Exa Hit\nURL: https://example.com\nText: ok" }]
+                        }
+                    })
+                    .to_string(),
+                })
+            } else {
+                Err("unexpected deepseek call".into())
+            }
+        });
+        let web = WebAccess::with_transport_and_config(transport, cfg);
+        let res = web
+            .search(
+                SearchInput {
+                    query: Some("test".into()),
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res["provider"], "exa");
+        assert!(res.get("degraded").is_none());
     }
 }

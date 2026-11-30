@@ -1174,13 +1174,14 @@ pub fn render_copyable_text_block<V: 'static>(
     mono_family: SharedString,
     copied_recently: bool,
     palette: &DesktopPalette,
-    on_copied: impl Fn(SharedString, &mut Window, &mut Context<V>) + 'static,
+    on_copied: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + 'static,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> impl IntoElement {
     let block_id = block_id.into();
     let text_shared = text.into();
     let copy_btn_id = SharedString::from(format!("{block_id}-copy-btn"));
+    let text_sel_id = SharedString::from(format!("{block_id}-selectable-text"));
     let text_for_copy = text_shared.clone();
     let id_for_cb = block_id.clone();
     let motion_id = copy_btn_id.clone();
@@ -1188,6 +1189,7 @@ pub fn render_copyable_text_block<V: 'static>(
     let mut content_div = apply_scale(div(), scale::CAPTION)
         .w_full()
         .min_w_0()
+        .cursor_text()
         .text_color(palette.text_secondary);
     if monospace {
         content_div = content_div.font_family(mono_family);
@@ -1204,7 +1206,12 @@ pub fn render_copyable_text_block<V: 'static>(
         .py(px(10.0))
         .rounded(radius::CONTROL)
         .bg(palette.bg_surface)
-        .child(content_div.child(text_shared))
+        .child(
+            content_div.child(
+                gpui_kit::base::SelectableText::new(text_sel_id, text_shared)
+                    .selection_color(palette.accent_solid.opacity(0.32)),
+            ),
+        )
         .child(
             div()
                 .id(copy_btn_id.clone())
@@ -1222,8 +1229,7 @@ pub fn render_copyable_text_block<V: 'static>(
                 .hover(|s| s.bg(palette.bg_item_hover))
                 .on_click(cx.listener(move |view, _, window, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text_for_copy.to_string()));
-                    on_copied(id_for_cb.clone(), window, cx);
-                    let _ = view;
+                    on_copied(view, id_for_cb.clone(), window, cx);
                 }))
                 .child(motion::animated_copy_icon(
                     motion_id,

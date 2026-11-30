@@ -234,6 +234,8 @@ pub struct ProviderStatusDto {
     pub cloudflare_account_id: Option<String>,
     #[serde(default)]
     pub cloudflare_gateway_id: Option<String>,
+    #[serde(default)]
+    pub api_key_masked: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -414,10 +416,126 @@ impl RecentExportSummary {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionProbeResultDto {
+    pub ok: bool,
+    #[serde(default)]
+    pub latency_ms: u64,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebSearchSsrfDto {
+    #[serde(default)]
+    pub allow_ranges: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExaSettingsDto {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub has_api_key: bool,
+    #[serde(default)]
+    pub api_key_tail: Option<String>,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub deep_search_enabled: bool,
+    #[serde(default)]
+    pub deep_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeepSeekSearchSettingsDto {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub has_api_key: bool,
+    #[serde(default)]
+    pub api_key_tail: Option<String>,
+    #[serde(default)]
+    pub reuse_model_api_key: bool,
+    #[serde(default)]
+    pub resolved_model_api_key: bool,
+    #[serde(default)]
+    pub base_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebSearchProvidersDto {
+    #[serde(default)]
+    pub exa: ExaSettingsDto,
+    #[serde(default)]
+    pub deepseek: DeepSeekSearchSettingsDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebSearchSettingsDto {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub provider_order: Vec<String>,
+    #[serde(default)]
+    pub default_provider: String,
+    #[serde(default = "default_deep_timeout_ms")]
+    pub deep_timeout_ms: u64,
+    #[serde(default)]
+    pub ssrf: WebSearchSsrfDto,
+    #[serde(default)]
+    pub providers: WebSearchProvidersDto,
+}
+
+fn default_deep_timeout_ms() -> u64 {
+    60_000
+}
+
+impl Default for WebSearchSettingsDto {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            provider_order: vec!["exa".to_owned(), "deepseek".to_owned()],
+            default_provider: "exa".to_owned(),
+            deep_timeout_ms: 60_000,
+            ssrf: WebSearchSsrfDto {
+                allow_ranges: vec!["198.18.0.0/15".to_owned()],
+            },
+            providers: WebSearchProvidersDto {
+                exa: ExaSettingsDto {
+                    enabled: true,
+                    has_api_key: false,
+                    api_key_tail: None,
+                    base_url: "https://api.exa.ai".to_owned(),
+                    deep_search_enabled: false,
+                    deep_type: "deep".to_owned(),
+                },
+                deepseek: DeepSeekSearchSettingsDto {
+                    enabled: true,
+                    has_api_key: false,
+                    api_key_tail: None,
+                    reuse_model_api_key: true,
+                    resolved_model_api_key: false,
+                    base_url: "https://api.deepseek.com".to_owned(),
+                },
+            },
+        }
+    }
+}
+
 /// Immutable, `Arc`-shared client state snapshot published by the background Tokio reducer.
 #[derive(Debug, Clone)]
 pub struct ClientSnapshot {
     pub revision: u64,
+    pub web_search_revision: u64,
     pub connected: bool,
     pub reconnecting: bool,
     pub channel_mode: ChannelModeDto,
@@ -438,6 +556,7 @@ impl Default for ClientSnapshot {
     fn default() -> Self {
         Self {
             revision: 0,
+            web_search_revision: 0,
             connected: false,
             reconnecting: false,
             channel_mode: ChannelModeDto::AppActive,

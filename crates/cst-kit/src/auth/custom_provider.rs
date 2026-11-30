@@ -415,9 +415,11 @@ impl AuthRuntime {
             "image":m["input"].as_array().is_some_and(|v| v.iter().any(|v| v == "image"))
         })).collect();
         // Explicit allowlist: do not expose auth/header/unknown fields from disk.
+        let api_key_str = p["apiKey"].as_str().filter(|s| !s.is_empty());
+        let api_key_masked = api_key_str.and_then(super::mask_api_key);
         Ok(Some(
             json!({"id":id,"name":p.get("name").unwrap_or(&json!(id)),"baseUrl":p["baseUrl"],"api":p["api"],
-            "apiKeySet":p["apiKey"].as_str().is_some_and(|s| !s.is_empty()),"models":models,"revision":revision(p)}),
+            "apiKeySet":api_key_str.is_some(),"apiKeyMasked":api_key_masked,"models":models,"revision":revision(p)}),
         ))
     }
     pub async fn save_custom_provider(&self, input: CustomProviderInput) -> Result<Value, String> {

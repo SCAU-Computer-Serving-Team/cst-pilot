@@ -252,7 +252,7 @@ pub fn render_web_search_bar(
             expanded,
             window,
             cx,
-            |_interactive, _, _| {
+            |interactive, _, _| {
                 let mut details = div()
                     .w_full()
                     .pt(space::XS)
@@ -260,34 +260,52 @@ pub fn render_web_search_bar(
                     .flex_col()
                     .gap(space::SM);
 
-                for q in props.queries {
-                    details = details.child(
-                        apply_scale(div(), scale::CAPTION)
-                            .w_full()
-                            .text_color(palette.text_primary)
-                            .child(SharedString::from(q.clone())),
-                    );
+                for (q_idx, q) in props.queries.iter().enumerate() {
+                    let q_div = apply_scale(div(), scale::CAPTION)
+                        .w_full()
+                        .text_color(palette.text_primary);
+                    details = details.child(if interactive {
+                        q_div.cursor_text().child(super::selectable_tool_text(
+                            format!("web-search-q-{}-{q_idx}", props.call_id),
+                            q.clone(),
+                            palette,
+                        ))
+                    } else {
+                        q_div.child(SharedString::from(q.clone()))
+                    });
                 }
 
-                for row in props.fields {
+                for (f_idx, row) in props.fields.iter().enumerate() {
+                    let k_div = apply_scale(div(), scale::CAPTION)
+                        .text_color(palette.text_secondary);
+                    let v_div = apply_scale(div(), scale::CAPTION)
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(palette.text_primary);
                     details = details.child(
                         div()
                             .flex()
                             .items_start()
                             .justify_between()
                             .gap(space::MD)
-                            .child(
-                                apply_scale(div(), scale::CAPTION)
-                                    .text_color(palette.text_secondary)
-                                    .child(SharedString::from(row.label.clone())),
-                            )
-                            .child(
-                                apply_scale(div(), scale::CAPTION)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_color(palette.text_primary)
-                                    .child(SharedString::from(row.value.clone())),
-                            ),
+                            .child(if interactive {
+                                k_div.cursor_text().child(super::selectable_tool_text(
+                                    format!("web-search-fk-{}-{f_idx}", props.call_id),
+                                    row.label.clone(),
+                                    palette,
+                                ))
+                            } else {
+                                k_div.child(SharedString::from(row.label.clone()))
+                            })
+                            .child(if interactive {
+                                v_div.cursor_text().child(super::selectable_tool_text(
+                                    format!("web-search-fv-{}-{f_idx}", props.call_id),
+                                    row.value.clone(),
+                                    palette,
+                                ))
+                            } else {
+                                v_div.child(SharedString::from(row.value.clone()))
+                            }),
                     );
                 }
 

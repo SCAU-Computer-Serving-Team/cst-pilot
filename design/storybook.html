@@ -6729,7 +6729,7 @@ const STORIES = [
       </div>
     `,
     mount(stageEl, controlsEl) {
-      const tabs = ["常规", "提供商", "模型偏好", "快捷键"];
+      const tabs = ["常规", "提供商", "模型偏好", "工具配置", "快捷键"];
       let activeIdx = 1;
       let dirty = false;
 
@@ -6783,6 +6783,28 @@ const STORIES = [
               <span style="font-size:12px;color:var(--text-muted);">deepseek</span>
             </span>
             <span style="font-size:12px;color:var(--text-muted);">1M 上下文</span>
+          </button>
+        </div>`,
+        `<div class="settings-hairline-list">
+          <button type="button" class="settings-hairline-row">
+            <span style="display:inline-flex;align-items:center;gap:12px;">
+              <span class="chk-box" data-checked="true">${icon("check", 11)}</span>
+              <span style="display:flex;flex-direction:column;gap:2px;">
+                <span style="font-size:15px;color:var(--text-primary);">Exa</span>
+                <span style="font-size:12px;color:var(--text-secondary);">已配置密钥 · 深度检索已启用</span>
+              </span>
+            </span>
+            <span class="settings-hairline-action">配置 ${icon("chevron-right", 14)}</span>
+          </button>
+          <button type="button" class="settings-hairline-row">
+            <span style="display:inline-flex;align-items:center;gap:12px;">
+              <span class="chk-box" data-checked="true">${icon("check", 11)}</span>
+              <span style="display:flex;flex-direction:column;gap:2px;">
+                <span style="font-size:15px;color:var(--text-primary);">DeepSeek 联网搜索</span>
+                <span style="font-size:12px;color:var(--text-secondary);">复用模型密钥 · 已就绪</span>
+              </span>
+            </span>
+            <span class="settings-hairline-action">配置 ${icon("chevron-right", 14)}</span>
           </button>
         </div>`,
         `<div class="settings-hairline-list">
@@ -6944,7 +6966,7 @@ const STORIES = [
       { name: "直线行悬停", sub: "无灰底 · 底线主色 + 动作高亮", html: `<div class="settings-hairline-row settings-hairline-row--compact" data-force="hover" style="width:240px;"><span style="font-size:14px;color:var(--text-primary);">DeepSeek</span><span class="settings-hairline-action" style="font-size:12px;">管理 ›</span></div>` }
     ],
     hosts: {
-      gpui: { note: "816px 居中列顶部 16px 字号四分类，底部 2px 主色指示条连续滑动；下方直线列表行悬停时底线平滑过渡至 $accent-solid，跳转动作字样与箭头同步由 $text-secondary 高亮至 $text-primary。", html: `<span class="mono" style="font-size:12px;">VPWAF · 816 × 40px</span>` },
+      gpui: { note: "816px 居中列顶部 16px 字号五分类，底部 2px 主色指示条连续滑动；下方直线列表行悬停时底线平滑过渡至 $accent-solid，跳转动作字样与箭头同步由 $text-secondary 高亮至 $text-primary。", html: `<span class="mono" style="font-size:12px;">VPWAF · 816 × 40px</span>` },
       web: { note: "保持 16px 字号与 24px 间距，支持左右方向键切换焦点；直线列表行底线与跳转动作采用 150ms ease-out 同步过渡，减弱动态下 0ms 瞬切。", html: `<span class="mono" style="font-size:12px;">role='tablist' 键盘导航</span>` }
     },
     contracts: [

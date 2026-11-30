@@ -1296,6 +1296,67 @@ impl ClientHandle {
             .await
     }
 
+    pub async fn test_provider_connection(
+        &self,
+        provider_id: Option<String>,
+        api: Option<String>,
+        base_url: Option<String>,
+        key: Option<zeroize::Zeroizing<String>>,
+        account_id: Option<String>,
+        gateway_id: Option<String>,
+    ) -> Result<crate::state::ConnectionProbeResultDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move {
+            http.test_provider_connection(
+                provider_id.as_deref(),
+                api.as_deref(),
+                base_url.as_deref(),
+                key,
+                account_id.as_deref(),
+                gateway_id.as_deref(),
+            )
+            .await
+        })
+        .await
+    }
+
+    pub async fn get_web_search_settings(
+        &self,
+    ) -> Result<crate::state::WebSearchSettingsDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.get_web_search_settings().await })
+            .await
+    }
+
+    pub async fn patch_web_search_settings(
+        &self,
+        patch: Value,
+    ) -> Result<crate::state::WebSearchSettingsDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.patch_web_search_settings(&patch).await })
+            .await
+    }
+
+    pub async fn test_web_search_provider(
+        &self,
+        provider: String,
+        api_key: Option<zeroize::Zeroizing<String>>,
+        base_url: Option<String>,
+        reuse_model_api_key: Option<bool>,
+    ) -> Result<crate::state::ConnectionProbeResultDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move {
+            http.test_web_search_provider(
+                &provider,
+                api_key,
+                base_url.as_deref(),
+                reuse_model_api_key,
+            )
+            .await
+        })
+        .await
+    }
+
     pub async fn refresh_account(&self) -> Result<AccountStatusDto, ClientError> {
         let op_rev = self.core.alloc_op_revision();
         let http = self.core.http.clone();
@@ -2963,6 +3024,16 @@ fn handle_global_state_payload(
         "settings_changed" => match payload.get("scope").and_then(Value::as_str) {
             Some("desktop") => dirty.desktop_settings = true,
             Some("shared") => dirty.models = true,
+            Some("web-search") => {
+                let mut guard = core.snapshot.lock().expect("snapshot lock");
+                let mut next = (**guard).clone();
+                next.web_search_revision = next.web_search_revision.wrapping_add(1);
+                next.revision = next.revision.wrapping_add(1);
+                let r = next.revision;
+                *guard = Arc::new(next);
+                drop(guard);
+                notify_revision(revision_tx, r);
+            }
             Some("web") => {}
             _ => {
                 dirty.desktop_settings = true;

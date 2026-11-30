@@ -195,12 +195,24 @@ pub async fn handle_settings_route(
                 ));
             }
         };
+        let candidate_reuse = match body.get("reuseModelApiKey") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(b)) => Some(*b),
+            Some(_) => {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "reuseModelApiKey 必须为布尔值",
+                ));
+            }
+        };
         let probed = state
             .web_search_settings
             .probe(
                 provider,
                 candidate_key,
                 candidate_base,
+                candidate_reuse,
                 tokio_util::sync::CancellationToken::new(),
             )
             .await

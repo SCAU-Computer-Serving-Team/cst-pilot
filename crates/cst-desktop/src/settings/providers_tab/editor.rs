@@ -13,6 +13,12 @@ impl ProvidersTabView {
             }
             EditorTarget::BaseUrlInput => KbdDynamicSpec::hairline_row("ed-url-row"),
             EditorTarget::ApiKeyInput => KbdDynamicSpec::hairline_row("ed-key-row"),
+            EditorTarget::TestApiKey => {
+                KbdDynamicSpec::control("ed-test-key", KbdRailPlacement::LeftOutside)
+            }
+            EditorTarget::EditKeyToggle => {
+                KbdDynamicSpec::control("ed-edit-key", KbdRailPlacement::LeftOutside)
+            }
             EditorTarget::ModelSearchBtn => {
                 KbdDynamicSpec::control("ed-hdr-search", KbdRailPlacement::BottomCenter)
             }
@@ -68,6 +74,8 @@ impl ProvidersTabView {
             EditorTarget::ProtocolTrigger => "ed-proto".to_owned(),
             EditorTarget::BaseUrlInput => "ed-url-row".to_owned(),
             EditorTarget::ApiKeyInput => "ed-key-row".to_owned(),
+            EditorTarget::TestApiKey => "ed-test-key".to_owned(),
+            EditorTarget::EditKeyToggle => "ed-edit-key".to_owned(),
             EditorTarget::ModelSearchBtn => "ed-hdr-search".to_owned(),
             EditorTarget::ModelRefreshBtn => "ed-hdr-refresh".to_owned(),
             EditorTarget::ModelAddBtn => "ed-hdr-add".to_owned(),
@@ -105,7 +113,11 @@ impl ProvidersTabView {
         }
         push_row(&[EditorTarget::ProtocolTrigger]);
         push_row(&[EditorTarget::BaseUrlInput]);
-        push_row(&[EditorTarget::ApiKeyInput]);
+        let mut key_stops = vec![EditorTarget::ApiKeyInput, EditorTarget::TestApiKey];
+        if !self.creating_new_custom && self.custom_api_key_set {
+            key_stops.push(EditorTarget::EditKeyToggle);
+        }
+        push_row(&key_stops);
         push_row(&[
             EditorTarget::ModelSearchBtn,
             EditorTarget::ModelRefreshBtn,
@@ -154,6 +166,9 @@ impl ProvidersTabView {
         }
         if self.protocol_trigger_focus.is_focused(window) {
             return Some(EditorTarget::ProtocolTrigger);
+        }
+        if self.test_key_btn_focus.is_focused(window) {
+            return Some(EditorTarget::TestApiKey);
         }
         if self.hdr_search_btn_focus.is_focused(window) {
             return Some(EditorTarget::ModelSearchBtn);
@@ -368,8 +383,26 @@ impl ProvidersTabView {
                         cx.notify();
                     }
                     EditorTarget::ApiKeyInput if is_enter && !self.loading && !self.saving => {
+                        self.editing_key = true;
                         self.editor_kbd_active = false;
                         self.api_key_input.update(cx, |i, cx| i.focus(window, cx));
+                        cx.notify();
+                    }
+                    EditorTarget::TestApiKey if !self.loading && !self.saving => {
+                        self.test_custom_connection(window, cx);
+                    }
+                    EditorTarget::EditKeyToggle if !self.loading && !self.saving => {
+                        if self.editing_key {
+                            self.editing_key = false;
+                            self.clear_key(window, cx);
+                            self.editor_kbd_active = true;
+                            self.editor_last_pointer = Some(window.mouse_position());
+                        } else {
+                            self.editing_key = true;
+                            self.editor_kbd_active = false;
+                            self.editor_selected_target = EditorTarget::ApiKeyInput;
+                            self.api_key_input.update(cx, |i, cx| i.focus(window, cx));
+                        }
                         cx.notify();
                     }
                     EditorTarget::ModelSearchBtn => {
@@ -936,6 +969,7 @@ impl ProvidersTabView {
         let tr_proto = self.editor_tracker.clone();
         let tr_url_row = self.editor_tracker.clone();
         let tr_key_row = self.editor_tracker.clone();
+        let tr_test_key = self.editor_tracker.clone();
         let tr_cancel = self.editor_tracker.clone();
         let tr_save = self.editor_tracker.clone();
         let kbd_style = self.client.snapshot().desktop_settings.keyboard_focus_style;
@@ -1434,7 +1468,17 @@ impl ProvidersTabView {
                             ),
                     )
                     // 5. API Key (`l0m9s`)
-                    .child(
+                    .child({
+                        let has_saved_custom_key =
+                            !self.creating_new_custom && self.custom_api_key_set;
+                        let show_custom_key_input =
+                            self.creating_new_custom || !has_saved_custom_key || self.editing_key;
+                        let masked_custom_text: SharedString = self
+                            .custom_api_key_masked
+                            .clone()
+                            .unwrap_or_else(|| "已配置（••••••••）".to_owned())
+                            .into();
+                        let tr_edit_key = self.editor_tracker.clone();
                         div()
                             .w_full()
                             .h(height::FIELD)
@@ -1459,25 +1503,134 @@ impl ProvidersTabView {
                                     })
                                     .child("API Key"),
                             )
+                            .child(if show_custom_key_input {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        Input::new(&self.api_key_input)
+                                            .accessibility_id("providers-apikey-input")
+                                            .disabled(self.loading || self.saving)
+                                            .content_type(InputContentType::Password)
+                                            .aria_label("服务 API Key")
+                                            .appearance(false)
+                                            .bordered(false)
+                                            .focus_bordered(false)
+                                            .p_0()
+                                            .text_size(scale::UI.font_size)
+                                            .line_height(scale::UI.line_height)
+                                            .w_full()
+                                            .h(height::CONTROL)
+                                            .mask_toggle(),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                apply_scale(div(), scale::UI)
+                                    .id("providers-custom-masked-key")
+                                    .test_support()
+                                    .font_family(mono_family.clone())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(palette.text_primary)
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.editing_key = true;
+                                        this.editor_kbd_active = false;
+                                        this.api_key_input.update(cx, |i, cx| i.focus(w, cx));
+                                        cx.notify();
+                                    }))
+                                    .child(masked_custom_text)
+                                    .into_any_element()
+                            })
                             .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new(&self.api_key_input)
-                                        .accessibility_id("providers-apikey-input")
-                                        .disabled(self.loading || self.saving)
-                                        .content_type(InputContentType::Password)
-                                        .aria_label("服务 API Key")
-                                        .appearance(false)
-                                        .bordered(false)
-                                        .focus_bordered(false)
-                                        .p_0()
-                                        .text_size(scale::UI.font_size)
-                                        .line_height(scale::UI.line_height)
-                                        .w_full()
-                                        .h(height::CONTROL)
-                                        .mask_toggle(),
-                                ),
-                            ),
-                    ),
+                                apply_scale(div(), scale::UI)
+                                    .id("providers-custom-test-key-btn")
+                                    .test_support()
+                                    .a11y_button(
+                                        "providers-custom-test-key-btn",
+                                        if self.testing_connection {
+                                            "测试中"
+                                        } else {
+                                            "测试连接"
+                                        },
+                                    )
+                                    .track_focus(&self.test_key_btn_focus)
+                                    .mr(if has_saved_custom_key { px(0.0) } else { px(-8.0) })
+                                    .h(height::COMPACT)
+                                    .px(space::SM)
+                                    .rounded(radius::CONTROL)
+                                    .text_color(palette.text_secondary)
+                                    .flex()
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .hover(move |s| {
+                                        if editor_kbd {
+                                            s
+                                        } else {
+                                            s.bg(palette.bg_item_hover)
+                                                .text_color(palette.text_primary)
+                                        }
+                                    })
+                                    .active(|s| s.bg(palette.bg_active_press))
+                                    .on_click(cx.listener(|this, ev: &gpui::ClickEvent, w, cx| {
+                                        let from_kbd = matches!(ev, gpui::ClickEvent::Keyboard(_));
+                                        this.editor_kbd_active = from_kbd;
+                                        this.editor_last_pointer =
+                                            from_kbd.then(|| w.mouse_position());
+                                        this.test_custom_connection(w, cx);
+                                    }))
+                                    .on_prepaint(move |bounds, _, _| {
+                                        tr_test_key.set("ed-test-key", bounds)
+                                    })
+                                    .child(cjk_inline_label(if self.testing_connection {
+                                        "测试中…"
+                                    } else {
+                                        "测试连接"
+                                    })),
+                            )
+                            .children(has_saved_custom_key.then(|| {
+                                let label = if self.editing_key { "取消" } else { "更换密钥" };
+                                apply_scale(div(), scale::UI_MEDIUM)
+                                    .id("providers-custom-edit-key-btn")
+                                    .test_support()
+                                    .a11y_button("providers-custom-edit-key-btn", label)
+                                    .mr(px(-8.0))
+                                    .h(height::COMPACT)
+                                    .px(space::SM)
+                                    .rounded(radius::CONTROL)
+                                    .text_color(if self.editing_key {
+                                        palette.text_secondary
+                                    } else {
+                                        palette.text_primary
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .flex_shrink_0()
+                                    .hover(move |s| {
+                                        if editor_kbd {
+                                            s
+                                        } else {
+                                            s.bg(palette.bg_item_hover)
+                                        }
+                                    })
+                                    .active(|s| s.bg(palette.bg_active_press))
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        if this.editing_key {
+                                            this.editing_key = false;
+                                            this.clear_key(w, cx);
+                                        } else {
+                                            this.editing_key = true;
+                                            this.editor_kbd_active = false;
+                                            this.api_key_input.update(cx, |i, cx| i.focus(w, cx));
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .on_prepaint(move |bounds, _, _| {
+                                        tr_edit_key.set("ed-edit-key", bounds)
+                                    })
+                                    .child(cjk_inline_label(label))
+                            }))
+                    }),
             );
 
         // Borderless hairline editable model table (`Geto8` -> `haI3x`, columns `184 / 204 / 112 / 104 / 48 / 48 / 20`)

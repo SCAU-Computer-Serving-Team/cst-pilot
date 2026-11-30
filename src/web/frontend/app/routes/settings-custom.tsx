@@ -26,6 +26,7 @@ type CustomService = {
 	baseUrl: string;
 	api: string;
 	apiKeySet: boolean;
+	apiKeyMasked?: string | null;
 	models: Omit<ModelEntry, "clientId">[];
 	revision: string;
 };
@@ -62,6 +63,9 @@ export default function CustomModelService() {
 	const [defaultMaxTokens, setDefaultMaxTokens] = useState(FALLBACK_MAX_TOKENS);
 	const [key, setKey] = useState("");
 	const [keyPresent, setKeyPresent] = useState(false);
+	const [keyMasked, setKeyMasked] = useState<string | null>(null);
+	const [editingKey, setEditingKey] = useState(!editing);
+	const [testingConnection, setTestingConnection] = useState(false);
 	const [showKey, setShowKey] = useState(false);
 	const [revision, setRevision] = useState<string | undefined>();
 	const [loading, setLoading] = useState(!!editing);
@@ -150,6 +154,8 @@ export default function CustomModelService() {
 					models: config.models.map((model) => ({ ...model, clientId: crypto.randomUUID() })),
 				});
 				setKeyPresent(config.apiKeySet);
+				setKeyMasked(config.apiKeyMasked ?? null);
+				setEditingKey(!config.apiKeySet);
 				setRevision(config.revision);
 				setError("");
 			})
@@ -170,6 +176,37 @@ export default function CustomModelService() {
 			...current,
 			models: current.models.map((model, i) => (i === index ? { ...model, ...patch } : model)),
 		}));
+	}
+
+	async function testConnection() {
+		if (testingConnection || working || loading) return;
+		if (!form.baseUrl.trim()) {
+			setError("请先填写服务地址后再测试连接。");
+			return;
+		}
+		setTestingConnection(true);
+		setError("");
+		try {
+			const body: Record<string, unknown> = {
+				api: form.api,
+				baseUrl: form.baseUrl.trim(),
+			};
+			if (editing) body.providerId = editing;
+			if (key.trim()) body.key = key.trim();
+			const result = await apiJson<{ ok: boolean; latencyMs: number; message: string }>("/api/auth/test", {
+				method: "POST",
+				body,
+			});
+			if (result.ok) {
+				feedback(`${result.message}（${result.latencyMs} ms）`);
+			} else {
+				setError(result.message || "连接测试失败，请检查密钥与服务地址");
+			}
+		} catch (cause) {
+			setError(cause instanceof Error ? cause.message : "连接测试失败，请稍后重试");
+		} finally {
+			setTestingConnection(false);
+		}
 	}
 
 	async function refreshCatalog() {
@@ -369,33 +406,67 @@ export default function CustomModelService() {
 									/>
 								</span>
 							</label>
-							<label className="settings-custom-field">
+							<div className="settings-custom-field">
 								<span className="settings-custom-field-label">API Key</span>
-								<span className="settings-custom-field-control">
-									<span className="settings-custom-key">
-										<input
-											type={showKey ? "text" : "password"}
-											autoComplete="new-password"
-											maxLength={8192}
-											spellCheck={false}
-											value={key}
-											placeholder={keyPresent ? "已保存 · 留空保持原密钥" : "输入 API Key"}
-											onChange={(event) => setKey(event.target.value)}
-										/>
+								<div className="settings-custom-field-control">
+									{!editingKey && keyPresent ? (
+										<span className="settings-description">{keyMasked ?? "已配置（••••••••••••••••）"}</span>
+									) : (
+										<span className="settings-custom-key">
+											<input
+												type={showKey ? "text" : "password"}
+												aria-label="API Key"
+												autoComplete="new-password"
+												maxLength={8192}
+												spellCheck={false}
+												value={key}
+												placeholder={keyPresent ? "输入新的 API Key（留空保持原密钥）" : "输入 API Key"}
+												onChange={(event) => setKey(event.target.value)}
+											/>
+											<button
+												type="button"
+												aria-label={showKey ? "隐藏密钥" : "显示密钥"}
+												onClick={() => setShowKey(!showKey)}
+											>
+												{showKey ? (
+													<EyeOff size={15} aria-hidden="true" />
+												) : (
+													<Eye size={15} aria-hidden="true" />
+												)}
+											</button>
+										</span>
+									)}
+								</div>
+								<div className="settings-section-actions">
+									<button
+										type="button"
+										className="settings-inline-action"
+										disabled={testingConnection || working || loading}
+										onClick={() => void testConnection()}
+									>
+										{testingConnection ? "测试中…" : "测试连接"}
+									</button>
+									{keyPresent && (
 										<button
 											type="button"
-											aria-label={showKey ? "隐藏密钥" : "显示密钥"}
-											onClick={() => setShowKey(!showKey)}
+											className={
+												editingKey
+													? "settings-inline-action"
+													: "settings-inline-action settings-inline-action--primary"
+											}
+											disabled={working || loading}
+											onClick={() => {
+												setEditingKey((prev) => {
+													if (prev) setKey("");
+													return !prev;
+												});
+											}}
 										>
-											{showKey ? (
-												<EyeOff size={15} aria-hidden="true" />
-											) : (
-												<Eye size={15} aria-hidden="true" />
-											)}
+											{editingKey ? "取消" : "更换密钥"}
 										</button>
-									</span>
-								</span>
-							</label>
+									)}
+								</div>
+							</div>
 						</div>
 					</SettingsSection>
 					<SettingsSection

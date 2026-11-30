@@ -206,6 +206,8 @@ enum DetailTarget {
     ResetUrl,
     SaveUrl,
     ApiKeyInput,
+    CancelEditKey,
+    TestApiKey,
     SaveApiKey,
     OAuthAction,
     OAuthPromptInput,
@@ -225,6 +227,8 @@ pub(super) enum EditorTarget {
     ProtocolTrigger,
     BaseUrlInput,
     ApiKeyInput,
+    TestApiKey,
+    EditKeyToggle,
     ModelSearchBtn,
     ModelRefreshBtn,
     ModelAddBtn,
@@ -276,6 +280,7 @@ pub struct ProvidersTabView {
     protocol_trigger_focus: FocusHandle,
     back_btn_focus: FocusHandle,
     add_refresh_focus: FocusHandle,
+    test_key_btn_focus: FocusHandle,
     save_key_btn_focus: FocusHandle,
     save_url_btn_focus: FocusHandle,
     reset_url_btn_focus: FocusHandle,
@@ -316,6 +321,10 @@ pub struct ProvidersTabView {
     revision: Option<String>,
     editable_rows: Vec<EditableModelRow>,
     saving: bool,
+    testing_connection: bool,
+    editing_key: bool,
+    custom_api_key_set: bool,
+    custom_api_key_masked: Option<String>,
     endpoint_saving: bool,
     auth_method_oauth: bool,
     oauth_pending: bool,
@@ -562,6 +571,7 @@ impl ProvidersTabView {
         let protocol_trigger_focus = cx.focus_handle().tab_stop(true);
         let back_btn_focus = cx.focus_handle().tab_stop(true);
         let add_refresh_focus = cx.focus_handle().tab_stop(true);
+        let test_key_btn_focus = cx.focus_handle().tab_stop(true);
         let save_key_btn_focus = cx.focus_handle().tab_stop(true);
         let save_url_btn_focus = cx.focus_handle().tab_stop(true);
         let reset_url_btn_focus = cx.focus_handle().tab_stop(true);
@@ -578,6 +588,7 @@ impl ProvidersTabView {
             &protocol_trigger_focus,
             &back_btn_focus,
             &add_refresh_focus,
+            &test_key_btn_focus,
             &save_key_btn_focus,
             &save_url_btn_focus,
             &reset_url_btn_focus,
@@ -639,6 +650,7 @@ impl ProvidersTabView {
             protocol_trigger_focus,
             back_btn_focus,
             add_refresh_focus,
+            test_key_btn_focus,
             save_key_btn_focus,
             save_url_btn_focus,
             reset_url_btn_focus,
@@ -679,6 +691,10 @@ impl ProvidersTabView {
             revision: None,
             editable_rows: Vec::new(),
             saving: false,
+            testing_connection: false,
+            editing_key: false,
+            custom_api_key_set: false,
+            custom_api_key_masked: None,
             endpoint_saving: false,
             auth_method_oauth: false,
             oauth_pending: false,
@@ -832,6 +848,7 @@ impl ProvidersTabView {
         self.reset_form();
         self.creating_new_custom = true;
         self.inline_edit_mode = true;
+        self.editing_key = true;
         self.revision = None;
         self.key_error = None;
         self.form_error = None;
@@ -1053,6 +1070,13 @@ impl ProvidersTabView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if target == EditorTarget::ApiKeyInput
+            && !self.creating_new_custom
+            && self.custom_api_key_set
+            && self.read_key(cx).is_empty()
+        {
+            self.editing_key = false;
+        }
         self.editor_selected_target = target;
         self.editor_kbd_active = true;
         self.editor_last_pointer = Some(window.mouse_position());
@@ -1070,6 +1094,20 @@ impl ProvidersTabView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if target == DetailTarget::ApiKeyInput && self.read_key(cx).is_empty() {
+            let is_configured = self.active_provider_id.as_deref().is_some_and(|pid| {
+                self.client
+                    .snapshot()
+                    .auth_providers
+                    .as_ref()
+                    .and_then(|list| list.iter().find(|p| p.id == pid))
+                    .and_then(|p| p.configured)
+                    == Some(true)
+            });
+            if is_configured {
+                self.editing_key = false;
+            }
+        }
         self.detail_selected_target = Some(target);
         self.detail_kbd_active = true;
         self.detail_last_pointer = Some(window.mouse_position());
@@ -1401,6 +1439,9 @@ impl ProvidersTabView {
         self.detail_tracker.cancel_pending_scroll();
         self.editor_tracker.cancel_pending_scroll();
         self.inline_token_edit = None;
+        self.editing_key = false;
+        self.custom_api_key_set = false;
+        self.custom_api_key_masked = None;
         self.key_error = None;
         self.form_error = None;
     }
@@ -1627,6 +1668,7 @@ impl ProvidersTabView {
             .update(cx, |i, cx| i.set_value("", window, cx));
         self.active_provider_id = Some(provider_id.clone());
         self.inline_edit_mode = is_custom;
+        self.editing_key = !is_custom && !is_configured;
         self.provider_id_input
             .update(cx, |i, cx| i.set_value(provider_id.clone(), window, cx));
         let pname = prov_entry.map(|p| p.name.clone()).unwrap_or_default();
@@ -1718,6 +1760,15 @@ impl ProvidersTabView {
             .get("revision")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        self.custom_api_key_set = val
+            .get("apiKeySet")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.custom_api_key_masked = val
+            .get("apiKeyMasked")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.editing_key = !self.custom_api_key_set;
         self.protocol = CustomApiProtocol::from_wire(api);
         self.provider_id_input
             .update(cx, |i, cx| i.set_value(pid.to_owned(), window, cx));
@@ -2443,6 +2494,7 @@ impl ProvidersTabView {
                 match res {
                     Ok(_) => {
                         this.clear_key(window, cx);
+                        this.editing_key = false;
                         let effective_url = this
                             .client
                             .snapshot()
@@ -2471,6 +2523,148 @@ impl ProvidersTabView {
                         "保存凭据失败，请重试。".into(),
                     )),
                 }
+            });
+        })
+        .detach();
+    }
+
+    fn test_builtin_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.testing_connection || self.saving {
+            return;
+        }
+        let Some(provider) = self.active_provider_id.clone() else {
+            return;
+        };
+        let raw_key = self.read_key(cx);
+        let key_opt = (!raw_key.is_empty()).then_some(raw_key);
+        let is_cf_workers = provider == "cloudflare-workers-ai";
+        let is_cf_gateway = provider == "cloudflare-ai-gateway";
+        let account_id = if is_cf_workers || is_cf_gateway {
+            let v = self.account_id_input.read(cx).value().trim().to_owned();
+            (!v.is_empty()).then_some(v)
+        } else {
+            None
+        };
+        let gateway_id = if is_cf_gateway {
+            let v = self.gateway_id_input.read(cx).value().trim().to_owned();
+            (!v.is_empty()).then_some(v)
+        } else {
+            None
+        };
+        let snap = self.client.snapshot();
+        let entry = snap
+            .auth_providers
+            .as_ref()
+            .and_then(|list| list.iter().find(|p| p.id == provider));
+        let endpoint_mode = entry.and_then(|p| p.endpoint_mode.as_deref()).unwrap_or("single");
+        let base_url = if endpoint_mode == "single" {
+            let b = self.base_url_input.read(cx).value().trim().to_owned();
+            (!b.is_empty()).then_some(b)
+        } else {
+            None
+        };
+        self.key_error = None;
+        self.testing_connection = true;
+        cx.notify();
+
+        let generation = self.generation;
+        let client = self.client.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = client
+                .test_provider_connection(
+                    Some(provider),
+                    None,
+                    base_url,
+                    key_opt,
+                    account_id,
+                    gateway_id,
+                )
+                .await;
+            let _ = weak.update_in(cx, |this, _window, cx| {
+                this.testing_connection = false;
+                if this.generation != generation {
+                    cx.notify();
+                    return;
+                }
+                match res {
+                    Ok(probe) if probe.ok => {
+                        this.key_error = None;
+                        cx.emit(ProvidersTabEvent::Notice(format!(
+                            "{}（{} ms）",
+                            probe.message, probe.latency_ms
+                        )));
+                    }
+                    Ok(probe) => {
+                        let msg = if probe.message.is_empty() {
+                            "连接测试失败，请检查密钥与服务地址。".to_owned()
+                        } else {
+                            probe.message
+                        };
+                        this.key_error = Some(msg.into());
+                    }
+                    Err(err) => {
+                        this.key_error = Some(err.to_string().into());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn test_custom_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.testing_connection || self.saving || self.loading {
+            return;
+        }
+        let base_url = self.base_url_input.read(cx).value().trim().to_owned();
+        if base_url.is_empty() {
+            self.form_error = Some("请先填写服务地址后再测试连接。".into());
+            cx.notify();
+            return;
+        }
+        let raw_key = self.read_key(cx);
+        let key_opt = (!raw_key.is_empty()).then_some(raw_key);
+        let provider_id = (!self.creating_new_custom)
+            .then(|| self.active_provider_id.clone())
+            .flatten();
+        let api = Some(self.protocol.wire_value().to_owned());
+        self.form_error = None;
+        self.testing_connection = true;
+        cx.notify();
+
+        let generation = self.generation;
+        let client = self.client.clone();
+        cx.spawn_in(window, async move |weak, cx| {
+            let res = client
+                .test_provider_connection(provider_id, api, Some(base_url), key_opt, None, None)
+                .await;
+            let _ = weak.update_in(cx, |this, _window, cx| {
+                this.testing_connection = false;
+                if this.generation != generation {
+                    cx.notify();
+                    return;
+                }
+                match res {
+                    Ok(probe) if probe.ok => {
+                        this.form_error = None;
+                        cx.emit(ProvidersTabEvent::Notice(format!(
+                            "{}（{} ms）",
+                            probe.message, probe.latency_ms
+                        )));
+                    }
+                    Ok(probe) => {
+                        let msg = if probe.message.is_empty() {
+                            "连接测试失败，请检查密钥与服务地址。".to_owned()
+                        } else {
+                            probe.message
+                        };
+                        this.form_error = Some(msg.into());
+                    }
+                    Err(err) => {
+                        this.form_error = Some(err.to_string().into());
+                    }
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -3512,6 +3706,8 @@ impl Render for ProvidersTabView {
             let has_stale_override = configured_base_url.is_some();
 
             // Build all interactive stops in exact top-to-bottom visual order: `(group_id, target)`.
+            let has_saved_api_key = is_configured
+                && prov_entry.and_then(|p| p.auth_type.as_deref()) != Some("oauth");
             let mut detail_stops: Vec<(usize, DetailTarget)> = Vec::new();
             let mut next_group = 0usize;
             let mut push_group = |items: &[DetailTarget]| {
@@ -3563,7 +3759,13 @@ impl Render for ProvidersTabView {
                     }
                     push_group(&url_row);
                 }
-                push_group(&[DetailTarget::ApiKeyInput, DetailTarget::SaveApiKey]);
+                let mut key_row = vec![DetailTarget::ApiKeyInput];
+                if has_saved_api_key && self.editing_key {
+                    key_row.push(DetailTarget::CancelEditKey);
+                }
+                key_row.push(DetailTarget::TestApiKey);
+                key_row.push(DetailTarget::SaveApiKey);
+                push_group(&key_row);
             }
             push_group(&[DetailTarget::ModelSearchBtn, DetailTarget::ModelRefreshBtn]);
             if self.search_visible {
@@ -3611,6 +3813,12 @@ impl Render for ProvidersTabView {
                             .with_tone(KbdTone::Accent)
                     }
                     DetailTarget::ApiKeyInput => KbdDynamicSpec::hairline_row("detail-key-row"),
+                    DetailTarget::CancelEditKey => {
+                        KbdDynamicSpec::control("detail-cancel-key", KbdRailPlacement::LeftOutside)
+                    }
+                    DetailTarget::TestApiKey => {
+                        KbdDynamicSpec::control("detail-test-key", KbdRailPlacement::LeftOutside)
+                    }
                     DetailTarget::SaveApiKey => {
                         KbdDynamicSpec::control("detail-save-key", KbdRailPlacement::LeftOutside)
                             .with_tone(KbdTone::Accent)
@@ -3655,6 +3863,11 @@ impl Render for ProvidersTabView {
                 Some(KbdDynamicSpec::control(
                     "back-btn",
                     KbdRailPlacement::BottomCenter,
+                ))
+            } else if self.test_key_btn_focus.is_focused(window) {
+                Some(KbdDynamicSpec::control(
+                    "detail-test-key",
+                    KbdRailPlacement::LeftOutside,
                 ))
             } else if self.save_key_btn_focus.is_focused(window) {
                 Some(
@@ -3892,6 +4105,7 @@ impl Render for ProvidersTabView {
                 }
             }
 
+            let tr_test_key = self.detail_tracker.clone();
             let tr_save = self.detail_tracker.clone();
             let tr_hdr_search = self.detail_tracker.clone();
             let tr_hdr_refresh = self.detail_tracker.clone();
@@ -3967,6 +4181,8 @@ impl Render for ProvidersTabView {
                             DetailTarget::ResetUrl => "detail-reset-url".to_owned(),
                             DetailTarget::SaveUrl => "detail-save-url".to_owned(),
                             DetailTarget::ApiKeyInput => "detail-key-row".to_owned(),
+                            DetailTarget::CancelEditKey => "detail-cancel-key".to_owned(),
+                            DetailTarget::TestApiKey => "detail-test-key".to_owned(),
                             DetailTarget::SaveApiKey => "detail-save-key".to_owned(),
                             DetailTarget::OAuthAction => "detail-oauth-btn".to_owned(),
                             DetailTarget::OAuthPromptInput => "detail-oauth-prompt-row".to_owned(),
@@ -4108,13 +4324,35 @@ impl Render for ProvidersTabView {
                                     this.save_builtin_endpoint(false, w, cx);
                                 }
                                 DetailTarget::ApiKeyInput if is_enter => {
+                                    this.editing_key = true;
                                     this.detail_kbd_active = false;
                                     this.detail_selected_target = Some(DetailTarget::ApiKeyInput);
                                     this.api_key_input.update(cx, |i, cx| i.focus(w, cx));
                                     cx.notify();
                                 }
+                                DetailTarget::CancelEditKey => {
+                                    this.editing_key = false;
+                                    this.clear_key(w, cx);
+                                    this.key_error = None;
+                                    this.detail_selected_target = Some(DetailTarget::ApiKeyInput);
+                                    this.detail_kbd_active = true;
+                                    this.detail_last_pointer = Some(w.mouse_position());
+                                    cx.notify();
+                                }
+                                DetailTarget::TestApiKey => {
+                                    this.test_builtin_connection(w, cx);
+                                }
                                 DetailTarget::SaveApiKey => {
-                                    this.save_builtin_api_key(w, cx);
+                                    if has_saved_api_key && !this.editing_key {
+                                        this.editing_key = true;
+                                        this.detail_kbd_active = false;
+                                        this.detail_selected_target =
+                                            Some(DetailTarget::ApiKeyInput);
+                                        this.api_key_input.update(cx, |i, cx| i.focus(w, cx));
+                                        cx.notify();
+                                    } else {
+                                        this.save_builtin_api_key(w, cx);
+                                    }
                                 }
                                 DetailTarget::OAuthAction => {
                                     this.start_builtin_oauth(w, cx);
@@ -4847,6 +5085,19 @@ impl Render for ProvidersTabView {
                                 ))
                         }))
                         .children((!use_oauth).then(|| {
+                            let has_saved_api_key = is_configured
+                                && prov_entry.and_then(|p| p.auth_type.as_deref()) != Some("oauth");
+                            let show_key_input = !has_saved_api_key || self.editing_key;
+                            let masked_key_text: SharedString = if let Some(masked) =
+                                prov_entry.and_then(|p| p.api_key_masked.as_deref())
+                            {
+                                masked.to_owned().into()
+                            } else if is_env_only_cred {
+                                "已通过环境变量配置".into()
+                            } else {
+                                "已配置（••••••••）".into()
+                            };
+                            let tr_cancel_key = self.detail_tracker.clone();
                             div()
                                 .w_full()
                                 .h(px(52.0))
@@ -4907,24 +5158,129 @@ impl Render for ProvidersTabView {
                                         })
                                         .child(cjk_inline_label("API 密钥")),
                                 )
-                                .children(is_env_only_cred.then(|| {
+                                .children((show_key_input && is_env_only_cred).then(|| {
                                     apply_scale(div(), scale::CAPTION)
                                         .flex_shrink_0()
                                         .text_color(palette.text_muted)
                                         .child(cjk_inline_label("环境变量"))
                                 }))
+                                .child(if show_key_input {
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            Input::new(&self.api_key_input)
+                                                .accessibility_id("providers-apikey-input")
+                                                .content_type(InputContentType::Password)
+                                                .aria_label("服务 API Key")
+                                                .appearance(false)
+                                                .bordered(false)
+                                                .focus_bordered(false)
+                                                .p_0()
+                                                .mask_toggle(),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    apply_scale(div(), scale::UI)
+                                        .id("providers-builtin-masked-key")
+                                        .test_support()
+                                        .font_family(mono_family.clone())
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(if is_env_only_cred {
+                                            palette.text_secondary
+                                        } else {
+                                            palette.text_primary
+                                        })
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.editing_key = true;
+                                            this.detail_kbd_active = false;
+                                            this.api_key_input.update(cx, |i, cx| i.focus(w, cx));
+                                            cx.notify();
+                                        }))
+                                        .child(masked_key_text)
+                                        .into_any_element()
+                                })
+                                .children((has_saved_api_key && self.editing_key).then(|| {
+                                    apply_scale(div(), scale::UI)
+                                        .id("providers-builtin-cancel-key-btn")
+                                        .test_support()
+                                        .a11y_button("providers-builtin-cancel-key-btn", "取消")
+                                        .h(height::COMPACT)
+                                        .px(space::SM)
+                                        .rounded(radius::CONTROL)
+                                        .text_color(palette.text_secondary)
+                                        .flex()
+                                        .items_center()
+                                        .flex_shrink_0()
+                                        .hover(move |s| {
+                                            if detail_kbd {
+                                                s
+                                            } else {
+                                                s.bg(palette.bg_item_hover)
+                                                    .text_color(palette.text_primary)
+                                            }
+                                        })
+                                        .active(|s| s.bg(palette.bg_active_press))
+                                        .on_click(cx.listener(|this, _, w, cx| {
+                                            this.editing_key = false;
+                                            this.clear_key(w, cx);
+                                            this.key_error = None;
+                                            cx.notify();
+                                        }))
+                                        .on_prepaint(move |bounds, _, _| {
+                                            tr_cancel_key.set("detail-cancel-key", bounds)
+                                        })
+                                        .child(cjk_inline_label("取消"))
+                                }))
                                 .child(
-                                    div().flex_1().min_w_0().child(
-                                        Input::new(&self.api_key_input)
-                                            .accessibility_id("providers-apikey-input")
-                                            .content_type(InputContentType::Password)
-                                            .aria_label("服务 API Key")
-                                            .appearance(false)
-                                            .bordered(false)
-                                            .focus_bordered(false)
-                                            .p_0()
-                                            .mask_toggle(),
-                                    ),
+                                    apply_scale(div(), scale::UI)
+                                        .id("providers-builtin-test-key-btn")
+                                        .test_support()
+                                        .a11y_button(
+                                            "providers-builtin-test-key-btn",
+                                            if self.testing_connection {
+                                                "测试中"
+                                            } else {
+                                                "测试连接"
+                                            },
+                                        )
+                                        .track_focus(&self.test_key_btn_focus)
+                                        .h(height::COMPACT)
+                                        .px(space::SM)
+                                        .rounded(radius::CONTROL)
+                                        .text_color(palette.text_secondary)
+                                        .flex()
+                                        .items_center()
+                                        .flex_shrink_0()
+                                        .hover(move |s| {
+                                            if detail_kbd {
+                                                s
+                                            } else {
+                                                s.bg(palette.bg_item_hover)
+                                                    .text_color(palette.text_primary)
+                                            }
+                                        })
+                                        .active(|s| s.bg(palette.bg_active_press))
+                                        .on_click(cx.listener(
+                                            |this, ev: &gpui::ClickEvent, w, cx| {
+                                                let from_kbd =
+                                                    matches!(ev, gpui::ClickEvent::Keyboard(_));
+                                                this.detail_kbd_active = from_kbd;
+                                                this.detail_last_pointer =
+                                                    from_kbd.then(|| w.mouse_position());
+                                                this.test_builtin_connection(w, cx);
+                                            },
+                                        ))
+                                        .on_prepaint(move |bounds, _, _| {
+                                            tr_test_key.set("detail-test-key", bounds)
+                                        })
+                                        .child(cjk_inline_label(if self.testing_connection {
+                                            "测试中…"
+                                        } else {
+                                            "测试连接"
+                                        })),
                                 )
                                 .child(
                                     apply_scale(div(), scale::UI_MEDIUM)
@@ -4932,7 +5288,9 @@ impl Render for ProvidersTabView {
                                         .test_support()
                                         .a11y_button(
                                             "providers-builtin-save-key-btn",
-                                            if self.saving {
+                                            if !show_key_input {
+                                                "更换密钥"
+                                            } else if self.saving {
                                                 "正在保存"
                                             } else {
                                                 "保存密钥"
@@ -4943,7 +5301,11 @@ impl Render for ProvidersTabView {
                                         .h(height::COMPACT)
                                         .px(space::SM)
                                         .rounded(radius::CONTROL)
-                                        .text_color(palette.accent_ink)
+                                        .text_color(if show_key_input {
+                                            palette.accent_ink
+                                        } else {
+                                            palette.text_primary
+                                        })
                                         .flex()
                                         .items_center()
                                         .flex_shrink_0()
@@ -4956,19 +5318,31 @@ impl Render for ProvidersTabView {
                                         })
                                         .active(|s| s.bg(palette.bg_active_press))
                                         .on_click(cx.listener(
-                                            |this, ev: &gpui::ClickEvent, w, cx| {
+                                            move |this, ev: &gpui::ClickEvent, w, cx| {
                                                 let from_kbd =
                                                     matches!(ev, gpui::ClickEvent::Keyboard(_));
-                                                this.detail_kbd_active = from_kbd;
-                                                this.detail_last_pointer =
-                                                    from_kbd.then(|| w.mouse_position());
-                                                this.save_builtin_api_key(w, cx);
+                                                if !show_key_input {
+                                                    this.editing_key = true;
+                                                    this.detail_kbd_active = false;
+                                                    this.detail_selected_target =
+                                                        Some(DetailTarget::ApiKeyInput);
+                                                    this.api_key_input
+                                                        .update(cx, |i, cx| i.focus(w, cx));
+                                                    cx.notify();
+                                                } else {
+                                                    this.detail_kbd_active = from_kbd;
+                                                    this.detail_last_pointer =
+                                                        from_kbd.then(|| w.mouse_position());
+                                                    this.save_builtin_api_key(w, cx);
+                                                }
                                             },
                                         ))
                                         .on_prepaint(move |bounds, _, _| {
                                             tr_save.set("detail-save-key", bounds)
                                         })
-                                        .child(cjk_inline_label(if self.saving {
+                                        .child(cjk_inline_label(if !show_key_input {
+                                            "更换密钥"
+                                        } else if self.saving {
                                             "正在保存…"
                                         } else {
                                             "保存密钥"

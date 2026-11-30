@@ -11,7 +11,7 @@ use crate::accessibility::A11yElementExt as _;
 use crate::theme::{
     DesktopPalette, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
 };
-use crate::tools::render_special_details_section;
+use crate::tools::{render_special_details_section, selectable_tool_text};
 
 pub struct SysOverviewProps<'a> {
     pub call_id: &'a str,
@@ -40,7 +40,7 @@ pub fn render_sys_overview_card<V: 'static>(
     palette: &DesktopPalette,
     is_copied_fn: &dyn Fn(&str) -> bool,
     on_toggle_details: crate::tools::ToggleDetailsFn,
-    on_mark_copied: impl Fn(SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
+    on_mark_copied: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> gpui_kit::AnyElement {
@@ -173,9 +173,14 @@ pub fn render_sys_overview_card<V: 'static>(
     card = card.child(
         apply_scale(div(), scale::UI)
             .w_full()
-            .truncate()
+            .min_w_0()
+            .cursor_text()
             .text_color(palette.text_secondary)
-            .child(SharedString::from(machine_label.to_owned())),
+            .child(selectable_tool_text(
+                format!("sys-overview-machine-{}", props.call_id),
+                machine_label.to_owned(),
+                palette,
+            )),
     );
 
     // 3. Two-column `24px` gap neutral progress bars (`W8YDpW`)
@@ -227,9 +232,16 @@ pub fn render_sys_overview_card<V: 'static>(
         )
         .child(
             apply_scale(div(), scale::CAPTION)
-                .truncate()
+                .min_w_0()
+                .overflow_x_hidden()
+                .whitespace_nowrap()
+                .cursor_text()
                 .text_color(palette.text_secondary)
-                .child(SharedString::from(uptime_label)),
+                .child(selectable_tool_text(
+                    format!("sys-overview-uptime-{}", props.call_id),
+                    uptime_label,
+                    palette,
+                )),
         )
         .into_any_element();
 
@@ -282,6 +294,7 @@ fn render_metric_column(
     cx: &mut App,
 ) -> impl IntoElement {
     let target_ratio = (pct / 100.0).clamp(0.0, 1.0) as f32;
+    let bar_id_ref = bar_id.clone();
     let tid: TransitionId = SharedString::from(bar_id).into();
     let fill_ratio = transition(
         tid,
@@ -307,14 +320,24 @@ fn render_metric_column(
                 .gap(space::SM)
                 .child(
                     apply_scale(div(), scale::UI)
+                        .cursor_text()
                         .text_color(palette.text_secondary)
-                        .child(cjk_inline_label(label)),
+                        .child(selectable_tool_text(
+                            format!("{bar_id_ref}-label"),
+                            label,
+                            palette,
+                        )),
                 )
                 .child(
                     apply_scale(div(), scale::UI_MEDIUM)
                         .font_weight(FontWeight::SEMIBOLD)
+                        .cursor_text()
                         .text_color(palette.text_primary)
-                        .child(SharedString::from(pct_str.to_owned())),
+                        .child(selectable_tool_text(
+                            format!("{bar_id_ref}-pct"),
+                            pct_str.to_owned(),
+                            palette,
+                        )),
                 ),
         )
         .child(
@@ -334,8 +357,15 @@ fn render_metric_column(
         )
         .child(
             apply_scale(div(), scale::CAPTION)
-                .truncate()
+                .min_w_0()
+                .overflow_x_hidden()
+                .whitespace_nowrap()
+                .cursor_text()
                 .text_color(palette.text_secondary)
-                .child(SharedString::from(sub_str.to_owned())),
+                .child(selectable_tool_text(
+                    format!("{bar_id_ref}-sub"),
+                    sub_str.to_owned(),
+                    palette,
+                )),
         )
 }

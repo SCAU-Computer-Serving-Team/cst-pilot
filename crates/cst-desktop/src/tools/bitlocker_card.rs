@@ -15,7 +15,9 @@ use crate::accessibility::A11yElementExt as _;
 use crate::theme::{
     DesktopPalette, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
 };
-use crate::tools::{render_special_details_section, render_tool_notice_line};
+use crate::tools::{
+    render_selectable_tool_notice_line, render_special_details_section, selectable_tool_text,
+};
 use gpui::relative;
 
 pub use super::secret_input::{MAX_RECOVERY_PASSWORD_BYTES, SecretInput, SecretInputEvent};
@@ -173,7 +175,7 @@ pub fn render_bitlocker_card<V: 'static>(
     palette: &DesktopPalette,
     is_copied_fn: &dyn Fn(&str) -> bool,
     on_toggle_details: crate::tools::ToggleDetailsFn,
-    on_mark_copied: impl Fn(SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
+    on_mark_copied: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
     on_error_notice: impl Fn(String, &mut Context<V>) + Clone + 'static,
     window: &mut Window,
     cx: &mut Context<V>,
@@ -494,11 +496,11 @@ pub fn render_bitlocker_card<V: 'static>(
                                 .items_center()
                                 .justify_center()
                                 .hover(|s| s.bg(palette.bg_item_hover))
-                                .on_click(cx.listener(move |_, _, w, cx| {
+                                .on_click(cx.listener(move |view, _, w, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(
                                         key_id_copy.clone(),
                                     ));
-                                    mark_cb(cid_click.clone(), w, cx);
+                                    mark_cb(view, cid_click.clone(), w, cx);
                                 }))
                                 .child(motion::animated_copy_icon(
                                     motion_id,
@@ -661,6 +663,7 @@ pub fn render_bitlocker_card<V: 'static>(
             }
             if !props.volumes.is_empty() {
                 card = card.child(render_volume_rows(
+                    props.call_id,
                     props.volumes,
                     mono_family.clone(),
                     palette,
@@ -853,19 +856,26 @@ pub fn render_bitlocker_card<V: 'static>(
     if !trimmed_summary.is_empty() && trimmed_summary != status_label {
         card = card.child(
             apply_scale(div(), scale::CAPTION)
+                .cursor_text()
                 .text_color(palette.text_secondary)
-                .child(SharedString::from(trimmed_summary.to_owned())),
+                .child(selectable_tool_text(
+                    format!("bitlocker-summary-{}", props.call_id),
+                    trimmed_summary.to_owned(),
+                    palette,
+                )),
         );
     }
 
     if !props.volumes.is_empty() {
         card = card.child(render_volume_rows(
+            props.call_id,
             props.volumes,
             mono_family.clone(),
             palette,
         ));
     } else if is_unknown && props.errors.is_empty() {
-        card = card.child(render_tool_notice_line(
+        card = card.child(render_selectable_tool_notice_line(
+            format!("bitlocker-unknown-notice-{}", props.call_id),
             IconName::TriangleAlert,
             palette.status_warning,
             "操作中断且未采集到目标卷确认状态，请核对磁盘当前锁定与加密情况。",
@@ -880,12 +890,18 @@ pub fn render_bitlocker_card<V: 'static>(
             (IconName::CircleAlert, palette.status_danger)
         };
         card = card.child(
-            render_tool_notice_line(err_icon, err_color, first_err.clone(), palette)
-                .id(SharedString::from(format!(
-                    "bitlocker-first-error-{}",
-                    props.call_id
-                )))
-                .test_support(),
+            render_selectable_tool_notice_line(
+                format!("bitlocker-first-error-text-{}", props.call_id),
+                err_icon,
+                err_color,
+                first_err.clone(),
+                palette,
+            )
+            .id(SharedString::from(format!(
+                "bitlocker-first-error-{}",
+                props.call_id
+            )))
+            .test_support(),
         );
     }
 
@@ -917,6 +933,7 @@ pub fn render_bitlocker_card<V: 'static>(
 
 /// Frameless flat volume rows (`LbF1q` / `PApm9` / `Wk1TN` — `60px` drive column + right status & 4px progress bar).
 fn render_volume_rows(
+    call_id: &str,
     volumes: &[SpecialVolumeView],
     mono_family: SharedString,
     palette: &DesktopPalette,
@@ -932,28 +949,48 @@ fn render_volume_rows(
             .gap(space::MD)
             .child(
                 apply_scale(div(), scale::UI)
+                    .cursor_text()
                     .text_color(palette.text_primary)
-                    .child(cjk_inline_label(vol.conversion.clone())),
+                    .child(selectable_tool_text(
+                        format!("bitlocker-vol-conv-{call_id}-{idx}"),
+                        vol.conversion.clone(),
+                        palette,
+                    )),
             )
             .child(
                 apply_scale(div(), scale::CAPTION)
+                    .cursor_text()
                     .text_color(palette.text_secondary)
-                    .child(cjk_inline_label(vol.lock.clone())),
+                    .child(selectable_tool_text(
+                        format!("bitlocker-vol-lock-{call_id}-{idx}"),
+                        vol.lock.clone(),
+                        palette,
+                    )),
             );
 
         if !vol.reason.trim().is_empty() {
             metrics_row = metrics_row.child(
                 apply_scale(div(), scale::CAPTION)
+                    .cursor_text()
                     .text_color(palette.text_secondary)
-                    .child(cjk_inline_label(vol.reason.clone())),
+                    .child(selectable_tool_text(
+                        format!("bitlocker-vol-reason-{call_id}-{idx}"),
+                        vol.reason.clone(),
+                        palette,
+                    )),
             );
         }
 
         if let Some(pct) = vol.percentage {
             metrics_row = metrics_row.child(
                 apply_scale(div(), scale::CAPTION)
+                    .cursor_text()
                     .text_color(palette.text_secondary)
-                    .child(SharedString::from(format!("加密比例 {pct:.0}%"))),
+                    .child(selectable_tool_text(
+                        format!("bitlocker-vol-pct-{call_id}-{idx}"),
+                        format!("加密比例 {pct:.0}%"),
+                        palette,
+                    )),
             );
         }
 
@@ -999,9 +1036,14 @@ fn render_volume_rows(
                 apply_scale(div(), scale::UI_MEDIUM)
                     .w(px(60.0))
                     .flex_shrink_0()
+                    .cursor_text()
                     .font_family(mono_family.clone())
                     .text_color(palette.text_primary)
-                    .child(SharedString::from(vol.drive.clone())),
+                    .child(selectable_tool_text(
+                        format!("bitlocker-vol-drive-{call_id}-{idx}"),
+                        vol.drive.clone(),
+                        palette,
+                    )),
             )
             .child(right_col);
 

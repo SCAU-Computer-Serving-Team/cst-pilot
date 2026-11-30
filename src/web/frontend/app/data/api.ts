@@ -16,6 +16,7 @@ export type ProviderStatus = {
 	endpointSummary?: string | null;
 	cloudflareAccountId?: string | null;
 	cloudflareGatewayId?: string | null;
+	apiKeyMasked?: string | null;
 };
 
 export type OauthDeviceCode = {

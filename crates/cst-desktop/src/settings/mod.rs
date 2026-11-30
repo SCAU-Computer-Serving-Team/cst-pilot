@@ -2,6 +2,7 @@ pub mod general_tab;
 pub mod preferences_tab;
 pub mod providers_tab;
 pub mod shortcuts_tab;
+pub mod tools_tab;
 pub mod update_dialog;
 
 use std::cell::Cell;
@@ -25,6 +26,7 @@ use crate::settings::general_tab::{GeneralTabKbdProps, render_general_tab};
 use crate::settings::preferences_tab::{PreferencesTabEvent, PreferencesTabView};
 use crate::settings::providers_tab::{ProvidersTabEvent, ProvidersTabView};
 use crate::settings::shortcuts_tab::render_shortcuts_tab;
+use crate::settings::tools_tab::{ToolsTabEvent, ToolsTabView};
 use crate::theme::kbd_focus::{
     DialogNavStep, KbdDynamicBoundsTracker, pointer_moved_past_threshold, resolve_dialog_nav_key,
     scroll_dynamic_target_into_view, scroll_step_y,
@@ -67,14 +69,16 @@ pub enum SettingsCategory {
     General,
     Providers,
     Preferences,
+    Tools,
     Shortcuts,
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::General,
         Self::Providers,
         Self::Preferences,
+        Self::Tools,
         Self::Shortcuts,
     ];
 
@@ -83,7 +87,8 @@ impl SettingsCategory {
             Self::General => 0,
             Self::Providers => 1,
             Self::Preferences => 2,
-            Self::Shortcuts => 3,
+            Self::Tools => 3,
+            Self::Shortcuts => 4,
         }
     }
 
@@ -92,6 +97,7 @@ impl SettingsCategory {
             Self::General => "常规",
             Self::Providers => "提供商",
             Self::Preferences => "模型偏好",
+            Self::Tools => "工具配置",
             Self::Shortcuts => "快捷键",
         }
     }
@@ -101,6 +107,7 @@ impl SettingsCategory {
             Self::General => "settings-tab-general",
             Self::Providers => "settings-tab-providers",
             Self::Preferences => "settings-tab-preferences",
+            Self::Tools => "settings-tab-tools",
             Self::Shortcuts => "settings-tab-shortcuts",
         }
     }
@@ -125,7 +132,7 @@ pub struct SettingsView {
     category: SettingsCategory,
     page_slide: motion::PageSlide,
     body_scroll: ScrollHandle,
-    tab_rects: Rc<[Cell<(f32, f32)>; 4]>,
+    tab_rects: Rc<[Cell<(f32, f32)>; 5]>,
     tab_bar_focus: FocusHandle,
     tab_kbd_active: bool,
     suppress_focus_kbd_for: Option<FocusHandle>,
@@ -139,6 +146,7 @@ pub struct SettingsView {
     shortcuts_kbd_active: bool,
     providers_tab: Entity<ProvidersTabView>,
     preferences_tab: Entity<PreferencesTabView>,
+    tools_tab: Entity<ToolsTabView>,
     optimistic_theme: Option<ThemeModeDto>,
     optimistic_keyboard_style: Option<KeyboardFocusStyleDto>,
     keyboard_style_saving: bool,
@@ -155,6 +163,8 @@ impl SettingsView {
             cx.new(|cx| ProvidersTabView::new(client.clone(), body_scroll.clone(), window, cx));
         let preferences_tab =
             cx.new(|cx| PreferencesTabView::new(client.clone(), body_scroll.clone(), window, cx));
+        let tools_tab =
+            cx.new(|cx| ToolsTabView::new(client.clone(), body_scroll.clone(), window, cx));
 
         let tab_bar_focus = cx.focus_handle().tab_stop(true);
         let general_focus = cx.focus_handle().tab_stop(true);
@@ -193,6 +203,21 @@ impl SettingsView {
                     cx.emit(SettingsViewEvent::Notice(msg.clone()));
                 }
                 PreferencesTabEvent::ErrorMessage(msg) => {
+                    cx.emit(SettingsViewEvent::ErrorMessage(msg.clone()));
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &tools_tab,
+            window,
+            |this, _, ev, window, cx| match ev {
+                ToolsTabEvent::ReturnToTabBar => {
+                    this.focus_tab_bar_from_content(window, cx);
+                }
+                ToolsTabEvent::Notice(msg) => {
+                    cx.emit(SettingsViewEvent::Notice(msg.clone()));
+                }
+                ToolsTabEvent::ErrorMessage(msg) => {
                     cx.emit(SettingsViewEvent::ErrorMessage(msg.clone()));
                 }
             },
@@ -267,6 +292,7 @@ impl SettingsView {
             shortcuts_kbd_active: false,
             providers_tab,
             preferences_tab,
+            tools_tab,
             optimistic_theme: None,
             optimistic_keyboard_style: None,
             keyboard_style_saving: false,
@@ -301,6 +327,10 @@ impl SettingsView {
 
     pub fn preferences_tab(&self) -> &Entity<PreferencesTabView> {
         &self.preferences_tab
+    }
+
+    pub fn tools_tab(&self) -> &Entity<ToolsTabView> {
+        &self.tools_tab
     }
 
     pub fn focus_on_enter(
@@ -354,6 +384,9 @@ impl SettingsView {
             SettingsCategory::Preferences => self
                 .preferences_tab
                 .update(cx, |tab, cx| tab.is_any_input_composing(window, cx)),
+            SettingsCategory::Tools => self
+                .tools_tab
+                .update(cx, |tab, cx| tab.is_any_input_composing(window, cx)),
             SettingsCategory::General | SettingsCategory::Shortcuts => false,
         }
     }
@@ -366,6 +399,10 @@ impl SettingsView {
             }
             SettingsCategory::Preferences => {
                 self.preferences_tab
+                    .update(cx, |tab, cx| tab.consume_composing_escape(window, cx));
+            }
+            SettingsCategory::Tools => {
+                self.tools_tab
                     .update(cx, |tab, cx| tab.consume_composing_escape(window, cx));
             }
             SettingsCategory::General | SettingsCategory::Shortcuts => {}
@@ -500,6 +537,9 @@ impl SettingsView {
             SettingsCategory::Providers => self
                 .providers_tab
                 .update(cx, |pt, cx| pt.dismiss_topmost(window, cx)),
+            SettingsCategory::Tools => self
+                .tools_tab
+                .update(cx, |tt, cx| tt.dismiss_topmost(window, cx)),
             _ => false,
         }
     }
@@ -521,6 +561,10 @@ impl SettingsView {
             SettingsCategory::Preferences => {
                 self.preferences_tab
                     .update(cx, |pt, cx| pt.focus_from_tabbar(window, cx));
+            }
+            SettingsCategory::Tools => {
+                self.tools_tab
+                    .update(cx, |tt, cx| tt.focus_from_tabbar(window, cx));
             }
             SettingsCategory::Shortcuts => {
                 self.shortcuts_kbd_active = true;
@@ -921,6 +965,7 @@ impl Render for SettingsView {
             self.tab_rects[1].get(),
             self.tab_rects[2].get(),
             self.tab_rects[3].get(),
+            self.tab_rects[4].get(),
         ];
         let tabs_measured = rects.iter().all(|&(_, w)| w > 0.0);
         let active_rect = rects[self.category.index()];
@@ -928,12 +973,15 @@ impl Render for SettingsView {
 
         let mut tab_bar = div()
             .on_children_prepainted(move |bounds, window, _| {
-                // Four in-flow tabs, optionally followed by the absolute indicator.
-                let [first, second, third, fourth, ..] = bounds.as_slice() else {
+                // Five in-flow tabs, optionally followed by the absolute indicator.
+                let [first, second, third, fourth, fifth, ..] = bounds.as_slice() else {
                     return;
                 };
                 let mut changed = false;
-                for (rect, tab) in rects_capture.iter().zip([first, second, third, fourth]) {
+                for (rect, tab) in rects_capture
+                    .iter()
+                    .zip([first, second, third, fourth, fifth])
+                {
                     let next = (
                         f32::from(tab.origin.x - first.origin.x),
                         f32::from(tab.size.width),
@@ -1113,6 +1161,7 @@ impl Render for SettingsView {
             .into_any_element(),
             SettingsCategory::Providers => self.providers_tab.clone().into_any_element(),
             SettingsCategory::Preferences => self.preferences_tab.clone().into_any_element(),
+            SettingsCategory::Tools => self.tools_tab.clone().into_any_element(),
             SettingsCategory::Shortcuts => {
                 let e_short_key = entity.clone();
                 render_shortcuts_tab(

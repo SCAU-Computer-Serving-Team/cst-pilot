@@ -1810,15 +1810,13 @@ impl MessageListView {
                     cx.emit(MessageListEvent::OpenLightbox(target));
                 });
             }),
-            |cid, _, cx| {
-                cx.entity().update(cx, |this: &mut Self, cx| {
-                    let notice = if cid.as_ref().contains("cmd") {
-                        "已复制命令"
-                    } else {
-                        "已复制输出内容"
-                    };
-                    this.record_copied(cid, notice, cx);
-                });
+            |this, cid, _, cx| {
+                let notice = if cid.as_ref().contains("cmd") {
+                    "已复制命令"
+                } else {
+                    "已复制输出内容"
+                };
+                this.record_copied(cid, notice, cx);
             },
             window,
             cx,
@@ -2033,18 +2031,18 @@ impl MessageListView {
                     .detach();
                 });
             }),
-            |cid, _, cx| {
-                cx.entity().update(cx, |this: &mut Self, cx| {
-                    let notice =
-                        if cid.as_ref().contains("bitlocker") || cid.as_ref().contains("key") {
-                            "已复制密钥 ID"
-                        } else if cid.as_ref().contains("runbook") {
-                            "已复制命令"
-                        } else {
-                            "已复制内容"
-                        };
-                    this.record_copied(cid, notice, cx);
-                });
+            |this, cid, _, cx| {
+                let notice =
+                    if cid.as_ref().contains("bitlocker") || cid.as_ref().contains("key") {
+                        "已复制密钥 ID"
+                    } else if cid.as_ref().contains("copy-all") {
+                        "已复制全部命令"
+                    } else if cid.as_ref().contains("runbook") {
+                        "已复制命令"
+                    } else {
+                        "已复制内容"
+                    };
+                this.record_copied(cid, notice, cx);
             },
             |msg, cx| {
                 cx.emit(MessageListEvent::ErrorMessage(msg));
@@ -2355,10 +2353,8 @@ impl MessageListView {
                     mono_family,
                     copied,
                     palette,
-                    |cid, _, cx| {
-                        cx.entity().update(cx, |this: &mut Self, cx| {
-                            this.record_copied(cid, "已复制分支总结", cx);
-                        });
+                    |this, cid, _, cx| {
+                        this.record_copied(cid, "已复制分支总结", cx);
                     },
                     window,
                     cx,
@@ -2882,10 +2878,8 @@ impl MessageListView {
                             mono_family.clone(),
                             copied,
                             palette,
-                            |cid, _, cx| {
-                                cx.entity().update(cx, |this: &mut Self, cx| {
-                                    this.record_copied(cid, "已复制错误详情", cx);
-                                });
+                            |this, cid, _, cx| {
+                                this.record_copied(cid, "已复制错误详情", cx);
                             },
                             window,
                             cx,
@@ -3176,10 +3170,8 @@ impl MessageListView {
                             mono_family,
                             copied,
                             palette,
-                            |cid, _, cx| {
-                                cx.entity().update(cx, |this: &mut Self, cx| {
-                                    this.record_copied(cid, "已复制思考内容", cx);
-                                });
+                            |this, cid, _, cx| {
+                                this.record_copied(cid, "已复制思考内容", cx);
                             },
                             window,
                             cx,

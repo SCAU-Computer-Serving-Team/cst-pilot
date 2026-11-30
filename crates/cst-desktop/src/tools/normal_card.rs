@@ -144,7 +144,7 @@ pub fn render_normal_tool_card<V: 'static>(
     on_toggle_card: ToggleKeyFn,
     on_toggle_raw: ToggleKeyFn,
     on_open_lightbox: OpenLightboxFn,
-    on_mark_copied: impl Fn(SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
+    on_mark_copied: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> gpui_kit::AnyElement {
@@ -196,7 +196,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
     on_toggle_card: ToggleKeyFn,
     on_toggle_raw: ToggleKeyFn,
     on_open_lightbox: OpenLightboxFn,
-    on_mark_copied: impl Fn(SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
+    on_mark_copied: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> gpui_kit::AnyElement {
@@ -370,6 +370,12 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
         window,
         cx,
         |interactive, window, cx| {
+            let call_capsule_copy_id = SharedString::from(format!("norm-cmd-call-{call_id}"));
+            let call_copied = is_copied_fn(call_capsule_copy_id.as_ref());
+            let call_capsule_for_copy = call_capsule_str.clone();
+            let call_mark_cb = on_mark_copied.clone();
+            let call_cid_click = call_capsule_copy_id.clone();
+            let call_motion_id = call_capsule_copy_id.clone();
             let call_capsule_row = div()
                 .id(SharedString::from(format!("normal-tool-capsule-{call_id}")))
                 .test_support()
@@ -378,8 +384,10 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                 .items_center()
                 .child(
                     apply_scale(div(), scale::CAPTION)
-                        .h(height::INLINE)
-                        .px(space::SM)
+                        .min_h(height::INLINE)
+                        .pl(space::SM)
+                        .pr(if interactive { space::XS } else { space::SM })
+                        .py(px(2.0))
                         .rounded(radius::CONTROL)
                         .bg(palette.bg_surface)
                         .font_family(mono_family.clone())
@@ -387,12 +395,56 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                         .max_w_full()
                         .flex()
                         .items_center()
-                        .child(
+                        .gap(space::XS)
+                        .child(if interactive {
+                            div()
+                                .min_w_0()
+                                .cursor_text()
+                                .child(super::selectable_tool_text(
+                                    format!("norm-capsule-text-{call_id}"),
+                                    call_capsule_str,
+                                    palette,
+                                ))
+                        } else {
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .child(SharedString::from(call_capsule_str)),
-                        ),
+                                .child(SharedString::from(call_capsule_str))
+                        })
+                        .children(interactive.then(|| {
+                            div()
+                                .id(call_capsule_copy_id.clone())
+                                .test_support()
+                                .a11y_button(call_capsule_copy_id, "复制调用命令")
+                                .cursor(gpui::CursorStyle::PointingHand)
+                                .w(px(20.0))
+                                .h(px(20.0))
+                                .flex_shrink_0()
+                                .rounded(radius::CONTROL)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|s| s.bg(palette.bg_item_hover))
+                                .on_click(cx.listener(move |view, _, w, cx| {
+                                    cx.stop_propagation();
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        call_capsule_for_copy.clone(),
+                                    ));
+                                    call_mark_cb(view, call_cid_click.clone(), w, cx);
+                                }))
+                                .child(motion::animated_copy_icon(
+                                    call_motion_id,
+                                    call_copied,
+                                    px(12.0),
+                                    if call_copied {
+                                        palette.status_success
+                                    } else {
+                                        palette.text_muted
+                                    },
+                                    window,
+                                    cx,
+                                ))
+                        })),
                 );
 
             let mut right_col = div()
@@ -483,16 +535,22 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                 if let Some(t) = title.as_deref().filter(|s| !s.is_empty()) {
                                     group = group.child(
                                         apply_scale(div(), scale::CAPTION_MEDIUM)
+                                            .cursor_text()
                                             .text_color(palette.text_secondary)
-                                            .child(SharedString::from(t.to_owned())),
+                                            .child(super::selectable_tool_text(
+                                                format!("norm-fields-title-{call_id}-{blk_idx}"),
+                                                t.to_owned(),
+                                                palette,
+                                            )),
                                     );
                                 }
-                                for row in rows {
+                                for (row_idx, row) in rows.iter().enumerate() {
                                     group = group.child(render_aligned_field_row(
                                         row,
                                         label_col_px,
                                         mono_family.clone(),
                                         palette,
+                                        Some(&format!("norm-field-{call_id}-{blk_idx}-{row_idx}")),
                                     ));
                                 }
                                 right_col = right_col.child(group);
@@ -502,6 +560,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                     items,
                                     mono_family.clone(),
                                     palette,
+                                    Some(&format!("norm-list-{call_id}-{blk_idx}")),
                                 ));
                             }
                             ToolBlock::Commands { items, .. } => {
@@ -529,12 +588,15 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                         (IconName::Info, palette.text_secondary)
                                     }
                                 };
-                                right_col = right_col.child(super::render_tool_notice_line(
-                                    icon,
-                                    color,
-                                    text.clone(),
-                                    palette,
-                                ));
+                                right_col = right_col.child(
+                                    super::render_selectable_tool_notice_line(
+                                        format!("norm-notice-{call_id}-{blk_idx}"),
+                                        icon,
+                                        color,
+                                        text.clone(),
+                                        palette,
+                                    ),
+                                );
                             }
                             ToolBlock::Text { text, .. } => {
                                 let txt_copy_id = SharedString::from(format!(
@@ -560,9 +622,14 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                             apply_scale(div(), scale::CAPTION)
                                                 .flex_1()
                                                 .min_w_0()
+                                                .cursor_text()
                                                 .font_family(mono_family.clone())
                                                 .text_color(palette.text_secondary)
-                                                .child(SharedString::from(text.clone())),
+                                                .child(super::selectable_tool_text(
+                                                    format!("norm-text-body-{call_id}-{blk_idx}"),
+                                                    text.clone(),
+                                                    palette,
+                                                )),
                                         )
                                         .child(
                                             div()
@@ -577,13 +644,13 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                                 .items_center()
                                                 .justify_center()
                                                 .hover(|s| s.bg(palette.bg_item_hover))
-                                                .on_click(cx.listener(move |_, _, w, cx| {
+                                                .on_click(cx.listener(move |view, _, w, cx| {
                                                     cx.write_to_clipboard(
                                                         ClipboardItem::new_string(
                                                             txt_owned.clone(),
                                                         ),
                                                     );
-                                                    mark_cb(cid_click.clone(), w, cx);
+                                                    mark_cb(view, cid_click.clone(), w, cx);
                                                 }))
                                                 .child(motion::animated_copy_icon(
                                                     SharedString::from(format!(
@@ -673,7 +740,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                     mono_family,
                                     copied,
                                     palette,
-                                    move |cid, w, cx| mark_cb(cid, w, cx),
+                                    move |view, cid, w, cx| mark_cb(view, cid, w, cx),
                                     window,
                                     cx,
                                 )
@@ -798,13 +865,18 @@ fn append_normal_tool_card_inert_blocks(
                         label_col_px,
                         mono_family.clone(),
                         palette,
+                        None,
                     ));
                 }
                 right_col = right_col.child(group);
             }
             ToolBlock::Listing { items, .. } => {
-                right_col =
-                    right_col.child(render_listing_table(items, mono_family.clone(), palette));
+                right_col = right_col.child(render_listing_table(
+                    items,
+                    mono_family.clone(),
+                    palette,
+                    None,
+                ));
             }
             ToolBlock::Commands { items, .. } => {
                 right_col = right_col.child(render_inline_commands_list_inert(
@@ -1065,6 +1137,7 @@ fn render_aligned_field_row(
     label_col_px: f32,
     mono_family: SharedString,
     palette: &DesktopPalette,
+    selectable_prefix: Option<&str>,
 ) -> impl IntoElement {
     let looks_numeric = row
         .value
@@ -1079,20 +1152,39 @@ fn render_aligned_field_row(
         val_div = val_div.font_family(mono_family);
     }
 
+    let label_div = apply_scale(div(), scale::CAPTION)
+        .w(px(label_col_px))
+        .flex_shrink_0()
+        .text_color(palette.text_secondary);
+
+    let (label_el, val_el) = if let Some(prefix) = selectable_prefix {
+        (
+            label_div.cursor_text().child(super::selectable_tool_text(
+                format!("{prefix}-k"),
+                row.label.clone(),
+                palette,
+            )),
+            val_div.cursor_text().child(super::selectable_tool_text(
+                format!("{prefix}-v"),
+                row.value.clone(),
+                palette,
+            )),
+        )
+    } else {
+        (
+            label_div.child(cjk_inline_label(row.label.clone())),
+            val_div.child(SharedString::from(row.value.clone())),
+        )
+    };
+
     div()
         .w_full()
         .min_h(px(18.0))
         .flex()
         .items_center()
         .gap(space::SM)
-        .child(
-            apply_scale(div(), scale::CAPTION)
-                .w(px(label_col_px))
-                .flex_shrink_0()
-                .text_color(palette.text_secondary)
-                .child(cjk_inline_label(row.label.clone())),
-        )
-        .child(val_div.child(SharedString::from(row.value.clone())))
+        .child(label_el)
+        .child(val_el)
 }
 
 /// Frameless transparent aligned ranking/listing rows (`VM8ko` — no outer card border or surface background).
@@ -1100,10 +1192,11 @@ fn render_listing_table(
     items: &[ListingItem],
     mono_family: SharedString,
     palette: &DesktopPalette,
+    selectable_prefix: Option<&str>,
 ) -> impl IntoElement {
     let mut table = div().w_full().flex().flex_col().gap(space::MICRO);
 
-    for item in items {
+    for (idx, item) in items.iter().enumerate() {
         let mut metrics_parts: Vec<String> = Vec::with_capacity(item.metrics.len());
         for m in &item.metrics {
             if m.label.is_empty() || matches!(m.label.as_str(), "大小" | "占比") {
@@ -1114,6 +1207,38 @@ fn render_listing_table(
         }
         let metrics_text = metrics_parts.join(" · ");
 
+        let name_div = apply_scale(div(), scale::CAPTION)
+            .w(px(160.0))
+            .flex_shrink_0()
+            .overflow_x_hidden()
+            .whitespace_nowrap()
+            .text_color(palette.text_secondary);
+        let metrics_div = apply_scale(div(), scale::CAPTION)
+            .flex_1()
+            .min_w_0()
+            .font_family(mono_family.clone())
+            .text_color(palette.text_secondary);
+
+        let (name_el, metrics_el) = if let Some(prefix) = selectable_prefix {
+            (
+                name_div.cursor_text().child(super::selectable_tool_text(
+                    format!("{prefix}-name-{idx}"),
+                    item.name.clone(),
+                    palette,
+                )),
+                metrics_div.cursor_text().child(super::selectable_tool_text(
+                    format!("{prefix}-metrics-{idx}"),
+                    metrics_text,
+                    palette,
+                )),
+            )
+        } else {
+            (
+                name_div.truncate().child(SharedString::from(item.name.clone())),
+                metrics_div.child(SharedString::from(metrics_text)),
+            )
+        };
+
         table = table.child(
             div()
                 .w_full()
@@ -1121,22 +1246,8 @@ fn render_listing_table(
                 .flex()
                 .items_center()
                 .gap(space::SM)
-                .child(
-                    apply_scale(div(), scale::CAPTION)
-                        .w(px(160.0))
-                        .flex_shrink_0()
-                        .truncate()
-                        .text_color(palette.text_secondary)
-                        .child(SharedString::from(item.name.clone())),
-                )
-                .child(
-                    apply_scale(div(), scale::CAPTION)
-                        .flex_1()
-                        .min_w_0()
-                        .font_family(mono_family.clone())
-                        .text_color(palette.text_secondary)
-                        .child(SharedString::from(metrics_text)),
-                ),
+                .child(name_el)
+                .child(metrics_el),
         );
     }
 
@@ -1151,13 +1262,14 @@ fn render_inline_commands_list<V: 'static>(
     mono_family: SharedString,
     palette: &DesktopPalette,
     is_copied_fn: &dyn Fn(&str) -> bool,
-    on_mark_copied: impl Fn(SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
+    on_mark_copied: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> impl IntoElement {
     let mut col = div().w_full().flex().flex_col().gap(space::XS);
     for (idx, cmd) in items.iter().enumerate() {
         let copy_id = SharedString::from(format!("norm-cmd-copy-{call_id}-{blk_idx}-{idx}"));
+        let box_id = SharedString::from(format!("norm-cmd-box-{call_id}-{blk_idx}-{idx}"));
         let copied = is_copied_fn(copy_id.as_ref());
         let cmd_text = cmd.command.clone();
         let cid_click = copy_id.clone();
@@ -1165,13 +1277,20 @@ fn render_inline_commands_list<V: 'static>(
 
         col = col.child(
             div()
-                .h(height::FIELD)
+                .id(box_id)
+                .min_h(height::FIELD)
                 .pl(space::MD)
                 .pr(space::XS)
+                .py(space::XS)
                 .rounded(radius::CONTROL)
                 .border_1()
-                .border_color(palette.border_subtle)
+                .border_color(if copied {
+                    palette.status_success
+                } else {
+                    palette.border_subtle
+                })
                 .bg(palette.bg_surface)
+                .hover(|s| s.border_color(palette.border_strong))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1180,16 +1299,21 @@ fn render_inline_commands_list<V: 'static>(
                     apply_scale(div(), scale::CAPTION)
                         .flex_1()
                         .min_w_0()
-                        .truncate()
+                        .cursor_text()
                         .font_family(mono_family.clone())
                         .text_color(palette.text_primary)
-                        .child(SharedString::from(cmd.command.clone())),
+                        .child(super::selectable_tool_text(
+                            format!("norm-cmd-text-{call_id}-{blk_idx}-{idx}"),
+                            cmd.command.clone(),
+                            palette,
+                        )),
                 )
                 .child(
                     div()
                         .id(copy_id.clone())
                         .test_support()
                         .a11y_button(copy_id, "复制命令")
+                        .cursor(gpui::CursorStyle::PointingHand)
                         .w(height::CONTROL)
                         .h(height::CONTROL)
                         .flex_shrink_0()
@@ -1198,9 +1322,10 @@ fn render_inline_commands_list<V: 'static>(
                         .items_center()
                         .justify_center()
                         .hover(|s| s.bg(palette.bg_item_hover))
-                        .on_click(cx.listener(move |_, _, w, cx| {
+                        .on_click(cx.listener(move |view, _, w, cx| {
+                            cx.stop_propagation();
                             cx.write_to_clipboard(ClipboardItem::new_string(cmd_text.clone()));
-                            mark_cb(cid_click.clone(), w, cx);
+                            mark_cb(view, cid_click.clone(), w, cx);
                         }))
                         .child(motion::animated_copy_icon(
                             SharedString::from(format!("normal-cmd-{call_id}-{idx}")),

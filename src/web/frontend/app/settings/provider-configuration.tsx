@@ -148,6 +148,36 @@ export function ProviderConfigurationForm({
 		);
 	}, [allProviderModels, modelQuery]);
 
+	async function testConnection() {
+		if (catalogBusy || removing) return;
+		setCatalogBusy(true);
+		setError("");
+		setCatalogError("");
+		try {
+			const body: Record<string, unknown> = { providerId: provider.id };
+			if (endpointMode === "single" && baseUrl.trim()) body.baseUrl = baseUrl.trim();
+			if (apiKey.trim()) body.key = apiKey.trim();
+			if (accountId.trim()) body.accountId = accountId.trim();
+			if (gatewayId.trim()) body.gatewayId = gatewayId.trim();
+			const result = await apiJson<{ ok: boolean; latencyMs: number; message: string }>("/api/auth/test", {
+				method: "POST",
+				body,
+			});
+			if (!mounted.current) return;
+			if (result.ok) {
+				feedback(`${result.message}（${result.latencyMs} ms）`);
+			} else {
+				setError(result.message || "连接测试失败，请检查密钥与服务地址");
+			}
+		} catch (cause) {
+			if (mounted.current) {
+				setError(cause instanceof Error ? cause.message : "连接测试失败，请检查网络连接与密钥");
+			}
+		} finally {
+			if (mounted.current) setCatalogBusy(false);
+		}
+	}
+
 	async function refreshCatalog(testLabel = false) {
 		if (catalogBusy || removing) return;
 		setCatalogBusy(true);
@@ -477,9 +507,11 @@ export function ProviderConfigurationForm({
 						<div className="settings-row-inline">
 							<span className="settings-custom-field-label">API 密钥</span>
 							<span className="settings-description">
-								{provider.credentialSource === "env" && !provider.type
-									? "环境变量"
-									: "已配置（••••••••••••••••）"}
+								{provider.apiKeyMasked
+									? provider.apiKeyMasked
+									: provider.credentialSource === "env" && !provider.type
+										? "环境变量"
+										: "已配置（••••••••••••••••）"}
 							</span>
 						</div>
 						<div className="settings-section-actions">
@@ -487,7 +519,7 @@ export function ProviderConfigurationForm({
 								type="button"
 								className="settings-inline-action"
 								disabled={catalogBusy || removing}
-								onClick={() => void refreshCatalog(true)}
+								onClick={() => void testConnection()}
 							>
 								{catalogBusy ? "检测中…" : "测试连接"}
 							</button>
@@ -557,6 +589,14 @@ export function ProviderConfigurationForm({
 											取消
 										</button>
 									)}
+									<button
+										type="button"
+										className="settings-inline-action"
+										disabled={catalogBusy || removing}
+										onClick={() => void testConnection()}
+									>
+										{catalogBusy ? "检测中…" : "测试连接"}
+									</button>
 									<button
 										type="submit"
 										className="settings-inline-action settings-inline-action--accent"

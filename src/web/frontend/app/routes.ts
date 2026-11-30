@@ -13,6 +13,7 @@ export default [
 			index("routes/settings-services.tsx"),
 			route("general", "routes/settings-general.tsx"),
 			route("models", "routes/settings-models.tsx"),
+			route("tools", "routes/settings-tools.tsx"),
 			route("shortcuts", "routes/settings-shortcuts.tsx"),
 			route("add", "routes/settings-add.tsx"),
 			route("custom", "routes/settings-custom.tsx"),

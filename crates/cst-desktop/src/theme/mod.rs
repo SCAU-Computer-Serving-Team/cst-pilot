@@ -2433,6 +2433,7 @@ pub fn apply_desktop_theme(
         base_theme.tokens.colors.border = palette.border_subtle;
         base_theme.tokens.colors.primary = palette.accent_solid;
         base_theme.tokens.colors.primary_foreground = palette.text_on_accent;
+        base_theme.tokens.colors.selection = palette.accent_solid.opacity(0.32);
     }
 
     cx.set_global(DesktopThemeGlobal {

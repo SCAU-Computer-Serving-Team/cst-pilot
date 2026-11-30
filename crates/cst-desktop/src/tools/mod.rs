@@ -64,7 +64,7 @@ pub fn render_special_tool_component<V: 'static>(
     on_hover_warning: HoverWarningFn,
     on_open_runbook: OpenRunbookFn,
     on_export_runbook: ExportRunbookFn,
-    on_mark_copied: impl Fn(SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
+    on_mark_copied: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
     on_error_notice: impl Fn(String, &mut Context<V>) + Clone + 'static,
     window: &mut Window,
     cx: &mut Context<V>,
@@ -230,6 +230,17 @@ pub fn render_empty_tool_placeholder() -> impl IntoElement {
     div()
 }
 
+/// Builds a window-selectable plain text run themed with the active desktop palette so users can
+/// drag-select and copy (`Ctrl+C`) any text inside tool cards.
+pub(crate) fn selectable_tool_text(
+    id: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    palette: &DesktopPalette,
+) -> gpui_kit::base::SelectableText {
+    gpui_kit::base::SelectableText::new(id.into(), text)
+        .selection_color(palette.accent_solid.opacity(0.32))
+}
+
 /// Renders a semantic-icon-only notice/error row matching `.pen` (`14px` icon in semantic color +
 /// `12/16px` `text_secondary` text).
 pub(crate) fn render_tool_notice_line(
@@ -255,6 +266,36 @@ pub(crate) fn render_tool_notice_line(
                 .min_w_0()
                 .text_color(palette.text_secondary)
                 .child(text.into()),
+        )
+}
+
+/// Interactive variant of [`render_tool_notice_line`] whose notice text supports mouse drag
+/// selection and `Ctrl+C` copy.
+pub(crate) fn render_selectable_tool_notice_line(
+    text_id: impl Into<SharedString>,
+    icon: IconName,
+    icon_color: gpui_kit::Hsla,
+    text: impl Into<SharedString>,
+    palette: &DesktopPalette,
+) -> gpui_kit::Div {
+    div()
+        .w_full()
+        .flex()
+        .items_start()
+        .gap(space::SM)
+        .child(
+            div()
+                .pt(px(2.0))
+                .flex_shrink_0()
+                .child(Icon::new(icon).size(px(14.0)).text_color(icon_color)),
+        )
+        .child(
+            apply_scale(div(), scale::CAPTION)
+                .flex_1()
+                .min_w_0()
+                .cursor_text()
+                .text_color(palette.text_secondary)
+                .child(selectable_tool_text(text_id, text, palette)),
         )
 }
 
@@ -289,7 +330,7 @@ pub(crate) fn render_special_details_section<V: 'static>(
     palette: &DesktopPalette,
     is_copied_fn: &dyn Fn(&str) -> bool,
     on_toggle: ToggleDetailsFn,
-    on_mark_copied: impl Fn(SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
+    on_mark_copied: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> Option<gpui_kit::Div> {
@@ -361,18 +402,34 @@ pub(crate) fn render_special_details_section<V: 'static>(
             |interactive, window, cx| {
                 let mut detail_col = div().w_full().flex().flex_col().gap(space::MD);
                 if let Some(cap) = call_capsule {
-                    detail_col = detail_col.child(
-                        apply_scale(div(), scale::CAPTION)
-                            .font_family(mono_family.clone())
-                            .text_color(palette.text_secondary)
-                            .child(SharedString::from(cap.to_owned())),
-                    );
+                    let cap_div = apply_scale(div(), scale::CAPTION)
+                        .font_family(mono_family.clone())
+                        .text_color(palette.text_secondary);
+                    detail_col = detail_col.child(if interactive {
+                        cap_div.cursor_text().child(selectable_tool_text(
+                            format!("{raw_block_id}-capsule"),
+                            cap.to_owned(),
+                            palette,
+                        ))
+                    } else {
+                        cap_div.child(SharedString::from(cap.to_owned()))
+                    });
                 }
 
                 if fields.clone().next().is_some() {
                     let label_w = aligned_label_col_px(fields.clone());
                     let mut rows_col = div().w_full().flex().flex_col().gap(space::TIGHT);
-                    for row in fields {
+                    for (row_idx, row) in fields.enumerate() {
+                        let label_div = apply_scale(div(), scale::CAPTION)
+                            .w(px(label_w))
+                            .flex_shrink_0()
+                            .text_color(palette.text_secondary);
+                        let value_div = apply_scale(div(), scale::CAPTION)
+                            .flex_1()
+                            .min_w_0()
+                            .pb(space::MICRO)
+                            .font_family(mono_family.clone())
+                            .text_color(palette.text_primary);
                         rows_col = rows_col.child(
                             div()
                                 .w_full()
@@ -380,39 +437,46 @@ pub(crate) fn render_special_details_section<V: 'static>(
                                 .flex()
                                 .items_start()
                                 .gap(space::MD)
-                                .child(
-                                    apply_scale(div(), scale::CAPTION)
-                                        .w(px(label_w))
-                                        .flex_shrink_0()
-                                        .text_color(palette.text_secondary)
-                                        .child(cjk_inline_label(row.label.clone())),
-                                )
-                                .child(
-                                    apply_scale(div(), scale::CAPTION)
-                                        .flex_1()
-                                        .min_w_0()
-                                        .pb(space::MICRO)
-                                        .font_family(mono_family.clone())
-                                        .text_color(palette.text_primary)
-                                        .child(SharedString::from(row.value.clone())),
-                                ),
+                                .child(if interactive {
+                                    label_div.cursor_text().child(selectable_tool_text(
+                                        format!("{raw_block_id}-field-k-{row_idx}"),
+                                        row.label.clone(),
+                                        palette,
+                                    ))
+                                } else {
+                                    label_div.child(cjk_inline_label(row.label.clone()))
+                                })
+                                .child(if interactive {
+                                    value_div.cursor_text().child(selectable_tool_text(
+                                        format!("{raw_block_id}-field-v-{row_idx}"),
+                                        row.value.clone(),
+                                        palette,
+                                    ))
+                                } else {
+                                    value_div.child(SharedString::from(row.value.clone()))
+                                }),
                         );
                     }
                     detail_col = detail_col.child(rows_col);
                 }
 
-                for err in errors {
+                for (err_idx, err) in errors.iter().enumerate() {
                     let (err_icon, err_color) = if error_is_danger {
                         (IconName::CircleAlert, palette.status_danger)
                     } else {
                         (IconName::TriangleAlert, palette.status_warning)
                     };
-                    detail_col = detail_col.child(render_tool_notice_line(
-                        err_icon,
-                        err_color,
-                        err.clone(),
-                        palette,
-                    ));
+                    detail_col = detail_col.child(if interactive {
+                        render_selectable_tool_notice_line(
+                            format!("{raw_block_id}-err-{err_idx}"),
+                            err_icon,
+                            err_color,
+                            err.clone(),
+                            palette,
+                        )
+                    } else {
+                        render_tool_notice_line(err_icon, err_color, err.clone(), palette)
+                    });
                 }
 
                 if has_raw {
