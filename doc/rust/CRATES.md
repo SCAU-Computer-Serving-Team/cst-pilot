@@ -23,4 +23,4 @@
 | `crates/cst-client` | 库 | 软件端进程 | 桌面单实例唤醒锁、进程令牌双向核验、双路 SSE 状态归并、共享工作区草稿（`48 MiB` 图片预算）、乐观发件箱与 17 工具无 UI 投影 |
 | `crates/cst-desktop` | 库 + `cst-pilot.exe` | 软件端进程 | GPUI 桌面窗口外壳、D3D11 天空与毛玻璃表面、流式对话与多模态中文输入隔离、17 工具卡片与 BitLocker 逐字节清零输入、会话树／原生导出预览／`Ctrl+P` 与 `Ctrl+O` 双快捷面板、四分类设置、CSTOA 离线二维码登录与软件升级控制 |
 | `crates/xtask` | 可执行工具（不纳入 `default-members`） | 本地打包与校验 | 纯 Rust 发行装配（`dist`，含静态 CRT 与内嵌前端）、干净发行树校验（`verify-tree`）与隔离解压验证 |
-| `crates/cst-tui`（阶段 10 规划） | 库 | 软件端进程 | 桌面窗口内置 TUI 视图 |
+| `crates/cst-tui`（阶段 10 规划） | 库（零 GPUI 依赖） | 软件端进程（仅内嵌于 `cst-pilot.exe`，不独立启动） | 窗口内置 TUI 内存网格排版、复用品牌头、Markdown 与工具紧凑投影、斜杠命令与多行编辑器（详见 [10.tui.md](plan/10.tui.md)） |

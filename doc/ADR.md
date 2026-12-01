@@ -252,3 +252,10 @@
 - **结论**：生产更新通道（`UpdateOptions::Compiled`）在启动检查或手动检查确认存在新版本（`Phase::Available`）后，自动在后台静默下载并完成完整性验包至 `Phase::Ready`，不自动拉起更新器重启，等待用户主动点击「重启更新」或下次升级操作；后台下载取消令牌绑定至 `UpdateService::stop`，随应用退出干净中止；用户手动取消后保持 `Phase::Available` 不自动重试。客户端在收到 `update_changed` SSE 事件时与全局刷新共用 `op_watermarks -> snapshot` 锁顺序并推进 `update_op_rev`，进入设置「常规」页时主动拉取 `/api/app/update/status`，防止慢速全局刷新携带旧 `Phase::Checking` 快照回写覆盖实时状态。
 - **依据**：下载与验包阶段仅持有共享活动租约（`ActivityGate::enter()`），不阻塞会话、工具调用与设置保存，用户点击重启时可直接进入事务替换阶段；SSE 与 HTTP 统一受同一 `update_op_rev` 水位线约束，消除“卡在检查更新中”竞态。
 - **放弃**：静默下载完成后自动重启；仅靠 `should_apply_update_state` 特判 `Checking` 覆盖；手动取消后定时重试自动下载。
+
+## ADR-037：窗口内置 TUI 采用 Ratatui 内存网格配 GPUI 直绘，不独立启动
+
+- **日期 / 状态**：`2026-12-01` · 已拍板（阶段 10 实施）
+- **结论**：`cst-tui` 用无后端 `ratatui 0.30` 产内存网格，GPUI 元素同帧重排直绘；自研 IME 编辑器，复用 `markdown` 与原品牌头，绑定主窗不独立启动，配置存 `tui.json`。
+- **依据**：免 PTY 撕裂，保障中英对齐、IME 跟随与外观隔离。
+- **放弃**：独立 `cst-tui.exe`、`ratatui-textarea` 与 `tui-markdown`。

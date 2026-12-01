@@ -50,6 +50,7 @@
 | [rust/plan/9.2.config-isolation-and-packaging.md](rust/plan/9.2.config-isolation-and-packaging.md) | 阶段 9.2 配置目录隔离（`app/` + `data/`）、纯 Rust 打包策略与存量兼容性设计 |
 | [rust/plan/9.3.optimization.md](rust/plan/9.3.optimization.md) | 阶段 9.3 性能优化与结构整理：纯 Rust MFT / Win32 IOCTL 存储工具重构、其余工具与全栈性能专题 |
 | [rust/plan/9.4.keyboard-navigation.md](rust/plan/9.4.keyboard-navigation.md) | 阶段 9.4 桌面端与 Web 端方向键交互改造、四角 / 游标切换与 `180ms` 滑移动效方案及进展 |
+| [rust/plan/10.tui.md](rust/plan/10.tui.md) | 阶段 10 窗口内置 TUI（`crates/cst-tui` 与 GPUI 视口桥接）字体度量、同帧缩放、复用品牌头、命令清单与 `data/config/tui.json` 详细设计 |
 
 ## 同名文件职责
 
