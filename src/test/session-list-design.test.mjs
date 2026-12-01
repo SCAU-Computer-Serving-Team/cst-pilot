@@ -8,6 +8,13 @@ function descendants(node) {
   return [node, ...(node.children ?? []).flatMap(descendants)];
 }
 
+function designRoots(doc) {
+  const pages = (doc.children ?? []).filter((node) => node.type === "page");
+  return pages.length > 0 ? (pages[0].children ?? []) : (doc.children ?? []);
+}
+
+const roots = designRoots(canvas);
+
 function overlapsRect(a, b) {
   return (
     typeof a.width === "number" &&
@@ -22,7 +29,7 @@ function overlapsRect(a, b) {
 }
 
 test("侧边栏母版定义完整，会话管理画布统一复用侧栏母版", () => {
-  const nav = canvas.children.find((node) => node.name === "00A · 窗口与导航");
+  const nav = roots.find((node) => node.name === "00A · 窗口与导航");
   assert.ok(nav);
   const sidebar = descendants(nav).find((node) => node.id === "L081M1");
   const batchSidebar = descendants(nav).find((node) => node.id === "h5AY3");
@@ -33,7 +40,7 @@ test("侧边栏母版定义完整，会话管理画布统一复用侧栏母版",
     ["侧栏上部容器", "账户与设置"],
   );
 
-  const sessionMgmt = canvas.children.find((node) => node.name === "02 · 会话管理");
+  const sessionMgmt = roots.find((node) => node.name === "02 · 会话管理");
   const sidebarRefs = descendants(sessionMgmt).filter(
     (node) => node.type === "ref" && (node.ref === "L081M1" || node.ref === "h5AY3"),
   );
@@ -41,7 +48,7 @@ test("侧边栏母版定义完整，会话管理画布统一复用侧栏母版",
 });
 
 test("全部会话分区包含分组列表、批量管理、删除确认、空态与 409 回滚画布且不重叠", () => {
-  const section = canvas.children
+  const section = roots
     .find((node) => node.name === "02 · 会话管理")
     .children.find((node) => node.name === "全部会话");
   assert.ok(section);
@@ -75,7 +82,7 @@ test("全部会话分区包含分组列表、批量管理、删除确认、空�
 });
 
 test("ADR-013：特殊工具母版已合并至 Web 单画布，整机概览与导出页不使用旧版简化表格", () => {
-  const toolMasters = canvas.children.find((node) => node.name === "00E · 工具与特殊工具");
+  const toolMasters = roots.find((node) => node.name === "00E · 工具与特殊工具");
   assert.ok(toolMasters);
   const reusables = descendants(toolMasters).filter((node) => node.reusable);
   for (const [id, name] of [
@@ -90,7 +97,7 @@ test("ADR-013：特殊工具母版已合并至 Web 单画布，整机概览与�
     );
   }
 
-  const overviewGroup = canvas.children
+  const overviewGroup = roots
     .find((node) => node.name === "07 · 工具与特殊工具")
     .children.find((node) => node.name === "整机概览");
   assert.ok(overviewGroup);
@@ -102,7 +109,7 @@ test("ADR-013：特殊工具母版已合并至 Web 单画布，整机概览与�
     assert.deepEqual(overlaps.map((node) => node.name), [], `${frameName} 与其他画布重叠`);
   }
 
-  const exportGroup = canvas.children
+  const exportGroup = roots
     .find((node) => node.name === "02 · 会话管理")
     .children.find((node) => node.name === "会话导出");
   assert.equal(

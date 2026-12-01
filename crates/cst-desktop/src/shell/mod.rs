@@ -119,6 +119,7 @@ struct ExitDialogModalState {
 
 struct WebSwitchConfirmState {
     prior_focus: Option<FocusHandle>,
+    pen_dev: bool,
 }
 
 struct RenameSessionModalState {
@@ -220,6 +221,7 @@ pub struct AppShell {
     exit_check_pending: bool,
     shutting_down: bool,
     web_transition_pending: bool,
+    web_open_in_pen_dev: bool,
     web_lock_prior_focus: Option<FocusHandle>,
     missing_key_trap_focus: FocusHandle,
     missing_key_cancel_focus: FocusHandle,
@@ -487,6 +489,7 @@ impl AppShell {
             exit_check_pending: false,
             shutting_down: false,
             web_transition_pending: false,
+            web_open_in_pen_dev: false,
             web_lock_prior_focus: None,
             missing_key_trap_focus: cx.focus_handle(),
             missing_key_cancel_focus: cx.focus_handle().tab_stop(true),
@@ -2184,7 +2187,7 @@ impl AppShell {
                 self.open_settings_route(None, true, window, cx);
             }
             PaletteCommandTarget::OpenWeb => {
-                self.trigger_open_web(false, window, cx);
+                self.trigger_open_web(false, false, window, cx);
             }
         }
     }
@@ -2845,16 +2848,29 @@ impl AppShell {
         .detach();
     }
 
-    fn trigger_open_web(&mut self, force: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn trigger_open_web(
+        &mut self,
+        force: bool,
+        pen_dev: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.web_transition_pending || self.shutting_down || self.update_handoff_active() {
             return;
         }
+        let pen_dev_script = if pen_dev {
+            resolve_pen_dev_script()
+        } else {
+            None
+        };
+        let effective_pen_dev = pen_dev_script.is_some();
         if !force && self.client.check_web_switch().requires_confirmation() {
             if self.web_switch_confirm.is_some() {
                 return;
             }
             self.web_switch_confirm = Some(WebSwitchConfirmState {
                 prior_focus: window.focused(cx),
+                pen_dev: effective_pen_dev,
             });
             self.web_switch_cancel_focus.focus(window, cx);
             cx.notify();
@@ -2865,20 +2881,38 @@ impl AppShell {
             cx.notify();
         }
         self.web_transition_pending = true;
+        self.web_open_in_pen_dev = effective_pen_dev;
         let client = self.client.clone();
         cx.spawn(async move |weak, cx| {
-            let res = cx
+            let res: Result<Option<String>, String> = cx
                 .background_executor()
-                .spawn(async move { client.open_web().await })
+                .spawn(async move {
+                    let opened = client.open_web().await.map_err(|e| e.to_string())?;
+                    if let Some(script_path) = pen_dev_script {
+                        let (port, ticket) = parse_loopback_web_launch_url(&opened.url)
+                            .ok_or_else(|| "无法解析本机网页端调试入口与票据。".to_owned())?;
+                        launch_pen_web_handoff(&script_path, port, &ticket)?;
+                        Ok(None)
+                    } else {
+                        Ok(Some(opened.url))
+                    }
+                })
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 this.web_transition_pending = false;
                 match res {
-                    Ok(opened) => {
-                        open_url_in_trusted_browser(&opened.url);
+                    Ok(Some(url)) => {
+                        open_url_in_trusted_browser(&url);
                         cx.notify();
                     }
-                    Err(err) => this.show_workspace_error(err.to_string(), cx),
+                    Ok(None) => {
+                        this.show_top_notice("已切至 Pen 画布调试（127.0.0.1:18431）。", cx);
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        this.web_open_in_pen_dev = false;
+                        this.show_workspace_error(err.to_string(), cx);
+                    }
                 }
             });
         })
@@ -2893,6 +2927,7 @@ impl AppShell {
             return;
         }
         self.web_transition_pending = true;
+        self.web_open_in_pen_dev = false;
         let client = self.client.clone();
         cx.spawn_in(window, async move |weak, cx| {
             let res = cx
@@ -3818,8 +3853,8 @@ impl Render for AppShell {
                                 }
                             });
                         }),
-                        on_open_web: Rc::new(move |w, cx| {
-                            e6.update(cx, |this, cx| this.trigger_open_web(false, w, cx));
+                        on_open_web: Rc::new(move |pen_dev, w, cx| {
+                            e6.update(cx, |this, cx| this.trigger_open_web(false, pen_dev, w, cx));
                         }),
                         on_toggle_account_menu: Rc::new(move |w, cx| {
                             e7.update(cx, |this, cx| this.toggle_account_menu(false, w, cx));
@@ -4953,7 +4988,8 @@ impl Render for AppShell {
             let on_proceed_rc: crate::theme::kbd_focus::DialogActionCallback =
                 Rc::new(move |w, cx| {
                     ent_proceed.update(cx, |this, cx| {
-                        this.trigger_open_web(true, w, cx);
+                        let pen_dev = this.web_switch_confirm.as_ref().is_some_and(|c| c.pen_dev);
+                        this.trigger_open_web(true, pen_dev, w, cx);
                     });
                 });
             let confirm_focus = web_switch_nav.fallback_focus(1, cx);
@@ -5236,7 +5272,8 @@ impl Render for AppShell {
                 move |w, cx| {
                     ent_open.update(cx, |this, cx| {
                         // Always mint a fresh single-use ticket when re-opening browser in WebActive.
-                        this.trigger_open_web(true, w, cx);
+                        let pen_dev = this.web_open_in_pen_dev;
+                        this.trigger_open_web(true, pen_dev, w, cx);
                     });
                 },
                 move |w, cx| {
@@ -5386,5 +5423,148 @@ pub fn open_url_in_trusted_browser(url: &str) {
     #[cfg(not(windows))]
     {
         let _ = url;
+    }
+}
+
+fn is_pen_dev_repo_root(dir: &std::path::Path) -> bool {
+    dir.join("scripts")
+        .join("dev")
+        .join("pen-web-dev.ps1")
+        .is_file()
+        && dir.join("design").join("cst-pilot-web.pen").is_file()
+        && dir
+            .join("src")
+            .join("web")
+            .join("frontend")
+            .join("vite.config.ts")
+            .is_file()
+}
+
+fn resolve_pen_dev_script() -> Option<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(root) = std::env::var("CST_PILOT_ROOT")
+        && !root.trim().is_empty()
+    {
+        candidates.push(std::path::PathBuf::from(root));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd);
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cursor = exe.parent();
+        for _ in 0..4 {
+            if let Some(dir) = cursor {
+                candidates.push(dir.to_path_buf());
+                cursor = dir.parent();
+            } else {
+                break;
+            }
+        }
+    }
+    for root in candidates {
+        if is_pen_dev_repo_root(&root) {
+            return Some(root.join("scripts").join("dev").join("pen-web-dev.ps1"));
+        }
+    }
+    None
+}
+
+fn parse_loopback_web_launch_url(url: &str) -> Option<(u16, String)> {
+    let rest = url.strip_prefix("http://127.0.0.1:")?;
+    let (port_str, tail) = rest.split_once('/')?;
+    let port = port_str.parse::<u16>().ok()?;
+    let query = tail.strip_prefix('?')?;
+    for pair in query.split('&') {
+        if let Some(ticket) = pair.strip_prefix("ticket=")
+            && !ticket.is_empty()
+            && ticket
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Some((port, ticket.to_owned()));
+        }
+    }
+    None
+}
+
+fn launch_pen_web_handoff(
+    script_path: &std::path::Path,
+    backend_port: u16,
+    ticket: &str,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let port_arg = backend_port.to_string();
+        let script_str = script_path.to_string_lossy().into_owned();
+        let args = [
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+            &script_str,
+            "-Mode",
+            "desktop-handoff",
+            "-BackendPort",
+            &port_arg,
+            "-Ticket",
+            ticket,
+        ];
+        let mut last_err = None;
+        for shell in ["pwsh.exe", "powershell.exe"] {
+            let mut cmd = std::process::Command::new(shell);
+            cmd.args(args).creation_flags(CREATE_NO_WINDOW);
+            match cmd.status() {
+                Ok(status) if status.success() => return Ok(()),
+                Ok(status) => {
+                    last_err = Some(format!(
+                        "Pen 调试桥接脚本退出码异常（{}）。",
+                        status.code().unwrap_or(-1)
+                    ));
+                    break;
+                }
+                Err(err) => {
+                    last_err = Some(format!("无法启动 {shell}：{err}"));
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| "无法启动 Pen 画布开发桥接脚本。".to_owned()))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (script_path, backend_port, ticket);
+        Err("当前平台暂不支持 Pen 画布移交启动。".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod pen_dev_handoff_tests {
+    use super::parse_loopback_web_launch_url;
+
+    #[test]
+    fn parses_valid_loopback_ticket_url() {
+        assert_eq!(
+            parse_loopback_web_launch_url("http://127.0.0.1:43210/?ticket=a1b2c3d4"),
+            Some((43210, "a1b2c3d4".to_owned()))
+        );
+    }
+
+    #[test]
+    fn rejects_non_loopback_or_malformed_ticket_url() {
+        assert_eq!(
+            parse_loopback_web_launch_url("http://localhost:43210/?ticket=abc"),
+            None
+        );
+        assert_eq!(
+            parse_loopback_web_launch_url("http://127.0.0.1:43210/?ticket=bad;cmd"),
+            None
+        );
+        assert_eq!(
+            parse_loopback_web_launch_url("http://127.0.0.1:43210/"),
+            None
+        );
     }
 }

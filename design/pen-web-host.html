@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>CST Pilot · Web 实时调试</title>
+<style>
+  @font-face {
+    font-family: "Source Han Sans CN";
+    src: url("./fonts/SourceHanSansCN-Regular.otf") format("opentype");
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: "Source Han Sans CN";
+    src: url("./fonts/SourceHanSansCN-Medium.otf") format("opentype");
+    font-weight: 500;
+    font-style: normal;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: "Source Han Sans CN";
+    src: url("./fonts/SourceHanSansCN-Bold.otf") format("opentype");
+    font-weight: 600;
+    font-style: normal;
+    font-display: swap;
+  }
+
+  :root {
+    color-scheme: light;
+    --bg-shell: #F4F4F4;
+    --bg-workspace: #FFFFFF;
+    --bg-surface: #F4F4F5;
+    --text-primary: #111111;
+    --text-secondary: #6B6B6B;
+    --text-muted: #8A8A8E;
+    --text-on-accent: #FFFFFF;
+    --border-subtle: #E4E4E7;
+    --border-strong: #D4D4D8;
+    --accent-solid: #1A4BE0;
+    --accent-hover: #1640C2;
+    --status-success: #16A34A;
+    --status-warning: #8C5A00;
+    --bg-hover: rgba(17, 17, 17, 0.045);
+    --font-sans: "Source Han Sans CN", -apple-system, BlinkMacSystemFont, "Noto Sans SC", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --bg-shell: #141416;
+      --bg-workspace: #0D0D0F;
+      --bg-surface: #1C1C20;
+      --text-primary: #F2F2F4;
+      --text-secondary: #85858B;
+      --text-muted: #636369;
+      --text-on-accent: #FFFFFF;
+      --border-subtle: #26262B;
+      --border-strong: #34343A;
+      --accent-solid: #3B6BF5;
+      --accent-hover: #4E7AF7;
+      --status-success: #4CC38A;
+      --status-warning: #E4A247;
+      --bg-hover: rgba(242, 242, 244, 0.055);
+    }
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg-workspace);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    cursor: default;
+  }
+
+  .wrap {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px 16px;
+  }
+
+  .wrap[hidden], #app-frame[hidden] {
+    display: none;
+  }
+
+  #app-frame {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: var(--bg-workspace);
+  }
+
+  .panel {
+    width: 100%;
+    max-width: 400px;
+    background: var(--bg-workspace);
+    border: 1px solid var(--border-subtle);
+    border-radius: 8px;
+    padding: 20px;
+  }
+
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+
+  .title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+    color: var(--text-primary);
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 9999px;
+    background: var(--border-strong);
+    flex-shrink: 0;
+  }
+  .dot.connecting { background: var(--status-warning); }
+  .dot.ready { background: var(--status-success); }
+
+  .desc {
+    margin: 0 0 16px;
+    font-size: 13px;
+    color: var(--text-secondary);
+  }
+
+  .meta {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+    margin-bottom: 16px;
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    background: var(--bg-surface);
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .meta-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .mono {
+    font-family: var(--font-mono);
+    color: var(--text-primary);
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 32px;
+    padding: 0 14px;
+    border-radius: 4px;
+    font-family: var(--font-sans);
+    font-size: 13px;
+    font-weight: 500;
+    text-decoration: none;
+    border: 1px solid transparent;
+    cursor: default;
+    transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+      border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+      transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .btn:active { transform: scale(0.97); }
+
+  .btn-primary {
+    background: var(--accent-solid);
+    color: var(--text-on-accent);
+  }
+  .btn-primary:hover { background: var(--accent-hover); }
+
+  .btn-outline {
+    background: var(--bg-workspace);
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+  }
+  .btn-outline:hover { background: var(--bg-hover); }
+
+  .btn-ghost {
+    background: transparent;
+    color: var(--text-secondary);
+    padding: 0 8px;
+  }
+  .btn-ghost:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
+  }
+
+  .hint {
+    margin: 12px 0 0;
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .btn { transition: none; }
+    .btn:active { transform: none; }
+  }
+</style>
+</head>
+<body>
+  <main id="offline-shell" class="wrap">
+    <section class="panel" aria-label="Web 调试连接状态">
+      <div class="header">
+        <h1 class="title">Web 端调试未连接</h1>
+        <span class="badge"><span id="dot" class="dot"></span><span id="role-label">桌面视口</span></span>
+      </div>
+      <p id="status-text" class="desc">
+        未检测到本机开发桥接服务。点击下方按钮启动独立 Web 调试，或在桌面端按住 Shift 点击顶栏「网页」切入。
+      </p>
+      <div class="meta">
+        <div class="meta-row">
+          <span>桥接入口</span>
+          <span class="mono" id="bridge-url">http://127.0.0.1:18431</span>
+        </div>
+        <div class="meta-row">
+          <span>命令行入口</span>
+          <span class="mono">.\pi-web-dev.cmd</span>
+        </div>
+      </div>
+      <div class="actions">
+        <a id="start-btn" class="btn btn-primary" href="cst-pilot-dev://start-web">启动 Web 端调试</a>
+        <button id="copy-btn" type="button" class="btn btn-outline">复制启动命令</button>
+        <button id="retry-btn" type="button" class="btn btn-ghost">立即检测</button>
+      </div>
+      <p id="hint-text" class="hint">服务就绪后自动载入实时页面并开启热重载。</p>
+    </section>
+  </main>
+  <iframe id="app-frame" title="CST Pilot Web" hidden allow="clipboard-read; clipboard-write"></iframe>
+  <script>
+    (() => {
+      const params = new URLSearchParams(window.location.search);
+      const role = params.get("role") === "secondary" ? "secondary" : "primary";
+      const port = Number(params.get("port")) || 18431;
+      const origin = `http://127.0.0.1:${port}`;
+
+      const offlineShell = document.getElementById("offline-shell");
+      const appFrame = document.getElementById("app-frame");
+      const dotEl = document.getElementById("dot");
+      const roleEl = document.getElementById("role-label");
+      const statusEl = document.getElementById("status-text");
+      const hintEl = document.getElementById("hint-text");
+      const startBtn = document.getElementById("start-btn");
+      const copyBtn = document.getElementById("copy-btn");
+      const retryBtn = document.getElementById("retry-btn");
+      document.getElementById("bridge-url").textContent = origin;
+      roleEl.textContent = role === "secondary" ? "手机视口" : "桌面视口";
+
+      let mounted = false;
+      let launching = false;
+      let missCount = 0;
+      let secondaryWaitCount = 0;
+      let lastHandoffTs = 0;
+      let timer = null;
+
+      function schedule(delayMs) {
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(probe, delayMs);
+      }
+
+      function showOffline(reasonText) {
+        mounted = false;
+        launching = false;
+        secondaryWaitCount = 0;
+        appFrame.hidden = true;
+        appFrame.src = "about:blank";
+        offlineShell.hidden = false;
+        dotEl.className = "dot";
+        startBtn.textContent = "启动 Web 端调试";
+        statusEl.textContent =
+          reasonText ||
+          "未检测到本机开发桥接服务。点击下方按钮启动独立 Web 调试，或在桌面端按住 Shift 点击顶栏「网页」切入。";
+        hintEl.textContent = "服务就绪后自动载入实时页面并开启热重载。";
+      }
+
+      function mountLive(targetUrl, handoffTs) {
+        mounted = true;
+        launching = false;
+        missCount = 0;
+        if (handoffTs) lastHandoffTs = handoffTs;
+        dotEl.className = "dot ready";
+        offlineShell.hidden = true;
+        appFrame.hidden = false;
+        appFrame.src = targetUrl;
+      }
+
+      async function probe() {
+        try {
+          const controller = new AbortController();
+          const tid = setTimeout(() => controller.abort(), 900);
+          const res = await fetch(`${origin}/__pen_dev_status?t=${Date.now()}`, {
+            cache: "no-store",
+            signal: controller.signal,
+          });
+          clearTimeout(tid);
+          if (res.ok) {
+            const data = await res.json();
+            if (data && data.bridge === "cst-pilot-pen-dev" && data.ready === true) {
+              missCount = 0;
+              const ts = Number(data.updatedAt || 0);
+              const isNewDesktopHandoff =
+                data.mode === "desktop-handoff" && ts > 0 && ts > lastHandoffTs;
+
+              if (!mounted || isNewDesktopHandoff) {
+                if (
+                  role === "secondary" &&
+                  data.mode === "desktop-handoff" &&
+                  data.hasPendingTicket &&
+                  !data.ticketRedeemed &&
+                  secondaryWaitCount < 8
+                ) {
+                  secondaryWaitCount += 1;
+                  dotEl.className = "dot connecting";
+                  hintEl.textContent = "等待桌面主视口完成票据认证…";
+                  schedule(250);
+                  return;
+                }
+                secondaryWaitCount = 0;
+                const target =
+                  role === "primary"
+                    ? `${origin}/__pen_dev_enter?role=primary&t=${ts || Date.now()}`
+                    : `${origin}/?penRole=secondary`;
+                mountLive(target, ts);
+              }
+              schedule(2000);
+              return;
+            }
+          }
+        } catch {
+          // 服务未运行或已停止。
+        }
+
+        if (mounted) {
+          missCount += 1;
+          if (missCount >= 2) {
+            showOffline("本地 Web 调试服务已停止。点击下方按钮可重新启动。");
+          }
+          schedule(1200);
+        } else {
+          schedule(launching ? 350 : 900);
+        }
+      }
+
+      startBtn.addEventListener("click", () => {
+        launching = true;
+        dotEl.className = "dot connecting";
+        startBtn.textContent = "正在启动调试服务…";
+        hintEl.textContent = "已触发 cst-pilot-dev://start-web，正在等待本地服务就绪…";
+        schedule(300);
+      });
+
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(".\\pi-web-dev.cmd");
+          copyBtn.textContent = "已复制";
+          setTimeout(() => { copyBtn.textContent = "复制启动命令"; }, 1600);
+        } catch {
+          hintEl.textContent = "请在项目根目录终端运行：.\\pi-web-dev.cmd";
+        }
+      });
+
+      retryBtn.addEventListener("click", () => {
+        hintEl.textContent = "正在检测本机服务…";
+        probe();
+      });
+
+      window.__PEN_WEB_HOST_STATE__ = () => ({ mounted, launching, role, iframeSrc: appFrame.src });
+      probe();
+    })();
+  </script>
+</body>
+</html>

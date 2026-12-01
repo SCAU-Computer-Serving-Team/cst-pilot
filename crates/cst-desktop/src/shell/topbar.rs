@@ -18,6 +18,7 @@ use crate::theme::{
 };
 
 pub type TopbarActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
+pub type TopbarOpenWebFn = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 pub type TopbarViewFn = Rc<dyn Fn(WorkspaceView, &mut Window, &mut App)>;
 
 pub struct TopbarCallbacks {
@@ -27,7 +28,7 @@ pub struct TopbarCallbacks {
     pub on_new_session: TopbarActionFn,
     pub on_open_dashboard: TopbarActionFn,
     pub on_select_view: TopbarViewFn,
-    pub on_open_web: TopbarActionFn,
+    pub on_open_web: TopbarOpenWebFn,
     pub on_toggle_account_menu: TopbarActionFn,
     pub on_open_settings: TopbarActionFn,
     pub on_minimize_window: TopbarActionFn,
@@ -816,7 +817,7 @@ pub fn render_topbar(
             }
         })
         .on_icon_press(web_press_state)
-        .on_click(move |_, w, cx| (on_web)(w, cx))
+        .on_click(move |event, w, cx| (on_web)(event.modifiers().shift, w, cx))
         .child(Icon::new(IconName::Globe).size(px(14.0)))
         .child(cjk_inline_label("网页"))
         .child(

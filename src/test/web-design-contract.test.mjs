@@ -9,6 +9,11 @@ function descendants(node) {
   return [node, ...(node.children ?? []).flatMap(descendants)];
 }
 
+function designRoots(canvas) {
+  const pages = (canvas.children ?? []).filter((node) => node.type === "page");
+  return pages.length > 0 ? (pages[0].children ?? []) : (canvas.children ?? []);
+}
+
 function overlapsRect(a, b) {
   return (
     typeof a.width === "number" &&
@@ -46,7 +51,8 @@ test("ADR-013：Web 与桌面画布共享 50 项静态变量与浅深双态主�
 });
 
 test("Web 画布顶层按 00A–00F/00H 母版与 01–07 业务区收纳且分区不重叠", () => {
-  const topNames = webCanvas.children.map((node) => node.name);
+  const roots = designRoots(webCanvas);
+  const topNames = roots.map((node) => node.name);
   for (const required of [
     "设计规范",
     "00A · 窗口与导航",
@@ -60,7 +66,7 @@ test("Web 画布顶层按 00A–00F/00H 母版与 01–07 业务区收纳且分�
     assert.ok(topNames.includes(required), `缺少顶层板：${required}`);
   }
 
-  const sections = webCanvas.children
+  const sections = roots
     .filter((node) => /^0[1-7] ·/.test(node.name ?? ""))
     .sort((a, b) => a.name.localeCompare(b.name));
   assert.deepEqual(
@@ -111,7 +117,7 @@ test("输入栏与模型选择器不残留旧版独立 Select 控件", () => {
   }
   const composerMaster = allNodes.find((node) => node.id === "ZWAs1");
   assert.ok(composerMaster?.reusable, "缺少消息输入框母版 ZWAs1");
-  const inputGroup = webCanvas.children
+  const inputGroup = designRoots(webCanvas)
     .find((node) => node.name === "01 · 工作台")
     .children.find((node) => node.name === "输入与快捷面板");
   assert.ok(
@@ -121,7 +127,7 @@ test("输入栏与模型选择器不残留旧版独立 Select 控件", () => {
 });
 
 test("会话导出工作帧齐全、开启裁切且彼此不重叠", () => {
-  const section = webCanvas.children
+  const section = designRoots(webCanvas)
     .find((node) => node.name === "02 · 会话管理")
     .children.find((node) => node.name === "会话导出");
   assert.ok(section);
@@ -149,7 +155,7 @@ test("会话导出工作帧齐全、开启裁切且彼此不重叠", () => {
 });
 
 test("设置分区四类子页齐全，自定义提供商与模型偏好互不重叠且无文本占位符号", () => {
-  const settings = webCanvas.children.find((node) => node.name === "03 · 设置");
+  const settings = designRoots(webCanvas).find((node) => node.name === "03 · 设置");
   assert.ok(settings);
   const groups = settings.children.slice(1);
   for (const group of groups) {
