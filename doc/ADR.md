@@ -238,3 +238,17 @@
   5. **标准 Win32 并行遍历回退**：`walk` 统一使用标准 Win32 `CreateFileW` + `FileIdBothDirectoryInfo`（8 线程有界池、`CancelSynchronousIo` 取消、确定性硬链接去重），取消手写 `NtCreateFile` 相对句柄与 400ms 探针自动升级，统一输出结构化 `MftFallbackReason`。
 - **依据**：独立进程 Rust Release 实测表明，200 万记录系统盘常驻内存从 `128.5 MiB` 降至 `96.7 MiB`，构建峰值从 `273.0 MiB` 降至 `145.8 MiB`（`-46.6%`），构建提速 `1.87×`；1,600 万记录 4TB 极端盘降档后终态仅 `170.6 MiB`、峰值 `293.0 MiB`。`GetDiskFreeSpaceExW` P50 耗时 `26.8 µs`，`CreateFileW` 在 8.4 万文件目录上较 `NtCreateFile` 仅差 `33.5 ms` 且消除高危未文档化 FFI。彻底移除原地写锁、USN 改图与 `OpenFileById` 补查后，从结构上消除并发死锁、半更新中毒与整卷误熔断。
 - **放弃**：跨工具共享可变 `RwLock` 索引图；USN 原地回放与 `OpenFileById` 异步补查状态机；跨锁字节预留账本；手写 `NtCreateFile` 相对句柄；400ms 探针升级。
+
+## ADR-035：Pen 画布 Web 实时调试桥接、桌面端 `Shift+网页` 移交与 `cst-pilot-dev://` 常驻协议
+
+- **日期 / 状态**：`2026-12-01` · 已拍板
+- **结论**：在 [cst-pilot-web.pen](../design/cst-pilot-web.pen) 新增第 3 页 `Web 实时调试`（`kVO2a`，不改动前两页），放置桌面（`Zsm9j`，`1280×800`）与手机（`CDETl`，`390×844`）双 `browser` 节点，均固定指向离线宿主页 [pen-web-host.html](../design/pen-web-host.html)。通过仅在开发态激活的 Vite 桥接层（固定 `127.0.0.1:18431`）动态反向代理 `/api/*` 与 `/?ticket=*` 至真后端，并自动重写 `Host` 与 `Origin` 以保持 `cst-server` 生产安全策略不变。支持三条统一入口：桌面端开发仓库内按 `Shift+点击` 顶栏「网页」按钮（移交真实随机端口与 30s 单次票据，不弹系统浏览器）、命令行 [pi-web-dev.cmd](../pi-web-dev.cmd)（默认连仓库根，与 `pi-web-rust.cmd` 一致）以及画布未连接页点击按钮经当前用户级常驻注册协议 `cst-pilot-dev://start-web` 拉起。
+- **依据**：画布内 `browser` 节点共享 Chromium 会话，主视口经 `/__pen_dev_enter` 原子兑换单次票据种下 `HttpOnly; SameSite=Strict` Cookie 后，副视口可直接复用登录态；开发门控校验仓库源码文件存在性，确保发行包零行为变更；Vite 桥接层仅在 `CST_PEN_DEV_BRIDGE=1` 时加载，生产构建零增重。
+- **放弃**：放宽 `cst-server` 的 `Host`/`Origin` 校验；将 React 源码或后端逻辑塞入 `.pen`；为每个路由各自常驻独立 `browser` 实例；常驻后台守护进程。
+
+## ADR-036：应用更新状态水位线同步与发现新版后台静默下载
+
+- **日期 / 状态**：`2026-12-01` · 已拍板
+- **结论**：生产更新通道（`UpdateOptions::Compiled`）在启动检查或手动检查确认存在新版本（`Phase::Available`）后，自动在后台静默下载并完成完整性验包至 `Phase::Ready`，不自动拉起更新器重启，等待用户主动点击「重启更新」或下次升级操作；后台下载取消令牌绑定至 `UpdateService::stop`，随应用退出干净中止；用户手动取消后保持 `Phase::Available` 不自动重试。客户端在收到 `update_changed` SSE 事件时与全局刷新共用 `op_watermarks -> snapshot` 锁顺序并推进 `update_op_rev`，进入设置「常规」页时主动拉取 `/api/app/update/status`，防止慢速全局刷新携带旧 `Phase::Checking` 快照回写覆盖实时状态。
+- **依据**：下载与验包阶段仅持有共享活动租约（`ActivityGate::enter()`），不阻塞会话、工具调用与设置保存，用户点击重启时可直接进入事务替换阶段；SSE 与 HTTP 统一受同一 `update_op_rev` 水位线约束，消除“卡在检查更新中”竞态。
+- **放弃**：静默下载完成后自动重启；仅靠 `should_apply_update_state` 特判 `Checking` 覆盖；手动取消后定时重试自动下载。

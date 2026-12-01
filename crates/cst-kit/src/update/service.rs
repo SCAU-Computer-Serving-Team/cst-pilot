@@ -41,6 +41,11 @@ pub enum UpdateOptions {
         client: Arc<UpdateClient>,
         launcher: Arc<dyn HandoffLauncher>,
     },
+    /// Trusted test mode with production-like automatic background download upon discovering a newer version.
+    TrustedAutoDownload {
+        client: Arc<UpdateClient>,
+        launcher: Arc<dyn HandoffLauncher>,
+    },
 }
 
 impl UpdateOptions {
@@ -120,6 +125,7 @@ pub struct UpdateService {
     pub gate: Arc<ActivityGate>,
     client: Option<Arc<UpdateClient>>,
     launcher: Arc<dyn HandoffLauncher>,
+    auto_download_on_available: bool,
     state: Mutex<State>,
     listeners: Mutex<Vec<StatusListener>>,
     operation: tokio::sync::Mutex<()>,
@@ -139,9 +145,14 @@ impl UpdateService {
         let root_state = crate::kit::root_state_for(root)?;
         let root = root.canonicalize().map_err(|_| "工具包目录无法读取。")?;
         let is_compiled_mode = matches!(options, UpdateOptions::Compiled);
+        let auto_download_on_available = matches!(
+            options,
+            UpdateOptions::Compiled | UpdateOptions::TrustedAutoDownload { .. }
+        );
         let (client, launcher, message): (_, Arc<dyn HandoffLauncher>, _) = match options {
             UpdateOptions::Disabled => (None, Arc::new(NativeLauncher), "此宿主已关闭升级检查。"),
-            UpdateOptions::Trusted { client, launcher } => {
+            UpdateOptions::Trusted { client, launcher }
+            | UpdateOptions::TrustedAutoDownload { client, launcher } => {
                 (Some(client), launcher, "尚未检查更新。")
             }
             UpdateOptions::Compiled => {
@@ -167,6 +178,7 @@ impl UpdateService {
             gate,
             root,
             launcher,
+            auto_download_on_available,
             state: Mutex::new(State {
                 status: UpdateStatus {
                     phase: if client.is_some() {
@@ -201,7 +213,15 @@ impl UpdateService {
         ) {
             let service = service.clone();
             tokio::spawn(async move {
-                let _ = service.check_inner(service.stop.child_token(), true).await;
+                if let Ok(status) = service.check_inner(service.stop.child_token(), true).await
+                    && status.phase == Phase::Available
+                    && service.auto_download_on_available
+                    && !service.stop.is_cancelled()
+                {
+                    // Silent background pre-download & verify: transitions to `Phase::Ready`
+                    // without launching or interrupting active work until the user chooses restart.
+                    let _ = service.prepare_for_app_inner().await;
+                }
             });
         }
         Ok(service)
@@ -303,7 +323,7 @@ impl UpdateService {
     /// returns `200 UpdateStatus` when `Phase::Unavailable` or after completing check,
     /// and rejects concurrent check/download/handoff with `UpdateControlError::Busy`.
     pub async fn check_for_app(
-        &self,
+        self: &Arc<Self>,
         cancel: CancellationToken,
     ) -> Result<UpdateStatus, UpdateControlError> {
         if self.client.is_none() {
@@ -336,7 +356,18 @@ impl UpdateService {
             return Ok(self.status());
         }
         let _ = self.run_check_locked(cancel).await;
-        Ok(self.status())
+        let status = self.status();
+        drop(_serial);
+        if status.phase == Phase::Available
+            && self.auto_download_on_available
+            && !self.stop.is_cancelled()
+        {
+            let service = Arc::clone(self);
+            tokio::spawn(async move {
+                let _ = service.prepare_for_app_inner().await;
+            });
+        }
+        Ok(status)
     }
 
     async fn check_inner(
@@ -519,7 +550,7 @@ impl UpdateService {
             ));
         }
         let op_id = uuid::Uuid::new_v4().to_string();
-        let op_cancel = CancellationToken::new();
+        let op_cancel = self.stop.child_token();
         {
             let mut state = self.state.lock().expect("update state");
             state.active_prepare = Some(ActivePrepare {

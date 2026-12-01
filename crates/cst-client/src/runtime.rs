@@ -1393,6 +1393,31 @@ impl ClientHandle {
             .await
     }
 
+    /// Fetches `/api/app/update/status` (local in-memory server read) and publishes it into the
+    /// client snapshot under the monotonic `update_op_rev` watermark.
+    pub async fn refresh_update_status(&self) -> Result<UpdateStateDto, ClientError> {
+        let op_rev = self.core.alloc_op_revision();
+        let http = self.core.http.clone();
+        let state = self
+            .spawn_tokio(async move { http.get_update_status().await })
+            .await?;
+        let mut wm = self.core.op_watermarks.lock().expect("op_watermarks lock");
+        if op_rev >= wm.update_op_rev {
+            let mut applied = false;
+            self.core.publish(|snap| {
+                if should_apply_update_state(snap.update_state.as_deref(), &state) {
+                    snap.update_state = Some(Arc::new(state.clone()));
+                    applied = true;
+                }
+            });
+            if applied {
+                wm.update_op_rev = op_rev;
+            }
+        }
+        drop(wm);
+        Ok(state)
+    }
+
     pub async fn check_update(&self) -> Result<UpdateStatusDto, ClientError> {
         let http = self.core.http.clone();
         self.spawn_tokio(async move { http.check_update().await })
@@ -2069,6 +2094,13 @@ async fn run_state_reducer_loop(
                         } = *fetched;
                         if !from_explicit_command {
                             refresh_in_flight = false;
+                            if dirty.any() && !refresh_timer_armed {
+                                refresh_sleep.as_mut().reset(
+                                    tokio::time::Instant::now()
+                                        + Duration::from_millis(STATE_REFRESH_COALESCE_MS),
+                                );
+                                refresh_timer_armed = true;
+                            }
                         }
 
                         // Keep validation and publication atomic with refresh_account.
@@ -3094,26 +3126,7 @@ fn handle_global_state_payload(
                 && let Ok(status_dto) =
                     serde_json::from_value::<UpdateStatusDto>(status_val.clone())
             {
-                let mut guard = core.snapshot.lock().expect("snapshot lock");
-                let mut next = (**guard).clone();
-                let current_ver = next.version.clone();
-                let last_report = next
-                    .update_state
-                    .as_ref()
-                    .and_then(|u| u.last_report.clone());
-                let incoming = UpdateStateDto {
-                    current_version: current_ver,
-                    status: status_dto,
-                    last_report,
-                };
-                if should_apply_update_state(next.update_state.as_deref(), &incoming) {
-                    next.update_state = Some(Arc::new(incoming));
-                    next.revision = next.revision.wrapping_add(1);
-                    let r = next.revision;
-                    *guard = Arc::new(next);
-                    drop(guard);
-                    notify_revision(revision_tx, r);
-                }
+                apply_sse_update_status(core, revision_tx, status_dto);
             } else {
                 dirty.update_status = true;
             }
@@ -3293,6 +3306,66 @@ fn should_apply_update_state(current: Option<&UpdateStateDto>, incoming: &Update
     true
 }
 
+/// Applies a live `update_changed` SSE event under the same `op_watermarks -> snapshot` lock
+/// hierarchy as `GlobalsFetched`, advancing `update_op_rev` so any older in-flight HTTP snapshot
+/// (e.g. a slow `RefreshGlobals` carrying stale `Phase::Checking`) cannot overwrite the newer SSE state.
+fn apply_sse_update_status(
+    core: &Arc<SharedClientCore>,
+    revision_tx: &watch::Sender<u64>,
+    status_dto: UpdateStatusDto,
+) -> bool {
+    let op_rev = core.alloc_op_revision();
+    apply_sse_update_status_parts(
+        op_rev,
+        &core.op_watermarks,
+        &core.snapshot,
+        revision_tx,
+        status_dto,
+    )
+}
+
+fn apply_sse_update_status_parts(
+    op_rev: u64,
+    op_watermarks: &Mutex<OpWatermarks>,
+    snapshot: &Mutex<Arc<ClientSnapshot>>,
+    revision_tx: &watch::Sender<u64>,
+    status_dto: UpdateStatusDto,
+) -> bool {
+    let mut wm = op_watermarks.lock().expect("op_watermarks lock");
+    let mut guard = snapshot.lock().expect("snapshot lock");
+    let mut next = (**guard).clone();
+    let current_ver = if !next.version.is_empty() {
+        next.version.clone()
+    } else {
+        next.update_state
+            .as_ref()
+            .map(|u| u.current_version.clone())
+            .unwrap_or_default()
+    };
+    let last_report = next
+        .update_state
+        .as_ref()
+        .and_then(|u| u.last_report.clone());
+    let incoming = UpdateStateDto {
+        current_version: current_ver,
+        status: status_dto,
+        last_report,
+    };
+    if should_apply_update_state(next.update_state.as_deref(), &incoming) {
+        wm.update_op_rev = wm.update_op_rev.max(op_rev);
+        next.update_state = Some(Arc::new(incoming));
+        next.revision = next.revision.wrapping_add(1);
+        let r = next.revision;
+        *guard = Arc::new(next);
+        drop(guard);
+        drop(wm);
+        notify_revision(revision_tx, r);
+        true
+    } else {
+        false
+    }
+}
+
 fn notify_revision(tx: &watch::Sender<u64>, revision: u64) {
     // Concurrent HTTP completions may publish out of order after releasing the snapshot lock.
     tx.send_if_modified(|current| {
@@ -3352,5 +3425,57 @@ mod tests {
         assert!(should_apply_update_state(Some(&terminal), &same_terminal));
         assert!(should_apply_update_state(Some(&stale_launching), &terminal));
         assert!(should_apply_update_state(None, &stale_launching));
+    }
+
+    #[test]
+    fn sse_update_changed_advances_watermark_blocking_stale_checking_snapshot() {
+        let (rev_tx, rev_rx) = watch::channel(0u64);
+        let op_watermarks = Mutex::new(OpWatermarks::default());
+        let snapshot = Mutex::new(Arc::new(ClientSnapshot {
+            version: "v0.7.0-alpha.2".into(),
+            ..Default::default()
+        }));
+
+        // Simulate an in-flight `GlobalsFetched` starting while the server is still in `Checking`.
+        let stale_globals_op = 1u64;
+        let sse_op = 2u64;
+
+        // Before `GlobalsFetched` completes, SSE pushes `Available`.
+        let applied = apply_sse_update_status_parts(
+            sse_op,
+            &op_watermarks,
+            &snapshot,
+            &rev_tx,
+            UpdateStatusDto {
+                phase: UpdatePhaseDto::Available,
+                version: Some("v0.7.0-alpha.3".into()),
+                archive_bytes: Some(43_000_000),
+                downloaded_bytes: None,
+                release_notes: Some("notes".into()),
+                operation_id: None,
+                message: "发现新版本".into(),
+                error_kind: None,
+                launch: None,
+            },
+        );
+        assert!(applied);
+        assert_eq!(*rev_rx.borrow(), 1);
+        assert_eq!(
+            snapshot
+                .lock()
+                .unwrap()
+                .update_state
+                .as_ref()
+                .map(|u| (u.current_version.as_str(), u.status.phase)),
+            Some(("v0.7.0-alpha.2", UpdatePhaseDto::Available))
+        );
+
+        // The older `GlobalsFetched` watermark check must reject stale `Checking`.
+        let wm_after_sse = op_watermarks.lock().unwrap().update_op_rev;
+        assert!(stale_globals_op < wm_after_sse);
+
+        // A later explicit refresh (newer op_rev) is accepted cleanly.
+        let newer_refresh_op = 3u64;
+        assert!(newer_refresh_op >= wm_after_sse);
     }
 }

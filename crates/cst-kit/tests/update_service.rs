@@ -1387,3 +1387,41 @@ async fn live_local_release_server_e2e_channel_empty_or_upgrade_prepare() {
         );
     }
 }
+
+#[tokio::test]
+async fn auto_download_on_available_silently_prepares_ready_without_launching() {
+    let f = Fixture::new();
+    let net = Network::new();
+    let launcher = Arc::new(Launcher::default());
+    let kit = Kit::new(&f.0).unwrap();
+    let client =
+        UpdateClient::with_fetcher("https://updates.example/latest", key(), net.clone()).unwrap();
+    let service = UpdateService::new(
+        &f.0,
+        "https://www.cstoa.top",
+        kit.activity_gate().clone(),
+        UpdateOptions::TrustedAutoDownload {
+            client: Arc::new(client),
+            launcher: launcher.clone(),
+        },
+    )
+    .unwrap();
+
+    // Startup check finds v0.7.0 and automatically downloads & verifies in background to `Ready`.
+    until(|| service.status().phase == Phase::Ready).await;
+    assert_eq!(service.status().version.as_deref(), Some("v0.7.0"));
+    assert_eq!(net.checks.load(Ordering::SeqCst), 1);
+    assert_eq!(net.downloads.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        launcher.calls.load(Ordering::SeqCst),
+        0,
+        "silent download must wait for explicit user restart instead of launching automatically"
+    );
+
+    // Cancelling staged package returns cleanly to `Available` without re-triggering auto-download.
+    let after_cancel = service.cancel_prepare(None).await.unwrap();
+    assert_eq!(after_cancel.phase, Phase::Available);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(service.status().phase, Phase::Available);
+    assert_eq!(net.downloads.load(Ordering::SeqCst), 1);
+}
