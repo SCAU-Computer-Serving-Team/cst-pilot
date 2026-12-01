@@ -104,11 +104,12 @@ function Write-PidRecord {
 }
 
 function Stop-TrackedProcess {
+    [CmdletBinding(SupportsShouldProcess)]
     param([int]$ProcessId)
     if ($ProcessId -le 0) { return }
     try {
         $proc = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
-        if ($proc) {
+        if ($proc -and $PSCmdlet.ShouldProcess("PID $ProcessId", 'Stop process')) {
             Stop-Process -Id $ProcessId -Force -ErrorAction SilentlyContinue
         }
     } catch {
