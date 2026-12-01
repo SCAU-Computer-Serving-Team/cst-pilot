@@ -537,6 +537,7 @@ impl ToolsTabView {
         };
         let raw_key = Zeroizing::new(self.api_key_input.read(cx).value().trim().to_owned());
         let key_opt = (!raw_key.is_empty()).then_some(raw_key);
+        let clear_key = self.clear_api_key && key_opt.is_none();
         let base_url = self.base_url_input.read(cx).value().trim().to_owned();
         let base_opt = (!base_url.is_empty()).then_some(base_url);
         let reuse_opt = (page == ToolsSubpage::Deepseek).then_some(self.ds_reuse_model_key);
@@ -548,7 +549,13 @@ impl ToolsTabView {
         let client = self.client.clone();
         cx.spawn_in(window, async move |weak, cx| {
             let res = client
-                .test_web_search_provider(provider.to_owned(), key_opt, base_opt, reuse_opt)
+                .test_web_search_provider(
+                    provider.to_owned(),
+                    key_opt,
+                    base_opt,
+                    reuse_opt,
+                    clear_key,
+                )
                 .await;
             let _ = weak.update_in(cx, |this, _w, cx| {
                 this.testing = false;

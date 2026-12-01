@@ -345,7 +345,7 @@ export default function Settings() {
 		if (name === "state") {
 			try {
 				const type = JSON.parse(raw?.data ?? "null")?.type;
-				if (type === "models_changed") paths = ["/api/models"];
+				if (type === "models_changed") paths = ["/api/models", "/api/settings/web-search"];
 				else if (type !== "auth_changed" && type !== "settings_changed") return;
 			} catch {
 				return;

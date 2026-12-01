@@ -134,7 +134,7 @@ impl ServerState {
         let locks = KeyedLocks::new();
         let pool = SessionPool::with_max_idle(host.clone(), cwd, config.max_idle_sessions);
         let web_settings = WebSettingsStore::new(&config_dir);
-        let web_search_settings = WebSearchSettingsStore::new(&config_dir);
+        let web_search_settings = WebSearchSettingsStore::new(&config_dir, host.auth().clone());
         let desktop_settings = DesktopSettingsStore::new(&config_dir);
         let ui_hints = UiHintsStore::new(&kit_root);
 

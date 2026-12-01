@@ -1343,6 +1343,7 @@ impl ClientHandle {
         api_key: Option<zeroize::Zeroizing<String>>,
         base_url: Option<String>,
         reuse_model_api_key: Option<bool>,
+        clear_api_key: bool,
     ) -> Result<crate::state::ConnectionProbeResultDto, ClientError> {
         let http = self.core.http.clone();
         self.spawn_tokio(async move {
@@ -1351,6 +1352,7 @@ impl ClientHandle {
                 api_key,
                 base_url.as_deref(),
                 reuse_model_api_key,
+                clear_api_key,
             )
             .await
         })
@@ -3002,12 +3004,23 @@ fn handle_global_state_payload(
 ) -> Option<String> {
     let ev_type = payload.get("type").and_then(Value::as_str)?;
     let mut usage_session_id = None;
+    let bump_web_search_rev = || {
+        let mut guard = core.snapshot.lock().expect("snapshot lock");
+        let mut next = (**guard).clone();
+        next.web_search_revision = next.web_search_revision.wrapping_add(1);
+        next.revision = next.revision.wrapping_add(1);
+        let r = next.revision;
+        *guard = Arc::new(next);
+        drop(guard);
+        notify_revision(revision_tx, r);
+    };
     match ev_type {
         "sessions_changed" => {
             dirty.sessions_and_state = true;
         }
         "models_changed" => {
             dirty.models = true;
+            bump_web_search_rev();
         }
         "usage_changed" => {
             usage_session_id = payload
@@ -3020,20 +3033,12 @@ fn handle_global_state_payload(
         "auth_changed" => {
             dirty.auth = true;
             dirty.models = true;
+            bump_web_search_rev();
         }
         "settings_changed" => match payload.get("scope").and_then(Value::as_str) {
             Some("desktop") => dirty.desktop_settings = true,
             Some("shared") => dirty.models = true,
-            Some("web-search") => {
-                let mut guard = core.snapshot.lock().expect("snapshot lock");
-                let mut next = (**guard).clone();
-                next.web_search_revision = next.web_search_revision.wrapping_add(1);
-                next.revision = next.revision.wrapping_add(1);
-                let r = next.revision;
-                *guard = Arc::new(next);
-                drop(guard);
-                notify_revision(revision_tx, r);
-            }
+            Some("web-search") => bump_web_search_rev(),
             Some("web") => {}
             _ => {
                 dirty.desktop_settings = true;

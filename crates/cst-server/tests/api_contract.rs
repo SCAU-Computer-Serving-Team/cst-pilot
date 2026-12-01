@@ -566,6 +566,87 @@ async fn runbook_open_validates_delivered_artifact_and_launches_opener() {
     assert_eq!(ws_patched["providers"]["deepseek"]["apiKeyTail"], "9876");
     assert!(!ws_patched.to_string().contains("sk-secret-deepseek-9876"));
 
+    // Model provider auth & endpoint changes propagate directly into `/api/settings/web-search`.
+    let ws_reuse_on = client
+        .patch(format!("{}/api/settings/web-search", server.base_url()))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "patch-ws-2")
+        .json(&json!({
+            "providers": {
+                "deepseek": { "clearApiKey": true, "reuseModelApiKey": true }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ws_reuse_on.status(), 200);
+
+    let save_ds_key = client
+        .put(format!("{}/api/auth/deepseek/api-key", server.base_url()))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "put-ds-for-ws")
+        .json(&json!({ "key": "sk-model-shared-key-1234" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save_ds_key.status(), 200);
+
+    let ws_after_auth: Value = client
+        .get(format!("{}/api/settings/web-search", server.base_url()))
+        .header("Host", &host_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        ws_after_auth["providers"]["deepseek"]["resolvedModelApiKey"],
+        true
+    );
+
+    let set_proxy_endpoint = client
+        .patch(format!("{}/api/auth/deepseek/endpoint", server.base_url()))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "patch-ds-ep-proxy")
+        .json(&json!({ "baseUrl": "https://relay.example.com/v1" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(set_proxy_endpoint.status(), 200);
+
+    let ws_after_proxy: Value = client
+        .get(format!("{}/api/settings/web-search", server.base_url()))
+        .header("Host", &host_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        ws_after_proxy["providers"]["deepseek"]["resolvedModelApiKey"],
+        false
+    );
+
+    // Invalid `clearApiKey` type on `/api/settings/web-search/test` returns 400.
+    let bad_clear = client
+        .post(format!("{}/api/settings/web-search/test", server.base_url()))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .json(&json!({ "provider": "deepseek", "clearApiKey": "yes" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_clear.status(), 400);
+
     server.shutdown().await;
 }
 

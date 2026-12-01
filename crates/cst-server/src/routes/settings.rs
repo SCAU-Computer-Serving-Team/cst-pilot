@@ -114,6 +114,16 @@ pub async fn handle_settings_route(
 
     if pathname == "/api/settings/web-search" {
         if *method == Method::GET || *method == Method::HEAD {
+            state
+                .host
+                .auth()
+                .runtime()
+                .refresh(Some(pi_ai::ModelsRefreshOptions {
+                    allow_network: Some(false),
+                    providers: None,
+                    force: Some(false),
+                }))
+                .await;
             let masked = state
                 .web_search_settings
                 .read_masked()
@@ -206,6 +216,27 @@ pub async fn handle_settings_route(
                 ));
             }
         };
+        let candidate_clear_api_key = match body.get("clearApiKey") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "clearApiKey 必须为布尔值",
+                ));
+            }
+        };
+        state
+            .host
+            .auth()
+            .runtime()
+            .refresh(Some(pi_ai::ModelsRefreshOptions {
+                allow_network: Some(false),
+                providers: None,
+                force: Some(false),
+            }))
+            .await;
         let probed = state
             .web_search_settings
             .probe(
@@ -213,6 +244,7 @@ pub async fn handle_settings_route(
                 candidate_key,
                 candidate_base,
                 candidate_reuse,
+                candidate_clear_api_key,
                 tokio_util::sync::CancellationToken::new(),
             )
             .await

@@ -272,7 +272,7 @@ impl Kit {
     ) -> Result<CreateAgentSessionOptions, String> {
         crate::update::service::startup_check(self.root())?;
         self.ensure_default_configs()?;
-        self.session_options_with_auth(options, None, None, None, None, None)
+        self.session_options_with_auth(options, None, None, None, None, None, None)
     }
 
     /// Validate local assembly during an updater-owned transaction without constructing all tools.
@@ -286,10 +286,12 @@ impl Kit {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn session_options_with_auth(
         &self,
         mut options: CreateAgentSessionOptions,
         auth: Option<AuthHooks>,
+        auth_runtime: Option<AuthRuntime>,
         telemetry: Option<Arc<TelemetryBinding>>,
         updates: Option<Arc<UpdateService>>,
         bitlocker_executor: Option<crate::bitlocker::core::Executor>,
@@ -313,8 +315,12 @@ impl Kit {
             )),
             false,
         );
-        let mut extension =
-            CstPilotExtension::new_with_bitlocker(self, bitlocker_executor, bitlocker_host)?;
+        let mut extension = CstPilotExtension::new_with_bitlocker_and_auth(
+            self,
+            bitlocker_executor,
+            bitlocker_host,
+            auth_runtime,
+        )?;
         extension.auth = auth;
         extension.telemetry = telemetry;
         let update_command = updates.is_some();
@@ -531,6 +537,7 @@ async fn open_session_inner(
             stop: session_stop.clone(),
             wake,
         }),
+        Some(auth.clone()),
         telemetry.clone(),
         Some(updates.clone()),
         Some(bitlocker_executor.clone()),
@@ -906,7 +913,20 @@ impl CstPilotExtension {
         bitlocker_executor: Option<crate::bitlocker::core::Executor>,
         bitlocker_host: Option<Arc<dyn crate::bitlocker::BitLockerHostChannel>>,
     ) -> Result<Self, String> {
-        let web = WebAccess::from_config(&kit.config_dir().join("web-search.json"))?;
+        Self::new_with_bitlocker_and_auth(kit, bitlocker_executor, bitlocker_host, None)
+    }
+
+    pub fn new_with_bitlocker_and_auth(
+        kit: &Kit,
+        bitlocker_executor: Option<crate::bitlocker::core::Executor>,
+        bitlocker_host: Option<Arc<dyn crate::bitlocker::BitLockerHostChannel>>,
+        auth_runtime: Option<AuthRuntime>,
+    ) -> Result<Self, String> {
+        let ws_path = kit.config_dir().join("web-search.json");
+        let web = match auth_runtime {
+            Some(auth) => WebAccess::from_config_with_auth(&ws_path, auth)?,
+            None => WebAccess::from_config(&ws_path)?,
+        };
         let read = read_tool::definition(kit.root(), kit.guard.clone());
         let mut tools = vec![read];
         tools.extend(fff::definitions(kit.guard.clone()));

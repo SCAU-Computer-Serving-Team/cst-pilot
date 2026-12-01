@@ -1581,6 +1581,7 @@ impl AppHttpClient {
         api_key: Option<zeroize::Zeroizing<String>>,
         base_url: Option<&str>,
         reuse_model_api_key: Option<bool>,
+        clear_api_key: bool,
     ) -> Result<ConnectionProbeResultDto, ClientError> {
         #[derive(serde::Serialize)]
         struct WebSearchProbeBody<'a> {
@@ -1591,6 +1592,8 @@ impl AppHttpClient {
             base_url: Option<&'a str>,
             #[serde(rename = "reuseModelApiKey", skip_serializing_if = "Option::is_none")]
             reuse_model_api_key: Option<bool>,
+            #[serde(rename = "clearApiKey", skip_serializing_if = "std::ops::Not::not")]
+            clear_api_key: bool,
         }
 
         let body = secret_json_body(&WebSearchProbeBody {
@@ -1601,6 +1604,7 @@ impl AppHttpClient {
                 .filter(|s| !s.is_empty()),
             base_url: base_url.map(str::trim).filter(|s| !s.is_empty()),
             reuse_model_api_key,
+            clear_api_key,
         })?;
         drop(api_key);
         let val = self

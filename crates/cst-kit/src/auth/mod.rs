@@ -91,6 +91,42 @@ impl AuthRuntime {
     pub fn runtime(&self) -> &ModelRuntime {
         &self.runtime
     }
+
+    /// Checks whether the `deepseek` model provider currently targets the official DeepSeek origin
+    /// (`https://api.deepseek.com`, either by built-in default or explicit `models.json` override).
+    pub fn is_deepseek_official_endpoint(&self) -> bool {
+        match self.read_configured_base_urls() {
+            Ok(urls) => urls
+                .get("deepseek")
+                .is_none_or(|url| crate::tools::web_access::is_official_deepseek_base_url(url)),
+            Err(_) => false,
+        }
+    }
+
+    /// Read-only check (zero shell command execution) for whether the `deepseek` model provider
+    /// has a reusable API key configured for the official DeepSeek endpoint.
+    pub fn has_reusable_deepseek_api_key(&self) -> bool {
+        if !self.is_deepseek_official_endpoint() {
+            return false;
+        }
+        self.runtime.has_configured_auth("deepseek") && !self.runtime.is_using_oauth("deepseek")
+    }
+
+    /// Resolves the `deepseek` model provider API key through the exact same runtime resolution
+    /// chain as model requests (`RuntimeCredentials` -> `auth.json` -> `models.json` ->
+    /// `DEEPSEEK_API_KEY`), returning `None` if the model provider targets a non-official endpoint.
+    pub async fn resolve_reusable_deepseek_api_key(&self) -> Option<String> {
+        if !self.is_deepseek_official_endpoint() {
+            return None;
+        }
+        self.runtime
+            .resolve_request_api_key("deepseek")
+            .await
+            .ok()
+            .flatten()
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty())
+    }
     pub fn provider(&self) -> Result<Provider, String> {
         provider::create(self.files.clone(), self.catalog.clone(), self.channel)
     }

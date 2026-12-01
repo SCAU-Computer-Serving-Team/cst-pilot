@@ -233,6 +233,7 @@ export default function ToolsSettings() {
 		try {
 			const body: Record<string, unknown> = { provider: subpage };
 			if (apiKeyDraft.trim()) body.apiKey = apiKeyDraft.trim();
+			else if (clearKey) body.clearApiKey = true;
 			if (baseUrl.trim()) body.baseUrl = baseUrl.trim();
 			if (subpage === "deepseek") body.reuseModelApiKey = isOfficialDeepSeekUrl(baseUrl) && dsReuseModelKey;
 			const result = await apiJson<ProbeResult>("/api/settings/web-search/test", {

@@ -1,9 +1,12 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
+use pi_runtime::{
+    ConfigValueResolver, ConfigValueSource, is_command_config_value, is_config_value_configured,
+};
 use pi_session::ToolDefinition;
 use regex::Regex;
 use schemars::JsonSchema;
@@ -651,6 +654,19 @@ impl WebSearchConfig {
     }
 
     pub fn masked_view(&self, config_dir: Option<&Path>) -> Value {
+        let official_base = is_official_deepseek_base_url(&self.providers.deepseek.base_url);
+        let model_key_available =
+            official_base && has_standalone_deepseek_model_api_key(config_dir);
+        self.masked_view_inner(model_key_available)
+    }
+
+    pub fn masked_view_with_auth(&self, auth: &crate::auth::AuthRuntime) -> Value {
+        let official_base = is_official_deepseek_base_url(&self.providers.deepseek.base_url);
+        let model_key_available = official_base && auth.has_reusable_deepseek_api_key();
+        self.masked_view_inner(model_key_available)
+    }
+
+    fn masked_view_inner(&self, model_key_available: bool) -> Value {
         let mut val = serde_json::to_value(self).unwrap_or_else(|_| json!({}));
         if let Some(exa) = val
             .pointer_mut("/providers/exa")
@@ -666,9 +682,6 @@ impl WebSearchConfig {
             .and_then(Value::as_object_mut)
         {
             let key = self.providers.deepseek.api_key.trim();
-            let official_base = is_official_deepseek_base_url(&self.providers.deepseek.base_url);
-            let model_key_available =
-                official_base && resolve_deepseek_model_api_key(config_dir).is_some();
             ds.remove("apiKey");
             ds.insert("hasApiKey".into(), json!(!key.is_empty()));
             ds.insert("apiKeyTail".into(), json!(mask_tail(key)));
@@ -701,7 +714,7 @@ fn base_url_origin(raw: &str) -> Option<String> {
         .map(|u| u.origin().ascii_serialization())
 }
 
-fn is_official_deepseek_base_url(raw: &str) -> bool {
+pub(crate) fn is_official_deepseek_base_url(raw: &str) -> bool {
     let Ok(url) = url::Url::parse(raw.trim()) else {
         return false;
     };
@@ -783,24 +796,156 @@ fn merge_json_patch(target: &mut Value, patch: &Map<String, Value>) {
     }
 }
 
-fn resolve_deepseek_model_api_key(config_dir: Option<&Path>) -> Option<String> {
-    if let Ok(env_key) = std::env::var("DEEPSEEK_API_KEY") {
-        let trimmed = env_key.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_owned());
+fn read_json_object_file(path: &Path) -> Result<Option<Value>, ()> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => {
+            let trimmed = raw.trim_start_matches('\u{feff}');
+            let val: Value = serde_json::from_str(trimmed).map_err(|_| ())?;
+            if val.is_object() {
+                Ok(Some(val))
+            } else {
+                Err(())
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+fn extract_env_map(entry: &Value) -> Option<BTreeMap<String, String>> {
+    let obj = entry.get("env")?.as_object()?;
+    let mut map = BTreeMap::new();
+    for (k, v) in obj {
+        if let Some(s) = v.as_str() {
+            map.insert(k.clone(), s.to_owned());
         }
     }
-    let dir = config_dir?;
-    let auth_bytes = std::fs::read(dir.join("auth.json")).ok()?;
-    let auth_val: Value = serde_json::from_slice(&auth_bytes).ok()?;
-    let ds = auth_val.get("deepseek")?;
-    let key = ds
-        .get("key")
-        .or_else(|| ds.get("apiKey"))
+    (!map.is_empty()).then_some(map)
+}
+
+/// Checks `models.json` when no `AuthRuntime` is attached: returns `false` if `models.json` is
+/// unreadable/invalid or explicitly redirects `deepseek` to a non-official endpoint.
+fn standalone_deepseek_models_entry(
+    config_dir: Option<&Path>,
+) -> Result<Option<Value>, ()> {
+    let Some(dir) = config_dir else {
+        return Ok(None);
+    };
+    let Some(models_val) = read_json_object_file(&dir.join("models.json"))? else {
+        return Ok(None);
+    };
+    let Some(ds) = models_val
+        .get("providers")
+        .and_then(|p| p.get("deepseek"))
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    if let Some(base_url) = ds
+        .get("baseUrl")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    Some(key.to_owned())
+        .filter(|s| !s.is_empty())
+        && !is_official_deepseek_base_url(base_url)
+    {
+        return Err(());
+    }
+    Ok(Some(ds))
+}
+
+/// Standalone read-only check (zero shell command execution) aligned with `ModelRuntime`:
+/// `auth.json` -> `models.json` -> `DEEPSEEK_API_KEY` env fallback.
+fn has_standalone_deepseek_model_api_key(config_dir: Option<&Path>) -> bool {
+    let Ok(models_ds) = standalone_deepseek_models_entry(config_dir) else {
+        return false;
+    };
+    if let Some(dir) = config_dir
+        && let Ok(Some(auth_val)) = read_json_object_file(&dir.join("auth.json"))
+        && let Some(ds) = auth_val.get("deepseek")
+    {
+        if ds.get("type").and_then(Value::as_str) == Some("oauth") {
+            return false;
+        }
+        if let Some(raw_key) = ds
+            .get("key")
+            .or_else(|| ds.get("apiKey"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let env = extract_env_map(ds);
+            if is_command_config_value(raw_key)
+                || is_config_value_configured(raw_key, env.as_ref())
+            {
+                return true;
+            }
+        }
+    }
+    if let Some(ds) = models_ds
+        && let Some(raw_key) = ds
+            .get("apiKey")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        && (is_command_config_value(raw_key) || is_config_value_configured(raw_key, None))
+    {
+        return true;
+    }
+    pi_ai::get_env_api_key("deepseek", None).is_some()
+}
+
+/// Standalone async fallback aligned with `ModelRuntime::resolve_request_api_key`:
+/// `auth.json` -> `models.json` -> `DEEPSEEK_API_KEY` env fallback.
+async fn resolve_standalone_deepseek_model_api_key(config_dir: Option<&Path>) -> Option<String> {
+    let Ok(models_ds) = standalone_deepseek_models_entry(config_dir) else {
+        return None;
+    };
+    if let Some(dir) = config_dir {
+        let resolver = ConfigValueResolver::new(dir, dir, false);
+        if let Ok(Some(auth_val)) = read_json_object_file(&dir.join("auth.json"))
+            && let Some(ds) = auth_val.get("deepseek")
+        {
+            if ds.get("type").and_then(Value::as_str) == Some("oauth") {
+                return None;
+            }
+            if let Some(raw_key) = ds
+                .get("key")
+                .or_else(|| ds.get("apiKey"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let env = extract_env_map(ds);
+                if let Ok(Some(resolved)) = resolver
+                    .resolve_async(raw_key.to_owned(), env, ConfigValueSource::Global)
+                    .await
+                {
+                    let trimmed = resolved.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+        if let Some(ds) = models_ds
+            && let Some(raw_key) = ds
+                .get("apiKey")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            && let Ok(Some(resolved)) = resolver
+                .resolve_async(raw_key.to_owned(), None, ConfigValueSource::Global)
+                .await
+        {
+            let trimmed = resolved.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    pi_ai::get_env_api_key("deepseek", None)
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
 }
 
 #[derive(Clone)]
@@ -814,6 +959,7 @@ struct CachedContent {
 pub struct WebAccess {
     config_path: Option<PathBuf>,
     config_dir: Option<PathBuf>,
+    auth: Option<crate::auth::AuthRuntime>,
     static_config: WebSearchConfig,
     transport_override: Option<Arc<dyn HttpTransport>>,
     cache: Arc<Mutex<VecDeque<CachedContent>>>,
@@ -827,11 +973,24 @@ impl WebAccess {
         Ok(Self {
             config_path: Some(path.to_path_buf()),
             config_dir: path.parent().map(Path::to_path_buf),
+            auth: None,
             static_config: config,
             transport_override: None,
             cache: Arc::new(Mutex::new(VecDeque::new())),
             limiter: Arc::new(Mutex::new((cap, Arc::new(Semaphore::new(cap))))),
         })
+    }
+
+    pub fn from_config_with_auth(
+        path: &Path,
+        auth: crate::auth::AuthRuntime,
+    ) -> Result<Self, String> {
+        Ok(Self::from_config(path)?.with_auth(auth))
+    }
+
+    pub fn with_auth(mut self, auth: crate::auth::AuthRuntime) -> Self {
+        self.auth = Some(auth);
+        self
     }
 
     /// Transport injection keeps contract tests offline and lets embedders own HTTP lifecycles.
@@ -847,11 +1006,17 @@ impl WebAccess {
         Self {
             config_path: None,
             config_dir: None,
+            auth: None,
             static_config: config,
             transport_override: Some(transport),
             cache: Arc::new(Mutex::new(VecDeque::new())),
             limiter: Arc::new(Mutex::new((cap, Arc::new(Semaphore::new(cap))))),
         }
+    }
+
+    pub fn with_transport_override(mut self, transport: Arc<dyn HttpTransport>) -> Self {
+        self.transport_override = Some(transport);
+        self
     }
 
     fn semaphore_for(&self, max_concurrent: usize) -> Arc<Semaphore> {
@@ -883,7 +1048,7 @@ impl WebAccess {
         Arc::new(SafeHttpClient::new(policy))
     }
 
-    fn resolve_deepseek_key(&self, config: &WebSearchConfig) -> Option<String> {
+    async fn resolve_deepseek_key(&self, config: &WebSearchConfig) -> Option<String> {
         let direct = config.providers.deepseek.api_key.trim();
         if !direct.is_empty() {
             return Some(direct.to_owned());
@@ -891,7 +1056,10 @@ impl WebAccess {
         if config.providers.deepseek.reuse_model_api_key
             && is_official_deepseek_base_url(&config.providers.deepseek.base_url)
         {
-            return resolve_deepseek_model_api_key(self.config_dir.as_deref());
+            if let Some(auth) = &self.auth {
+                return auth.resolve_reusable_deepseek_api_key().await;
+            }
+            return resolve_standalone_deepseek_model_api_key(self.config_dir.as_deref()).await;
         }
         None
     }
@@ -920,9 +1088,18 @@ impl WebAccess {
         candidate_api_key: Option<String>,
         candidate_base_url: Option<String>,
         candidate_reuse_model_key: Option<bool>,
+        candidate_clear_api_key: bool,
         cancel: CancellationToken,
     ) -> Value {
         let started = Instant::now();
+        if candidate_clear_api_key && candidate_api_key.is_some() {
+            return json!({
+                "ok": false,
+                "provider": provider.as_str(),
+                "latencyMs": started.elapsed().as_millis() as u64,
+                "message": "不能同时清除并设置测试用 API 密钥。",
+            });
+        }
         let mut config = match self.effective_config() {
             Ok(c) => c,
             Err(err) => {
@@ -938,6 +1115,9 @@ impl WebAccess {
             WebSearchProvider::Exa => {
                 let old_origin = base_url_origin(&config.providers.exa.base_url);
                 let old_tail = mask_tail(config.providers.exa.api_key.trim());
+                if candidate_clear_api_key {
+                    config.providers.exa.api_key.clear();
+                }
                 let explicit_key = match candidate_api_key {
                     Some(k) => {
                         let t = k.trim();
@@ -965,6 +1145,9 @@ impl WebAccess {
             WebSearchProvider::Deepseek => {
                 let old_origin = base_url_origin(&config.providers.deepseek.base_url);
                 let old_tail = mask_tail(config.providers.deepseek.api_key.trim());
+                if candidate_clear_api_key {
+                    config.providers.deepseek.api_key.clear();
+                }
                 let explicit_key = match candidate_api_key {
                     Some(k) => {
                         let t = k.trim();
@@ -1400,6 +1583,7 @@ impl WebAccess {
         let ds = &config.providers.deepseek;
         let key = self
             .resolve_deepseek_key(config)
+            .await
             .ok_or("未配置 DeepSeek Search API Key，请配置密钥或开启复用模型 Key。")?;
         let (composed_query, omitted_filters) = build_deepseek_query(
             query,
@@ -1514,7 +1698,7 @@ impl WebAccess {
                 }
                 WebSearchProvider::Deepseek => {
                     config.providers.deepseek.enabled
-                        && self.resolve_deepseek_key(&config).is_some()
+                        && self.resolve_deepseek_key(&config).await.is_some()
                 }
             },
         };
@@ -1698,6 +1882,7 @@ impl WebAccess {
                 }
                 let key = self
                     .resolve_deepseek_key(config)
+                    .await
                     .ok_or("未配置 DeepSeek API Key，无法使用 DeepSeek 正文抓取。")?;
                 let endpoint = format!(
                     "{}/v1/tools/fetch",
@@ -2897,5 +3082,326 @@ mod tests {
             .unwrap();
         assert_eq!(res["provider"], "exa");
         assert!(res.get("degraded").is_none());
+    }
+
+    #[tokio::test]
+    async fn deepseek_reuse_tracks_auth_runtime_updates_and_respects_independent_override() {
+        let root = std::env::temp_dir().join(format!(
+            "cst-web-access-auth-reuse-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let config_dir = root.join("data").join("config");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let ws_path = config_dir.join("web-search.json");
+
+        let mut initial_ws = WebSearchConfig::default();
+        initial_ws.default_provider = WebSearchProvider::Deepseek;
+        initial_ws.provider_order = vec![WebSearchProvider::Deepseek, WebSearchProvider::Exa];
+        initial_ws.providers.deepseek.enabled = true;
+        initial_ws.providers.deepseek.reuse_model_api_key = true;
+        initial_ws.providers.exa.enabled = false;
+        std::fs::write(&ws_path, serde_json::to_vec_pretty(&initial_ws).unwrap()).unwrap();
+
+        let auth = crate::auth::AuthRuntime::create(
+            &root,
+            crate::auth::Channel::Gui,
+            crate::auth::oa::OaClient::official().unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let seen_auth = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_clone = seen_auth.clone();
+        let transport = ScriptedTransport::new(move |req| {
+            let auth_hdr = req
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            seen_clone.lock().unwrap().push(auth_hdr);
+            Ok(HttpResponse {
+                status: 200,
+                body: json!({
+                    "results": [{
+                        "title": "DeepSeek Hit",
+                        "url": "https://learn.microsoft.com/en-us/windows/",
+                        "snippet": "ok",
+                        "rerank_score": 0.9
+                    }]
+                })
+                .to_string(),
+            })
+        });
+
+        let web = WebAccess::from_config_with_auth(&ws_path, auth.clone())
+            .unwrap()
+            .with_transport_override(transport);
+
+        let save_ds_key = |key: &'static str| {
+            let auth = auth.clone();
+            async move {
+                let interaction = pi_ai::AuthInteraction::new(
+                    Arc::new(move |_| Box::pin(async move { Ok(key.to_owned()) })),
+                    Arc::new(|_| {}),
+                );
+                auth.login_provider("deepseek", pi_ai::AuthType::ApiKey, interaction)
+                    .await
+                    .unwrap();
+            }
+        };
+
+        // 1. Saved model key in auth.json takes priority (even if host DEEPSEEK_API_KEY env is set).
+        save_ds_key("sk-auth-model-key-v1").await;
+        assert!(auth.has_reusable_deepseek_api_key());
+        assert_eq!(
+            initial_ws.masked_view_with_auth(&auth)["providers"]["deepseek"]["resolvedModelApiKey"],
+            true
+        );
+        web.search(
+            SearchInput {
+                query: Some("win11".into()),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            seen_auth.lock().unwrap().last().map(String::as_str),
+            Some("Bearer sk-auth-model-key-v1")
+        );
+
+        // 2. Updating the model provider key immediately propagates to the same WebAccess instance.
+        save_ds_key("sk-auth-model-key-v2").await;
+        web.search(
+            SearchInput {
+                query: Some("win11".into()),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            seen_auth.lock().unwrap().last().map(String::as_str),
+            Some("Bearer sk-auth-model-key-v2")
+        );
+
+        // 3. Runtime override on ModelRuntime propagates immediately and restores on removal.
+        auth.runtime()
+            .credentials()
+            .set_runtime_api_key("deepseek", "sk-runtime-override-key");
+        web.search(
+            SearchInput {
+                query: Some("win11".into()),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            seen_auth.lock().unwrap().last().map(String::as_str),
+            Some("Bearer sk-runtime-override-key")
+        );
+        auth.runtime()
+            .credentials()
+            .remove_runtime_api_key("deepseek");
+
+        // 4. Independent key in web-search.json overrides model key; clearApiKey probe tests model key.
+        let mut with_independent = initial_ws.clone();
+        with_independent.providers.deepseek.api_key = "sk-independent-search-key".into();
+        std::fs::write(
+            &ws_path,
+            serde_json::to_vec_pretty(&with_independent).unwrap(),
+        )
+        .unwrap();
+        web.search(
+            SearchInput {
+                query: Some("win11".into()),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            seen_auth.lock().unwrap().last().map(String::as_str),
+            Some("Bearer sk-independent-search-key")
+        );
+        let probe = web
+            .probe_provider(
+                WebSearchProvider::Deepseek,
+                None,
+                None,
+                Some(true),
+                true,
+                CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(probe["ok"], true);
+        assert_eq!(
+            seen_auth.lock().unwrap().last().map(String::as_str),
+            Some("Bearer sk-auth-model-key-v2")
+        );
+
+        // 5. Redirecting the model provider baseUrl to a third-party host disables reuse (no key leak).
+        std::fs::write(&ws_path, serde_json::to_vec_pretty(&initial_ws).unwrap()).unwrap();
+        std::fs::write(
+            config_dir.join("models.json"),
+            json!({
+                "providers": {
+                    "deepseek": { "baseUrl": "https://relay.example.com/v1" }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert!(!auth.is_deepseek_official_endpoint());
+        assert!(!auth.has_reusable_deepseek_api_key());
+        assert_eq!(
+            initial_ws.masked_view_with_auth(&auth)["providers"]["deepseek"]["resolvedModelApiKey"],
+            false
+        );
+        let err = web
+            .search(
+                SearchInput {
+                    query: Some("win11".into()),
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("未配置 DeepSeek Search API Key"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn standalone_deepseek_reuse_handles_bom_templates_and_models_json() {
+        let dir = std::env::temp_dir().join(format!(
+            "cst-web-access-standalone-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws_path = dir.join("web-search.json");
+
+        let mut cfg = WebSearchConfig::default();
+        cfg.default_provider = WebSearchProvider::Deepseek;
+        cfg.provider_order = vec![WebSearchProvider::Deepseek, WebSearchProvider::Exa];
+        cfg.providers.deepseek.enabled = true;
+        cfg.providers.deepseek.reuse_model_api_key = true;
+        cfg.providers.exa.enabled = false;
+        std::fs::write(&ws_path, serde_json::to_vec_pretty(&cfg).unwrap()).unwrap();
+
+        // 1. UTF-8 BOM + ${VAR} template with per-entry env map in auth.json.
+        let bom_auth = format!(
+            "\u{feff}{}",
+            json!({
+                "deepseek": {
+                    "type": "api_key",
+                    "key": "${DS_TPL_KEY}",
+                    "env": { "DS_TPL_KEY": "sk-bom-template-key" }
+                }
+            })
+        );
+        std::fs::write(dir.join("auth.json"), bom_auth).unwrap();
+        assert_eq!(
+            cfg.masked_view(Some(&dir))["providers"]["deepseek"]["resolvedModelApiKey"],
+            true
+        );
+
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_clone = seen.clone();
+        let transport = ScriptedTransport::new(move |req| {
+            let auth_hdr = req
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            seen_clone.lock().unwrap().push(auth_hdr);
+            Ok(HttpResponse {
+                status: 200,
+                body: json!({
+                    "results": [{
+                        "title": "OK",
+                        "url": "https://example.com",
+                        "snippet": "ok",
+                        "rerank_score": 0.9
+                    }]
+                })
+                .to_string(),
+            })
+        });
+        let web = WebAccess::from_config(&ws_path)
+            .unwrap()
+            .with_transport_override(transport);
+        web.search(
+            SearchInput {
+                query: Some("bom".into()),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            seen.lock().unwrap().last().map(String::as_str),
+            Some("Bearer sk-bom-template-key")
+        );
+
+        // 2. Fallback to models.json apiKey when auth.json has no deepseek entry.
+        std::fs::remove_file(dir.join("auth.json")).unwrap();
+        std::fs::write(
+            dir.join("models.json"),
+            json!({
+                "providers": {
+                    "deepseek": { "apiKey": "sk-from-models-json" }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.masked_view(Some(&dir))["providers"]["deepseek"]["resolvedModelApiKey"],
+            true
+        );
+        web.search(
+            SearchInput {
+                query: Some("models-json".into()),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            seen.lock().unwrap().last().map(String::as_str),
+            Some("Bearer sk-from-models-json")
+        );
+
+        // 3. Non-official baseUrl in models.json blocks reuse even when apiKey is present.
+        std::fs::write(
+            dir.join("models.json"),
+            json!({
+                "providers": {
+                    "deepseek": {
+                        "baseUrl": "https://proxy.example.com/v1",
+                        "apiKey": "sk-proxy-only"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.masked_view(Some(&dir))["providers"]["deepseek"]["resolvedModelApiKey"],
+            false
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

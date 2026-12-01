@@ -653,17 +653,17 @@ impl UiHintsStore {
 /// Manages `data/config/web-search.json` v2 with masked reads and atomic updates.
 #[derive(Clone)]
 pub struct WebSearchSettingsStore {
-    config_dir: PathBuf,
     file: PathBuf,
+    auth: cst_kit::auth::AuthRuntime,
     serial: Arc<AsyncMutex<()>>,
 }
 
 impl WebSearchSettingsStore {
-    pub fn new(config_dir: impl AsRef<Path>) -> Self {
+    pub fn new(config_dir: impl AsRef<Path>, auth: cst_kit::auth::AuthRuntime) -> Self {
         let dir = config_dir.as_ref().to_path_buf();
         Self {
             file: dir.join("web-search.json"),
-            config_dir: dir,
+            auth,
             serial: Arc::new(AsyncMutex::new(())),
         }
     }
@@ -684,7 +684,7 @@ impl WebSearchSettingsStore {
 
     pub async fn read_masked(&self) -> Result<Value, SettingsError> {
         let cfg = self.read_config().await?;
-        Ok(cfg.masked_view(Some(&self.config_dir)))
+        Ok(cfg.masked_view_with_auth(&self.auth))
     }
 
     pub async fn patch(&self, patch: Value) -> Result<Value, SettingsError> {
@@ -702,7 +702,7 @@ impl WebSearchSettingsStore {
         atomic_write_json(&self.file, &cfg, "保存联网检索配置")
             .await
             .map_err(SettingsError::Storage)?;
-        Ok(cfg.masked_view(Some(&self.config_dir)))
+        Ok(cfg.masked_view_with_auth(&self.auth))
     }
 
     pub async fn probe(
@@ -711,16 +711,21 @@ impl WebSearchSettingsStore {
         candidate_api_key: Option<String>,
         candidate_base_url: Option<String>,
         candidate_reuse_model_key: Option<bool>,
+        candidate_clear_api_key: bool,
         cancel: tokio_util::sync::CancellationToken,
     ) -> Result<Value, SettingsError> {
-        let web = cst_kit::tools::web_access::WebAccess::from_config(&self.file)
-            .map_err(SettingsError::ConfigurationUnavailable)?;
+        let web = cst_kit::tools::web_access::WebAccess::from_config_with_auth(
+            &self.file,
+            self.auth.clone(),
+        )
+        .map_err(SettingsError::ConfigurationUnavailable)?;
         Ok(web
             .probe_provider(
                 provider,
                 candidate_api_key,
                 candidate_base_url,
                 candidate_reuse_model_key,
+                candidate_clear_api_key,
                 cancel,
             )
             .await)
