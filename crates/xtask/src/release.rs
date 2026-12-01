@@ -3198,7 +3198,7 @@ async fn exchange_http1_over_child_stdio(
     let (write_res, resp_res, stderr_bytes) = match io_outcome {
         Ok((w_res, r_res, err_b)) => {
             // Drop the held stdin handle now that stdout reached EOF so `ssh -W` exits cleanly.
-            let write_unit = w_res.map(|held_stdin| drop(held_stdin));
+            let write_unit = w_res.map(drop);
             (write_unit, r_res, err_b)
         }
         Err(_) => {

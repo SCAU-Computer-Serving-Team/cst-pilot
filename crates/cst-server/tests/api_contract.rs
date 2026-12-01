@@ -637,7 +637,10 @@ async fn runbook_open_validates_delivered_artifact_and_launches_opener() {
 
     // Invalid `clearApiKey` type on `/api/settings/web-search/test` returns 400.
     let bad_clear = client
-        .post(format!("{}/api/settings/web-search/test", server.base_url()))
+        .post(format!(
+            "{}/api/settings/web-search/test",
+            server.base_url()
+        ))
         .header("Host", &host_header)
         .header("Origin", &origin_header)
         .header("X-CST-Web-Request", "1")

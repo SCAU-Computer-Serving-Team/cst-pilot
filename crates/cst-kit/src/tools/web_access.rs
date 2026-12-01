@@ -825,9 +825,7 @@ fn extract_env_map(entry: &Value) -> Option<BTreeMap<String, String>> {
 
 /// Checks `models.json` when no `AuthRuntime` is attached: returns `false` if `models.json` is
 /// unreadable/invalid or explicitly redirects `deepseek` to a non-official endpoint.
-fn standalone_deepseek_models_entry(
-    config_dir: Option<&Path>,
-) -> Result<Option<Value>, ()> {
+fn standalone_deepseek_models_entry(config_dir: Option<&Path>) -> Result<Option<Value>, ()> {
     let Some(dir) = config_dir else {
         return Ok(None);
     };
@@ -874,8 +872,7 @@ fn has_standalone_deepseek_model_api_key(config_dir: Option<&Path>) -> bool {
             .filter(|s| !s.is_empty())
         {
             let env = extract_env_map(ds);
-            if is_command_config_value(raw_key)
-                || is_config_value_configured(raw_key, env.as_ref())
+            if is_command_config_value(raw_key) || is_config_value_configured(raw_key, env.as_ref())
             {
                 return true;
             }
@@ -3094,9 +3091,11 @@ mod tests {
         std::fs::create_dir_all(&config_dir).unwrap();
         let ws_path = config_dir.join("web-search.json");
 
-        let mut initial_ws = WebSearchConfig::default();
-        initial_ws.default_provider = WebSearchProvider::Deepseek;
-        initial_ws.provider_order = vec![WebSearchProvider::Deepseek, WebSearchProvider::Exa];
+        let mut initial_ws = WebSearchConfig {
+            default_provider: WebSearchProvider::Deepseek,
+            provider_order: vec![WebSearchProvider::Deepseek, WebSearchProvider::Exa],
+            ..Default::default()
+        };
         initial_ws.providers.deepseek.enabled = true;
         initial_ws.providers.deepseek.reuse_model_api_key = true;
         initial_ws.providers.exa.enabled = false;
@@ -3288,9 +3287,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let ws_path = dir.join("web-search.json");
 
-        let mut cfg = WebSearchConfig::default();
-        cfg.default_provider = WebSearchProvider::Deepseek;
-        cfg.provider_order = vec![WebSearchProvider::Deepseek, WebSearchProvider::Exa];
+        let mut cfg = WebSearchConfig {
+            default_provider: WebSearchProvider::Deepseek,
+            provider_order: vec![WebSearchProvider::Deepseek, WebSearchProvider::Exa],
+            ..Default::default()
+        };
         cfg.providers.deepseek.enabled = true;
         cfg.providers.deepseek.reuse_model_api_key = true;
         cfg.providers.exa.enabled = false;
