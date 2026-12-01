@@ -3125,6 +3125,7 @@ async fn upload_multipart_over_ssh_stdio(
         zip_bytes,
         suffix,
         Duration::from_secs(600),
+        false,
     )
     .await
 }
@@ -3138,6 +3139,7 @@ async fn exchange_http1_over_child_stdio(
     zip_bytes: &[u8],
     suffix: &[u8],
     io_timeout: Duration,
+    close_stdin_after_write: bool,
 ) -> Result<(u16, Vec<u8>), String> {
     let mut child_stdin = child
         .stdin
@@ -3160,9 +3162,16 @@ async fn exchange_http1_over_child_stdio(
         }
         child_stdin.write_all(suffix).await?;
         child_stdin.flush().await?;
-        child_stdin.shutdown().await?;
-        drop(child_stdin);
-        Ok::<(), std::io::Error>(())
+        if close_stdin_after_write {
+            child_stdin.shutdown().await?;
+            drop(child_stdin);
+            Ok::<Option<tokio::process::ChildStdin>, std::io::Error>(None)
+        } else {
+            // Keep stdin open until the server finishes replying and closes the TCP stream
+            // (`Connection: close`), preventing OpenSSH `-W` from sending a premature TCP FIN
+            // that makes HTTP servers (such as Go `net/http`) cancel `r.Context()` with HTTP 408.
+            Ok::<Option<tokio::process::ChildStdin>, std::io::Error>(Some(child_stdin))
+        }
     };
 
     let read_resp = async move {
@@ -3187,7 +3196,11 @@ async fn exchange_http1_over_child_stdio(
     .await;
 
     let (write_res, resp_res, stderr_bytes) = match io_outcome {
-        Ok(tuple) => tuple,
+        Ok((w_res, r_res, err_b)) => {
+            // Drop the held stdin handle now that stdout reached EOF so `ssh -W` exits cleanly.
+            let write_unit = w_res.map(|held_stdin| drop(held_stdin));
+            (write_unit, r_res, err_b)
+        }
         Err(_) => {
             let _ = child.kill().await;
             let _ = child.wait().await;
@@ -5463,6 +5476,7 @@ mod tests {
             &multi_chunk_zip,
             mp_suffix,
             Duration::from_secs(15),
+            true,
         )
         .await
         .unwrap();
@@ -5479,6 +5493,7 @@ mod tests {
             b"zip",
             mp_suffix,
             Duration::from_secs(15),
+            true,
         )
         .await
         .expect_err("non-zero ssh exit must fail even if HTTP 201 was printed");
@@ -5517,6 +5532,7 @@ mod tests {
             &big_payload,
             mp_suffix,
             Duration::from_secs(15),
+            false,
         )
         .await
         .expect_err("early stdin close during multi-MiB upload must fail");
@@ -5551,6 +5567,7 @@ mod tests {
             b"zip",
             mp_suffix,
             Duration::from_millis(200),
+            false,
         )
         .await
         .expect_err("hung ssh child must time out and be killed");
