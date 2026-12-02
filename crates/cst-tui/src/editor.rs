@@ -200,6 +200,8 @@ pub struct TuiEditor {
     cursor_byte: usize,
     preedit: Option<ImePreedit>,
     skill_token: Option<InlineToken>,
+    compact_token: bool,
+    draft_model: Option<(String, String)>,
     /// Tracks `WorkspaceState::draft_edit_revision` to detect external draft updates (409 restore, queue edit).
     pub last_synced_edit_rev: u64,
 }
@@ -241,13 +243,35 @@ impl TuiEditor {
         self.skill_token = token;
     }
 
+    pub fn has_compact_token(&self) -> bool {
+        self.compact_token
+    }
+
+    pub fn set_compact_token(&mut self, enabled: bool) {
+        self.compact_token = enabled;
+    }
+
+    pub fn draft_model(&self) -> Option<(&str, &str)> {
+        self.draft_model
+            .as_ref()
+            .map(|(provider, model_id)| (provider.as_str(), model_id.as_str()))
+    }
+
+    pub fn set_draft_model(&mut self, model: Option<(String, String)>) {
+        self.draft_model = model;
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.text.is_empty() && self.preedit.is_none() && self.skill_token.is_none()
+        self.text.is_empty()
+            && self.preedit.is_none()
+            && self.skill_token.is_none()
+            && !self.compact_token
     }
 
     pub fn clear(&mut self) {
         self.clear_text();
         self.skill_token = None;
+        self.compact_token = false;
     }
 
     pub fn clear_text(&mut self) {
@@ -271,15 +295,36 @@ impl TuiEditor {
             .iter()
             .find(|t| matches!(t, InlineToken::Command { name, .. } if name.starts_with("/skill:")))
             .cloned();
+        self.compact_token = draft
+            .tokens
+            .iter()
+            .any(|t| matches!(t, InlineToken::Command { name, .. } if name == "/compact"));
+        self.draft_model = draft
+            .selected_provider
+            .as_ref()
+            .zip(draft.selected_model_id.as_ref())
+            .map(|(p, m)| (p.clone(), m.clone()));
         self.last_synced_edit_rev = edit_rev;
     }
 
     pub fn write_to_draft(&self, draft: &mut ComposerDraft) {
         draft.text = self.text.clone();
         draft.cursor_char_offset = self.cursor_char_offset();
-        draft.tokens.retain(
-            |t| !matches!(t, InlineToken::Command { name, .. } if name.starts_with("/skill:")),
-        );
+        draft.tokens.retain(|t| {
+            !matches!(
+                t,
+                InlineToken::Command { name, .. } if name.starts_with("/skill:") || name == "/compact"
+            )
+        });
+        if self.compact_token {
+            draft.tokens.insert(
+                0,
+                InlineToken::Command {
+                    raw: "/compact".to_owned(),
+                    name: "/compact".to_owned(),
+                },
+            );
+        }
         if let Some(tok) = &self.skill_token {
             draft.tokens.insert(0, tok.clone());
         }
@@ -440,6 +485,10 @@ impl TuiEditor {
         self.preedit = None;
         if self.cursor_byte == 0 {
             if self.skill_token.take().is_some() {
+                return true;
+            }
+            if self.compact_token {
+                self.compact_token = false;
                 return true;
             }
             return false;

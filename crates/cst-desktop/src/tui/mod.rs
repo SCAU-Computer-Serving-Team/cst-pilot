@@ -1004,6 +1004,18 @@ impl TuiView {
                     instructions,
                 } => {
                     let client = self.client.clone();
+                    let restore_key = DraftKey::Session(session_id.clone());
+                    let restore_text = instructions.clone().unwrap_or_default();
+                    let backup_draft = cst_client::ComposerDraft {
+                        cursor_char_offset: restore_text.chars().count(),
+                        text: restore_text,
+                        tokens: vec![cst_client::InlineToken::Command {
+                            raw: "/compact".to_owned(),
+                            name: "/compact".to_owned(),
+                        }],
+                        ..Default::default()
+                    };
+                    let epoch = self.surface_epoch;
                     cx.spawn(async move |weak, cx| {
                         match client.compact_session(session_id, instructions).await {
                             Ok(_) => {
@@ -1014,8 +1026,15 @@ impl TuiView {
                                 });
                             }
                             Err(err) => {
-                                let _ = weak.update(cx, |_, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    client.with_workspace_mut(|ws| {
+                                        ws.restore_draft_if_empty(restore_key, backup_draft);
+                                    });
+                                    if this.can_interact() && this.surface_epoch == epoch {
+                                        this.sync_draft_from_workspace();
+                                    }
                                     cx.emit(TuiViewEvent::TopError(err.to_string()));
+                                    cx.notify();
                                 });
                             }
                         }

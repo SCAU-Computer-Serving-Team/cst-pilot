@@ -422,3 +422,88 @@ fn model_and_resume_popups_at_four_rows_do_not_panic_or_pass_clicks_through() {
         assert!(engine.popup.is_some());
     }
 }
+
+#[test]
+fn gui_compact_chip_handoff_and_home_draft_model_thinking_popup_stay_in_sync() {
+    use cst_client::{InlineToken, ModelChoiceDto, ModelsSnapshot};
+
+    // 1. GUI `/compact` command chip synced into TUI triggers `CompactSession` on Enter (instead of regular message send)
+    let mut engine = TuiEngine::new(80, 24);
+    let mut draft = ComposerDraft {
+        text: "保留关键错误码".to_owned(),
+        cursor_char_offset: 7,
+        tokens: vec![InlineToken::Command {
+            raw: "/compact".to_owned(),
+            name: "/compact".to_owned(),
+        }],
+        ..Default::default()
+    };
+    engine.editor.sync_from_draft(&draft, 1);
+    assert!(engine.editor.has_compact_token());
+    let snap = ClientSnapshot::default();
+    let actions = engine.handle_key(TuiKey::Enter, &snap, None, Some("s-1"), false, 14);
+    assert!(matches!(
+        actions.as_slice(),
+        [
+            TuiAction::DraftMutated,
+            TuiAction::CompactSession {
+                session_id,
+                instructions: Some(inst),
+            }
+        ] if session_id == "s-1" && inst == "保留关键错误码"
+    ));
+    engine.editor.write_to_draft(&mut draft);
+    assert!(draft.tokens.is_empty() && draft.text.is_empty());
+
+    // 2. Home non-default draft model determines `/thinking` no-arg popup options
+    let default_m = ModelChoiceDto {
+        provider: "cstoa".into(),
+        id: "deepseek-flash".into(),
+        name: "DeepSeek Flash".into(),
+        provider_name: None,
+        reasoning: false,
+        credential_ready: true,
+        catalog_present: true,
+        input: vec!["text".into()],
+        thinking_levels: vec!["off".into()],
+        thinking_level: Some("off".into()),
+        context_window: Some(128_000),
+        max_tokens: Some(8192),
+    };
+    let custom_m = ModelChoiceDto {
+        provider: "openai".into(),
+        id: "gpt-reasoning".into(),
+        name: "GPT Reasoning".into(),
+        provider_name: None,
+        reasoning: true,
+        credential_ready: true,
+        catalog_present: true,
+        input: vec!["text".into(), "image".into()],
+        thinking_levels: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
+        thinking_level: Some("high".into()),
+        context_window: Some(200_000),
+        max_tokens: Some(16_384),
+    };
+    let mut snap_with_models = ClientSnapshot::default();
+    snap_with_models.models = Some(Arc::new(ModelsSnapshot {
+        models: vec![default_m.clone(), custom_m.clone()],
+        catalog: vec![default_m.clone(), custom_m],
+        default_model: Some(default_m),
+        ..Default::default()
+    }));
+    let home_draft = ComposerDraft {
+        selected_provider: Some("openai".into()),
+        selected_model_id: Some("gpt-reasoning".into()),
+        ..Default::default()
+    };
+    engine.editor.sync_from_draft(&home_draft, 2);
+    engine
+        .editor
+        .set_text_and_cursor_char("/thinking".to_owned(), 9);
+    engine.handle_key(TuiKey::Enter, &snap_with_models, None, None, false, 14);
+    assert!(matches!(
+        &engine.popup,
+        Some(cst_tui::TuiPopup::SelectThinking { levels, .. })
+            if levels == &vec!["low".to_owned(), "medium".to_owned(), "high".to_owned(), "xhigh".to_owned()]
+    ));
+}

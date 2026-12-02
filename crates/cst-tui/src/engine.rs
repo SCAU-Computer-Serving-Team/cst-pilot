@@ -1199,6 +1199,23 @@ impl TuiEngine {
             TuiKey::Enter | TuiKey::CtrlEnter => {
                 let steer = matches!(key, TuiKey::CtrlEnter);
                 let raw = self.editor.text().trim().to_owned();
+                if self.editor.has_compact_token()
+                    && !draft_has_images
+                    && self.editor.skill_token().is_none()
+                {
+                    let Some(sid) = active_sid else {
+                        return vec![TuiAction::ShowError("当前无活动会话可压缩。".to_owned())];
+                    };
+                    let instructions = (!raw.is_empty()).then_some(raw);
+                    self.editor.clear();
+                    return vec![
+                        TuiAction::DraftMutated,
+                        TuiAction::CompactSession {
+                            session_id: sid.to_owned(),
+                            instructions,
+                        },
+                    ];
+                }
                 if let Some(cmd) = parse_slash_command(&raw) {
                     let previous = self.editor.clone();
                     let mut actions = self.execute_slash_command(
@@ -1214,8 +1231,13 @@ impl TuiEngine {
                     {
                         self.editor = previous;
                         actions.retain(|action| !matches!(action, TuiAction::DraftMutated));
-                    } else if self.editor.skill_token().is_none() {
-                        self.editor.set_skill_token(previous.skill_token().cloned());
+                    } else {
+                        if self.editor.skill_token().is_none() {
+                            self.editor.set_skill_token(previous.skill_token().cloned());
+                        }
+                        if !self.editor.has_compact_token() && previous.has_compact_token() {
+                            self.editor.set_compact_token(true);
+                        }
                     }
                     return actions;
                 }
@@ -1446,6 +1468,10 @@ impl TuiEngine {
                 items, selected, ..
             } => {
                 if let Some(m) = items.get(selected) {
+                    if active_sid.is_none() {
+                        self.editor
+                            .set_draft_model(Some((m.provider.clone(), m.id.clone())));
+                    }
                     return vec![TuiAction::SelectModel {
                         provider: m.provider.clone(),
                         model_id: m.id.clone(),
@@ -1673,15 +1699,34 @@ impl TuiEngine {
                 vec![TuiAction::DraftMutated]
             }
             ParsedSlashCommand::Thinking(arg) => {
+                let draft_model = self
+                    .editor
+                    .draft_model()
+                    .map(|(p, m)| (p.to_owned(), m.to_owned()));
                 self.editor.clear();
                 let supported: Vec<String> = snapshot
                     .models
                     .as_ref()
                     .map(|m| {
-                        if let Some(model) = m.selected.as_ref().or(m.default_model.as_ref())
-                            && !model.thinking_levels.is_empty()
+                        let target_model = if active_sid.is_none()
+                            && let Some((ref prov, ref mid)) = draft_model
                         {
-                            return model.thinking_levels.clone();
+                            m.models
+                                .iter()
+                                .chain(&m.catalog)
+                                .find(|model| &model.provider == prov && &model.id == mid)
+                                .or(m.default_model.as_ref())
+                                .or(m.selected.as_ref())
+                        } else {
+                            m.selected.as_ref().or(m.default_model.as_ref())
+                        };
+                        if let Some(model) = target_model {
+                            if !model.thinking_levels.is_empty() {
+                                return model.thinking_levels.clone();
+                            }
+                            if !model.reasoning {
+                                return vec!["off".to_owned()];
+                            }
                         }
                         if !m.thinking_levels.is_empty() {
                             m.thinking_levels.clone()
@@ -2013,10 +2058,18 @@ impl TuiEngine {
         let scroll_mode_snapshot = self.scroll_mode.clone();
         let cached_lines_ref = &self.cached_conv_lines;
         let editor_empty = self.editor.is_empty();
-        let skill_badge = self.editor.skill_token().and_then(|t| match t {
-            InlineToken::Command { name, .. } => Some(name.clone()),
-            InlineToken::FileRef { .. } => None,
-        });
+        let skill_badge = self
+            .editor
+            .skill_token()
+            .and_then(|t| match t {
+                InlineToken::Command { name, .. } => Some(name.clone()),
+                InlineToken::FileRef { .. } => None,
+            })
+            .or_else(|| {
+                self.editor
+                    .has_compact_token()
+                    .then(|| "/compact".to_owned())
+            });
         let popup_ref = self.popup.as_ref();
         let popup_preedit = self
             .popup_input
