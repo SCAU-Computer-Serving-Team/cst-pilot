@@ -173,6 +173,51 @@ impl Drop for ContractFixture {
 }
 
 #[tokio::test]
+async fn standalone_browser_logging_requires_a_cookie_and_limits_the_current_epoch() {
+    let fixture = ContractFixture::new();
+    let server = fixture.start_server(true).await;
+    let base = server.base_url();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let response = client.get(&base).send().await.unwrap();
+    let cookie = response.headers()["set-cookie"].to_str().unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_owned();
+    let url = format!("{base}/api/logs/web");
+    let body = json!({"level": "warn", "eventName": "web.worker_state", "message": "测试"});
+    let request = || client.post(&url).header("origin", &base).json(&body);
+
+    let without_cookie = request()
+        .header("x-cst-web-request", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(without_cookie.status(), 403);
+    assert_eq!(
+        without_cookie.json::<Value>().await.unwrap()["error"]["code"],
+        "web_mode_inactive"
+    );
+    let without_header = request().header("cookie", &cookie).send().await.unwrap();
+    assert_eq!(without_header.status(), 403);
+
+    for _ in 0..10 {
+        let response = request()
+            .header("cookie", &cookie)
+            .header("x-cst-web-request", "1")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 204);
+    }
+    let limited = request()
+        .header("cookie", &cookie)
+        .header("x-cst-web-request", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(limited.status(), 429);
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn bitlocker_wakeup_settlement_validates_before_consuming_and_redacts_passwords() {
     let fixture = ContractFixture::new();
     let server = fixture.start_server(true).await;

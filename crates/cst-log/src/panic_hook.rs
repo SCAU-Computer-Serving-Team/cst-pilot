@@ -16,8 +16,7 @@ thread_local! {
 }
 
 struct VerifiedCrashTarget {
-    owner_instance: [u8; 48],
-    owner_instance_len: usize,
+    owner_instance: String,
     role_bytes: [u8; 16],
     role_len: usize,
     pid: u32,
@@ -61,11 +60,6 @@ pub(crate) fn update_verified_crash_target(
     let role_len = r.len().min(role_bytes.len());
     role_bytes[..role_len].copy_from_slice(&r[..role_len]);
 
-    let mut owner_instance = [0u8; 48];
-    let inst = instance_id.as_bytes();
-    let owner_instance_len = inst.len().min(owner_instance.len());
-    owner_instance[..owner_instance_len].copy_from_slice(&inst[..owner_instance_len]);
-
     #[cfg(not(windows))]
     let (daily_dir_utf8, daily_dir_len) = {
         let _ = verified_daily_dir_handle;
@@ -82,8 +76,7 @@ pub(crate) fn update_verified_crash_target(
     let _ = verified_daily_dir_path;
 
     let next_target = VerifiedCrashTarget {
-        owner_instance,
-        owner_instance_len,
+        owner_instance: instance_id.to_owned(),
         role_bytes,
         role_len,
         pid,
@@ -109,7 +102,7 @@ pub(crate) fn clear_verified_crash_target(instance_id: &str) {
     };
     if let Ok(mut guard) = state.target.write()
         && let Some(cur) = guard.as_ref()
-        && &cur.owner_instance[..cur.owner_instance_len] == instance_id.as_bytes()
+        && cur.owner_instance == instance_id
     {
         *guard = None;
     }
@@ -185,7 +178,7 @@ fn observe_panic_zero_alloc(info: &std::panic::PanicHookInfo<'_>) {
         target.utc_offset_secs,
         &target.role_bytes[..target.role_len],
         target.pid,
-        &target.owner_instance[..target.owner_instance_len],
+        &target.owner_instance,
         loc_file,
         loc_line,
         loc_col,
@@ -315,7 +308,8 @@ fn write_crash_line_best_effort(target: &VerifiedCrashTarget, start_seq: usize, 
 
     for attempt_seq in start_seq..MAX_CRASH_RECORDS_PER_PROCESS {
         let mut leaf_utf8 = [0u8; 96];
-        let leaf_bytes = format_crash_leaf_utf8(&mut leaf_utf8, role_slice, target.pid, attempt_seq);
+        let leaf_bytes =
+            format_crash_leaf_utf8(&mut leaf_utf8, role_slice, target.pid, attempt_seq);
         let mut wide = [0u16; 96];
         for (i, b) in leaf_bytes.iter().copied().enumerate() {
             wide[i] = u16::from(b);
@@ -394,7 +388,8 @@ fn write_crash_line_best_effort(target: &VerifiedCrashTarget, start_seq: usize, 
     let role_slice = &target.role_bytes[..target.role_len];
     for attempt_seq in start_seq..MAX_CRASH_RECORDS_PER_PROCESS {
         let mut leaf_utf8 = [0u8; 96];
-        let leaf_bytes = format_crash_leaf_utf8(&mut leaf_utf8, role_slice, target.pid, attempt_seq);
+        let leaf_bytes =
+            format_crash_leaf_utf8(&mut leaf_utf8, role_slice, target.pid, attempt_seq);
         let Ok(leaf_str) = std::str::from_utf8(leaf_bytes) else {
             return;
         };
@@ -438,7 +433,7 @@ impl StackJsonWriter {
         utc_offset_secs: i32,
         role_bytes: &[u8],
         pid: u32,
-        instance_bytes: &[u8],
+        instance_id: &str,
         loc_file: &str,
         loc_line: u32,
         loc_col: u32,
@@ -453,7 +448,7 @@ impl StackJsonWriter {
         self.push_raw(b"\",\"processId\":");
         self.push_u64(u64::from(pid));
         self.push_raw(b",\"processInstanceId\":\"");
-        self.push_raw(instance_bytes);
+        self.push_json_escaped_bounded(instance_id, 48);
         self.push_raw(b"\",\"eventOrigin\":\"native\",\"crateName\":\"");
         self.push_json_escaped_bounded(crate_guess, 48);
         self.push_raw(
@@ -605,12 +600,13 @@ mod tests {
     fn stack_json_writer_preserves_closing_tail_under_dense_control_chars_and_local_offset() {
         let nasty_loc = "\u{0001}\"\n\\".repeat(400);
         let nasty_thread = "\u{0007}\t\"".repeat(200);
+        let instance_id = format!("app_\"{}🔥", "a".repeat(42));
         let mut w = StackJsonWriter::new();
         w.write_crash_record(
             8 * 3600,
             b"desktop",
             4321,
-            b"dsk_test",
+            &instance_id,
             &nasty_loc,
             99,
             12,
@@ -624,6 +620,7 @@ mod tests {
         assert_eq!(parsed["level"], "fatal");
         assert_eq!(parsed["eventName"], "process.panic_observed");
         assert_eq!(parsed["panic"]["payloadKind"], "string");
+        assert_eq!(parsed["processInstanceId"], &instance_id[..47]);
         assert!(parsed["timestamp"].as_str().unwrap().ends_with("+08:00"));
     }
 }

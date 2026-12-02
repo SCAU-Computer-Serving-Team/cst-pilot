@@ -148,11 +148,28 @@ pub fn launch_detached(exe: &Path, args: &[OsString], cwd: &Path) -> Result<u32,
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     #[cfg(windows)]
-    {
+    let _error_mode = {
         use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW (0x0800_0000) | CREATE_NEW_PROCESS_GROUP (0x0000_0200)
+        use windows::Win32::System::Diagnostics::Debug::{
+            GetThreadErrorMode, SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
+        };
+
+        struct RestoreErrorMode(THREAD_ERROR_MODE);
+        impl Drop for RestoreErrorMode {
+            fn drop(&mut self) {
+                let _ = unsafe { SetThreadErrorMode(self.0, None) };
+            }
+        }
+
+        // CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
         command.creation_flags(0x0800_0200);
-    }
+        // Invalid images can otherwise block CreateProcess on a Windows error dialog.
+        // Restrict the change to the calling thread and restore its mode after spawning.
+        let old = THREAD_ERROR_MODE(unsafe { GetThreadErrorMode() });
+        unsafe { SetThreadErrorMode(old | SEM_FAILCRITICALERRORS, None) }
+            .map_err(|_| "无法设置升级辅助进程的启动错误模式。".to_owned())?;
+        RestoreErrorMode(old)
+    };
     command
         .spawn()
         .map(|child| child.id())

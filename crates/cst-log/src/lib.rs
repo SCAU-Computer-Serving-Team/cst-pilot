@@ -34,9 +34,9 @@ mod tests {
 
     use super::*;
 
-    struct TempKit(std::path::PathBuf);
+    pub(super) struct TempKit(pub(super) std::path::PathBuf);
     impl TempKit {
-        fn new(tag: &str) -> Self {
+        pub(super) fn new(tag: &str) -> Self {
             let dir = std::env::temp_dir().join(format!(
                 "cst-log-test-{tag}-{}",
                 std::time::SystemTime::now()
@@ -176,6 +176,109 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn cleanup_counts_open_slices_without_removing_them_or_hard_links() {
+        use std::io::Write;
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let kit = TempKit::new("cleanup-open");
+        let layout = kit.layout();
+        let date = "2026-12-02";
+        let daily = layout.daily_logs_dir(date);
+        fs::create_dir_all(&daily).unwrap();
+        let closed = daily.join("server-1.0.jsonl");
+        let active = daily.join("web-2.0.jsonl");
+        let other = kit.0.join("foreign.txt");
+        let linked_slice = daily.join("web-3.0.jsonl");
+        fs::write(&closed, [b'a'; 2048]).unwrap();
+        fs::write(&other, b"unchanged").unwrap();
+        fs::hard_link(&other, &linked_slice).unwrap();
+        let mut writer = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(1)
+            .open(&active)
+            .unwrap();
+        writer.write_all(&[b'b'; 2048]).unwrap();
+        assert_eq!(fs::read(&active).unwrap().len(), 2048);
+
+        let removed = run_cleanup(
+            &layout,
+            std::process::id(),
+            NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap(),
+            14,
+            3000,
+        )
+        .unwrap();
+        assert_eq!(removed, 2048);
+        assert!(!closed.exists());
+        assert!(active.exists());
+        assert!(linked_slice.exists());
+        assert_eq!(fs::read(&other).unwrap(), b"unchanged");
+    }
+
+    #[test]
+    fn synchronous_logger_stops_and_resumes_writes() {
+        let kit = TempKit::new("sync-shutdown");
+        let layout = kit.layout();
+        let mut opts = LogOptions::new(ProcessRole::Updater, layout.clone());
+        opts.install_panic_observer = false;
+        opts.filter_override = Some("info".to_owned());
+        let (hub, logger) = LoggerHandle::init(opts);
+        let emit = || {
+            emit_collected!(
+                &hub,
+                EventDomain::Process,
+                SeverityLevel::Info,
+                "process.start",
+                "测试记录"
+            );
+        };
+        let daily = layout.daily_logs_dir(&Local::now().format("%Y-%m-%d").to_string());
+        emit();
+        assert_eq!(
+            logger.flush_and_close(Duration::from_secs(1)),
+            FlushOutcome::Flushed
+        );
+        emit();
+        assert_eq!(fs::read_dir(&daily).unwrap().count(), 1);
+        logger.resume_accepting();
+        emit();
+        assert_eq!(
+            logger.flush_and_close(Duration::from_secs(1)),
+            FlushOutcome::Flushed
+        );
+        assert_eq!(fs::read_dir(&daily).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn injected_timestamp_with_chinese_at_date_boundary_does_not_drop_the_record() {
+        let kit = TempKit::new("clock-boundary");
+        let mut opts = LogOptions::new(ProcessRole::Updater, kit.layout());
+        opts.install_panic_observer = false;
+        opts.filter_override = Some("info".to_owned());
+        let hub = cst_collect::CollectionHub::new(
+            ProcessRole::Updater,
+            std::process::id(),
+            "upd_clock",
+            std::sync::Arc::new(|| "日期不合法".to_owned()),
+        );
+        let logger = LoggerHandle::attach_to_hub(hub.clone(), opts);
+        emit_collected!(
+            &hub,
+            EventDomain::Process,
+            SeverityLevel::Info,
+            "process.start",
+            "测试"
+        );
+        assert_eq!(hub.callback_error_count(), 0);
+        assert_eq!(
+            logger.flush_and_close(Duration::from_secs(1)),
+            FlushOutcome::Flushed
+        );
+    }
+
+    #[test]
     fn long_running_process_evicts_own_closed_slices_while_protecting_open_slice() {
         let kit = TempKit::new("self-evict");
         let layout = kit.layout();
@@ -224,18 +327,13 @@ mod tests {
         let mut opts = LogOptions::new(ProcessRole::Updater, layout.clone());
         opts.install_panic_observer = true;
         let (_hub, logger) = LoggerHandle::init(opts);
-        // Re-pin after any parallel test init/drop so process-global CRASH_STATE points to `kit`.
+        // A secondary logger with panic observation disabled must not replace the crash target.
+        let secondary_kit = TempKit::new("panic-disabled");
+        let mut secondary_opts = LogOptions::new(ProcessRole::Server, secondary_kit.layout());
+        secondary_opts.install_panic_observer = false;
+        let (_secondary_hub, _secondary_logger) = LoggerHandle::init(secondary_opts);
         let today = Local::now().format("%Y-%m-%d").to_string();
         let daily_dir = layout.daily_logs_dir(&today);
-        let dir_h = cst_os::pin_directory_handle(&daily_dir).unwrap().0;
-        crate::panic_hook::update_verified_crash_target(
-            ProcessRole::Updater,
-            std::process::id(),
-            "upd_panic_test",
-            dir_h,
-            &daily_dir,
-            Local::now().offset().local_minus_utc(),
-        );
 
         let secret = "Bearer sk-panicSecret9876543210 and 111111-222222-333333-444444-555555-666666-777777-888888";
         let caught = std::panic::catch_unwind(|| {
@@ -261,7 +359,6 @@ mod tests {
         assert_eq!(parsed["level"], "fatal");
         assert!(parsed["panic"]["payloadKind"].is_string());
 
-        crate::panic_hook::clear_verified_crash_target("upd_panic_test");
         let _ = logger.flush_and_close(Duration::from_millis(500));
     }
 }

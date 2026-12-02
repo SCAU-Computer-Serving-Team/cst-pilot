@@ -1033,8 +1033,29 @@ fn notify_retry_observer(report: RetryAttemptReport<'_>) {
         .ok()
         .flatten();
     if let Some(obs) = obs {
-        obs(report);
+        let _ = std::panic::catch_unwind(AssertUnwindSafe(|| obs(report)));
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn panicking_retry_observer_does_not_interrupt_provider_task() {
+    let observer = std::sync::Arc::new(|_: RetryAttemptReport<'_>| panic!("test observer"));
+    let provider = async {
+        spawn_stream_task(async {
+            notify_retry_observer(RetryAttemptReport {
+                url: "https://example.test",
+                attempt_index: 0,
+                http_status: Some(503),
+                retry_delay_ms: Some(500),
+                will_retry: true,
+                error_summary: None,
+            });
+        })
+        .await
+        .expect("observer must not terminate the provider");
+    };
+    with_retry_attempt_observer(observer, provider).await;
 }
 
 #[allow(clippy::too_many_arguments)]

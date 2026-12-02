@@ -17,8 +17,8 @@ pub use event::{
     ToolAttributes,
 };
 pub use hub::{
-    CollectionHub, EventSubscriber, SubscriptionGuard, SubscriptionId,
-    fallback_utc_rfc3339_millis, generate_process_instance_id,
+    CollectionHub, EventSubscriber, SubscriptionGuard, SubscriptionId, fallback_utc_rfc3339_millis,
+    generate_process_instance_id,
 };
 pub use normalize::{
     ToolResultFeatures, extract_tool_result_features, normalize_tool_scope,
@@ -142,6 +142,50 @@ mod tests {
     }
 
     #[test]
+    fn redaction_handles_quoted_values_header_whitespace_and_case_insensitive_urls() {
+        let raw = concat!(
+            "Bearer\tabc ",
+            "Cookie: a=cookie-one;   b=cookie-two ",
+            r#"{"api_key":"two words","password":"quoted \" tail","status":"ok"} "#,
+            "HTTPS://user:pass@example.com/search?%74icket=fake-ticket&view=chat",
+        );
+        let redacted = redact_hard_credentials(raw);
+        for secret in [
+            "abc",
+            "cookie-one",
+            "cookie-two",
+            "two words",
+            "quoted",
+            "tail",
+            "user:pass",
+            "fake-ticket",
+        ] {
+            assert!(!redacted.contains(secret), "{redacted}");
+        }
+        assert!(redacted.contains(r#""status":"ok""#));
+        assert!(redacted.contains("HTTPS://example.com/search?view=chat"));
+        assert_eq!(redact_hard_credentials(&redacted), redacted);
+    }
+
+    #[test]
+    fn redaction_bounds_nested_urls_and_removes_secrets_from_object_keys() {
+        let raw = format!(
+            "{}https://user:pass@example.com",
+            "https://example.com/?next=".repeat(64)
+        );
+        let redacted = redact_hard_credentials(&raw);
+        assert!(!redacted.contains("user:pass"));
+        assert!(redacted.contains("[REDACTED]"));
+        assert!(redacted.len() < raw.len());
+
+        let mut value = json!({"nested": {"Bearer synthetic-key": 42, "normal": "kept"}});
+        let summary = summarize_tool_arguments("read", &value);
+        redact_json_hard_credentials(&mut value);
+        assert_eq!(value, json!({"nested": {"normal": "kept"}}));
+        assert_eq!(summary, value);
+    }
+
+    #[test]
     fn tool_argument_summary_strips_secrets_and_recovery_passwords_while_preserving_paths() {
         let args = json!({
             "volume": "D:",
@@ -258,6 +302,53 @@ mod tests {
 
         drop(guard);
         assert!(!hub.is_enabled(EventDomain::Server, SeverityLevel::Info));
+    }
+
+    #[test]
+    fn subscribers_can_reenter_registry_when_refreshing_or_dropping() {
+        struct ReentrantSubscriber {
+            hub: std::sync::Weak<CollectionHub>,
+            own_id: Mutex<Option<SubscriptionId>>,
+            dropped: std::sync::mpsc::Sender<()>,
+        }
+
+        impl EventSubscriber for ReentrantSubscriber {
+            fn filter(&self) -> SubscriptionFilter {
+                if let Some(id) = self.own_id.lock().unwrap().take() {
+                    assert!(self.hub.upgrade().unwrap().unsubscribe(id));
+                }
+                SubscriptionFilter::all(SeverityLevel::Info)
+            }
+
+            fn on_collected_event(&self, _: &CollectedEvent) {}
+        }
+
+        impl Drop for ReentrantSubscriber {
+            fn drop(&mut self) {
+                self.hub.upgrade().unwrap().refresh_filters();
+                self.dropped.send(()).unwrap();
+            }
+        }
+
+        let (dropped, done) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let hub = CollectionHub::with_default_identity(ProcessRole::Server);
+            let sub = Arc::new(ReentrantSubscriber {
+                hub: Arc::downgrade(&hub),
+                own_id: Mutex::new(None),
+                dropped,
+            });
+            let id = hub.subscribe_detached(sub.clone());
+            *sub.own_id.lock().unwrap() = Some(id);
+            drop(sub);
+            hub.refresh_filters();
+            assert!(!hub.is_enabled(EventDomain::Model, SeverityLevel::Info));
+            assert_eq!(hub.callback_error_count(), 0);
+        });
+
+        done.recv_timeout(std::time::Duration::from_secs(2))
+            .expect("subscriber deadlocked");
+        worker.join().unwrap();
     }
 
     #[test]

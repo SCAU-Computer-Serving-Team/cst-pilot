@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::ffi::OsStr;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use chrono::{Local, NaiveDate};
 use cst_collect::{EventOrigin, ProcessRole};
 use cst_os::{
-    DirectoryLease, FileIdentity, KitLayout, is_reparse_or_symlink, link_count,
-    pin_child_directory_handle,
+    DirectoryLease, FileIdentity, KitLayout, fs_safe::create_read_shared_file_in_pinned_dir,
+    is_reparse_or_symlink, link_count, pin_child_directory_handle,
 };
 
 use crate::cleanup::{parse_date_dir_name, pin_verified_data_and_logs, run_cleanup_with_context};
@@ -95,6 +95,7 @@ pub struct SliceWriter {
     max_total_bytes: u64,
     max_slice_bytes: u64,
     sync_every_write: bool,
+    observe_panics: bool,
     cleanup_done_once: bool,
     read_only_fallback: bool,
     had_io_error: bool,
@@ -118,6 +119,7 @@ impl SliceWriter {
         max_total_bytes: u64,
         max_slice_bytes: u64,
         sync_every_write: bool,
+        observe_panics: bool,
         ring: Arc<Mutex<BoundedRingBuffer>>,
     ) -> Self {
         let mut writer = Self {
@@ -129,6 +131,7 @@ impl SliceWriter {
             max_total_bytes,
             max_slice_bytes: max_slice_bytes.max(16 * 1024),
             sync_every_write,
+            observe_panics,
             cleanup_done_once: false,
             read_only_fallback: false,
             had_io_error: false,
@@ -281,7 +284,9 @@ impl SliceWriter {
         self.active_daily_dir_path = None;
         self.active_logs_lease = None;
         self.active_date_str.clear();
-        clear_verified_crash_target(&self.instance_id);
+        if self.observe_panics {
+            clear_verified_crash_target(&self.instance_id);
+        }
         if !ok1 || !ok2 {
             self.had_io_error = true;
         }
@@ -298,7 +303,9 @@ impl SliceWriter {
         self.active_daily_dir_path = None;
         self.active_logs_lease = None;
         self.active_date_str.clear();
-        clear_verified_crash_target(&self.instance_id);
+        if self.observe_panics {
+            clear_verified_crash_target(&self.instance_id);
+        }
     }
 
     fn ensure_pinned_daily_dir(
@@ -326,19 +333,20 @@ impl SliceWriter {
         let daily_path = storage.root.join("logs").join(date_str);
         let (daily_h, _) =
             pin_child_directory_handle(logs_h, &daily_path, OsStr::new(date_str), true)?;
-        let crash_clone = daily_h
-            .try_clone()
-            .map_err(|e| format!("复制当日日志目录句柄失败：{e}"))?;
-
-        let utc_offset_secs = Local::now().offset().local_minus_utc();
-        update_verified_crash_target(
-            self.process_role,
-            self.pid,
-            &self.instance_id,
-            crash_clone,
-            &daily_path,
-            utc_offset_secs,
-        );
+        if self.observe_panics {
+            if let Ok(crash_clone) = daily_h.try_clone() {
+                update_verified_crash_target(
+                    self.process_role,
+                    self.pid,
+                    &self.instance_id,
+                    crash_clone,
+                    &daily_path,
+                    Local::now().offset().local_minus_utc(),
+                );
+            } else {
+                clear_verified_crash_target(&self.instance_id);
+            }
+        }
 
         self.active_date_str = date_str.to_owned();
         self.active_logs_lease = Some(logs_lease);
@@ -371,13 +379,17 @@ impl SliceWriter {
             &mut self.primary_stream
         };
 
+        let daily_h = self
+            .active_daily_dir_handle
+            .as_ref()
+            .ok_or_else(|| "当日日志目录租约无效。".to_owned())?;
         let mut opened: Option<(File, FileIdentity, PathBuf)> = None;
         for _attempt in 0..1024 {
             let seq = stream.next_seq;
             stream.next_seq = stream.next_seq.saturating_add(1);
             let file_name = format!("{}-{}.{seq}.jsonl", stream.role_prefix, self.pid);
             let target = verified_dir.join(&file_name);
-            match open_exclusive_slice_file(&target) {
+            match open_exclusive_slice_file(daily_h, &target, OsStr::new(&file_name)) {
                 Ok((f, id)) => {
                     opened = Some((f, id, target));
                     break;
@@ -401,18 +413,12 @@ impl Drop for SliceWriter {
     }
 }
 
-fn open_exclusive_slice_file(target: &Path) -> std::io::Result<(File, FileIdentity)> {
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        // `GENERIC_WRITE` (via `.write(true)`) + `FILE_SHARE_READ` (`1`), omitting `FILE_SHARE_WRITE`
-        // and `FILE_SHARE_DELETE` so `FlushFileBuffers` succeeds, live readers (`File::open`) succeed,
-        // and no external actor or cleanup worker can overwrite or delete an active slice!
-        opts.share_mode(0x0001);
-    }
-    let file = opts.open(target)?;
+fn open_exclusive_slice_file(
+    parent: &File,
+    target: &Path,
+    leaf: &OsStr,
+) -> std::io::Result<(File, FileIdentity)> {
+    let file = create_read_shared_file_in_pinned_dir(parent, target, leaf)?;
     let meta = file.metadata()?;
     if is_reparse_or_symlink(&meta) || !meta.is_file() {
         return Err(std::io::Error::new(

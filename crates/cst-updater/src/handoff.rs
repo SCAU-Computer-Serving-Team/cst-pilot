@@ -244,6 +244,16 @@ fn copy_updater(
 
 /// Production updater entry. Trust comes exclusively from its compiled release key.
 pub fn run_request(root: &Path, id: &str, key: ReleaseKey) -> Result<ApplyOutcome, String> {
+    run_request_with_overrides(root, id, key, None, None)
+}
+
+pub fn run_request_with_overrides(
+    root: &Path,
+    id: &str,
+    key: ReleaseKey,
+    data_dir: Option<PathBuf>,
+    log_filter: Option<String>,
+) -> Result<ApplyOutcome, String> {
     if uuid::Uuid::parse_str(id)
         .map(|v| v.to_string())
         .ok()
@@ -291,8 +301,8 @@ pub fn run_request(root: &Path, id: &str, key: ReleaseKey) -> Result<ApplyOutcom
     process::wait_for_parents(&request.parents, Duration::from_secs(60), &cancel)?;
     let host = ConfiguredNativeHost {
         ui: request.ui,
-        data_dir: request.data_dir.clone(),
-        log_filter: request.log_filter.clone(),
+        data_dir: data_dir.or(request.data_dir),
+        log_filter: log_filter.or(request.log_filter),
     };
     let outcome = match applier.recover()? {
         Recovery::CompletedCleanup => ApplyOutcome::Updated {

@@ -25,18 +25,35 @@ export type WebLogPayload = {
 const WEB_LOG_ENDPOINT = "/api/logs/web";
 const MAX_WEB_LOG_BODY_BYTES = 8000;
 
+// Without the Unicode flag this would also match the two halves of valid emoji.
+function boundedText(value: string, limit: number): string {
+	return value.slice(0, limit).replace(/[\uD800-\uDFFF]/gu, "\uFFFD");
+}
+
 function encodeBoundedBody(payload: WebLogPayload, msg: string): string {
 	const encoder = new TextEncoder();
+	const sessionId = /^[A-Za-z0-9_-]{1,64}$/.test(payload.sessionId ?? "") ? payload.sessionId : undefined;
+	const attrs = payload.attributes;
 	for (const budget of [1024, 512, 256, 128]) {
 		const candidate: WebLogPayload = {
-			...payload,
-			message: msg.slice(0, budget),
+			level: payload.level,
+			eventName: payload.eventName,
+			sessionId,
+			message: boundedText(msg, budget),
+			attributes: attrs
+				? {
+						...attrs,
+						workerState: attrs.workerState === undefined ? undefined : boundedText(attrs.workerState, 64),
+						routePath: attrs.routePath === undefined ? undefined : boundedText(attrs.routePath, 512),
+						sourceUrl: attrs.sourceUrl === undefined ? undefined : boundedText(attrs.sourceUrl, 512),
+					}
+				: undefined,
 			error: payload.error
 				? {
-						...payload.error,
-						errorKind: payload.error.errorKind.slice(0, 128),
-						errorCode: payload.error.errorCode?.slice(0, 64),
-						errorMessage: payload.error.errorMessage.slice(0, budget),
+						errorKind: boundedText(payload.error.errorKind, 128),
+						errorCode:
+							payload.error.errorCode === undefined ? undefined : boundedText(payload.error.errorCode, 64),
+						errorMessage: boundedText(payload.error.errorMessage, budget),
 					}
 				: undefined,
 		};
@@ -48,8 +65,8 @@ function encodeBoundedBody(payload: WebLogPayload, msg: string): string {
 	return JSON.stringify({
 		level: payload.level,
 		eventName: payload.eventName,
-		message: msg.slice(0, 64),
-		sessionId: payload.sessionId,
+		message: boundedText(msg, 64),
+		sessionId,
 	});
 }
 
@@ -107,7 +124,12 @@ export function attachWebLogReporter(target: EventTarget, customRequest?: typeof
 	const onRejection = (event: Event) => {
 		const rej = event as PromiseRejectionEvent;
 		const reason = rej.reason;
-		const detail = reason instanceof Error ? reason.message : String(reason ?? "未处理的 Promise 拒绝");
+		let detail = "未处理的 Promise 拒绝";
+		try {
+			if (reason != null) detail = reason instanceof Error ? reason.message : String(reason);
+		} catch {
+			// 某些拒绝值无法转换成字符串，保留固定消息。
+		}
 		reportWebLog(
 			{
 				level: "error",

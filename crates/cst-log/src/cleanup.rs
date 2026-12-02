@@ -4,10 +4,14 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use chrono::NaiveDate;
+#[cfg(windows)]
+use cst_os::fs_safe::{inspect_file_in_pinned_dir, remove_entry_in_pinned_dir};
+#[cfg(not(windows))]
+use cst_os::try_open_read_in_pinned_dir;
 use cst_os::{
     DirectoryLease, FileIdentity, KitLayout, Storage, is_reparse_or_symlink, link_count,
     pin_child_directory_handle, pin_directory_handle, strip_windows_verbatim_prefix,
-    try_open_read_in_pinned_dir, try_pin_child_directory_handle,
+    try_pin_child_directory_handle,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,11 +152,10 @@ pub(crate) fn pin_verified_data_and_logs(
             None => return Ok(None),
         };
 
-    // Build `Storage` while `ancestor_handles` + `data_dir_handle` + `logs_dir_handle` are all pinned!
     let storage = Storage::new(&cur_path)?;
-    // Drop ancestors above `data_dir` so only `[data_dir, data_dir/logs]` remain pinned in the lease.
-    drop(ancestor_handles);
-    let lease = DirectoryLease::from_handles(vec![data_dir_handle, logs_dir_handle]);
+    // Keep the full chain pinned while cleanup enumerates directories by path.
+    ancestor_handles.extend([data_dir_handle, logs_dir_handle]);
+    let lease = DirectoryLease::from_handles(ancestor_handles);
     Ok(Some((storage, lease)))
 }
 
@@ -198,10 +201,11 @@ fn try_acquire_cleanup_lock(logs_dir: &Path) -> Option<File> {
         use std::os::windows::fs::OpenOptionsExt;
         // Exclusive `share_mode(0)` so concurrent processes sharing the same `data_dir`
         // skip duplicate cleanup passes immediately without blocking!
-        opts.share_mode(0);
+        opts.share_mode(0).custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
     }
     let f = opts.open(&lock_path).ok()?;
-    if link_count(&f).unwrap_or(2) != 1 {
+    let meta = f.metadata().ok()?;
+    if !meta.is_file() || is_reparse_or_symlink(&meta) || link_count(&f).unwrap_or(2) != 1 {
         return None;
     }
     Some(f)
@@ -271,20 +275,10 @@ pub(crate) fn run_cleanup_with_context(
                 continue;
             }
             let fpath = date_path.join(fname);
-            let Ok(Some((opened_file, file_id, size))) =
-                try_open_read_in_pinned_dir(&date_dir_h, &fpath, &fname_os)
+            let Some((file_id, size, modified)) = inspect_slice(&date_dir_h, &fpath, &fname_os)
             else {
                 continue;
             };
-            if link_count(&opened_file).unwrap_or(2) != 1 {
-                continue;
-            }
-            let modified = opened_file
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .unwrap_or(SystemTime::UNIX_EPOCH);
-            drop(opened_file);
             candidates.push(CandidateSlice {
                 date: dir_date,
                 date_name: dir_name_str.to_owned(),
@@ -306,7 +300,9 @@ pub(crate) fn run_cleanup_with_context(
             || protected_paths.contains(&item.full_path.as_path())
     };
 
-    let mut total_bytes: u64 = candidates.iter().map(|c| c.size).sum();
+    let mut total_bytes = candidates
+        .iter()
+        .fold(0u64, |sum, c| sum.saturating_add(c.size));
     let mut removed_bytes: u64 = 0;
     let retention_cutoff = i64::from(retention_days);
     let effective_budget = max_total_bytes.saturating_sub(reserved_bytes.min(max_total_bytes / 2));
@@ -355,24 +351,45 @@ pub(crate) fn run_cleanup_with_context(
         if dir_date == today {
             continue;
         }
-        let is_empty = match try_pin_child_directory_handle(
-            logs_dir_handle,
-            &date_path,
-            OsStr::new(&dir_name),
-        ) {
-            Ok(Some((date_h, _))) => {
-                let empty = is_dir_completely_empty(&date_path);
-                drop(date_h);
-                empty
-            }
-            _ => false,
-        };
-        if is_empty {
+        #[cfg(windows)]
+        {
+            let _ = date_path;
+            let _ = remove_entry_in_pinned_dir(logs_dir_handle, OsStr::new(&dir_name), None);
+        }
+        #[cfg(not(windows))]
+        if try_pin_child_directory_handle(logs_dir_handle, &date_path, OsStr::new(&dir_name))
+            .is_ok_and(|entry| entry.is_some())
+            && is_dir_completely_empty(&date_path)
+        {
             let _ = fs::remove_dir(&date_path);
         }
     }
 
     Ok(removed_bytes)
+}
+
+fn inspect_slice(
+    parent: &File,
+    path: &Path,
+    name: &OsStr,
+) -> Option<(FileIdentity, u64, SystemTime)> {
+    #[cfg(windows)]
+    {
+        let _ = path;
+        inspect_file_in_pinned_dir(parent, name).ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let (file, id, size) = try_open_read_in_pinned_dir(parent, path, name).ok()??;
+        if link_count(&file).unwrap_or(2) != 1 {
+            return None;
+        }
+        let modified = file
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        Some((id, size, modified))
+    }
 }
 
 fn try_remove_verified_slice(logs_dir_handle: &File, item: &mut CandidateSlice) -> bool {
@@ -387,22 +404,23 @@ fn try_remove_verified_slice(logs_dir_handle: &File, item: &mut CandidateSlice) 
     else {
         return false;
     };
-    let Ok(Some((opened, current_id, _))) =
-        try_open_read_in_pinned_dir(&date_dir_h, &item.full_path, OsStr::new(&item.file_name))
-    else {
-        return false;
-    };
-    if current_id != expected_id || link_count(&opened).unwrap_or(2) != 1 {
-        return false;
+    #[cfg(windows)]
+    {
+        remove_entry_in_pinned_dir(&date_dir_h, OsStr::new(&item.file_name), Some(&expected_id))
+            .is_ok()
     }
-    // Drop all file handles (`opened`, `current_id`, `expected_id`) before `remove_file` so Windows
-    // share-access allows deleting the closed slice while `date_dir_h` stays pinned!
-    drop(opened);
-    drop(current_id);
-    drop(expected_id);
-    fs::remove_file(&item.full_path).is_ok()
+    #[cfg(not(windows))]
+    {
+        if !inspect_slice(&date_dir_h, &item.full_path, OsStr::new(&item.file_name))
+            .is_some_and(|(id, _, _)| id == expected_id)
+        {
+            return false;
+        }
+        fs::remove_file(&item.full_path).is_ok()
+    }
 }
 
+#[cfg(not(windows))]
 fn is_dir_completely_empty(path: &Path) -> bool {
     let Ok(lmeta) = fs::symlink_metadata(path) else {
         return false;

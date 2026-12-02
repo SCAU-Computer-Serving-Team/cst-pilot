@@ -174,7 +174,10 @@ impl TelemetryService {
         Ok(Some(service))
     }
     pub fn set_collection_hub(&self, hub: Arc<cst_collect::CollectionHub>) {
-        *self.collection_hub.lock().expect("telemetry collection_hub") = Some(hub);
+        *self
+            .collection_hub
+            .lock()
+            .expect("telemetry collection_hub") = Some(hub);
     }
     pub(crate) async fn backend(&self) -> Result<Arc<Backend>, String> {
         self.ready.clone().await
@@ -284,34 +287,34 @@ impl TelemetryService {
             .delivery
             .flush(auth, &self.config.endpoints, self.stop.child_token())
             .await;
-        if let Some(hub) = self
+        let hub = self
             .collection_hub
             .lock()
             .expect("telemetry collection_hub")
-            .clone()
-        {
-            use sha2::Digest as _;
-            let elapsed_ms = flush_started.elapsed().as_millis() as u64;
-            let mut hasher = sha2::Sha256::new();
-            for ep in &self.config.endpoints {
-                hasher.update(ep.url.as_bytes());
-                hasher.update(b"\n");
-            }
-            let digest_hex = format!("{:x}", hasher.finalize());
-            let ep_hash = digest_hex[..12].to_owned();
+            .clone();
+        if let Some(hub) = hub {
             cst_collect::emit_collected!(
                 &hub,
                 cst_collect::EventDomain::Lifecycle,
                 cst_collect::SeverityLevel::Debug,
                 "telemetry.flush_completed",
-                "遥测离线发件箱投递轮次结束" => |d| d
-                    .with_duration_ms(Some(elapsed_ms))
-                    .with_attributes(cst_collect::CollectedPayload::lifecycle(
-                        cst_collect::LifecycleAttributes {
-                            endpoint_hash: Some(ep_hash),
-                            ..Default::default()
-                        },
-                    ))
+                "遥测离线发件箱投递轮次结束" => |d| {
+                    use sha2::Digest as _;
+                    let elapsed_ms = flush_started.elapsed().as_millis() as u64;
+                    let mut hasher = sha2::Sha256::new();
+                    for ep in &self.config.endpoints {
+                        hasher.update(ep.url.as_bytes());
+                        hasher.update(b"\n");
+                    }
+                    let digest_hex = format!("{:x}", hasher.finalize());
+                    d.with_duration_ms(Some(elapsed_ms))
+                        .with_attributes(cst_collect::CollectedPayload::lifecycle(
+                            cst_collect::LifecycleAttributes {
+                                endpoint_hash: Some(digest_hex[..12].to_owned()),
+                                ..Default::default()
+                            },
+                        ))
+                }
             );
         }
     }

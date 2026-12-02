@@ -79,11 +79,8 @@ fn parse_updater_args(args: &[OsString], usage: &str) -> Result<ParsedUpdaterArg
     })
 }
 
-fn load_handoff_log_hints(
-    root: &Path,
-    req_id: &str,
-) -> (Option<PathBuf>, Option<String>) {
-    if uuid::Uuid::parse_str(req_id).is_err() {
+fn load_handoff_log_hints(root: &Path, req_id: &str) -> (Option<PathBuf>, Option<String>) {
+    if !uuid::Uuid::parse_str(req_id).is_ok_and(|id| id.to_string() == req_id) {
         return (None, None);
     }
     let Ok(storage) = cst_os::Storage::new(root) else {
@@ -101,6 +98,9 @@ fn load_handoff_log_hints(
     let Ok(req) = serde_json::from_value::<cst_os::HandoffRequest>(val) else {
         return (None, None);
     };
+    if req.v != 1 || req.id != req_id {
+        return (None, None);
+    }
     (req.data_dir, req.log_filter)
 }
 
@@ -142,8 +142,8 @@ fn run(args: &[OsString]) -> Result<(), String> {
         UpdaterMode::Request(req_id) => load_handoff_log_hints(&parsed.root, req_id),
         UpdaterMode::Recover => (None, None),
     };
-    let effective_data_dir = parsed.data_dir.or(hint_data_dir);
-    let effective_filter = parsed.log_filter.or(hint_filter);
+    let effective_data_dir = parsed.data_dir.clone().or(hint_data_dir);
+    let effective_filter = parsed.log_filter.clone().or(hint_filter);
 
     let resolved_layout = match effective_data_dir {
         Some(custom_data) => cst_os::KitLayout::with_data_dir(&parsed.root, custom_data).ok(),
@@ -222,9 +222,14 @@ fn run(args: &[OsString]) -> Result<(), String> {
         UpdaterMode::Recover => Applier::new(&parsed.root, key)
             .and_then(|applier| applier.recover())
             .map(StepSuccess::Recovered),
-        UpdaterMode::Request(req_id) => {
-            handoff::run_request(&parsed.root, req_id, key).map(StepSuccess::Applied)
-        }
+        UpdaterMode::Request(req_id) => handoff::run_request_with_overrides(
+            &parsed.root,
+            req_id,
+            key,
+            parsed.data_dir,
+            parsed.log_filter,
+        )
+        .map(StepSuccess::Applied),
     };
 
     if let Some((hub, logger)) = logger_pair {

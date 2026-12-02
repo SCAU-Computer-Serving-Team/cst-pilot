@@ -31,6 +31,7 @@ pub struct BootstrapOptions {
     pub expected_updater_exe: Option<PathBuf>,
     pub spawn_server_if_missing: bool,
     pub server_extra_args: Vec<OsString>,
+    pub updater_recovery_args: Vec<OsString>,
     pub startup_timeout: Duration,
     pub query_token_fn: TokenQueryFn,
     pub current_token_fn: CurrentTokenFn,
@@ -47,6 +48,7 @@ impl Default for BootstrapOptions {
             expected_updater_exe: None,
             spawn_server_if_missing: true,
             server_extra_args: Vec::new(),
+            updater_recovery_args: Vec::new(),
             startup_timeout: Duration::from_secs(10),
             query_token_fn: Arc::new(query_process_token_info),
             current_token_fn: Arc::new(current_process_token_info),
@@ -204,10 +206,8 @@ pub fn recover_pending_update_transaction(
 
     let mut cmd = Command::new(&updater_exe);
     apply_portable_sanitized_env(&mut cmd, &canonical_root)?;
-    cmd.arg("--root")
-        .arg(&canonical_root)
-        .arg("--recover")
-        .current_dir(&canonical_root)
+    configure_recovery_command(&mut cmd, &canonical_root, options);
+    cmd.current_dir(&canonical_root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -248,6 +248,43 @@ pub fn recover_pending_update_transaction(
         ));
     }
     Ok(true)
+}
+
+fn configure_recovery_command(cmd: &mut Command, root: &Path, options: &BootstrapOptions) {
+    cmd.arg("--root")
+        .arg(root)
+        .arg("--recover")
+        .args(&options.updater_recovery_args);
+}
+
+#[cfg(test)]
+#[test]
+fn recovery_command_keeps_log_and_data_overrides_as_separate_arguments() {
+    let root = Path::new("kit with spaces");
+    let options = BootstrapOptions {
+        server_extra_args: vec!["--offline".into()],
+        updater_recovery_args: vec![
+            "--data-dir".into(),
+            "case data".into(),
+            "--log-filter".into(),
+            "warn,cst-kit=debug".into(),
+        ],
+        ..BootstrapOptions::default()
+    };
+    let mut cmd = Command::new("cst-updater.exe");
+    configure_recovery_command(&mut cmd, root, &options);
+    assert_eq!(
+        cmd.get_args().collect::<Vec<_>>(),
+        [
+            "--root",
+            "kit with spaces",
+            "--recover",
+            "--data-dir",
+            "case data",
+            "--log-filter",
+            "warn,cst-kit=debug"
+        ]
+    );
 }
 
 #[derive(Debug, Clone)]
@@ -357,7 +394,11 @@ pub async fn ensure_server_running(
     }
 
     let mut spawned = if options.require_elevation && !self_token.elevated {
-        match spawn_elevated_server_via_uac(&server_exe, &canonical_root, &options.server_extra_args) {
+        match spawn_elevated_server_via_uac(
+            &server_exe,
+            &canonical_root,
+            &options.server_extra_args,
+        ) {
             Ok(h) => {
                 if let Some(hub) = &options.collection_hub {
                     cst_collect::emit_collected!(

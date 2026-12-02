@@ -36,7 +36,7 @@ description: Inspect and filter CST-Pilot structured JSONL runtime logs under da
 - 链路与耗时：`sessionId`、`gatewayRequestId`、`httpRequestId`（当次本机 HTTP 请求跨进程配对号）、`toolCallId`、`durationMs`
 - 载荷与异常：`attributes`、`error`（`{ errorKind, errorCodeNamespace?, errorCode?, errorMessage }`）、`panic`（`{ sourceLocation, threadName, payloadKind? }`）
 
-> **双端请求配对提示**：默认 `CST_LOG=info` 下，`cst-server` 记录常规 API 的 `server.http_completed`，客户端 `client.http_roundtrip` 的 `2xx` 成功响应位于 `debug` 级（非 `2xx` 与网络错误位于 `warn` / `error` 级）。需逐跳比对成功请求耗时时，设置 `CST_LOG=info,cst-client=debug` 或 `--log-filter debug`。
+> **双端请求配对提示**：默认 `CST_LOG=info` 下，`cst-server` 记录常规 API 的 `server.http_completed`，客户端 `client.http_completed` 的 `2xx` 成功响应位于 `debug` 级（非 `2xx` 与网络错误位于 `warn` / `error` 级）。需逐跳比对成功请求耗时时，设置 `CST_LOG=info,cst-client=debug` 或 `--log-filter debug`。
 
 ## 3. 按分级与 `crateName` 排查顺序
 

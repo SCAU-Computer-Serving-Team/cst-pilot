@@ -380,7 +380,9 @@ pub(crate) fn flush_desktop_logger_before_quit(exit_reason: &str, stop_origin: &
                     },
                 ))
         );
-        let _ = obs.logger.flush_and_close(std::time::Duration::from_millis(500));
+        let _ = obs
+            .logger
+            .flush_and_close(std::time::Duration::from_millis(500));
     }
 }
 
@@ -516,6 +518,7 @@ pub fn run_desktop_app_with_options(
         expected_desktop_exe: Some(desktop_exe),
         expected_server_exe: Some(server_exe),
         expected_updater_exe: Some(updater_exe),
+        updater_recovery_args: server_extra_args.clone(),
         server_extra_args,
         collection_hub: Some(hub.clone()),
         ..BootstrapOptions::default()

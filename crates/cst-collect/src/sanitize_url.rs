@@ -100,6 +100,10 @@ const FREE_TEXT_KV_KEYS: &[&str] = &[
     "recoverypassword",
     "password",
     "passwd",
+    "idtoken",
+    "clientsecret",
+    "proxy_authorization",
+    "x_api_key",
 ];
 
 const API_KEY_PREFIXES: &[&str] = &[
@@ -184,6 +188,10 @@ fn strip_url_userinfo(prefix: &str) -> String {
 /// (`ticket`, `token`, `code`, `key`, etc., including uppercase and percent-encoded variants),
 /// while keeping paths and non-sensitive query parameters intact for local diagnostics.
 pub fn sanitize_url_or_path(raw: &str) -> String {
+    sanitize_url_or_path_inner(raw, 0)
+}
+
+fn sanitize_url_or_path_inner(raw: &str, depth: usize) -> String {
     let without_fragment = match raw.find('#') {
         Some(idx) => &raw[..idx],
         None => raw,
@@ -216,9 +224,13 @@ pub fn sanitize_url_or_path(raw: &str) -> String {
             if contains_bitlocker_recovery_password(v) {
                 continue;
             }
-            kept_pairs.push(format!("{k}={}", redact_hard_credentials(v)));
+            kept_pairs.push(format!(
+                "{}={}",
+                redact_without_urls(k),
+                redact_hard_credentials_inner(v, depth + 1),
+            ));
         } else {
-            kept_pairs.push(k.to_owned());
+            kept_pairs.push(redact_without_urls(k));
         }
     }
 
@@ -301,29 +313,28 @@ pub fn mask_bitlocker_recovery_passwords(text: &str) -> String {
     out
 }
 
-fn sanitize_embedded_urls(input: &str) -> String {
-    if !input.contains("http://") && !input.contains("https://") {
-        return input.to_owned();
-    }
+fn sanitize_embedded_urls(input: &str, depth: usize) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
-    while let Some(pos) = rest
-        .find("http://")
-        .into_iter()
-        .chain(rest.find("https://"))
-        .min()
-    {
+    while let Some(pos) = find_ascii_case_insensitive(rest, "http", 0) {
+        let suffix = &rest.as_bytes()[pos + 4..];
+        if !suffix.starts_with(b"://")
+            && !suffix.starts_with(b"s://")
+            && !suffix.starts_with(b"S://")
+        {
+            out.push_str(&rest[..pos + 4]);
+            rest = &rest[pos + 4..];
+            continue;
+        }
         out.push_str(&rest[..pos]);
         let after = &rest[pos..];
         let url_len = after
             .bytes()
             .take_while(|b| {
-                !b.is_ascii_whitespace()
-                    && !matches!(b, b'"' | b'\'' | b')' | b']' | b'>' | b',' | b';' | b'}')
+                !b.is_ascii_whitespace() && !matches!(b, b'"' | b'\'' | b')' | b'>' | b',' | b'}')
             })
             .count();
-        let raw_url = &after[..url_len];
-        out.push_str(&sanitize_url_or_path(raw_url));
+        out.push_str(&sanitize_url_or_path_inner(&after[..url_len], depth));
         rest = &after[url_len..];
     }
     out.push_str(rest);
@@ -342,16 +353,18 @@ fn find_ascii_case_insensitive(haystack: &str, needle_lower: &str, from: usize) 
 }
 
 fn redact_auth_schemes(mut text: String) -> String {
-    for scheme in ["bearer ", "basic "] {
+    for scheme in ["bearer", "basic"] {
         let mut cursor = 0usize;
         while let Some(idx) = find_ascii_case_insensitive(&text, scheme, cursor) {
             if idx > 0 && text.as_bytes()[idx - 1].is_ascii_alphanumeric() {
                 cursor = idx + scheme.len();
                 continue;
             }
-            let mut token_start = idx + scheme.len();
-            while token_start < text.len() && text.as_bytes()[token_start] == b' ' {
-                token_start += 1;
+            let scheme_end = idx + scheme.len();
+            let token_start = skip_ows(&text, scheme_end);
+            if token_start == scheme_end {
+                cursor = scheme_end;
+                continue;
             }
             let rest = &text[token_start..];
             if rest.starts_with("[REDACTED") {
@@ -365,7 +378,7 @@ fn redact_auth_schemes(mut text: String) -> String {
                         || matches!(b, b'-' | b'_' | b'.' | b'=' | b'+' | b'/' | b':')
                 })
                 .count();
-            if token_len >= 4 {
+            if token_len > 0 {
                 text.replace_range(token_start..token_start + token_len, "[REDACTED]");
                 cursor = token_start + "[REDACTED]".len();
             } else {
@@ -376,49 +389,71 @@ fn redact_auth_schemes(mut text: String) -> String {
     text
 }
 
+fn skip_ows(text: &str, start: usize) -> usize {
+    start
+        + text.as_bytes()[start..]
+            .iter()
+            .take_while(|&&b| matches!(b, b' ' | b'\t'))
+            .count()
+}
+
+fn quoted_value_end(rest: &str, quote: u8) -> usize {
+    let mut escaped = false;
+    for (i, b) in rest.bytes().enumerate() {
+        if matches!(b, b'\r' | b'\n') || (!escaped && b == quote) {
+            return i;
+        }
+        escaped = !escaped && b == b'\\';
+    }
+    rest.len()
+}
+
+fn value_after_key(text: &str, key_end: usize) -> Option<(usize, Option<u8>)> {
+    let mut p = skip_ows(text, key_end);
+    if matches!(text.as_bytes().get(p), Some(b'"' | b'\'')) {
+        p = skip_ows(text, p + 1);
+    }
+    if !matches!(text.as_bytes().get(p), Some(b':' | b'=')) {
+        return None;
+    }
+    p = skip_ows(text, p + 1);
+    match text.as_bytes().get(p) {
+        Some(&quote @ (b'"' | b'\'')) => Some((p + 1, Some(quote))),
+        _ => Some((p, None)),
+    }
+}
+
 fn redact_cookie_headers(mut text: String) -> String {
     for header in ["set-cookie", "cookie"] {
         let mut cursor = 0usize;
         while let Some(idx) = find_ascii_case_insensitive(&text, header, cursor) {
+            cursor = idx + header.len();
             if idx > 0 && text.as_bytes()[idx - 1].is_ascii_alphanumeric() {
-                cursor = idx + header.len();
                 continue;
             }
-            let mut p = idx + header.len();
-            while p < text.len() && matches!(text.as_bytes()[p], b' ' | b'"' | b'\'') {
-                p += 1;
-            }
-            if p >= text.len() || !matches!(text.as_bytes()[p], b':' | b'=') {
-                cursor = idx + header.len();
+            let Some((p, quote)) = value_after_key(&text, cursor) else {
                 continue;
-            }
-            p += 1;
-            while p < text.len() && matches!(text.as_bytes()[p], b' ' | b'"' | b'\'') {
-                p += 1;
-            }
+            };
             let rest = &text[p..];
-            if rest.starts_with("[REDACTED") {
-                cursor = p + "[REDACTED".len();
-                continue;
-            }
-            let rb = rest.as_bytes();
-            let mut val_len = 0usize;
-            while val_len < rb.len() {
-                let b = rb[val_len];
-                if matches!(b, b'\r' | b'\n' | b'"' | b'\'' | b'}') {
-                    break;
-                }
-                if b == b' ' && val_len > 0 && !matches!(rb[val_len - 1], b';' | b',') {
-                    break;
-                }
-                val_len += 1;
-            }
+            let val_len = if let Some(quote) = quote {
+                quoted_value_end(rest, quote)
+            } else {
+                let mut after_separator = false;
+                rest.bytes()
+                    .take_while(|&b| match b {
+                        b'\r' | b'\n' | b'"' | b'\'' | b'}' => false,
+                        b' ' | b'\t' => after_separator,
+                        _ => {
+                            after_separator = matches!(b, b';' | b',');
+                            true
+                        }
+                    })
+                    .count()
+            };
             let trimmed_len = rest[..val_len].trim_end().len();
             if trimmed_len > 0 {
                 text.replace_range(p..p + trimmed_len, "[REDACTED]");
                 cursor = p + "[REDACTED]".len();
-            } else {
-                cursor = p;
             }
         }
     }
@@ -429,45 +464,37 @@ fn redact_sensitive_kv_assignments(mut text: String) -> String {
     for key in FREE_TEXT_KV_KEYS {
         let mut cursor = 0usize;
         while let Some(idx) = find_ascii_case_insensitive(&text, key, cursor) {
+            cursor = idx + key.len();
             if idx > 0 {
                 let prev = text.as_bytes()[idx - 1];
                 if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'-' {
-                    cursor = idx + key.len();
                     continue;
                 }
             }
-            let mut p = idx + key.len();
-            while p < text.len() && matches!(text.as_bytes()[p], b' ' | b'"' | b'\'') {
-                p += 1;
-            }
-            if p >= text.len() || !matches!(text.as_bytes()[p], b':' | b'=') {
-                cursor = idx + key.len();
+            let Some((p, quote)) = value_after_key(&text, cursor) else {
                 continue;
-            }
-            p += 1;
-            while p < text.len() && matches!(text.as_bytes()[p], b' ' | b'"' | b'\'') {
-                p += 1;
-            }
+            };
             let rest = &text[p..];
-            if rest.starts_with("[REDACTED") {
+            if quote.is_none() && rest.starts_with("[REDACTED") {
                 cursor = p + "[REDACTED".len();
                 continue;
             }
-            let val_len = rest
-                .bytes()
-                .take_while(|b| {
-                    !b.is_ascii_whitespace()
-                        && !matches!(
-                            b,
-                            b'&' | b'"' | b'\'' | b'#' | b',' | b';' | b')' | b']' | b'}'
-                        )
-                })
-                .count();
+            let val_len = if let Some(quote) = quote {
+                quoted_value_end(rest, quote)
+            } else {
+                rest.bytes()
+                    .take_while(|b| {
+                        !b.is_ascii_whitespace()
+                            && !matches!(
+                                b,
+                                b'&' | b'"' | b'\'' | b'#' | b',' | b';' | b')' | b']' | b'}'
+                            )
+                    })
+                    .count()
+            };
             if val_len > 0 {
                 text.replace_range(p..p + val_len, "[REDACTED]");
                 cursor = p + "[REDACTED]".len();
-            } else {
-                cursor = p;
             }
         }
     }
@@ -510,15 +537,25 @@ fn redact_api_key_prefixes(mut text: String) -> String {
 /// URL `?ticket=`/userinfo, and 48-digit BitLocker recovery passwords) across multiple occurrences
 /// while keeping local file paths, commands, scopes, search queries, and error descriptions intact.
 pub fn redact_hard_credentials(raw: &str) -> String {
+    redact_hard_credentials_inner(raw, 0)
+}
+
+fn redact_hard_credentials_inner(raw: &str, depth: usize) -> String {
     if raw.is_empty() {
         return String::new();
     }
-    let step1 = mask_bitlocker_recovery_passwords(raw);
-    let step2 = sanitize_embedded_urls(&step1);
-    let step3 = redact_auth_schemes(step2);
-    let step4 = redact_cookie_headers(step3);
-    let step5 = redact_sensitive_kv_assignments(step4);
-    redact_api_key_prefixes(step5)
+    if depth > 8 {
+        return "[REDACTED]".to_owned();
+    }
+    redact_without_urls(&sanitize_embedded_urls(raw, depth))
+}
+
+fn redact_without_urls(raw: &str) -> String {
+    let text = mask_bitlocker_recovery_passwords(raw);
+    let text = redact_auth_schemes(text);
+    let text = redact_cookie_headers(text);
+    let text = redact_sensitive_kv_assignments(text);
+    redact_api_key_prefixes(text)
 }
 
 /// Recursively redacts hard credentials from structured JSON attributes/details in place.
@@ -542,6 +579,7 @@ fn redact_json_hard_credentials_inner(value: &mut Value, depth: usize) {
             }
         }
         Value::Object(map) => {
+            map.retain(|key, _| redact_hard_credentials(key) == *key);
             for (k, v) in map.iter_mut() {
                 if is_sensitive_object_key(k) {
                     *v = Value::String("[REDACTED]".into());
@@ -589,6 +627,7 @@ fn sanitize_json_value(tool_name: &str, value: &Value, depth: usize) -> Value {
             let mut out = Map::with_capacity(map.len());
             for (k, v) in map.iter().take(32) {
                 if is_sensitive_object_key(k)
+                    || redact_hard_credentials(k) != *k
                     || (tool_name == "bitlocker" && k.eq_ignore_ascii_case("recoveryPassword"))
                 {
                     continue;

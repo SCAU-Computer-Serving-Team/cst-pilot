@@ -530,10 +530,19 @@ pub fn pin_directory_handle(path: &Path) -> Result<(File, FileIdentity), String>
 }
 
 #[cfg(windows)]
+enum RelativeOpen {
+    Read,
+    Directory { create: bool },
+    CreateReadSharedFile,
+    Metadata,
+    Delete { directory: bool },
+}
+
+#[cfg(windows)]
 fn nt_open_relative_no_reparse(
     parent_dir: &File,
     child_name: &std::ffi::OsStr,
-    is_dir: bool,
+    mode: RelativeOpen,
 ) -> io::Result<File> {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
@@ -614,33 +623,52 @@ fn nt_open_relative_no_reparse(
     };
     let mut handle: *mut core::ffi::c_void = core::ptr::null_mut();
 
-    // SYNCHRONIZE = 0x0010_0000, FILE_OPEN = 1, FILE_OPEN_REPARSE_POINT = 0x0020_0000,
-    // FILE_SYNCHRONOUS_IO_NONALERT = 0x0000_0020
-    let (desired_access, share_access, create_options) = if is_dir {
-        (
-            0x0001 | 0x0080 | 0x0010_0000,
-            0x0001 | 0x0002,
-            0x0000_0001 | 0x0020_0000 | 0x0000_0020,
-        )
-    } else {
-        (
-            0x8000_0000 | 0x0010_0000,
-            0x0001,
-            0x0000_0040 | 0x0020_0000 | 0x0000_0020,
-        )
+    const FILE_OPEN: u32 = 1;
+    const FILE_CREATE: u32 = 2;
+    const FILE_OPEN_IF: u32 = 3;
+    const DIRECTORY: u32 = 0x0000_0001;
+    const NON_DIRECTORY: u32 = 0x0000_0040;
+    const SYNCHRONOUS_NO_REPARSE: u32 = 0x0020_0000 | 0x0000_0020;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const READ_ATTRIBUTES: u32 = 0x0080;
+    const SHARE_READ: u32 = 1;
+    const SHARE_READ_WRITE: u32 = 3;
+    const SHARE_ALL: u32 = 7;
+    let (access, share, disposition, kind) = match mode {
+        RelativeOpen::Read => (0x8000_0000, SHARE_READ, FILE_OPEN, NON_DIRECTORY),
+        RelativeOpen::Directory { create } => (
+            0x0001 | READ_ATTRIBUTES,
+            SHARE_READ_WRITE,
+            if create { FILE_OPEN_IF } else { FILE_OPEN },
+            DIRECTORY,
+        ),
+        RelativeOpen::CreateReadSharedFile => (
+            0x4000_0000 | READ_ATTRIBUTES,
+            SHARE_READ,
+            FILE_CREATE,
+            NON_DIRECTORY,
+        ),
+        // Opening only for attributes coexists with a writer that shares only read access.
+        RelativeOpen::Metadata => (READ_ATTRIBUTES, SHARE_ALL, FILE_OPEN, NON_DIRECTORY),
+        RelativeOpen::Delete { directory } => (
+            0x0001_0000 | READ_ATTRIBUTES,
+            SHARE_ALL,
+            FILE_OPEN,
+            if directory { DIRECTORY } else { NON_DIRECTORY },
+        ),
     };
 
     let status = unsafe {
         NtCreateFile(
             &mut handle,
-            desired_access,
+            access | SYNCHRONIZE,
             &mut oa,
             &mut iosb,
             core::ptr::null_mut(),
-            0,
-            share_access,
-            1,
-            create_options,
+            0x0080, // FILE_ATTRIBUTE_NORMAL (ignored for opens)
+            share,
+            disposition,
+            kind | SYNCHRONOUS_NO_REPARSE,
             core::ptr::null_mut(),
             0,
         )
@@ -667,7 +695,11 @@ pub fn try_pin_child_directory_handle(
     #[cfg(windows)]
     {
         let _ = fallback_child_path;
-        let file = match nt_open_relative_no_reparse(parent_dir, child_name, true) {
+        let file = match nt_open_relative_no_reparse(
+            parent_dir,
+            child_name,
+            RelativeOpen::Directory { create: false },
+        ) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err("交付目录包含链接、重解析点或非目录路径。".into()),
@@ -722,19 +754,137 @@ pub fn pin_child_directory_handle(
         let _ = fallback_child_path;
         PathBuf::from(format!("/proc/self/fd/{}", parent_dir.as_raw_fd())).join(child_name)
     };
-    #[cfg(not(target_os = "linux"))]
-    let step_path = {
-        let _ = (parent_dir, child_name);
-        fallback_child_path.to_path_buf()
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let step_path = fallback_child_path.to_path_buf();
+
+    #[cfg(windows)]
+    {
+        let _ = fallback_child_path;
+        let file = nt_open_relative_no_reparse(
+            parent_dir,
+            child_name,
+            RelativeOpen::Directory { create: true },
+        )
+        .map_err(|e| io_error("在锁定父目录创建或打开子目录", e))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| io_error("读取交付目录身份", e))?;
+        if is_reparse_or_symlink(&meta) || !meta.is_dir() {
+            return Err("交付目录包含链接、重解析点或非目录路径。".into());
+        }
+        let id = FileIdentity::from_file(&file)?;
+        Ok((file, id))
+    }
+    #[cfg(not(windows))]
+    {
+        match fs::create_dir(&step_path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(io_error("在锁定父目录创建子目录", e)),
+        }
+        try_pin_child_directory_handle(parent_dir, fallback_child_path, child_name)?
+            .ok_or_else(|| "创建后目标子目录不存在。".to_owned())
+    }
+}
+
+/// Creates a new file relative to a verified parent. On Windows, readers can open
+/// it while writes, renames and deletes by other handles are denied.
+pub fn create_read_shared_file_in_pinned_dir(
+    parent_dir: &File,
+    fallback_path: &Path,
+    file_name: &std::ffi::OsStr,
+) -> io::Result<File> {
+    #[cfg(windows)]
+    {
+        let _ = fallback_path;
+        nt_open_relative_no_reparse(parent_dir, file_name, RelativeOpen::CreateReadSharedFile)
+    }
+    #[cfg(not(windows))]
+    {
+        #[cfg(target_os = "linux")]
+        let path = {
+            use std::os::fd::AsRawFd;
+            let _ = fallback_path;
+            PathBuf::from(format!("/proc/self/fd/{}", parent_dir.as_raw_fd())).join(file_name)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let path = {
+            let _ = (parent_dir, file_name);
+            fallback_path.to_path_buf()
+        };
+        OpenOptions::new().write(true).create_new(true).open(path)
+    }
+}
+
+/// Reads file identity and length without taking data-read access or blocking a writer.
+#[cfg(windows)]
+pub fn inspect_file_in_pinned_dir(
+    parent_dir: &File,
+    file_name: &std::ffi::OsStr,
+) -> io::Result<(FileIdentity, u64, std::time::SystemTime)> {
+    let file = nt_open_relative_no_reparse(parent_dir, file_name, RelativeOpen::Metadata)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || is_reparse_or_symlink(&meta) || link_count(&file).unwrap_or(2) != 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsafe file for cleanup",
+        ));
+    }
+    Ok((
+        FileIdentity::from_file(&file).map_err(io::Error::other)?,
+        meta.len(),
+        meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+    ))
+}
+
+/// Requests deletion by the same verified handle. An active log writer's share mode
+/// denies the open, and the filesystem rejects a directory that has become nonempty.
+#[cfg(windows)]
+pub fn remove_entry_in_pinned_dir(
+    parent_dir: &File,
+    name: &std::ffi::OsStr,
+    expected_file: Option<&FileIdentity>,
+) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        Storage::FileSystem::{
+            FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
+        },
     };
 
-    match fs::create_dir(&step_path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(io_error("在锁定父目录创建子目录", e)),
+    let directory = expected_file.is_none();
+    let entry = nt_open_relative_no_reparse(parent_dir, name, RelativeOpen::Delete { directory })?;
+    let meta = entry.metadata()?;
+    if is_reparse_or_symlink(&meta)
+        || meta.is_dir() != directory
+        || (expected_file.is_some() && (!meta.is_file() || link_count(&entry).unwrap_or(2) != 1))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unsafe entry for cleanup",
+        ));
     }
-    try_pin_child_directory_handle(parent_dir, fallback_child_path, child_name)?
-        .ok_or_else(|| "创建后目标子目录不存在。".to_owned())
+    if let Some(expected) = expected_file
+        && FileIdentity::from_file(&entry).map_err(io::Error::other)? != *expected
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "entry identity changed",
+        ));
+    }
+
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // The live handle owns DELETE access and still refers to the verified entry.
+    unsafe {
+        SetFileInformationByHandle(
+            HANDLE(entry.as_raw_handle()),
+            FileDispositionInfo,
+            (&raw const info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    }
+    .map_err(|e| io::Error::from_raw_os_error(e.code().0))
 }
 
 pub fn try_open_read_in_pinned_dir(
@@ -744,7 +894,7 @@ pub fn try_open_read_in_pinned_dir(
 ) -> Result<Option<(File, FileIdentity, u64)>, String> {
     #[cfg(windows)]
     {
-        let file = match nt_open_relative_no_reparse(parent_dir, file_name, false) {
+        let file = match nt_open_relative_no_reparse(parent_dir, file_name, RelativeOpen::Read) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err("目标路径包含链接、重解析点或非普通文件。".into()),

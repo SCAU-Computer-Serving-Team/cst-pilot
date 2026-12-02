@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -72,6 +72,7 @@ struct AsyncQueueState {
     read_only_fallback: bool,
     had_io_error: bool,
     shutdown_worker: bool,
+    dropped_records: u64,
 }
 
 struct AsyncBackend {
@@ -82,8 +83,6 @@ struct AsyncBackend {
     queued_records: AtomicUsize,
     queued_bytes_atomic: AtomicUsize,
     accepting: AtomicBool,
-    congested: AtomicBool,
-    dropped_records: AtomicU64,
 }
 
 struct AsyncWorkerLifetime {
@@ -104,9 +103,23 @@ impl Drop for AsyncWorkerLifetime {
     }
 }
 
+struct SyncBackend {
+    accepting: bool,
+    writer: SliceWriter,
+}
+
 enum BackendKind {
     Async(Arc<AsyncBackend>),
-    Sync(Box<Mutex<SliceWriter>>),
+    Sync(Box<Mutex<SyncBackend>>),
+}
+
+impl BackendKind {
+    fn sync(writer: SliceWriter) -> Self {
+        Self::Sync(Box::new(Mutex::new(SyncBackend {
+            accepting: true,
+            writer,
+        })))
+    }
 }
 
 struct LoggerCore {
@@ -124,8 +137,10 @@ impl LoggerCore {
     }
 
     fn date_from_timestamp(ts: &str) -> String {
-        if ts.len() >= 10 && crate::cleanup::parse_date_dir_name(&ts[..10]).is_some() {
-            ts[..10].to_owned()
+        if let Some(date) = ts.get(..10)
+            && crate::cleanup::parse_date_dir_name(date).is_some()
+        {
+            date.to_owned()
         } else {
             Local::now().format("%Y-%m-%d").to_string()
         }
@@ -137,10 +152,15 @@ impl LoggerCore {
         let local_date = Self::date_from_timestamp(&record.timestamp);
 
         match &self.backend {
-            BackendKind::Sync(writer_lock) => {
-                let line = project_jsonl_line(record);
-                if let Ok(mut writer) = writer_lock.lock() {
-                    writer.write_projected_line(origin, &local_date, &line);
+            BackendKind::Sync(backend) => {
+                if let Ok(mut sync) = backend.lock()
+                    && sync.accepting
+                {
+                    sync.writer.write_projected_line(
+                        origin,
+                        &local_date,
+                        &project_jsonl_line(record),
+                    );
                 }
             }
             BackendKind::Async(async_backend) => {
@@ -150,21 +170,31 @@ impl LoggerCore {
                 // Fast lock-free & serialization-free admission check (`P1-02`):
                 // reject congested traffic BEFORE paying JSON encoding cost!
                 let high_water_records = (MAX_QUEUE_RECORDS * 3) / 4;
-                let high_water_bytes = (async_backend.max_queue_bytes * 3) / 4;
-                let approx_len = async_backend.queued_records.load(Ordering::Relaxed);
-                let approx_bytes = async_backend.queued_bytes_atomic.load(Ordering::Relaxed);
-                if (approx_len >= high_water_records || approx_bytes >= high_water_bytes)
-                    && matches!(level, SeverityLevel::Debug | SeverityLevel::Info)
-                {
-                    async_backend.congested.store(true, Ordering::Relaxed);
-                    async_backend.dropped_records.fetch_add(1, Ordering::Relaxed);
-                    return;
-                }
-                if approx_len >= MAX_QUEUE_RECORDS || approx_bytes >= async_backend.max_queue_bytes
-                {
-                    async_backend.congested.store(true, Ordering::Relaxed);
-                    async_backend.dropped_records.fetch_add(1, Ordering::Relaxed);
-                    return;
+                let high_water_bytes =
+                    async_backend.max_queue_bytes - async_backend.max_queue_bytes.div_ceil(4);
+                let at_limit = |len: usize, bytes: usize| {
+                    len >= MAX_QUEUE_RECORDS
+                        || bytes >= async_backend.max_queue_bytes
+                        || ((len >= high_water_records || bytes >= high_water_bytes)
+                            && matches!(level, SeverityLevel::Debug | SeverityLevel::Info))
+                };
+                if at_limit(
+                    async_backend.queued_records.load(Ordering::Relaxed),
+                    async_backend.queued_bytes_atomic.load(Ordering::Relaxed),
+                ) {
+                    // Recheck under the queue lock: a stale high-water sample must not
+                    // add a drop after the worker has drained the last batch.
+                    let mut guard = async_backend
+                        .state
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    if !async_backend.accepting.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if at_limit(guard.items.len(), guard.queued_bytes) {
+                        guard.dropped_records = guard.dropped_records.saturating_add(1);
+                        return;
+                    }
                 }
 
                 let line = project_jsonl_line(record);
@@ -175,18 +205,10 @@ impl LoggerCore {
                 if !async_backend.accepting.load(Ordering::Relaxed) {
                     return;
                 }
-                let above_75 = guard.items.len() >= high_water_records
-                    || guard.queued_bytes >= high_water_bytes;
-                if above_75 && matches!(level, SeverityLevel::Debug | SeverityLevel::Info) {
-                    async_backend.congested.store(true, Ordering::Relaxed);
-                    async_backend.dropped_records.fetch_add(1, Ordering::Relaxed);
-                    return;
-                }
-                if guard.items.len() >= MAX_QUEUE_RECORDS
+                if at_limit(guard.items.len(), guard.queued_bytes)
                     || guard.queued_bytes.saturating_add(line.len()) > async_backend.max_queue_bytes
                 {
-                    async_backend.congested.store(true, Ordering::Relaxed);
-                    async_backend.dropped_records.fetch_add(1, Ordering::Relaxed);
+                    guard.dropped_records = guard.dropped_records.saturating_add(1);
                     return;
                 }
                 guard.queued_bytes += line.len();
@@ -209,14 +231,15 @@ impl LoggerCore {
 
     fn flush_and_close_inner(&self, timeout: Duration) -> FlushOutcome {
         match &self.backend {
-            BackendKind::Sync(writer_lock) => {
-                let Ok(mut writer) = writer_lock.lock() else {
+            BackendKind::Sync(backend) => {
+                let Ok(mut sync) = backend.lock() else {
                     return FlushOutcome::IoFailed;
                 };
-                let ok = writer.flush_and_close_all();
-                if writer.is_read_only_fallback() {
+                sync.accepting = false;
+                let ok = sync.writer.flush_and_close_all();
+                if sync.writer.is_read_only_fallback() {
                     FlushOutcome::ReadOnlyFallback
-                } else if !ok || writer.had_io_error() {
+                } else if !ok || sync.writer.had_io_error() {
                     FlushOutcome::IoFailed
                 } else {
                     FlushOutcome::Flushed
@@ -241,13 +264,11 @@ impl LoggerCore {
                         };
                     }
                     let wait_dur = deadline.saturating_duration_since(now);
-                    let (next_guard, wait_res) = match async_backend
-                        .wake_flusher
-                        .wait_timeout(guard, wait_dur)
-                    {
-                        Ok(pair) => pair,
-                        Err(p) => p.into_inner(),
-                    };
+                    let (next_guard, wait_res) =
+                        match async_backend.wake_flusher.wait_timeout(guard, wait_dur) {
+                            Ok(pair) => pair,
+                            Err(p) => p.into_inner(),
+                        };
                     guard = next_guard;
                     if wait_res.timed_out() && guard.flushed_epoch < target_epoch {
                         return FlushOutcome::TimedOut {
@@ -306,7 +327,7 @@ fn try_spawn_async_worker(
             };
             let mut batch: Vec<QueuedItem> = Vec::with_capacity(64);
             loop {
-                let (target_flush_epoch, below_low_water) = {
+                let (target_flush_epoch, dropped) = {
                     let mut guard = match async_backend.state.lock() {
                         Ok(g) => g,
                         Err(p) => p.into_inner(),
@@ -324,7 +345,6 @@ fn try_spawn_async_worker(
                         && guard.items.is_empty()
                         && guard.flushed_epoch == guard.flush_requested_epoch
                     {
-                        let _ = writer.flush_and_close_all();
                         break;
                     }
                     while let Some(item) = guard.items.pop_front() {
@@ -349,7 +369,12 @@ fn try_spawn_async_worker(
                     } else {
                         None
                     };
-                    (flush_epoch, recovered_low)
+                    let dropped = if recovered_low || flush_epoch.is_some() {
+                        std::mem::take(&mut guard.dropped_records)
+                    } else {
+                        0
+                    };
+                    (flush_epoch, dropped)
                 };
 
                 for item in batch.drain(..) {
@@ -358,42 +383,36 @@ fn try_spawn_async_worker(
 
                 // Emit a single backpressure recovery summary ONLY once queue drops back to
                 // low-water (`<= 50%`) or during explicit flush (`P1-02`).
-                if (below_low_water || target_flush_epoch.is_some())
-                    && async_backend.congested.load(Ordering::Relaxed)
-                {
-                    let dropped = async_backend.dropped_records.swap(0, Ordering::AcqRel);
-                    async_backend.congested.store(false, Ordering::Relaxed);
-                    if dropped > 0 {
-                        let now = LoggerCore::local_now_rfc3339();
-                        let date = LoggerCore::date_from_timestamp(&now);
-                        let mut attrs = Map::new();
-                        attrs.insert("droppedRecordCount".to_owned(), Value::from(dropped));
-                        let summary = LogRecord {
-                            timestamp: now,
-                            level: SeverityLevel::Warn,
-                            domain: "lifecycle".to_owned(),
-                            process_name: process_role,
-                            process_id: pid,
-                            process_instance_id: instance_id.clone(),
-                            event_origin: EventOrigin::NativeProcess,
-                            crate_name: "cst-log".to_owned(),
-                            module_path: "cst_log::subscriber".to_owned(),
-                            event_name: "lifecycle.log_backpressure_dropped".to_owned(),
-                            message: format!("日志异步队列恢复低水位，本轮共丢弃 {dropped} 条记录"),
-                            session_id: None,
-                            gateway_request_id: None,
-                            http_request_id: None,
-                            tool_call_id: None,
-                            duration_ms: None,
-                            log_truncated: None,
-                            original_bytes: None,
-                            attributes: Some(attrs),
-                            error: None,
-                            panic: None,
-                        };
-                        let line = project_jsonl_line(summary);
-                        writer.write_projected_line(EventOrigin::NativeProcess, &date, &line);
-                    }
+                if dropped > 0 {
+                    let now = LoggerCore::local_now_rfc3339();
+                    let date = LoggerCore::date_from_timestamp(&now);
+                    let mut attrs = Map::new();
+                    attrs.insert("droppedRecordCount".to_owned(), Value::from(dropped));
+                    let summary = LogRecord {
+                        timestamp: now,
+                        level: SeverityLevel::Warn,
+                        domain: "lifecycle".to_owned(),
+                        process_name: process_role,
+                        process_id: pid,
+                        process_instance_id: instance_id.clone(),
+                        event_origin: EventOrigin::NativeProcess,
+                        crate_name: "cst-log".to_owned(),
+                        module_path: "cst_log::subscriber".to_owned(),
+                        event_name: "lifecycle.log_backpressure_dropped".to_owned(),
+                        message: format!("日志异步队列恢复低水位，本轮共丢弃 {dropped} 条记录"),
+                        session_id: None,
+                        gateway_request_id: None,
+                        http_request_id: None,
+                        tool_call_id: None,
+                        duration_ms: None,
+                        log_truncated: None,
+                        original_bytes: None,
+                        attributes: Some(attrs),
+                        error: None,
+                        panic: None,
+                    };
+                    let line = project_jsonl_line(summary);
+                    writer.write_projected_line(EventOrigin::NativeProcess, &date, &line);
                 }
 
                 if let Some(req_epoch) = target_flush_epoch {
@@ -478,11 +497,12 @@ impl LoggerHandle {
             options.max_total_bytes,
             options.max_slice_bytes,
             sync_mode,
+            options.install_panic_observer,
             ring.clone(),
         );
 
         let (backend, worker_lifetime) = if sync_mode {
-            (BackendKind::Sync(Box::new(Mutex::new(writer))), None)
+            (BackendKind::sync(writer), None)
         } else {
             let initial_ro = writer.is_read_only_fallback();
             let async_backend = Arc::new(AsyncBackend {
@@ -495,6 +515,7 @@ impl LoggerHandle {
                     read_only_fallback: initial_ro,
                     had_io_error: writer.had_io_error(),
                     shutdown_worker: false,
+                    dropped_records: 0,
                 }),
                 wake_worker: Condvar::new(),
                 wake_flusher: Condvar::new(),
@@ -502,8 +523,6 @@ impl LoggerHandle {
                 queued_records: AtomicUsize::new(0),
                 queued_bytes_atomic: AtomicUsize::new(0),
                 accepting: AtomicBool::new(true),
-                congested: AtomicBool::new(false),
-                dropped_records: AtomicU64::new(0),
             });
             match try_spawn_async_worker(
                 async_backend.clone(),
@@ -519,10 +538,7 @@ impl LoggerHandle {
                     (BackendKind::Async(async_backend), Some(lifetime))
                 }
                 // Thread spawn failure degrades gracefully to synchronous `SliceWriter` (`P1-02`).
-                Err(recovered_writer) => (
-                    BackendKind::Sync(Box::new(Mutex::new(*recovered_writer))),
-                    None,
-                ),
+                Err(recovered_writer) => (BackendKind::sync(*recovered_writer), None),
             }
         };
 
@@ -564,8 +580,13 @@ impl LoggerHandle {
 
     /// Re-enables log acceptance if server shutdown was cancelled because an active session was busy.
     pub fn resume_accepting(&self) {
-        if let BackendKind::Async(async_backend) = &self.core.backend {
-            async_backend.accepting.store(true, Ordering::Release);
+        match &self.core.backend {
+            BackendKind::Async(backend) => backend.accepting.store(true, Ordering::Release),
+            BackendKind::Sync(backend) => {
+                if let Ok(mut sync) = backend.lock() {
+                    sync.accepting = true;
+                }
+            }
         }
     }
 
@@ -919,5 +940,76 @@ const fn map_log_level(level: log::Level) -> SeverityLevel {
         log::Level::Info => SeverityLevel::Info,
         log::Level::Warn => SeverityLevel::Warn,
         log::Level::Error => SeverityLevel::Error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::TempKit;
+    use cst_collect::{EventDomain, emit_collected};
+
+    #[test]
+    fn async_flush_accounts_for_each_dropped_record() {
+        let kit = TempKit::new("drop-summary");
+        let layout =
+            cst_os::KitLayout::with_data_dir(&kit.0, kit.0.join("app/disallowed")).unwrap();
+        let mut options = LogOptions::new(ProcessRole::Server, layout);
+        options.max_queue_bytes = 16 * 1024;
+        options.install_panic_observer = false;
+        options.filter_override = Some("info".into());
+        let (hub, logger) = LoggerHandle::init(options);
+        let BackendKind::Async(backend) = &logger.core.backend else {
+            panic!("test requires an async logger");
+        };
+
+        // Model a producer reading stale high-water hints after the consumer drained the queue.
+        backend
+            .queued_records
+            .store(MAX_QUEUE_RECORDS, Ordering::Relaxed);
+        emit_collected!(
+            &hub,
+            EventDomain::Process,
+            SeverityLevel::Info,
+            "process.start",
+            "kept"
+        );
+
+        // Hold the fallback ring to slow the writer and deterministically cause queue pressure.
+        let guard = logger.core.ring.lock().unwrap();
+        let message = "payload".repeat(256);
+        const ATTEMPTS: u64 = 80;
+        for _ in 0..ATTEMPTS {
+            emit_collected!(
+                &hub,
+                EventDomain::Process,
+                SeverityLevel::Info,
+                "process.start",
+                &message
+            );
+        }
+        drop(guard);
+        assert_eq!(
+            logger.flush_and_close(Duration::from_secs(1)),
+            FlushOutcome::ReadOnlyFallback
+        );
+
+        let mut kept = false;
+        let mut delivered = 0;
+        let mut dropped = 0;
+        for line in logger.ring_snapshot() {
+            let record: Value = serde_json::from_str(&line).unwrap();
+            match record["eventName"].as_str().unwrap() {
+                "process.start" if record["message"] == "kept" => kept = true,
+                "process.start" => delivered += 1,
+                "lifecycle.log_backpressure_dropped" => {
+                    dropped += record["attributes"]["droppedRecordCount"].as_u64().unwrap();
+                }
+                other => panic!("unexpected event: {other}"),
+            }
+        }
+        assert!(kept);
+        assert!(dropped > 0);
+        assert_eq!(delivered + dropped, ATTEMPTS);
     }
 }

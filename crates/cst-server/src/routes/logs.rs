@@ -192,6 +192,13 @@ pub async fn handle_logs_route(
         None
     };
 
+    // Body collection and session lookup can outlast the epoch checked at the entry point.
+    let _admission = state
+        .mode
+        .admit_write(caller, None)
+        .await
+        .map_err(crate::auth_guard::AuthGuardError::from)?;
+
     if let Some(logger) = &state.logger {
         let attrs_in = payload.attributes.unwrap_or_default();
         let attrs = LifecycleAttributes {

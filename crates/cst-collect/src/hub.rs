@@ -1,5 +1,5 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU8, AtomicU16, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,9 +15,11 @@ pub trait EventSubscriber: Send + Sync + 'static {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SubscriptionId(u64);
 
+#[derive(Clone)]
 struct SubscriberSlot {
     id: SubscriptionId,
     subscriber: Arc<dyn EventSubscriber>,
+    filter: Option<SubscriptionFilter>,
 }
 
 /// RAII subscription handle that automatically unsubscribes when dropped, avoiding reference cycles.
@@ -49,8 +51,7 @@ pub struct CollectionHub {
     process_id: u32,
     process_instance_id: Arc<str>,
     clock_rfc3339: Arc<dyn Fn() -> String + Send + Sync>,
-    combined_mask: AtomicU16,
-    min_level: AtomicU8,
+    combined_filter: AtomicU32,
     next_subscriber_id: AtomicU64,
     callback_error_count: AtomicU64,
     slots: RwLock<Arc<[SubscriberSlot]>>,
@@ -68,8 +69,7 @@ impl CollectionHub {
             process_id,
             process_instance_id: process_instance_id.into(),
             clock_rfc3339,
-            combined_mask: AtomicU16::new(0),
-            min_level: AtomicU8::new(DISABLED_MIN_LEVEL),
+            combined_filter: AtomicU32::new(u32::from(DISABLED_MIN_LEVEL) << 16),
             next_subscriber_id: AtomicU64::new(1),
             callback_error_count: AtomicU64::new(0),
             slots: RwLock::new(Arc::from([])),
@@ -111,20 +111,12 @@ impl CollectionHub {
     /// Single-nanosecond atomic pre-check before constructing dynamic strings or attribute payloads.
     #[inline]
     pub fn is_enabled(&self, domain: EventDomain, level: SeverityLevel) -> bool {
-        let mask = self.combined_mask.load(Ordering::Acquire);
-        let min_lvl = self.min_level.load(Ordering::Acquire);
-        (mask & domain.bit()) != 0 && level.as_u8() >= min_lvl
+        let filter = self.combined_filter.load(Ordering::Acquire);
+        filter & u32::from(domain.bit()) != 0 && u32::from(level.as_u8()) >= filter >> 16
     }
 
     pub fn subscribe(self: &Arc<Self>, subscriber: Arc<dyn EventSubscriber>) -> SubscriptionGuard {
-        let id = SubscriptionId(self.next_subscriber_id.fetch_add(1, Ordering::Relaxed));
-        {
-            let mut guard = self.slots.write().unwrap_or_else(|e| e.into_inner());
-            let mut next: Vec<SubscriberSlot> = guard.iter().cloned().collect();
-            next.push(SubscriberSlot { id, subscriber });
-            self.recompute_filter_atomics(&next);
-            *guard = Arc::from(next);
-        }
+        let id = self.subscribe_detached(subscriber);
         SubscriptionGuard {
             hub: Arc::downgrade(self),
             id,
@@ -133,10 +125,15 @@ impl CollectionHub {
 
     pub fn subscribe_detached(&self, subscriber: Arc<dyn EventSubscriber>) -> SubscriptionId {
         let id = SubscriptionId(self.next_subscriber_id.fetch_add(1, Ordering::Relaxed));
+        let filter = self.subscriber_filter(&*subscriber);
         let mut guard = self.slots.write().unwrap_or_else(|e| e.into_inner());
-        let mut next: Vec<SubscriberSlot> = guard.iter().cloned().collect();
-        next.push(SubscriberSlot { id, subscriber });
-        self.recompute_filter_atomics(&next);
+        let mut next = guard.to_vec();
+        next.push(SubscriberSlot {
+            id,
+            subscriber,
+            filter,
+        });
+        self.update_combined_filter(&next);
         *guard = Arc::from(next);
         id
     }
@@ -144,47 +141,61 @@ impl CollectionHub {
     pub fn unsubscribe(&self, id: SubscriptionId) -> bool {
         let mut guard = self.slots.write().unwrap_or_else(|e| e.into_inner());
         let before = guard.len();
-        let next: Vec<SubscriberSlot> = guard
-            .iter()
-            .filter(|slot| slot.id != id)
-            .cloned()
-            .collect();
+        let next: Vec<SubscriberSlot> =
+            guard.iter().filter(|slot| slot.id != id).cloned().collect();
         if next.len() == before {
             return false;
         }
-        self.recompute_filter_atomics(&next);
-        *guard = Arc::from(next);
+        self.update_combined_filter(&next);
+        let removed_snapshot = std::mem::replace(&mut *guard, Arc::from(next));
+        drop(guard);
+        // A subscriber can own resources whose destructor reenters the hub.
+        drop(removed_snapshot);
         true
     }
 
+    /// Re-reads subscriber filters outside the registry lock.
     pub fn refresh_filters(&self) {
-        let guard = self.slots.read().unwrap_or_else(|e| e.into_inner());
-        self.recompute_filter_atomics(&guard);
-    }
-
-    fn recompute_filter_atomics(&self, slots: &[SubscriberSlot]) {
-        if slots.is_empty() {
-            self.combined_mask.store(0, Ordering::Release);
-            self.min_level.store(DISABLED_MIN_LEVEL, Ordering::Release);
-            return;
-        }
-        let mut union_mask = DomainMask::NONE;
-        let mut min_lvl = u8::MAX;
-        for slot in slots {
-            let f = slot.subscriber.filter();
-            if !f.domains.is_empty() {
-                union_mask = union_mask.union(f.domains);
-                min_lvl = min_lvl.min(f.min_level.as_u8());
+        loop {
+            let current = self.snapshot();
+            let mut next = current.to_vec();
+            for slot in &mut next {
+                slot.filter = self.subscriber_filter(&*slot.subscriber);
+            }
+            let mut guard = self.slots.write().unwrap_or_else(|e| e.into_inner());
+            if Arc::ptr_eq(&guard, &current) {
+                self.update_combined_filter(&next);
+                *guard = Arc::from(next);
+                return;
             }
         }
-        if union_mask.is_empty() {
-            self.combined_mask.store(0, Ordering::Release);
-            self.min_level.store(DISABLED_MIN_LEVEL, Ordering::Release);
-        } else {
-            self.combined_mask
-                .store(union_mask.bits(), Ordering::Release);
-            self.min_level.store(min_lvl, Ordering::Release);
+    }
+
+    fn snapshot(&self) -> Arc<[SubscriberSlot]> {
+        self.slots.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn subscriber_filter(&self, subscriber: &dyn EventSubscriber) -> Option<SubscriptionFilter> {
+        match catch_unwind(AssertUnwindSafe(|| subscriber.filter())) {
+            Ok(filter) => Some(filter),
+            Err(_) => {
+                self.callback_error_count.fetch_add(1, Ordering::Relaxed);
+                None
+            }
         }
+    }
+
+    fn update_combined_filter(&self, slots: &[SubscriberSlot]) {
+        let mut union_mask = DomainMask::NONE;
+        let mut min_lvl = DISABLED_MIN_LEVEL;
+        for filter in slots.iter().filter_map(|slot| slot.filter) {
+            if !filter.domains.is_empty() {
+                union_mask = union_mask.union(filter.domains);
+                min_lvl = min_lvl.min(filter.min_level.as_u8());
+            }
+        }
+        let combined = u32::from(union_mask.bits()) | (u32::from(min_lvl) << 16);
+        self.combined_filter.store(combined, Ordering::Release);
     }
 
     /// Publishes a pre-built [`CollectedEvent`] outside any lock in registration order.
@@ -192,12 +203,10 @@ impl CollectionHub {
         if !self.is_enabled(event.domain, event.level) {
             return;
         }
-        let snapshot = {
-            let guard = self.slots.read().unwrap_or_else(|e| e.into_inner());
-            Arc::clone(&guard)
-        };
-        for slot in snapshot.iter() {
-            if slot.subscriber.filter().matches(event.domain, event.level)
+        for slot in self.snapshot().iter() {
+            if slot
+                .filter
+                .is_some_and(|filter| filter.matches(event.domain, event.level))
                 && catch_unwind(AssertUnwindSafe(|| {
                     slot.subscriber.on_collected_event(event);
                 }))
@@ -234,15 +243,6 @@ impl CollectionHub {
             error: draft.error,
         };
         self.publish(&event);
-    }
-}
-
-impl Clone for SubscriberSlot {
-    fn clone(&self) -> Self {
-        Self {
-            id: self.id,
-            subscriber: Arc::clone(&self.subscriber),
-        }
     }
 }
 
