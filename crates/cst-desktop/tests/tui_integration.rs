@@ -24,6 +24,7 @@ struct MockTuiBackendState {
     tui_font_size: u16,
     desktop_patches: Vec<Value>,
     tui_patches: Vec<Value>,
+    abort_posts: usize,
 }
 
 struct MockTuiBackend {
@@ -31,6 +32,8 @@ struct MockTuiBackend {
     port: u16,
     token: String,
     state: Arc<Mutex<MockTuiBackendState>>,
+    app_events: tokio::sync::broadcast::Sender<String>,
+    session_events: tokio::sync::broadcast::Sender<String>,
 }
 
 impl MockTuiBackend {
@@ -46,14 +49,21 @@ impl MockTuiBackend {
             tui_font_size: 14,
             desktop_patches: Vec::new(),
             tui_patches: Vec::new(),
+            abort_posts: 0,
         }));
         let state_bg = Arc::clone(&state);
+        let (app_events, _) = tokio::sync::broadcast::channel::<String>(16);
+        let (session_events, _) = tokio::sync::broadcast::channel::<String>(16);
+        let app_events_bg = app_events.clone();
+        let session_events_bg = session_events.clone();
         let port = rt.block_on(async move {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             tokio::spawn(async move {
                 while let Ok((mut stream, _)) = listener.accept().await {
                     let st = Arc::clone(&state_bg);
+                    let app_events = app_events_bg.clone();
+                    let session_events = session_events_bg.clone();
                     tokio::spawn(async move {
                         let mut buf = vec![0u8; 16384];
                         let Ok(n) = stream.read(&mut buf).await else {
@@ -70,20 +80,39 @@ impl MockTuiBackend {
                         let path = parts.next().unwrap_or("/");
                         let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
 
-                        let (status, body) = match (method, path) {
-                            ("GET", "/api/app/events") => {
-                                let _ = stream
-                                    .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                                    .await;
+                        if method == "GET" && (path.starts_with("/api/app/events") || path.starts_with("/api/events/stream")) {
+                            let mut events = if path.starts_with("/api/app/events") { app_events.subscribe() } else { session_events.subscribe() };
+                            if stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: keep-alive\r\n\r\n: connected\n\n").await.is_err() {
                                 return;
                             }
+                            if path.starts_with("/api/events/stream") {
+                                let initial = "id: global:g0:1,s1:ep1:1\nevent: state\ndata: {\"type\":\"stream_ready\",\"subscribedSessions\":[\"s1\"]}\n\n";
+                                let _ = stream.write_all(initial.as_bytes()).await;
+                            }
+                            while let Ok(frame) = events.recv().await {
+                                if stream.write_all(frame.as_bytes()).await.is_err() {
+                                    break;
+                                }
+                            }
+                            return;
+                        }
+                        let (status, body) = match (method, path) {
+                            ("GET", "/api/sessions/s1") => ("200 OK", json!({
+                                "id": "s1", "eventCursor": "ep1:1", "cwd": "E:/test/project",
+                                "running": true, "messages": [], "entries": []
+                            }).to_string()),
+                            ("POST", "/api/sessions/s1/abort") => {
+                                st.lock().unwrap().abort_posts += 1;
+                                ("200 OK", "{}".into())
+                            }
+                            ("PUT", p) if p.starts_with("/api/events/stream/") => ("200 OK", json!({"subscribedSessions":["s1"]}).to_string()),
                             ("GET", "/api/state") => (
                                 "200 OK",
                                 json!({
                                     "version": "0.7.0",
                                     "channelMode": "app_active",
                                     "commands": [],
-                                    "sessions": []
+                                    "sessions": [{"id":"s1", "title":"串流回归", "running":true}]
                                 })
                                 .to_string(),
                             ),
@@ -197,6 +226,8 @@ impl MockTuiBackend {
             port,
             token,
             state,
+            app_events,
+            session_events,
         }
     }
 }
@@ -333,5 +364,76 @@ async fn built_in_tui_switches_seamlessly_preserves_draft_and_reflows_same_frame
             .all(|p| p.get("fontSize").is_none())
     );
 
+    // The same shell consumes the loopback server's real SSE framing.
+    let _ = handle.activate_session(Some("s1".into())).await.unwrap();
+    cx.update_window(win, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("topbar-view-tui-btn", cx);
+        let view = shell.read(cx).tui_view().clone();
+        view.update(cx, |_, cx| {
+            cx.emit(cst_desktop::tui::TuiViewEvent::SessionActivated(Some(
+                "s1".into(),
+            )))
+        });
+        window.render_frame(cx);
+        assert!(window.find("tui-editor-region").visible());
+    })
+    .unwrap();
+
+    let marker = "实时增量测试";
+    let backend_wait = backend.rt.handle().clone();
+    let stream = backend.session_events.clone();
+    let events = backend.app_events.clone();
+    let backend_state = backend.state.clone();
+    let handle_wait = handle.clone();
+    backend_wait.spawn(async move {
+        tokio::time::timeout(std::time::Duration::from_secs(3), async move {
+            while stream.receiver_count() == 0 || events.receiver_count() == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            backend_state.lock().unwrap().tui_font_size = 19;
+            events.send("id: global:g0:2\nevent: state\ndata: {\"type\":\"settings_changed\",\"scope\":\"tui\"}\n\n".to_owned()).unwrap();
+            let delta = json!({"sessionId":"s1","event":{"type":"message_update","message":{
+                "id":"live", "role":"assistant", "content":[{"type":"text","text":marker}]
+            }}});
+            stream.send(format!("id: global:g0:2,s1:ep1:2\nevent: session\ndata: {delta}\n\n")).unwrap();
+            while handle_wait.snapshot().tui_settings.font_size != 19 ||
+                handle_wait.snapshot().loaded_sessions.get("s1").is_none_or(|s| s.streaming_assistant.is_none()) {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }).await.expect("SSE frames did not reach the client");
+    }).await.unwrap();
+
+    cx.executor().run_until_parked();
+    cx.update_window(win, |_, window, cx| {
+        window.render_frame(cx);
+        let tv = shell.read(cx).tui_view().read(cx);
+        assert!(tv.rendered_plain_lines().join("\n").contains(marker));
+        assert!(tv.rendered_plain_lines().join("\n").contains("19px"));
+    })
+    .unwrap();
+    cx.simulate_keystrokes(win, "alt-m escape");
+    assert!(handle.snapshot().loaded_sessions.get("s1").unwrap().running);
+    assert_eq!(backend.state.lock().unwrap().abort_posts, 0);
+
+    cx.update_window(win, |_, window, cx| {
+        let view = shell.read(cx).tui_view().clone();
+        view.update(cx, |view, cx| {
+            gpui::EntityInputHandler::replace_text_in_range(view, None, "/ne", window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(win, "tab");
+    assert_eq!(
+        handle.with_workspace(|ws| ws
+            .draft(&DraftKey::Session("s1".into()))
+            .unwrap()
+            .text
+            .clone()),
+        "/new "
+    );
+
+    handle.stop();
     let _ = fs::remove_dir_all(&kit_root);
 }

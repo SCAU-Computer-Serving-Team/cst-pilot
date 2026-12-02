@@ -10,6 +10,7 @@ pub mod commands;
 pub mod conversation;
 pub mod editor;
 pub mod engine;
+mod layout_cache;
 pub mod markdown;
 pub mod selection;
 pub mod status_bar;
@@ -32,6 +33,7 @@ pub use engine::{
     MIN_TUI_COLS, MIN_TUI_ROWS, TuiAction, TuiEngine, TuiKey, TuiRenderContext, TuiScrollMode,
 };
 pub use markdown::{MarkdownRenderedLine, render_markdown_lines, wrap_plain_text, wrap_spans};
+pub use ratatui::style::{Color as CellColor, Modifier as CellModifier};
 pub use selection::{CellSelection, HitAction, HitRegion, QueueOperation};
 pub use status_bar::{StatusBarData, render_status_bar};
 pub use theme::{ResolvedTuiTheme, Rgb, TuiPalette};

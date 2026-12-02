@@ -13,7 +13,6 @@ use cst_client::bitlocker::{
 
 /// Fixed-capacity byte-by-byte zeroizing recovery password input for TUI BitLocker cards.
 /// Raw bytes never enter Ratatui `Buffer`, logs, `ComposerDraft`, or undo history.
-#[derive(Clone)]
 pub struct TuiSecretBuffer {
     buf: [u8; MAX_BITLOCKER_PASSWORD_BYTES],
     is_hyphen: [bool; MAX_BITLOCKER_PASSWORD_BYTES],
@@ -536,6 +535,31 @@ impl TuiEditor {
         }
         carets.push((self.text.len(), col.min(limit - 1), row));
         carets
+    }
+
+    pub fn visual_location_for_utf16(&self, width: usize, offset: usize) -> (usize, usize) {
+        let mut virtual_editor = Self::new();
+        virtual_editor.text = self.virtual_text();
+        let bytes = utf16_range_to_bytes(&virtual_editor.text, offset..offset);
+        virtual_editor
+            .visual_carets(width)
+            .into_iter()
+            .take_while(|(byte, _, _)| *byte <= bytes.start)
+            .last()
+            .map_or((0, 0), |(_, col, row)| (col, row))
+    }
+
+    pub fn utf16_at_visual_location(&self, width: usize, col: usize, row: usize) -> Option<usize> {
+        let virtual_editor = Self {
+            text: self.virtual_text(),
+            ..Self::default()
+        };
+        let (byte, _, _) = virtual_editor
+            .visual_carets(width)
+            .into_iter()
+            .filter(|(_, _, y)| *y == row)
+            .min_by_key(|(_, x, _)| x.abs_diff(col))?;
+        Some(virtual_editor.text[..byte].encode_utf16().count())
     }
 
     pub fn move_visual_row(&mut self, width: usize, down: bool) -> bool {

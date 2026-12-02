@@ -175,15 +175,15 @@ fn wave_val(x: usize, y: usize, phase: f32) -> f32 {
     w1 * 0.5 + w2 * 0.3 + w3 * 0.2
 }
 
-fn wave_overlay(color: Rgb, x: usize, y: usize, phase: f32) -> Rgb {
+fn wave_overlay(color: Rgb, x: usize, y: usize, phase: f32, dark: bool) -> Rgb {
     if phase == 0.0 {
         return color;
     }
     let v = wave_val(x, y, phase);
     if v > 0.75 {
-        color.mix(Rgb::from_hex(0x93C5FA), 0.4)
+        color.mix(Rgb::from_hex(if dark { 0x93C5FA } else { 0x2563EB }), 0.4)
     } else if v > 0.35 {
-        color.mix(Rgb::from_hex(0x60A5FA), 0.22)
+        color.mix(Rgb::from_hex(if dark { 0x60A5FA } else { 0x1E40AF }), 0.22)
     } else if v > -0.35 {
         color
     } else if v > -0.7 {
@@ -205,9 +205,9 @@ fn speckled_solid(base: Rgb, x: usize, y: usize, dark: bool) -> Rgb {
     if r < 0.07 {
         base.mix(Rgb::from_hex(0x0C2F63), 0.5)
     } else if r < 0.12 {
-        base.mix(Rgb::from_hex(0x0D9488), 0.35)
+        base.mix(Rgb::from_hex(if dark { 0x0D9488 } else { 0x1E40AF }), 0.35)
     } else if r < 0.16 {
-        base.mix(Rgb::from_hex(0x93C5FA), 0.35)
+        base.mix(Rgb::from_hex(if dark { 0x93C5FA } else { 0x2563EB }), 0.35)
     } else {
         base
     }
@@ -432,7 +432,7 @@ fn art_row_runs(
             speckled_solid(solid_base, x, row_index, dark)
         };
         if phase != 0.0 {
-            color = wave_overlay(color, x, grad_row.max(0) as usize, phase);
+            color = wave_overlay(color, x, grad_row.max(0) as usize, phase, dark);
         }
         push_run(&mut runs, ch, Some(color), false);
     }

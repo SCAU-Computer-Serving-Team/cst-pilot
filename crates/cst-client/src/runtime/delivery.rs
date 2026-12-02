@@ -211,12 +211,8 @@ pub(super) async fn execute_retry_outbox(
     session_id: Option<String>,
     client_message_id: &str,
     previous: Option<watch::Receiver<()>>,
+    activation_generation: u64,
 ) -> Result<SendSubmissionOutcome, ClientError> {
-    let activation_generation = core
-        .workspace
-        .lock()
-        .expect("workspace lock")
-        .activation_generation();
     let (target_sid, item, check_receipt_first, _created_tail) = match session_id {
         None => {
             let (home_item, was_uncertain) = core
@@ -441,16 +437,7 @@ pub(super) async fn reconcile_uncertain_items(
                             .expect("outbox lock")
                             .reconcile_home_bound(&item, &sid, already_accepted, &not_delivered);
                         if applied {
-                            {
-                                let mut ws = core.workspace.lock().expect("workspace lock");
-                                if ws.active_session_id().is_none()
-                                    && !ws
-                                        .draft(&DraftKey::NewSession)
-                                        .is_some_and(ComposerDraft::has_unsent_content)
-                                {
-                                    ws.set_active_session(Some(sid.clone()));
-                                }
-                            }
+                            // Background receipt checks update the outbox, never navigation.
                             report.recovered_home_session_id = Some(sid);
                             report.resolved_count += 1;
                         }

@@ -22,11 +22,13 @@ use crate::commands::{
     filter_slash_commands, parse_slash_command,
 };
 use crate::conversation::{
-    ConvLine, ConversationBuildInput, PendingBitlockerInfo, ScrollAnchor, build_conversation_lines,
+    ConvLine, ConversationBuildInput, PendingBitlockerInfo, ScrollAnchor, build_with_cache,
 };
 use cst_client::bitlocker::{BitLockerRequestKind, pending_bitlocker_requests};
 
 use crate::editor::{MAX_BITLOCKER_PASSWORD_BYTES, TuiEditor, TuiSecretBuffer};
+use crate::layout_cache::BlockLayoutCache;
+use crate::markdown::wrap_plain_text;
 use crate::selection::{CellSelection, HitAction, HitRegion, QueueOperation};
 use crate::status_bar::{StatusBarData, render_status_bar};
 use crate::theme::{ResolvedTuiTheme, TuiPalette};
@@ -67,7 +69,7 @@ pub enum TuiKey {
 }
 
 /// Host-executed actions emitted by `TuiEngine` on user interaction.
-#[derive(Debug, Clone)]
+/// Password submissions are owned, single-use values and cannot be cloned or formatted.
 pub enum TuiAction {
     SubmitDraft {
         steer: bool,
@@ -231,6 +233,7 @@ pub struct TuiEngine {
     last_conv_rect: Rect,
     last_editor_rect: Rect,
     last_editor_inner: Rect,
+    last_popup_input: Option<(Rect, usize)>,
     last_editor_scroll: usize,
     last_editor_wrap_width: usize,
     last_branch_tip: Option<String>,
@@ -243,6 +246,7 @@ pub struct TuiEngine {
     branding_scroll_frozen: bool,
     cached_conv_key: Option<ConvCacheKey>,
     cached_conv_lines: Vec<ConvLine>,
+    block_layout_cache: BlockLayoutCache,
     hit_regions: Vec<HitRegion>,
     cursor_pos: Position,
     pressed_popup_item: Option<(usize, String)>,
@@ -280,6 +284,7 @@ impl TuiEngine {
             last_conv_rect: Rect::default(),
             last_editor_rect: Rect::default(),
             last_editor_inner: Rect::default(),
+            last_popup_input: None,
             last_editor_scroll: 0,
             last_editor_wrap_width: 80,
             last_branch_tip: None,
@@ -292,6 +297,7 @@ impl TuiEngine {
             branding_scroll_frozen: false,
             cached_conv_key: None,
             cached_conv_lines: Vec::new(),
+            block_layout_cache: BlockLayoutCache::default(),
             hit_regions: Vec::new(),
             cursor_pos: Position::new(0, 0),
             pressed_popup_item: None,
@@ -311,6 +317,55 @@ impl TuiEngine {
 
     pub fn cursor_position(&self) -> Position {
         self.cursor_pos
+    }
+
+    pub fn ime_position(&self, offset: usize) -> Option<Position> {
+        if self.popup_input_kind.is_some() {
+            let (rect, prefix) = self.last_popup_input?;
+            let text = self.ime_input().virtual_text();
+            let (part, _) = self.ime_input().text_for_utf16_range(0..offset);
+            let col = prefix + part.width().min(text.width());
+            return Some(Position::new(
+                rect.x + col.min(usize::from(rect.width.saturating_sub(1))) as u16,
+                rect.y,
+            ));
+        }
+        let rect = self.last_editor_inner;
+        if rect.is_empty() {
+            return None;
+        }
+        let (col, row) = self
+            .editor
+            .visual_location_for_utf16(self.last_editor_wrap_width, offset);
+        Some(Position::new(
+            rect.x + col.min(usize::from(rect.width.saturating_sub(1))) as u16,
+            rect.y
+                + row
+                    .saturating_sub(self.last_editor_scroll)
+                    .min(usize::from(rect.height.saturating_sub(1))) as u16,
+        ))
+    }
+
+    pub fn ime_index_at_cell(&self, col: u16, row: u16) -> Option<usize> {
+        if self.popup_input_kind.is_some() {
+            let (rect, prefix) = self.last_popup_input?;
+            if row != rect.y || !rect_contains(rect, col, row) {
+                return None;
+            }
+            let column = usize::from(col - rect.x).saturating_sub(prefix);
+            return self
+                .ime_input()
+                .utf16_at_visual_location(usize::MAX, column, 0);
+        }
+        let rect = self.last_editor_inner;
+        if !rect_contains(rect, col, row) {
+            return None;
+        }
+        self.editor.utf16_at_visual_location(
+            self.last_editor_wrap_width,
+            usize::from(col - rect.x),
+            self.last_editor_scroll + usize::from(row - rect.y),
+        )
     }
 
     pub fn cursor_visible(&self) -> bool {
@@ -376,7 +431,10 @@ impl TuiEngine {
         self.hit_regions.clear();
         self.expanded_folds.clear();
         self.cached_conv_key = None;
-        self.reset_branding_clock();
+        self.local_notices.clear();
+        self.local_rev = self.local_rev.wrapping_add(1);
+        self.scroll_mode = TuiScrollMode::FollowBottom;
+        self.bump_local_rev();
     }
 
     pub fn accepts_ime(&self) -> bool {
@@ -523,6 +581,11 @@ impl TuiEngine {
         self.local_rev = self.local_rev.wrapping_add(1);
         self.scroll_mode = TuiScrollMode::FollowBottom;
         self.bump_local_rev();
+    }
+
+    pub fn branding_frame_key(&self, has_messages: bool, frozen: bool) -> Option<u128> {
+        self.is_branding_animating(has_messages, frozen)
+            .then(|| self.branding_started_at.elapsed().as_millis() / 100)
     }
 
     pub fn is_branding_animating(&self, has_messages: bool, animations_frozen: bool) -> bool {
@@ -702,7 +765,9 @@ impl TuiEngine {
             && self.popup_item_at(col, row) == Some(index)
             && self.popup_item_identity(index).as_ref() == Some(&identity)
         {
-            return self.dispatch_hit_action(HitAction::SelectPopupItem(index));
+            self.dispatch_hit_action(HitAction::SelectPopupItem(index));
+            let sid = self.rendered_session_id.clone();
+            return self.confirm_popup(sid.as_deref());
         }
         if let Some((col, row)) = cell {
             self.mouse_up(col, row);
@@ -1311,7 +1376,16 @@ impl TuiEngine {
     }
 
     fn confirm_popup(&mut self, active_sid: Option<&str>) -> Vec<TuiAction> {
-        if !popup_fits(self.last_conv_rect) {
+        if !popup_fits(self.last_conv_rect)
+            || self
+                .popup
+                .as_ref()
+                .and_then(popup_confirmation_text)
+                .is_some_and(|message| {
+                    confirmation_rows(&message, self.last_conv_rect).len()
+                        > usize::from(self.last_conv_rect.height.min(12).saturating_sub(2))
+                })
+        {
             return vec![TuiAction::ShowNotice(
                 "终端区域太小，请放大窗口后再确认。".to_owned(),
             )];
@@ -1819,6 +1893,7 @@ impl TuiEngine {
             })
         {
             self.reset_session_surface();
+            self.block_layout_cache.branch_changed();
         }
         self.last_branch_tip = leaf.map(str::to_owned);
         self.rendered_session_id = ctx.active_session_id.map(str::to_owned);
@@ -1876,27 +1951,30 @@ impl TuiEngine {
         if branding_anim || self.cached_conv_key.as_ref() != Some(&next_key) {
             let elapsed_secs =
                 branding_anim.then(|| self.branding_started_at.elapsed().as_secs_f32());
-            let build_out = build_conversation_lines(&ConversationBuildInput {
-                width: width_usize,
-                palette,
-                branding: BrandingHeaderInput {
-                    version: &ctx.snapshot.version,
-                    model_label: if model_full.is_empty() {
-                        "未选择模型"
-                    } else {
-                        &model_full
+            let build_out = build_with_cache(
+                &ConversationBuildInput {
+                    width: width_usize,
+                    palette,
+                    branding: BrandingHeaderInput {
+                        version: &ctx.snapshot.version,
+                        model_label: if model_full.is_empty() {
+                            "未选择模型"
+                        } else {
+                            &model_full
+                        },
+                        thinking_label: &thinking_level,
+                        cwd: ctx.cwd,
+                        elapsed_secs,
                     },
-                    thinking_label: &thinking_level,
-                    cwd: ctx.cwd,
-                    elapsed_secs,
+                    session: ctx.active_session,
+                    outbox_items: ctx.outbox_items,
+                    expanded_folds: &self.expanded_folds,
+                    local_notices: &self.local_notices,
+                    secret_buffer: self.secret_buffer.as_ref(),
+                    secret_focused: self.secret_focused,
                 },
-                session: ctx.active_session,
-                outbox_items: ctx.outbox_items,
-                expanded_folds: &self.expanded_folds,
-                local_notices: &self.local_notices,
-                secret_buffer: self.secret_buffer.as_ref(),
-                secret_focused: self.secret_focused,
-            });
+                Some(&mut self.block_layout_cache),
+            );
             self.cached_conv_lines = build_out.lines;
             self.pending_bitlocker = build_out.pending_bitlocker;
             self.cached_conv_key = Some(next_key);
@@ -1928,6 +2006,7 @@ impl TuiEngine {
         let mut conv_rect_out = Rect::default();
         let mut editor_rect_out = Rect::default();
         let mut editor_inner_out = Rect::default();
+        let mut popup_input_out = None;
         let mut editor_scroll_out = 0;
 
         let total_conv_lines = self.cached_conv_lines.len();
@@ -2124,6 +2203,7 @@ impl TuiEngine {
                     palette,
                     &mut new_hits,
                 );
+                popup_input_out = geometry;
                 if let Some((input_row, prefix_width)) = geometry {
                     cursor_pos = Position::new(
                         input_row.x
@@ -2169,6 +2249,7 @@ impl TuiEngine {
         self.last_conv_rect = conv_rect_out;
         self.last_editor_rect = editor_rect_out;
         self.last_editor_inner = editor_inner_out;
+        self.last_popup_input = popup_input_out;
         self.last_editor_scroll = editor_scroll_out;
         self.last_editor_wrap_width = inner_editor_w;
         self.hit_regions = new_hits;
@@ -2201,6 +2282,28 @@ fn extend_wide_cell_backgrounds(buffer: &mut Buffer, selected: ratatui::style::C
     }
 }
 
+fn popup_confirmation_text(popup: &TuiPopup) -> Option<String> {
+    match popup {
+        TuiPopup::ConfirmOutboxDestructive { message, .. } => Some(message.clone()),
+        TuiPopup::LogoutProvider {
+            confirming: Some(provider),
+            ..
+        } => Some(format!(
+            "确认退出 {} ({})？Enter 确认，Esc 取消。",
+            provider.name, provider.id
+        )),
+        _ => None,
+    }
+}
+
+fn confirmation_rows(text: &str, rect: Rect) -> Vec<Line<'static>> {
+    wrap_plain_text(
+        text,
+        usize::from(rect.width.saturating_sub(2)),
+        Style::default(),
+    )
+}
+
 fn popup_fits(rect: Rect) -> bool {
     rect.height >= 4 && rect.width >= 16
 }
@@ -2217,18 +2320,26 @@ fn render_popup_overlay(
         return None;
     }
     let max_h = conv_rect.height.min(12);
-    let popup_h = match popup {
-        TuiPopup::RenameSession { .. } | TuiPopup::ConfirmOutboxDestructive { .. } => 5.min(max_h),
-        TuiPopup::SlashCompletion { items, .. } => (items.len() as u16 + 2).clamp(4, max_h),
-        TuiPopup::FileCompletion { items, .. } => (items.len() as u16 + 2).clamp(4, max_h),
-        TuiPopup::ResumeSession { items, .. } => {
-            items.len().saturating_add(3).clamp(4, usize::from(max_h)) as u16
+    let confirmation =
+        popup_confirmation_text(popup).map(|text| confirmation_rows(&text, conv_rect));
+    let popup_h = if let Some(ref rows) = confirmation {
+        (rows.len() + 2).clamp(4, usize::from(max_h)) as u16
+    } else {
+        match popup {
+            TuiPopup::RenameSession { .. } | TuiPopup::ConfirmOutboxDestructive { .. } => {
+                5.min(max_h)
+            }
+            TuiPopup::SlashCompletion { items, .. } => (items.len() as u16 + 2).clamp(4, max_h),
+            TuiPopup::FileCompletion { items, .. } => (items.len() as u16 + 2).clamp(4, max_h),
+            TuiPopup::ResumeSession { items, .. } => {
+                items.len().saturating_add(3).clamp(4, usize::from(max_h)) as u16
+            }
+            TuiPopup::SelectModel { items, .. } => {
+                items.len().saturating_add(3).clamp(4, usize::from(max_h)) as u16
+            }
+            TuiPopup::SelectThinking { levels, .. } => (levels.len() as u16 + 2).clamp(4, max_h),
+            TuiPopup::LogoutProvider { items, .. } => (items.len() as u16 + 2).clamp(4, max_h),
         }
-        TuiPopup::SelectModel { items, .. } => {
-            items.len().saturating_add(3).clamp(4, usize::from(max_h)) as u16
-        }
-        TuiPopup::SelectThinking { levels, .. } => (levels.len() as u16 + 2).clamp(4, max_h),
-        TuiPopup::LogoutProvider { items, .. } => (items.len() as u16 + 2).clamp(4, max_h),
     };
     let popup_rect = Rect::new(
         conv_rect.x,
@@ -2248,6 +2359,16 @@ fn render_popup_overlay(
 
     let inner_w = inner.width as usize;
     let max_rows = inner.height as usize;
+    if let Some(rows) = confirmation {
+        let style = Style::default().fg(palette.status_warning.to_ratatui());
+        let lines = if rows.len() > max_rows {
+            vec![Line::styled("放大终端区域后确认。", style)]
+        } else {
+            rows.into_iter().map(|line| line.style(style)).collect()
+        };
+        frame.render_widget(Paragraph::new(lines), inner);
+        return None;
+    }
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut input_prefix = None;
     let sel_st = Style::default()

@@ -135,6 +135,7 @@ enum WorkerCommand {
         reply: oneshot::Sender<Result<SendSubmissionOutcome, ClientError>>,
     },
     RetryOutbox {
+        activation_generation: u64,
         session_id: Option<String>,
         client_message_id: String,
         reply: oneshot::Sender<Result<SendSubmissionOutcome, ClientError>>,
@@ -272,6 +273,38 @@ fn apply_tui_settings(
     }
     snapshot.tui_settings_op_revision = revision;
     true
+}
+
+#[cfg(test)]
+mod tui_settings_watermark_tests {
+    use super::*;
+    use crate::ThemeModeDto;
+
+    #[test]
+    fn network_failure_does_not_discard_a_valid_read_and_corruption_keeps_last_value() {
+        let mut snapshot = ClientSnapshot::default();
+        let read = Ok(TuiSettingsDto {
+            theme: ThemeModeDto::Light,
+            font_size: 18,
+        });
+        assert!(!apply_tui_settings(
+            &mut snapshot,
+            8,
+            &Err(ClientError::Disconnected("offline".into()))
+        ));
+        assert!(apply_tui_settings(&mut snapshot, 7, &read));
+        assert_eq!(snapshot.tui_settings.font_size, 18);
+        assert!(apply_tui_settings(
+            &mut snapshot,
+            9,
+            &Err(ClientError::ConfigurationUnavailable("invalid".into()))
+        ));
+        assert!(snapshot.tui_settings_corrupt);
+        assert_eq!(snapshot.tui_settings.font_size, 18);
+        assert!(!apply_tui_settings(&mut snapshot, 7, &read));
+        assert!(apply_tui_settings(&mut snapshot, 10, &read));
+        assert!(!snapshot.tui_settings_corrupt);
+    }
 }
 
 /// Cloneable handle shared between `cst-desktop` views and Phase 10 `cst-tui`.
@@ -700,17 +733,28 @@ impl ClientHandle {
         session_id: Option<String>,
         client_message_id: String,
     ) -> Result<SendSubmissionOutcome, ClientError> {
+        self.begin_retry_outbox_item(session_id, client_message_id)
+            .await
+    }
+
+    pub fn begin_retry_outbox_item(
+        &self,
+        session_id: Option<String>,
+        client_message_id: String,
+    ) -> impl Future<Output = Result<SendSubmissionOutcome, ClientError>> + use<> {
         let (tx, rx) = oneshot::channel();
-        self.core
-            .cmd_tx
-            .send(WorkerCommand::RetryOutbox {
-                session_id,
-                client_message_id,
-                reply: tx,
-            })
-            .map_err(|_| ClientError::Disconnected("客户端后台线程已退出。".into()))?;
-        rx.await
-            .map_err(|_| ClientError::Disconnected("客户端后台响应中断。".into()))?
+        let activation_generation = self.with_workspace(|ws| ws.activation_generation());
+        let sent = self.core.cmd_tx.send(WorkerCommand::RetryOutbox {
+            activation_generation,
+            session_id,
+            client_message_id,
+            reply: tx,
+        });
+        async move {
+            sent.map_err(|_| ClientError::Disconnected("客户端后台线程已退出。".into()))?;
+            rx.await
+                .map_err(|_| ClientError::Disconnected("客户端后台响应中断。".into()))?
+        }
     }
 
     /// Moves a settled (failed/paused/uncertain) outbox item back into the target `WorkspaceState` composer draft.
@@ -2873,6 +2917,7 @@ async fn run_state_reducer_loop(
                         });
                     }
                     WorkerCommand::RetryOutbox {
+                        activation_generation,
                         session_id,
                         client_message_id,
                         reply,
@@ -2892,6 +2937,7 @@ async fn run_state_reducer_loop(
                                 session_id,
                                 &client_message_id,
                                 previous,
+                                activation_generation,
                             )
                             .await;
                             let _ = reply.send(res);

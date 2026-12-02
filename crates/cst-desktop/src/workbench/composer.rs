@@ -128,6 +128,20 @@ pub const SLASH_CATALOG: &[SlashEntrySpec] = &[
         nav_target: None,
     },
     SlashEntrySpec {
+        command: "/skill:files",
+        short_label: "files",
+        description: "查找文件和检索正文",
+        is_skill_or_token: true,
+        nav_target: None,
+    },
+    SlashEntrySpec {
+        command: "/skill:web-search",
+        short_label: "web-search",
+        description: "联网检索错误码与技术资料",
+        is_skill_or_token: true,
+        nav_target: None,
+    },
+    SlashEntrySpec {
         command: "/skill:runbook",
         short_label: "runbook",
         description: "生成可审阅的手动修复命令清单",

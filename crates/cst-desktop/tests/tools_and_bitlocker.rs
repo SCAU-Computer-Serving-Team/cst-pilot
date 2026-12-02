@@ -276,7 +276,7 @@ async fn normal_tool_remeasures_when_result_arrives_and_omits_missing_result(
 
 #[derive(Default)]
 struct ToolsMockState {
-    bitlocker_submissions: Vec<String>,
+    bitlocker_submissions: usize,
     bitlocker_unlocked: bool,
     runbook_opens: Vec<Value>,
 }
@@ -420,11 +420,10 @@ impl ToolsMockBackend {
                                         Vec::new()
                                     } else {
                                         vec![json!({
-                                            "id": "req-bl-1",
+                                            "requestId": "req-bl-1",
                                             "toolCallId": "tc-bl-unlock",
                                             "kind": "password",
-                                            "drive": "D:",
-                                            "prompt": "请输入 D: 盘 48 位数字恢复密码以继续解锁。",
+                                            "targets": [{"drive": "D:"}],
                                             "expiresAt": expires_at
                                         })]
                                     };
@@ -540,10 +539,10 @@ impl ToolsMockBackend {
                                     let pw = parsed
                                         .get("password")
                                         .and_then(Value::as_str)
-                                        .unwrap_or("")
-                                        .to_owned();
-                                    guard.bitlocker_submissions.push(pw.clone());
-                                    if pw.len() != 55 {
+                                        .unwrap_or("");
+                                    assert!(cst_client::bitlocker::is_recovery_password(pw.as_bytes()));
+                                    guard.bitlocker_submissions += 1;
+                                    if guard.bitlocker_submissions == 1 {
                                         (
                                             "HTTP/1.1 400 Bad Request",
                                             json!({
@@ -759,7 +758,7 @@ async fn headless_tools_17_cards_bitlocker_400_retry_ime_restore_unknown_review_
     );
 
     // 3. Focus BitLocker `SecretInput` -> verify IME unbind (`accepts_text_input == false`),
-    //    submit short password -> `400 invalid_bitlocker_input` inline retry keeping `req-bl-1` alive!
+    //    A rejected submit retains the request and shows the server error inline.
     cx.update_window(win_handle, |_, window, cx| {
         window.click("bitlocker-secret-input-box", cx);
         let ml = shell.read(cx).workbench().read(cx).message_list().clone();
@@ -777,7 +776,8 @@ async fn headless_tools_17_cards_bitlocker_400_retry_ime_restore_unknown_review_
         );
 
         si.update(cx, |s, cx| {
-            let _ = s.try_paste_str("123456-123456", cx);
+            assert!(!s.try_paste_str("123456-123456", cx));
+            assert!(s.try_paste_str("111111222222333333444444555555666666777777888888", cx));
         });
         window.render_frame(cx);
         window.click("bitlocker-unlock-submit-btn-tc-bl-unlock", cx);

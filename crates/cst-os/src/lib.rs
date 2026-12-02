@@ -1,5 +1,6 @@
 //! Cross-process OS primitives shared by `cst-kit`, `cst-updater`, `cst-server`, and `cst-client`.
 
+pub mod bitlocker_password;
 pub mod discovery;
 pub mod fs_safe;
 pub mod json;

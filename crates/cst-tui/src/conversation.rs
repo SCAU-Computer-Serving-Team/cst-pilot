@@ -12,6 +12,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::branding::{BrandingHeaderInput, render_branding_header, truncate_to_width_ellipsis};
 use crate::editor::TuiSecretBuffer;
+use crate::layout_cache::BlockLayoutCache;
 use crate::markdown::{CopySlice, render_markdown_lines, wrap_mapped, wrap_plain_text};
 use crate::selection::{HitAction, QueueOperation};
 use crate::theme::{Rgb, TuiPalette};
@@ -75,6 +76,13 @@ pub struct ConversationBuildOutput {
 /// Builds the full logical-to-wrapped conversation line list with stable block anchors
 /// and hit targets for mouse clicks, folding, runbook export, BitLocker, and Outbox recovery.
 pub fn build_conversation_lines(input: &ConversationBuildInput<'_>) -> ConversationBuildOutput {
+    build_with_cache(input, None)
+}
+
+pub(crate) fn build_with_cache(
+    input: &ConversationBuildInput<'_>,
+    mut cache: Option<&mut BlockLayoutCache>,
+) -> ConversationBuildOutput {
     let width = input.width.max(20);
     let palette = input.palette;
     let mut lines: Vec<ConvLine> = Vec::new();
@@ -341,10 +349,15 @@ pub fn build_conversation_lines(input: &ConversationBuildInput<'_>) -> Conversat
                                         assistant_plain_text.push('\n');
                                     }
                                     assistant_plain_text.push_str(text);
-                                    let md_lines = render_markdown_lines(text, width, palette);
                                     let bid = format!("asst-{block_message_id}-{part_idx}");
+                                    let md_lines = match cache.as_deref_mut() {
+                                        Some(cache) => {
+                                            cache.markdown(&snap.id, &bid, text, width, palette)
+                                        }
+                                        None => render_markdown_lines(text, width, palette).into(),
+                                    };
                                     let mut logical_offset = 0;
-                                    for (li, mdl) in md_lines.into_iter().enumerate() {
+                                    for (li, mdl) in md_lines.iter().cloned().enumerate() {
                                         let mut cl = ConvLine::plain(bid.clone(), li, mdl.line);
                                         if let Some(copy) = mdl.copy_slice {
                                             cl.logical_offset = logical_offset;

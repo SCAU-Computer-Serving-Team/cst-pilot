@@ -24,7 +24,6 @@ cst-os = { path = "../cst-os" }
 cst-search = { path = "../cst-search" }
 cst-client = { path = "../cst-client" }
 cst-tui = { path = "../cst-tui" }
-ratatui.workspace = true
 unicode-width.workspace = true
 gpui-kit = "0.10.0"
 gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false, features = ["windows-manifest-provided-by-host"] }

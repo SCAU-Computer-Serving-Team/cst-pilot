@@ -3,6 +3,7 @@ use std::panic::Location;
 use std::rc::Rc;
 
 use cst_client::{ClientHandle, DraftKey, OutboxItem};
+use cst_tui::{CellColor as Color, CellModifier as Modifier};
 use cst_tui::{
     MIN_TUI_COLS, MIN_TUI_ROWS, ResolvedTuiTheme, Rgb, TuiEngine, TuiPalette, TuiRenderContext,
 };
@@ -12,13 +13,29 @@ use gpui::{
     LayoutId, Pixels, Point, SharedString, Size, Style, TextAlign, TextRun, Window, bounds, fill,
     point, px, rgb, size,
 };
-use ratatui::style::{Color, Modifier};
 use unicode_width::UnicodeWidthStr;
 
 use crate::tui::TuiView;
 use crate::tui::metrics::{
     CellDrawClass, CellMetrics, build_cjk_font, build_mono_font, classify_cell_symbol,
 };
+
+use super::shape_cache::{RowRunKey, ShapeEnvironment, ViewportShapeCache};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FrameKey {
+    grid: (u16, u16),
+    draft_key: DraftKey,
+    draft_revision: u64,
+    snapshot_revision: u64,
+    interaction_revision: u64,
+    appearance: ResolvedTuiTheme,
+    size: u16,
+    focused: bool,
+    blink: bool,
+    animations_frozen: bool,
+    brand_frame: Option<u128>,
+}
 
 /// Shared mutable cache owned by `TuiView` and borrowed synchronously by `TuiViewportElement`
 /// during `prepaint` and `paint` without ever re-entering GPUI `Entity::update` or `cx.notify`.
@@ -27,6 +44,8 @@ pub struct TuiRenderCache {
     pub draft_key: Option<DraftKey>,
     pub metrics: Option<CellMetrics>,
     metrics_font: Option<(SharedString, usize)>,
+    frame_key: Option<FrameKey>,
+    shape_cache: RefCell<ViewportShapeCache>,
     pub last_bounds: Bounds<Pixels>,
     pub grid_origin: Point<Pixels>,
     pub cols: u16,
@@ -42,6 +61,8 @@ impl TuiRenderCache {
             draft_key: None,
             metrics: None,
             metrics_font: None,
+            frame_key: None,
+            shape_cache: RefCell::default(),
             last_bounds: Bounds::default(),
             grid_origin: point(px(0.0), px(0.0)),
             cols: 80,
@@ -54,6 +75,7 @@ impl TuiRenderCache {
     pub fn sync_draft(&mut self, key: DraftKey, draft: &cst_client::ComposerDraft, revision: u64) {
         if self.draft_key.as_ref() != Some(&key) {
             self.engine.reset_session_surface();
+            self.engine.reset_branding_clock();
             self.draft_key = Some(key);
             self.engine.editor.sync_from_draft(draft, revision);
         } else if self.engine.editor.last_synced_edit_rev != revision {
@@ -86,15 +108,13 @@ impl TuiRenderCache {
         }
     }
 
-    /// Computes the exact window bounds of the current editor caret for Windows IME candidate anchoring.
-    pub fn caret_window_bounds(&self) -> Bounds<Pixels> {
-        let Some(m) = self.metrics else {
-            return self.last_bounds;
-        };
-        let pos = self.engine.cursor_position();
+    /// Projects a virtual text offset onto the active input target in the current frame.
+    pub fn ime_window_bounds(&self, offset: usize) -> Option<Bounds<Pixels>> {
+        let m = self.metrics?;
+        let pos = self.engine.ime_position(offset)?;
         let x = self.grid_origin.x + px(f32::from(m.cell_w) * f32::from(pos.x));
         let y = self.grid_origin.y + px(f32::from(m.cell_h) * f32::from(pos.y));
-        bounds(point(x, y), size(m.cell_w, m.cell_h))
+        Some(bounds(point(x, y), size(m.cell_w, m.cell_h)))
     }
 }
 
@@ -231,12 +251,40 @@ impl Element for TuiViewportElement {
             let rev = ws.draft_edit_revision(&key);
             (sid, key, draft, rev)
         });
-        cache.sync_draft(draft_key, &draft, edit_rev);
+        cache.sync_draft(draft_key.clone(), &draft, edit_rev);
 
         let active_session = active_sid
             .as_deref()
             .and_then(|sid| snapshot.loaded_sessions.get(sid))
             .map(|arc| arc.as_ref());
+
+        let has_messages = active_session.is_some_and(|s| {
+            !s.messages.is_empty() || s.streaming_assistant.is_some() || !s.active_tools.is_empty()
+        });
+        let mut key = FrameKey {
+            grid: (cols, rows),
+            draft_key,
+            draft_revision: edit_rev,
+            snapshot_revision: snapshot.revision,
+            interaction_revision: cache.engine.local_state_rev,
+            appearance: self.resolved_theme,
+            size: self.font_size_u16,
+            focused,
+            blink: self.cursor_blink_on,
+            animations_frozen: self.animations_frozen,
+            brand_frame: cache
+                .engine
+                .branding_frame_key(has_messages, self.animations_frozen),
+        };
+        if cache.frame_key.as_ref() == Some(&key) {
+            return TuiPrepaintState {
+                hitbox,
+                metrics,
+                grid_origin,
+                palette,
+                focused,
+            };
+        }
 
         let outbox_items: Vec<OutboxItem> = self.client.with_outbox(|ob| {
             if let Some(ref sid) = active_sid {
@@ -268,6 +316,8 @@ impl Element for TuiViewportElement {
 
         // Synchronous same-frame Ratatui resize & layout!
         cache.engine.resize_and_render(cols, rows, &render_ctx);
+        key.interaction_revision = cache.engine.local_state_rev;
+        cache.frame_key = Some(key);
 
         TuiPrepaintState {
             hitbox,
@@ -314,6 +364,15 @@ impl Element for TuiViewportElement {
 
         let cache = self.cache.borrow();
         let buf = cache.engine.buffer();
+        let mut shapes = cache.shape_cache.borrow_mut();
+        shapes.update_environment(ShapeEnvironment {
+            mono: self.mono_family.clone(),
+            cjk: self.ui_family.clone(),
+            generation: window.text_system().font_generation(),
+            scale_bits: m.scale_factor.to_bits(),
+            size_bits: m.font_size_px.to_bits(),
+            cell_width_bits: cw.to_bits(),
+        });
         let cols = buf.area.width;
         let rows = buf.area.height;
 
@@ -399,11 +458,19 @@ impl Element for TuiViewportElement {
                             underline,
                             strikethrough,
                         };
-                        let shaped = window.text_system().shape_line(
-                            SharedString::from(sym.to_owned()),
+                        let shaped = shapes.shape(
+                            RowRunKey {
+                                text: SharedString::from(sym.to_owned()),
+                                foreground: fg,
+                                modifiers: modifier.bits(),
+                                columns: 1,
+                                wide: false,
+                                monospaced: false,
+                            },
                             font_size,
-                            &[run],
-                            None,
+                            m.cell_w,
+                            run,
+                            window,
                         );
                         let dx = ((cw - f32::from(shaped.width())) * 0.5).max(0.0);
                         let draw_pos = point(origin.x + px(f32::from(x) * cw + dx), row_y);
@@ -426,11 +493,19 @@ impl Element for TuiViewportElement {
                             underline,
                             strikethrough,
                         };
-                        let shaped = window.text_system().shape_line(
-                            SharedString::from(sym.to_owned()),
+                        let shaped = shapes.shape(
+                            RowRunKey {
+                                text: SharedString::from(sym.to_owned()),
+                                foreground: fg,
+                                modifiers: modifier.bits(),
+                                columns: 2,
+                                wide: true,
+                                monospaced: false,
+                            },
                             font_size,
-                            &[run],
-                            None,
+                            m.cell_w,
+                            run,
+                            window,
                         );
                         let slot_w = cw * 2.0;
                         let dx = ((slot_w - f32::from(shaped.width())) * 0.5).max(0.0);
@@ -478,11 +553,19 @@ impl Element for TuiViewportElement {
                                 underline,
                                 strikethrough,
                             };
-                            let shaped = window.text_system().shape_line(
-                                SharedString::from(trimmed_end.to_owned()),
+                            let shaped = shapes.shape(
+                                RowRunKey {
+                                    text: SharedString::from(trimmed_end.to_owned()),
+                                    foreground: fg,
+                                    modifiers: modifier.bits(),
+                                    columns: trimmed_end.width() as u16,
+                                    wide: false,
+                                    monospaced: true,
+                                },
                                 font_size,
-                                &[run],
-                                Some(m.cell_w),
+                                m.cell_w,
+                                run,
+                                window,
                             );
                             let draw_pos = point(origin.x + px(f32::from(start_x) * cw), row_y);
                             let _ = shaped.paint(

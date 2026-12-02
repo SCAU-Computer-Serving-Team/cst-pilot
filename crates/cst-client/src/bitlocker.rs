@@ -5,27 +5,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Deserialize;
 use serde_json::Value;
 
-pub const RECOVERY_PASSWORD_BYTES: usize = 55;
-
-pub fn is_recovery_password_separator(index: usize) -> bool {
-    index < RECOVERY_PASSWORD_BYTES && index % 7 == 6
-}
-
-pub fn is_recovery_password(bytes: &[u8]) -> bool {
-    bytes.len() == RECOVERY_PASSWORD_BYTES
-        && bytes.iter().enumerate().all(|(i, b)| {
-            if is_recovery_password_separator(i) {
-                *b == b'-'
-            } else {
-                b.is_ascii_digit()
-            }
-        })
-}
-
-/// Accept a complete formatted password, or 48 digits that the caller will format.
-pub fn is_recovery_password_paste(bytes: &[u8]) -> bool {
-    is_recovery_password(bytes) || (bytes.len() == 48 && bytes.iter().all(u8::is_ascii_digit))
-}
+pub use cst_os::bitlocker_password::{
+    RECOVERY_PASSWORD_BYTES, is_recovery_password, is_recovery_password_paste,
+    is_recovery_password_separator,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]

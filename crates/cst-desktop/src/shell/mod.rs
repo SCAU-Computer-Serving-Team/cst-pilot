@@ -2293,7 +2293,9 @@ impl AppShell {
                     || self.session_subview != SessionSubView::Chat;
                 let session_changed = active_sid.as_deref() != Some(sid.as_str());
                 self.activate_session_by_id(sid, cx);
-                if route_changed || session_changed {
+                if self.shows_tui() {
+                    self.tui_view.update(cx, |tv, cx| tv.focus(window, cx));
+                } else if route_changed || session_changed {
                     self.root_focus.focus(window, cx);
                 }
             }
@@ -2314,7 +2316,9 @@ impl AppShell {
                 self.set_route(ShellRoute::Home, cx);
                 self.sidebar_batch_mode = false;
                 self.sidebar_selected_ids.clear();
-                if route_changed {
+                if self.shows_tui() {
+                    self.tui_view.update(cx, |tv, cx| tv.focus(window, cx));
+                } else if route_changed {
                     self.root_focus.focus(window, cx);
                 }
                 let c = self.client.clone();

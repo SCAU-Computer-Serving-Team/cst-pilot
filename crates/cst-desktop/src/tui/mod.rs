@@ -1,9 +1,10 @@
 pub mod element;
+mod ime;
 pub mod metrics;
+mod shape_cache;
 
 use std::cell::RefCell;
 use std::io::Read as _;
-use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -13,9 +14,8 @@ use cst_client::{
 };
 use cst_tui::{ResolvedTuiTheme, TuiAction, TuiKey};
 use gpui::{
-    Bounds, ClipboardEntry, ClipboardItem, EntityInputHandler, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent,
-    TextInputConfiguration, UTF16Selection, WindowAppearance,
+    ClipboardEntry, ClipboardItem, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ScrollDelta, ScrollEvent, WindowAppearance,
 };
 use gpui_kit::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -24,7 +24,10 @@ use gpui_kit::{
 use zeroize::Zeroizing;
 
 use crate::accessibility::A11yElementExt as _;
-use crate::background::has_active_hardware_diagnostic;
+use crate::background::{
+    d3d_is_software_adapter, d3d_sm50_supported, has_active_hardware_diagnostic,
+    is_remote_desktop_session,
+};
 use crate::theme::DesktopThemeGlobal;
 use crate::tui::element::{TuiRenderCache, TuiViewportElement};
 
@@ -134,6 +137,16 @@ impl TuiView {
 
     fn can_interact(&self) -> bool {
         self.surface_visible && !self.client.snapshot().channel_mode.is_web_active()
+    }
+
+    fn native_target_current(&self) -> bool {
+        if !self.can_interact() {
+            return false;
+        }
+        let (key, revision) = self.draft_revision();
+        let cache = self.cache.borrow();
+        cache.draft_key.as_ref() == Some(&key)
+            && cache.engine.editor.last_synced_edit_rev == revision
     }
 
     fn prepare_input(&mut self) -> bool {
@@ -266,6 +279,9 @@ impl TuiView {
             || snap.channel_mode.is_web_active()
             || cx.reduce_motion()
             || has_active_hardware_diagnostic(&snap)
+            || is_remote_desktop_session()
+            || d3d_is_software_adapter()
+            || !d3d_sm50_supported()
     }
 
     fn sync_animation_tasks(&mut self, frozen: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -295,7 +311,7 @@ impl TuiView {
         } else if self.branding_task.is_none() {
             self.branding_task = Some(cx.spawn_in(window, async move |weak, cx| {
                 cx.background_executor()
-                    .timer(Duration::from_millis(33))
+                    .timer(Duration::from_millis(100))
                     .await;
                 let _ = weak.update_in(cx, |this, _, cx| {
                     this.branding_task = None;
@@ -506,6 +522,8 @@ impl TuiView {
             cache.engine.release_mouse(cell)
         };
         self.execute_actions(actions, window, cx);
+        let target_changed = self.cache.borrow_mut().engine.sync_ime_target();
+        self.notify_text_services(target_changed, window, cx);
         cx.notify();
     }
 
@@ -1417,25 +1435,31 @@ impl TuiView {
                     session_id,
                     client_message_id,
                 } => {
-                    let client = self.client.clone();
-                    cx.spawn(async move |weak, cx| {
-                        match client
-                            .retry_outbox_item(session_id, client_message_id)
-                            .await
-                        {
-                            Ok(outcome) => {
-                                let _ = weak.update(cx, |_, cx| {
+                    let from_home = session_id.is_none();
+                    let epoch = self.surface_epoch;
+                    let retry = self
+                        .client
+                        .begin_retry_outbox_item(session_id, client_message_id);
+                    cx.spawn(async move |weak, cx| match retry.await {
+                        Ok(outcome) => {
+                            let _ = weak.update(cx, |this, cx| {
+                                if from_home
+                                    && this.can_interact()
+                                    && this.surface_epoch == epoch
+                                    && this.current_draft_key().0.as_deref()
+                                        == Some(&outcome.session_id)
+                                {
                                     cx.emit(TuiViewEvent::SessionActivated(Some(
                                         outcome.session_id,
                                     )));
-                                    cx.notify();
-                                });
-                            }
-                            Err(err) => {
-                                let _ = weak.update(cx, |_, cx| {
-                                    cx.emit(TuiViewEvent::TopError(err.to_string()));
-                                });
-                            }
+                                }
+                                cx.notify();
+                            });
+                        }
+                        Err(err) => {
+                            let _ = weak.update(cx, |_, cx| {
+                                cx.emit(TuiViewEvent::TopError(err.to_string()));
+                            });
                         }
                     })
                     .detach();
@@ -1527,157 +1551,6 @@ impl TuiView {
     }
 }
 
-impl EntityInputHandler for TuiView {
-    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
-        // Automatically unbind Windows IME while typing a BitLocker recovery password.
-        self.can_interact() && self.cache.borrow().engine.accepts_ime()
-    }
-
-    fn text_for_range(
-        &mut self,
-        range_utf16: Range<usize>,
-        adjusted_range: &mut Option<Range<usize>>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<String> {
-        let cache = self.cache.borrow();
-        if !self.can_interact() || !cache.engine.accepts_ime() {
-            return None;
-        }
-        let (text, range) = cache.engine.ime_input().text_for_utf16_range(range_utf16);
-        *adjusted_range = Some(range);
-        Some(text)
-    }
-
-    fn selected_text_range(
-        &mut self,
-        _ignore_disabled_input: bool,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<UTF16Selection> {
-        let cache = self.cache.borrow();
-        if !self.can_interact() || !cache.engine.accepts_ime() {
-            return None;
-        }
-        Some(UTF16Selection {
-            range: cache.engine.ime_input().selected_utf16_range(),
-            reversed: false,
-        })
-    }
-
-    fn marked_text_range(
-        &self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Range<usize>> {
-        let cache = self.cache.borrow();
-        if !self.can_interact() || !cache.engine.accepts_ime() {
-            return None;
-        }
-        cache.engine.ime_input().marked_utf16_range()
-    }
-
-    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.cache.borrow_mut().engine.cancel_ime() {
-            cx.notify();
-        }
-    }
-
-    fn paste(&mut self, _item: ClipboardItem, window: &mut Window, cx: &mut Context<Self>) {
-        self.handle_clipboard_paste(window, cx);
-    }
-
-    fn replace_text_in_range(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        new_text: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.prepare_input() || !self.cache.borrow().engine.accepts_ime() {
-            return;
-        }
-        let snap = self.client.snapshot();
-        let (sid, _) = self.current_draft_key();
-        let mut actions = Vec::new();
-        {
-            let mut cache = self.cache.borrow_mut();
-            if cache
-                .engine
-                .ime_input_mut()
-                .replace_ime_text(range_utf16, new_text)
-                && !cache.engine.commit_popup_input(&snap)
-            {
-                actions.push(TuiAction::DraftMutated);
-                cache
-                    .engine
-                    .refresh_inline_completion(snap.as_ref(), sid.as_deref(), &mut actions);
-            }
-            cache.engine.bump_local_rev();
-        }
-        self.execute_actions(actions, window, cx);
-        cx.notify();
-    }
-
-    fn replace_and_mark_text_in_range(
-        &mut self,
-        range_utf16: Option<Range<usize>>,
-        new_text: &str,
-        new_selected_range_utf16: Option<Range<usize>>,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.prepare_input() || !self.cache.borrow().engine.accepts_ime() {
-            return;
-        }
-        {
-            let mut cache = self.cache.borrow_mut();
-            cache.engine.ime_input_mut().mark_utf16(
-                range_utf16,
-                new_text,
-                new_selected_range_utf16,
-            );
-            cache.engine.bump_local_rev();
-        }
-        cx.notify();
-    }
-
-    fn bounds_for_range(
-        &mut self,
-        _range_utf16: Range<usize>,
-        _element_bounds: Bounds<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<Bounds<Pixels>> {
-        (self.can_interact() && self.cache.borrow().engine.accepts_ime())
-            .then(|| self.cache.borrow().caret_window_bounds())
-    }
-
-    fn character_index_for_point(
-        &mut self,
-        _point: Point<Pixels>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> Option<usize> {
-        (self.can_interact() && self.cache.borrow().engine.accepts_ime()).then(|| {
-            self.cache
-                .borrow()
-                .engine
-                .ime_input()
-                .selected_utf16_range()
-                .end
-        })
-    }
-
-    fn text_input_configuration(
-        &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) -> TextInputConfiguration {
-        TextInputConfiguration::default()
-    }
-}
-
 impl Render for TuiView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme_global = DesktopThemeGlobal::current(cx);
@@ -1731,6 +1604,7 @@ impl Render for TuiView {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
             .on_mouse_move(cx.listener(Self::handle_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::handle_mouse_up))
             .on_scroll(cx.listener(Self::handle_scroll_wheel))
             .child(
                 div()
