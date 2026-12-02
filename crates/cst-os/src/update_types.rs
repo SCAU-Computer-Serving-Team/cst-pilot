@@ -54,4 +54,8 @@ pub struct HandoffRequest {
     pub stage: String,
     pub parents: Vec<ProcessIdentity>,
     pub ui: RestartUi,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_dir: Option<std::path::PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_filter: Option<String>,
 }

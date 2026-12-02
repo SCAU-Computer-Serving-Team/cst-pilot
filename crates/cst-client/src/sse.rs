@@ -454,6 +454,21 @@ pub async fn run_keepalive_sse_loop(
                 c = stream.next() => c,
             };
             let Some(Ok(bytes)) = next_chunk else {
+                if let Some(hub) = http.collection_hub() {
+                    cst_collect::emit_collected!(
+                        hub,
+                        cst_collect::EventDomain::Client,
+                        cst_collect::SeverityLevel::Warn,
+                        "client.sse_state",
+                        "软件端保活 SSE 连接断开" => |d| d.with_attributes(
+                            cst_collect::CollectedPayload::client(cst_collect::ClientAttributes {
+                                sse_stream: Some("app".to_owned()),
+                                connection_state: Some("disconnected".to_owned()),
+                                ..Default::default()
+                            })
+                        )
+                    );
+                }
                 let _ = tx.send(KeepaliveSignal::Disconnected);
                 break;
             };
@@ -468,6 +483,22 @@ pub async fn run_keepalive_sse_loop(
                 match frame.event.as_str() {
                     "heartbeat" => {}
                     "reset" => {
+                        if let Some(hub) = http.collection_hub() {
+                            cst_collect::emit_collected!(
+                                hub,
+                                cst_collect::EventDomain::Client,
+                                cst_collect::SeverityLevel::Warn,
+                                "client.sse_state",
+                                "软件端保活 SSE 触发重放缺口重置" => |d| d.with_attributes(
+                                    cst_collect::CollectedPayload::client(cst_collect::ClientAttributes {
+                                        sse_stream: Some("app".to_owned()),
+                                        connection_state: Some("reset".to_owned()),
+                                        replay_gap_count: Some(1),
+                                        ..Default::default()
+                                    })
+                                )
+                            );
+                        }
                         let _ = tx.send(KeepaliveSignal::Reset);
                     }
                     "state" => {
@@ -581,6 +612,21 @@ pub async fn run_multiplex_sse_loop(
                 c = stream.next() => c,
             };
             let Some(Ok(bytes)) = next_chunk else {
+                if let Some(hub) = http.collection_hub() {
+                    cst_collect::emit_collected!(
+                        hub,
+                        cst_collect::EventDomain::Client,
+                        cst_collect::SeverityLevel::Warn,
+                        "client.sse_state",
+                        "多路复用会话 SSE 连接断开" => |d| d.with_attributes(
+                            cst_collect::CollectedPayload::client(cst_collect::ClientAttributes {
+                                sse_stream: Some("session".to_owned()),
+                                connection_state: Some("disconnected".to_owned()),
+                                ..Default::default()
+                            })
+                        )
+                    );
+                }
                 tx.send(
                     MultiplexEnvelope {
                         mux_generation,
@@ -619,6 +665,22 @@ pub async fn run_multiplex_sse_loop(
                 match frame.event.as_str() {
                     "heartbeat" => {}
                     "reset" => {
+                        if let Some(hub) = http.collection_hub() {
+                            cst_collect::emit_collected!(
+                                hub,
+                                cst_collect::EventDomain::Client,
+                                cst_collect::SeverityLevel::Warn,
+                                "client.sse_state",
+                                "多路复用会话 SSE 收到游标重放缺口重置信号" => |d| d.with_attributes(
+                                    cst_collect::CollectedPayload::client(cst_collect::ClientAttributes {
+                                        sse_stream: Some("session".to_owned()),
+                                        connection_state: Some("reset".to_owned()),
+                                        replay_gap_count: Some(1),
+                                        ..Default::default()
+                                    })
+                                )
+                            );
+                        }
                         let signal = if let Ok(payload) = serde_json::from_str::<Value>(&frame.data)
                             && payload.get("scope").and_then(Value::as_str) == Some("session")
                             && let Some(sid) = payload.get("sessionId").and_then(Value::as_str)

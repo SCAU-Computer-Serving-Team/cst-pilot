@@ -688,12 +688,38 @@ impl TuiView {
                                 )));
                             }
                             Err(err) => {
+                                if let Some(hub) = this.client.collection_hub() {
+                                    cst_collect::emit_collected!(
+                                        hub,
+                                        cst_collect::EventDomain::Desktop,
+                                        cst_collect::SeverityLevel::Warn,
+                                        "desktop.attachment_rejected",
+                                        format!("终端视图图片附件校验未通过：{err}") => |d| d
+                                            .with_error(cst_collect::ErrorDetail::new(
+                                                "attachment_rejected",
+                                                err.to_string(),
+                                            ))
+                                    );
+                                }
                                 cx.emit(TuiViewEvent::TopError(err.to_string()));
                             }
                         }
                         cx.notify();
                     }
                     Err(msg) => {
+                        if let Some(hub) = this.client.collection_hub() {
+                            cst_collect::emit_collected!(
+                                hub,
+                                cst_collect::EventDomain::Desktop,
+                                cst_collect::SeverityLevel::Warn,
+                                "desktop.attachment_rejected",
+                                format!("终端视图粘贴图片被拒绝：{msg}") => |d| d
+                                    .with_error(cst_collect::ErrorDetail::new(
+                                        "attachment_rejected",
+                                        msg.clone(),
+                                    ))
+                            );
+                        }
                         if this.draft_revision() == (draft_key, revision) {
                             cx.emit(TuiViewEvent::TopError(msg));
                         }

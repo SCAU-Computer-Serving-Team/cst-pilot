@@ -1,7 +1,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+use std::ffi::OsString;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use cst_collect::{
@@ -9,7 +10,99 @@ use cst_collect::{
     ProcessRole, SeverityLevel, emit_collected,
 };
 use cst_log::{LogOptions, LoggerHandle};
-use cst_updater::{applier::Applier, handoff, manifest::ReleaseKey};
+use cst_updater::{
+    applier::{Applier, ApplyOutcome, Recovery},
+    handoff,
+    manifest::ReleaseKey,
+};
+
+enum UpdaterMode {
+    Recover,
+    Request(String),
+}
+
+struct ParsedUpdaterArgs {
+    root: PathBuf,
+    mode: UpdaterMode,
+    data_dir: Option<PathBuf>,
+    log_filter: Option<String>,
+}
+
+fn parse_updater_args(args: &[OsString], usage: &str) -> Result<ParsedUpdaterArgs, String> {
+    if args.len() < 3 || args[0] != "--root" {
+        return Err(usage.to_owned());
+    }
+    let root = PathBuf::from(&args[1]);
+    let mut idx = 2usize;
+    let mode = if args[idx] == "--recover" {
+        idx += 1;
+        UpdaterMode::Recover
+    } else if args[idx] == "--request" {
+        if idx + 1 >= args.len() {
+            return Err(usage.to_owned());
+        }
+        let id = args[idx + 1]
+            .to_str()
+            .ok_or_else(|| "升级交接标识无效。".to_owned())?
+            .to_owned();
+        idx += 2;
+        UpdaterMode::Request(id)
+    } else {
+        return Err(usage.to_owned());
+    };
+
+    let mut data_dir: Option<PathBuf> = None;
+    let mut log_filter: Option<String> = None;
+    while idx < args.len() {
+        if args[idx] == "--data-dir" {
+            if idx + 1 >= args.len() {
+                return Err(usage.to_owned());
+            }
+            data_dir = Some(PathBuf::from(&args[idx + 1]));
+            idx += 2;
+        } else if args[idx] == "--log-filter" {
+            if idx + 1 >= args.len() {
+                return Err(usage.to_owned());
+            }
+            log_filter = args[idx + 1].to_str().map(str::to_owned);
+            idx += 2;
+        } else {
+            return Err(usage.to_owned());
+        }
+    }
+
+    Ok(ParsedUpdaterArgs {
+        root,
+        mode,
+        data_dir,
+        log_filter,
+    })
+}
+
+fn load_handoff_log_hints(
+    root: &Path,
+    req_id: &str,
+) -> (Option<PathBuf>, Option<String>) {
+    if uuid::Uuid::parse_str(req_id).is_err() {
+        return (None, None);
+    }
+    let Ok(storage) = cst_os::Storage::new(root) else {
+        return (None, None);
+    };
+    let req_path = storage
+        .root
+        .join(format!(".state/update/requests/{req_id}.json"));
+    let Ok(Some(bytes)) = storage.read_limited(&req_path, 64 * 1024) else {
+        return (None, None);
+    };
+    let Ok(val) = cst_updater::json::parse(&bytes) else {
+        return (None, None);
+    };
+    let Ok(req) = serde_json::from_value::<cst_os::HandoffRequest>(val) else {
+        return (None, None);
+    };
+    (req.data_dir, req.log_filter)
+}
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -25,8 +118,8 @@ fn main() {
     let _ = std::io::stdout().flush();
 }
 
-fn run(args: &[std::ffi::OsString]) -> Result<(), String> {
-    let usage = "用法：cst-updater --root <工具包目录> --request <交接标识>，--root <工具包目录> --recover，或 --key-fingerprint";
+fn run(args: &[OsString]) -> Result<(), String> {
+    let usage = "用法：cst-updater --root <工具包目录> --request <交接标识> [--data-dir <目录>] [--log-filter <规则>]，--root <工具包目录> --recover [--data-dir <目录>] [--log-filter <规则>]，或 --key-fingerprint";
     // Pre-init read-only fast paths: zero directory creation, zero log file writes.
     if args.len() == 1 && args[0] == "--help" {
         let _ = writeln!(std::io::stdout(), "{usage}");
@@ -40,18 +133,30 @@ fn run(args: &[std::ffi::OsString]) -> Result<(), String> {
         let _ = std::io::stdout().flush();
         return Ok(());
     }
-    if args.len() < 3 || args[0] != "--root" {
-        return Err(usage.into());
-    }
-    let root = PathBuf::from(&args[1]);
+
+    let parsed = parse_updater_args(args, usage)?;
     // Never accept a public key or arbitrary executable through command-line input.
     let key = ReleaseKey::compiled()?;
 
-    let logger_pair = cst_os::KitLayout::new(&root).ok().map(|layout| {
-        let opts = LogOptions::new(ProcessRole::Updater, layout.clone());
+    let (hint_data_dir, hint_filter) = match &parsed.mode {
+        UpdaterMode::Request(req_id) => load_handoff_log_hints(&parsed.root, req_id),
+        UpdaterMode::Recover => (None, None),
+    };
+    let effective_data_dir = parsed.data_dir.or(hint_data_dir);
+    let effective_filter = parsed.log_filter.or(hint_filter);
+
+    let resolved_layout = match effective_data_dir {
+        Some(custom_data) => cst_os::KitLayout::with_data_dir(&parsed.root, custom_data).ok(),
+        None => cst_os::KitLayout::new(&parsed.root).ok(),
+    };
+
+    let logger_pair = resolved_layout.map(|layout| {
+        let mut opts = LogOptions::new(ProcessRole::Updater, layout.clone());
+        opts.filter_override = effective_filter;
+        opts.install_diagnostic_bridge = true;
         let (hub, logger) = LoggerHandle::init(opts);
         let pub_env = cst_os::probe_public_os_environment();
-        let cur_ver = cst_updater::layout::read_version(&root).ok();
+        let cur_ver = cst_updater::layout::read_version(&parsed.root).ok();
         emit_collected!(
             &hub,
             EventDomain::Process,
@@ -88,57 +193,71 @@ fn run(args: &[std::ffi::OsString]) -> Result<(), String> {
         (hub, logger)
     });
 
+    enum StepSuccess {
+        Recovered(Recovery),
+        Applied(ApplyOutcome),
+    }
+
     let started = Instant::now();
-    let (step_name, outcome): (&str, Result<(), String>) = if args.len() == 3
-        && args[2] == "--recover"
-    {
-        (
-            "recover",
-            Applier::new(&root, key)
-                .and_then(|applier| applier.recover())
-                .map(|_| ()),
-        )
-    } else if args.len() == 4 && args[2] == "--request" {
-        let id = args[3]
-            .to_str()
-            .ok_or_else(|| "升级交接标识无效。".to_owned());
-        (
-            "apply_request",
-            id.and_then(|req_id| handoff::run_request(&root, req_id, key))
-                .map(|_| ()),
-        )
-    } else {
-        ("invalid_args", Err(usage.into()))
+    if let Some((ref hub, _)) = logger_pair {
+        let begin_phase = match &parsed.mode {
+            UpdaterMode::Recover => "recover_started",
+            UpdaterMode::Request(_) => "handoff_started",
+        };
+        emit_collected!(
+            hub,
+            EventDomain::Lifecycle,
+            SeverityLevel::Info,
+            "update.transaction_step",
+            format!("更新器开始执行阶段：{begin_phase}") => |d| d.with_attributes(
+                CollectedPayload::lifecycle(LifecycleAttributes {
+                    update_phase: Some(begin_phase.to_owned()),
+                    ..Default::default()
+                })
+            )
+        );
+    }
+
+    let result: Result<StepSuccess, String> = match &parsed.mode {
+        UpdaterMode::Recover => Applier::new(&parsed.root, key)
+            .and_then(|applier| applier.recover())
+            .map(StepSuccess::Recovered),
+        UpdaterMode::Request(req_id) => {
+            handoff::run_request(&parsed.root, req_id, key).map(StepSuccess::Applied)
+        }
     };
 
     if let Some((hub, logger)) = logger_pair {
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        match &outcome {
-            Ok(()) => {
-                if step_name == "apply_request" {
-                    emit_collected!(
-                        &hub,
-                        EventDomain::Lifecycle,
-                        SeverityLevel::Info,
-                        "update.probe_completed",
-                        "升级切换后二进制健康检查探测通过" => |d| d.with_attributes(
-                            CollectedPayload::lifecycle(LifecycleAttributes {
-                                update_phase: Some("health_check".to_owned()),
-                                probe_exit_code: Some(0),
-                                ..Default::default()
-                            })
-                        )
-                    );
-                }
+        match &result {
+            Ok(StepSuccess::Applied(ApplyOutcome::Updated { restarted })) => {
+                emit_collected!(
+                    &hub,
+                    EventDomain::Lifecycle,
+                    SeverityLevel::Info,
+                    "update.probe_completed",
+                    "升级切换后二进制健康检查探测通过" => |d| d.with_attributes(
+                        CollectedPayload::lifecycle(LifecycleAttributes {
+                            update_phase: Some("health_check".to_owned()),
+                            probe_exit_code: Some(0),
+                            ..Default::default()
+                        })
+                    )
+                );
+                let phase = if *restarted {
+                    "apply_updated_restarted"
+                } else {
+                    "apply_updated_restart_failed"
+                };
                 emit_collected!(
                     &hub,
                     EventDomain::Lifecycle,
                     SeverityLevel::Info,
                     "update.transaction_step",
-                    format!("更新器事务完成：{step_name}") => |d| d
+                    format!("更新器已完成版本切换：{phase}") => |d| d
                         .with_duration_ms(Some(elapsed_ms))
                         .with_attributes(CollectedPayload::lifecycle(LifecycleAttributes {
-                            update_phase: Some(step_name.to_owned()),
+                            update_phase: Some(phase.to_owned()),
                             ..Default::default()
                         }))
                 );
@@ -156,16 +275,95 @@ fn run(args: &[std::ffi::OsString]) -> Result<(), String> {
                         }))
                 );
             }
+            Ok(StepSuccess::Applied(ApplyOutcome::RolledBack)) => {
+                emit_collected!(
+                    &hub,
+                    EventDomain::Lifecycle,
+                    SeverityLevel::Error,
+                    "update.probe_completed",
+                    "升级切换或健康检查未通过，已回滚原版本" => |d| d
+                        .with_attributes(CollectedPayload::lifecycle(LifecycleAttributes {
+                            update_phase: Some("health_check_or_install_rollback".to_owned()),
+                            probe_exit_code: Some(1),
+                            ..Default::default()
+                        }))
+                        .with_error(ErrorDetail::new(
+                            "update_rolled_back",
+                            "新版程序安装或健康检查未通过，已自动恢复上一版本",
+                        ))
+                );
+                emit_collected!(
+                    &hub,
+                    EventDomain::Lifecycle,
+                    SeverityLevel::Warn,
+                    "update.transaction_step",
+                    "更新器事务已回滚至上一版本" => |d| d
+                        .with_duration_ms(Some(elapsed_ms))
+                        .with_attributes(CollectedPayload::lifecycle(LifecycleAttributes {
+                            update_phase: Some("apply_rolled_back".to_owned()),
+                            ..Default::default()
+                        }))
+                );
+                emit_collected!(
+                    &hub,
+                    EventDomain::Process,
+                    SeverityLevel::Info,
+                    "process.stop",
+                    "独立更新器回滚后退出" => |d| d
+                        .with_duration_ms(Some(elapsed_ms))
+                        .with_attributes(CollectedPayload::process(ProcessAttributes {
+                            exit_reason: Some("rolled_back".to_owned()),
+                            stop_origin: Some("updater".to_owned()),
+                            ..Default::default()
+                        }))
+                );
+            }
+            Ok(StepSuccess::Recovered(recovery)) => {
+                let phase = match recovery {
+                    Recovery::CompletedCleanup => "recover_completed_cleanup",
+                    Recovery::RolledBack => "recover_rolled_back",
+                    Recovery::None => "recover_noop",
+                };
+                emit_collected!(
+                    &hub,
+                    EventDomain::Lifecycle,
+                    SeverityLevel::Info,
+                    "update.transaction_step",
+                    format!("更新器恢复检查完成：{phase}") => |d| d
+                        .with_duration_ms(Some(elapsed_ms))
+                        .with_attributes(CollectedPayload::lifecycle(LifecycleAttributes {
+                            update_phase: Some(phase.to_owned()),
+                            ..Default::default()
+                        }))
+                );
+                emit_collected!(
+                    &hub,
+                    EventDomain::Process,
+                    SeverityLevel::Info,
+                    "process.stop",
+                    "独立更新器恢复模式退出" => |d| d
+                        .with_duration_ms(Some(elapsed_ms))
+                        .with_attributes(CollectedPayload::process(ProcessAttributes {
+                            exit_reason: Some("completed".to_owned()),
+                            stop_origin: Some("updater".to_owned()),
+                            ..Default::default()
+                        }))
+                );
+            }
             Err(err_msg) => {
+                let fail_phase = match &parsed.mode {
+                    UpdaterMode::Recover => "recover_failed",
+                    UpdaterMode::Request(_) => "apply_failed",
+                };
                 emit_collected!(
                     &hub,
                     EventDomain::Lifecycle,
                     SeverityLevel::Fatal,
                     "update.transaction_step",
-                    format!("更新器事务失败或已触发回滚：{step_name}") => |d| d
+                    format!("更新器事务失败：{fail_phase}") => |d| d
                         .with_duration_ms(Some(elapsed_ms))
                         .with_attributes(CollectedPayload::lifecycle(LifecycleAttributes {
-                            update_phase: Some(step_name.to_owned()),
+                            update_phase: Some(fail_phase.to_owned()),
                             ..Default::default()
                         }))
                         .with_error(ErrorDetail::new("updater_transaction_error", err_msg.clone()))
@@ -188,5 +386,5 @@ fn run(args: &[std::ffi::OsString]) -> Result<(), String> {
         let _ = logger.flush_and_close(Duration::from_millis(500));
     }
 
-    outcome
+    result.map(|_| ())
 }

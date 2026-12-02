@@ -174,4 +174,94 @@ mod tests {
         );
         assert!(cur_dir.join("server-999993.0.jsonl").exists());
     }
+
+    #[test]
+    fn long_running_process_evicts_own_closed_slices_while_protecting_open_slice() {
+        let kit = TempKit::new("self-evict");
+        let layout = kit.layout();
+        let mut opts = LogOptions::new(ProcessRole::Server, layout.clone());
+        opts.max_slice_bytes = 16 * 1024;
+        opts.max_total_bytes = 36 * 1024;
+        opts.install_panic_observer = false;
+        opts.filter_override = Some("debug".to_owned());
+
+        let (hub, logger) = LoggerHandle::init(opts);
+        for idx in 0..220 {
+            emit_collected!(
+                &hub,
+                EventDomain::Process,
+                SeverityLevel::Info,
+                "process.start",
+                format!("分片轮转容量上限验证 #{idx} {}", "z".repeat(280))
+            );
+        }
+        let outcome = logger.flush_and_close(Duration::from_millis(500));
+        assert_eq!(outcome, FlushOutcome::Flushed);
+
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let daily_dir = layout.daily_logs_dir(&today);
+        let pid = std::process::id();
+        let slice0 = daily_dir.join(format!("server-{pid}.0.jsonl"));
+        assert!(
+            !slice0.exists(),
+            "earliest closed self-slice must be evicted when exceeding max_total_bytes"
+        );
+        let remaining_bytes: u64 = fs::read_dir(&daily_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|e| e.metadata().ok().map(|m| m.len()))
+            .sum();
+        assert!(
+            remaining_bytes <= 36 * 1024,
+            "remaining_bytes={remaining_bytes} exceeded max_total_bytes"
+        );
+    }
+
+    #[test]
+    fn panic_observer_writes_safe_crash_record_without_raw_secret_payload() {
+        let kit = TempKit::new("panic-safe");
+        let layout = kit.layout();
+        let mut opts = LogOptions::new(ProcessRole::Updater, layout.clone());
+        opts.install_panic_observer = true;
+        let (_hub, logger) = LoggerHandle::init(opts);
+        // Re-pin after any parallel test init/drop so process-global CRASH_STATE points to `kit`.
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let daily_dir = layout.daily_logs_dir(&today);
+        let dir_h = cst_os::pin_directory_handle(&daily_dir).unwrap().0;
+        crate::panic_hook::update_verified_crash_target(
+            ProcessRole::Updater,
+            std::process::id(),
+            "upd_panic_test",
+            dir_h,
+            &daily_dir,
+            Local::now().offset().local_minus_utc(),
+        );
+
+        let secret = "Bearer sk-panicSecret9876543210 and 111111-222222-333333-444444-555555-666666-777777-888888";
+        let caught = std::panic::catch_unwind(|| {
+            panic!("{secret}");
+        });
+        assert!(caught.is_err());
+
+        let crash_files: Vec<_> = fs::read_dir(&daily_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("crash-updater-")
+            })
+            .collect();
+        assert!(!crash_files.is_empty(), "expected crash-updater-*.jsonl");
+        let content = fs::read_to_string(crash_files[0].path()).unwrap();
+        assert!(!content.contains("sk-panicSecret9876543210"));
+        assert!(!content.contains("111111-222222"));
+        let parsed: Value = serde_json::from_str(content.trim()).unwrap();
+        assert_eq!(parsed["eventName"], "process.panic_observed");
+        assert_eq!(parsed["level"], "fatal");
+        assert!(parsed["panic"]["payloadKind"].is_string());
+
+        crate::panic_hook::clear_verified_crash_target("upd_panic_test");
+        let _ = logger.flush_and_close(Duration::from_millis(500));
+    }
 }

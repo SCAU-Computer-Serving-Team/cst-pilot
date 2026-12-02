@@ -215,7 +215,8 @@ pub async fn authenticate_api_request(
         return Err(AuthGuardError::from(ModeRejection::WebModeInactive));
     }
 
-    let cookie_epoch = if mode_controller.is_standalone_web() {
+    // `/api/logs/web` MUST present a real verified `cst-web-session` Cookie in ALL modes (`P1-07`).
+    let cookie_epoch = if mode_controller.is_standalone_web() && pathname != "/api/logs/web" {
         match extract_cookie(headers, WEB_SESSION_COOKIE_NAME)
             .and_then(|raw| mode_controller.verify_cookie(&raw))
         {

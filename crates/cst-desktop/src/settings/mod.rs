@@ -156,6 +156,10 @@ fn can_launch_interactive_shell_explorer() -> bool {
     let Ok(cur_tok) = cst_os::current_process_token_info() else {
         return false;
     };
+    if cur_tok.elevated {
+        // Never spawn `explorer.exe` directly under an elevated administrator token (`P2-02`).
+        return false;
+    }
     use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
     let shell_hwnd = unsafe { GetShellWindow() };
     if shell_hwnd.0.is_null() {
@@ -936,11 +940,10 @@ impl SettingsView {
             }
             Ok(LogsOpenOutcome::FallbackCopyPath(path)) => {
                 let path_str = path.to_string_lossy().into_owned();
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(path_str.clone()));
-                self.logs_fallback_path = Some(path_str.clone());
-                cx.emit(SettingsViewEvent::Notice(format!(
-                    "当前环境无法直接打开资源管理器，已复制日志目录路径：{path_str}"
-                )));
+                self.logs_fallback_path = Some(path_str);
+                cx.emit(SettingsViewEvent::Notice(
+                    "当前环境不支持直接打开普通桌面文件夹，请按需复制下方日志目录路径。".to_owned(),
+                ));
                 cx.notify();
             }
             Err(err) => {
@@ -972,7 +975,7 @@ impl SettingsView {
             .map(|u| u.status.phase)
             .unwrap_or(UpdatePhaseDto::Idle);
         let update_actionable = is_update_row_actionable(snap.update_state.as_deref());
-        let rows = general_focusable_rows(update_actionable);
+        let rows = general_focusable_rows(update_actionable, self.logs_fallback_path.is_some());
         let max_row = rows.len().saturating_sub(1);
         self.general_row_idx = self.general_row_idx.min(max_row);
         let current_row = rows[self.general_row_idx];
@@ -1065,7 +1068,9 @@ impl SettingsView {
                             self.save_default_view(next, cx);
                         }
                     }
-                    GeneralControlRow::RuntimeLogs | GeneralControlRow::SoftwareUpdate => {}
+                    GeneralControlRow::RuntimeLogs
+                    | GeneralControlRow::CopyLogsPath
+                    | GeneralControlRow::SoftwareUpdate => {}
                 }
                 cx.stop_propagation();
                 cx.notify();
@@ -1106,6 +1111,9 @@ impl SettingsView {
                     }
                     GeneralControlRow::RuntimeLogs => {
                         self.open_logs_folder(cx);
+                    }
+                    GeneralControlRow::CopyLogsPath => {
+                        self.copy_logs_fallback_path(cx);
                     }
                     GeneralControlRow::SoftwareUpdate => {
                         if phase == UpdatePhaseDto::Preparing {
@@ -1345,9 +1353,12 @@ impl Render for SettingsView {
         let e_gen_key = entity.clone();
         let e_gen_move = entity.clone();
         let clamped_general_row = {
-            let max_idx = general_focusable_rows(is_update_row_actionable(snap.update_state.as_deref()))
-                .len()
-                .saturating_sub(1);
+            let max_idx = general_focusable_rows(
+                is_update_row_actionable(snap.update_state.as_deref()),
+                self.logs_fallback_path.is_some(),
+            )
+            .len()
+            .saturating_sub(1);
             self.general_row_idx.min(max_idx)
         };
 

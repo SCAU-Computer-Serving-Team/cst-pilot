@@ -560,6 +560,7 @@ impl SessionPool {
             self.search.clone(),
             on_flushed,
             self.next_touch(),
+            self.host.collection_hub().clone(),
         )
         .map_err(SessionPoolError::Conflict)?;
 
@@ -675,20 +676,6 @@ impl SessionPool {
             self.remove_unflushed_sync(id);
             Box::pin(self.build_slot(manager, "resume", None, None, None)).await?
         } else if let Some(unflushed) = self.read_unflushed_sync(id) {
-            cst_collect::emit_collected!(
-                self.host.collection_hub(),
-                cst_collect::EventDomain::Session,
-                cst_collect::SeverityLevel::Info,
-                "session.load_recovered",
-                "从 unflushed 快照恢复未落盘会话" => |d| d
-                    .with_session_id(Some(id.to_owned()))
-                    .with_attributes(cst_collect::CollectedPayload::session(
-                        cst_collect::SessionAttributes {
-                            start_reason: Some("unflushed_recovery".to_owned()),
-                            ..Default::default()
-                        },
-                    ))
-            );
             let manager = SessionManager::create(
                 &unflushed.cwd,
                 PathBuf::from(&unflushed.session_dir),
@@ -708,14 +695,29 @@ impl SessionPool {
                 .as_deref()
                 .and_then(parse_model_thinking_level_cli);
 
-            Box::pin(self.build_slot(
+            let recovered_slot = Box::pin(self.build_slot(
                 manager,
                 "new",
                 model_override,
                 thinking_override,
                 unflushed.name.clone(),
             ))
-            .await?
+            .await?;
+            cst_collect::emit_collected!(
+                self.host.collection_hub(),
+                cst_collect::EventDomain::Session,
+                cst_collect::SeverityLevel::Info,
+                "session.load_recovered",
+                "从 unflushed 快照恢复未落盘会话" => |d| d
+                    .with_session_id(Some(id.to_owned()))
+                    .with_attributes(cst_collect::CollectedPayload::session(
+                        cst_collect::SessionAttributes {
+                            start_reason: Some("unflushed_recovery".to_owned()),
+                            ..Default::default()
+                        },
+                    ))
+            );
+            recovered_slot
         } else {
             let created = self.read_created_sync()?;
             if !created.values().any(|v| v.as_deref() == Some(id)) {
@@ -1141,12 +1143,12 @@ impl SessionPool {
             .acquire_owned()
             .await
             .expect("search query semaphore");
-        let dto = tokio::task::spawn_blocking(move || {
+        let (dto, matched) = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             if !search.is_synced() {
                 search.sync_all(&index);
             }
-            search.search(SearchQueryParams {
+            search.search_with_unique_count(SearchQueryParams {
                 query: &query,
                 active_session_id: active_session_id.as_deref(),
                 title_offset,
@@ -1160,7 +1162,6 @@ impl SessionPool {
         .unwrap_or_default();
 
         let elapsed_ms = started.elapsed().as_millis() as u64;
-        let matched = dto.title_total.saturating_add(dto.content_total);
         let query_chars = raw_query_for_log.chars().count();
         cst_collect::emit_collected!(
             self.host.collection_hub(),

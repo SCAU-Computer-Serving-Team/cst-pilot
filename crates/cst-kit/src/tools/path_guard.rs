@@ -115,6 +115,7 @@ pub(crate) fn should_reject_windows_open_attrs(attrs: u32, reparse_tag: Option<u
 pub struct PathGuard {
     layout: KitLayout,
     hub: Option<Arc<cst_collect::CollectionHub>>,
+    call_context: Option<(String, String, String)>,
 }
 
 /// Single-operation security baseline created per call and dropped immediately after.
@@ -134,6 +135,7 @@ struct SessionInner {
     secret_keys: Vec<String>,
     secret_identities: Vec<FileIdentity>,
     hub: Option<Arc<cst_collect::CollectionHub>>,
+    call_context: Option<(String, String, String)>,
     /// Canonical ancestor directories already verified not to match `state_identity`
     /// during this single operation. Dropped with the session; never persists across calls.
     verified_non_state_dirs: RwLock<HashSet<String>>,
@@ -144,15 +146,31 @@ struct SessionInner {
 impl PathGuard {
     pub fn new(root: impl AsRef<Path>) -> Result<Self, String> {
         let layout = KitLayout::new(root)?;
-        Ok(Self { layout, hub: None })
+        Ok(Self {
+            layout,
+            hub: None,
+            call_context: None,
+        })
     }
 
     pub fn from_layout(layout: KitLayout) -> Self {
-        Self { layout, hub: None }
+        Self {
+            layout,
+            hub: None,
+            call_context: None,
+        }
     }
 
     pub fn with_collection_hub(mut self, hub: Arc<cst_collect::CollectionHub>) -> Self {
         self.hub = Some(hub);
+        self
+    }
+
+    pub(crate) fn with_call_context(
+        mut self,
+        call_context: Option<(String, String, String)>,
+    ) -> Self {
+        self.call_context = call_context;
         self
     }
 
@@ -204,6 +222,10 @@ impl PathGuard {
                 secret_keys,
                 secret_identities,
                 hub: self.hub.clone(),
+                call_context: self
+                    .call_context
+                    .clone()
+                    .or_else(crate::kit::current_tool_execution_ids),
                 verified_non_state_dirs: RwLock::new(HashSet::new()),
                 #[cfg(test)]
                 checks: AtomicUsize::new(0),
@@ -650,14 +672,25 @@ impl PathGuardSession {
         let Some(hub) = &self.inner.hub else {
             return;
         };
+        let ctx = self
+            .inner
+            .call_context
+            .clone()
+            .or_else(crate::kit::current_tool_execution_ids);
+        let (sid, call_id, tool_name) = match ctx {
+            Some((s, c, t)) => (Some(s), Some(c), t),
+            None => (None, None, "path_guard".to_owned()),
+        };
         cst_collect::emit_collected!(
             hub,
             cst_collect::EventDomain::Tool,
             cst_collect::SeverityLevel::Warn,
             "tool.guard_rejected",
             message => |d| d
+                .with_session_id(sid)
+                .with_tool_call_id(call_id)
                 .with_attributes(cst_collect::CollectedPayload::tool(cst_collect::ToolAttributes {
-                    tool_name: "path_guard".to_owned(),
+                    tool_name,
                     guard_policy: Some(policy.to_owned()),
                     rejected_path: Some(path.to_string_lossy().into_owned()),
                     ..Default::default()

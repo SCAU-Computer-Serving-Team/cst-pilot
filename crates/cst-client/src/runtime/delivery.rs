@@ -165,6 +165,25 @@ pub(super) async fn execute_send_draft(
                             ob.mark_home_failed(&err);
                         }
                     }
+                    if let Some(hub) = core.http.collection_hub() {
+                        cst_collect::emit_collected!(
+                            hub,
+                            cst_collect::EventDomain::Client,
+                            cst_collect::SeverityLevel::Error,
+                            "client.outbox_receipt",
+                            "新建会话请求失败" => |d| d
+                                .with_attributes(cst_collect::CollectedPayload::client(
+                                    cst_collect::ClientAttributes {
+                                        receipt_status: Some("failed".to_owned()),
+                                        ..Default::default()
+                                    },
+                                ))
+                                .with_error(cst_collect::ErrorDetail::new(
+                                    "outbox_create_failed",
+                                    err.to_string(),
+                                ))
+                        );
+                    }
                     bump_revision(core, revision_tx);
                     return Err(err);
                 }
@@ -229,6 +248,31 @@ pub(super) async fn execute_send_draft(
                     &err,
                 );
             }
+            if let Some(hub) = core.http.collection_hub() {
+                let status = if err.is_disconnected() {
+                    "uncertain"
+                } else {
+                    "failed"
+                };
+                cst_collect::emit_collected!(
+                    hub,
+                    cst_collect::EventDomain::Client,
+                    cst_collect::SeverityLevel::Warn,
+                    "client.outbox_receipt",
+                    format!("发件箱消息投递未确认：{status}") => |d| d
+                        .with_session_id(Some(session_id.clone()))
+                        .with_attributes(cst_collect::CollectedPayload::client(
+                            cst_collect::ClientAttributes {
+                                receipt_status: Some(status.to_owned()),
+                                ..Default::default()
+                            },
+                        ))
+                        .with_error(cst_collect::ErrorDetail::new(
+                            "outbox_delivery_error",
+                            err.to_string(),
+                        ))
+                );
+            }
             bump_revision(core, revision_tx);
             Err(err)
         }
@@ -258,7 +302,25 @@ pub(super) async fn execute_retry_outbox(
 
             let created_sid = if was_uncertain {
                 match core.http.check_session_creation(&req_key).await {
-                    Ok((status, Some(sid))) if status == "done" => Some(sid),
+                    Ok((status, Some(sid))) if status == "done" => {
+                        if let Some(hub) = core.http.collection_hub() {
+                            cst_collect::emit_collected!(
+                                hub,
+                                cst_collect::EventDomain::Client,
+                                cst_collect::SeverityLevel::Info,
+                                "client.outbox_receipt",
+                                "重投前核验发现会话已在服务端创建完成" => |d| d
+                                    .with_session_id(Some(sid.clone()))
+                                    .with_attributes(cst_collect::CollectedPayload::client(
+                                        cst_collect::ClientAttributes {
+                                            receipt_status: Some("reconciled".to_owned()),
+                                            ..Default::default()
+                                        },
+                                    ))
+                            );
+                        }
+                        Some(sid)
+                    }
                     Ok((status, _)) if status == "started" => {
                         core.outbox
                             .lock()

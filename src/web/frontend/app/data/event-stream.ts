@@ -102,7 +102,19 @@ class PageEventStreamClient {
 	private onWorkerMessage(msg: WorkerOutgoingMessage): void {
 		if (!msg || typeof msg !== "object") return;
 		if (msg.type === "mode") {
+			const prev = this.mode;
 			this.mode = msg.mode;
+			if (prev !== msg.mode) {
+				reportWebLog({
+					level: msg.mode === "legacy" ? "warn" : "info",
+					eventName: "web.worker_state",
+					message: `Web 事件流传输模式切换：${msg.mode}`,
+					attributes: {
+						workerState: msg.mode,
+						workerShardCount: Math.max(1, Math.ceil(this.sessionListeners.size / 64)),
+					},
+				});
+			}
 			for (const listener of this.modeListeners) listener(msg.mode);
 			if (msg.mode === "legacy") {
 				this.syncLegacySources();
@@ -114,6 +126,17 @@ class PageEventStreamClient {
 		if (this.mode === "legacy") return;
 
 		if (msg.type === "global") {
+			if (msg.name === "reset" || msg.name === "error") {
+				reportWebLog({
+					level: "warn",
+					eventName: "web.worker_state",
+					message: msg.name === "reset" ? "Web 全局事件流触发重放重置" : "Web 全局事件流连接断开重试",
+					attributes: {
+						workerState: msg.name === "reset" ? "stream_reset" : "stream_disconnected",
+						workerShardCount: Math.max(1, Math.ceil(this.sessionListeners.size / 64)),
+					},
+				});
+			}
 			const evt = msg.data !== undefined ? new MessageEvent(msg.name, { data: msg.data }) : undefined;
 			for (const handler of this.globalListeners) {
 				handler(msg.name, evt);

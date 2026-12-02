@@ -1147,8 +1147,10 @@ pub async fn handle_sessions_route(
             "inbox.state_changed",
             format!("会话收件箱接收消息：{:?}", item.status) => |d| d
                 .with_session_id(Some(id.to_owned()))
+                .with_http_request_id(crate::routes::current_http_request_id())
                 .with_attributes(cst_collect::CollectedPayload::server(
                     cst_collect::ServerAttributes {
+                        inbox_item_id: Some(item.id.clone()),
                         inbox_status: Some(format!("{:?}", item.status).to_ascii_lowercase()),
                         ..Default::default()
                     },

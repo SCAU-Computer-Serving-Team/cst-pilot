@@ -23,9 +23,38 @@ export type WebLogPayload = {
 };
 
 const WEB_LOG_ENDPOINT = "/api/logs/web";
+const MAX_WEB_LOG_BODY_BYTES = 8000;
+
+function encodeBoundedBody(payload: WebLogPayload, msg: string): string {
+	const encoder = new TextEncoder();
+	for (const budget of [1024, 512, 256, 128]) {
+		const candidate: WebLogPayload = {
+			...payload,
+			message: msg.slice(0, budget),
+			error: payload.error
+				? {
+						...payload.error,
+						errorKind: payload.error.errorKind.slice(0, 128),
+						errorCode: payload.error.errorCode?.slice(0, 64),
+						errorMessage: payload.error.errorMessage.slice(0, budget),
+					}
+				: undefined,
+		};
+		const json = JSON.stringify(candidate);
+		if (encoder.encode(json).byteLength <= MAX_WEB_LOG_BODY_BYTES) {
+			return json;
+		}
+	}
+	return JSON.stringify({
+		level: payload.level,
+		eventName: payload.eventName,
+		message: msg.slice(0, 64),
+		sessionId: payload.sessionId,
+	});
+}
 
 /**
- * Sends a bounded runtime log event to `POST /api/logs/web`.
+ * Sends a bounded runtime log event (`<= 8 KiB` UTF-8 encoded body) to `POST /api/logs/web`.
  * Silently drops failures (including `429`/`503`) and never recurses onto `/api/logs/web`.
  */
 export function reportWebLog(payload: WebLogPayload, customRequest?: typeof fetch): void {
@@ -35,6 +64,7 @@ export function reportWebLog(payload: WebLogPayload, customRequest?: typeof fetc
 	if (!msg) return;
 	const requestFn = customRequest ?? fetch;
 	try {
+		const body = encodeBoundedBody(payload, msg);
 		void requestFn(WEB_LOG_ENDPOINT, {
 			method: "POST",
 			credentials: "same-origin",
@@ -43,10 +73,7 @@ export function reportWebLog(payload: WebLogPayload, customRequest?: typeof fetc
 				"Content-Type": "application/json",
 				"X-CST-Web-Request": "1",
 			},
-			body: JSON.stringify({
-				...payload,
-				message: msg.slice(0, 1024),
-			}),
+			body,
 		}).catch(() => undefined);
 	} catch {
 		/* 防递归：日志上报异常一律静默丢弃。 */

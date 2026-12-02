@@ -38,9 +38,9 @@ flowchart TB
 |---|---|---|
 | `crates/cst-collect` | **仅依赖 `serde`、`serde_json`**（不依赖 `cst-os`、`tokio` 或 Win32 API） | 纯数据类型、归一化纯函数、敏感查询串剥离辅助与无阻塞订阅中心 `CollectionHub` |
 | `crates/pi-{ai,agent,session,runtime}` | 零 `cst-*` 依赖 | 保持上游核心纯净；`pi-ai` 重试层仅暴露可选中性回调接口（空指针时零开销），由 `cst-kit` 接入用于本地诊断 |
-| `crates/cst-tui` | 不创建且不要求异步运行时 | 作为纯状态机向 `cst-desktop` 返回命令执行与排版耗时摘要，由桌面宿主统一发布 |
-| `crates/cst-updater` | 库目标保持零日志副作用 | 仅在 `cst-updater.exe` 二进制入口挂载 `CollectionHub` 与同步日志后端；`xtask` 调用其离线验签库时不初始化日志 |
-| `crates/cst-kit`、`crates/cst-server` | 按 `Kit` / `KitHost` 实例持有 `Arc<CollectionHub>` | 会话桥接器在同一钩子点同时喂给遥测原状态机（开启时）并向 `CollectionHub` 发布结构化事件；避免 `Hub -> Telemetry -> Host` 循环强引用 |
+| `crates/cst-tui` | 自身无异步函数与直接 `tokio` 依赖，执行期无需启动异步运行时（仅链接 `cst-client` DTO 与客户端句柄类型） | 作为同步纯状态机向 `cst-desktop` 返回命令执行与排版耗时摘要，由桌面宿主统一发布 |
+| `crates/cst-updater` | 库目标保持零日志初始化副作用 | 仅在 `cst-updater.exe` 二进制入口挂载 `CollectionHub` 与同步日志后端；`xtask` 调用其离线验签库时不初始化日志 |
+| `crates/cst-kit`、`crates/cst-server` | 按 `Kit` / `KitHost` 实例独立持有 `Arc<CollectionHub>`（不放入跨根全局静态表） | 会话桥接器先执行遥测原状态机（开启时），再向 `CollectionHub` 发布结构化事件；避免 `Hub -> Telemetry -> Host` 循环强引用 |
 | `crates/cst-log` | 依赖 `cst-collect` 与 `cst-os` | 实现 `EventSubscriber`，在回调内仅做有界投影与非阻塞 `try_enqueue`（更新器二进制除外） |
 
 ## 核心组件划分

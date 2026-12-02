@@ -154,13 +154,15 @@ pub async fn handle_app_route(
             cst_collect::EventDomain::Server,
             cst_collect::SeverityLevel::Info,
             "server.channel_mode_changed",
-            "操作通道切换至 web_active" => |d| d.with_attributes(
-                cst_collect::CollectedPayload::server(cst_collect::ServerAttributes {
-                    channel_mode: Some("web_active".to_owned()),
-                    active_app_connections: Some(state.mode.active_app_connections()),
-                    ..Default::default()
-                })
-            )
+            "操作通道切换至 web_active" => |d| d
+                .with_http_request_id(crate::routes::current_http_request_id())
+                .with_attributes(cst_collect::CollectedPayload::server(
+                    cst_collect::ServerAttributes {
+                        channel_mode: Some("web_active".to_owned()),
+                        active_app_connections: Some(state.mode.active_app_connections()),
+                        ..Default::default()
+                    },
+                ))
         );
         state.pool.global_events.publish(
             "state",
@@ -189,13 +191,15 @@ pub async fn handle_app_route(
             cst_collect::EventDomain::Server,
             cst_collect::SeverityLevel::Info,
             "server.channel_mode_changed",
-            "操作通道切换至 app_active" => |d| d.with_attributes(
-                cst_collect::CollectedPayload::server(cst_collect::ServerAttributes {
-                    channel_mode: Some("app_active".to_owned()),
-                    active_app_connections: Some(state.mode.active_app_connections()),
-                    ..Default::default()
-                })
-            )
+            "操作通道切换至 app_active" => |d| d
+                .with_http_request_id(crate::routes::current_http_request_id())
+                .with_attributes(cst_collect::CollectedPayload::server(
+                    cst_collect::ServerAttributes {
+                        channel_mode: Some("app_active".to_owned()),
+                        active_app_connections: Some(state.mode.active_app_connections()),
+                        ..Default::default()
+                    },
+                ))
         );
         state.pool.global_events.publish(
             "state",

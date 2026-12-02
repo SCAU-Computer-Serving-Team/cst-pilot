@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cst_collect::{ErrorDetail, LifecycleAttributes, SeverityLevel, sanitize_url_or_path};
+use cst_collect::{
+    ErrorDetail, LifecycleAttributes, SeverityLevel, redact_hard_credentials, sanitize_url_or_path,
+};
 use http::{Method, Response, StatusCode};
 use serde::Deserialize;
 
@@ -61,6 +63,47 @@ fn is_valid_session_id_token(raw: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+/// Pre-body rate limiter (`10` records/sec per `cst-web-session` epoch) invoked BEFORE reading
+/// the HTTP request body so rate-limited floods are rejected early without recursive logging (`P1-07`).
+pub(crate) fn precheck_web_log_admission(
+    state: &ServerState,
+    caller: CallerIdentity,
+    method: &Method,
+) -> Result<(), ApiError> {
+    if *method != Method::POST {
+        return Err(ApiError::new(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method_not_allowed",
+            "仅支持 POST /api/logs/web",
+        ));
+    }
+    let CallerIdentity::Web { cookie_epoch } = caller else {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "forbidden",
+            "仅同源 Web 会话允许上报浏览器日志",
+        ));
+    };
+    let mut rate_map = state.web_log_rate.lock().expect("web log rate lock");
+    let now = Instant::now();
+    rate_map.retain(|_, (win_start, _)| {
+        now.saturating_duration_since(*win_start) < Duration::from_secs(10)
+    });
+    let entry = rate_map.entry(cookie_epoch).or_insert((now, 0));
+    if now.saturating_duration_since(entry.0) >= Duration::from_secs(1) {
+        *entry = (now, 1);
+    } else if entry.1 >= MAX_WEB_LOGS_PER_SECOND {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "浏览器日志上报超过每秒限额",
+        ));
+    } else {
+        entry.1 += 1;
+    }
+    Ok(())
+}
+
 pub async fn handle_logs_route(
     state: &Arc<ServerState>,
     caller: CallerIdentity,
@@ -79,31 +122,12 @@ pub async fn handle_logs_route(
         ));
     }
 
-    let CallerIdentity::Web { cookie_epoch } = caller else {
+    if !matches!(caller, CallerIdentity::Web { .. }) {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
             "forbidden",
             "仅同源 Web 会话允许上报浏览器日志",
         ));
-    };
-
-    // Enforce 10 records / second per Web session cookie epoch without recursive logging.
-    {
-        let mut rate_map = state.web_log_rate.lock().expect("web log rate lock");
-        let now = Instant::now();
-        rate_map.retain(|_, (win_start, _)| now.saturating_duration_since(*win_start) < Duration::from_secs(10));
-        let entry = rate_map.entry(cookie_epoch).or_insert((now, 0));
-        if now.saturating_duration_since(entry.0) >= Duration::from_secs(1) {
-            *entry = (now, 1);
-        } else if entry.1 >= MAX_WEB_LOGS_PER_SECOND {
-            return Err(ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "rate_limited",
-                "浏览器日志上报超过每秒限额",
-            ));
-        } else {
-            entry.1 += 1;
-        }
     }
 
     let payload: WebLogRequestDto = serde_json::from_slice(raw_body).map_err(|_| {
@@ -172,24 +196,35 @@ pub async fn handle_logs_route(
         let attrs_in = payload.attributes.unwrap_or_default();
         let attrs = LifecycleAttributes {
             worker_shard_count: attrs_in.worker_shard_count,
-            worker_state: attrs_in.worker_state,
-            route_path: attrs_in.route_path.as_deref().map(sanitize_url_or_path),
+            worker_state: attrs_in
+                .worker_state
+                .as_deref()
+                .map(redact_hard_credentials),
+            route_path: attrs_in
+                .route_path
+                .as_deref()
+                .map(sanitize_url_or_path)
+                .map(|s| redact_hard_credentials(&s)),
             http_status: attrs_in.http_status,
-            source_url: attrs_in.source_url.as_deref().map(sanitize_url_or_path),
+            source_url: attrs_in
+                .source_url
+                .as_deref()
+                .map(sanitize_url_or_path)
+                .map(|s| redact_hard_credentials(&s)),
             line_number: attrs_in.line_number,
             column_number: attrs_in.column_number,
             ..Default::default()
         };
         let err = payload.error.map(|e| ErrorDetail {
-            error_kind: e.error_kind,
+            error_kind: redact_hard_credentials(&e.error_kind),
             error_code_namespace: Some("web".to_owned()),
-            error_code: e.error_code,
-            error_message: e.error_message,
+            error_code: e.error_code.as_deref().map(redact_hard_credentials),
+            error_message: redact_hard_credentials(&e.error_message),
         });
         logger.record_web_event(
             level,
             canonical_event_name,
-            message.to_owned(),
+            redact_hard_credentials(message),
             verified_session_id,
             current_http_request_id(),
             attrs,

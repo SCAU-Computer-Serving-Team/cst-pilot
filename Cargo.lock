@@ -1710,6 +1710,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "cst-collect",
+ "cst-log",
  "cst-os",
  "cst-updater",
  "csv",

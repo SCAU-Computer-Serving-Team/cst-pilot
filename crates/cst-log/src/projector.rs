@@ -1,6 +1,6 @@
 use cst_collect::{
-    CollectedEvent, ErrorDetail, EventOrigin, ProcessRole, SeverityLevel,
-    mask_bitlocker_recovery_passwords,
+    CollectedEvent, ErrorDetail, EventOrigin, ProcessRole, SeverityLevel, redact_hard_credentials,
+    redact_json_hard_credentials,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -13,6 +13,8 @@ pub const MAX_LOG_LINE_BYTES: usize = 8 * 1024;
 pub struct PanicDetail {
     pub source_location: String,
     pub thread_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_kind: Option<String>,
 }
 
 /// Canonical JSONL record written to `<role>-<pid>.<seq>.jsonl` and `web-<pid>.<seq>.jsonl` (`doc/log/API.md`).
@@ -57,13 +59,9 @@ impl LogRecord {
         let attributes = event
             .attributes
             .as_ref()
-            .and_then(|payload| payload.to_json_object());
-        let error = event.error.as_ref().map(|err| ErrorDetail {
-            error_kind: err.error_kind.clone(),
-            error_code_namespace: err.error_code_namespace.clone(),
-            error_code: err.error_code.clone(),
-            error_message: scrub_unstructured_hard_secrets(&err.error_message),
-        });
+            .and_then(|payload| payload.to_json_object())
+            .map(scrub_attributes_map);
+        let error = event.error.as_ref().map(scrub_error_detail);
         Self {
             timestamp: event.timestamp.clone(),
             level: event.level,
@@ -90,6 +88,30 @@ impl LogRecord {
     }
 }
 
+pub(crate) fn scrub_attributes_map(map: Map<String, Value>) -> Map<String, Value> {
+    let mut val = Value::Object(map);
+    redact_json_hard_credentials(&mut val);
+    match val {
+        Value::Object(cleaned) => cleaned,
+        _ => Map::new(),
+    }
+}
+
+pub(crate) fn scrub_error_detail(err: &ErrorDetail) -> ErrorDetail {
+    ErrorDetail {
+        error_kind: scrub_unstructured_hard_secrets(&err.error_kind),
+        error_code_namespace: err
+            .error_code_namespace
+            .as_deref()
+            .map(scrub_unstructured_hard_secrets),
+        error_code: err
+            .error_code
+            .as_deref()
+            .map(scrub_unstructured_hard_secrets),
+        error_message: scrub_unstructured_hard_secrets(&err.error_message),
+    }
+}
+
 fn non_empty_or(raw: &str, fallback: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -99,48 +121,11 @@ fn non_empty_or(raw: &str, fallback: &str) -> String {
     }
 }
 
-/// Scrubs accidental hard credentials (`Bearer <token>`, `?ticket=...`, BitLocker 48-digit recovery passwords)
-/// from free-form diagnostic or upstream error text while keeping file paths, URLs, queries, and error descriptions intact.
+/// Scrubs accidental hard credentials (`Bearer`/`Basic`, `Cookie`, API keys, `?ticket=...`,
+/// OAuth tokens, and BitLocker 48-digit recovery passwords) across multiple occurrences while
+/// keeping file paths, URLs, queries, and error descriptions intact.
 pub fn scrub_unstructured_hard_secrets(raw: &str) -> String {
-    let mut text = mask_bitlocker_recovery_passwords(raw);
-    for marker in ["Bearer ", "bearer "] {
-        while let Some(idx) = text.find(marker) {
-            let token_start = idx + marker.len();
-            let rest = &text[token_start..];
-            let token_len = rest
-                .bytes()
-                .take_while(|b| {
-                    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'=' | b'+' | b'/')
-                })
-                .count();
-            if token_len >= 8 && &rest[..token_len] != "[REDACTED]" {
-                text.replace_range(token_start..token_start + token_len, "[REDACTED]");
-            } else {
-                break;
-            }
-        }
-    }
-    for ticket_pat in ["ticket=", "Ticket=", "TICKET=", "access_token=", "refresh_token="] {
-        let mut search_from = 0;
-        while let Some(rel) = text[search_from..].find(ticket_pat) {
-            let val_start = search_from + rel + ticket_pat.len();
-            let rest = &text[val_start..];
-            let val_len = rest
-                .bytes()
-                .take_while(|b| !b.is_ascii_whitespace() && !matches!(b, b'&' | b'"' | b'\'' | b'#'))
-                .count();
-            if val_len > 0 && &rest[..val_len] != "[REDACTED]" {
-                text.replace_range(val_start..val_start + val_len, "[REDACTED]");
-                search_from = val_start + "[REDACTED]".len();
-            } else {
-                search_from = val_start + val_len.max(1);
-            }
-            if search_from >= text.len() {
-                break;
-            }
-        }
-    }
-    text
+    redact_hard_credentials(raw)
 }
 
 pub fn floor_utf8_boundary(s: &str, max_bytes: usize) -> usize {
@@ -294,7 +279,8 @@ pub fn project_jsonl_line(mut record: LogRecord) -> Vec<u8> {
         error: None,
         panic: None,
     };
-    encode_json_line(&minimal).unwrap_or_else(|| b"{\"level\":\"error\",\"logTruncated\":true}\n".to_vec())
+    encode_json_line(&minimal)
+        .unwrap_or_else(|| b"{\"level\":\"error\",\"logTruncated\":true}\n".to_vec())
 }
 
 #[cfg(test)]
@@ -334,7 +320,11 @@ mod tests {
         };
 
         let line = project_jsonl_line(LogRecord::from_collected(&event));
-        assert!(line.len() <= MAX_LOG_LINE_BYTES, "actual len = {}", line.len());
+        assert!(
+            line.len() <= MAX_LOG_LINE_BYTES,
+            "actual len = {}",
+            line.len()
+        );
         assert_eq!(line.last(), Some(&b'\n'));
         let parsed: Value = serde_json::from_slice(&line).expect("must remain valid JSON");
         assert_eq!(parsed["logTruncated"], Value::Bool(true));
@@ -343,13 +333,16 @@ mod tests {
     }
 
     #[test]
-    fn scrubs_accidental_bearer_ticket_and_recovery_password_in_message() {
-        let raw = "failed GET /?ticket=tok_secret_99 with Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload and key 111111-222222-333333-444444-555555-666666-777777-888888";
+    fn scrubs_multi_bearer_headers_api_keys_urls_and_recovery_passwords_across_all_fields() {
+        let raw = "first Bearer tok_alpha_11111111 then Bearer tok_beta_22222222 Cookie: cst-web-session=sess_999; theme=dark url=http://127.0.0.1:18432/?ticket=tok_secret_99&view=chat key sk-liveSecretKey123456 and 111111-222222-333333-444444-555555-666666-777777-888888";
         let scrubbed = scrub_unstructured_hard_secrets(raw);
+        assert!(!scrubbed.contains("tok_alpha_11111111"));
+        assert!(!scrubbed.contains("tok_beta_22222222"));
+        assert!(!scrubbed.contains("sess_999"));
         assert!(!scrubbed.contains("tok_secret_99"));
-        assert!(!scrubbed.contains("eyJhbGciOiJIUzI1NiJ9"));
+        assert!(!scrubbed.contains("sk-liveSecretKey123456"));
         assert!(!scrubbed.contains("111111-222222"));
-        assert!(scrubbed.contains("[REDACTED]"));
+        assert!(scrubbed.contains("view=chat"));
         assert!(scrubbed.contains("[REDACTED_RECOVERY_PASSWORD]"));
     }
 }

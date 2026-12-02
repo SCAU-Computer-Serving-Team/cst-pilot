@@ -1017,6 +1017,16 @@ where
     })
 }
 
+/// Ensures an isolated retry observer slot exists for non-spawned async provider calls (`typesafe_system_one`).
+pub(crate) async fn scope_retry_slot<F: std::future::Future>(fut: F) -> F::Output {
+    let inherited = TASK_RETRY_SLOT
+        .try_with(|slot| slot.lock().ok().and_then(|g| g.clone()))
+        .ok()
+        .flatten();
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(inherited));
+    TASK_RETRY_SLOT.scope(slot, fut).await
+}
+
 fn notify_retry_observer(report: RetryAttemptReport<'_>) {
     let obs = TASK_RETRY_SLOT
         .try_with(|slot| slot.lock().ok().and_then(|g| g.clone()))

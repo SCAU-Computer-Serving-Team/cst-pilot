@@ -453,6 +453,7 @@ impl SessionSlot {
         search_index: SessionSearchIndex,
         on_flushed: Arc<dyn Fn(&str) + Send + Sync>,
         initial_touch: u64,
+        collection_hub: Arc<cst_collect::CollectionHub>,
     ) -> Result<Arc<Self>, String> {
         let session = hosted.session().clone();
         bitlocker.bind_session(session.clone());
@@ -501,7 +502,8 @@ impl SessionSlot {
                 }
             })),
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?
+        .with_collection_hub(collection_hub);
 
         let events_for_session = events.clone();
         let decorators_for_session = decorators.clone();

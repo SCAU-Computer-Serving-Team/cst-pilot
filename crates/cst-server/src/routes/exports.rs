@@ -197,6 +197,7 @@ pub async fn handle_exports_route(
                             "export.stage_completed",
                             "会话导出任务已提交" => |d| d
                                 .with_session_id(Some(id_owned.clone()))
+                                .with_http_request_id(crate::routes::current_http_request_id())
                                 .with_duration_ms(Some(dur_ms))
                                 .with_attributes(cst_collect::CollectedPayload::server(
                                     cst_collect::ServerAttributes {

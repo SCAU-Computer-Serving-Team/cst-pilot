@@ -360,6 +360,8 @@ pub struct AppHealthDto {
     #[serde(default)]
     pub kit_root: Option<String>,
     #[serde(default)]
+    pub data_dir: Option<String>,
+    #[serde(default)]
     pub version: Option<String>,
     #[serde(default)]
     pub elevated: Option<bool>,

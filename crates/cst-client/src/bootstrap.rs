@@ -744,6 +744,23 @@ async fn probe_existing_server(
         ));
     }
 
+    // If caller explicitly passed `--data-dir <path>` in `server_extra_args`, verify the running
+    // server uses the same normalized `dataDir` before reusing it (`P1-08`).
+    if let Some(requested_data_dir) = extract_data_dir_override(&options.server_extra_args)
+        && let Some(ref reported_data_dir) = health.data_dir
+    {
+        let expected_data_norm = normalize_canonical_path_for_hash(&requested_data_dir).ok();
+        let actual_data_norm = normalize_canonical_path_for_hash(Path::new(reported_data_dir)).ok();
+        if let (Some(exp), Some(act)) = (expected_data_norm, actual_data_norm)
+            && exp != act
+        {
+            return ProbeOutcome::Fatal(ClientError::InvalidServerIdentity(
+                "当前工具包已有运行中的后台服务使用不同的 --data-dir 数据目录，请先关闭旧服务后重试。"
+                    .into(),
+            ));
+        }
+    }
+
     if health.elevated != Some(server_token_info.elevated) {
         return ProbeOutcome::Fatal(ClientError::PrivilegeMismatch(
             "后台服务报告的管理员提权状态不满足桌面端要求，请关闭旧后台后重开。".into(),
@@ -776,6 +793,17 @@ async fn probe_existing_server(
         http,
         spawned_by_client: false,
     })
+}
+
+fn extract_data_dir_override(extra_args: &[OsString]) -> Option<PathBuf> {
+    let mut idx = 0usize;
+    while idx < extra_args.len() {
+        if extra_args[idx] == "--data-dir" && idx + 1 < extra_args.len() {
+            return Some(PathBuf::from(&extra_args[idx + 1]));
+        }
+        idx += 1;
+    }
+    None
 }
 
 /// Applies the strict portable environment whitelist to `app/cst-server.exe` / `app/cst-updater.exe`:

@@ -1,135 +1,118 @@
 use std::cell::Cell;
+use std::fs::File;
 use std::path::Path;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{OnceLock, RwLock};
 
 use cst_collect::ProcessRole;
 
 const MAX_CRASH_RECORDS_PER_PROCESS: usize = 16;
+const STACK_JSON_BUF_CAP: usize = 4096;
+/// Hard ceiling for variable fields so the closing JSON suffix (`"}}\n`) ALWAYS fits.
+const STACK_JSON_BODY_LIMIT: usize = STACK_JSON_BUF_CAP - 160;
 
 thread_local! {
     static IN_PANIC_HOOK: Cell<bool> = const { Cell::new(false) };
 }
 
-struct CachedCrashSlot {
+struct VerifiedCrashTarget {
+    owner_instance: [u8; 48],
+    owner_instance_len: usize,
     role_bytes: [u8; 16],
     role_len: usize,
     pid: u32,
-    instance_bytes: [u8; 48],
-    instance_len: usize,
+    utc_offset_secs: i32,
     #[cfg(windows)]
-    wide_paths: [[u16; 520]; 2],
+    daily_dir: File,
     #[cfg(not(windows))]
-    utf8_paths: [[u8; 1024]; 2],
+    daily_dir_utf8: [u8; 1024],
     #[cfg(not(windows))]
-    utf8_lens: [usize; 2],
-    active_slot: AtomicUsize,
+    daily_dir_len: usize,
+}
+
+struct CrashHookState {
+    target: RwLock<Option<VerifiedCrashTarget>>,
     written_count: AtomicUsize,
 }
 
-static CRASH_STATE: OnceLock<CachedCrashSlot> = OnceLock::new();
+static CRASH_STATE: OnceLock<CrashHookState> = OnceLock::new();
 static HOOK_INSTALLED: OnceLock<()> = OnceLock::new();
 
-/// Updates the pre-verified `crash-<role>-<pid>.jsonl` target path using lock-free double buffering
-/// so the panic hook never allocates or formats paths.
-pub(crate) fn update_verified_crash_file_path(
+fn crash_state() -> &'static CrashHookState {
+    CRASH_STATE.get_or_init(|| CrashHookState {
+        target: RwLock::new(None),
+        written_count: AtomicUsize::new(0),
+    })
+}
+
+/// Publishes the kernel-verified `YYYY-MM-DD` directory handle and local UTC offset into
+/// a non-blocking `RwLock` slot so the panic hook never resolves unverified ancestor paths
+/// and never uses raw pointer slot mutation.
+pub(crate) fn update_verified_crash_target(
     role: ProcessRole,
     pid: u32,
     instance_id: &str,
-    verified_daily_dir: &Path,
+    verified_daily_dir_handle: File,
+    verified_daily_dir_path: &Path,
+    utc_offset_secs: i32,
 ) {
-    let crash_path = verified_daily_dir.join(format!("crash-{}-{pid}.jsonl", role.as_str()));
-    let state = CRASH_STATE.get_or_init(|| {
-        let mut role_bytes = [0u8; 16];
-        let r = role.as_str().as_bytes();
-        let role_len = r.len().min(role_bytes.len());
-        role_bytes[..role_len].copy_from_slice(&r[..role_len]);
+    let mut role_bytes = [0u8; 16];
+    let r = role.as_str().as_bytes();
+    let role_len = r.len().min(role_bytes.len());
+    role_bytes[..role_len].copy_from_slice(&r[..role_len]);
 
-        let mut instance_bytes = [0u8; 48];
-        let inst = instance_id.as_bytes();
-        let instance_len = inst.len().min(instance_bytes.len());
-        instance_bytes[..instance_len].copy_from_slice(&inst[..instance_len]);
+    let mut owner_instance = [0u8; 48];
+    let inst = instance_id.as_bytes();
+    let owner_instance_len = inst.len().min(owner_instance.len());
+    owner_instance[..owner_instance_len].copy_from_slice(&inst[..owner_instance_len]);
 
-        CachedCrashSlot {
-            role_bytes,
-            role_len,
-            pid,
-            instance_bytes,
-            instance_len,
-            #[cfg(windows)]
-            wide_paths: [[0u16; 520]; 2],
-            #[cfg(not(windows))]
-            utf8_paths: [[0u8; 1024]; 2],
-            #[cfg(not(windows))]
-            utf8_lens: [0; 2],
-            active_slot: AtomicUsize::new(usize::MAX),
-            written_count: AtomicUsize::new(0),
+    #[cfg(not(windows))]
+    let (daily_dir_utf8, daily_dir_len) = {
+        let _ = verified_daily_dir_handle;
+        let raw = verified_daily_dir_path.to_string_lossy();
+        let b = raw.as_bytes();
+        if b.is_empty() || b.len() >= 1024 {
+            return;
         }
-    });
+        let mut arr = [0u8; 1024];
+        arr[..b.len()].copy_from_slice(b);
+        (arr, b.len())
+    };
+    #[cfg(windows)]
+    let _ = verified_daily_dir_path;
 
-    // Only write into the inactive buffer slot when switching dates (at most once per 24h);
-    // `OnceLock` initialization covers startup, and we guard updates with atomic compare_exchange
-    // using a lightweight static spin-free gate.
-    static UPDATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if UPDATING
-        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-        .is_ok()
+    let next_target = VerifiedCrashTarget {
+        owner_instance,
+        owner_instance_len,
+        role_bytes,
+        role_len,
+        pid,
+        utc_offset_secs,
+        #[cfg(windows)]
+        daily_dir: verified_daily_dir_handle,
+        #[cfg(not(windows))]
+        daily_dir_utf8,
+        #[cfg(not(windows))]
+        daily_dir_len,
+    };
+
+    if let Ok(mut guard) = crash_state().target.write() {
+        *guard = Some(next_target);
+    }
+}
+
+/// Releases the cached directory handle when the owning `SliceWriter` closes or drops,
+/// ensuring clean directory unlinking in tests and zero lingering handles on shutdown/handoff.
+pub(crate) fn clear_verified_crash_target(instance_id: &str) {
+    let Some(state) = CRASH_STATE.get() else {
+        return;
+    };
+    if let Ok(mut guard) = state.target.write()
+        && let Some(cur) = guard.as_ref()
+        && &cur.owner_instance[..cur.owner_instance_len] == instance_id.as_bytes()
     {
-        let current = state.active_slot.load(Ordering::Acquire);
-        let next_idx = if current == 0 { 1 } else { 0 };
-        // SAFETY: `UPDATING` ensures single writer to `next_idx`, while readers only read `current`.
-        let wrote_ok = unsafe {
-            let mutable = &*(state as *const CachedCrashSlot).cast_mut();
-            let _ = mutable;
-            write_path_into_slot(
-                (state as *const CachedCrashSlot).cast_mut(),
-                next_idx,
-                &crash_path,
-            )
-        };
-        if wrote_ok {
-            state.active_slot.store(next_idx, Ordering::Release);
-        }
-        UPDATING.store(false, Ordering::Release);
+        *guard = None;
     }
-}
-
-#[cfg(windows)]
-unsafe fn write_path_into_slot(
-    slot_ptr: *mut CachedCrashSlot,
-    idx: usize,
-    path: &Path,
-) -> bool {
-    use std::os::windows::ffi::OsStrExt;
-    let mut len = 0usize;
-    let buf = unsafe { &mut (*slot_ptr).wide_paths[idx] };
-    for unit in path.as_os_str().encode_wide() {
-        if unit == 0 || len + 1 >= buf.len() {
-            return false;
-        }
-        buf[len] = unit;
-        len += 1;
-    }
-    buf[len] = 0;
-    len > 0
-}
-
-#[cfg(not(windows))]
-unsafe fn write_path_into_slot(
-    slot_ptr: *mut CachedCrashSlot,
-    idx: usize,
-    path: &Path,
-) -> bool {
-    let raw = path.to_string_lossy();
-    let bytes = raw.as_bytes();
-    if bytes.is_empty() || bytes.len() >= 1024 {
-        return false;
-    }
-    unsafe {
-        (*slot_ptr).utf8_paths[idx][..bytes.len()].copy_from_slice(bytes);
-        (*slot_ptr).utf8_lens[idx] = bytes.len();
-    }
-    true
 }
 
 /// Installs the global non-allocating, reentrancy-latched panic observer hook once per process.
@@ -141,6 +124,16 @@ pub fn install_panic_hook() {
             prev(info);
         }));
     });
+}
+
+fn classify_panic_payload(info: &std::panic::PanicHookInfo<'_>) -> &'static str {
+    if info.payload().downcast_ref::<&str>().is_some() {
+        "str"
+    } else if info.payload().downcast_ref::<String>().is_some() {
+        "string"
+    } else {
+        "non_text"
+    }
 }
 
 fn observe_panic_zero_alloc(info: &std::panic::PanicHookInfo<'_>) {
@@ -167,65 +160,47 @@ fn observe_panic_zero_alloc(info: &std::panic::PanicHookInfo<'_>) {
     let Some(state) = CRASH_STATE.get() else {
         return;
     };
-    let slot_idx = state.active_slot.load(Ordering::Acquire);
-    if slot_idx > 1 {
+    let Ok(guard) = state.target.try_read() else {
         return;
-    }
-    if state.written_count.fetch_add(1, Ordering::Relaxed) >= MAX_CRASH_RECORDS_PER_PROCESS {
+    };
+    let Some(target) = guard.as_ref() else {
         return;
-    }
-
-    let payload_str = if let Some(s) = info.payload().downcast_ref::<&str>() {
-        *s
-    } else if let Some(s) = info.payload().downcast_ref::<String>() {
-        s.as_str()
-    } else {
-        "panic payload"
     };
 
+    let seq = state.written_count.fetch_add(1, Ordering::Relaxed);
+    if seq >= MAX_CRASH_RECORDS_PER_PROCESS {
+        return;
+    }
+
+    let payload_kind = classify_panic_payload(info);
     let (loc_file, loc_line, loc_col) = match info.location() {
         Some(loc) => (loc.file(), loc.line(), loc.column()),
         None => ("unknown", 0, 0),
     };
-    let crate_guess = guess_crate_from_file_path(loc_file);
-
-    let mut buf = StackJsonWriter::new();
-    buf.push_raw(b"{\"timestamp\":\"");
-    buf.write_utc_timestamp();
-    buf.push_raw(b"\",\"level\":\"fatal\",\"domain\":\"diagnostic\",\"processName\":\"");
-    buf.push_raw(&state.role_bytes[..state.role_len]);
-    buf.push_raw(b"\",\"processId\":");
-    buf.push_u64(u64::from(state.pid));
-    buf.push_raw(b",\"processInstanceId\":\"");
-    buf.push_raw(&state.instance_bytes[..state.instance_len]);
-    buf.push_raw(b"\",\"eventOrigin\":\"native\",\"crateName\":\"");
-    buf.push_json_escaped(crate_guess, 48);
-    buf.push_raw(b"\",\"modulePath\":\"unknown\",\"eventName\":\"process.panic_observed\",\"message\":\"");
-    buf.push_json_escaped(payload_str, 512);
-    buf.push_raw(b"\",\"panic\":{\"sourceLocation\":\"");
-    buf.push_json_escaped(loc_file, 240);
-    if loc_line > 0 {
-        buf.push_raw(b":");
-        buf.push_u64(u64::from(loc_line));
-        buf.push_raw(b":");
-        buf.push_u64(u64::from(loc_col));
-    }
-    buf.push_raw(b"\",\"threadName\":\"");
     let thread_handle = std::thread::current();
     let thread_name = thread_handle.name().unwrap_or("unnamed");
-    buf.push_json_escaped(thread_name, 64);
-    buf.push_raw(b"\"}}\n");
 
-    write_crash_line_best_effort(state, slot_idx, buf.as_slice());
+    let mut buf = StackJsonWriter::new();
+    buf.write_crash_record(
+        target.utc_offset_secs,
+        &target.role_bytes[..target.role_len],
+        target.pid,
+        &target.owner_instance[..target.owner_instance_len],
+        loc_file,
+        loc_line,
+        loc_col,
+        thread_name,
+        payload_kind,
+    );
+
+    write_crash_line_best_effort(target, seq, buf.as_slice());
 }
 
 fn guess_crate_from_file_path(file: &str) -> &str {
     for sep_prefix in ["crates/", "crates\\"] {
         if let Some(idx) = file.find(sep_prefix) {
             let after = &file[idx + sep_prefix.len()..];
-            let end = after
-                .find(['/', '\\'])
-                .unwrap_or(after.len());
+            let end = after.find(['/', '\\']).unwrap_or(after.len());
             let name = &after[..end];
             if !name.is_empty() {
                 return name;
@@ -238,82 +213,267 @@ fn guess_crate_from_file_path(file: &str) -> &str {
     "unknown"
 }
 
-#[cfg(windows)]
-fn write_crash_line_best_effort(state: &CachedCrashSlot, slot_idx: usize, bytes: &[u8]) {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_END,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FlushFileBuffers,
-        GetFileInformationByHandle, GetFileType, BY_HANDLE_FILE_INFORMATION, FILE_TYPE_DISK,
-        OPEN_ALWAYS, SetFilePointerEx, WriteFile,
-    };
-    use windows::core::PCWSTR;
-
-    let wide = &state.wide_paths[slot_idx];
-    if wide[0] == 0 {
-        return;
+fn format_crash_leaf_utf8<'a>(
+    out: &'a mut [u8; 96],
+    role_bytes: &[u8],
+    pid: u32,
+    attempt_seq: usize,
+) -> &'a [u8] {
+    let mut w = SliceCursor { buf: out, len: 0 };
+    w.push(b"crash-");
+    w.push(role_bytes);
+    w.push(b"-");
+    w.push_u64(u64::from(pid));
+    if attempt_seq > 0 {
+        w.push(b".");
+        w.push_u64(attempt_seq as u64);
     }
-    unsafe {
-        // GENERIC_WRITE = 0x4000_0000
-        let Ok(handle) = CreateFileW(
-            PCWSTR(wide.as_ptr()),
-            0x4000_0000,
-            FILE_SHARE_READ,
-            None,
-            OPEN_ALWAYS,
-            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
-            None,
-        ) else {
+    w.push(b".jsonl");
+    &w.buf[..w.len]
+}
+
+struct SliceCursor<'a> {
+    buf: &'a mut [u8],
+    len: usize,
+}
+
+impl SliceCursor<'_> {
+    fn push(&mut self, bytes: &[u8]) {
+        let avail = self.buf.len().saturating_sub(self.len);
+        let n = bytes.len().min(avail);
+        self.buf[self.len..self.len + n].copy_from_slice(&bytes[..n]);
+        self.len += n;
+    }
+
+    fn push_u64(&mut self, mut val: u64) {
+        let mut tmp = [0u8; 20];
+        let mut i = tmp.len();
+        if val == 0 {
+            self.push(b"0");
             return;
-        };
-        if GetFileType(handle) == FILE_TYPE_DISK {
-            let mut info = BY_HANDLE_FILE_INFORMATION::default();
-            if GetFileInformationByHandle(handle, &mut info).is_ok()
-                && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) == 0
-                && info.nNumberOfLinks <= 1
-                && SetFilePointerEx(handle, 0, None, FILE_END).is_ok()
-            {
-                let mut written = 0u32;
-                let _ = WriteFile(handle, Some(bytes), Some(&mut written), None);
-                let _ = FlushFileBuffers(handle);
-            }
         }
-        let _ = CloseHandle(handle);
+        while val > 0 {
+            i -= 1;
+            tmp[i] = b'0' + (val % 10) as u8;
+            val /= 10;
+        }
+        self.push(&tmp[i..]);
+    }
+}
+
+#[cfg(windows)]
+fn write_crash_line_best_effort(target: &VerifiedCrashTarget, start_seq: usize, bytes: &[u8]) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_TYPE_DISK, FlushFileBuffers,
+        GetFileInformationByHandle, GetFileType, WriteFile,
+    };
+
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *mut u16,
+    }
+
+    #[repr(C)]
+    struct ObjectAttributes {
+        length: u32,
+        root_directory: *mut core::ffi::c_void,
+        object_name: *mut UnicodeString,
+        attributes: u32,
+        security_descriptor: *mut core::ffi::c_void,
+        security_quality_of_service: *mut core::ffi::c_void,
+    }
+
+    #[repr(C)]
+    struct IoStatusBlock {
+        status_or_pointer: *mut core::ffi::c_void,
+        information: usize,
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtCreateFile(
+            file_handle: *mut *mut core::ffi::c_void,
+            desired_access: u32,
+            object_attributes: *mut ObjectAttributes,
+            io_status_block: *mut IoStatusBlock,
+            allocation_size: *const i64,
+            file_attributes: u32,
+            share_access: u32,
+            create_disposition: u32,
+            create_options: u32,
+            ea_buffer: *mut core::ffi::c_void,
+            ea_length: u32,
+        ) -> i32;
+    }
+
+    let role_slice = &target.role_bytes[..target.role_len];
+    let dir_raw = target.daily_dir.as_raw_handle();
+
+    for attempt_seq in start_seq..MAX_CRASH_RECORDS_PER_PROCESS {
+        let mut leaf_utf8 = [0u8; 96];
+        let leaf_bytes = format_crash_leaf_utf8(&mut leaf_utf8, role_slice, target.pid, attempt_seq);
+        let mut wide = [0u16; 96];
+        for (i, b) in leaf_bytes.iter().copied().enumerate() {
+            wide[i] = u16::from(b);
+        }
+        let byte_len = (leaf_bytes.len() * 2) as u16;
+        let mut ustr = UnicodeString {
+            length: byte_len,
+            maximum_length: byte_len,
+            buffer: wide.as_mut_ptr(),
+        };
+        let mut oa = ObjectAttributes {
+            length: core::mem::size_of::<ObjectAttributes>() as u32,
+            root_directory: dir_raw,
+            object_name: &mut ustr,
+            attributes: 0x0000_0040, // OBJ_CASE_INSENSITIVE
+            security_descriptor: core::ptr::null_mut(),
+            security_quality_of_service: core::ptr::null_mut(),
+        };
+        let mut iosb = IoStatusBlock {
+            status_or_pointer: core::ptr::null_mut(),
+            information: 0,
+        };
+        let mut raw_handle: *mut core::ffi::c_void = core::ptr::null_mut();
+
+        // GENERIC_WRITE (0x4000_0000) | SYNCHRONIZE (0x0010_0000) | FILE_READ_ATTRIBUTES (0x0080)
+        // Share = FILE_SHARE_READ (0x0001)
+        // Disposition = FILE_CREATE (2, strict `create_new` — never appends to reused PID or link!)
+        // Options = FILE_NON_DIRECTORY_FILE (0x0000_0040) | FILE_OPEN_REPARSE_POINT (0x0020_0000) | FILE_SYNCHRONOUS_IO_NONALERT (0x0000_0020)
+        let status = unsafe {
+            NtCreateFile(
+                &mut raw_handle,
+                0x4000_0000 | 0x0010_0000 | 0x0080,
+                &mut oa,
+                &mut iosb,
+                core::ptr::null(),
+                0x0000_0080, // FILE_ATTRIBUTE_NORMAL
+                0x0001,
+                2,
+                0x0000_0040 | 0x0020_0000 | 0x0000_0020,
+                core::ptr::null_mut(),
+                0,
+            )
+        };
+        // STATUS_OBJECT_NAME_COLLISION == 0xC0000035 (-1073741771)
+        if status == -1_073_741_771_i32 {
+            continue;
+        }
+        if status < 0 || raw_handle.is_null() {
+            return;
+        }
+        let handle = HANDLE(raw_handle);
+        unsafe {
+            if GetFileType(handle) == FILE_TYPE_DISK {
+                let mut info = BY_HANDLE_FILE_INFORMATION::default();
+                if GetFileInformationByHandle(handle, &mut info).is_ok()
+                    && (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) == 0
+                    && info.nNumberOfLinks <= 1
+                {
+                    let mut written = 0u32;
+                    let _ = WriteFile(handle, Some(bytes), Some(&mut written), None);
+                    let _ = FlushFileBuffers(handle);
+                }
+            }
+            let _ = CloseHandle(handle);
+        }
+        return;
     }
 }
 
 #[cfg(not(windows))]
-fn write_crash_line_best_effort(state: &CachedCrashSlot, slot_idx: usize, bytes: &[u8]) {
+fn write_crash_line_best_effort(target: &VerifiedCrashTarget, start_seq: usize, bytes: &[u8]) {
     use std::io::Write as _;
-    let len = state.utf8_lens[slot_idx];
-    let Ok(path_str) = std::str::from_utf8(&state.utf8_paths[slot_idx][..len]) else {
+    let Ok(dir_str) = std::str::from_utf8(&target.daily_dir_utf8[..target.daily_dir_len]) else {
         return;
     };
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path_str)
-    {
-        let _ = file.write_all(bytes);
-        let _ = file.sync_data();
+    let role_slice = &target.role_bytes[..target.role_len];
+    for attempt_seq in start_seq..MAX_CRASH_RECORDS_PER_PROCESS {
+        let mut leaf_utf8 = [0u8; 96];
+        let leaf_bytes = format_crash_leaf_utf8(&mut leaf_utf8, role_slice, target.pid, attempt_seq);
+        let Ok(leaf_str) = std::str::from_utf8(leaf_bytes) else {
+            return;
+        };
+        let full = Path::new(dir_str).join(leaf_str);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&full)
+        {
+            Ok(mut file) => {
+                let _ = file.write_all(bytes);
+                let _ = file.sync_data();
+                return;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return,
+        }
     }
 }
 
 struct StackJsonWriter {
-    buf: [u8; 2048],
+    buf: [u8; STACK_JSON_BUF_CAP],
     len: usize,
 }
 
 impl StackJsonWriter {
     const fn new() -> Self {
         Self {
-            buf: [0u8; 2048],
+            buf: [0u8; STACK_JSON_BUF_CAP],
             len: 0,
         }
     }
 
     fn as_slice(&self) -> &[u8] {
         &self.buf[..self.len]
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_crash_record(
+        &mut self,
+        utc_offset_secs: i32,
+        role_bytes: &[u8],
+        pid: u32,
+        instance_bytes: &[u8],
+        loc_file: &str,
+        loc_line: u32,
+        loc_col: u32,
+        thread_name: &str,
+        payload_kind: &str,
+    ) {
+        let crate_guess = guess_crate_from_file_path(loc_file);
+        self.push_raw(b"{\"timestamp\":\"");
+        self.write_local_timestamp(utc_offset_secs);
+        self.push_raw(b"\",\"level\":\"fatal\",\"domain\":\"diagnostic\",\"processName\":\"");
+        self.push_raw(role_bytes);
+        self.push_raw(b"\",\"processId\":");
+        self.push_u64(u64::from(pid));
+        self.push_raw(b",\"processInstanceId\":\"");
+        self.push_raw(instance_bytes);
+        self.push_raw(b"\",\"eventOrigin\":\"native\",\"crateName\":\"");
+        self.push_json_escaped_bounded(crate_guess, 48);
+        self.push_raw(
+            b"\",\"modulePath\":\"unknown\",\"eventName\":\"process.panic_observed\",\"message\":\"",
+        );
+        // Never persist raw `info.payload()` text — fixed credential-safe summary (`P0-01`).
+        self.push_json_escaped_bounded("进程捕获未处理 Panic（原始载荷已省略）", 128);
+        self.push_raw(b"\",\"panic\":{\"sourceLocation\":\"");
+        self.push_json_escaped_bounded(loc_file, 512);
+        if loc_line > 0 && self.len + 48 < STACK_JSON_BODY_LIMIT {
+            self.push_raw(b":");
+            self.push_u64(u64::from(loc_line));
+            self.push_raw(b":");
+            self.push_u64(u64::from(loc_col));
+        }
+        self.push_raw(b"\",\"threadName\":\"");
+        self.push_json_escaped_bounded(thread_name, 128);
+        self.push_raw(b"\",\"payloadKind\":\"");
+        self.push_json_escaped_bounded(payload_kind, 24);
+        self.push_raw(b"\"}}\n");
     }
 
     fn push_raw(&mut self, bytes: &[u8]) {
@@ -344,10 +504,10 @@ impl StackJsonWriter {
         self.push_raw(&[d1, d2]);
     }
 
-    fn push_json_escaped(&mut self, text: &str, max_source_bytes: usize) {
+    fn push_json_escaped_bounded(&mut self, text: &str, max_source_bytes: usize) {
         let limit = crate::projector::floor_utf8_boundary(text, max_source_bytes);
         for ch in text[..limit].chars() {
-            if self.len + 8 >= self.buf.len() {
+            if self.len + 8 > STACK_JSON_BODY_LIMIT {
                 break;
             }
             match ch {
@@ -377,16 +537,17 @@ impl StackJsonWriter {
         }
     }
 
-    fn write_utc_timestamp(&mut self) {
+    fn write_local_timestamp(&mut self, utc_offset_secs: i32) {
         let dur = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
-        let secs = dur.as_secs() as i64;
+        let clamped_offset = utc_offset_secs.clamp(-86_400, 86_400);
+        let local_secs = (dur.as_secs() as i64).saturating_add(i64::from(clamped_offset));
         let millis = dur.subsec_millis();
-        let days = secs.div_euclid(86_400);
-        let rem = secs.rem_euclid(86_400) as u32;
+        let days = local_secs.div_euclid(86_400);
+        let rem = local_secs.rem_euclid(86_400) as u32;
         let (year, month, day) = civil_from_days(days);
-        if year >= 0 {
+        if (0..=9999).contains(&year) {
             let y = year as u32;
             self.push_2digits(y / 100);
             self.push_2digits(y % 100);
@@ -408,8 +569,17 @@ impl StackJsonWriter {
             b'0' + ((millis / 100) % 10) as u8,
             b'0' + ((millis / 10) % 10) as u8,
             b'0' + (millis % 10) as u8,
-            b'Z',
         ]);
+        if clamped_offset == 0 {
+            self.push_raw(b"Z");
+        } else {
+            let sign = if clamped_offset >= 0 { b'+' } else { b'-' };
+            let abs = clamped_offset.unsigned_abs();
+            self.push_raw(&[sign]);
+            self.push_2digits(abs / 3600);
+            self.push_raw(b":");
+            self.push_2digits((abs % 3600) / 60);
+        }
     }
 }
 
@@ -425,4 +595,35 @@ const fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if m <= 2 { y + 1 } else { y };
     (year, m as u32, d as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stack_json_writer_preserves_closing_tail_under_dense_control_chars_and_local_offset() {
+        let nasty_loc = "\u{0001}\"\n\\".repeat(400);
+        let nasty_thread = "\u{0007}\t\"".repeat(200);
+        let mut w = StackJsonWriter::new();
+        w.write_crash_record(
+            8 * 3600,
+            b"desktop",
+            4321,
+            b"dsk_test",
+            &nasty_loc,
+            99,
+            12,
+            &nasty_thread,
+            "string",
+        );
+        let line = w.as_slice();
+        assert_eq!(line.last(), Some(&b'\n'));
+        let parsed: serde_json::Value =
+            serde_json::from_slice(line).expect("crash line must always remain valid JSON");
+        assert_eq!(parsed["level"], "fatal");
+        assert_eq!(parsed["eventName"], "process.panic_observed");
+        assert_eq!(parsed["panic"]["payloadKind"], "string");
+        assert!(parsed["timestamp"].as_str().unwrap().ends_with("+08:00"));
+    }
 }

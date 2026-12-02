@@ -333,9 +333,16 @@ impl SessionSearchIndex {
     }
 
     pub fn search(&self, params: SearchQueryParams<'_>) -> SessionSearchResponseDto {
+        self.search_with_unique_count(params).0
+    }
+
+    pub fn search_with_unique_count(
+        &self,
+        params: SearchQueryParams<'_>,
+    ) -> (SessionSearchResponseDto, usize) {
         let trimmed_query = params.query.trim();
         if trimmed_query.is_empty() {
-            return SessionSearchResponseDto::default();
+            return (SessionSearchResponseDto::default(), 0);
         }
 
         let title_limit = params.title_limit.clamp(1, MAX_PAGE_LIMIT);
@@ -352,12 +359,16 @@ impl SessionSearchIndex {
                     && s.query == trimmed_query
                     && s.active_session_id.as_deref() == params.active_session_id
             }) {
-                return slice_snapshot(
-                    snap,
-                    params.title_offset,
-                    title_limit,
-                    params.content_offset,
-                    content_limit,
+                let unique_cnt = count_unique_sessions(snap);
+                return (
+                    slice_snapshot(
+                        snap,
+                        params.title_offset,
+                        title_limit,
+                        params.content_offset,
+                        content_limit,
+                    ),
+                    unique_cnt,
                 );
             }
         }
@@ -488,6 +499,7 @@ impl SessionSearchIndex {
             )
         };
 
+        let unique_cnt = count_unique_sessions(&snap);
         let mut cache = self.query_cache.lock().expect("query cache lock");
         let now = Instant::now();
         cache.retain(|s| now.duration_since(s.created_at) <= QUERY_SNAPSHOT_TTL);
@@ -496,8 +508,20 @@ impl SessionSearchIndex {
         }
         cache.push_back(snap);
 
-        response
+        (response, unique_cnt)
     }
+}
+
+fn count_unique_sessions(snap: &CachedSearchSnapshot) -> usize {
+    let mut ids: HashSet<&str> =
+        HashSet::with_capacity(snap.title_matches.len() + snap.content_matches.len());
+    for m in &snap.title_matches {
+        ids.insert(m.session_id.as_str());
+    }
+    for m in &snap.content_matches {
+        ids.insert(m.session_id.as_str());
+    }
+    ids.len()
 }
 
 fn slice_snapshot(

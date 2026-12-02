@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 use cst_collect::{
     CollectedPayload, CollectionHub, ErrorDetail, EventDomain, InFlightTracker, ModelAttributes,
     SessionAttributes, SeverityLevel, ToolAttributes, emit_collected, extract_tool_result_features,
-    normalize_tool_scope, resolve_provider_currency, summarize_tool_arguments,
+    normalize_tool_scope, redact_hard_credentials, resolve_provider_currency, sanitize_url_or_path,
+    summarize_tool_arguments,
 };
 use pi_agent::{AgentMessage, AgentToolResult, BoxFuture};
 use pi_ai::{AssistantMessageEvent, StopReason, UserContentBlock};
@@ -87,32 +88,50 @@ impl SessionCollectBridge {
                 let (sid, generation, _) = self.snapshot_ids();
                 let sid_opt = (!sid.is_empty()).then_some(sid);
                 let overflow = reason == CompactionReason::Overflow;
-                let (level, outcome, tokens_before, err_detail) = if let Some(res) = result {
-                    (
-                        SeverityLevel::Info,
-                        "completed",
-                        Some(res.tokens_before),
-                        None,
-                    )
-                } else if let Some(err_msg) = error_message {
-                    (
-                        SeverityLevel::Error,
-                        "failed",
-                        None,
-                        Some(ErrorDetail::new("compaction_failed", err_msg)),
-                    )
-                } else if aborted {
-                    (SeverityLevel::Warn, "aborted", None, None)
-                } else {
-                    (SeverityLevel::Info, "skipped", None, None)
-                };
+                let (level, outcome, msg_label, tokens_before, err_detail) =
+                    if let Some(res) = result {
+                        (
+                            SeverityLevel::Info,
+                            "completed",
+                            "上下文压缩完成",
+                            Some(res.tokens_before),
+                            None,
+                        )
+                    } else if let Some(err_msg) = error_message {
+                        (
+                            SeverityLevel::Error,
+                            "failed",
+                            "上下文压缩失败",
+                            None,
+                            Some(ErrorDetail::new(
+                                "compaction_failed",
+                                redact_hard_credentials(&err_msg),
+                            )),
+                        )
+                    } else if aborted {
+                        (
+                            SeverityLevel::Warn,
+                            "skipped",
+                            "上下文压缩已取消跳过",
+                            None,
+                            None,
+                        )
+                    } else {
+                        (
+                            SeverityLevel::Info,
+                            "skipped",
+                            "上下文压缩无需执行",
+                            None,
+                            None,
+                        )
+                    };
 
                 emit_collected!(
                     &self.hub,
                     EventDomain::Session,
                     level,
                     "session.compaction_end",
-                    format!("上下文压缩结束：{outcome}") => |d| {
+                    msg_label => |d| {
                         let mut draft = d
                             .with_session_id(sid_opt)
                             .with_attributes(CollectedPayload::session(SessionAttributes {
@@ -132,23 +151,27 @@ impl SessionCollectBridge {
             }
             AgentSessionEvent::AutoRetryStart {
                 attempt,
+                delay_ms,
                 error_message,
                 ..
             } => {
                 let (sid, _, _) = self.snapshot_ids();
                 let sid_opt = (!sid.is_empty()).then_some(sid);
+                let safe_err = redact_hard_credentials(&error_message);
                 emit_collected!(
                     &self.hub,
                     EventDomain::Model,
                     SeverityLevel::Warn,
                     "model.attempt_completed",
-                    format!("模型轮次失败并将自动重试（第 {attempt} 次）") => |d| d
+                    format!("会话级模型自动重试已排程（第 {attempt} 次）") => |d| d
                         .with_session_id(sid_opt)
                         .with_attributes(CollectedPayload::model(ModelAttributes {
                             attempt_index: Some(attempt),
+                            retry_delay_ms: Some(delay_ms),
+                            stop_reason: Some("auto_retry_scheduled".to_owned()),
                             ..Default::default()
                         }))
-                        .with_error(ErrorDetail::new("auto_retry_scheduled", error_message))
+                        .with_error(ErrorDetail::new("auto_retry_scheduled", safe_err))
                 );
             }
             AgentSessionEvent::AutoRetryEnd {
@@ -163,23 +186,32 @@ impl SessionCollectBridge {
                 } else {
                     SeverityLevel::Error
                 };
+                let retry_outcome = if success {
+                    "auto_retry_recovered"
+                } else {
+                    "auto_retry_exhausted"
+                };
                 emit_collected!(
                     &self.hub,
                     EventDomain::Model,
                     level,
                     "model.attempt_completed",
                     format!(
-                        "模型自动重试结束：{}",
+                        "会话级模型自动重试结束：{}",
                         if success { "已恢复" } else { "最终失败" }
                     ) => |d| {
                         let mut draft = d
                             .with_session_id(sid_opt)
                             .with_attributes(CollectedPayload::model(ModelAttributes {
                                 attempt_index: Some(attempt),
+                                stop_reason: Some(retry_outcome.to_owned()),
                                 ..Default::default()
                             }));
                         if let Some(err_msg) = final_error {
-                            draft = draft.with_error(ErrorDetail::new("auto_retry_exhausted", err_msg));
+                            draft = draft.with_error(ErrorDetail::new(
+                                "auto_retry_exhausted",
+                                redact_hard_credentials(&err_msg),
+                            ));
                         }
                         draft
                     }
@@ -224,10 +256,17 @@ impl SessionCollectBridge {
         api.on_before_provider_headers(Arc::new(move |_, ctx| {
             let sid = ctx.session_id();
             let (_, generation, turn_id) = bridge.snapshot_ids();
-            let (provider, model_id) = match ctx.model() {
-                Some(m) => (m.provider.clone(), m.id.clone()),
-                None => (String::new(), String::new()),
+            let (provider, model_id, endpoint_url) = match ctx.model() {
+                Some(m) => (
+                    m.provider.clone(),
+                    m.id.clone(),
+                    (!m.base_url.trim().is_empty()).then(|| sanitize_url_or_path(&m.base_url)),
+                ),
+                None => (String::new(), String::new(), None),
             };
+            let pre_ctx = ctx.get_context_usage();
+            let pre_context_tokens = pre_ctx.as_ref().and_then(|u| u.tokens);
+            let pre_context_window = pre_ctx.as_ref().map(|u| u.context_window);
             let thinking = ctx.thinking_level().as_str().to_owned();
             bridge
                 .tracker
@@ -238,16 +277,16 @@ impl SessionCollectBridge {
             let obs_model_id = model_id.clone();
             let obs_thinking = thinking.clone();
             pi_ai::install_task_retry_observer(Arc::new(move |report| {
-                let level = if report.error_summary.is_none() {
-                    SeverityLevel::Info
+                let (level, attempt_stop) = if report.error_summary.is_none() {
+                    (SeverityLevel::Info, "http_attempt_succeeded")
                 } else if report.will_retry {
-                    SeverityLevel::Warn
+                    (SeverityLevel::Warn, "http_attempt_retrying")
                 } else {
-                    SeverityLevel::Error
+                    (SeverityLevel::Error, "http_attempt_failed")
                 };
                 let err_detail = report
                     .error_summary
-                    .map(|m| ErrorDetail::new("http_attempt_failed", m.to_owned()));
+                    .map(|m| ErrorDetail::new("http_attempt_failed", redact_hard_credentials(m)));
                 emit_collected!(
                     &obs_hub,
                     EventDomain::Model,
@@ -265,6 +304,7 @@ impl SessionCollectBridge {
                                 thinking_level: (!obs_thinking.is_empty()).then(|| obs_thinking.clone()),
                                 attempt_index: Some(report.attempt_index),
                                 http_status: report.http_status,
+                                stop_reason: Some(attempt_stop.to_owned()),
                                 ..Default::default()
                             }));
                         if let Some(err) = err_detail {
@@ -285,6 +325,9 @@ impl SessionCollectBridge {
                         provider: Some(provider),
                         model_id: Some(model_id),
                         thinking_level: Some(thinking),
+                        context_tokens: pre_context_tokens,
+                        context_window_tokens: pre_context_window,
+                        endpoint_url,
                         ..Default::default()
                     }))
             );
@@ -378,7 +421,7 @@ impl SessionCollectBridge {
                         msg.error_message
                             .as_ref()
                             .filter(|s| !s.is_empty())
-                            .map(|m| ErrorDetail::new("model_turn_error", m.clone()))
+                            .map(|m| ErrorDetail::new("model_turn_error", redact_hard_credentials(m)))
                     } else {
                         None
                     };
@@ -565,6 +608,29 @@ impl SessionCollectBridge {
                         .map(|started| started.elapsed().as_millis() as u64);
                     (guard.generation, dur)
                 };
+                // Reclaim any tool entries left unfinished by cancellation/abort (`P1-05`).
+                for (key, timing) in self.tracker.drain_unfinished_tools(generation) {
+                    emit_collected!(
+                        &self.hub,
+                        EventDomain::Tool,
+                        SeverityLevel::Warn,
+                        "tool.execution_end",
+                        format!("工具 {} 随会话轮次中断取消结束", timing.tool_name) => |d| d
+                            .with_session_id(Some(sid.clone()))
+                            .with_tool_call_id(Some(key.tool_call_id))
+                            .with_duration_ms(Some(timing.duration_ms))
+                            .with_attributes(CollectedPayload::tool(ToolAttributes {
+                                tool_name: timing.tool_name,
+                                tool_scope: timing.tool_scope,
+                                is_error: Some(true),
+                                ..Default::default()
+                            }))
+                            .with_error(ErrorDetail::new(
+                                "tool_cancelled",
+                                "工具调用在轮次落定时未完成（已取消或中断）",
+                            ))
+                    );
+                }
                 emit_collected!(
                     &self.hub,
                     EventDomain::Session,
@@ -605,6 +671,7 @@ impl SessionCollectBridge {
                 assistant_message_event,
                 ..
             } => {
+                // Only count non-empty content deltas (`ToolCallStart` has no content bytes yet, `P1-05`).
                 let delta_kind = match &assistant_message_event {
                     AssistantMessageEvent::TextDelta { delta, .. } if !delta.is_empty() => {
                         Some("text")
@@ -612,7 +679,6 @@ impl SessionCollectBridge {
                     AssistantMessageEvent::ThinkingDelta { delta, .. } if !delta.is_empty() => {
                         Some("thinking")
                     }
-                    AssistantMessageEvent::ToolCallStart { .. } => Some("tool_call"),
                     AssistantMessageEvent::ToolCallDelta { delta, .. } if !delta.is_empty() => {
                         Some("tool_call")
                     }
@@ -620,7 +686,7 @@ impl SessionCollectBridge {
                 };
                 if let Some(kind) = delta_kind {
                     let (_, generation, turn_id) = self.snapshot_ids();
-                    if let Some(first_ms) = self.tracker.record_first_delta(generation, turn_id) {
+                    if let Some(obs) = self.tracker.record_first_delta(generation, turn_id) {
                         emit_collected!(
                             &self.hub,
                             EventDomain::Model,
@@ -628,8 +694,9 @@ impl SessionCollectBridge {
                             "model.first_delta",
                             "收到首个非空模型流增量" => |d| d
                                 .with_session_id(Some(sid))
+                                .with_gateway_request_id(obs.gateway_request_id)
                                 .with_attributes(CollectedPayload::model(ModelAttributes {
-                                    first_delta_ms: Some(first_ms),
+                                    first_delta_ms: Some(obs.first_delta_ms),
                                     delta_kind: Some(kind.to_owned()),
                                     ..Default::default()
                                 }))
@@ -796,13 +863,19 @@ impl SessionCollectBridge {
         }
 
         let err_detail = if is_error {
-            let msg = details
+            let raw_msg = details
                 .pointer("/error/message")
                 .and_then(Value::as_str)
                 .map(str::to_owned)
                 .unwrap_or_else(|| concatenated_text.clone());
-            if msg.contains("参数") && (msg.contains("无效") || msg.contains("缺少") || msg.contains("格式"))
-            {
+            let msg = redact_hard_credentials(&raw_msg);
+            let is_validation_err = (msg.contains("参数")
+                && (msg.contains("无效") || msg.contains("缺少") || msg.contains("格式")))
+                || msg.contains("Validation failed")
+                || msg.contains("Invalid arguments")
+                || msg.contains("missing field")
+                || msg.contains("invalid type");
+            if is_validation_err {
                 emit_collected!(
                     &self.hub,
                     EventDomain::Tool,
@@ -819,7 +892,19 @@ impl SessionCollectBridge {
                         .with_error(ErrorDetail::new("validation_failed", msg.clone()))
                 );
             }
-            Some(ErrorDetail::new("tool_execution_error", msg))
+            let err_kind = if is_validation_err {
+                "validation_failed"
+            } else if msg.contains("已取消")
+                || msg.contains("aborted")
+                || msg.contains("cancelled")
+            {
+                "tool_cancelled"
+            } else if msg.contains("超时") || msg.contains("timed out") {
+                "tool_timeout"
+            } else {
+                "tool_execution_error"
+            };
+            Some(ErrorDetail::new(err_kind, msg))
         } else {
             None
         };
@@ -910,12 +995,14 @@ impl BitLockerHostChannel for ObservingBitLockerHost {
             .collect::<Vec<_>>()
             .join(",");
         let call_id_owned = tool_call_id.to_owned();
+        let current_sid = crate::kit::current_tool_execution_ids().map(|(s, _, _)| s);
         emit_collected!(
             &self.hub,
             EventDomain::Tool,
             SeverityLevel::Info,
             "tool.bitlocker_prompt",
             format!("发起 BitLocker 本地交互确认：{action_name}") => |d| d
+                .with_session_id(current_sid)
                 .with_tool_call_id(Some(call_id_owned.clone()))
                 .with_attributes(CollectedPayload::tool(ToolAttributes {
                     tool_name: "bitlocker".to_owned(),

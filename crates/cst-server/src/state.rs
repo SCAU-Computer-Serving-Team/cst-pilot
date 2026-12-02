@@ -232,7 +232,8 @@ impl ServerState {
             .expect("default export renderer")
         });
         let exports =
-            SessionExportStore::new(artifacts_root.clone(), metadata_dir, export_renderer);
+            SessionExportStore::new(artifacts_root.clone(), metadata_dir, export_renderer)
+                .with_collection_hub(host.collection_hub().clone());
 
         Arc::new(Self {
             host,

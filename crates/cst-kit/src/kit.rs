@@ -46,7 +46,6 @@ pub const SKILL_NAMES: &[&str] = cst_updater::layout::REQUIRED_SKILL_NAMES;
 /// `ActivityGate` and per-root write serialization locks, while distinct kit roots stay isolated.
 pub(crate) struct KitRootState {
     pub(crate) gate: Arc<ActivityGate>,
-    pub(crate) collection_hub: Arc<cst_collect::CollectionHub>,
     pub(crate) auth_writes: Arc<tokio::sync::Mutex<()>>,
     pub(crate) runbook_writes: Arc<tokio::sync::Mutex<()>>,
     pub(crate) telemetry_file_lock: Arc<tokio::sync::Mutex<()>>,
@@ -55,7 +54,6 @@ pub(crate) struct KitRootState {
 
 struct WeakRootState {
     gate: Weak<ActivityGate>,
-    collection_hub: Weak<cst_collect::CollectionHub>,
     auth_writes: Weak<tokio::sync::Mutex<()>>,
     runbook_writes: Weak<tokio::sync::Mutex<()>>,
     telemetry_file_lock: Weak<tokio::sync::Mutex<()>>,
@@ -65,7 +63,6 @@ struct WeakRootState {
 impl WeakRootState {
     fn is_alive(&self) -> bool {
         self.gate.strong_count() > 0
-            || self.collection_hub.strong_count() > 0
             || self.auth_writes.strong_count() > 0
             || self.runbook_writes.strong_count() > 0
             || self.telemetry_file_lock.strong_count() > 0
@@ -84,7 +81,6 @@ pub(crate) fn root_state_for(root: &Path) -> Result<Arc<KitRootState>, String> {
     roots.retain(|_, weak| weak.is_alive());
     let entry = roots.entry(key).or_insert_with(|| WeakRootState {
         gate: Weak::new(),
-        collection_hub: Weak::new(),
         auth_writes: Weak::new(),
         runbook_writes: Weak::new(),
         telemetry_file_lock: Weak::new(),
@@ -93,12 +89,6 @@ pub(crate) fn root_state_for(root: &Path) -> Result<Arc<KitRootState>, String> {
     let gate = entry.gate.upgrade().unwrap_or_else(|| {
         let created = ActivityGate::new();
         entry.gate = Arc::downgrade(&created);
-        created
-    });
-    let collection_hub = entry.collection_hub.upgrade().unwrap_or_else(|| {
-        let created =
-            cst_collect::CollectionHub::with_default_identity(cst_collect::ProcessRole::Server);
-        entry.collection_hub = Arc::downgrade(&created);
         created
     });
     let auth_writes = entry.auth_writes.upgrade().unwrap_or_else(|| {
@@ -123,12 +113,19 @@ pub(crate) fn root_state_for(root: &Path) -> Result<Arc<KitRootState>, String> {
     });
     Ok(Arc::new(KitRootState {
         gate,
-        collection_hub,
         auth_writes,
         runbook_writes,
         telemetry_file_lock,
         update_sessions,
     }))
+}
+
+tokio::task_local! {
+    static CURRENT_TOOL_EXECUTION_IDS: (String, String, String);
+}
+
+pub(crate) fn current_tool_execution_ids() -> Option<(String, String, String)> {
+    CURRENT_TOOL_EXECUTION_IDS.try_with(Clone::clone).ok()
 }
 
 #[derive(Clone)]
@@ -145,6 +142,7 @@ pub struct Kit {
     guard: PathGuard,
     root_state: Arc<KitRootState>,
     collection_hub: Arc<cst_collect::CollectionHub>,
+    cached_currency_map: Arc<OnceLock<Option<BTreeMap<String, String>>>>,
 }
 
 pub(crate) fn open_data_storage(
@@ -171,7 +169,8 @@ impl Kit {
     pub fn new(root: impl AsRef<Path>) -> Result<Self, String> {
         let layout = KitLayout::new(root.as_ref())?;
         let root_state = root_state_for(layout.root())?;
-        let collection_hub = root_state.collection_hub.clone();
+        let collection_hub =
+            cst_collect::CollectionHub::with_default_identity(cst_collect::ProcessRole::Server);
         let guard =
             PathGuard::from_layout(layout.clone()).with_collection_hub(collection_hub.clone());
         Ok(Self {
@@ -179,7 +178,14 @@ impl Kit {
             guard,
             root_state,
             collection_hub,
+            cached_currency_map: Arc::new(OnceLock::new()),
         })
+    }
+
+    pub(crate) fn currency_map(&self) -> Option<BTreeMap<String, String>> {
+        self.cached_currency_map
+            .get_or_init(|| crate::telemetry::config::load_currency_map(self.root()))
+            .clone()
     }
 
     pub fn with_collection_hub(mut self, hub: Arc<cst_collect::CollectionHub>) -> Self {
@@ -597,7 +603,7 @@ async fn open_session_inner(
         .as_ref()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| kit.layout().display_root().to_string_lossy().into_owned());
-    let currency_map = crate::telemetry::config::load_currency_map(kit.root());
+    let currency_map = kit.currency_map();
     let collect_bridge = Some(SessionCollectBridge::new(
         kit.collection_hub().clone(),
         source,
@@ -654,16 +660,17 @@ async fn open_session_inner(
     }
     let telemetry_weak = telemetry.as_ref().map(Arc::downgrade);
     let collect_weak = collect_bridge.as_ref().map(Arc::downgrade);
+    // Execute telemetry's state machine & controlled clock FIRST before observer bridge (`P1-04`).
     let unsubscribe = Some(created.session.subscribe(Arc::new(move |event| {
-        if let Some(weak_c) = &collect_weak
-            && let Some(cb) = weak_c.upgrade()
-        {
-            cb.on_session_event(event.clone());
-        }
         if let Some(weak_t) = &telemetry_weak
             && let Some(tb) = weak_t.upgrade()
         {
-            tb.on_session_event(event);
+            tb.on_session_event(event.clone());
+        }
+        if let Some(weak_c) = &collect_weak
+            && let Some(cb) = weak_c.upgrade()
+        {
+            cb.on_session_event(event);
         }
     })));
     let session_auth = auth.clone().with_runtime(created.model_runtime.clone());
@@ -794,6 +801,10 @@ impl KitHost {
             kit.activity_gate().clone(),
             update_options,
         )?;
+        updates.set_handoff_log_context(
+            Some(kit.layout().display_data_dir()),
+            std::env::var("CST_LOG").ok().filter(|v| !v.trim().is_empty()),
+        );
         let hub_for_updates = kit.collection_hub().clone();
         updates.subscribe_status(Arc::new(move |status| {
             let phase_str = serde_json::to_value(status)
@@ -1112,17 +1123,28 @@ impl CstPilotExtension {
 fn wrap_tool_timing(tools: &mut [ToolDefinition]) {
     for tool in tools {
         let execute = tool.execute.clone();
+        let tool_name = tool.name.clone();
         tool.execute = Arc::new(move |id, args, cancel, update, ctx| {
             let execute = execute.clone();
-            Box::pin(async move {
-                let started = std::time::Instant::now();
-                let outcome = execute(id, args, cancel, update, ctx).await;
-                let elapsed_ms = started.elapsed().as_millis() as u64;
-                Ok(match outcome {
-                    Ok(result) => crate::diagnostics::result::inject_elapsed_ms(result, elapsed_ms),
-                    Err(message) => crate::diagnostics::result::error_result(message, elapsed_ms),
-                })
-            })
+            let tool_name = tool_name.clone();
+            let sid = ctx.session_id();
+            let call_id = id.clone();
+            Box::pin(CURRENT_TOOL_EXECUTION_IDS.scope(
+                (sid, call_id, tool_name),
+                async move {
+                    let started = std::time::Instant::now();
+                    let outcome = execute(id, args, cancel, update, ctx).await;
+                    let elapsed_ms = started.elapsed().as_millis() as u64;
+                    Ok(match outcome {
+                        Ok(result) => {
+                            crate::diagnostics::result::inject_elapsed_ms(result, elapsed_ms)
+                        }
+                        Err(message) => {
+                            crate::diagnostics::result::error_result(message, elapsed_ms)
+                        }
+                    })
+                },
+            ))
         });
     }
 }
@@ -1156,11 +1178,11 @@ impl Extension for CstPilotExtension {
                 async { Ok(SessionBeforeEventOutput::None) }
             });
         }
-        if let Some(bridge) = &self.collect_bridge {
-            bridge.register(api);
-        }
         if let Some(binding) = &self.telemetry {
             binding.register(api);
+        }
+        if let Some(bridge) = &self.collect_bridge {
+            bridge.register(api);
         }
         for definition in &self.tools {
             api.register_tool(definition.clone());

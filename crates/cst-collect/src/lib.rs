@@ -25,10 +25,13 @@ pub use normalize::{
     resolve_provider_currency, sanitize_public_distribution_token,
 };
 pub use sanitize_url::{
-    contains_bitlocker_recovery_password, mask_bitlocker_recovery_passwords, sanitize_url_or_path,
-    summarize_tool_arguments,
+    contains_bitlocker_recovery_password, is_sensitive_object_key,
+    mask_bitlocker_recovery_passwords, redact_hard_credentials, redact_json_hard_credentials,
+    sanitize_url_or_path, summarize_tool_arguments,
 };
-pub use tracker::{CompletedModelTiming, CompletedToolTiming, InFlightTracker, ToolTrackKey};
+pub use tracker::{
+    CompletedModelTiming, CompletedToolTiming, FirstDeltaObservation, InFlightTracker, ToolTrackKey,
+};
 
 /// Validates `X-CST-Request-Id` correlation identifiers (`[A-Za-z0-9_-]{1,64}`).
 pub fn validate_http_request_id(raw: &str) -> Option<&str> {

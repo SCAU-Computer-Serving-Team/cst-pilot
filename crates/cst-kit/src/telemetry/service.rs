@@ -290,8 +290,15 @@ impl TelemetryService {
             .expect("telemetry collection_hub")
             .clone()
         {
+            use sha2::Digest as _;
             let elapsed_ms = flush_started.elapsed().as_millis() as u64;
-            let ep_count = self.config.endpoints.len();
+            let mut hasher = sha2::Sha256::new();
+            for ep in &self.config.endpoints {
+                hasher.update(ep.url.as_bytes());
+                hasher.update(b"\n");
+            }
+            let digest_hex = format!("{:x}", hasher.finalize());
+            let ep_hash = digest_hex[..12].to_owned();
             cst_collect::emit_collected!(
                 &hub,
                 cst_collect::EventDomain::Lifecycle,
@@ -301,7 +308,7 @@ impl TelemetryService {
                     .with_duration_ms(Some(elapsed_ms))
                     .with_attributes(cst_collect::CollectedPayload::lifecycle(
                         cst_collect::LifecycleAttributes {
-                            endpoint_hash: Some(format!("endpoints:{ep_count}")),
+                            endpoint_hash: Some(ep_hash),
                             ..Default::default()
                         },
                     ))

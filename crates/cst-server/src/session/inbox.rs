@@ -185,6 +185,7 @@ pub struct SessionInbox {
     serial: Arc<AsyncMutex<Option<InboxSnapshot>>>,
     executor: Arc<dyn InboxExecutor>,
     on_change: Option<InboxChangeCallback>,
+    collection_hub: Option<Arc<cst_collect::CollectionHub>>,
     closed: Arc<AtomicBool>,
     prompting: Arc<AtomicBool>,
     coord: Arc<Mutex<DispatchCoord>>,
@@ -210,6 +211,7 @@ impl SessionInbox {
             serial: Arc::new(AsyncMutex::new(None)),
             executor,
             on_change,
+            collection_hub: None,
             closed: Arc::new(AtomicBool::new(false)),
             prompting: Arc::new(AtomicBool::new(false)),
             coord: Arc::new(Mutex::new(DispatchCoord {
@@ -219,6 +221,45 @@ impl SessionInbox {
             in_flight_count: Arc::new(AtomicUsize::new(0)),
             idle_notify: Arc::new(Notify::new()),
         })
+    }
+
+    pub fn with_collection_hub(mut self, hub: Arc<cst_collect::CollectionHub>) -> Self {
+        self.collection_hub = Some(hub);
+        self
+    }
+
+    fn emit_inbox_transition(
+        &self,
+        item_id: &str,
+        status_label: &str,
+        level: cst_collect::SeverityLevel,
+        err_msg: Option<&str>,
+    ) {
+        let Some(ref hub) = self.collection_hub else {
+            return;
+        };
+        cst_collect::emit_collected!(
+            hub,
+            cst_collect::EventDomain::Server,
+            level,
+            "inbox.state_changed",
+            format!("会话收件箱状态流转：{status_label}") => |d| {
+                let mut draft = d
+                    .with_session_id(Some(self.session_id.clone()))
+                    .with_http_request_id(crate::routes::current_http_request_id())
+                    .with_attributes(cst_collect::CollectedPayload::server(
+                        cst_collect::ServerAttributes {
+                            inbox_item_id: Some(item_id.to_owned()),
+                            inbox_status: Some(status_label.to_owned()),
+                            ..Default::default()
+                        },
+                    ));
+                if let Some(m) = err_msg {
+                    draft = draft.with_error(cst_collect::ErrorDetail::new("inbox_delivery_error", m));
+                }
+                draft
+            }
+        );
     }
 
     pub fn session_id(&self) -> &str {
@@ -471,6 +512,11 @@ impl SessionInbox {
                 items,
             };
             self.save_locked(&mut guard, next.clone()).await?;
+            if edit.remove {
+                self.emit_inbox_transition(id, "cancelled", cst_collect::SeverityLevel::Info, None);
+            } else if edit.retry {
+                self.emit_inbox_transition(id, "pending", cst_collect::SeverityLevel::Info, None);
+            }
             next
         };
         self.schedule();
@@ -662,6 +708,12 @@ impl SessionInbox {
                                     if self.save_locked(&mut guard, updated).await.is_err() {
                                         return;
                                     }
+                                    self.emit_inbox_transition(
+                                        &item.id,
+                                        "delivering",
+                                        cst_collect::SeverityLevel::Debug,
+                                        None,
+                                    );
                                     Some((item, busy))
                                 }
                                 None => None,
@@ -750,6 +802,12 @@ impl SessionInbox {
                     items,
                 };
                 if self.save_locked(&mut guard, updated).await.is_ok() {
+                    self.emit_inbox_transition(
+                        &item.id,
+                        "delivered",
+                        cst_collect::SeverityLevel::Info,
+                        None,
+                    );
                     return true;
                 }
             }
@@ -795,6 +853,12 @@ impl SessionInbox {
                     cb(updated);
                 }
             }
+            let (status_label, lvl) = if accepted {
+                ("uncertain", cst_collect::SeverityLevel::Warn)
+            } else {
+                ("failed", cst_collect::SeverityLevel::Error)
+            };
+            self.emit_inbox_transition(&item.id, status_label, lvl, Some(&error_msg));
         }
         false
     }

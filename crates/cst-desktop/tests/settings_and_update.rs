@@ -3121,7 +3121,11 @@ fn general_tab_runtime_logs_row_opens_existing_date_or_logs_root_and_falls_back_
     .unwrap();
     assert_eq!(opened_targets.lock().unwrap().len(), 1);
 
-    // 4) Switch opener to elevated/WinPE fallback mode and press Enter again -> inline fallback path & clipboard populated!
+    // 4) Switch opener to elevated/WinPE fallback mode and press Enter -> inline fallback path appears without clobbering clipboard;
+    //    then press Down -> Enter on `CopyLogsPath` to copy via keyboard (`P2-02`)!
+    cx.update(|cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("preserve-existing-clipboard".into()));
+    });
     force_fallback.store(true, Ordering::Relaxed);
     cx.update_window(win_handle, |_, window, cx| {
         window.press("enter", cx);
@@ -3135,6 +3139,26 @@ fn general_tab_runtime_logs_row_opens_existing_date_or_logs_root_and_falls_back_
     .unwrap();
 
     cx.update(|cx| {
+        let clip_before_copy = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(
+            clip_before_copy.as_deref(),
+            Some("preserve-existing-clipboard"),
+            "Opening fallback row must not silently overwrite user clipboard before clicking/activating Copy"
+        );
+    });
+
+    cx.update_window(win_handle, |_, window, cx| {
+        window.press("down", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        assert_eq!(
+            shell.read(cx).settings_view().read(cx).general_row_index(),
+            4
+        );
         let fb = shell
             .read(cx)
             .settings_view()

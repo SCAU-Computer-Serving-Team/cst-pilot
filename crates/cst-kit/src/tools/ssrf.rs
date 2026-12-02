@@ -178,14 +178,20 @@ impl SafeHttpClient {
             .ok()
             .and_then(|u| u.host_str().map(str::to_owned))
             .unwrap_or(sanitized);
+        let (sid, call_id, tool_name) = match crate::kit::current_tool_execution_ids() {
+            Some((s, c, t)) => (Some(s), Some(c), t),
+            None => (None, None, "web_access".to_owned()),
+        };
         cst_collect::emit_collected!(
             hub,
             cst_collect::EventDomain::Tool,
             cst_collect::SeverityLevel::Error,
             "tool.ssrf_blocked",
             reason => |d| d
+                .with_session_id(sid)
+                .with_tool_call_id(call_id)
                 .with_attributes(cst_collect::CollectedPayload::tool(cst_collect::ToolAttributes {
-                    tool_name: "web_access".to_owned(),
+                    tool_name,
                     guard_policy: Some("ssrf".to_owned()),
                     blocked_host: Some(host),
                     ..Default::default()

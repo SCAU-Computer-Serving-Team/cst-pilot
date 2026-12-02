@@ -452,6 +452,21 @@ fn resolve_or_mint_http_request_id(headers: &HeaderMap) -> String {
     format!("srv_{:x}_{seq:x}", std::process::id())
 }
 
+fn extract_route_session_id(pathname: &str) -> Option<String> {
+    let rest = pathname.strip_prefix("/api/sessions/")?;
+    let seg = rest.split('/').next().unwrap_or("").trim();
+    if seg.is_empty()
+        || seg == "search"
+        || seg.len() > 64
+        || !seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    Some(seg.to_owned())
+}
+
 fn attach_request_id_header(mut resp: Response<SseOrBytesBody>, req_id: &str) -> Response<SseOrBytesBody> {
     if let Ok(val) = HeaderValue::from_str(req_id) {
         resp.headers_mut().insert("x-cst-request-id", val);
@@ -545,6 +560,13 @@ pub async fn handle_http_request(
         }
     };
 
+    // Pre-body rate & caller gate for `/api/logs/web` (`P1-07`, never recursively self-logs).
+    if pathname == "/api/logs/web"
+        && let Err(err) = logs::precheck_web_log_admission(&state, caller, &method)
+    {
+        return Ok(attach_request_id_header(error_response(&err), &req_id));
+    }
+
     let is_messages_post = method == Method::POST
         && pathname.starts_with("/api/sessions/")
         && pathname.ends_with("/messages");
@@ -559,15 +581,17 @@ pub async fn handle_http_request(
     let raw_body = match collect_request_body(req.into_body(), max_body_limit).await {
         Ok(b) => b,
         Err(err) => {
-            emit_http_rejected(
-                &state,
-                &method,
-                &sanitized_route,
-                err.status.as_u16(),
-                err.code,
-                &err.message,
-                &req_id,
-            );
+            if pathname != "/api/logs/web" {
+                emit_http_rejected(
+                    &state,
+                    &method,
+                    &sanitized_route,
+                    err.status.as_u16(),
+                    err.code,
+                    &err.message,
+                    &req_id,
+                );
+            }
             return Ok(attach_request_id_header(error_response(&err), &req_id));
         }
     };
@@ -635,12 +659,14 @@ pub async fn handle_http_request(
         } else {
             cst_collect::SeverityLevel::Info
         };
+        let route_sid = extract_route_session_id(&pathname);
         cst_collect::emit_collected!(
             state.host.collection_hub(),
             cst_collect::EventDomain::Server,
             lvl,
             "server.http_completed",
             format!("{} {} -> {status_u16}", method.as_str(), pathname) => |d| d
+                .with_session_id(route_sid)
                 .with_http_request_id(Some(req_id.clone()))
                 .with_duration_ms(Some(dur_ms))
                 .with_attributes(cst_collect::CollectedPayload::server(

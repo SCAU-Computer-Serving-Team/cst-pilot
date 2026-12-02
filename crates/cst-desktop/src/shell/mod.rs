@@ -238,6 +238,7 @@ pub struct AppShell {
     shader_scheduler: ShaderFrameScheduler,
     bounds_tracker: NormalBoundsTracker,
     cached_display_hint: Option<(gpui::DisplayId, String)>,
+    last_observed_dpi_scale: Option<f32>,
     bounds_dirty_generation: u64,
     bounds_debounce_task: Option<Task<()>>,
     error_dismiss_task: Option<Task<()>>,
@@ -517,6 +518,7 @@ impl AppShell {
             cached_display_hint: resolved_geometry
                 .display_id
                 .zip(resolved_geometry.display_hint.clone()),
+            last_observed_dpi_scale: Some(window.scale_factor()),
             bounds_dirty_generation: 0,
             bounds_debounce_task: None,
             error_dismiss_task: None,
@@ -601,6 +603,21 @@ impl AppShell {
                         ..Default::default()
                     },
                 ))
+            );
+            let initial_scale = window.scale_factor();
+            cst_collect::emit_collected!(
+                hub,
+                cst_collect::EventDomain::Process,
+                cst_collect::SeverityLevel::Info,
+                "process.display_changed",
+                "窗口初始显示器与缩放比例已捕获" => |d| d.with_attributes(
+                    cst_collect::CollectedPayload::process(cst_collect::ProcessAttributes {
+                        logical_width: Some(f32::from(vp.width).max(0.0).round() as u32),
+                        logical_height: Some(f32::from(vp.height).max(0.0).round() as u32),
+                        dpi_scale: Some(f64::from(initial_scale)),
+                        ..Default::default()
+                    })
+                )
             );
             let sm50 = crate::background::d3d_sm50_supported();
             let sw = crate::background::d3d_is_software_adapter();
@@ -1987,7 +2004,14 @@ impl AppShell {
             }
         }
         let bounds = window.bounds();
+        let current_scale = window.scale_factor();
+        let scale_changed = self
+            .last_observed_dpi_scale
+            .is_some_and(|prev| (prev - current_scale).abs() > 0.001);
+        self.last_observed_dpi_scale = Some(current_scale);
+
         let current_display_id = window.display(cx).map(|d| d.id());
+        let mut display_switched = false;
         let matched_hint = match (current_display_id, &self.cached_display_hint) {
             (Some(id), Some((cached_id, hint))) if id == *cached_id => Some(hint.clone()),
             _ => {
@@ -2003,33 +2027,34 @@ impl AppShell {
                     })
                     .map(|d| d.hint);
                 if let (Some(id), Some(hint)) = (current_display_id, resolved.as_ref()) {
-                    let display_switched = self
+                    display_switched = self
                         .cached_display_hint
                         .as_ref()
                         .is_some_and(|(old_id, _)| *old_id != id);
                     self.cached_display_hint = Some((id, hint.clone()));
-                    if display_switched
-                        && let Some(hub) = self.client.collection_hub()
-                    {
-                        cst_collect::emit_collected!(
-                            hub,
-                            cst_collect::EventDomain::Process,
-                            cst_collect::SeverityLevel::Info,
-                            "process.display_changed",
-                            "窗口跨显示器或缩放比例变更" => |d| d.with_attributes(
-                                cst_collect::CollectedPayload::process(cst_collect::ProcessAttributes {
-                                    logical_width: Some(f32::from(bounds.size.width).max(0.0).round() as u32),
-                                    logical_height: Some(f32::from(bounds.size.height).max(0.0).round() as u32),
-                                    dpi_scale: Some(f64::from(window.scale_factor())),
-                                    ..Default::default()
-                                })
-                            )
-                        );
-                    }
                 }
                 resolved
             }
         };
+
+        if (display_switched || scale_changed)
+            && let Some(hub) = self.client.collection_hub()
+        {
+            cst_collect::emit_collected!(
+                hub,
+                cst_collect::EventDomain::Process,
+                cst_collect::SeverityLevel::Info,
+                "process.display_changed",
+                "窗口跨显示器或缩放比例变更" => |d| d.with_attributes(
+                    cst_collect::CollectedPayload::process(cst_collect::ProcessAttributes {
+                        logical_width: Some(f32::from(bounds.size.width).max(0.0).round() as u32),
+                        logical_height: Some(f32::from(bounds.size.height).max(0.0).round() as u32),
+                        dpi_scale: Some(f64::from(current_scale)),
+                        ..Default::default()
+                    })
+                )
+            );
+        }
 
         if self
             .bounds_tracker

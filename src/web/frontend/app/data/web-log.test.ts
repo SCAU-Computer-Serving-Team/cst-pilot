@@ -53,3 +53,27 @@ test("attachWebLogReporter captures window error events and detaches cleanly", (
 	target.dispatchEvent(evt);
 	assert.equal(count, 1);
 });
+
+test("reportWebLog bounds UTF-8 encoded JSON body under 8 KiB even with huge multi-byte error strings", () => {
+	let capturedBody = "";
+	const fakeFetch: typeof fetch = async (_input, init) => {
+		capturedBody = String(init?.body ?? "");
+		return new Response(null, { status: 204 });
+	};
+	reportWebLog(
+		{
+			level: "error",
+			eventName: "web.unhandled_error",
+			message: "超长浏览器异常描述".repeat(600),
+			error: {
+				errorKind: "window_error",
+				errorMessage: "堆栈详情🔥".repeat(1200),
+			},
+		},
+		fakeFetch,
+	);
+	const byteLen = new TextEncoder().encode(capturedBody).byteLength;
+	assert.ok(byteLen > 0 && byteLen <= 8000, `expected <= 8000 bytes, got ${byteLen}`);
+	const parsed = JSON.parse(capturedBody);
+	assert.equal(parsed.eventName, "web.unhandled_error");
+});

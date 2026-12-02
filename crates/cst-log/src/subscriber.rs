@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -12,8 +12,11 @@ use serde_json::{Map, Value};
 
 use crate::filter::LogFilter;
 use crate::panic_hook::install_panic_hook;
-use crate::projector::{LogRecord, project_jsonl_line, scrub_unstructured_hard_secrets};
-use crate::writer::SliceWriter;
+use crate::projector::{
+    LogRecord, project_jsonl_line, scrub_attributes_map, scrub_error_detail,
+    scrub_unstructured_hard_secrets,
+};
+use crate::writer::{BoundedRingBuffer, SliceWriter};
 
 pub const MAX_QUEUE_RECORDS: usize = 4096;
 
@@ -75,10 +78,30 @@ struct AsyncBackend {
     state: Mutex<AsyncQueueState>,
     wake_worker: Condvar,
     wake_flusher: Condvar,
-    writer_ring_mirror: Mutex<Vec<String>>,
     max_queue_bytes: usize,
+    queued_records: AtomicUsize,
+    queued_bytes_atomic: AtomicUsize,
     accepting: AtomicBool,
+    congested: AtomicBool,
     dropped_records: AtomicU64,
+}
+
+struct AsyncWorkerLifetime {
+    backend: Arc<AsyncBackend>,
+}
+
+impl Drop for AsyncWorkerLifetime {
+    fn drop(&mut self) {
+        self.backend.accepting.store(false, Ordering::Release);
+        let mut guard = match self.backend.state.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        guard.shutdown_worker = true;
+        guard.flush_requested_epoch = guard.flush_requested_epoch.saturating_add(1);
+        drop(guard);
+        self.backend.wake_worker.notify_one();
+    }
 }
 
 enum BackendKind {
@@ -91,6 +114,7 @@ struct LoggerCore {
     pid: u32,
     instance_id: String,
     filter: LogFilter,
+    ring: Arc<Mutex<BoundedRingBuffer>>,
     backend: BackendKind,
 }
 
@@ -111,10 +135,10 @@ impl LoggerCore {
         let level = record.level;
         let origin = record.event_origin;
         let local_date = Self::date_from_timestamp(&record.timestamp);
-        let line = project_jsonl_line(record);
 
         match &self.backend {
             BackendKind::Sync(writer_lock) => {
+                let line = project_jsonl_line(record);
                 if let Ok(mut writer) = writer_lock.lock() {
                     writer.write_projected_line(origin, &local_date, &line);
                 }
@@ -123,6 +147,27 @@ impl LoggerCore {
                 if !async_backend.accepting.load(Ordering::Acquire) {
                     return;
                 }
+                // Fast lock-free & serialization-free admission check (`P1-02`):
+                // reject congested traffic BEFORE paying JSON encoding cost!
+                let high_water_records = (MAX_QUEUE_RECORDS * 3) / 4;
+                let high_water_bytes = (async_backend.max_queue_bytes * 3) / 4;
+                let approx_len = async_backend.queued_records.load(Ordering::Relaxed);
+                let approx_bytes = async_backend.queued_bytes_atomic.load(Ordering::Relaxed);
+                if (approx_len >= high_water_records || approx_bytes >= high_water_bytes)
+                    && matches!(level, SeverityLevel::Debug | SeverityLevel::Info)
+                {
+                    async_backend.congested.store(true, Ordering::Relaxed);
+                    async_backend.dropped_records.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                if approx_len >= MAX_QUEUE_RECORDS || approx_bytes >= async_backend.max_queue_bytes
+                {
+                    async_backend.congested.store(true, Ordering::Relaxed);
+                    async_backend.dropped_records.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+
+                let line = project_jsonl_line(record);
                 let mut guard = match async_backend.state.lock() {
                     Ok(g) => g,
                     Err(poisoned) => poisoned.into_inner(),
@@ -130,17 +175,17 @@ impl LoggerCore {
                 if !async_backend.accepting.load(Ordering::Relaxed) {
                     return;
                 }
-                let high_water_records = (MAX_QUEUE_RECORDS * 3) / 4;
-                let high_water_bytes = (async_backend.max_queue_bytes * 3) / 4;
                 let above_75 = guard.items.len() >= high_water_records
                     || guard.queued_bytes >= high_water_bytes;
                 if above_75 && matches!(level, SeverityLevel::Debug | SeverityLevel::Info) {
+                    async_backend.congested.store(true, Ordering::Relaxed);
                     async_backend.dropped_records.fetch_add(1, Ordering::Relaxed);
                     return;
                 }
                 if guard.items.len() >= MAX_QUEUE_RECORDS
                     || guard.queued_bytes.saturating_add(line.len()) > async_backend.max_queue_bytes
                 {
+                    async_backend.congested.store(true, Ordering::Relaxed);
                     async_backend.dropped_records.fetch_add(1, Ordering::Relaxed);
                     return;
                 }
@@ -150,260 +195,20 @@ impl LoggerCore {
                     local_date,
                     bytes: line,
                 });
+                async_backend
+                    .queued_records
+                    .store(guard.items.len(), Ordering::Relaxed);
+                async_backend
+                    .queued_bytes_atomic
+                    .store(guard.queued_bytes, Ordering::Relaxed);
+                drop(guard);
                 async_backend.wake_worker.notify_one();
             }
         }
     }
-}
 
-impl EventSubscriber for LoggerCore {
-    fn filter(&self) -> SubscriptionFilter {
-        self.filter.subscription_filter()
-    }
-
-    fn on_collected_event(&self, event: &CollectedEvent) {
-        if !self.filter.allows_collected(
-            event.domain,
-            &event.crate_name,
-            &event.module_path,
-            event.level,
-        ) {
-            return;
-        }
-        self.try_enqueue_record(LogRecord::from_collected(event));
-    }
-}
-
-fn spawn_async_worker(
-    async_backend: Arc<AsyncBackend>,
-    mut writer: SliceWriter,
-    process_role: ProcessRole,
-    pid: u32,
-    instance_id: String,
-) {
-    let _ = std::thread::Builder::new()
-        .name("cst-log-writer".to_owned())
-        .spawn(move || {
-            let mut batch: Vec<QueuedItem> = Vec::with_capacity(64);
-            loop {
-                let target_flush_epoch = {
-                    let mut guard = match async_backend.state.lock() {
-                        Ok(g) => g,
-                        Err(p) => p.into_inner(),
-                    };
-                    while guard.items.is_empty()
-                        && guard.flushed_epoch == guard.flush_requested_epoch
-                        && !guard.shutdown_worker
-                    {
-                        guard = match async_backend.wake_worker.wait(guard) {
-                            Ok(g) => g,
-                            Err(p) => p.into_inner(),
-                        };
-                    }
-                    if guard.shutdown_worker
-                        && guard.items.is_empty()
-                        && guard.flushed_epoch == guard.flush_requested_epoch
-                    {
-                        break;
-                    }
-                    while let Some(item) = guard.items.pop_front() {
-                        guard.queued_bytes = guard.queued_bytes.saturating_sub(item.bytes.len());
-                        batch.push(item);
-                        if batch.len() >= 128 {
-                            break;
-                        }
-                    }
-                    if guard.items.is_empty() {
-                        Some(guard.flush_requested_epoch)
-                    } else {
-                        None
-                    }
-                };
-
-                for item in batch.drain(..) {
-                    writer.write_projected_line(item.origin, &item.local_date, &item.bytes);
-                }
-
-                // Emit backpressure summary line directly to SliceWriter once queue recovers.
-                let dropped = async_backend.dropped_records.swap(0, Ordering::AcqRel);
-                if dropped > 0 {
-                    let now = LoggerCore::local_now_rfc3339();
-                    let date = LoggerCore::date_from_timestamp(&now);
-                    let mut attrs = Map::new();
-                    attrs.insert("droppedRecordCount".to_owned(), Value::from(dropped));
-                    let summary = LogRecord {
-                        timestamp: now,
-                        level: SeverityLevel::Warn,
-                        domain: "lifecycle".to_owned(),
-                        process_name: process_role,
-                        process_id: pid,
-                        process_instance_id: instance_id.clone(),
-                        event_origin: EventOrigin::NativeProcess,
-                        crate_name: "cst-log".to_owned(),
-                        module_path: "cst_log::subscriber".to_owned(),
-                        event_name: "lifecycle.log_backpressure_dropped".to_owned(),
-                        message: format!("日志异步队列高水位保护已丢弃 {dropped} 条记录"),
-                        session_id: None,
-                        gateway_request_id: None,
-                        http_request_id: None,
-                        tool_call_id: None,
-                        duration_ms: None,
-                        log_truncated: None,
-                        original_bytes: None,
-                        attributes: Some(attrs),
-                        error: None,
-                        panic: None,
-                    };
-                    let line = project_jsonl_line(summary);
-                    writer.write_projected_line(EventOrigin::NativeProcess, &date, &line);
-                }
-
-                if writer.is_read_only_fallback()
-                    && let Ok(mut mirror) = async_backend.writer_ring_mirror.lock()
-                {
-                    *mirror = writer.ring_snapshot();
-                }
-
-                if let Some(req_epoch) = target_flush_epoch {
-                    let should_close = {
-                        let guard = match async_backend.state.lock() {
-                            Ok(g) => g,
-                            Err(p) => p.into_inner(),
-                        };
-                        guard.items.is_empty() && req_epoch > guard.flushed_epoch
-                    };
-                    if should_close {
-                        let flush_ok = writer.flush_and_close_all();
-                        if writer.is_read_only_fallback()
-                            && let Ok(mut mirror) = async_backend.writer_ring_mirror.lock()
-                        {
-                            *mirror = writer.ring_snapshot();
-                        }
-                        let mut guard = match async_backend.state.lock() {
-                            Ok(g) => g,
-                            Err(p) => p.into_inner(),
-                        };
-                        if guard.items.is_empty() && req_epoch >= guard.flushed_epoch {
-                            guard.flushed_epoch = req_epoch;
-                            guard.last_flush_ok = flush_ok;
-                            guard.read_only_fallback = writer.is_read_only_fallback();
-                            guard.had_io_error = writer.had_io_error();
-                            async_backend.wake_flusher.notify_all();
-                        }
-                    }
-                }
-            }
-        });
-}
-
-/// Active logger handle attached to a [`CollectionHub`].
-#[derive(Clone)]
-pub struct LoggerHandle {
-    hub: Arc<CollectionHub>,
-    core: Arc<LoggerCore>,
-    _subscription: Arc<SubscriptionGuard>,
-}
-
-impl LoggerHandle {
-    /// Initializes a [`CollectionHub`] with local millisecond RFC3339 timestamps and attaches the logger.
-    pub fn init(options: LogOptions) -> (Arc<CollectionHub>, Self) {
-        let pid = std::process::id();
-        let instance_id = cst_collect::generate_process_instance_id(options.process_role, pid);
-        let hub = CollectionHub::new(
-            options.process_role,
-            pid,
-            instance_id,
-            Arc::new(LoggerCore::local_now_rfc3339),
-        );
-        let handle = Self::attach_to_hub(hub.clone(), options);
-        (hub, handle)
-    }
-
-    /// Attaches a logger instance to an existing [`CollectionHub`].
-    pub fn attach_to_hub(hub: Arc<CollectionHub>, options: LogOptions) -> Self {
-        let filter = match &options.filter_override {
-            Some(explicit) => LogFilter::parse(Some(explicit)),
-            None => LogFilter::from_env(),
-        };
-        let pid = hub.process_id();
-        let instance_id = hub.process_instance_id().to_owned();
-        let sync_mode = options.process_role == ProcessRole::Updater;
-
-        let writer = SliceWriter::new(
-            options.layout.clone(),
-            options.process_role,
-            pid,
-            instance_id.clone(),
-            options.retention_days,
-            options.max_total_bytes,
-            options.max_slice_bytes,
-            sync_mode,
-        );
-
-        let backend = if sync_mode {
-            BackendKind::Sync(Box::new(Mutex::new(writer)))
-        } else {
-            let initial_ro = writer.is_read_only_fallback();
-            let async_backend = Arc::new(AsyncBackend {
-                state: Mutex::new(AsyncQueueState {
-                    items: VecDeque::new(),
-                    queued_bytes: 0,
-                    flush_requested_epoch: 0,
-                    flushed_epoch: 0,
-                    last_flush_ok: true,
-                    read_only_fallback: initial_ro,
-                    had_io_error: writer.had_io_error(),
-                    shutdown_worker: false,
-                }),
-                wake_worker: Condvar::new(),
-                wake_flusher: Condvar::new(),
-                writer_ring_mirror: Mutex::new(Vec::new()),
-                max_queue_bytes: options.max_queue_bytes.max(64 * 1024),
-                accepting: AtomicBool::new(true),
-                dropped_records: AtomicU64::new(0),
-            });
-            spawn_async_worker(
-                async_backend.clone(),
-                writer,
-                options.process_role,
-                pid,
-                instance_id.clone(),
-            );
-            BackendKind::Async(async_backend)
-        };
-
-        let core = Arc::new(LoggerCore {
-            process_role: options.process_role,
-            pid,
-            instance_id,
-            filter,
-            backend,
-        });
-        let sub_guard = hub.subscribe(core.clone());
-
-        if options.install_panic_observer {
-            install_panic_hook();
-        }
-        let handle = Self {
-            hub,
-            core,
-            _subscription: Arc::new(sub_guard),
-        };
-        if options.install_diagnostic_bridge {
-            install_global_diagnostic_bridge(&handle);
-        }
-        handle
-    }
-
-    pub fn hub(&self) -> &Arc<CollectionHub> {
-        &self.hub
-    }
-
-    /// Ordered shutdown sequence (`doc/log/ARCHITECTURE.md`):
-    /// stops accepting new ordinary records, drains queued records up to `timeout` (`<= 500ms`),
-    /// flushes and closes all open slice handles, and never blocks application exit or updater handoff.
-    pub fn flush_and_close(&self, timeout: Duration) -> FlushOutcome {
-        match &self.core.backend {
+    fn flush_and_close_inner(&self, timeout: Duration) -> FlushOutcome {
+        match &self.backend {
             BackendKind::Sync(writer_lock) => {
                 let Ok(mut writer) = writer_lock.lock() else {
                     return FlushOutcome::IoFailed;
@@ -461,6 +266,301 @@ impl LoggerHandle {
             }
         }
     }
+}
+
+impl EventSubscriber for LoggerCore {
+    fn filter(&self) -> SubscriptionFilter {
+        self.filter.subscription_filter()
+    }
+
+    fn on_collected_event(&self, event: &CollectedEvent) {
+        if !self.filter.allows_collected(
+            event.domain,
+            &event.crate_name,
+            &event.module_path,
+            event.level,
+        ) {
+            return;
+        }
+        self.try_enqueue_record(LogRecord::from_collected(event));
+    }
+}
+
+fn try_spawn_async_worker(
+    async_backend: Arc<AsyncBackend>,
+    writer: SliceWriter,
+    process_role: ProcessRole,
+    pid: u32,
+    instance_id: String,
+) -> Result<(), Box<SliceWriter>> {
+    let writer_slot = Arc::new(Mutex::new(Some(writer)));
+    let slot_for_thread = writer_slot.clone();
+    let low_water_records = MAX_QUEUE_RECORDS / 2;
+    let low_water_bytes = async_backend.max_queue_bytes / 2;
+
+    let spawn_res = std::thread::Builder::new()
+        .name("cst-log-writer".to_owned())
+        .spawn(move || {
+            let Some(mut writer) = slot_for_thread.lock().ok().and_then(|mut g| g.take()) else {
+                return;
+            };
+            let mut batch: Vec<QueuedItem> = Vec::with_capacity(64);
+            loop {
+                let (target_flush_epoch, below_low_water) = {
+                    let mut guard = match async_backend.state.lock() {
+                        Ok(g) => g,
+                        Err(p) => p.into_inner(),
+                    };
+                    while guard.items.is_empty()
+                        && guard.flushed_epoch == guard.flush_requested_epoch
+                        && !guard.shutdown_worker
+                    {
+                        guard = match async_backend.wake_worker.wait(guard) {
+                            Ok(g) => g,
+                            Err(p) => p.into_inner(),
+                        };
+                    }
+                    if guard.shutdown_worker
+                        && guard.items.is_empty()
+                        && guard.flushed_epoch == guard.flush_requested_epoch
+                    {
+                        let _ = writer.flush_and_close_all();
+                        break;
+                    }
+                    while let Some(item) = guard.items.pop_front() {
+                        guard.queued_bytes = guard.queued_bytes.saturating_sub(item.bytes.len());
+                        batch.push(item);
+                        if batch.len() >= 128 {
+                            break;
+                        }
+                    }
+                    async_backend
+                        .queued_records
+                        .store(guard.items.len(), Ordering::Relaxed);
+                    async_backend
+                        .queued_bytes_atomic
+                        .store(guard.queued_bytes, Ordering::Relaxed);
+                    let recovered_low = guard.items.len() <= low_water_records
+                        && guard.queued_bytes <= low_water_bytes;
+                    let flush_epoch = if guard.items.is_empty()
+                        && guard.flush_requested_epoch > guard.flushed_epoch
+                    {
+                        Some(guard.flush_requested_epoch)
+                    } else {
+                        None
+                    };
+                    (flush_epoch, recovered_low)
+                };
+
+                for item in batch.drain(..) {
+                    writer.write_projected_line(item.origin, &item.local_date, &item.bytes);
+                }
+
+                // Emit a single backpressure recovery summary ONLY once queue drops back to
+                // low-water (`<= 50%`) or during explicit flush (`P1-02`).
+                if (below_low_water || target_flush_epoch.is_some())
+                    && async_backend.congested.load(Ordering::Relaxed)
+                {
+                    let dropped = async_backend.dropped_records.swap(0, Ordering::AcqRel);
+                    async_backend.congested.store(false, Ordering::Relaxed);
+                    if dropped > 0 {
+                        let now = LoggerCore::local_now_rfc3339();
+                        let date = LoggerCore::date_from_timestamp(&now);
+                        let mut attrs = Map::new();
+                        attrs.insert("droppedRecordCount".to_owned(), Value::from(dropped));
+                        let summary = LogRecord {
+                            timestamp: now,
+                            level: SeverityLevel::Warn,
+                            domain: "lifecycle".to_owned(),
+                            process_name: process_role,
+                            process_id: pid,
+                            process_instance_id: instance_id.clone(),
+                            event_origin: EventOrigin::NativeProcess,
+                            crate_name: "cst-log".to_owned(),
+                            module_path: "cst_log::subscriber".to_owned(),
+                            event_name: "lifecycle.log_backpressure_dropped".to_owned(),
+                            message: format!("日志异步队列恢复低水位，本轮共丢弃 {dropped} 条记录"),
+                            session_id: None,
+                            gateway_request_id: None,
+                            http_request_id: None,
+                            tool_call_id: None,
+                            duration_ms: None,
+                            log_truncated: None,
+                            original_bytes: None,
+                            attributes: Some(attrs),
+                            error: None,
+                            panic: None,
+                        };
+                        let line = project_jsonl_line(summary);
+                        writer.write_projected_line(EventOrigin::NativeProcess, &date, &line);
+                    }
+                }
+
+                if let Some(req_epoch) = target_flush_epoch {
+                    let should_close = {
+                        let guard = match async_backend.state.lock() {
+                            Ok(g) => g,
+                            Err(p) => p.into_inner(),
+                        };
+                        guard.items.is_empty() && req_epoch > guard.flushed_epoch
+                    };
+                    if should_close {
+                        let flush_ok = writer.flush_and_close_all();
+                        let mut guard = match async_backend.state.lock() {
+                            Ok(g) => g,
+                            Err(p) => p.into_inner(),
+                        };
+                        if guard.items.is_empty() && req_epoch >= guard.flushed_epoch {
+                            guard.flushed_epoch = req_epoch;
+                            guard.last_flush_ok = flush_ok;
+                            guard.read_only_fallback = writer.is_read_only_fallback();
+                            guard.had_io_error = writer.had_io_error();
+                            async_backend.wake_flusher.notify_all();
+                        }
+                    }
+                }
+            }
+        });
+
+    if spawn_res.is_ok() {
+        Ok(())
+    } else {
+        let recovered = writer_slot
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+            .expect("writer still in slot on thread spawn failure");
+        Err(Box::new(recovered))
+    }
+}
+
+/// Active logger handle attached to a [`CollectionHub`].
+#[derive(Clone)]
+pub struct LoggerHandle {
+    hub: Arc<CollectionHub>,
+    core: Arc<LoggerCore>,
+    _subscription: Arc<SubscriptionGuard>,
+    _worker_lifetime: Option<Arc<AsyncWorkerLifetime>>,
+}
+
+impl LoggerHandle {
+    /// Initializes a [`CollectionHub`] with local millisecond RFC3339 timestamps and attaches the logger.
+    pub fn init(options: LogOptions) -> (Arc<CollectionHub>, Self) {
+        let pid = std::process::id();
+        let instance_id = cst_collect::generate_process_instance_id(options.process_role, pid);
+        let hub = CollectionHub::new(
+            options.process_role,
+            pid,
+            instance_id,
+            Arc::new(LoggerCore::local_now_rfc3339),
+        );
+        let handle = Self::attach_to_hub(hub.clone(), options);
+        (hub, handle)
+    }
+
+    /// Attaches a logger instance to an existing [`CollectionHub`].
+    pub fn attach_to_hub(hub: Arc<CollectionHub>, options: LogOptions) -> Self {
+        let filter = match &options.filter_override {
+            Some(explicit) => LogFilter::parse(Some(explicit)),
+            None => LogFilter::from_env(),
+        };
+        let pid = hub.process_id();
+        let instance_id = hub.process_instance_id().to_owned();
+        let sync_mode = options.process_role == ProcessRole::Updater;
+        let ring = Arc::new(Mutex::new(BoundedRingBuffer::default()));
+
+        let writer = SliceWriter::new(
+            options.layout.clone(),
+            options.process_role,
+            pid,
+            instance_id.clone(),
+            options.retention_days,
+            options.max_total_bytes,
+            options.max_slice_bytes,
+            sync_mode,
+            ring.clone(),
+        );
+
+        let (backend, worker_lifetime) = if sync_mode {
+            (BackendKind::Sync(Box::new(Mutex::new(writer))), None)
+        } else {
+            let initial_ro = writer.is_read_only_fallback();
+            let async_backend = Arc::new(AsyncBackend {
+                state: Mutex::new(AsyncQueueState {
+                    items: VecDeque::new(),
+                    queued_bytes: 0,
+                    flush_requested_epoch: 0,
+                    flushed_epoch: 0,
+                    last_flush_ok: true,
+                    read_only_fallback: initial_ro,
+                    had_io_error: writer.had_io_error(),
+                    shutdown_worker: false,
+                }),
+                wake_worker: Condvar::new(),
+                wake_flusher: Condvar::new(),
+                max_queue_bytes: options.max_queue_bytes.max(16 * 1024),
+                queued_records: AtomicUsize::new(0),
+                queued_bytes_atomic: AtomicUsize::new(0),
+                accepting: AtomicBool::new(true),
+                congested: AtomicBool::new(false),
+                dropped_records: AtomicU64::new(0),
+            });
+            match try_spawn_async_worker(
+                async_backend.clone(),
+                writer,
+                options.process_role,
+                pid,
+                instance_id.clone(),
+            ) {
+                Ok(()) => {
+                    let lifetime = Arc::new(AsyncWorkerLifetime {
+                        backend: async_backend.clone(),
+                    });
+                    (BackendKind::Async(async_backend), Some(lifetime))
+                }
+                // Thread spawn failure degrades gracefully to synchronous `SliceWriter` (`P1-02`).
+                Err(recovered_writer) => (
+                    BackendKind::Sync(Box::new(Mutex::new(*recovered_writer))),
+                    None,
+                ),
+            }
+        };
+
+        let core = Arc::new(LoggerCore {
+            process_role: options.process_role,
+            pid,
+            instance_id,
+            filter,
+            ring,
+            backend,
+        });
+        let sub_guard = hub.subscribe(core.clone());
+
+        if options.install_panic_observer {
+            install_panic_hook();
+        }
+        let handle = Self {
+            hub,
+            core,
+            _subscription: Arc::new(sub_guard),
+            _worker_lifetime: worker_lifetime,
+        };
+        if options.install_diagnostic_bridge {
+            install_global_diagnostic_bridge(&handle);
+        }
+        handle
+    }
+
+    pub fn hub(&self) -> &Arc<CollectionHub> {
+        &self.hub
+    }
+
+    /// Ordered shutdown sequence (`doc/log/ARCHITECTURE.md`):
+    /// stops accepting new ordinary records, drains queued records up to `timeout` (`<= 500ms`),
+    /// flushes and closes all open slice handles, and never blocks application exit or updater handoff.
+    pub fn flush_and_close(&self, timeout: Duration) -> FlushOutcome {
+        self.core.flush_and_close_inner(timeout)
+    }
 
     /// Re-enables log acceptance if server shutdown was cancelled because an active session was busy.
     pub fn resume_accepting(&self) {
@@ -471,17 +571,11 @@ impl LoggerHandle {
 
     /// Diagnostic snapshot of the `2 MiB` bounded ring buffer when running on read-only media.
     pub fn ring_snapshot(&self) -> Vec<String> {
-        match &self.core.backend {
-            BackendKind::Sync(writer_lock) => writer_lock
-                .lock()
-                .map(|w| w.ring_snapshot())
-                .unwrap_or_default(),
-            BackendKind::Async(async_backend) => async_backend
-                .writer_ring_mirror
-                .lock()
-                .map(|v| v.clone())
-                .unwrap_or_default(),
-        }
+        self.core
+            .ring
+            .lock()
+            .map(|r| r.snapshot())
+            .unwrap_or_default()
     }
 
     /// Records a validated same-origin browser runtime event into `web-<serverPid>.<seq>.jsonl`
@@ -508,7 +602,9 @@ impl LoggerHandle {
         ) {
             return;
         }
-        let attrs_obj = cst_collect::CollectedPayload::lifecycle(attributes).to_json_object();
+        let attrs_obj = cst_collect::CollectedPayload::lifecycle(attributes)
+            .to_json_object()
+            .map(scrub_attributes_map);
         let record = LogRecord {
             timestamp: LoggerCore::local_now_rfc3339(),
             level,
@@ -529,12 +625,7 @@ impl LoggerHandle {
             log_truncated: None,
             original_bytes: None,
             attributes: attrs_obj,
-            error: error.map(|e| ErrorDetail {
-                error_kind: e.error_kind,
-                error_code_namespace: e.error_code_namespace,
-                error_code: e.error_code,
-                error_message: scrub_unstructured_hard_secrets(&e.error_message),
-            }),
+            error: error.as_ref().map(scrub_error_detail),
             panic: None,
         };
         self.core.try_enqueue_record(record);
@@ -543,7 +634,8 @@ impl LoggerHandle {
 
 // ---- Global `tracing::Subscriber` + `log::Log` diagnostic bridge ----
 
-static ACTIVE_DIAGNOSTIC_CORE: OnceLock<RwLock<Option< std::sync::Weak<LoggerCore> >>> = OnceLock::new();
+static ACTIVE_DIAGNOSTIC_CORE: OnceLock<RwLock<Option<std::sync::Weak<LoggerCore>>>> =
+    OnceLock::new();
 static BRIDGE_INSTALLED: OnceLock<()> = OnceLock::new();
 
 static STATIC_LOG_BRIDGE: DiagnosticLogBridge = DiagnosticLogBridge;
@@ -551,7 +643,11 @@ static STATIC_LOG_BRIDGE: DiagnosticLogBridge = DiagnosticLogBridge;
 pub fn install_global_diagnostic_bridge(handle: &LoggerHandle) {
     let slot = ACTIVE_DIAGNOSTIC_CORE.get_or_init(|| RwLock::new(None));
     if let Ok(mut guard) = slot.write() {
-        *guard = Some(Arc::downgrade(&handle.core));
+        // Do not overwrite an already-active host logger with a transient/secondary instance (`P2-04`).
+        let has_live = guard.as_ref().and_then(std::sync::Weak::upgrade).is_some();
+        if !has_live {
+            *guard = Some(Arc::downgrade(&handle.core));
+        }
     }
     BRIDGE_INSTALLED.get_or_init(|| {
         let _ = tracing::subscriber::set_global_default(DiagnosticTracingSubscriber);
@@ -560,69 +656,56 @@ pub fn install_global_diagnostic_bridge(handle: &LoggerHandle) {
     });
 }
 
-fn target_to_crate_name(target: &str) -> String {
-    let head = target.split("::").next().unwrap_or("").trim();
-    if head.is_empty() {
-        return "unknown".to_owned();
-    }
-    if head.starts_with("gpui") {
-        return "gpui".to_owned();
-    }
-    if head.starts_with("cst_") || head.starts_with("pi_") {
-        return head.replace('_', "-");
-    }
-    head.to_owned()
+fn infer_diagnostic_origin(module_path: Option<&str>, target: &str) -> (String, String) {
+    let mod_clean = module_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unknown");
+    let source_for_crate = if mod_clean != "unknown" {
+        mod_clean
+    } else {
+        target.trim()
+    };
+    let head = source_for_crate.split("::").next().unwrap_or("").trim();
+    let crate_name = if head.is_empty()
+        || !head
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        "unknown".to_owned()
+    } else if head.starts_with("gpui") {
+        "gpui".to_owned()
+    } else if head.starts_with("cst_") || head.starts_with("pi_") {
+        head.replace('_', "-")
+    } else {
+        head.to_owned()
+    };
+    (crate_name, mod_clean.to_owned())
 }
 
+/// Only extracts `cst_collect_emitted` dedup marker and redacted `message` from legacy `tracing`
+/// events — NEVER dumps arbitrary debug fields (`HeaderMap`, request structs, etc.) (`P0-01`).
 struct DiagnosticFieldVisitor {
     skip_dedup: bool,
     message: String,
-    attrs: Map<String, Value>,
 }
 
 impl tracing_core::field::Visit for DiagnosticFieldVisitor {
     fn record_bool(&mut self, field: &tracing_core::Field, value: bool) {
         if field.name() == "cst_collect_emitted" && value {
             self.skip_dedup = true;
-            return;
-        }
-        self.attrs
-            .insert(field.name().to_owned(), Value::Bool(value));
-    }
-
-    fn record_i64(&mut self, field: &tracing_core::Field, value: i64) {
-        self.attrs
-            .insert(field.name().to_owned(), Value::from(value));
-    }
-
-    fn record_u64(&mut self, field: &tracing_core::Field, value: u64) {
-        self.attrs
-            .insert(field.name().to_owned(), Value::from(value));
-    }
-
-    fn record_f64(&mut self, field: &tracing_core::Field, value: f64) {
-        if value.is_finite() {
-            self.attrs
-                .insert(field.name().to_owned(), Value::from(value));
         }
     }
 
     fn record_str(&mut self, field: &tracing_core::Field, value: &str) {
-        let clean = scrub_unstructured_hard_secrets(value);
         if field.name() == "message" {
-            self.message = clean;
-        } else {
-            self.attrs.insert(field.name().to_owned(), Value::String(clean));
+            self.message = scrub_unstructured_hard_secrets(value);
         }
     }
 
     fn record_debug(&mut self, field: &tracing_core::Field, value: &dyn std::fmt::Debug) {
-        let formatted = scrub_unstructured_hard_secrets(&format!("{value:?}"));
         if field.name() == "message" {
-            self.message = formatted;
-        } else {
-            self.attrs
-                .insert(field.name().to_owned(), Value::String(formatted));
+            self.message = scrub_unstructured_hard_secrets(&format!("{value:?}"));
         }
     }
 }
@@ -644,9 +727,10 @@ impl tracing_core::Subscriber for DiagnosticTracingSubscriber {
             return false;
         };
         let level = map_tracing_level(*metadata.level());
-        let crate_name = target_to_crate_name(metadata.target());
-        let module_path = metadata.module_path().unwrap_or(metadata.target());
-        core.filter.allows_diagnostic(&crate_name, module_path, level)
+        let (crate_name, module_path) =
+            infer_diagnostic_origin(metadata.module_path(), metadata.target());
+        core.filter
+            .allows_diagnostic(&crate_name, &module_path, level)
     }
 
     fn new_span(&self, _span: &tracing_core::span::Attributes<'_>) -> tracing_core::span::Id {
@@ -680,15 +764,16 @@ impl tracing_core::Subscriber for DiagnosticTracingSubscriber {
             c
         };
         let level = map_tracing_level(*meta.level());
-        let crate_name = target_to_crate_name(meta.target());
-        let module_path = meta.module_path().unwrap_or(meta.target());
-        if !core.filter.allows_diagnostic(&crate_name, module_path, level) {
+        let (crate_name, module_path) = infer_diagnostic_origin(meta.module_path(), meta.target());
+        if !core
+            .filter
+            .allows_diagnostic(&crate_name, &module_path, level)
+        {
             return;
         }
         let mut visitor = DiagnosticFieldVisitor {
             skip_dedup: false,
             message: String::new(),
-            attrs: Map::new(),
         };
         event.record(&mut visitor);
         if visitor.skip_dedup {
@@ -703,10 +788,10 @@ impl tracing_core::Subscriber for DiagnosticTracingSubscriber {
             process_instance_id: core.instance_id.clone(),
             event_origin: EventOrigin::NativeProcess,
             crate_name,
-            module_path: module_path.to_owned(),
+            module_path,
             event_name: "diagnostic.log".to_owned(),
             message: if visitor.message.is_empty() {
-                meta.name().to_owned()
+                scrub_unstructured_hard_secrets(meta.name())
             } else {
                 visitor.message
             },
@@ -717,7 +802,7 @@ impl tracing_core::Subscriber for DiagnosticTracingSubscriber {
             duration_ms: None,
             log_truncated: None,
             original_bytes: None,
-            attributes: (!visitor.attrs.is_empty()).then_some(visitor.attrs),
+            attributes: None,
             error: None,
             panic: None,
         };
@@ -745,9 +830,9 @@ impl log::Log for DiagnosticLogBridge {
             return false;
         };
         let level = map_log_level(metadata.level());
-        let crate_name = target_to_crate_name(metadata.target());
+        let (crate_name, module_path) = infer_diagnostic_origin(None, metadata.target());
         core.filter
-            .allows_diagnostic(&crate_name, metadata.target(), level)
+            .allows_diagnostic(&crate_name, &module_path, level)
     }
 
     fn log(&self, record: &log::Record<'_>) {
@@ -767,9 +852,12 @@ impl log::Log for DiagnosticLogBridge {
             c
         };
         let level = map_log_level(record.level());
-        let crate_name = target_to_crate_name(record.target());
-        let module_path = record.module_path().unwrap_or(record.target());
-        if !core.filter.allows_diagnostic(&crate_name, module_path, level) {
+        let (crate_name, module_path) =
+            infer_diagnostic_origin(record.module_path(), record.target());
+        if !core
+            .filter
+            .allows_diagnostic(&crate_name, &module_path, level)
+        {
             return;
         }
         let log_rec = LogRecord {
@@ -781,7 +869,7 @@ impl log::Log for DiagnosticLogBridge {
             process_instance_id: core.instance_id.clone(),
             event_origin: EventOrigin::NativeProcess,
             crate_name,
-            module_path: module_path.to_owned(),
+            module_path,
             event_name: "diagnostic.log".to_owned(),
             message: scrub_unstructured_hard_secrets(&record.args().to_string()),
             session_id: None,
@@ -798,10 +886,25 @@ impl log::Log for DiagnosticLogBridge {
         core.try_enqueue_record(log_rec);
     }
 
-    fn flush(&self) {}
+    /// Bounded `150ms` flush invoked by OS session-end (`WM_ENDSESSION`) or `log::logger().flush()`.
+    fn flush(&self) {
+        let Some(slot) = ACTIVE_DIAGNOSTIC_CORE.get() else {
+            return;
+        };
+        let core = {
+            let Ok(guard) = slot.read() else {
+                return;
+            };
+            let Some(c) = guard.as_ref().and_then(std::sync::Weak::upgrade) else {
+                return;
+            };
+            c
+        };
+        let _ = core.flush_and_close_inner(Duration::from_millis(150));
+    }
 }
 
-fn map_tracing_level(level: tracing_core::Level) -> SeverityLevel {
+const fn map_tracing_level(level: tracing_core::Level) -> SeverityLevel {
     match level {
         tracing_core::Level::TRACE | tracing_core::Level::DEBUG => SeverityLevel::Debug,
         tracing_core::Level::INFO => SeverityLevel::Info,
@@ -810,7 +913,7 @@ fn map_tracing_level(level: tracing_core::Level) -> SeverityLevel {
     }
 }
 
-fn map_log_level(level: log::Level) -> SeverityLevel {
+const fn map_log_level(level: log::Level) -> SeverityLevel {
     match level {
         log::Level::Trace | log::Level::Debug => SeverityLevel::Debug,
         log::Level::Info => SeverityLevel::Info,

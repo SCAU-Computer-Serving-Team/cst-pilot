@@ -345,6 +345,23 @@ pub struct DirectoryLease {
 }
 
 impl DirectoryLease {
+    pub fn from_handles(handles: Vec<File>) -> Self {
+        Self { _handles: handles }
+    }
+
+    pub fn leaf_handle(&self) -> Option<&File> {
+        self._handles.last()
+    }
+
+    pub fn clone_leaf_handle(&self) -> Result<File, String> {
+        let leaf = self
+            ._handles
+            .last()
+            .ok_or_else(|| "目录租约缺少叶节点句柄。".to_owned())?;
+        leaf.try_clone()
+            .map_err(|e| io_error("复制目录租约句柄", e))
+    }
+
     pub fn leaf_same_handle(&self, other: &Path) -> Result<bool, String> {
         let Some(leaf) = self._handles.last() else {
             return Ok(false);

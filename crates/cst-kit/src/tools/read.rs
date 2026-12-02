@@ -310,6 +310,7 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                 };
                 let current_model = ctx.model();
                 let abs_path: PathBuf = resolve_to_cwd(&input.path, &effective_cwd);
+                let guard = guard.with_call_context(crate::kit::current_tool_execution_ids());
 
                 tokio::task::spawn_blocking(move || -> Result<AgentToolResult, String> {
                     if cancel.is_cancelled() {

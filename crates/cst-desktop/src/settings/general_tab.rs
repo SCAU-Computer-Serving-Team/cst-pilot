@@ -34,17 +34,24 @@ pub enum GeneralControlRow {
     KeyboardFocusStyle,
     DefaultView,
     RuntimeLogs,
+    CopyLogsPath,
     SoftwareUpdate,
 }
 
 /// Table-driven focusable control order for the `常规` settings tab (`q8TgB`).
-pub fn general_focusable_rows(update_actionable: bool) -> Vec<GeneralControlRow> {
+pub fn general_focusable_rows(
+    update_actionable: bool,
+    has_logs_fallback: bool,
+) -> Vec<GeneralControlRow> {
     let mut rows = vec![
         GeneralControlRow::Theme,
         GeneralControlRow::KeyboardFocusStyle,
         GeneralControlRow::DefaultView,
         GeneralControlRow::RuntimeLogs,
     ];
+    if has_logs_fallback {
+        rows.push(GeneralControlRow::CopyLogsPath);
+    }
     if update_actionable {
         rows.push(GeneralControlRow::SoftwareUpdate);
     }
@@ -95,6 +102,7 @@ pub fn general_row_track_key(
             (key, KbdRailPlacement::BottomCenter)
         }
         GeneralControlRow::RuntimeLogs => ("gen-open-logs", KbdRailPlacement::LeftOutside),
+        GeneralControlRow::CopyLogsPath => ("gen-copy-logs", KbdRailPlacement::LeftOutside),
         GeneralControlRow::SoftwareUpdate => ("gen-update", KbdRailPlacement::LeftOutside),
     }
 }
@@ -397,7 +405,10 @@ pub fn render_general_tab(
     let gui_default_active = desktop_settings.default_view == DefaultViewDto::Gui;
     let tui_default_active = desktop_settings.default_view == DefaultViewDto::Tui;
 
-    let focusable_rows = general_focusable_rows(is_update_row_actionable(update_state));
+    let focusable_rows = general_focusable_rows(
+        is_update_row_actionable(update_state),
+        logs_fallback_path.is_some(),
+    );
     let active_kbd_spec = if kbd.kbd_active {
         focusable_rows
             .get(kbd.row_idx)
@@ -456,6 +467,7 @@ pub fn render_general_tab(
     let fallback_path_row = logs_fallback_path.map(|path_str| {
         let path_text = SharedString::from(path_str.to_owned());
         let kbd_active_for_copy = kbd.kbd_active;
+        let tr_copy_logs = kbd.tracker.clone();
         div()
             .id("settings-logs-fallback-path")
             .test_support()
@@ -497,6 +509,7 @@ pub fn render_general_tab(
                     })
                     .active(|s| s.bg(palette.bg_active_press))
                     .on_click(move |_, w, cx| (on_copy_logs_path)(w, cx))
+                    .on_prepaint(move |bounds, _, _| tr_copy_logs.set("gen-copy-logs", bounds))
                     .child(cjk_inline_label("复制路径")),
             )
     });

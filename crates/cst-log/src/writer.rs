@@ -1,14 +1,19 @@
 use std::collections::VecDeque;
+use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use chrono::{Local, NaiveDate};
 use cst_collect::{EventOrigin, ProcessRole};
-use cst_os::{KitLayout, Storage, is_reparse_or_symlink, link_count};
+use cst_os::{
+    DirectoryLease, FileIdentity, KitLayout, is_reparse_or_symlink, link_count,
+    pin_child_directory_handle,
+};
 
-use crate::cleanup::{open_logs_storage, parse_date_dir_name, run_cleanup};
-use crate::panic_hook::update_verified_crash_file_path;
+use crate::cleanup::{parse_date_dir_name, pin_verified_data_and_logs, run_cleanup_with_context};
+use crate::panic_hook::{clear_verified_crash_target, update_verified_crash_target};
 
 /// Bounded in-memory fallback ring size (`2 MiB`) when disk is read-only, full, or unavailable.
 pub const READ_ONLY_RING_CAP_BYTES: usize = 2 * 1024 * 1024;
@@ -50,6 +55,8 @@ struct RoleStream {
     current_date: String,
     next_seq: u32,
     current_bytes: u64,
+    current_path: Option<PathBuf>,
+    current_identity: Option<FileIdentity>,
     file: Option<File>,
 }
 
@@ -60,15 +67,18 @@ impl RoleStream {
             current_date: String::new(),
             next_seq: 0,
             current_bytes: 0,
+            current_path: None,
+            current_identity: None,
             file: None,
         }
     }
 
     fn flush_and_close_handle(&mut self) -> bool {
+        self.current_path = None;
+        self.current_identity = None;
+        self.current_bytes = 0;
         if let Some(mut f) = self.file.take() {
-            let ok = f.flush().is_ok() && f.sync_data().is_ok();
-            self.current_bytes = 0;
-            ok
+            f.flush().is_ok() && f.sync_data().is_ok()
         } else {
             true
         }
@@ -88,9 +98,13 @@ pub struct SliceWriter {
     cleanup_done_once: bool,
     read_only_fallback: bool,
     had_io_error: bool,
+    active_date_str: String,
+    active_logs_lease: Option<DirectoryLease>,
+    active_daily_dir_handle: Option<File>,
+    active_daily_dir_path: Option<PathBuf>,
     primary_stream: RoleStream,
     web_stream: RoleStream,
-    ring: BoundedRingBuffer,
+    ring: Arc<Mutex<BoundedRingBuffer>>,
 }
 
 impl SliceWriter {
@@ -104,6 +118,7 @@ impl SliceWriter {
         max_total_bytes: u64,
         max_slice_bytes: u64,
         sync_every_write: bool,
+        ring: Arc<Mutex<BoundedRingBuffer>>,
     ) -> Self {
         let mut writer = Self {
             layout,
@@ -117,9 +132,13 @@ impl SliceWriter {
             cleanup_done_once: false,
             read_only_fallback: false,
             had_io_error: false,
+            active_date_str: String::new(),
+            active_logs_lease: None,
+            active_daily_dir_handle: None,
+            active_daily_dir_path: None,
             primary_stream: RoleStream::new(process_role.as_str()),
             web_stream: RoleStream::new("web"),
-            ring: BoundedRingBuffer::default(),
+            ring,
         };
         writer.prepare_crash_channel_for_today();
         writer
@@ -133,32 +152,55 @@ impl SliceWriter {
         self.had_io_error
     }
 
-    pub fn ring_snapshot(&self) -> Vec<String> {
-        self.ring.snapshot()
+    fn push_to_ring(&self, line: &[u8]) {
+        if let Ok(mut guard) = self.ring.lock() {
+            guard.push_line(line);
+        }
     }
 
     fn prepare_crash_channel_for_today(&mut self) {
-        let today = Local::now().date_naive();
+        let now = Local::now();
+        let today = now.date_naive();
         let date_str = today.format("%Y-%m-%d").to_string();
-        match self.ensure_verified_daily_dir(&date_str, today) {
-            Ok((storage, date_rel)) => {
-                let verified_dir = storage.root.join(date_rel);
-                update_verified_crash_file_path(
-                    self.process_role,
-                    self.pid,
-                    &self.instance_id,
-                    &verified_dir,
-                );
+        if self.ensure_pinned_daily_dir(&date_str, today).is_err() {
+            self.enter_read_only_fallback(false);
+        }
+    }
+
+    fn enter_read_only_fallback(&mut self, mark_io_error: bool) {
+        self.read_only_fallback = true;
+        if mark_io_error {
+            self.had_io_error = true;
+        }
+        self.release_all_handles_inner();
+    }
+
+    fn run_bounded_cleanup(&self, parsed_date: NaiveDate) {
+        let mut ids: Vec<&FileIdentity> = Vec::with_capacity(2);
+        let mut paths: Vec<&Path> = Vec::with_capacity(2);
+        for stream in [&self.primary_stream, &self.web_stream] {
+            if let Some(ref id) = stream.current_identity {
+                ids.push(id);
             }
-            Err(_) => {
-                self.read_only_fallback = true;
+            if let Some(ref p) = stream.current_path {
+                paths.push(p.as_path());
             }
         }
+        let reserved = self.max_slice_bytes.min(self.max_total_bytes / 4);
+        let _ = run_cleanup_with_context(
+            &self.layout,
+            parsed_date,
+            self.retention_days,
+            self.max_total_bytes,
+            reserved,
+            &ids,
+            &paths,
+        );
     }
 
     pub fn write_projected_line(&mut self, origin: EventOrigin, local_date: &str, line: &[u8]) {
         if self.read_only_fallback {
-            self.ring.push_line(line);
+            self.push_to_ring(line);
             return;
         }
 
@@ -171,6 +213,7 @@ impl SliceWriter {
         let use_web_stream =
             self.process_role == ProcessRole::Server && origin == EventOrigin::WebFrontend;
 
+        let mut rollover_flush_failed = false;
         let need_new_slice = {
             let stream = if use_web_stream {
                 &mut self.web_stream
@@ -178,7 +221,9 @@ impl SliceWriter {
                 &mut self.primary_stream
             };
             if stream.current_date != date_str {
-                let _ = stream.flush_and_close_handle();
+                if !stream.flush_and_close_handle() {
+                    rollover_flush_failed = true;
+                }
                 stream.current_date = date_str.clone();
                 stream.next_seq = 0;
                 true
@@ -187,18 +232,24 @@ impl SliceWriter {
             } else if stream.current_bytes > 0
                 && stream.current_bytes.saturating_add(line.len() as u64) > self.max_slice_bytes
             {
-                let _ = stream.flush_and_close_handle();
+                if !stream.flush_and_close_handle() {
+                    rollover_flush_failed = true;
+                }
                 true
             } else {
                 false
             }
         };
 
+        if rollover_flush_failed {
+            self.enter_read_only_fallback(true);
+            self.push_to_ring(line);
+            return;
+        }
+
         if need_new_slice && self.open_next_slice(use_web_stream, &date_str).is_err() {
-            self.read_only_fallback = true;
-            self.had_io_error = true;
-            self.close_all_handles();
-            self.ring.push_line(line);
+            self.enter_read_only_fallback(true);
+            self.push_to_ring(line);
             return;
         }
 
@@ -208,8 +259,8 @@ impl SliceWriter {
             &mut self.primary_stream
         };
         let Some(file) = stream.file.as_mut() else {
-            self.read_only_fallback = true;
-            self.ring.push_line(line);
+            self.enter_read_only_fallback(false);
+            self.push_to_ring(line);
             return;
         };
 
@@ -218,65 +269,100 @@ impl SliceWriter {
         if write_ok {
             stream.current_bytes = stream.current_bytes.saturating_add(line.len() as u64);
         } else {
-            let _ = stream.flush_and_close_handle();
-            self.read_only_fallback = true;
-            self.had_io_error = true;
-            self.ring.push_line(line);
+            self.enter_read_only_fallback(true);
+            self.push_to_ring(line);
         }
     }
 
     pub fn flush_and_close_all(&mut self) -> bool {
         let ok1 = self.primary_stream.flush_and_close_handle();
         let ok2 = self.web_stream.flush_and_close_handle();
+        self.active_daily_dir_handle = None;
+        self.active_daily_dir_path = None;
+        self.active_logs_lease = None;
+        self.active_date_str.clear();
+        clear_verified_crash_target(&self.instance_id);
         if !ok1 || !ok2 {
             self.had_io_error = true;
         }
         ok1 && ok2
     }
 
-    fn close_all_handles(&mut self) {
-        let _ = self.primary_stream.flush_and_close_handle();
-        let _ = self.web_stream.flush_and_close_handle();
+    fn release_all_handles_inner(&mut self) {
+        let ok1 = self.primary_stream.flush_and_close_handle();
+        let ok2 = self.web_stream.flush_and_close_handle();
+        if !ok1 || !ok2 {
+            self.had_io_error = true;
+        }
+        self.active_daily_dir_handle = None;
+        self.active_daily_dir_path = None;
+        self.active_logs_lease = None;
+        self.active_date_str.clear();
+        clear_verified_crash_target(&self.instance_id);
     }
 
-    fn ensure_verified_daily_dir(
+    fn ensure_pinned_daily_dir(
         &mut self,
         date_str: &str,
         parsed_date: NaiveDate,
-    ) -> Result<(Storage, std::path::PathBuf), String> {
-        let (storage, logs_rel) = open_logs_storage(&self.layout)?;
-        let date_rel = logs_rel.join(date_str);
-        // Pin ONLY briefly to create/verify without holding long-lived directory handles!
+    ) -> Result<PathBuf, String> {
+        if self.active_date_str == date_str
+            && self.active_daily_dir_handle.is_some()
+            && let Some(ref p) = self.active_daily_dir_path
         {
-            let _lease = storage.pin_directory(&date_rel, true)?;
+            return Ok(p.clone());
         }
+
+        // Release previous day's directory handle before pinning the new day.
+        self.active_daily_dir_handle = None;
+        self.active_daily_dir_path = None;
+        self.active_logs_lease = None;
+
+        let (storage, logs_lease) = pin_verified_data_and_logs(&self.layout, true)?
+            .ok_or_else(|| "无法准备运行日志根目录。".to_owned())?;
+        let logs_h = logs_lease
+            .leaf_handle()
+            .ok_or_else(|| "运行日志目录租约无效。".to_owned())?;
+        let daily_path = storage.root.join("logs").join(date_str);
+        let (daily_h, _) =
+            pin_child_directory_handle(logs_h, &daily_path, OsStr::new(date_str), true)?;
+        let crash_clone = daily_h
+            .try_clone()
+            .map_err(|e| format!("复制当日日志目录句柄失败：{e}"))?;
+
+        let utc_offset_secs = Local::now().offset().local_minus_utc();
+        update_verified_crash_target(
+            self.process_role,
+            self.pid,
+            &self.instance_id,
+            crash_clone,
+            &daily_path,
+            utc_offset_secs,
+        );
+
+        self.active_date_str = date_str.to_owned();
+        self.active_logs_lease = Some(logs_lease);
+        self.active_daily_dir_handle = Some(daily_h);
+        self.active_daily_dir_path = Some(daily_path.clone());
+
         if !self.cleanup_done_once {
             self.cleanup_done_once = true;
-            let _ = run_cleanup(
-                &self.layout,
-                self.pid,
-                parsed_date,
-                self.retention_days,
-                self.max_total_bytes,
-            );
+            self.run_bounded_cleanup(parsed_date);
         }
-        Ok((storage, date_rel))
+
+        Ok(daily_path)
     }
 
     fn open_next_slice(&mut self, use_web_stream: bool, date_str: &str) -> Result<(), String> {
         let parsed_date =
             parse_date_dir_name(date_str).unwrap_or_else(|| Local::now().date_naive());
         let had_prior_cleanup = self.cleanup_done_once;
-        let (storage, date_rel) = self.ensure_verified_daily_dir(date_str, parsed_date)?;
-        let verified_dir = storage.root.join(&date_rel);
+        let verified_dir = self.ensure_pinned_daily_dir(date_str, parsed_date)?;
 
-        if !use_web_stream {
-            update_verified_crash_file_path(
-                self.process_role,
-                self.pid,
-                &self.instance_id,
-                &verified_dir,
-            );
+        // Run capacity-first eviction (including this process's own just-closed historical slice!)
+        // BEFORE opening the next slice, reserving headroom for the incoming slice (`P1-03`).
+        if had_prior_cleanup {
+            self.run_bounded_cleanup(parsed_date);
         }
 
         let stream = if use_web_stream {
@@ -285,45 +371,37 @@ impl SliceWriter {
             &mut self.primary_stream
         };
 
-        // Short-lived directory pin while creating the exclusive `<role>-<pid>.<seq>.jsonl` file.
-        let file = {
-            let _lease = storage.pin_directory(&date_rel, true)?;
-            let mut opened: Option<File> = None;
-            for _attempt in 0..1024 {
-                let seq = stream.next_seq;
-                stream.next_seq = stream.next_seq.saturating_add(1);
-                let file_name = format!("{}-{}.{seq}.jsonl", stream.role_prefix, self.pid);
-                let target = verified_dir.join(&file_name);
-                match open_exclusive_slice_file(&target) {
-                    Ok(f) => {
-                        opened = Some(f);
-                        break;
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => return Err(format!("创建日志分片失败：{e}")),
+        let mut opened: Option<(File, FileIdentity, PathBuf)> = None;
+        for _attempt in 0..1024 {
+            let seq = stream.next_seq;
+            stream.next_seq = stream.next_seq.saturating_add(1);
+            let file_name = format!("{}-{}.{seq}.jsonl", stream.role_prefix, self.pid);
+            let target = verified_dir.join(&file_name);
+            match open_exclusive_slice_file(&target) {
+                Ok((f, id)) => {
+                    opened = Some((f, id, target));
+                    break;
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("创建日志分片失败：{e}")),
             }
-            opened.ok_or_else(|| "日志分片序号耗尽".to_owned())?
-        };
-
-        stream.current_bytes = 0;
-        stream.file = Some(file);
-
-        // Capacity-first check on subsequent slice rollovers.
-        if had_prior_cleanup {
-            let _ = run_cleanup(
-                &self.layout,
-                self.pid,
-                parsed_date,
-                self.retention_days,
-                self.max_total_bytes,
-            );
         }
+        let (file, file_id, target_path) = opened.ok_or_else(|| "日志分片序号耗尽".to_owned())?;
+        stream.current_bytes = 0;
+        stream.current_identity = Some(file_id);
+        stream.current_path = Some(target_path);
+        stream.file = Some(file);
         Ok(())
     }
 }
 
-fn open_exclusive_slice_file(target: &Path) -> std::io::Result<File> {
+impl Drop for SliceWriter {
+    fn drop(&mut self) {
+        self.release_all_handles_inner();
+    }
+}
+
+fn open_exclusive_slice_file(target: &Path) -> std::io::Result<(File, FileIdentity)> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(windows)]
@@ -331,7 +409,7 @@ fn open_exclusive_slice_file(target: &Path) -> std::io::Result<File> {
         use std::os::windows::fs::OpenOptionsExt;
         // `GENERIC_WRITE` (via `.write(true)`) + `FILE_SHARE_READ` (`1`), omitting `FILE_SHARE_WRITE`
         // and `FILE_SHARE_DELETE` so `FlushFileBuffers` succeeds, live readers (`File::open`) succeed,
-        // and no external actor can overwrite or delete an active slice!
+        // and no external actor or cleanup worker can overwrite or delete an active slice!
         opts.share_mode(0x0001);
     }
     let file = opts.open(target)?;
@@ -348,5 +426,6 @@ fn open_exclusive_slice_file(target: &Path) -> std::io::Result<File> {
             "slice has multiple hard links",
         ));
     }
-    Ok(file)
+    let file_id = FileIdentity::from_file(&file).map_err(std::io::Error::other)?;
+    Ok((file, file_id))
 }
