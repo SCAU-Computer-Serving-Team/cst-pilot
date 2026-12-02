@@ -17,6 +17,7 @@ members = [
     "crates/cst-kit",
     "crates/cst-server",
     "crates/cst-client",
+    "crates/cst-tui",
     "crates/cst-desktop",
     "crates/xtask",
 ]
@@ -31,6 +32,7 @@ default-members = [
     "crates/cst-kit",
     "crates/cst-server",
     "crates/cst-client",
+    "crates/cst-tui",
     "crates/cst-desktop",
 ]
 
@@ -49,8 +51,11 @@ futures-core = "0.3"
 futures-util = "0.3"
 ib-matcher = { version = "=0.4.5", default-features = false, features = ["std", "unicode", "perf-literal", "pinyin"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
+markdown = "=1.0.0"
+ratatui = { version = "0.30", default-features = false, features = ["std", "layout-cache", "underline-color"] }
 rquickjs = { version = "0.14" }
 unicode-segmentation = "1.13"
+unicode-width = "=0.2.3"
 regex = "=1.13.1"
 regress = { path = "vendor/regress", version = "=0.12.0", default-features = false, features = ["std", "utf16"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls"] }

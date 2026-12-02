@@ -9,7 +9,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use cst_client::{
-    ClientHandle, DesktopSettingsPatchDto, KeyboardFocusStyleDto, ThemeModeDto, UpdatePhaseDto,
+    ClientHandle, DefaultViewDto, DesktopSettingsPatchDto, KeyboardFocusStyleDto, ThemeModeDto,
+    UpdatePhaseDto,
 };
 use gpui::{FocusHandle, KeyDownEvent, MouseMoveEvent, Pixels, Point, ScrollHandle, point};
 use gpui_kit::assets::IconName;
@@ -151,6 +152,9 @@ pub struct SettingsView {
     optimistic_keyboard_style: Option<KeyboardFocusStyleDto>,
     keyboard_style_saving: bool,
     pending_keyboard_style: Option<KeyboardFocusStyleDto>,
+    optimistic_default_view: Option<DefaultViewDto>,
+    default_view_saving: bool,
+    pending_default_view: Option<DefaultViewDto>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -295,6 +299,9 @@ impl SettingsView {
             optimistic_keyboard_style: None,
             keyboard_style_saving: false,
             pending_keyboard_style: None,
+            optimistic_default_view: None,
+            default_view_saving: false,
+            pending_default_view: None,
             _subscriptions: subs,
         }
     }
@@ -458,6 +465,40 @@ impl SettingsView {
                         cx.emit(SettingsViewEvent::ErrorMessage(err.to_string()));
                     } else if this.optimistic_keyboard_style == Some(style) {
                         this.optimistic_keyboard_style = None;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_default_view(&mut self, view: DefaultViewDto, cx: &mut Context<Self>) {
+        self.optimistic_default_view = Some(view);
+        cx.notify();
+        if self.default_view_saving {
+            self.pending_default_view = Some(view);
+            return;
+        }
+        self.default_view_saving = true;
+        let client = self.client.clone();
+        cx.spawn(async move |weak, cx| {
+            let result = client
+                .patch_desktop_settings(DesktopSettingsPatchDto {
+                    default_view: Some(view),
+                    ..DesktopSettingsPatchDto::default()
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.default_view_saving = false;
+                if let Some(next) = this.pending_default_view.take() {
+                    this.save_default_view(next, cx);
+                } else {
+                    if let Err(err) = result {
+                        this.optimistic_default_view = None;
+                        cx.emit(SettingsViewEvent::ErrorMessage(err.to_string()));
+                    } else if this.optimistic_default_view == Some(view) {
+                        this.optimistic_default_view = None;
                     }
                 }
                 cx.notify();
@@ -785,7 +826,7 @@ impl SettingsView {
                 | UpdatePhaseDto::Launching
                 | UpdatePhaseDto::ExitRequired
         ) && !manual_upgrade_required;
-        let max_row = if update_actionable { 2 } else { 1 };
+        let max_row = if update_actionable { 3 } else { 2 };
         let themes = [
             ThemeModeDto::System,
             ThemeModeDto::Light,
@@ -862,6 +903,19 @@ impl SettingsView {
                             self.save_keyboard_style(next, cx);
                         }
                     }
+                    2 => {
+                        let effective_view = self
+                            .optimistic_default_view
+                            .unwrap_or(snap.desktop_settings.default_view);
+                        let next = if forward {
+                            DefaultViewDto::Tui
+                        } else {
+                            DefaultViewDto::Gui
+                        };
+                        if next != effective_view {
+                            self.save_default_view(next, cx);
+                        }
+                    }
                     _ => {}
                 }
                 cx.stop_propagation();
@@ -891,7 +945,17 @@ impl SettingsView {
                         };
                         self.save_keyboard_style(next, cx);
                     }
-                    2 if update_actionable => {
+                    2 => {
+                        let effective_view = self
+                            .optimistic_default_view
+                            .unwrap_or(snap.desktop_settings.default_view);
+                        let next = match effective_view {
+                            DefaultViewDto::Gui => DefaultViewDto::Tui,
+                            DefaultViewDto::Tui => DefaultViewDto::Gui,
+                        };
+                        self.save_default_view(next, cx);
+                    }
+                    3 if update_actionable => {
                         if phase == UpdatePhaseDto::Preparing {
                             cx.emit(SettingsViewEvent::CancelUpdate);
                         } else {
@@ -924,6 +988,13 @@ impl SettingsView {
             {
                 KeyboardFocusStyleDto::Brackets => "gen-kbd-brackets",
                 KeyboardFocusStyleDto::Rail => "gen-kbd-rail",
+            },
+            2 => match self
+                .optimistic_default_view
+                .unwrap_or(desktop_settings.default_view)
+            {
+                DefaultViewDto::Gui => "gen-view-gui",
+                DefaultViewDto::Tui => "gen-view-tui",
             },
             _ => "gen-update",
         };
@@ -967,12 +1038,20 @@ impl Render for SettingsView {
         {
             self.optimistic_keyboard_style = None;
         }
+        if !self.default_view_saving
+            && self.optimistic_default_view == Some(snap.desktop_settings.default_view)
+        {
+            self.optimistic_default_view = None;
+        }
         let mut effective_desktop_settings = snap.desktop_settings.clone();
         if let Some(theme) = self.optimistic_theme {
             effective_desktop_settings.theme = theme;
         }
         if let Some(style) = self.optimistic_keyboard_style {
             effective_desktop_settings.keyboard_focus_style = style;
+        }
+        if let Some(view) = self.optimistic_default_view {
+            effective_desktop_settings.default_view = view;
         }
         let kbd_style = effective_desktop_settings.keyboard_focus_style;
 
@@ -1113,6 +1192,7 @@ impl Render for SettingsView {
         let entity = cx.entity();
         let e_theme = entity.clone();
         let e_kbd_style = entity.clone();
+        let e_default_view = entity.clone();
         let e_check = entity.clone();
         let e_cancel = entity.clone();
         let e_gen_key = entity.clone();
@@ -1159,6 +1239,12 @@ impl Render for SettingsView {
                     e_kbd_style.update(cx, |this, cx| {
                         this.general_kbd_active = false;
                         this.save_keyboard_style(style, cx);
+                    });
+                }),
+                Rc::new(move |view: DefaultViewDto, _, cx| {
+                    e_default_view.update(cx, |this, cx| {
+                        this.general_kbd_active = false;
+                        this.save_default_view(view, cx);
                     });
                 }),
                 Rc::new(move |_, cx| {

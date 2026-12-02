@@ -35,11 +35,13 @@ pub use runtime::{
 pub use session_store::{FinishLoadingOutcome, SessionStore, SessionViewSnapshot};
 pub use state::{
     AccountStatusDto, AppHealthDto, ChannelModeDto, ClientSnapshot, ConnectionProbeResultDto,
-    DeepSeekSearchSettingsDto, DefaultViewDto, DesktopSettingsDto, DesktopSettingsPatchDto,
-    ExaSettingsDto, KeyboardFocusStyleDto, LifecycleReportDto, MissingKeyClaimDto, ModelChoiceDto,
-    ModelScopeMatchDto, ModelScopeRuleDto, ModelsSnapshot, ProviderStatusDto, RecentExportFileDto,
-    RecentExportSummary, SessionSummary, ThemeModeDto, UiHintsDto, UpdatePhaseDto, UpdateStateDto,
-    UpdateStatusDto, WebOpenDto, WebSearchProvidersDto, WebSearchSettingsDto, WebSearchSsrfDto,
+    DEFAULT_TUI_FONT_SIZE, DeepSeekSearchSettingsDto, DefaultViewDto, DesktopSettingsDto,
+    DesktopSettingsPatchDto, ExaSettingsDto, KeyboardFocusStyleDto, LifecycleReportDto,
+    MAX_TUI_FONT_SIZE, MIN_TUI_FONT_SIZE, MissingKeyClaimDto, ModelChoiceDto, ModelScopeMatchDto,
+    ModelScopeRuleDto, ModelsSnapshot, ProviderStatusDto, RecentExportFileDto, RecentExportSummary,
+    SessionSummary, ThemeModeDto, TuiSettingsDto, TuiSettingsPatchDto, UiHintsDto, UpdatePhaseDto,
+    UpdateStateDto, UpdateStatusDto, WebOpenDto, WebSearchProvidersDto, WebSearchSettingsDto,
+    WebSearchSsrfDto,
 };
 pub use tool_presenter::{
     CardStatus, CommandItem, FieldRow, ListingItem, NoticeStatus, SpecialStatus, SpecialToolKind,

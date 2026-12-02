@@ -64,6 +64,7 @@ use crate::theme::{
     DesktopPalette, DesktopThemeGlobal, FontLoadReport, apply_desktop_theme, apply_scale,
     cjk_inline_label, height, layout, motion, radius, scale, space,
 };
+use crate::tui::{TuiView, TuiViewEvent};
 use crate::workbench::composer::SlashNavigationTarget;
 use crate::workbench::{WorkbenchEvent, WorkbenchView, render_home_brand_arcs};
 
@@ -170,7 +171,9 @@ pub struct AppShell {
     route: ShellRoute,
     session_subview: SessionSubView,
     route_history: Vec<(ShellRoute, SessionSubView, Option<String>)>,
+    return_to_view: Option<WorkspaceView>,
     workbench: Entity<WorkbenchView>,
+    tui_view: Entity<TuiView>,
     all_sessions_view: Entity<AllSessionsView>,
     branch_tree_view: Entity<BranchTreeView>,
     export_view: Entity<ExportView>,
@@ -303,6 +306,11 @@ impl AppShell {
                 initial_snapshot.desktop_settings_corrupt.then(|| {
                     SharedString::from("桌面配置文件格式异常，已保留原文件并使用默认外观。")
                 })
+            })
+            .or_else(|| {
+                initial_snapshot.tui_settings_corrupt.then(|| {
+                    SharedString::from("终端配置文件格式异常，已保留原文件并使用默认外观。")
+                })
             });
 
         let root_focus = cx.focus_handle();
@@ -321,6 +329,7 @@ impl AppShell {
         let exit_confirm_focus = cx.focus_handle().tab_stop(true);
 
         let workbench = cx.new(|cx| WorkbenchView::new(client.clone(), window, cx));
+        let tui_view = cx.new(|cx| TuiView::new(client.clone(), window, cx));
         let all_sessions_view = cx.new(|cx| AllSessionsView::new(client.clone(), cx));
         let branch_tree_view =
             cx.new(|cx| BranchTreeView::new(client.clone(), String::new(), window, cx));
@@ -332,6 +341,7 @@ impl AppShell {
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe_in(&workbench, window, Self::on_workbench_event));
+        subscriptions.push(cx.subscribe_in(&tui_view, window, Self::on_tui_view_event));
         subscriptions.push(cx.subscribe_in(
             &all_sessions_view,
             window,
@@ -438,7 +448,9 @@ impl AppShell {
             route: ShellRoute::Home,
             session_subview: SessionSubView::Chat,
             route_history: Vec::new(),
+            return_to_view: None,
             workbench,
+            tui_view,
             all_sessions_view,
             branch_tree_view,
             export_view,
@@ -554,6 +566,13 @@ impl AppShell {
         if shell.snapshot.channel_mode == ChannelModeDto::WebActive {
             shell.web_lock_prior_focus = Some(root_focus);
             shell.web_lock_switch_focus.focus(window, cx);
+        } else if shell
+            .client
+            .with_workspace(|ws| ws.active_view() == WorkspaceView::Tui)
+        {
+            shell
+                .tui_view
+                .update(cx, |tv, cx| tv.on_enter_view(window, cx));
         } else {
             root_focus.focus(window, cx);
         }
@@ -576,6 +595,48 @@ impl AppShell {
 
     pub fn workbench(&self) -> &Entity<WorkbenchView> {
         &self.workbench
+    }
+
+    pub fn tui_view(&self) -> &Entity<TuiView> {
+        &self.tui_view
+    }
+
+    pub fn switch_workspace_view(
+        &mut self,
+        target: WorkspaceView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prev = self.client.with_workspace(|ws| ws.active_view());
+        if prev == WorkspaceView::Tui && target != WorkspaceView::Tui {
+            self.tui_view.update(cx, |tv, cx| tv.on_leave_view(cx));
+        }
+        self.return_to_view = None;
+        self.client
+            .with_workspace_mut(|ws| ws.switch_view(target, None));
+        if target == WorkspaceView::Tui {
+            // Ensure we are on a workbench route (`Home` or `Session(Chat)`) when switching to TUI
+            let in_workbench = self.route == ShellRoute::Home
+                || (self.route == ShellRoute::Session
+                    && self.session_subview == SessionSubView::Chat);
+            if !in_workbench {
+                let has_sid = self
+                    .client
+                    .with_workspace(|ws| ws.active_session_id().is_some());
+                let dest = if has_sid {
+                    ShellRoute::Session
+                } else {
+                    ShellRoute::Home
+                };
+                self.set_workspace_route(dest, SessionSubView::Chat, cx);
+            }
+            self.tui_view
+                .update(cx, |tv, cx| tv.on_enter_view(window, cx));
+        } else if prev == WorkspaceView::Tui {
+            self.workbench.update(cx, |_, cx| cx.notify());
+            self.root_focus.focus(window, cx);
+        }
+        cx.notify();
     }
 
     pub fn all_sessions_view(&self) -> &Entity<AllSessionsView> {
@@ -767,6 +828,13 @@ impl AppShell {
             self.restore_surface_focus(None, window, cx);
             return;
         }
+        if self.return_to_view.take() == Some(WorkspaceView::Tui) {
+            self.client
+                .with_workspace_mut(|ws| ws.switch_view(WorkspaceView::Tui, None));
+            self.tui_view
+                .update(cx, |tv, cx| tv.on_enter_view(window, cx));
+            return;
+        }
         let wb = self.workbench.read(cx);
         let header_more = wb.header_more_focus();
         let composer_focus = wb.session_composer_focus(cx);
@@ -843,6 +911,17 @@ impl AppShell {
         } else if dest_route == ShellRoute::Settings {
             self.settings_view
                 .update(cx, |sv, cx| sv.focus_on_return(true, window, cx));
+        } else if (dest_route == ShellRoute::Home
+            || (dest_route == ShellRoute::Session && dest_subview == SessionSubView::Chat))
+            && (self.return_to_view.take() == Some(WorkspaceView::Tui)
+                || self
+                    .client
+                    .with_workspace(|ws| ws.active_view() == WorkspaceView::Tui))
+        {
+            self.client
+                .with_workspace_mut(|ws| ws.switch_view(WorkspaceView::Tui, None));
+            self.tui_view
+                .update(cx, |tv, cx| tv.on_enter_view(window, cx));
         } else {
             self.root_focus.focus(window, cx);
         }
@@ -2422,6 +2501,14 @@ impl AppShell {
         }
         match self.route {
             ShellRoute::Home => {
+                if self
+                    .client
+                    .with_workspace(|ws| ws.active_view() == WorkspaceView::Tui)
+                {
+                    self.dismiss_click_outside_surfaces(cx);
+                    self.tui_view.update(cx, |tv, cx| tv.focus(window, cx));
+                    return true;
+                }
                 if self.workbench.read(cx).has_modal() {
                     return false;
                 }
@@ -2431,6 +2518,14 @@ impl AppShell {
             }
             ShellRoute::Session => match self.session_subview {
                 SessionSubView::Chat => {
+                    if self
+                        .client
+                        .with_workspace(|ws| ws.active_view() == WorkspaceView::Tui)
+                    {
+                        self.dismiss_click_outside_surfaces(cx);
+                        self.tui_view.update(cx, |tv, cx| tv.focus(window, cx));
+                        return true;
+                    }
                     if self.workbench.read(cx).has_modal() {
                         return false;
                     }
@@ -2727,8 +2822,12 @@ impl AppShell {
         self.update_trap_focus.focus(window, cx);
         cx.notify();
         let client = self.client.clone();
+        let restart_ui = match self.client.with_workspace(|ws| ws.active_view()) {
+            WorkspaceView::Tui => "tui",
+            WorkspaceView::Gui => "desktop",
+        };
         cx.spawn_in(window, async move |weak, cx| {
-            let res = client.launch_update("desktop").await;
+            let res = client.launch_update(restart_ui).await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.update_dialog.launch_pending = false;
                 match res {
@@ -3112,6 +3211,72 @@ impl AppShell {
         }
     }
 
+    fn on_tui_view_event(
+        &mut self,
+        _tv: &Entity<TuiView>,
+        event: &TuiViewEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TuiViewEvent::SwitchToGui => {
+                self.switch_workspace_view(WorkspaceView::Gui, window, cx);
+            }
+            TuiViewEvent::OpenWeb => {
+                self.trigger_open_web(false, false, window, cx);
+            }
+            TuiViewEvent::NavigateTree => {
+                let sid = self
+                    .client
+                    .with_workspace(|ws| ws.active_session_id().map(str::to_owned));
+                if let Some(id) = sid {
+                    self.return_to_view = Some(WorkspaceView::Tui);
+                    self.set_workspace_route(ShellRoute::Session, SessionSubView::Tree, cx);
+                    self.initialize_session_subview(SessionSubView::Tree, id, true, window, cx);
+                } else {
+                    self.show_workspace_error("当前无活动会话可查看分支树。", cx);
+                }
+            }
+            TuiViewEvent::NavigateExport => {
+                let sid = self
+                    .client
+                    .with_workspace(|ws| ws.active_session_id().map(str::to_owned));
+                if let Some(id) = sid {
+                    self.return_to_view = Some(WorkspaceView::Tui);
+                    self.set_workspace_route(ShellRoute::Session, SessionSubView::Export, cx);
+                    self.initialize_session_subview(SessionSubView::Export, id, true, window, cx);
+                } else {
+                    self.show_workspace_error("当前无活动会话可导出。", cx);
+                }
+            }
+            TuiViewEvent::NavigateScopedModels => {
+                self.return_to_view = Some(WorkspaceView::Tui);
+                self.settings_view.update(cx, |sv, cx| {
+                    sv.set_category(SettingsCategory::Preferences, cx)
+                });
+                self.set_route(ShellRoute::Settings, cx);
+            }
+            TuiViewEvent::NavigateLogin(_provider) => {
+                self.return_to_view = Some(WorkspaceView::Tui);
+                self.set_route(ShellRoute::Login, cx);
+            }
+            TuiViewEvent::SessionActivated(maybe_sid) => {
+                if let Some(_sid) = maybe_sid {
+                    self.set_workspace_route(ShellRoute::Session, SessionSubView::Chat, cx);
+                } else {
+                    self.set_workspace_route(ShellRoute::Home, SessionSubView::Chat, cx);
+                }
+            }
+            TuiViewEvent::TopNotice(msg) => {
+                self.show_top_notice(msg.clone(), cx);
+            }
+            TuiViewEvent::TopError(msg) => {
+                self.show_workspace_error(msg.clone(), cx);
+            }
+        }
+        cx.notify();
+    }
+
     fn on_branch_tree_event(
         &mut self,
         _tv: &Entity<BranchTreeView>,
@@ -3306,12 +3471,22 @@ impl AppShell {
         palette: &DesktopPalette,
         entity: &Entity<Self>,
     ) -> gpui_kit::AnyElement {
+        let active_view = self.client.with_workspace(|ws| ws.active_view());
         match self.route {
-            ShellRoute::Home => self.workbench.clone().into_any_element(),
+            ShellRoute::Home => {
+                if active_view == WorkspaceView::Tui {
+                    self.tui_view.clone().into_any_element()
+                } else {
+                    self.workbench.clone().into_any_element()
+                }
+            }
             ShellRoute::Session => match self.session_subview {
                 SessionSubView::Tree => self.branch_tree_view.clone().into_any_element(),
                 SessionSubView::Export => self.export_view.clone().into_any_element(),
                 SessionSubView::Chat => {
+                    if active_view == WorkspaceView::Tui {
+                        return self.tui_view.clone().into_any_element();
+                    }
                     let active_session_id = self
                         .client
                         .with_workspace(|ws| ws.active_session_id().map(str::to_owned));
@@ -3842,15 +4017,9 @@ impl Render for AppShell {
                                 this.show_top_notice("本地用量仪表盘将在后续版本开放。", cx);
                             });
                         }),
-                        on_select_view: Rc::new(move |view, _, cx| {
+                        on_select_view: Rc::new(move |view, w, cx| {
                             e5.update(cx, |this, cx| {
-                                if view == WorkspaceView::Tui {
-                                    this.show_top_notice("窗口内置终端视图将在阶段 10 开放。", cx);
-                                } else {
-                                    this.client
-                                        .with_workspace_mut(|ws| ws.switch_view(view, None));
-                                    cx.notify();
-                                }
+                                this.switch_workspace_view(view, w, cx);
                             });
                         }),
                         on_open_web: Rc::new(move |pen_dev, w, cx| {

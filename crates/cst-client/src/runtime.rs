@@ -32,8 +32,8 @@ use crate::sse::{
 };
 use crate::state::{
     AccountStatusDto, ChannelModeDto, ClientSnapshot, DesktopSettingsDto, DesktopSettingsPatchDto,
-    MissingKeyClaimDto, ModelsSnapshot, ProviderStatusDto, SessionSummary, UiHintsDto,
-    UpdateStateDto, UpdateStatusDto, WebOpenDto,
+    MissingKeyClaimDto, ModelsSnapshot, ProviderStatusDto, SessionSummary, TuiSettingsDto,
+    TuiSettingsPatchDto, UiHintsDto, UpdateStateDto, UpdateStatusDto, WebOpenDto,
 };
 use crate::tool_presenter::ToolPresenterCache;
 use crate::workspace::{ComposerDraft, DraftKey, WorkspaceState};
@@ -119,6 +119,10 @@ enum WorkerCommand {
         op_revision: u64,
         reply: oneshot::Sender<Result<OpReceipt<DesktopSettingsDto>, ClientError>>,
     },
+    QueryTuiSettings {
+        op_revision: u64,
+        reply: oneshot::Sender<Result<OpReceipt<TuiSettingsDto>, ClientError>>,
+    },
     SendDraft {
         target: DraftKey,
         draft: ComposerDraft,
@@ -141,6 +145,11 @@ enum WorkerCommand {
         op_revision: u64,
         patch: DesktopSettingsPatchDto,
         reply: oneshot::Sender<Result<OpReceipt<DesktopSettingsDto>, ClientError>>,
+    },
+    PatchTuiSettings {
+        op_revision: u64,
+        patch: TuiSettingsPatchDto,
+        reply: oneshot::Sender<Result<OpReceipt<TuiSettingsDto>, ClientError>>,
     },
     OpenWeb {
         reply: oneshot::Sender<Result<WebOpenDto, ClientError>>,
@@ -167,6 +176,7 @@ struct OpWatermarks {
     update_op_rev: u64,
     models_op_rev: u64,
     desktop_settings_op_rev: u64,
+    tui_settings_op_rev: u64,
 }
 
 struct SharedClientCore {
@@ -270,7 +280,7 @@ impl CstClient {
         let endpoint = runtime.block_on(ensure_server_running(kit_root, &options))?;
         // Give saved bounds a chance to reach the first window without inheriting the
         // normal settings request's timeout. The reducer refreshes settings on connect.
-        let initial_snapshot = runtime.block_on(load_startup_desktop_settings(&endpoint.http));
+        let initial_snapshot = runtime.block_on(load_startup_app_settings(&endpoint.http));
         let handle = spawn_client_workers(
             runtime.handle(),
             endpoint,
@@ -542,6 +552,20 @@ impl ClientHandle {
             .map_err(|_| ClientError::Disconnected("客户端后台响应中断。".into()))?
     }
 
+    pub async fn query_tui_settings(&self) -> Result<OpReceipt<TuiSettingsDto>, ClientError> {
+        let op_revision = self.core.alloc_op_revision();
+        let (tx, rx) = oneshot::channel();
+        self.core
+            .cmd_tx
+            .send(WorkerCommand::QueryTuiSettings {
+                op_revision,
+                reply: tx,
+            })
+            .map_err(|_| ClientError::Disconnected("客户端后台线程已退出。".into()))?;
+        rx.await
+            .map_err(|_| ClientError::Disconnected("客户端后台响应中断。".into()))?
+    }
+
     /// Takes the draft from `WorkspaceState` and executes optimistic two-phase submission through `SessionOutbox`.
     /// On home-page creation failure or `409 credentials_required`, restores the draft into `WorkspaceState`
     /// ONLY if the user has not started typing a new draft in the meantime (otherwise retains the item in `SessionOutbox`).
@@ -723,6 +747,24 @@ impl ClientHandle {
         self.core
             .cmd_tx
             .send(WorkerCommand::PatchDesktopSettings {
+                op_revision,
+                patch,
+                reply: tx,
+            })
+            .map_err(|_| ClientError::Disconnected("客户端后台线程已退出。".into()))?;
+        rx.await
+            .map_err(|_| ClientError::Disconnected("客户端后台响应中断。".into()))?
+    }
+
+    pub async fn patch_tui_settings(
+        &self,
+        patch: TuiSettingsPatchDto,
+    ) -> Result<OpReceipt<TuiSettingsDto>, ClientError> {
+        let op_revision = self.core.alloc_op_revision();
+        let (tx, rx) = oneshot::channel();
+        self.core
+            .cmd_tx
+            .send(WorkerCommand::PatchTuiSettings {
                 op_revision,
                 patch,
                 reply: tx,
@@ -1471,17 +1513,26 @@ impl ClientHandle {
     }
 }
 
-async fn load_startup_desktop_settings(http: &AppHttpClient) -> ClientSnapshot {
+async fn load_startup_app_settings(http: &AppHttpClient) -> ClientSnapshot {
     let mut snapshot = ClientSnapshot::default();
-    match tokio::time::timeout(
-        STARTUP_DESKTOP_SETTINGS_TIMEOUT,
-        http.get_desktop_settings(),
-    )
-    .await
-    {
+    let (ds_res, tui_res) = tokio::join!(
+        tokio::time::timeout(
+            STARTUP_DESKTOP_SETTINGS_TIMEOUT,
+            http.get_desktop_settings()
+        ),
+        tokio::time::timeout(STARTUP_DESKTOP_SETTINGS_TIMEOUT, http.get_tui_settings()),
+    );
+    match ds_res {
         Ok(Ok(settings)) => snapshot.desktop_settings = settings,
         Ok(Err(ClientError::ConfigurationUnavailable(_))) => {
             snapshot.desktop_settings_corrupt = true;
+        }
+        _ => {}
+    }
+    match tui_res {
+        Ok(Ok(settings)) => snapshot.tui_settings = settings,
+        Ok(Err(ClientError::ConfigurationUnavailable(_))) => {
+            snapshot.tui_settings_corrupt = true;
         }
         _ => {}
     }
@@ -1548,6 +1599,7 @@ struct DirtyRefreshFlags {
     models: bool,
     auth: bool,
     desktop_settings: bool,
+    tui_settings: bool,
     update_status: bool,
 }
 
@@ -1557,6 +1609,7 @@ impl DirtyRefreshFlags {
             || self.models
             || self.auth
             || self.desktop_settings
+            || self.tui_settings
             || self.update_status
     }
 
@@ -1565,6 +1618,7 @@ impl DirtyRefreshFlags {
         self.models = true;
         self.auth = true;
         self.desktop_settings = true;
+        self.tui_settings = true;
         self.update_status = true;
     }
 }
@@ -1583,6 +1637,7 @@ struct GlobalsFetchedPayload {
     auth: Option<Vec<ProviderStatusDto>>,
     account: Option<AccountStatusDto>,
     desktop_settings: Option<Result<DesktopSettingsDto, ClientError>>,
+    tui_settings: Option<Result<TuiSettingsDto, ClientError>>,
     update_state: Option<UpdateStateDto>,
     reply: Option<GlobalsRefreshReply>,
 }
@@ -2089,6 +2144,7 @@ async fn run_state_reducer_loop(
                             auth,
                             account,
                             desktop_settings,
+                            tui_settings,
                             update_state,
                             reply,
                         } = *fetched;
@@ -2112,6 +2168,7 @@ async fn run_state_reducer_loop(
                             apply_update,
                             apply_models,
                             apply_ds,
+                            apply_ts,
                         ) = {
                             let a_state = if state_val.is_some() && op_revision >= wm.state_op_rev {
                                 wm.state_op_rev = op_revision;
@@ -2153,7 +2210,15 @@ async fn run_state_reducer_loop(
                             } else {
                                 false
                             };
-                            (a_state, a_auth, a_account, a_update, am, ads)
+                            let ats = if tui_settings.is_some()
+                                && op_revision >= wm.tui_settings_op_rev
+                            {
+                                wm.tui_settings_op_rev = op_revision;
+                                true
+                            } else {
+                                false
+                            };
+                            (a_state, a_auth, a_account, a_update, am, ads, ats)
                         };
 
                         let applied_any = apply_state
@@ -2161,7 +2226,8 @@ async fn run_state_reducer_loop(
                             || apply_account
                             || apply_update
                             || apply_models
-                            || apply_ds;
+                            || apply_ds
+                            || apply_ts;
                         let snap_rev = if applied_any {
                             publish(&core, &revision_tx, &mut |snap| {
                                 if apply_state && let Some(ref st) = state_val {
@@ -2212,6 +2278,18 @@ async fn run_state_reducer_loop(
                                         }
                                         Err(ClientError::ConfigurationUnavailable(_)) => {
                                             snap.desktop_settings_corrupt = true;
+                                        }
+                                        Err(_) => {}
+                                    }
+                                }
+                                if apply_ts && let Some(ref ts_res) = tui_settings {
+                                    match ts_res {
+                                        Ok(ts) => {
+                                            snap.tui_settings = ts.clone();
+                                            snap.tui_settings_corrupt = false;
+                                        }
+                                        Err(ClientError::ConfigurationUnavailable(_)) => {
+                                            snap.tui_settings_corrupt = true;
                                         }
                                         Err(_) => {}
                                     }
@@ -2557,12 +2635,13 @@ async fn run_state_reducer_loop(
                             .active_session_id()
                             .map(str::to_owned);
                         tokio::spawn(async move {
-                            let (state_res, models_res, auth_res, acc_res, ds_res, upd_res) = tokio::join!(
+                            let (state_res, models_res, auth_res, acc_res, ds_res, ts_res, upd_res) = tokio::join!(
                                 http.state(),
                                 http.get_models(active_sid.as_deref()),
                                 http.get_auth_providers(),
                                 http.get_account(false),
                                 http.get_desktop_settings(),
+                                http.get_tui_settings(),
                                 http.get_update_status(),
                             );
                             let first_err = state_res.as_ref().err().cloned();
@@ -2575,6 +2654,7 @@ async fn run_state_reducer_loop(
                                     auth: auth_res.ok(),
                                     account: acc_res.ok(),
                                     desktop_settings: Some(ds_res),
+                                    tui_settings: Some(ts_res),
                                     update_state: upd_res.ok(),
                                     reply: Some((reply, first_err)),
                                 }),
@@ -2667,6 +2747,66 @@ async fn run_state_reducer_loop(
                                                 wm.desktop_settings_op_rev = op_revision;
                                                 let mut next = (**guard).clone();
                                                 next.desktop_settings_corrupt = true;
+                                                next.revision = next.revision.wrapping_add(1);
+                                                let r = next.revision;
+                                                *guard = Arc::new(next);
+                                                (true, r)
+                                            } else {
+                                                (false, guard.revision)
+                                            }
+                                        };
+                                        if applied {
+                                            notify_revision(&rev_tx, snap_rev);
+                                        }
+                                    }
+                                    let _ = reply.send(Err(err));
+                                }
+                            }
+                        });
+                    }
+                    WorkerCommand::QueryTuiSettings { op_revision, reply } => {
+                        let http = core.http.clone();
+                        let core_clone = Arc::clone(&core);
+                        let rev_tx = revision_tx.clone();
+                        tokio::spawn(async move {
+                            let res = http.get_tui_settings().await;
+                            match res {
+                                Ok(ts) => {
+                                    let (applied, snap_rev) = {
+                                        let mut wm = core_clone.op_watermarks.lock().expect("op_watermarks lock");
+                                        let mut guard = core_clone.snapshot.lock().expect("snapshot lock");
+                                        if op_revision >= wm.tui_settings_op_rev {
+                                            wm.tui_settings_op_rev = op_revision;
+                                            let mut next = (**guard).clone();
+                                            next.tui_settings = ts.clone();
+                                            next.tui_settings_corrupt = false;
+                                            next.revision = next.revision.wrapping_add(1);
+                                            let r = next.revision;
+                                            *guard = Arc::new(next);
+                                            (true, r)
+                                        } else {
+                                            (false, guard.revision)
+                                        }
+                                    };
+                                    if applied {
+                                        notify_revision(&rev_tx, snap_rev);
+                                    }
+                                    let _ = reply.send(Ok(OpReceipt {
+                                        op_revision,
+                                        snapshot_revision: snap_rev,
+                                        applied_to_snapshot: applied,
+                                        value: ts,
+                                    }));
+                                }
+                                Err(err) => {
+                                    if matches!(err, ClientError::ConfigurationUnavailable(_)) {
+                                        let (applied, snap_rev) = {
+                                            let mut wm = core_clone.op_watermarks.lock().expect("op_watermarks lock");
+                                            let mut guard = core_clone.snapshot.lock().expect("snapshot lock");
+                                            if op_revision >= wm.tui_settings_op_rev {
+                                                wm.tui_settings_op_rev = op_revision;
+                                                let mut next = (**guard).clone();
+                                                next.tui_settings_corrupt = true;
                                                 next.revision = next.revision.wrapping_add(1);
                                                 let r = next.revision;
                                                 *guard = Arc::new(next);
@@ -2778,6 +2918,49 @@ async fn run_state_reducer_loop(
                                             let mut next = (**guard).clone();
                                             next.desktop_settings = saved.clone();
                                             next.desktop_settings_corrupt = false;
+                                            next.revision = next.revision.wrapping_add(1);
+                                            let r = next.revision;
+                                            *guard = Arc::new(next);
+                                            (true, r)
+                                        } else {
+                                            (false, guard.revision)
+                                        }
+                                    };
+                                    if applied {
+                                        notify_revision(&rev_tx, snap_rev);
+                                    }
+                                    let _ = reply.send(Ok(OpReceipt {
+                                        op_revision,
+                                        snapshot_revision: snap_rev,
+                                        applied_to_snapshot: applied,
+                                        value: saved,
+                                    }));
+                                }
+                                Err(err) => {
+                                    let _ = reply.send(Err(err));
+                                }
+                            }
+                        });
+                    }
+                    WorkerCommand::PatchTuiSettings {
+                        op_revision,
+                        patch,
+                        reply,
+                    } => {
+                        let http = core.http.clone();
+                        let core_clone = Arc::clone(&core);
+                        let rev_tx = revision_tx.clone();
+                        tokio::spawn(async move {
+                            match http.patch_tui_settings(&patch).await {
+                                Ok(saved) => {
+                                    let (applied, snap_rev) = {
+                                        let mut wm = core_clone.op_watermarks.lock().expect("op_watermarks lock");
+                                        let mut guard = core_clone.snapshot.lock().expect("snapshot lock");
+                                        if op_revision >= wm.tui_settings_op_rev {
+                                            wm.tui_settings_op_rev = op_revision;
+                                            let mut next = (**guard).clone();
+                                            next.tui_settings = saved.clone();
+                                            next.tui_settings_corrupt = false;
                                             next.revision = next.revision.wrapping_add(1);
                                             let r = next.revision;
                                             *guard = Arc::new(next);
@@ -2994,6 +3177,13 @@ async fn run_state_reducer_loop(
                             None
                         }
                     };
+                    let ts_fut = async {
+                        if flags.tui_settings {
+                            Some(http.get_tui_settings().await)
+                        } else {
+                            None
+                        }
+                    };
                     let upd_fut = async {
                         if flags.update_status {
                             http.get_update_status().await.ok()
@@ -3001,8 +3191,17 @@ async fn run_state_reducer_loop(
                             None
                         }
                     };
-                    let (state_val, models, auth, account, desktop_settings, update_state) =
-                        tokio::join!(state_fut, models_fut, auth_fut, acc_fut, ds_fut, upd_fut);
+                    let (
+                        state_val,
+                        models,
+                        auth,
+                        account,
+                        desktop_settings,
+                        tui_settings,
+                        update_state,
+                    ) = tokio::join!(
+                        state_fut, models_fut, auth_fut, acc_fut, ds_fut, ts_fut, upd_fut
+                    );
                     let _ = done_tx_clone.send(InternalAsyncCompletion::GlobalsFetched(
                         Box::new(GlobalsFetchedPayload {
                             op_revision,
@@ -3012,6 +3211,7 @@ async fn run_state_reducer_loop(
                             auth,
                             account,
                             desktop_settings,
+                            tui_settings,
                             update_state,
                             reply: None,
                         }),
@@ -3069,11 +3269,13 @@ fn handle_global_state_payload(
         }
         "settings_changed" => match payload.get("scope").and_then(Value::as_str) {
             Some("desktop") => dirty.desktop_settings = true,
+            Some("tui") => dirty.tui_settings = true,
             Some("shared") => dirty.models = true,
             Some("web-search") => bump_web_search_rev(),
             Some("web") => {}
             _ => {
                 dirty.desktop_settings = true;
+                dirty.tui_settings = true;
                 dirty.models = true;
             }
         },

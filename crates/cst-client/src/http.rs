@@ -10,8 +10,8 @@ use crate::error::ClientError;
 use crate::state::{
     AccountStatusDto, AppHealthDto, ConnectionProbeResultDto, DesktopSettingsDto,
     DesktopSettingsPatchDto, LifecycleReportDto, MissingKeyClaimDto, ModelsSnapshot,
-    ProviderStatusDto, SessionSummary, UiHintsDto, UpdateStateDto, UpdateStatusDto, WebOpenDto,
-    WebSearchSettingsDto,
+    ProviderStatusDto, SessionSummary, TuiSettingsDto, TuiSettingsPatchDto, UiHintsDto,
+    UpdateStateDto, UpdateStatusDto, WebOpenDto, WebSearchSettingsDto,
 };
 
 /// Loopback HTTP client pinned to `127.0.0.1:<port>` with environment proxies disabled,
@@ -466,6 +466,26 @@ impl AppHttpClient {
         self.request_json(
             Method::PATCH,
             "/api/app/settings",
+            Some(&body),
+            None,
+            Some(Duration::from_secs(5)),
+        )
+        .await
+    }
+
+    pub async fn get_tui_settings(&self) -> Result<TuiSettingsDto, ClientError> {
+        self.request_json(Method::GET, "/api/app/tui-settings", None, None, None)
+            .await
+    }
+
+    pub async fn patch_tui_settings(
+        &self,
+        patch: &TuiSettingsPatchDto,
+    ) -> Result<TuiSettingsDto, ClientError> {
+        let body = serde_json::to_value(patch).unwrap_or_else(|_| json!({}));
+        self.request_json(
+            Method::PATCH,
+            "/api/app/tui-settings",
             Some(&body),
             None,
             Some(Duration::from_secs(5)),

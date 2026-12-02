@@ -181,7 +181,7 @@ fn main() -> ExitCode {
     }
 
     // 2. `--ui web` standalone browser forwarding
-    if cli.ui == RestartUi::Web {
+    if cli.ui == Some(RestartUi::Web) {
         return match forward_standalone_web(&kit_root) {
             Ok(()) => ExitCode::SUCCESS,
             Err(msg) => {

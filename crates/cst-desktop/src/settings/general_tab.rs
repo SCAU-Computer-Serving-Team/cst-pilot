@@ -1,7 +1,8 @@
 use std::rc::Rc;
 
 use cst_client::{
-    DesktopSettingsDto, KeyboardFocusStyleDto, ThemeModeDto, UpdatePhaseDto, UpdateStateDto,
+    DefaultViewDto, DesktopSettingsDto, KeyboardFocusStyleDto, ThemeModeDto, UpdatePhaseDto,
+    UpdateStateDto,
 };
 use gpui::{FocusHandle, KeyDownEvent, MouseMoveEvent};
 use gpui_kit::assets::IconName;
@@ -22,6 +23,7 @@ use crate::theme::{DesktopPalette, apply_scale, cjk_inline_label, height, radius
 
 pub type SelectThemeFn = Rc<dyn Fn(ThemeModeDto, &mut Window, &mut App)>;
 pub type SelectKbdFocusStyleFn = Rc<dyn Fn(KeyboardFocusStyleDto, &mut Window, &mut App)>;
+pub type SelectDefaultViewFn = Rc<dyn Fn(DefaultViewDto, &mut Window, &mut App)>;
 pub type UpdateCardActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type GeneralKeyDownFn = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 pub type GeneralMouseMoveFn = Rc<dyn Fn(&MouseMoveEvent, &mut Window, &mut App)>;
@@ -51,6 +53,7 @@ pub fn render_general_tab(
     cx: &mut App,
     on_select_theme: SelectThemeFn,
     on_select_kbd_focus_style: SelectKbdFocusStyleFn,
+    on_select_default_view: SelectDefaultViewFn,
     on_check_or_open_update: UpdateCardActionFn,
     on_cancel_update: UpdateCardActionFn,
 ) -> impl IntoElement {
@@ -313,8 +316,12 @@ pub fn render_general_tab(
     let t_dark = Rc::clone(&on_select_theme);
     let k_brackets = Rc::clone(&on_select_kbd_focus_style);
     let k_rail = Rc::clone(&on_select_kbd_focus_style);
+    let v_gui = Rc::clone(&on_select_default_view);
+    let v_tui = Rc::clone(&on_select_default_view);
     let brackets_active = desktop_settings.keyboard_focus_style == KeyboardFocusStyleDto::Brackets;
     let rail_active = desktop_settings.keyboard_focus_style == KeyboardFocusStyleDto::Rail;
+    let gui_default_active = desktop_settings.default_view == DefaultViewDto::Gui;
+    let tui_default_active = desktop_settings.default_view == DefaultViewDto::Tui;
 
     let active_kbd_spec = if kbd.kbd_active {
         match kbd.row_idx {
@@ -334,7 +341,15 @@ pub fn render_general_tab(
                 };
                 Some(KbdDynamicSpec::control(key, KbdRailPlacement::BottomCenter))
             }
-            2 if !unavailable => Some(KbdDynamicSpec::control(
+            2 => {
+                let key = if gui_default_active {
+                    "gen-view-gui"
+                } else {
+                    "gen-view-tui"
+                };
+                Some(KbdDynamicSpec::control(key, KbdRailPlacement::BottomCenter))
+            }
+            3 if !unavailable => Some(KbdDynamicSpec::control(
                 "gen-update",
                 KbdRailPlacement::LeftOutside,
             )),
@@ -486,9 +501,37 @@ pub fn render_general_tab(
                         .child(cjk_inline_label("默认启动视图")),
                 )
                 .child(
-                    apply_scale(div(), scale::UI)
-                        .text_color(palette.text_secondary)
-                        .child(cjk_inline_label("图形窗口")),
+                    div()
+                        .id("settings-default-view-group")
+                        .test_support()
+                        .role(gpui_kit::Role::TabList)
+                        .accessibility_id("settings-default-view-group")
+                        .aria_label("默认启动视图选择")
+                        .flex()
+                        .items_center()
+                        .gap(space::XS)
+                        .child(light_chip_icon(
+                            "settings-default-view-gui",
+                            "gen-view-gui",
+                            IconName::Monitor,
+                            "图形窗口",
+                            gui_default_active,
+                            kbd.kbd_active,
+                            palette,
+                            kbd.tracker.clone(),
+                            move |w, cx| (v_gui)(DefaultViewDto::Gui, w, cx),
+                        ))
+                        .child(light_chip_icon(
+                            "settings-default-view-tui",
+                            "gen-view-tui",
+                            IconName::SquareTerminal,
+                            "内置终端",
+                            tui_default_active,
+                            kbd.kbd_active,
+                            palette,
+                            kbd.tracker.clone(),
+                            move |w, cx| (v_tui)(DefaultViewDto::Tui, w, cx),
+                        )),
                 ),
         )
         // 40px gap -> 软件更新 当前 vX.Y.Z

@@ -27,7 +27,7 @@ use crate::runbook::{RunbookOpenerFn, default_runbook_opener};
 use crate::session::receipts::{ReceiptError, compute_request_signature};
 use crate::session::{DEFAULT_MAX_IDLE_SESSIONS, SessionPool};
 use crate::settings::{
-    DesktopSettingsStore, UiHintsStore, WebSearchSettingsStore, WebSettingsStore,
+    DesktopSettingsStore, TuiSettingsStore, UiHintsStore, WebSearchSettingsStore, WebSettingsStore,
 };
 
 pub const DEFAULT_SERVER_PORT: u16 = 52831;
@@ -85,6 +85,7 @@ pub struct ServerState {
     pub web_settings: WebSettingsStore,
     pub web_search_settings: WebSearchSettingsStore,
     pub desktop_settings: DesktopSettingsStore,
+    pub tui_settings: TuiSettingsStore,
     pub ui_hints: UiHintsStore,
     pub oauth_flows: OAuthFlowManager,
     pub file_cache: ProjectFileCache,
@@ -136,6 +137,7 @@ impl ServerState {
         let web_settings = WebSettingsStore::new(&config_dir);
         let web_search_settings = WebSearchSettingsStore::new(&config_dir, host.auth().clone());
         let desktop_settings = DesktopSettingsStore::new(&config_dir);
+        let tui_settings = TuiSettingsStore::new(&config_dir);
         let ui_hints = UiHintsStore::new(&kit_root);
 
         let global_for_updates = pool.global_events.clone();
@@ -232,6 +234,7 @@ impl ServerState {
             web_settings,
             web_search_settings,
             desktop_settings,
+            tui_settings,
             ui_hints,
             oauth_flows,
             file_cache: ProjectFileCache::new(),

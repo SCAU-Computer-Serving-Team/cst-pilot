@@ -96,8 +96,46 @@ impl ProjectFileCache {
                     );
                 }
             } else if ft.is_file() {
-                files.push(format!("{prefix}{name}"));
+                let rel = format!("{prefix}{name}");
+                if !is_protected_relative_path(&rel) {
+                    files.push(rel);
+                }
             }
         }
+    }
+}
+
+fn is_protected_relative_path(rel: &str) -> bool {
+    let normalized = rel.replace('\\', "/").to_ascii_lowercase();
+    const PROTECTED_SUFFIXES: &[&str] = &[
+        "data/config/auth.json",
+        "data/config/models.json",
+        "data/config/mcp-auth.json",
+        "data/config/web-search.json",
+        "data/telemetry/identity.json",
+        "agent/home/auth.json",
+        "agent/home/models.json",
+        "agent/home/mcp-auth.json",
+        "agent/home/web-search.json",
+    ];
+    PROTECTED_SUFFIXES
+        .iter()
+        .any(|suffix| normalized == *suffix || normalized.ends_with(&format!("/{suffix}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn protected_credential_paths_are_excluded_from_file_completion() {
+        assert!(is_protected_relative_path("data/config/auth.json"));
+        assert!(is_protected_relative_path("data\\config\\Models.json"));
+        assert!(is_protected_relative_path(
+            "kit/data/config/web-search.json"
+        ));
+        assert!(is_protected_relative_path("data/telemetry/identity.json"));
+        assert!(!is_protected_relative_path("data/config/tui.json"));
+        assert!(!is_protected_relative_path("src/main.rs"));
     }
 }

@@ -3258,19 +3258,20 @@ fn extract_draft_text_and_tokens(content: &InputContent) -> (String, Vec<DraftTo
         let ui_tok = span.token();
         let id_str = ui_tok.id().as_ref();
         if let Some(file_path) = id_str.strip_prefix("file:") {
-            tokens.push(DraftToken::FileRef {
-                path: file_path.to_owned(),
-                display_name: ui_tok.label().to_string(),
-            });
+            // Keep `@path` inline in `draft.text` so GUI <-> TUI switches and `OutboxItem::from_draft`
+            // preserve file references verbatim without dropping them.
+            plain.push('@');
+            plain.push_str(file_path);
+            cursor = r.end.min(raw.len());
         } else {
             tokens.push(DraftToken::Command {
                 raw: ui_tok.text().to_string(),
                 name: id_str.to_owned(),
             });
-        }
-        cursor = r.end.min(raw.len());
-        if raw[cursor..].starts_with(' ') {
-            cursor += 1;
+            cursor = r.end.min(raw.len());
+            if raw[cursor..].starts_with(' ') {
+                cursor += 1;
+            }
         }
     }
     if cursor < raw.len() {

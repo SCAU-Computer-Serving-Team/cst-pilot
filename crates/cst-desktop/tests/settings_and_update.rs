@@ -2143,7 +2143,7 @@ async fn headless_settings_keyboard_navigation_complete(cx: &mut gpui_kit::TestA
     cx.update(|cx| {
         assert_eq!(
             shell.read(cx).settings_view().read(cx).general_row_index(),
-            2
+            3
         );
     });
     press(cx, "home");

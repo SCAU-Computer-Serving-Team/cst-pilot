@@ -7,6 +7,7 @@ pub mod settings;
 pub mod shell;
 pub mod theme;
 pub mod tools;
+pub mod tui;
 #[cfg(feature = "test-support")]
 pub mod ux_probe;
 pub mod workbench;
@@ -36,7 +37,7 @@ const REQUIRED_FONT_NAMES: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopCliArgs {
     pub health_check: bool,
-    pub ui: RestartUi,
+    pub ui: Option<RestartUi>,
     pub kit_root: Option<PathBuf>,
 }
 
@@ -45,7 +46,7 @@ where
     I: IntoIterator<Item = String>,
 {
     let mut health_check = false;
-    let mut ui = RestartUi::Desktop;
+    let mut ui = None;
     let mut kit_root = None;
 
     let mut iter = args.into_iter();
@@ -56,12 +57,12 @@ where
                 let raw = iter
                     .next()
                     .ok_or("`--ui` 缺少界面模式参数（desktop / tui / web）。")?;
-                ui = match raw.as_str() {
+                ui = Some(match raw.as_str() {
                     "desktop" => RestartUi::Desktop,
                     "tui" => RestartUi::Tui,
                     "web" => RestartUi::Web,
                     other => return Err(format!("不支持的 `--ui` 模式：{other}")),
-                };
+                });
             }
             "--kit-root" => {
                 let raw = iter.next().ok_or("`--kit-root` 缺少路径参数。")?;
@@ -229,6 +230,7 @@ pub fn run_desktop_health_check(
             "device.json",
             "desktop.json",
             "web.json",
+            "tui.json",
         ] {
             if let Some(bytes) = data_storage.read_limited(
                 &data_storage.root.join(&cfg_rel).join(name),
@@ -364,7 +366,7 @@ pub(crate) fn sync_system_reduce_motion(cx: &mut App) {
 }
 
 /// Runs the full desktop application lifecycle (`CstClient::bootstrap` + `gpui_kit::application`).
-pub fn run_desktop_app(kit_root: PathBuf, initial_ui: RestartUi) -> Result<(), String> {
+pub fn run_desktop_app(kit_root: PathBuf, initial_ui: Option<RestartUi>) -> Result<(), String> {
     #[cfg(feature = "test-support")]
     ux_probe::init_if_requested(Some(&kit_root));
     let (desktop_exe, server_exe, updater_exe) = resolve_sibling_kit_binaries(&kit_root)?;
@@ -387,6 +389,16 @@ pub fn run_desktop_app(kit_root: PathBuf, initial_ui: RestartUi) -> Result<(), S
     ux_probe::mark_bootstrap_done();
 
     let handle = client.handle().clone();
+    let startup_view = match initial_ui {
+        Some(RestartUi::Tui) => cst_client::WorkspaceView::Tui,
+        Some(RestartUi::Desktop) => cst_client::WorkspaceView::Gui,
+        Some(RestartUi::Web) | None => match handle.snapshot().desktop_settings.default_view {
+            cst_client::DefaultViewDto::Tui => cst_client::WorkspaceView::Tui,
+            cst_client::DefaultViewDto::Gui => cst_client::WorkspaceView::Gui,
+        },
+    };
+    handle.with_workspace_mut(|ws| ws.switch_view(startup_view, None));
+
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
@@ -398,15 +410,10 @@ pub fn run_desktop_app(kit_root: PathBuf, initial_ui: RestartUi) -> Result<(), S
             cx.set_global(OwnedClientGlobal(client));
             sync_system_reduce_motion(cx);
 
-            let shell = open_desktop_shell_window(handle, Some(font_report), cx)
+            let _shell = open_desktop_shell_window(handle, Some(font_report), cx)
                 .expect("failed to open CST Pilot desktop window");
             #[cfg(feature = "test-support")]
             ux_probe::mark_window_opened();
-            if initial_ui == RestartUi::Tui {
-                shell.update(cx, |this, cx| {
-                    this.show_top_notice("内置终端视图将在阶段 10 开放，已进入桌面图形界面。", cx);
-                });
-            }
         });
 
     Ok(())

@@ -679,7 +679,9 @@ fn desktop_cli_health_check_lock_free_and_corrupt_asset_rejection() {
     ])
     .unwrap();
     assert!(parsed.health_check);
-    assert_eq!(parsed.ui, RestartUi::Tui);
+    assert_eq!(parsed.ui, Some(RestartUi::Tui));
+    let parsed_default = parse_cli_args(std::iter::empty::<String>()).unwrap();
+    assert_eq!(parsed_default.ui, None);
 
     let fixture = KitTempFixture::create();
     let ver = run_desktop_health_check(&fixture.root, Some("0.1.0")).unwrap();
