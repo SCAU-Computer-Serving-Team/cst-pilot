@@ -186,6 +186,59 @@ impl KitLayout {
         self.data_dir.join("telemetry")
     }
 
+    pub fn logs_dir(&self) -> PathBuf {
+        self.data_dir.join("logs")
+    }
+
+    pub fn daily_logs_dir(&self, local_date: &str) -> PathBuf {
+        self.logs_dir().join(local_date)
+    }
+
+    /// Rejects `CST_PILOT_DATA_DIR` overrides that place `data_dir` or `logs_dir` inside
+    /// reserved read-only `app/`, ephemeral `.state/`, or directly on the kit root itself.
+    pub fn validate_logs_data_dir(&self) -> Result<(), String> {
+        let root_norm = normalize_lexical_for_compare(&strip_windows_verbatim_prefix(&self.root));
+        let app_norm = normalize_lexical_for_compare(&strip_windows_verbatim_prefix(&self.app_dir()));
+        let state_norm =
+            normalize_lexical_for_compare(&strip_windows_verbatim_prefix(&self.state_dir()));
+        let data_clean = strip_windows_verbatim_prefix(&self.data_dir);
+        let data_norm = normalize_lexical_for_compare(&data_clean);
+        let logs_norm = normalize_lexical_for_compare(&data_clean.join("logs"));
+
+        if data_norm.is_empty() || data_norm == root_norm {
+            return Err("用户数据目录不能直接指向工具包根目录。".to_owned());
+        }
+        for candidate in [&data_norm, &logs_norm] {
+            if path_is_equal_or_descendant(candidate, &app_norm)
+                || path_is_equal_or_descendant(candidate, &state_norm)
+            {
+                return Err("日志与用户数据目录不能位于 app/ 或 .state/ 保留区。".to_owned());
+            }
+        }
+
+        if let Ok(actual_data) = self.data_dir.canonicalize() {
+            let actual_norm =
+                normalize_lexical_for_compare(&strip_windows_verbatim_prefix(&actual_data));
+            if actual_norm == root_norm {
+                return Err("用户数据目录真实路径不能指向工具包根目录。".to_owned());
+            }
+            for reserved in [self.app_dir(), self.state_dir()] {
+                if let Ok(actual_reserved) = reserved.canonicalize() {
+                    let res_norm = normalize_lexical_for_compare(&strip_windows_verbatim_prefix(
+                        &actual_reserved,
+                    ));
+                    if path_is_equal_or_descendant(&actual_norm, &res_norm) {
+                        return Err(
+                            "日志与用户数据目录真实路径不能落入 app/ 或 .state/ 保留区。".to_owned(),
+                        );
+                    }
+                }
+            }
+        }
+
+        Ok(())
+    }
+
     // ---- Ephemeral runtime zone (`.state/`) & deliverables (`artifacts/`) ----
 
     pub fn state_dir(&self) -> PathBuf {
@@ -234,6 +287,53 @@ fn resolve_data_dir(root: &Path) -> PathBuf {
         }
     }
     root.join("data")
+}
+
+fn normalize_lexical_for_compare(path: &Path) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for comp in path.components() {
+        use std::path::Component;
+        match comp {
+            Component::Prefix(p) => {
+                let s = p.as_os_str().to_string_lossy();
+                parts.push(if cfg!(windows) {
+                    s.to_lowercase()
+                } else {
+                    s.into_owned()
+                });
+            }
+            Component::RootDir => {
+                if parts.is_empty() {
+                    parts.push(String::new());
+                }
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if parts.len() > 1 {
+                    parts.pop();
+                }
+            }
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                parts.push(if cfg!(windows) {
+                    s.to_lowercase()
+                } else {
+                    s.into_owned()
+                });
+            }
+        }
+    }
+    parts.join("/")
+}
+
+fn path_is_equal_or_descendant(candidate: &str, ancestor: &str) -> bool {
+    if ancestor.is_empty() {
+        return false;
+    }
+    candidate == ancestor
+        || (candidate.len() > ancestor.len()
+            && candidate.starts_with(ancestor)
+            && candidate.as_bytes()[ancestor.len()] == b'/')
 }
 
 pub fn strip_windows_verbatim_prefix(path: &Path) -> PathBuf {
@@ -321,6 +421,30 @@ mod tests {
         assert_eq!(
             layout.telemetry_data_dir(),
             layout.data_dir().join("telemetry")
+        );
+        assert_eq!(layout.logs_dir(), layout.data_dir().join("logs"));
+        assert_eq!(
+            layout.daily_logs_dir("2026-12-02"),
+            layout.data_dir().join("logs").join("2026-12-02")
+        );
+        assert!(layout.validate_logs_data_dir().is_ok());
+        assert!(
+            KitLayout::with_data_dir(&root, root.join("app/sub"))
+                .unwrap()
+                .validate_logs_data_dir()
+                .is_err()
+        );
+        assert!(
+            KitLayout::with_data_dir(&root, root.join(".state/custom"))
+                .unwrap()
+                .validate_logs_data_dir()
+                .is_err()
+        );
+        assert!(
+            KitLayout::with_data_dir(&root, &root)
+                .unwrap()
+                .validate_logs_data_dir()
+                .is_err()
         );
         assert_eq!(layout.locks_dir(), layout.root().join(".state/locks"));
         assert_eq!(
