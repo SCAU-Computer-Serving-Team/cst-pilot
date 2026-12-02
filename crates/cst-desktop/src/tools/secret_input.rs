@@ -14,15 +14,11 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::theme::{DesktopThemeGlobal, apply_scale, height, radius, scale, space};
 
-/// Exact byte capacity for an 8×6 hyphenated BitLocker recovery password
-/// (`XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX-XXXXXX` = `48 + 7 = 55` bytes).
-pub const MAX_RECOVERY_PASSWORD_BYTES: usize = 55;
-
-const HYPHEN_INDICES: [usize; 7] = [6, 13, 20, 27, 34, 41, 48];
-
-fn is_hyphen_slot(idx: usize) -> bool {
-    HYPHEN_INDICES.contains(&idx)
-}
+pub use cst_client::bitlocker::RECOVERY_PASSWORD_BYTES as MAX_RECOVERY_PASSWORD_BYTES;
+use cst_client::bitlocker::{
+    is_recovery_password, is_recovery_password_paste,
+    is_recovery_password_separator as is_hyphen_slot,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretInputEvent {
@@ -147,6 +143,10 @@ impl SecretInput {
     }
 
     /// Verifies that every byte past `self.len` inside the internal fixed buffer is `0x00`.
+    pub fn is_complete(&self) -> bool {
+        is_recovery_password(&self.buf[..self.len])
+    }
+
     pub fn is_tail_zeroed(&self) -> bool {
         self.buf[self.len..].iter().all(|&b| b == 0)
     }
@@ -172,10 +172,7 @@ impl SecretInput {
             }
             false
         } else if byte == b'-' {
-            if self.len < MAX_RECOVERY_PASSWORD_BYTES
-                && self.len > 0
-                && !self.is_hyphen[self.len - 1]
-            {
+            if is_hyphen_slot(self.len) {
                 self.buf[self.len] = b'-';
                 self.is_hyphen[self.len] = true;
                 self.len += 1;
@@ -221,49 +218,16 @@ impl SecretInput {
         if trimmed.is_empty() {
             return false;
         }
-        if !trimmed.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
-            self.error_message = Some(SharedString::from(
-                "粘贴内容含非法字符，恢复密码仅包含数字与连字符。",
-            ));
+        if !is_recovery_password_paste(trimmed.as_bytes()) {
+            self.error_message = Some(SharedString::from("请粘贴完整的八组六位数字恢复密码。"));
             cx.notify();
             return false;
         }
-
-        // Case A: 48 pure digits -> auto-format into 55-byte `XXXXXX-...` directly in zeroizing stack array
-        if trimmed.len() == 48 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
-            self.zeroize_all();
-            for b in trimmed.bytes() {
-                if is_hyphen_slot(self.len) {
-                    self.buf[self.len] = b'-';
-                    self.is_hyphen[self.len] = true;
-                    self.len += 1;
-                }
-                self.buf[self.len] = b;
-                self.is_hyphen[self.len] = false;
-                self.len += 1;
-            }
-            self.error_message = None;
-            cx.notify();
-            return true;
-        }
-
-        if trimmed.len() > MAX_RECOVERY_PASSWORD_BYTES {
-            self.error_message = Some(SharedString::from(
-                "粘贴长度超出 55 字符上限，请核对八组六位数字恢复密码。",
-            ));
-            cx.notify();
-            return false;
-        }
-
         self.zeroize_all();
-        if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        if trimmed.len() == 48 {
             for b in trimmed.bytes() {
-                if !self.push_ascii_byte(b, cx) {
-                    break;
-                }
+                self.push_ascii_byte(b, cx);
             }
-            self.error_message = None;
-            cx.notify();
             return true;
         }
         for (idx, b) in trimmed.bytes().enumerate() {

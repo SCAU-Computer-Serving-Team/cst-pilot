@@ -47,7 +47,9 @@ pub struct TuiView {
     focus_handle: FocusHandle,
     cache: Rc<RefCell<TuiRenderCache>>,
     cursor_blink_on: bool,
+    surface_visible: bool,
     _tick_task: Option<Task<()>>,
+    _focus_out: gpui::Subscription,
 }
 
 impl EventEmitter<TuiViewEvent> for TuiView {}
@@ -63,12 +65,21 @@ impl TuiView {
         let focus_handle = cx.focus_handle().tab_stop(true);
         let cache = Rc::new(RefCell::new(TuiRenderCache::new()));
 
+        let focus_out = cx.on_focus_out(&focus_handle, window, |this: &mut Self, _, _, cx| {
+            let mut cache = this.cache.borrow_mut();
+            cache.engine.cancel_ime();
+            cache.engine.zeroize_secret_input();
+            cache.engine.release_mouse(None);
+            cx.notify();
+        });
         let mut view = Self {
             client,
             focus_handle,
             cache,
             cursor_blink_on: true,
+            surface_visible: false,
             _tick_task: None,
+            _focus_out: focus_out,
         };
         view.sync_draft_from_workspace();
         view.spawn_animation_and_blink_loop(window, cx);
@@ -83,17 +94,38 @@ impl TuiView {
     /// Immediately zeroes any active BitLocker recovery password buffer and settles IME composition.
     /// Must be invoked whenever leaving the TUI view (switching to GUI, subpages, or closing window).
     pub fn on_leave_view(&mut self, cx: &mut Context<Self>) {
-        {
-            let mut cache = self.cache.borrow_mut();
-            cache.engine.editor.cancel_preedit();
-            cache.engine.zeroize_secret_input();
+        self.set_surface_visible(false, cx);
+    }
+
+    pub fn set_surface_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.surface_visible == visible {
+            return;
         }
-        self.flush_draft_to_workspace();
+        self.surface_visible = visible;
+        if !visible {
+            self.cache.borrow_mut().engine.reset_session_surface();
+        } else {
+            self.sync_draft_from_workspace();
+        }
         cx.notify();
+    }
+
+    fn can_interact(&self) -> bool {
+        self.surface_visible && !self.client.snapshot().channel_mode.is_web_active()
+    }
+
+    fn prepare_input(&mut self) -> bool {
+        if !self.can_interact() {
+            return false;
+        }
+        self.sync_draft_from_workspace();
+        self.cache.borrow_mut().engine.sync_ime_target();
+        true
     }
 
     /// Synchronizes the latest `WorkspaceState::ComposerDraft` into `TuiEditor` on entering TUI view.
     pub fn on_enter_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_surface_visible(true, cx);
         self.sync_draft_from_workspace();
         self.cursor_blink_on = true;
         self.focus_handle.focus(window, cx);
@@ -129,6 +161,17 @@ impl TuiView {
         out
     }
 
+    fn live_bitlocker_request(
+        &self,
+        sid: &str,
+        request_id: &str,
+    ) -> Option<cst_client::bitlocker::PendingBitLockerPrompt> {
+        let snapshot = self.client.snapshot();
+        let session = snapshot.loaded_sessions.get(sid)?;
+        cst_client::bitlocker::pending_bitlocker_requests(session.bitlocker.as_ref())
+            .find(|request| request.request_id == request_id && !request.is_expired())
+    }
+
     fn current_draft_key(&self) -> (Option<String>, DraftKey) {
         self.client.with_workspace(|ws| {
             let sid = ws.active_session_id().map(str::to_owned);
@@ -141,27 +184,44 @@ impl TuiView {
     }
 
     pub fn sync_draft_from_workspace(&mut self) {
-        let (_, key) = self.current_draft_key();
-        let (draft, edit_rev) = self.client.with_workspace(|ws| {
-            (
-                ws.draft(&key).cloned().unwrap_or_default(),
-                ws.draft_edit_revision(&key),
-            )
+        let (key, draft, edit_rev) = self.client.with_workspace(|ws| {
+            let key = ws.active_draft_key();
+            let draft = ws.draft(&key).cloned().unwrap_or_default();
+            let rev = ws.draft_edit_revision(&key);
+            (key, draft, rev)
         });
-        let mut cache = self.cache.borrow_mut();
-        cache.engine.editor.sync_from_draft(&draft, edit_rev);
+        self.cache.borrow_mut().sync_draft(key, &draft, edit_rev);
     }
 
-    fn flush_draft_to_workspace(&self) {
-        let (_, key) = self.current_draft_key();
+    fn flush_draft_to_workspace(&mut self) -> bool {
         let mut cache = self.cache.borrow_mut();
-        let editor_ref = &cache.engine.editor;
+        let Some(key) = cache.draft_key.clone() else {
+            return false;
+        };
+        let editor = &cache.engine.editor;
         let new_rev = self.client.with_workspace_mut(|ws| {
-            let draft = ws.draft_mut(key.clone());
-            editor_ref.write_to_draft(draft);
-            ws.draft_edit_revision(&key)
+            let rev = ws.draft_edit_revision(&key);
+            if ws.active_draft_key() != key || rev != editor.last_synced_edit_rev {
+                return None;
+            }
+            let mut draft = ws.draft(&key).cloned().unwrap_or_default();
+            editor.write_to_draft(&mut draft);
+            if ws.draft(&key).is_some_and(|prev| *prev == draft)
+                || (ws.draft(&key).is_none() && draft == cst_client::ComposerDraft::default())
+            {
+                return Some(rev);
+            }
+            *ws.draft_mut(key.clone()) = draft;
+            Some(ws.draft_edit_revision(&key))
         });
-        cache.engine.editor.last_synced_edit_rev = new_rev;
+        if let Some(rev) = new_rev {
+            cache.engine.editor.last_synced_edit_rev = rev;
+            true
+        } else {
+            drop(cache);
+            self.sync_draft_from_workspace();
+            false
+        }
     }
 
     fn resolve_tui_theme(mode: ThemeModeDto, appearance: WindowAppearance) -> ResolvedTuiTheme {
@@ -247,7 +307,10 @@ impl TuiView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let is_composing = self.cache.borrow().engine.editor.is_composing();
+        if !self.prepare_input() {
+            return;
+        }
+        let is_composing = self.cache.borrow().engine.ime_input().is_composing();
         let ks = &event.keystroke;
         let mods = &ks.modifiers;
         let key_str = ks.key.as_str();
@@ -273,6 +336,36 @@ impl TuiView {
             return;
         };
 
+        if tui_key == TuiKey::Tab && !self.cache.borrow().engine.wants_tab() {
+            return;
+        }
+        self.dispatch_key(tui_key, window, cx);
+        cx.stop_propagation();
+    }
+
+    pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.prepare_input() {
+            self.dispatch_key(TuiKey::Escape, window, cx);
+        }
+    }
+
+    pub fn dispatch_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.prepare_input() {
+            return false;
+        }
+        let cache = self.cache.borrow();
+        if cache.engine.ime_input().is_composing() {
+            return true;
+        }
+        if !cache.engine.wants_tab() {
+            return false;
+        }
+        drop(cache);
+        self.dispatch_key(TuiKey::Tab, window, cx);
+        true
+    }
+
+    fn dispatch_key(&mut self, tui_key: TuiKey, window: &mut Window, cx: &mut Context<Self>) {
         self.cursor_blink_on = true;
         let snap = self.client.snapshot();
         let (active_sid, draft_key) = self.current_draft_key();
@@ -285,20 +378,39 @@ impl TuiView {
             .map(|a| a.as_ref());
         let font_size = snap.tui_settings.font_size;
 
-        let actions = {
+        let (actions, canceled) = {
             let mut cache = self.cache.borrow_mut();
-            cache.engine.handle_key(
+            let was_composing = cache.engine.ime_input().is_composing();
+            let actions = cache.engine.handle_key(
                 tui_key,
                 snap.as_ref(),
                 active_session,
                 active_sid.as_deref(),
                 draft_has_images,
                 font_size,
+            );
+            let target_changed = cache.engine.sync_ime_target();
+            (
+                actions,
+                target_changed || (was_composing && !cache.engine.ime_input().is_composing()),
             )
         };
-        cx.stop_propagation();
         self.execute_actions(actions, window, cx);
+        self.notify_text_services(canceled, window, cx);
         cx.notify();
+    }
+
+    fn notify_text_services(&self, cancel: bool, window: &Window, cx: &mut Context<Self>) {
+        let focus = self.focus_handle.clone();
+        window.defer(cx, move |window, _| {
+            if focus.is_focused(window) {
+                if cancel {
+                    window.cancel_ime_composition();
+                }
+                window.notify_text_input_changed(&focus);
+                window.notify_text_selection_changed(&focus);
+            }
+        });
     }
 
     fn handle_mouse_down(
@@ -307,7 +419,7 @@ impl TuiView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.button != MouseButton::Left {
+        if event.button != MouseButton::Left || !self.prepare_input() {
             return;
         }
         self.focus_handle.focus(window, cx);
@@ -321,6 +433,8 @@ impl TuiView {
             }
         };
         self.execute_actions(actions, window, cx);
+        let secret_active = self.cache.borrow().engine.is_secret_input_active();
+        self.notify_text_services(secret_active, window, cx);
         cx.notify();
     }
 
@@ -330,6 +444,9 @@ impl TuiView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.can_interact() {
+            return;
+        }
         let mut cache = self.cache.borrow_mut();
         if cache.engine.selection.as_ref().is_some_and(|s| s.dragging)
             && let Some((col, row)) = cache.point_to_cell(event.position)
@@ -342,19 +459,19 @@ impl TuiView {
     fn handle_mouse_up(
         &mut self,
         event: &MouseUpEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.button != MouseButton::Left {
+        if event.button != MouseButton::Left || !self.prepare_input() {
             return;
         }
-        let mut cache = self.cache.borrow_mut();
-        if cache.engine.selection.as_ref().is_some_and(|s| s.dragging)
-            && let Some((col, row)) = cache.point_to_cell(event.position)
-        {
-            cache.engine.mouse_up(col, row);
-            cx.notify();
-        }
+        let actions = {
+            let mut cache = self.cache.borrow_mut();
+            let cell = cache.point_to_cell(event.position);
+            cache.engine.release_mouse(cell)
+        };
+        self.execute_actions(actions, window, cx);
+        cx.notify();
     }
 
     fn handle_scroll_wheel(
@@ -363,6 +480,9 @@ impl TuiView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.can_interact() {
+            return;
+        }
         let delta_lines: isize = match event.delta {
             ScrollDelta::Lines(pt) => (-pt.y * 3.0).round() as isize,
             ScrollDelta::Pixels(pt) => {
@@ -384,6 +504,9 @@ impl TuiView {
     }
 
     fn handle_clipboard_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.prepare_input() {
+            return;
+        }
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
@@ -510,12 +633,17 @@ impl TuiView {
         cx: &mut Context<Self>,
     ) {
         for action in actions {
+            if !self.can_interact() {
+                break;
+            }
             match action {
                 TuiAction::DraftMutated => {
                     self.flush_draft_to_workspace();
                 }
                 TuiAction::SubmitDraft { steer } => {
-                    self.flush_draft_to_workspace();
+                    if !self.flush_draft_to_workspace() {
+                        continue;
+                    }
                     let (active_sid, draft_key) = self.current_draft_key();
                     // Check modality before submitting images to a non-vision model
                     let snap = self.client.snapshot();
@@ -549,8 +677,7 @@ impl TuiView {
                         };
                     });
                     let fut = self.client.begin_submit_draft(draft_key);
-                    self.cache.borrow_mut().engine.editor.clear();
-                    self.flush_draft_to_workspace();
+                    self.sync_draft_from_workspace();
                     cx.spawn(async move |weak, cx| match fut.await {
                         Ok(outcome) => {
                             let _ = weak.update(cx, |this, cx| {
@@ -930,40 +1057,61 @@ impl TuiView {
                     .detach();
                 }
                 TuiAction::SubmitBitlockerUnlock {
-                    request_id,
+                    target,
                     password,
                     password_len,
                 } => {
-                    let (active_sid, _) = self.current_draft_key();
-                    let Some(sid) = active_sid else {
-                        continue;
-                    };
                     let client = self.client.clone();
-                    let req_id_clone = request_id.clone();
+                    if self.current_draft_key().0.as_deref() != Some(target.session_id.as_str())
+                        || !target.is_live(&client.snapshot())
+                    {
+                        self.cache
+                            .borrow_mut()
+                            .engine
+                            .finish_secret_submission(&target, false, None);
+                        continue;
+                    }
                     cx.spawn(async move |weak, cx| {
-                        match client
-                            .respond_bitlocker_password(sid, request_id, password, password_len)
-                            .await
-                        {
-                            Ok(_) => {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.cache.borrow_mut().engine.zeroize_secret_input();
-                                    cx.emit(TuiViewEvent::TopNotice(
+                        let result = client
+                            .respond_bitlocker_password(
+                                target.session_id.clone(),
+                                target.request_id.clone(),
+                                password,
+                                password_len,
+                            )
+                            .await;
+                        let _ = weak.update(cx, |this, cx| {
+                            let same_surface = this.can_interact()
+                                && this.current_draft_key().0.as_deref()
+                                    == Some(target.session_id.as_str());
+                            let invalid_input = match &result {
+                                Err(ClientError::BadRequest { code, message })
+                                    if code == "invalid_bitlocker_input"
+                                        && same_surface
+                                        && target.is_live(&client.snapshot()) =>
+                                {
+                                    Some(message.clone())
+                                }
+                                _ => None,
+                            };
+                            let matched = this.cache.borrow_mut().engine.finish_secret_submission(
+                                &target,
+                                result.is_ok(),
+                                invalid_input.clone(),
+                            );
+                            if same_surface && matched {
+                                match result {
+                                    Ok(_) => cx.emit(TuiViewEvent::TopNotice(
                                         "已提交 BitLocker 解锁请求。".to_owned(),
-                                    ));
-                                    cx.notify();
-                                });
+                                    )),
+                                    Err(err) if invalid_input.is_none() => {
+                                        cx.emit(TuiViewEvent::TopError(err.to_string()))
+                                    }
+                                    Err(_) => {}
+                                }
+                                cx.notify();
                             }
-                            Err(err) => {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.cache
-                                        .borrow_mut()
-                                        .engine
-                                        .set_secret_error(&req_id_clone, err.to_string());
-                                    cx.notify();
-                                });
-                            }
-                        }
+                        });
                     })
                     .detach();
                 }
@@ -972,6 +1120,14 @@ impl TuiView {
                     let Some(sid) = active_sid else {
                         continue;
                     };
+                    if self
+                        .live_bitlocker_request(&sid, &request_id)
+                        .is_none_or(|r| {
+                            r.kind == cst_client::bitlocker::BitLockerRequestKind::Password
+                        })
+                    {
+                        continue;
+                    }
                     let client = self.client.clone();
                     cx.spawn(async move |weak, cx| {
                         if let Err(err) = client
@@ -990,6 +1146,9 @@ impl TuiView {
                     let Some(sid) = active_sid else {
                         continue;
                     };
+                    if self.live_bitlocker_request(&sid, &request_id).is_none() {
+                        continue;
+                    }
                     let client = self.client.clone();
                     cx.spawn(async move |weak, cx| {
                         if let Err(err) = client.cancel_bitlocker_request(sid, request_id).await {
@@ -1030,31 +1189,54 @@ impl TuiView {
                 TuiAction::OutboxEdit {
                     session_id,
                     client_message_id,
-                    force_replace_draft,
-                } => match self.client.edit_outbox_item(
-                    session_id.as_deref(),
-                    &client_message_id,
-                    force_replace_draft,
-                ) {
-                    Ok(_) => {
-                        self.sync_draft_from_workspace();
-                        cx.emit(TuiViewEvent::TopNotice(
-                            "已将失败消息回填至输入框。".to_owned(),
-                        ));
+                    expected_draft_revision,
+                } => {
+                    let (_, key) = self.current_draft_key();
+                    let target = session_id
+                        .clone()
+                        .map_or(DraftKey::NewSession, DraftKey::Session);
+                    if key != target {
+                        continue;
                     }
-                    Err(ClientError::Conflict { code, message }) if code == "draft_not_empty" => {
-                        self.cache.borrow_mut().engine.popup =
-                            Some(cst_tui::TuiPopup::ConfirmOutboxDestructive {
-                                session_id,
-                                client_message_id,
-                                is_edit: true,
-                                message: format!("{message} 按 Enter 覆盖当前草稿，Esc 取消。"),
-                            });
+                    let revision = self
+                        .client
+                        .with_workspace(|ws| ws.draft_edit_revision(&key));
+                    let result = if let Some(expected) = expected_draft_revision {
+                        self.client.edit_outbox_item_at_revision(
+                            session_id.as_deref(),
+                            &client_message_id,
+                            expected,
+                        )
+                    } else {
+                        self.client.edit_outbox_item(
+                            session_id.as_deref(),
+                            &client_message_id,
+                            false,
+                        )
+                    };
+                    match result {
+                        Ok(_) => {
+                            self.sync_draft_from_workspace();
+                            cx.emit(TuiViewEvent::TopNotice(
+                                "已将失败消息回填至输入框。".to_owned(),
+                            ));
+                        }
+                        Err(ClientError::Conflict { code, .. }) if code == "draft_not_empty" => {
+                            self.cache.borrow_mut().engine.popup =
+                                Some(cst_tui::TuiPopup::ConfirmOutboxDestructive {
+                                    session_id,
+                                    client_message_id,
+                                    is_edit: true,
+                                    expected_draft_revision: Some(revision),
+                                    message: "覆盖当前未发送草稿？Enter 确认，Esc 取消。"
+                                        .to_owned(),
+                                });
+                        }
+                        Err(err) => {
+                            cx.emit(TuiViewEvent::TopError(err.to_string()));
+                        }
                     }
-                    Err(err) => {
-                        cx.emit(TuiViewEvent::TopError(err.to_string()));
-                    }
-                },
+                }
                 TuiAction::OutboxRemove {
                     session_id,
                     client_message_id,
@@ -1086,7 +1268,7 @@ impl TuiView {
 impl EntityInputHandler for TuiView {
     fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
         // Automatically unbind Windows IME while typing a BitLocker recovery password.
-        !self.cache.borrow().engine.is_secret_input_active()
+        self.can_interact() && self.cache.borrow().engine.accepts_ime()
     }
 
     fn text_for_range(
@@ -1097,15 +1279,12 @@ impl EntityInputHandler for TuiView {
         _cx: &mut Context<Self>,
     ) -> Option<String> {
         let cache = self.cache.borrow();
-        if cache.engine.is_secret_input_active() {
+        if !self.can_interact() || !cache.engine.accepts_ime() {
             return None;
         }
-        let text = cache.engine.editor.text();
-        let utf16: Vec<u16> = text.encode_utf16().collect();
-        let start = range_utf16.start.min(utf16.len());
-        let end = range_utf16.end.min(utf16.len()).max(start);
-        *adjusted_range = Some(start..end);
-        String::from_utf16(&utf16[start..end]).ok()
+        let (text, range) = cache.engine.ime_input().text_for_utf16_range(range_utf16);
+        *adjusted_range = Some(range);
+        Some(text)
     }
 
     fn selected_text_range(
@@ -1115,9 +1294,11 @@ impl EntityInputHandler for TuiView {
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
         let cache = self.cache.borrow();
-        let pos = cache.engine.editor.cursor_utf16_offset();
+        if !self.can_interact() || !cache.engine.accepts_ime() {
+            return None;
+        }
         Some(UTF16Selection {
-            range: pos..pos,
+            range: cache.engine.ime_input().selected_utf16_range(),
             reversed: false,
         })
     }
@@ -1128,17 +1309,14 @@ impl EntityInputHandler for TuiView {
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
         let cache = self.cache.borrow();
-        let pre = cache.engine.editor.preedit()?;
-        if pre.text.is_empty() {
+        if !self.can_interact() || !cache.engine.accepts_ime() {
             return None;
         }
-        let start = cache.engine.editor.cursor_utf16_offset();
-        let len_u16 = pre.text.encode_utf16().count();
-        Some(start..(start + len_u16))
+        cache.engine.ime_input().marked_utf16_range()
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.cache.borrow_mut().engine.editor.cancel_preedit() {
+        if self.cache.borrow_mut().engine.cancel_ime() {
             cx.notify();
         }
     }
@@ -1154,7 +1332,7 @@ impl EntityInputHandler for TuiView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.cache.borrow().engine.is_secret_input_active() {
+        if !self.prepare_input() || !self.cache.borrow().engine.accepts_ime() {
             return;
         }
         let snap = self.client.snapshot();
@@ -1162,15 +1340,17 @@ impl EntityInputHandler for TuiView {
         let mut actions = Vec::new();
         {
             let mut cache = self.cache.borrow_mut();
-            if let Some(r) = range_utf16 {
-                cache.engine.editor.replace_utf16_range(r, new_text);
-            } else {
-                cache.engine.editor.commit_preedit(new_text);
-            }
-            actions.push(TuiAction::DraftMutated);
-            cache
+            if cache
                 .engine
-                .refresh_inline_completion(snap.as_ref(), sid.as_deref(), &mut actions);
+                .ime_input_mut()
+                .replace_ime_text(range_utf16, new_text)
+                && !cache.engine.commit_popup_input(&snap)
+            {
+                actions.push(TuiAction::DraftMutated);
+                cache
+                    .engine
+                    .refresh_inline_completion(snap.as_ref(), sid.as_deref(), &mut actions);
+            }
             cache.engine.bump_local_rev();
         }
         self.execute_actions(actions, window, cx);
@@ -1179,33 +1359,22 @@ impl EntityInputHandler for TuiView {
 
     fn replace_and_mark_text_in_range(
         &mut self,
-        _range_utf16: Option<Range<usize>>,
+        range_utf16: Option<Range<usize>>,
         new_text: &str,
         new_selected_range_utf16: Option<Range<usize>>,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.cache.borrow().engine.is_secret_input_active() {
+        if !self.prepare_input() || !self.cache.borrow().engine.accepts_ime() {
             return;
         }
-        let caret_byte = new_selected_range_utf16
-            .map(|r| {
-                let mut acc = 0usize;
-                for (bi, ch) in new_text.char_indices() {
-                    if acc >= r.end {
-                        return bi;
-                    }
-                    acc += ch.len_utf16();
-                }
-                new_text.len()
-            })
-            .unwrap_or(new_text.len());
         {
             let mut cache = self.cache.borrow_mut();
-            cache
-                .engine
-                .editor
-                .set_preedit(new_text.to_owned(), caret_byte);
+            cache.engine.ime_input_mut().mark_utf16(
+                range_utf16,
+                new_text,
+                new_selected_range_utf16,
+            );
             cache.engine.bump_local_rev();
         }
         cx.notify();
@@ -1218,7 +1387,8 @@ impl EntityInputHandler for TuiView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        Some(self.cache.borrow().caret_window_bounds())
+        (self.can_interact() && self.cache.borrow().engine.accepts_ime())
+            .then(|| self.cache.borrow().caret_window_bounds())
     }
 
     fn character_index_for_point(
@@ -1227,7 +1397,14 @@ impl EntityInputHandler for TuiView {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        Some(self.cache.borrow().engine.editor.cursor_utf16_offset())
+        (self.can_interact() && self.cache.borrow().engine.accepts_ime()).then(|| {
+            self.cache
+                .borrow()
+                .engine
+                .ime_input()
+                .selected_utf16_range()
+                .end
+        })
     }
 
     fn text_input_configuration(

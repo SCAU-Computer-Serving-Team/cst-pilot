@@ -674,12 +674,41 @@ impl ClientHandle {
         client_message_id: &str,
         force_replace_draft: bool,
     ) -> Result<ComposerDraft, ClientError> {
+        self.edit_outbox_item_inner(session_id, client_message_id, force_replace_draft, None)
+    }
+
+    /// Replace only the draft revision confirmed by the user.
+    pub fn edit_outbox_item_at_revision(
+        &self,
+        session_id: Option<&str>,
+        client_message_id: &str,
+        expected_revision: u64,
+    ) -> Result<ComposerDraft, ClientError> {
+        self.edit_outbox_item_inner(session_id, client_message_id, true, Some(expected_revision))
+    }
+
+    fn edit_outbox_item_inner(
+        &self,
+        session_id: Option<&str>,
+        client_message_id: &str,
+        force_replace_draft: bool,
+        expected_revision: Option<u64>,
+    ) -> Result<ComposerDraft, ClientError> {
         let target_key = match session_id {
             Some(sid) => DraftKey::Session(sid.to_owned()),
             None => DraftKey::NewSession,
         };
         let draft = {
             let mut ws = self.core.workspace.lock().expect("workspace lock");
+            if expected_revision.is_some_and(|revision| {
+                ws.active_draft_key() != target_key
+                    || ws.draft_edit_revision(&target_key) != revision
+            }) {
+                return Err(ClientError::Conflict {
+                    code: "draft_changed".into(),
+                    message: "草稿已更改。请核对当前草稿后重新选择编辑。".into(),
+                });
+            }
             if !force_replace_draft
                 && ws
                     .draft(&target_key)

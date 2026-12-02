@@ -24,6 +24,7 @@ use crate::tui::metrics::{
 /// during `prepaint` and `paint` without ever re-entering GPUI `Entity::update` or `cx.notify`.
 pub struct TuiRenderCache {
     pub engine: TuiEngine,
+    pub draft_key: Option<DraftKey>,
     pub metrics: Option<CellMetrics>,
     pub last_bounds: Bounds<Pixels>,
     pub grid_origin: Point<Pixels>,
@@ -37,6 +38,7 @@ impl TuiRenderCache {
     pub fn new() -> Self {
         Self {
             engine: TuiEngine::new(80, 24),
+            draft_key: None,
             metrics: None,
             last_bounds: Bounds::default(),
             grid_origin: point(px(0.0), px(0.0)),
@@ -47,8 +49,21 @@ impl TuiRenderCache {
         }
     }
 
+    pub fn sync_draft(&mut self, key: DraftKey, draft: &cst_client::ComposerDraft, revision: u64) {
+        if self.draft_key.as_ref() != Some(&key) {
+            self.engine.reset_session_surface();
+            self.draft_key = Some(key);
+            self.engine.editor.sync_from_draft(draft, revision);
+        } else if self.engine.editor.last_synced_edit_rev != revision {
+            self.engine.editor.sync_from_draft(draft, revision);
+        }
+    }
+
     /// Maps window logical coordinates to `(col, row)` inside the rendered Ratatui buffer.
     pub fn point_to_cell(&self, pos: Point<Pixels>) -> Option<(u16, u16)> {
+        if !self.last_bounds.contains(&pos) {
+            return None;
+        }
         let m = self.metrics?;
         let cw = f32::from(m.cell_w);
         let ch = f32::from(m.cell_h);
@@ -65,10 +80,7 @@ impl TuiRenderCache {
         if col < self.cols && row < self.rows {
             Some((col, row))
         } else {
-            Some((
-                col.min(self.cols.saturating_sub(1)),
-                row.min(self.rows.saturating_sub(1)),
-            ))
+            None
         }
     }
 
@@ -207,14 +219,7 @@ impl Element for TuiViewportElement {
             let rev = ws.draft_edit_revision(&key);
             (sid, key, draft, rev)
         });
-        let _ = draft_key;
-
-        // Synchronize external draft updates (e.g. 409 restore or queue edit) without overwriting active IME composition
-        if !cache.engine.editor.is_composing()
-            && cache.engine.editor.last_synced_edit_rev != edit_rev
-        {
-            cache.engine.editor.sync_from_draft(&draft, edit_rev);
-        }
+        cache.sync_draft(draft_key, &draft, edit_rev);
 
         let active_session = active_sid
             .as_deref()

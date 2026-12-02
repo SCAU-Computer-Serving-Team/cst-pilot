@@ -1,6 +1,9 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
+
+use cst_kit::tools::path_guard::{PathGuard, PathGuardSession};
+use cst_os::KitLayout;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -24,7 +27,11 @@ impl ProjectFileCache {
         Self::default()
     }
 
-    pub fn list(&self, root: &Path) -> Vec<String> {
+    pub fn list(&self, layout: &KitLayout, root: &Path) -> Vec<String> {
+        let policy = PathGuard::from_layout(layout.clone()).session();
+        let Ok(root) = policy.check_path(root) else {
+            return Vec::new();
+        };
         let root_str = root.to_string_lossy().into_owned();
         {
             let guard = self.inner.lock().expect("file cache lock");
@@ -32,7 +39,12 @@ impl ProjectFileCache {
                 && cached.root == root_str
                 && cached.at.elapsed() < FILE_CACHE_TTL
             {
-                return cached.files.clone();
+                let files = cached.files.clone();
+                drop(guard);
+                return files
+                    .into_iter()
+                    .filter(|file| policy.check_path(root.join(file)).is_ok())
+                    .collect();
             }
         }
 
@@ -50,7 +62,7 @@ impl ProjectFileCache {
         .collect();
 
         let mut files = Vec::new();
-        Self::walk(root, "", 0, &skip, &mut files);
+        Self::walk(&root, "", 0, &skip, &policy, &mut files);
         files.sort();
 
         *self.inner.lock().expect("file cache lock") = Some(CachedFiles {
@@ -66,6 +78,7 @@ impl ProjectFileCache {
         prefix: &str,
         depth: usize,
         skip: &HashSet<&'static str>,
+        policy: &PathGuardSession,
         files: &mut Vec<String>,
     ) {
         if files.len() >= FILE_SCAN_LIMIT || depth > FILE_SCAN_MAX_DEPTH {
@@ -86,18 +99,21 @@ impl ProjectFileCache {
                 continue;
             };
             if ft.is_dir() {
-                if !skip.contains(name.as_str()) {
+                if !skip.contains(name.as_str())
+                    && let Ok(verified) = policy.check_path(entry.path())
+                {
                     Self::walk(
-                        &entry.path(),
+                        &verified,
                         &format!("{prefix}{name}/"),
                         depth + 1,
                         skip,
+                        policy,
                         files,
                     );
                 }
             } else if ft.is_file() {
                 let rel = format!("{prefix}{name}");
-                if !is_protected_relative_path(&rel) {
+                if policy.check_path(entry.path()).is_ok() {
                     files.push(rel);
                 }
             }
@@ -105,37 +121,45 @@ impl ProjectFileCache {
     }
 }
 
-fn is_protected_relative_path(rel: &str) -> bool {
-    let normalized = rel.replace('\\', "/").to_ascii_lowercase();
-    const PROTECTED_SUFFIXES: &[&str] = &[
-        "data/config/auth.json",
-        "data/config/models.json",
-        "data/config/mcp-auth.json",
-        "data/config/web-search.json",
-        "data/telemetry/identity.json",
-        "agent/home/auth.json",
-        "agent/home/models.json",
-        "agent/home/mcp-auth.json",
-        "agent/home/web-search.json",
-    ];
-    PROTECTED_SUFFIXES
-        .iter()
-        .any(|suffix| normalized == *suffix || normalized.ends_with(&format!("/{suffix}")))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn protected_credential_paths_are_excluded_from_file_completion() {
-        assert!(is_protected_relative_path("data/config/auth.json"));
-        assert!(is_protected_relative_path("data\\config\\Models.json"));
-        assert!(is_protected_relative_path(
-            "kit/data/config/web-search.json"
-        ));
-        assert!(is_protected_relative_path("data/telemetry/identity.json"));
-        assert!(!is_protected_relative_path("data/config/tui.json"));
-        assert!(!is_protected_relative_path("src/main.rs"));
+    fn protects_layout_from_every_scan_root_without_hiding_project_files() {
+        struct TempRoot(std::path::PathBuf);
+        impl Drop for TempRoot {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let root = TempRoot(
+            std::env::temp_dir().join(format!("cst-file-policy-{}", uuid::Uuid::new_v4())),
+        );
+        let project = root.0.join("project");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("auth.json"), "{}").unwrap();
+        for data in ["data", "custom-user-root"] {
+            let layout = KitLayout::with_data_dir(&root.0, data).unwrap();
+            let config = layout.config_dir();
+            let state = layout.state_dir();
+            fs::create_dir_all(&config).unwrap();
+            fs::create_dir_all(&state).unwrap();
+            for name in [
+                "auth.json",
+                "models.json",
+                "mcp-auth.json",
+                "web-search.json",
+                "tui.json",
+            ] {
+                fs::write(config.join(name), "{}").unwrap();
+            }
+            fs::write(state.join("server.json"), "{}").unwrap();
+            let cache = ProjectFileCache::new();
+            assert!(cache.list(&layout, &state).is_empty());
+            assert_eq!(cache.list(&layout, &config), ["tui.json"]);
+            assert_eq!(cache.list(&layout, layout.data_dir()), ["config/tui.json"]);
+            assert_eq!(cache.list(&layout, &project), ["auth.json"]);
+        }
     }
 }

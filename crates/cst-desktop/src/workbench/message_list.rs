@@ -682,6 +682,10 @@ impl MessageListView {
         self.secret_inputs.get(call_id).map(|input| &input.entity)
     }
 
+    pub fn zeroize_secret_inputs(&mut self, cx: &mut Context<Self>) {
+        self.retain_seen_secret_inputs(false, cx);
+    }
+
     fn retain_seen_secret_inputs(&mut self, retain_seen: bool, cx: &mut Context<Self>) {
         self.secret_inputs.retain(|_, input| {
             if retain_seen && std::mem::take(&mut input.seen) {
@@ -724,14 +728,17 @@ impl MessageListView {
             }
             let payload = match event {
                 SecretInputEvent::SubmitRequested => {
-                    let payload = input.read(cx).snapshot_zeroizing_payload();
-                    if payload.1 == 0 {
+                    if !input.read(cx).is_complete() {
                         input.update(cx, |secret, cx| {
                             secret.set_error_message(Some("请输入八组六位数字恢复密码。"), cx);
                         });
                         return;
                     }
-                    Some(payload)
+                    Some(input.update(cx, |secret, cx| {
+                        let payload = secret.snapshot_zeroizing_payload();
+                        secret.clear(cx);
+                        payload
+                    }))
                 }
                 SecretInputEvent::CancelRequested => {
                     input.update(cx, |secret, cx| secret.clear(cx));
@@ -1870,7 +1877,7 @@ impl MessageListView {
             .flatten();
         let secret_input = pending_bitlocker
             .as_ref()
-            .filter(|pending| pending.kind == "password")
+            .filter(|pending| pending.kind == cst_client::bitlocker::BitLockerRequestKind::Password)
             .map(|pending| self.render_password_input(&session.id, &call.id, pending, cx));
 
         let details_key = (entry_id.to_owned(), call.id.clone());

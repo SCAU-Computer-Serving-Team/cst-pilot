@@ -1,6 +1,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cst_client::ClientHandle;
+pub use cst_client::bitlocker::PendingBitLockerPrompt;
+use cst_client::bitlocker::{BitLockerRequestKind, pending_bitlocker_requests};
 use cst_client::tool_presenter::{FieldRow, SpecialStatus, SpecialVolumeView};
 use gpui::{ClipboardItem, CursorStyle};
 use gpui_kit::assets::IconName;
@@ -22,57 +24,7 @@ use gpui::relative;
 
 pub use super::secret_input::{MAX_RECOVERY_PASSWORD_BYTES, SecretInput, SecretInputEvent};
 
-#[derive(Debug, Clone)]
-pub struct PendingBitLockerPrompt {
-    pub request_id: String,
-    pub kind: String,
-    pub drive: String,
-    pub prompt: String,
-    pub expires_at_ms: u64,
-    pub recovery_key_id: Option<String>,
-}
-
-impl PendingBitLockerPrompt {
-    pub(crate) fn is_expired(&self) -> bool {
-        self.expires_at_ms > 0 && now_epoch_ms() >= self.expires_at_ms
-    }
-}
-
-fn extract_recovery_key_id_from_request(chosen: &Value) -> Option<String> {
-    if let Some(direct) = chosen
-        .get("keyId")
-        .or_else(|| chosen.get("recoveryKeyId"))
-        .or_else(|| chosen.get("protectorId"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-    {
-        return Some(direct.to_owned());
-    }
-    if let Some(targets) = chosen.get("targets").and_then(Value::as_array) {
-        for vol in targets {
-            if let Some(protectors) = vol.get("keyProtectors").and_then(Value::as_array) {
-                if let Some(num_pw) = protectors.iter().find(|p| {
-                    p.get("type").and_then(Value::as_u64) == Some(3)
-                        && p.get("id")
-                            .and_then(Value::as_str)
-                            .is_some_and(|s| !s.trim().is_empty())
-                }) {
-                    return num_pw.get("id").and_then(Value::as_str).map(str::to_owned);
-                }
-                if let Some(any_prot) = protectors.iter().find_map(|p| {
-                    p.get("id")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                }) {
-                    return Some(any_prot.to_owned());
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Extracts an active pending BitLocker request explicitly bound to this tool call.
+/// Finds a pending interaction for exactly this tool call.
 pub fn find_pending_bitlocker_request(
     bitlocker_snapshot: Option<&Value>,
     tool_call_id: &str,
@@ -81,60 +33,8 @@ pub fn find_pending_bitlocker_request(
     if has_result {
         return None;
     }
-    let arr = bitlocker_snapshot?
-        .get("requests")
-        .and_then(Value::as_array)?;
-    let chosen = arr
-        .iter()
-        .find(|r| r.get("toolCallId").and_then(Value::as_str) == Some(tool_call_id))?;
-
-    let request_id = chosen
-        .get("requestId")
-        .and_then(Value::as_str)
-        .filter(|id| !id.trim().is_empty())
-        .or_else(|| {
-            chosen
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|id| !id.trim().is_empty())
-        })?
-        .to_owned();
-    let kind = chosen
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("password")
-        .to_owned();
-    let drive = chosen
-        .get("drive")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| {
-            chosen
-                .get("targets")
-                .and_then(Value::as_array)
-                .and_then(|t| t.first())
-                .and_then(|v| v.get("drive"))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
-        .unwrap_or_default();
-    let prompt = chosen
-        .get("prompt")
-        .or_else(|| chosen.get("message"))
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let expires_at_ms = chosen.get("expiresAt").and_then(Value::as_u64).unwrap_or(0);
-    let recovery_key_id = extract_recovery_key_id_from_request(chosen);
-
-    Some(PendingBitLockerPrompt {
-        request_id,
-        kind,
-        drive,
-        prompt,
-        expires_at_ms,
-        recovery_key_id,
-    })
+    pending_bitlocker_requests(bitlocker_snapshot)
+        .find(|request| request.tool_call_id == tool_call_id)
 }
 
 pub struct BitLockerCardProps<'a> {
@@ -290,7 +190,11 @@ pub fn render_bitlocker_card<V: 'static>(
     let (status_label, status_color, status_icon) = if has_pending_ui {
         if pending_expired {
             ("已超时", palette.status_danger, IconName::Clock3)
-        } else if props.pending.as_ref().is_some_and(|p| p.kind == "password") {
+        } else if props
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.kind == BitLockerRequestKind::Password)
+        {
             ("等待输入", palette.text_secondary, IconName::Clock3)
         } else {
             ("等待确认", palette.text_secondary, IconName::Clock3)
@@ -367,7 +271,7 @@ pub fn render_bitlocker_card<V: 'static>(
     } else if let Some(ref p) = props.pending
         && !p.drive.is_empty()
     {
-        if p.kind == "decrypt" || props.scope == "decrypt" {
+        if p.kind == BitLockerRequestKind::Decrypt || props.scope == "decrypt" {
             format!("关闭加密 {}", p.drive)
         } else {
             format!("解锁 {}", p.drive)
@@ -441,7 +345,7 @@ pub fn render_bitlocker_card<V: 'static>(
                 .child(SharedString::from(txt))
         });
 
-        if pending.kind == "password"
+        if pending.kind == BitLockerRequestKind::Password
             && let Some(secret_entity) = props.secret_input
         {
             // Optional `24px` Recovery Key ID row (`yD9G3`)
@@ -637,9 +541,10 @@ pub fn render_bitlocker_card<V: 'static>(
                             ),
                     ),
                 );
-        } else if pending.kind != "password" {
+        } else if pending.kind != BitLockerRequestKind::Password {
             // `parameter` (AI-prefilled local confirmation) or `decrypt` (turn off encryption confirmation)
-            let is_decrypt = pending.kind == "decrypt" || props.scope == "decrypt";
+            let is_decrypt =
+                pending.kind == BitLockerRequestKind::Decrypt || props.scope == "decrypt";
             if is_decrypt {
                 card = card.child(
                     div()

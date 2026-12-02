@@ -235,7 +235,10 @@ fn bitlocker_secret_buffer_zeroizes_and_never_leaks_plaintext_into_ratatui_buffe
         leaf_id: Some("e1".to_owned()),
         running: false,
         compacting: false,
-        messages: Arc::new(vec![]),
+        messages: Arc::new(vec![json!({
+            "role": "assistant",
+            "content": [{"type": "toolCall", "id": "call-bl-1", "name": "bitlocker", "arguments": {"scope": "unlock"}}]
+        })]),
         entries: Arc::new(vec![]),
         context_usage: None,
         usage: None,
@@ -243,11 +246,11 @@ fn bitlocker_secret_buffer_zeroizes_and_never_leaks_plaintext_into_ratatui_buffe
         ui: None,
         bitlocker: Some(json!({
             "requests": [{
-                "id": "req-bl-1",
-                "status": "pending",
-                "kind": "unlock",
-                "drive": "D:",
-                "protectorId": "{PROT-1}"
+                "requestId": "req-bl-1",
+                "toolCallId": "call-bl-1",
+                "kind": "password",
+                "expiresAt": u64::MAX,
+                "targets": [{"drive": "D:", "keyProtectors": [{"type": 3, "id": "{PROT-1}"}]}]
             }]
         })),
         streaming_assistant: None,
@@ -387,4 +390,33 @@ fn engine_preserves_scroll_anchor_on_resize_and_renders_outbox_uncertain_and_hom
         actions.as_slice(),
         [TuiAction::UpdateFontSize(15)]
     ));
+}
+
+#[test]
+fn model_and_resume_popups_at_four_rows_do_not_panic_or_pass_clicks_through() {
+    for command in ["/model", "/resume"] {
+        let snapshot = ClientSnapshot::default();
+        let draft = ComposerDraft::default();
+        let context = make_render_ctx(&snapshot, None, None, &draft, &[], ResolvedTuiTheme::Dark);
+        let mut engine = TuiEngine::new(40, 9);
+        engine.resize_and_render(40, 9, &context);
+        engine
+            .editor
+            .set_text_and_cursor_char(command.to_owned(), command.len());
+        engine.handle_key(TuiKey::Enter, &snapshot, None, None, false, 14);
+        assert!(engine.popup.is_some());
+        engine.resize_and_render(40, 9, &context);
+        assert!(engine.mouse_down(0, 1).is_empty());
+        assert!(engine.release_mouse(Some((0, 1))).is_empty());
+        assert!(engine.selection.is_none());
+
+        engine.resize_and_render(40, 8, &context);
+        assert!(matches!(
+            engine
+                .handle_key(TuiKey::Enter, &snapshot, None, None, false, 14)
+                .as_slice(),
+            [TuiAction::ShowNotice(_)]
+        ));
+        assert!(engine.popup.is_some());
+    }
 }

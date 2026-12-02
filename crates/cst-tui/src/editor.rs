@@ -1,15 +1,15 @@
+use std::ops::Range;
+
 use cst_client::{ComposerDraft, InlineToken};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use zeroize::{Zeroize, Zeroizing};
 
-/// Exact byte capacity for an 8×6 hyphenated BitLocker recovery password (`48 + 7 = 55`).
-pub const MAX_BITLOCKER_PASSWORD_BYTES: usize = 55;
-const HYPHEN_SLOTS: [usize; 7] = [6, 13, 20, 27, 34, 41, 48];
-
-fn is_hyphen_slot(idx: usize) -> bool {
-    HYPHEN_SLOTS.contains(&idx)
-}
+pub use cst_client::bitlocker::RECOVERY_PASSWORD_BYTES as MAX_BITLOCKER_PASSWORD_BYTES;
+use cst_client::bitlocker::{
+    is_recovery_password, is_recovery_password_paste,
+    is_recovery_password_separator as is_hyphen_slot,
+};
 
 /// Fixed-capacity byte-by-byte zeroizing recovery password input for TUI BitLocker cards.
 /// Raw bytes never enter Ratatui `Buffer`, logs, `ComposerDraft`, or undo history.
@@ -75,6 +75,18 @@ impl TuiSecretBuffer {
         (copy, self.len)
     }
 
+    pub fn take_complete_password(
+        &mut self,
+    ) -> Option<(Zeroizing<[u8; MAX_BITLOCKER_PASSWORD_BYTES]>, usize)> {
+        if !is_recovery_password(&self.buf[..self.len]) {
+            self.error_message = Some("请输入完整的八组六位数字恢复密码。".to_owned());
+            return None;
+        }
+        let payload = self.snapshot_zeroizing_payload();
+        self.zeroize_all();
+        Some(payload)
+    }
+
     pub fn push_ascii_byte(&mut self, byte: u8) -> bool {
         if self.len >= MAX_BITLOCKER_PASSWORD_BYTES {
             return false;
@@ -94,7 +106,7 @@ impl TuiSecretBuffer {
             }
             false
         } else if byte == b'-' {
-            if self.len > 0 && !self.is_hyphen[self.len - 1] {
+            if is_hyphen_slot(self.len) {
                 self.buf[self.len] = b'-';
                 self.is_hyphen[self.len] = true;
                 self.len += 1;
@@ -130,39 +142,15 @@ impl TuiSecretBuffer {
         if trimmed.is_empty() {
             return false;
         }
-        if !trimmed.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
-            self.error_message =
-                Some("粘贴内容含非法字符，恢复密码仅包含数字与连字符。".to_owned());
-            return false;
-        }
-        if trimmed.len() == 48 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
-            self.zeroize_all();
-            for b in trimmed.bytes() {
-                if is_hyphen_slot(self.len) {
-                    self.buf[self.len] = b'-';
-                    self.is_hyphen[self.len] = true;
-                    self.len += 1;
-                }
-                self.buf[self.len] = b;
-                self.is_hyphen[self.len] = false;
-                self.len += 1;
-            }
-            self.error_message = None;
-            return true;
-        }
-        if trimmed.len() > MAX_BITLOCKER_PASSWORD_BYTES {
-            self.error_message =
-                Some("粘贴长度超出 55 字符上限，请核对八组六位数字恢复密码。".to_owned());
+        if !is_recovery_password_paste(trimmed.as_bytes()) {
+            self.error_message = Some("请粘贴完整的八组六位数字恢复密码。".to_owned());
             return false;
         }
         self.zeroize_all();
-        if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        if trimmed.len() == 48 {
             for b in trimmed.bytes() {
-                if !self.push_ascii_byte(b) {
-                    break;
-                }
+                self.push_ascii_byte(b);
             }
-            self.error_message = None;
             return true;
         }
         for (idx, b) in trimmed.bytes().enumerate() {
@@ -194,6 +182,8 @@ pub struct ImePreedit {
     pub text: String,
     /// Caret byte offset inside `text` (if reported by IME).
     pub cursor_byte: usize,
+    replacement: Range<usize>,
+    selection_utf16: Range<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -303,20 +293,123 @@ impl TuiEditor {
     }
 
     pub fn set_preedit(&mut self, text: String, cursor_byte: usize) {
-        if text.is_empty() {
-            self.preedit = None;
-        } else {
-            let clamped = clamp_char_boundary(&text, cursor_byte);
-            self.preedit = Some(ImePreedit {
-                text,
-                cursor_byte: clamped,
-            });
-        }
+        let caret = text[..clamp_char_boundary(&text, cursor_byte)]
+            .encode_utf16()
+            .count();
+        self.mark_utf16(None, &text, Some(caret..caret));
     }
 
     pub fn commit_preedit(&mut self, committed: &str) {
-        self.preedit = None;
-        self.insert_str(committed);
+        self.replace_ime_text(None, committed);
+    }
+
+    /// Text services see the marked string in place of its committed replacement range.
+    pub fn caret_display_width(&self) -> usize {
+        let text = self.virtual_text();
+        let byte = utf16_offset_to_byte(&text, self.selected_utf16_range().end);
+        text[..byte].width()
+    }
+
+    pub fn virtual_text(&self) -> String {
+        let mut text = self.text.clone();
+        if let Some(preedit) = &self.preedit {
+            text.replace_range(preedit.replacement.clone(), &preedit.text);
+        }
+        text
+    }
+
+    pub fn marked_utf16_range(&self) -> Option<Range<usize>> {
+        let p = self.preedit.as_ref()?;
+        let start = self.text[..p.replacement.start].encode_utf16().count();
+        Some(start..start + p.text.encode_utf16().count())
+    }
+
+    pub fn selected_utf16_range(&self) -> Range<usize> {
+        if let Some(p) = &self.preedit {
+            let start = self.text[..p.replacement.start].encode_utf16().count();
+            start + p.selection_utf16.start..start + p.selection_utf16.end
+        } else {
+            let cursor = self.cursor_utf16_offset();
+            cursor..cursor
+        }
+    }
+
+    pub fn text_for_utf16_range(&self, range: Range<usize>) -> (String, Range<usize>) {
+        let text = self.virtual_text();
+        let bytes = utf16_range_to_bytes(&text, range);
+        let start = text[..bytes.start].encode_utf16().count();
+        let value = text[bytes].to_owned();
+        let end = start + value.encode_utf16().count();
+        (value, start..end)
+    }
+
+    fn ime_replacement_range(&self, range: Option<Range<usize>>) -> Range<usize> {
+        let Some(range) = range else {
+            return self
+                .preedit
+                .as_ref()
+                .map_or(self.cursor_byte..self.cursor_byte, |p| {
+                    p.replacement.clone()
+                });
+        };
+        let bytes = utf16_range_to_bytes(&self.virtual_text(), range);
+        let Some(p) = &self.preedit else {
+            return bytes;
+        };
+        let start = p.replacement.start;
+        let marked_end = start + p.text.len();
+        let translate = |offset: usize, end: bool| {
+            if offset <= start {
+                offset
+            } else if offset >= marked_end {
+                p.replacement.end + offset - marked_end
+            } else if end {
+                p.replacement.end
+            } else {
+                start
+            }
+        };
+        translate(bytes.start, false)..translate(bytes.end, true)
+    }
+
+    pub fn mark_utf16(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        selection: Option<Range<usize>>,
+    ) {
+        if text.is_empty() {
+            self.cancel_preedit();
+            return;
+        }
+        let replacement = self.ime_replacement_range(range);
+        let len = text.encode_utf16().count();
+        let bytes = utf16_range_to_bytes(text, selection.unwrap_or(len..len));
+        self.preedit = Some(ImePreedit {
+            text: text.to_owned(),
+            cursor_byte: bytes.end,
+            replacement,
+            selection_utf16: text[..bytes.start].encode_utf16().count()
+                ..text[..bytes.end].encode_utf16().count(),
+        });
+    }
+
+    /// Returns whether committed text or its caret changed. Windows drops a mark by replacing
+    /// that exact virtual range with empty text; that operation must leave the draft untouched.
+    pub fn replace_ime_text(&mut self, range: Option<Range<usize>>, replacement: &str) -> bool {
+        if replacement.is_empty()
+            && let Some(marked) = self.marked_utf16_range()
+            && range.as_ref().is_none_or(|range| *range == marked)
+        {
+            self.cancel_preedit();
+            return false;
+        }
+        let bytes = self.ime_replacement_range(range);
+        let clean = replacement.replace("\r\n", "\n").replace('\r', "\n");
+        let changed =
+            self.text[bytes.clone()] != clean || self.cursor_byte != bytes.start + clean.len();
+        self.replace_byte_range(bytes.start, bytes.end, &clean);
+        changed
     }
 
     pub fn cancel_preedit(&mut self) -> bool {
@@ -462,8 +555,14 @@ impl TuiEditor {
         let preedit_str = self.preedit.as_ref().map(|p| p.text.as_str()).unwrap_or("");
         let preedit_caret = self.preedit.as_ref().map(|p| p.cursor_byte).unwrap_or(0);
 
-        let before = &self.text[..self.cursor_byte];
-        let after = &self.text[self.cursor_byte..];
+        let replacement = self
+            .preedit
+            .as_ref()
+            .map_or(self.cursor_byte..self.cursor_byte, |p| {
+                p.replacement.clone()
+            });
+        let before = &self.text[..replacement.start];
+        let after = &self.text[replacement.end..];
         let pre_before = &preedit_str[..preedit_caret.min(preedit_str.len())];
         let pre_after = &preedit_str[preedit_caret.min(preedit_str.len())..];
 
@@ -584,6 +683,24 @@ fn utf16_offset_to_byte(text: &str, utf16_offset: usize) -> usize {
         acc += ch.len_utf16();
     }
     text.len()
+}
+
+fn utf16_range_to_bytes(text: &str, range: Range<usize>) -> Range<usize> {
+    let mut units = 0;
+    let mut start = text.len();
+    for (byte, ch) in text.char_indices() {
+        if units + ch.len_utf16() > range.start {
+            start = byte;
+            break;
+        }
+        units += ch.len_utf16();
+    }
+    let end = if range.end <= range.start {
+        start
+    } else {
+        utf16_offset_to_byte(text, range.end)
+    };
+    start..end.max(start)
 }
 
 fn clamp_char_boundary(text: &str, byte_idx: usize) -> usize {

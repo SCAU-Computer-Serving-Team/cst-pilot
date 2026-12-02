@@ -23,6 +23,8 @@ use crate::commands::{
 use crate::conversation::{
     ConvLine, ConversationBuildInput, PendingBitlockerInfo, ScrollAnchor, build_conversation_lines,
 };
+use cst_client::bitlocker::{BitLockerRequestKind, pending_bitlocker_requests};
+
 use crate::editor::{MAX_BITLOCKER_PASSWORD_BYTES, TuiEditor, TuiSecretBuffer};
 use crate::selection::{CellSelection, HitAction, HitRegion};
 use crate::status_bar::{StatusBarData, render_status_bar};
@@ -37,7 +39,7 @@ pub enum TuiScrollMode {
     Pinned(ScrollAnchor),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TuiKey {
     Char(char),
     Enter,
@@ -106,7 +108,7 @@ pub enum TuiAction {
         runbook_id: String,
     },
     SubmitBitlockerUnlock {
-        request_id: String,
+        target: SecretTarget,
         password: Zeroizing<[u8; MAX_BITLOCKER_PASSWORD_BYTES]>,
         password_len: usize,
     },
@@ -123,7 +125,7 @@ pub enum TuiAction {
     OutboxEdit {
         session_id: Option<String>,
         client_message_id: String,
-        force_replace_draft: bool,
+        expected_draft_revision: Option<u64>,
     },
     OutboxRemove {
         session_id: Option<String>,
@@ -133,6 +135,28 @@ pub enum TuiAction {
     ShowNotice(String),
     ShowError(String),
     DraftMutated,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SecretTarget {
+    pub session_id: String,
+    pub tool_call_id: String,
+    pub request_id: String,
+}
+
+impl SecretTarget {
+    pub fn is_live(&self, snapshot: &ClientSnapshot) -> bool {
+        let bitlocker = snapshot
+            .loaded_sessions
+            .get(&self.session_id)
+            .and_then(|s| s.bitlocker.as_ref());
+        pending_bitlocker_requests(bitlocker).any(|r| {
+            r.request_id == self.request_id
+                && r.tool_call_id == self.tool_call_id
+                && r.kind == BitLockerRequestKind::Password
+                && !r.is_expired()
+        })
+    }
 }
 
 /// External view inputs passed each frame from `cst-desktop/src/tui/`.
@@ -168,15 +192,28 @@ struct ConvCacheKey {
     cwd: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PopupInputKind {
+    Rename,
+    Resume,
+    Model,
+}
+
 /// Pure Rust TUI engine owning the Ratatui `MemoryBackend`, editor, popups, scroll anchor,
 /// BitLocker zeroizing buffer, and cached wrapped lines.
 pub struct TuiEngine {
     terminal: Terminal<MemoryBackend>,
     pub editor: TuiEditor,
+    popup_input: TuiEditor,
+    popup_input_kind: Option<PopupInputKind>,
     pub popup: Option<TuiPopup>,
     pub secret_buffer: Option<TuiSecretBuffer>,
     pub secret_focused: bool,
     pub pending_bitlocker: Option<PendingBitlockerInfo>,
+    bitlocker_requests: Vec<PendingBitlockerInfo>,
+    secret_target: Option<SecretTarget>,
+    password_submissions: BTreeSet<SecretTarget>,
+    rendered_session_id: Option<String>,
     pub scroll_mode: TuiScrollMode,
     scroll_top_line: usize,
     last_conv_viewport_rows: usize,
@@ -192,6 +229,7 @@ pub struct TuiEngine {
     cached_conv_lines: Vec<ConvLine>,
     hit_regions: Vec<HitRegion>,
     cursor_pos: Position,
+    pressed_popup_item: Option<(usize, String)>,
     cursor_visible: bool,
     pub local_state_rev: u64,
 }
@@ -203,10 +241,16 @@ impl TuiEngine {
         Self {
             terminal,
             editor: TuiEditor::new(),
+            popup_input: TuiEditor::new(),
+            popup_input_kind: None,
             popup: None,
             secret_buffer: None,
             secret_focused: false,
             pending_bitlocker: None,
+            bitlocker_requests: Vec::new(),
+            secret_target: None,
+            password_submissions: BTreeSet::new(),
+            rendered_session_id: None,
             scroll_mode: TuiScrollMode::FollowBottom,
             scroll_top_line: 0,
             last_conv_viewport_rows: 1,
@@ -222,6 +266,7 @@ impl TuiEngine {
             cached_conv_lines: Vec::new(),
             hit_regions: Vec::new(),
             cursor_pos: Position::new(0, 0),
+            pressed_popup_item: None,
             cursor_visible: false,
             local_state_rev: 1,
         }
@@ -248,30 +293,187 @@ impl TuiEngine {
     }
 
     pub fn is_secret_input_active(&self) -> bool {
-        self.secret_focused
-            && self
-                .pending_bitlocker
-                .as_ref()
-                .is_some_and(|b| b.kind == "unlock")
+        self.secret_focused && self.secret_target.is_some()
     }
 
-    /// Immediately zeroes any active BitLocker recovery password buffer (called on GUI <-> TUI switch or close).
     pub fn zeroize_secret_input(&mut self) {
-        if let Some(ref mut sb) = self.secret_buffer {
-            sb.zeroize_all();
-        }
         self.secret_buffer = None;
+        self.secret_target = None;
         self.secret_focused = false;
+        self.cached_conv_key = None;
         self.bump_local_rev();
     }
 
-    pub fn set_secret_error(&mut self, request_id: &str, msg: String) {
-        if let Some(ref mut sb) = self.secret_buffer
-            && sb.request_id == request_id
-        {
-            sb.error_message = Some(msg);
-            self.bump_local_rev();
+    pub fn finish_secret_submission(
+        &mut self,
+        target: &SecretTarget,
+        success: bool,
+        invalid_input: Option<String>,
+    ) -> bool {
+        if !self.password_submissions.contains(target) {
+            return false;
         }
+        if !success {
+            self.password_submissions.remove(target);
+        }
+        if self.secret_target.as_ref() != Some(target) {
+            return false;
+        }
+        if let Some(error) = invalid_input
+            && let Some(buffer) = &mut self.secret_buffer
+        {
+            buffer.error_message = Some(error);
+        } else {
+            self.zeroize_secret_input();
+        }
+        self.cached_conv_key = None;
+        self.bump_local_rev();
+        true
+    }
+
+    pub fn reset_session_surface(&mut self) {
+        self.cancel_ime();
+        self.popup_input.clear();
+        self.popup_input_kind = None;
+        self.zeroize_secret_input();
+        self.pending_bitlocker = None;
+        self.bitlocker_requests.clear();
+        self.rendered_session_id = None;
+        self.popup = None;
+        self.selection = None;
+        self.pressed_popup_item = None;
+        self.hit_regions.clear();
+        self.expanded_folds.clear();
+        self.cached_conv_key = None;
+        self.reset_branding_clock();
+    }
+
+    pub fn accepts_ime(&self) -> bool {
+        !self.is_secret_input_active()
+            && matches!(
+                &self.popup,
+                None | Some(
+                    TuiPopup::SlashCompletion { .. }
+                        | TuiPopup::FileCompletion { .. }
+                        | TuiPopup::RenameSession { .. }
+                        | TuiPopup::ResumeSession { .. }
+                        | TuiPopup::SelectModel { .. }
+                )
+            )
+    }
+
+    fn popup_text_field(&self) -> Option<(PopupInputKind, &str)> {
+        match self.popup.as_ref()? {
+            TuiPopup::RenameSession { draft_title } => Some((PopupInputKind::Rename, draft_title)),
+            TuiPopup::ResumeSession { query, .. } => Some((PopupInputKind::Resume, query)),
+            TuiPopup::SelectModel { query, .. } => Some((PopupInputKind::Model, query)),
+            _ => None,
+        }
+    }
+
+    pub fn sync_ime_target(&mut self) -> bool {
+        let kind = self.popup_text_field().map(|(kind, _)| kind);
+        let changed = self.popup_input_kind != kind;
+        if changed {
+            self.cancel_ime();
+            self.popup_input.clear();
+            self.popup_input_kind = kind;
+        }
+        if let Some((_, value)) = self.popup_text_field()
+            && self.popup_input.text() != value
+        {
+            let value = value.to_owned();
+            let len = value.chars().count();
+            self.popup_input.set_text_and_cursor_char(value, len);
+        }
+        changed
+    }
+
+    pub fn ime_input(&self) -> &TuiEditor {
+        if self.popup_input_kind.is_some() {
+            &self.popup_input
+        } else {
+            &self.editor
+        }
+    }
+
+    pub fn ime_input_mut(&mut self) -> &mut TuiEditor {
+        if self.popup_input_kind.is_some() {
+            &mut self.popup_input
+        } else {
+            &mut self.editor
+        }
+    }
+
+    pub fn cancel_ime(&mut self) -> bool {
+        self.popup_input.cancel_preedit() | self.editor.cancel_preedit()
+    }
+
+    /// Copy only committed text from the popup editor and refresh its own result list.
+    pub fn commit_popup_input(&mut self, snapshot: &ClientSnapshot) -> bool {
+        if self.popup_input_kind.is_none() {
+            return false;
+        }
+        let text = self.popup_input.text().to_owned();
+        match &mut self.popup {
+            Some(TuiPopup::RenameSession { draft_title }) => *draft_title = text,
+            Some(TuiPopup::ResumeSession {
+                query,
+                items,
+                selected,
+            }) => {
+                *query = text;
+                *items = filter_sessions(&snapshot.sessions, query);
+                *selected = 0;
+            }
+            Some(TuiPopup::SelectModel {
+                query,
+                items,
+                selected,
+            }) => {
+                *query = text;
+                *items = filter_models(snapshot, query);
+                *selected = 0;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn wants_tab(&self) -> bool {
+        match &self.popup {
+            Some(TuiPopup::SlashCompletion { items, .. }) => !items.is_empty(),
+            Some(TuiPopup::FileCompletion { items, .. }) => !items.is_empty(),
+            Some(_) => false,
+            None => {
+                self.pending_bitlocker
+                    .as_ref()
+                    .is_some_and(|r| !r.is_expired())
+                    || self.is_secret_input_active()
+            }
+        }
+    }
+
+    fn popup_item_identity(&self, index: usize) -> Option<String> {
+        let id = match self.popup.as_ref()? {
+            TuiPopup::SlashCompletion { items, .. } => {
+                format!("slash:{}", items.get(index)?.command)
+            }
+            TuiPopup::FileCompletion { items, .. } => format!("file:{}", items.get(index)?),
+            TuiPopup::ResumeSession { items, .. } => format!("resume:{}", items.get(index)?.id),
+            TuiPopup::SelectModel { items, .. } => format!(
+                "model:{:?}",
+                (&items.get(index)?.provider, &items.get(index)?.id)
+            ),
+            TuiPopup::SelectThinking { levels, .. } => format!("thinking:{}", levels.get(index)?),
+            TuiPopup::LogoutProvider {
+                items,
+                confirming: None,
+                ..
+            } => format!("logout:{}", items.get(index)?.id),
+            _ => return None,
+        };
+        Some(id)
     }
 
     pub fn reset_branding_clock(&mut self) {
@@ -333,6 +535,15 @@ impl TuiEngine {
     }
 
     pub fn mouse_down(&mut self, col: u16, row: u16) -> Vec<TuiAction> {
+        self.pressed_popup_item = None;
+        if self.popup.is_some() {
+            if let Some(index) = self.popup_item_at(col, row)
+                && let Some(identity) = self.popup_item_identity(index)
+            {
+                self.pressed_popup_item = Some((index, identity));
+            }
+            return Vec::new();
+        }
         // Check clickable hit regions first
         for region in self.hit_regions.iter().rev() {
             if region.contains(col, row) {
@@ -340,7 +551,7 @@ impl TuiEngine {
             }
         }
         if rect_contains(self.last_editor_rect, col, row) {
-            self.secret_focused = false;
+            self.zeroize_secret_input();
             self.selection = None;
             self.bump_local_rev();
             return Vec::new();
@@ -372,6 +583,32 @@ impl TuiEngine {
         }
     }
 
+    fn popup_item_at(&self, col: u16, row: u16) -> Option<usize> {
+        self.hit_regions
+            .iter()
+            .find_map(|region| match region.action {
+                HitAction::SelectPopupItem(i) if region.contains(col, row) => Some(i),
+                _ => None,
+            })
+    }
+
+    pub fn release_mouse(&mut self, cell: Option<(u16, u16)>) -> Vec<TuiAction> {
+        if let Some((index, identity)) = self.pressed_popup_item.take()
+            && let Some((col, row)) = cell
+            && self.popup_item_at(col, row) == Some(index)
+            && self.popup_item_identity(index).as_ref() == Some(&identity)
+        {
+            return self.dispatch_hit_action(HitAction::SelectPopupItem(index));
+        }
+        if let Some((col, row)) = cell {
+            self.mouse_up(col, row);
+        } else if let Some(selection) = &mut self.selection {
+            selection.finish();
+            self.bump_local_rev();
+        }
+        Vec::new()
+    }
+
     fn dispatch_hit_action(&mut self, action: HitAction) -> Vec<TuiAction> {
         self.selection = None;
         self.bump_local_rev();
@@ -391,8 +628,7 @@ impl TuiEngine {
                 vec![TuiAction::ExportRunbook { runbook_id }]
             }
             HitAction::FocusBitlockerInput { request_id } => {
-                self.ensure_secret_buffer(&request_id);
-                self.secret_focused = true;
+                self.focus_secret_request(&request_id);
                 Vec::new()
             }
             HitAction::ConfirmBitlockerDecrypt { request_id } => {
@@ -419,6 +655,7 @@ impl TuiEngine {
                         session_id,
                         client_message_id,
                         is_edit: true,
+                        expected_draft_revision: None,
                         message: "该消息发送状态待确认，直接编辑可能导致重复推理，建议先点「重试核对」。确认仍要编辑回填？".to_owned(),
                     });
                     Vec::new()
@@ -426,7 +663,7 @@ impl TuiEngine {
                     vec![TuiAction::OutboxEdit {
                         session_id,
                         client_message_id,
-                        force_replace_draft: false,
+                        expected_draft_revision: None,
                     }]
                 }
             }
@@ -440,6 +677,7 @@ impl TuiEngine {
                         session_id,
                         client_message_id,
                         is_edit: false,
+                        expected_draft_revision: None,
                         message: "该消息发送状态待确认，移除仅清理本地条目，若服务端已接收将继续执行。确认移除？".to_owned(),
                     });
                     Vec::new()
@@ -487,21 +725,43 @@ impl TuiEngine {
                 Vec::new()
             }
             HitAction::FocusEditor => {
-                self.secret_focused = false;
+                self.zeroize_secret_input();
                 Vec::new()
             }
         }
     }
 
-    fn ensure_secret_buffer(&mut self, request_id: &str) {
-        let needs_new = self
-            .secret_buffer
-            .as_ref()
-            .is_none_or(|b| b.request_id != request_id);
-        if needs_new {
+    fn focus_secret_request(&mut self, request_id: &str) {
+        let Some(sid) = self.rendered_session_id.as_deref() else {
+            return;
+        };
+        let Some(request) = self.bitlocker_requests.iter().find(|r| {
+            r.request_id == request_id
+                && r.kind == BitLockerRequestKind::Password
+                && !r.is_expired()
+        }) else {
+            return;
+        };
+        let target = SecretTarget {
+            session_id: sid.to_owned(),
+            tool_call_id: request.tool_call_id.clone(),
+            request_id: request.request_id.clone(),
+        };
+        if self.password_submissions.contains(&target) {
+            return;
+        }
+        if self.secret_target.as_ref() != Some(&target) {
             self.zeroize_secret_input();
             self.secret_buffer = Some(TuiSecretBuffer::new(request_id));
+            self.secret_target = Some(target);
         }
+        self.secret_focused = true;
+    }
+
+    fn secret_target_is_live(&self, snapshot: &ClientSnapshot, sid: Option<&str>) -> bool {
+        self.secret_target.as_ref().is_some_and(|target| {
+            sid == Some(target.session_id.as_str()) && target.is_live(snapshot)
+        })
     }
 
     pub fn handle_paste_text(
@@ -510,21 +770,33 @@ impl TuiEngine {
         snapshot: &ClientSnapshot,
         active_sid: Option<&str>,
     ) -> Vec<TuiAction> {
+        if snapshot.channel_mode.is_web_active() {
+            self.reset_session_surface();
+            return Vec::new();
+        }
         self.bump_local_rev();
         if self.is_secret_input_active() {
-            if let Some(bl) = self.pending_bitlocker.clone() {
-                self.ensure_secret_buffer(&bl.request_id);
-                if let Some(ref mut sb) = self.secret_buffer {
-                    sb.try_paste_str(text);
-                }
+            if !self.secret_target_is_live(snapshot, active_sid) {
+                self.zeroize_secret_input();
+            } else if let Some(ref mut sb) = self.secret_buffer
+                && self
+                    .secret_target
+                    .as_ref()
+                    .is_some_and(|target| !self.password_submissions.contains(target))
+            {
+                sb.try_paste_str(text);
+                self.cached_conv_key = None;
             }
             return Vec::new();
         }
-        if let Some(TuiPopup::RenameSession {
-            ref mut draft_title,
-        }) = self.popup
-        {
-            draft_title.push_str(text.trim());
+        self.sync_ime_target();
+        if !self.accepts_ime() {
+            return Vec::new();
+        }
+        if self.popup_input_kind.is_some() {
+            self.popup_input
+                .insert_str(&text.replace(['\r', '\n'], " "));
+            self.commit_popup_input(snapshot);
             return Vec::new();
         }
         self.editor.insert_str(text);
@@ -542,6 +814,10 @@ impl TuiEngine {
         draft_has_images: bool,
         current_font_size: u16,
     ) -> Vec<TuiAction> {
+        if snapshot.channel_mode.is_web_active() {
+            self.reset_session_surface();
+            return Vec::new();
+        }
         self.bump_local_rev();
 
         // Global font shortcuts
@@ -573,9 +849,7 @@ impl TuiEngine {
                 if self.is_secret_input_active() {
                     return Vec::new();
                 }
-                if let Some(sel) = self.selection.take()
-                    && !sel.is_empty()
-                {
+                if let Some(sel) = self.selection.take() {
                     let copied = sel.extract_text(self.buffer());
                     if !copied.is_empty() {
                         return vec![
@@ -583,6 +857,7 @@ impl TuiEngine {
                             TuiAction::ShowNotice("已复制选中文本。".to_owned()),
                         ];
                     }
+                    return Vec::new();
                 }
                 if active_session.is_some_and(|s| s.running)
                     && let Some(sid) = active_sid
@@ -599,7 +874,7 @@ impl TuiEngine {
 
         // Priority Escape chain: 1. IME preedit -> 2. Popup -> 3. BitLocker password -> 4. Selection -> 5. Abort running
         if matches!(key, TuiKey::Escape) {
-            if self.editor.cancel_preedit() {
+            if self.cancel_ime() {
                 return Vec::new();
             }
             if let Some(TuiPopup::LogoutProvider {
@@ -631,14 +906,20 @@ impl TuiEngine {
         // BitLocker secret input mode
         if self.is_secret_input_active() {
             if matches!(key, TuiKey::Tab) {
-                self.secret_focused = false;
-                return Vec::new();
-            }
-            let Some(bl) = self.pending_bitlocker.clone() else {
                 self.zeroize_secret_input();
                 return Vec::new();
+            }
+            if !self.secret_target_is_live(snapshot, active_sid) {
+                self.zeroize_secret_input();
+                return Vec::new();
+            }
+            let Some(target) = self.secret_target.clone() else {
+                return Vec::new();
             };
-            self.ensure_secret_buffer(&bl.request_id);
+            if self.password_submissions.contains(&target) {
+                return Vec::new();
+            }
+            self.cached_conv_key = None;
             match key {
                 TuiKey::Backspace | TuiKey::Delete => {
                     if let Some(ref mut sb) = self.secret_buffer {
@@ -646,12 +927,14 @@ impl TuiEngine {
                     }
                 }
                 TuiKey::Enter => {
-                    if let Some(ref sb) = self.secret_buffer
-                        && !sb.is_empty()
+                    if let Some((payload, len)) = self
+                        .secret_buffer
+                        .as_mut()
+                        .and_then(TuiSecretBuffer::take_complete_password)
                     {
-                        let (payload, len) = sb.snapshot_zeroizing_payload();
+                        self.password_submissions.insert(target.clone());
                         return vec![TuiAction::SubmitBitlockerUnlock {
-                            request_id: bl.request_id,
+                            target,
                             password: payload,
                             password_len: len,
                         }];
@@ -675,11 +958,9 @@ impl TuiEngine {
         // Tab switches focus to pending BitLocker unlock input when no popup is open
         if matches!(key, TuiKey::Tab)
             && let Some(ref bl) = self.pending_bitlocker
-            && bl.kind == "unlock"
         {
             let req_id = bl.request_id.clone();
-            self.ensure_secret_buffer(&req_id);
-            self.secret_focused = true;
+            self.focus_secret_request(&req_id);
             return Vec::new();
         }
 
@@ -845,6 +1126,11 @@ impl TuiEngine {
     }
 
     fn confirm_popup(&mut self, active_sid: Option<&str>) -> Vec<TuiAction> {
+        if !popup_fits(self.last_conv_rect) {
+            return vec![TuiAction::ShowNotice(
+                "终端区域太小，请放大窗口后再确认。".to_owned(),
+            )];
+        }
         let Some(popup) = self.popup.take() else {
             return Vec::new();
         };
@@ -944,13 +1230,14 @@ impl TuiEngine {
                 session_id,
                 client_message_id,
                 is_edit,
+                expected_draft_revision,
                 ..
             } => {
                 return if is_edit {
                     vec![TuiAction::OutboxEdit {
                         session_id,
                         client_message_id,
-                        force_replace_draft: true,
+                        expected_draft_revision,
                     }]
                 } else {
                     vec![TuiAction::OutboxRemove {
@@ -1311,6 +1598,22 @@ impl TuiEngine {
         let w = cols.max(MIN_TUI_COLS);
         let h = rows.max(MIN_TUI_ROWS);
         self.terminal.backend_mut().resize(w, h);
+        self.rendered_session_id = ctx.active_session_id.map(str::to_owned);
+        self.bitlocker_requests =
+            pending_bitlocker_requests(ctx.active_session.and_then(|s| s.bitlocker.as_ref()))
+                .collect();
+        if self.secret_target.is_some()
+            && !self.secret_target_is_live(ctx.snapshot, ctx.active_session_id)
+        {
+            self.zeroize_secret_input();
+        }
+        self.password_submissions.retain(|target| {
+            !ctx.snapshot
+                .loaded_sessions
+                .contains_key(&target.session_id)
+                || target.is_live(ctx.snapshot)
+        });
+        self.sync_ime_target();
         let palette = TuiPalette::for_mode(ctx.resolved_theme);
         let width_usize = w as usize;
 
@@ -1373,9 +1676,6 @@ impl TuiEngine {
             });
             self.cached_conv_lines = build_out.lines;
             self.pending_bitlocker = build_out.pending_bitlocker;
-            if self.pending_bitlocker.is_none() && self.secret_buffer.is_some() {
-                self.zeroize_secret_input();
-            }
             self.cached_conv_key = Some(next_key);
         }
 
@@ -1414,6 +1714,11 @@ impl TuiEngine {
             InlineToken::FileRef { .. } => None,
         });
         let popup_ref = self.popup.as_ref();
+        let popup_preedit = self
+            .popup_input
+            .is_composing()
+            .then(|| self.popup_input.virtual_text());
+        let popup_caret_col = self.popup_input.caret_display_width();
         let selection_ref = self.selection;
         let secret_active = self.is_secret_input_active();
         let focused = ctx.focused;
@@ -1562,14 +1867,14 @@ impl TuiEngine {
             }
             frame.render_widget(Paragraph::new(ed_lines), inner_ed);
 
-            if focused && !secret_active && popup_ref.is_none() {
+            if !secret_active && inner_ed.width > 0 && inner_ed.height > 0 {
                 let cx = inner_ed.x + (caret_col as u16).min(inner_ed.width.saturating_sub(1));
                 let cy = inner_ed.y
                     + (caret_row.saturating_sub(ed_scroll) as u16)
                         .min(inner_ed.height.saturating_sub(1));
                 cursor_pos = Position::new(cx, cy);
-                cursor_visible = cursor_blink;
-                if cursor_blink {
+                cursor_visible = focused && cursor_blink && popup_ref.is_none();
+                if cursor_visible {
                     frame.set_cursor_position(cursor_pos);
                 }
             }
@@ -1579,7 +1884,25 @@ impl TuiEngine {
 
             // Overlay popup anchored above editor
             if let Some(popup) = popup_ref {
-                render_popup_overlay(frame, conv_rect, popup, palette, &mut new_hits);
+                new_hits.clear();
+                let geometry = render_popup_overlay(
+                    frame,
+                    conv_rect,
+                    popup,
+                    popup_preedit.as_deref(),
+                    palette,
+                    &mut new_hits,
+                );
+                if let Some((input_row, prefix_width)) = geometry {
+                    cursor_pos = Position::new(
+                        input_row.x
+                            + (prefix_width + popup_caret_col)
+                                .min(usize::from(input_row.width.saturating_sub(1)))
+                                as u16,
+                        input_row.y,
+                    );
+                    cursor_visible = focused && cursor_blink;
+                }
             }
 
             // Highlight drag selection directly in buffer
@@ -1608,23 +1931,32 @@ impl TuiEngine {
     }
 }
 
+fn popup_fits(rect: Rect) -> bool {
+    rect.height >= 4 && rect.width >= 16
+}
+
 fn render_popup_overlay(
     frame: &mut ratatui::Frame<'_>,
     conv_rect: Rect,
     popup: &TuiPopup,
+    popup_preedit: Option<&str>,
     palette: TuiPalette,
     hits: &mut Vec<HitRegion>,
-) {
-    if conv_rect.height < 4 || conv_rect.width < 16 {
-        return;
+) -> Option<(Rect, usize)> {
+    if !popup_fits(conv_rect) {
+        return None;
     }
     let max_h = conv_rect.height.min(12);
     let popup_h = match popup {
         TuiPopup::RenameSession { .. } | TuiPopup::ConfirmOutboxDestructive { .. } => 5.min(max_h),
         TuiPopup::SlashCompletion { items, .. } => (items.len() as u16 + 2).clamp(4, max_h),
         TuiPopup::FileCompletion { items, .. } => (items.len() as u16 + 2).clamp(4, max_h),
-        TuiPopup::ResumeSession { items, .. } => (items.len() as u16 + 3).clamp(5, max_h),
-        TuiPopup::SelectModel { items, .. } => (items.len() as u16 + 3).clamp(5, max_h),
+        TuiPopup::ResumeSession { items, .. } => {
+            items.len().saturating_add(3).clamp(4, usize::from(max_h)) as u16
+        }
+        TuiPopup::SelectModel { items, .. } => {
+            items.len().saturating_add(3).clamp(4, usize::from(max_h)) as u16
+        }
         TuiPopup::SelectThinking { levels, .. } => (levels.len() as u16 + 2).clamp(4, max_h),
         TuiPopup::LogoutProvider { items, .. } => (items.len() as u16 + 2).clamp(4, max_h),
     };
@@ -1647,6 +1979,7 @@ fn render_popup_overlay(
     let inner_w = inner.width as usize;
     let max_rows = inner.height as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut input_prefix = None;
     let sel_st = Style::default()
         .fg(palette.text_on_accent.to_ratatui())
         .bg(palette.accent_solid.to_ratatui())
@@ -1717,6 +2050,8 @@ fn render_popup_overlay(
             items,
             selected,
         } => {
+            let query = popup_preedit.unwrap_or(query);
+            input_prefix = Some(" 筛选: ".width());
             lines.push(Line::from(Span::styled(
                 truncate_to_width_ellipsis(&format!(" 筛选: {query}"), inner_w),
                 Style::default()
@@ -1756,6 +2091,8 @@ fn render_popup_overlay(
             items,
             selected,
         } => {
+            let query = popup_preedit.unwrap_or(query);
+            input_prefix = Some(" 筛选: ".width());
             lines.push(Line::from(Span::styled(
                 truncate_to_width_ellipsis(&format!(" 筛选: {query}"), inner_w),
                 Style::default()
@@ -1793,7 +2130,14 @@ fn render_popup_overlay(
             }
         }
         TuiPopup::SelectThinking { levels, selected } => {
-            for (idx, lv) in levels.iter().enumerate().take(max_rows) {
+            let start = selected.saturating_sub(max_rows.saturating_sub(1));
+            for (rel, (idx, lv)) in levels
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(max_rows)
+                .enumerate()
+            {
                 let st = if idx == *selected { sel_st } else { normal_st };
                 let cut = truncate_to_width_ellipsis(&format!(" {lv}"), inner_w);
                 let pad = inner_w.saturating_sub(cut.width());
@@ -1802,7 +2146,7 @@ fn render_popup_overlay(
                     st,
                 )));
                 hits.push(HitRegion::new(
-                    Rect::new(inner.x, inner.y + idx as u16, inner.width, 1),
+                    Rect::new(inner.x, inner.y + rel as u16, inner.width, 1),
                     HitAction::SelectPopupItem(idx),
                 ));
             }
@@ -1826,7 +2170,14 @@ fn render_popup_overlay(
                         .bg(palette.bg_surface.to_ratatui()),
                 )));
             } else {
-                for (idx, p) in items.iter().enumerate().take(max_rows) {
+                let start = selected.saturating_sub(max_rows.saturating_sub(1));
+                for (rel, (idx, p)) in items
+                    .iter()
+                    .enumerate()
+                    .skip(start)
+                    .take(max_rows)
+                    .enumerate()
+                {
                     let st = if idx == *selected { sel_st } else { normal_st };
                     let cut =
                         truncate_to_width_ellipsis(&format!(" {} ({})", p.name, p.id), inner_w);
@@ -1836,15 +2187,17 @@ fn render_popup_overlay(
                         st,
                     )));
                     hits.push(HitRegion::new(
-                        Rect::new(inner.x, inner.y + idx as u16, inner.width, 1),
+                        Rect::new(inner.x, inner.y + rel as u16, inner.width, 1),
                         HitAction::SelectPopupItem(idx),
                     ));
                 }
             }
         }
         TuiPopup::RenameSession { draft_title } => {
+            let title = popup_preedit.unwrap_or(draft_title);
+            input_prefix = Some(" 新标题: ".width());
             lines.push(Line::from(Span::styled(
-                truncate_to_width_ellipsis(&format!(" 新标题: {draft_title}▌"), inner_w),
+                truncate_to_width_ellipsis(&format!(" 新标题: {title}"), inner_w),
                 normal_st,
             )));
         }
@@ -1859,6 +2212,7 @@ fn render_popup_overlay(
     }
 
     frame.render_widget(Paragraph::new(lines), inner);
+    input_prefix.map(|prefix| (inner, prefix))
 }
 
 fn style_preedit_line(text: &str, ps: usize, pe: usize, palette: TuiPalette) -> Line<'static> {

@@ -5,6 +5,7 @@
 //! reduction, shared `WorkspaceState` (`ComposerDraft` + `48 MiB` image budget), optimistic
 //! `SessionOutbox`, and 17-tool `tool_presenter` data projections.
 
+pub mod bitlocker;
 pub mod bootstrap;
 pub mod error;
 pub mod http;

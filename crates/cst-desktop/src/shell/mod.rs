@@ -608,8 +608,8 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         let prev = self.client.with_workspace(|ws| ws.active_view());
-        if prev == WorkspaceView::Tui && target != WorkspaceView::Tui {
-            self.tui_view.update(cx, |tv, cx| tv.on_leave_view(cx));
+        if prev != target {
+            self.clear_workspace_secrets(cx);
         }
         self.return_to_view = None;
         self.client
@@ -637,6 +637,20 @@ impl AppShell {
             self.root_focus.focus(window, cx);
         }
         cx.notify();
+    }
+
+    fn shows_tui(&self) -> bool {
+        (self.route == ShellRoute::Home
+            || (self.route == ShellRoute::Session && self.session_subview == SessionSubView::Chat))
+            && self
+                .client
+                .with_workspace(|ws| ws.active_view() == WorkspaceView::Tui)
+    }
+
+    fn clear_workspace_secrets(&mut self, cx: &mut Context<Self>) {
+        self.tui_view.update(cx, |tv, cx| tv.on_leave_view(cx));
+        self.workbench
+            .update(cx, WorkbenchView::zeroize_secret_inputs);
     }
 
     pub fn all_sessions_view(&self) -> &Entity<AllSessionsView> {
@@ -698,6 +712,7 @@ impl AppShell {
     ) {
         self.search_selection_seq = self.search_selection_seq.wrapping_add(1);
         if self.route != route || self.session_subview != subview {
+            self.clear_workspace_secrets(cx);
             #[cfg(feature = "test-support")]
             crate::ux_probe::mark_input("route_switch");
             if record_history && self.route != ShellRoute::Login && route != ShellRoute::Login {
@@ -808,6 +823,9 @@ impl AppShell {
         }
         self.route = route;
         self.session_subview = subview;
+        let show_tui = self.shows_tui() && !self.client.snapshot().channel_mode.is_web_active();
+        self.tui_view
+            .update(cx, |tv, cx| tv.set_surface_visible(show_tui, cx));
         cx.notify();
     }
 
@@ -1686,6 +1704,8 @@ impl AppShell {
                         || prev_snap.reconnecting != latest_snap.reconnecting
                         || prev_snap.channel_mode != latest_snap.channel_mode
                         || prev_snap.version != latest_snap.version
+                        || prev_snap.tui_settings != latest_snap.tui_settings
+                        || prev_snap.tui_settings_corrupt != latest_snap.tui_settings_corrupt
                         || prev_snap.desktop_settings != latest_snap.desktop_settings
                         || prev_snap.desktop_settings_corrupt
                             != latest_snap.desktop_settings_corrupt
@@ -1706,6 +1726,12 @@ impl AppShell {
                     let prev_pref_collapsed = prev_snap.desktop_settings.sidebar_collapsed;
                     let was_corrupt = prev_snap.desktop_settings_corrupt;
                     this.snapshot = latest_snap;
+                    if this.shows_tui() {
+                        this.tui_view.update(cx, |tv, cx| {
+                            tv.sync_draft_from_workspace();
+                            cx.notify();
+                        });
+                    }
 
                     // Fast path for live session streaming: when only `loaded_sessions` updated
                     // while viewing an active chat, notify only `MessageListView` (and
@@ -1718,6 +1744,9 @@ impl AppShell {
                         let active_sid = this
                             .client
                             .with_workspace(|ws| ws.active_session_id().map(str::to_owned));
+                        if this.shows_tui() {
+                            return;
+                        }
                         if this.workbench.read(cx).bound_session_id() != active_sid.as_deref() {
                             cx.notify();
                             return;
@@ -1767,6 +1796,9 @@ impl AppShell {
                     if this.snapshot.desktop_settings_corrupt && !was_corrupt {
                         this.show_top_notice("桌面配置文件格式异常，已保留原文件。", cx);
                     }
+                    if this.snapshot.tui_settings_corrupt && !prev_snap.tui_settings_corrupt {
+                        this.show_top_notice("终端配置文件格式异常，已保留原文件。", cx);
+                    }
                     if !this.theme_saving && this.pending_theme.is_none() {
                         this.theme_preference = this.snapshot.desktop_settings.theme;
 
@@ -1776,6 +1808,7 @@ impl AppShell {
                     }
                     if prev_mode != this.snapshot.channel_mode {
                         if this.snapshot.channel_mode == ChannelModeDto::WebActive {
+                            this.clear_workspace_secrets(cx);
                             this.set_banner_hovered(
                                 true,
                                 this.error_banner_timer.generation(),
@@ -1793,6 +1826,10 @@ impl AppShell {
                                 this.web_lock_switch_focus.focus(window, cx);
                             }
                         } else if prev_mode == ChannelModeDto::WebActive {
+                            if this.shows_tui() {
+                                this.tui_view
+                                    .update(cx, |tv, cx| tv.set_surface_visible(true, cx));
+                            }
                             let prior = this.web_lock_prior_focus.take();
                             if this.exit_dialog.is_none() {
                                 this.restore_surface_focus(prior, window, cx);
@@ -1990,6 +2027,20 @@ impl AppShell {
         let alt_only = mods.alt && !mods.control && !mods.shift && !mods.platform && !mods.function;
         let no_mods = !mods.control && !mods.alt && !mods.shift && !mods.platform && !mods.function;
         let key = keystroke.key.as_str();
+
+        if key == "tab"
+            && !mods.control
+            && !mods.alt
+            && !mods.platform
+            && !mods.function
+            && self.shows_tui()
+            && !self.blocks_workspace_shortcuts(cx)
+            && self.tui_view.read(cx).focus_handle(cx).is_focused(window)
+        {
+            return self
+                .tui_view
+                .update(cx, |tv, cx| tv.dispatch_tab(window, cx));
+        }
 
         if ctrl_only {
             if key.eq_ignore_ascii_case("p") {
@@ -2657,7 +2708,13 @@ impl AppShell {
         {
             return true;
         }
-        if matches!(self.route, ShellRoute::Home | ShellRoute::Session)
+        let shows_tui = self.shows_tui();
+        if shows_tui && self.tui_view.read(cx).focus_handle(cx).is_focused(window) {
+            self.tui_view.update(cx, |tv, cx| tv.dismiss(window, cx));
+            return true;
+        }
+        if !shows_tui
+            && matches!(self.route, ShellRoute::Home | ShellRoute::Session)
             && self
                 .workbench
                 .update(cx, |wb, cx| wb.dismiss_topmost_surface(window, cx))
@@ -2679,6 +2736,9 @@ impl AppShell {
             }
             cx.notify();
             return true;
+        }
+        if shows_tui {
+            return false;
         }
         if self.route == ShellRoute::Session
             && self.session_subview == SessionSubView::Chat
@@ -2915,6 +2975,7 @@ impl AppShell {
             return;
         }
         self.shutting_down = true;
+        self.clear_workspace_secrets(cx);
         if let Some(ref mut d) = self.exit_dialog {
             d.exiting = true;
             cx.notify();
@@ -3732,7 +3793,7 @@ impl Render for AppShell {
             || self.command_palette.is_some()
             || (active_chat && self.workbench.read(cx).has_modal());
         let sky_time = self.shader_scheduler.sample_for_window(
-            self.route.uses_sky_shader(),
+            self.route.uses_sky_shader() && !self.shows_tui(),
             web_locked,
             modal_occluding_sky,
             hw_diag_active,

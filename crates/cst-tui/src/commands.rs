@@ -264,6 +264,7 @@ pub enum TuiPopup {
         session_id: Option<String>,
         client_message_id: String,
         is_edit: bool,
+        expected_draft_revision: Option<u64>,
         message: String,
     },
 }

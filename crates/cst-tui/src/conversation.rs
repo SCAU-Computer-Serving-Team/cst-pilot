@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use cst_client::bitlocker::{BitLockerRequestKind, pending_bitlocker_requests};
 use cst_client::{
     CardStatus, OutboxItem, OutboxItemState, SessionViewSnapshot, SpecialStatus, SpecialToolView,
     ToolBlock, ToolCallInput, ToolResultInput, is_standalone_tool, map_special_tool, map_tool,
@@ -47,14 +48,7 @@ impl ConvLine {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct PendingBitlockerInfo {
-    pub request_id: String,
-    pub kind: String, // "unlock" | "decrypt"
-    pub drive_letter: Option<String>,
-    pub protector_id: Option<String>,
-    pub volumes: Vec<String>,
-}
+pub use cst_client::bitlocker::PendingBitLockerPrompt as PendingBitlockerInfo;
 
 pub struct ConversationBuildInput<'a> {
     pub width: usize,
@@ -99,7 +93,7 @@ pub fn build_conversation_lines(input: &ConversationBuildInput<'_>) -> Conversat
 
     // 2. Session messages + streaming assistant + pending BitLocker interactive requests
     if let Some(snap) = input.session {
-        pending_bitlocker = extract_pending_bitlocker(snap.bitlocker.as_ref());
+        let pending: Vec<_> = pending_bitlocker_requests(snap.bitlocker.as_ref()).collect();
 
         // Index tool results by toolCallId
         let mut tool_results: BTreeMap<String, ToolResultInput> = BTreeMap::new();
@@ -270,6 +264,21 @@ pub fn build_conversation_lines(input: &ConversationBuildInput<'_>) -> Conversat
                                         &mut group_counter,
                                         &mut lines,
                                     );
+                                    let request = if res.is_none() {
+                                        pending
+                                            .iter()
+                                            .find(|request| request.tool_call_id == call.id)
+                                    } else {
+                                        None
+                                    };
+                                    if pending_bitlocker.is_none()
+                                        && let Some(request) = request.filter(|r| {
+                                            r.kind == BitLockerRequestKind::Password
+                                                && !r.is_expired()
+                                        })
+                                    {
+                                        pending_bitlocker = Some(request.clone());
+                                    }
                                     render_special_tool_lines(
                                         &format!("special-{}", call.id),
                                         &call,
@@ -278,7 +287,7 @@ pub fn build_conversation_lines(input: &ConversationBuildInput<'_>) -> Conversat
                                         width,
                                         palette,
                                         input.expanded_folds,
-                                        pending_bitlocker.as_ref(),
+                                        request,
                                         input.secret_buffer,
                                         input.secret_focused,
                                         &mut lines,
@@ -991,10 +1000,22 @@ fn render_pending_bitlocker_prompt(
     lines: &mut Vec<ConvLine>,
 ) {
     let bid = format!("bitlocker-pending-{}", bl.request_id);
-    if bl.kind == "unlock" {
-        let drive = bl.drive_letter.as_deref().unwrap_or("目标卷");
+    if bl.is_expired() {
+        lines.push(ConvLine::plain(
+            bid,
+            0,
+            Line::raw("  BitLocker 确认已过期。"),
+        ));
+        return;
+    }
+    if bl.kind == BitLockerRequestKind::Password {
+        let drive = if bl.drive.is_empty() {
+            "目标卷"
+        } else {
+            &bl.drive
+        };
         let prot = bl
-            .protector_id
+            .recovery_key_id
             .as_deref()
             .map(|p| format!(" · 保护器 {p}"))
             .unwrap_or_default();
@@ -1083,9 +1104,12 @@ fn render_pending_bitlocker_prompt(
         } else {
             bl.volumes.join(", ")
         };
-        let confirm_lbl = "[确认解密]";
+        let (operation, confirm_lbl) = match bl.kind {
+            BitLockerRequestKind::Parameter => ("使用已提供参数解锁", "[确认解锁]"),
+            _ => ("完整解密", "[确认解密]"),
+        };
         let cancel_lbl = "[取消]";
-        let desc = format!("  [BitLocker 完整解密] 目标：{vols}  ");
+        let desc = format!("  [BitLocker {operation}] 目标：{vols}  ");
         let c_start = desc.width() as u16;
         let x_start = c_start + confirm_lbl.width() as u16 + 2;
         let mut cl = ConvLine::plain(
@@ -1371,53 +1395,6 @@ fn build_real_turn_summary(
     }
     cl.line = Line::from(spans);
     Some(cl)
-}
-
-fn extract_pending_bitlocker(bitlocker: Option<&Value>) -> Option<PendingBitlockerInfo> {
-    let arr = bitlocker?.get("requests")?.as_array()?;
-    for req in arr {
-        let status = req.get("status").and_then(Value::as_str).unwrap_or("");
-        if status != "pending" {
-            continue;
-        }
-        let id = req.get("id").and_then(Value::as_str)?.to_owned();
-        let kind = req
-            .get("kind")
-            .or_else(|| req.get("scope"))
-            .and_then(Value::as_str)
-            .unwrap_or("unlock")
-            .to_owned();
-        let drive_letter = req
-            .get("drive")
-            .or_else(|| req.get("driveLetter"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let protector_id = req
-            .get("protectorId")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let volumes = req
-            .get("volumes")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| {
-                        v.as_str()
-                            .or_else(|| v.get("drive").and_then(Value::as_str))
-                            .map(str::to_owned)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        return Some(PendingBitlockerInfo {
-            request_id: id,
-            kind,
-            drive_letter,
-            protector_id,
-            volumes,
-        });
-    }
-    None
 }
 
 fn special_status_color(st: SpecialStatus, palette: TuiPalette) -> Rgb {
