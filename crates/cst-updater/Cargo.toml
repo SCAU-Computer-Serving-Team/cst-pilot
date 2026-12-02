@@ -10,6 +10,8 @@ name = "cst-updater"
 path = "src/bin/cst-updater.rs"
 
 [dependencies]
+cst-collect = { path = "../cst-collect" }
+cst-log = { path = "../cst-log" }
 cst-os = { path = "../cst-os" }
 base64.workspace = true
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "serde"] }

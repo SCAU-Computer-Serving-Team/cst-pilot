@@ -229,6 +229,26 @@ impl SharedClientCore {
                 *guard = Arc::new(next);
                 (true, revision)
             } else {
+                if let Some(hub) = self.http.collection_hub() {
+                    let local_wm = self
+                        .snapshot
+                        .lock()
+                        .expect("snapshot lock")
+                        .tui_settings_op_revision;
+                    cst_collect::emit_collected!(
+                        hub,
+                        cst_collect::EventDomain::Client,
+                        cst_collect::SeverityLevel::Debug,
+                        "client.watermark_conflict",
+                        "丢弃过期的 TUI 设置乱序响应" => |d| d.with_attributes(
+                            cst_collect::CollectedPayload::client(cst_collect::ClientAttributes {
+                                incoming_revision: Some(op_revision),
+                                local_watermark: Some(local_wm),
+                                ..Default::default()
+                            })
+                        )
+                    );
+                }
                 (false, guard.revision)
             }
         };
@@ -423,6 +443,10 @@ impl ClientHandle {
 
     pub fn http(&self) -> &AppHttpClient {
         &self.core.http
+    }
+
+    pub fn collection_hub(&self) -> Option<&Arc<cst_collect::CollectionHub>> {
+        self.core.http.collection_hub()
     }
 
     pub fn runtime_handle(&self) -> &tokio::runtime::Handle {

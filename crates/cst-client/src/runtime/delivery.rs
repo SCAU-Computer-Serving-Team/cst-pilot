@@ -132,6 +132,20 @@ pub(super) async fn execute_send_draft(
                         .lock()
                         .expect("outbox lock")
                         .mark_home_uncertain(err.to_string());
+                    if let Some(hub) = core.http.collection_hub() {
+                        cst_collect::emit_collected!(
+                            hub,
+                            cst_collect::EventDomain::Client,
+                            cst_collect::SeverityLevel::Warn,
+                            "client.outbox_receipt",
+                            "新建会话请求断连，发件箱进入待核验态" => |d| d.with_attributes(
+                                cst_collect::CollectedPayload::client(cst_collect::ClientAttributes {
+                                    receipt_status: Some("uncertain".to_owned()),
+                                    ..Default::default()
+                                })
+                            )
+                        );
+                    }
                     bump_revision(core, revision_tx);
                     return Err(err);
                 }
@@ -169,6 +183,22 @@ pub(super) async fn execute_send_draft(
                 .lock()
                 .expect("outbox lock")
                 .mark_accepted(&session_id, &client_message_id);
+            if let Some(hub) = core.http.collection_hub() {
+                cst_collect::emit_collected!(
+                    hub,
+                    cst_collect::EventDomain::Client,
+                    cst_collect::SeverityLevel::Info,
+                    "client.outbox_receipt",
+                    "发件箱消息已由服务端签收" => |d| d
+                        .with_session_id(Some(session_id.clone()))
+                        .with_attributes(cst_collect::CollectedPayload::client(
+                            cst_collect::ClientAttributes {
+                                receipt_status: Some("accepted".to_owned()),
+                                ..Default::default()
+                            },
+                        ))
+                );
+            }
             bump_revision(core, revision_tx);
             Ok(SendSubmissionOutcome {
                 session_id,

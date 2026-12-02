@@ -1272,7 +1272,7 @@ pub fn stream(
     let context = context.clone();
     let options = options.cloned();
 
-    tokio::spawn(async move {
+    super::spawn_stream_task(async move {
         let mut output = AssistantMessage::new_pending(&model);
         let cancel_token = options.as_ref().and_then(|o| o.cancel_token.clone());
 

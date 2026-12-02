@@ -967,6 +967,66 @@ pub async fn read_response_json_cancellable(
     serde_json::from_str::<Value>(&text).map_err(|e| format!("Invalid JSON response: {e}"))
 }
 
+#[derive(Clone, Debug)]
+pub struct RetryAttemptReport<'a> {
+    pub url: &'a str,
+    pub attempt_index: u32,
+    pub http_status: Option<u16>,
+    pub retry_delay_ms: Option<u64>,
+    pub will_retry: bool,
+    pub error_summary: Option<&'a str>,
+}
+
+pub type RetryAttemptObserver = std::sync::Arc<dyn Fn(RetryAttemptReport<'_>) + Send + Sync>;
+
+tokio::task_local! {
+    static TASK_RETRY_SLOT: std::sync::Arc<std::sync::Mutex<Option<RetryAttemptObserver>>>;
+}
+
+/// Scopes an optional neutral HTTP retry observer to the given future (`None` overhead when unset).
+pub async fn with_retry_attempt_observer<F: std::future::Future>(
+    observer: RetryAttemptObserver,
+    fut: F,
+) -> F::Output {
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(observer)));
+    TASK_RETRY_SLOT.scope(slot, fut).await
+}
+
+/// Installs a retry observer onto the current provider stream task (called from `on_headers` hooks).
+pub fn install_task_retry_observer(observer: RetryAttemptObserver) {
+    let _ = TASK_RETRY_SLOT.try_with(|slot| {
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some(observer);
+        }
+    });
+}
+
+/// Spawns a provider stream worker task with its own isolated retry observer slot
+/// (inheriting any outer `with_retry_attempt_observer` callback).
+pub(crate) fn spawn_stream_task<F>(fut: F) -> tokio::task::JoinHandle<()>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let inherited = TASK_RETRY_SLOT
+        .try_with(|slot| slot.lock().ok().and_then(|g| g.clone()))
+        .ok()
+        .flatten();
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(inherited));
+    tokio::spawn(async move {
+        TASK_RETRY_SLOT.scope(slot, fut).await;
+    })
+}
+
+fn notify_retry_observer(report: RetryAttemptReport<'_>) {
+    let obs = TASK_RETRY_SLOT
+        .try_with(|slot| slot.lock().ok().and_then(|g| g.clone()))
+        .ok()
+        .flatten();
+    if let Some(obs) = obs {
+        obs(report);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn send_with_retry(
     client: &reqwest::Client,
@@ -980,6 +1040,7 @@ pub async fn send_with_retry(
 ) -> Result<reqwest::Response, String> {
     let mut retries_remaining = max_retries;
     let max_delay = max_retry_delay_ms.unwrap_or(DEFAULT_MAX_RETRY_DELAY_MS);
+    let mut attempt_index: u32 = 0;
 
     loop {
         if cancel_token.is_some_and(|t| t.is_cancelled()) {
@@ -1011,6 +1072,16 @@ pub async fn send_with_retry(
             Ok(resp) => {
                 let status = resp.status().as_u16();
                 if resp.status().is_success() {
+                    if attempt_index > 0 {
+                        notify_retry_observer(RetryAttemptReport {
+                            url,
+                            attempt_index,
+                            http_status: Some(status),
+                            retry_delay_ms: None,
+                            will_retry: false,
+                            error_summary: None,
+                        });
+                    }
                     return Ok(resp);
                 }
 
@@ -1041,6 +1112,14 @@ pub async fn send_with_retry(
                 let formatted_err = format!("HTTP {status}: {err_detail}");
 
                 if retries_remaining == 0 || !is_retryable_status(status, should_retry.as_deref()) {
+                    notify_retry_observer(RetryAttemptReport {
+                        url,
+                        attempt_index,
+                        http_status: Some(status),
+                        retry_delay_ms: None,
+                        will_retry: false,
+                        error_summary: Some(&formatted_err),
+                    });
                     return Err(formatted_err);
                 }
 
@@ -1056,6 +1135,14 @@ pub async fn send_with_retry(
                 };
 
                 if max_delay > 0 && delay_ms > max_delay {
+                    notify_retry_observer(RetryAttemptReport {
+                        url,
+                        attempt_index,
+                        http_status: Some(status),
+                        retry_delay_ms: Some(delay_ms),
+                        will_retry: false,
+                        error_summary: Some(&formatted_err),
+                    });
                     return Err(format!(
                         "Server requested {}s retry delay (max: {}s). {}",
                         delay_ms.div_ceil(1000),
@@ -1063,6 +1150,16 @@ pub async fn send_with_retry(
                         formatted_err
                     ));
                 }
+
+                notify_retry_observer(RetryAttemptReport {
+                    url,
+                    attempt_index,
+                    http_status: Some(status),
+                    retry_delay_ms: Some(delay_ms),
+                    will_retry: true,
+                    error_summary: Some(&formatted_err),
+                });
+                attempt_index = attempt_index.saturating_add(1);
 
                 if let Some(token) = cancel_token {
                     tokio::select! {
@@ -1077,12 +1174,30 @@ pub async fn send_with_retry(
                 if cancel_token.is_some_and(|t| t.is_cancelled()) {
                     return Err("Request was aborted".to_owned());
                 }
+                let err_text = format!("Request error: {err}");
                 if retries_remaining == 0 {
-                    return Err(format!("Request error: {err}"));
+                    notify_retry_observer(RetryAttemptReport {
+                        url,
+                        attempt_index,
+                        http_status: None,
+                        retry_delay_ms: None,
+                        will_retry: false,
+                        error_summary: Some(&err_text),
+                    });
+                    return Err(err_text);
                 }
                 let retry_index = max_retries - retries_remaining;
                 retries_remaining -= 1;
                 let delay_ms = (500u64.saturating_mul(1u64 << retry_index.min(4))).min(8000);
+                notify_retry_observer(RetryAttemptReport {
+                    url,
+                    attempt_index,
+                    http_status: None,
+                    retry_delay_ms: Some(delay_ms),
+                    will_retry: true,
+                    error_summary: Some(&err_text),
+                });
+                attempt_index = attempt_index.saturating_add(1);
                 if let Some(token) = cancel_token {
                     tokio::select! {
                         _ = token.cancelled() => return Err("Request was aborted".to_owned()),

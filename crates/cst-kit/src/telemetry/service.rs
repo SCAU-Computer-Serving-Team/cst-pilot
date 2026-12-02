@@ -67,6 +67,7 @@ pub struct TelemetryService {
     wake: Arc<tokio::sync::Notify>,
     recovery: tokio::sync::Mutex<()>,
     last_hint: Mutex<Option<Instant>>,
+    collection_hub: Mutex<Option<Arc<cst_collect::CollectionHub>>>,
 }
 impl TelemetryService {
     /// Load a `TelemetryService` for `root` with the caller's explicit `options`.
@@ -136,6 +137,7 @@ impl TelemetryService {
             wake: Arc::default(),
             recovery: tokio::sync::Mutex::new(()),
             last_hint: Mutex::default(),
+            collection_hub: Mutex::default(),
         });
         let weak = Arc::downgrade(&service);
         let stop = service.stop.clone();
@@ -170,6 +172,9 @@ impl TelemetryService {
             }
         });
         Ok(Some(service))
+    }
+    pub fn set_collection_hub(&self, hub: Arc<cst_collect::CollectionHub>) {
+        *self.collection_hub.lock().expect("telemetry collection_hub") = Some(hub);
     }
     pub(crate) async fn backend(&self) -> Result<Arc<Backend>, String> {
         self.ready.clone().await
@@ -274,10 +279,34 @@ impl TelemetryService {
                 .pulse(beat_auth, &endpoints, false, force_heartbeat, token)
                 .await;
         });
+        let flush_started = std::time::Instant::now();
         backend
             .delivery
             .flush(auth, &self.config.endpoints, self.stop.child_token())
             .await;
+        if let Some(hub) = self
+            .collection_hub
+            .lock()
+            .expect("telemetry collection_hub")
+            .clone()
+        {
+            let elapsed_ms = flush_started.elapsed().as_millis() as u64;
+            let ep_count = self.config.endpoints.len();
+            cst_collect::emit_collected!(
+                &hub,
+                cst_collect::EventDomain::Lifecycle,
+                cst_collect::SeverityLevel::Debug,
+                "telemetry.flush_completed",
+                "遥测离线发件箱投递轮次结束" => |d| d
+                    .with_duration_ms(Some(elapsed_ms))
+                    .with_attributes(cst_collect::CollectedPayload::lifecycle(
+                        cst_collect::LifecycleAttributes {
+                            endpoint_hash: Some(format!("endpoints:{ep_count}")),
+                            ..Default::default()
+                        },
+                    ))
+            );
+        }
     }
     async fn recover(&self) -> Result<(), String> {
         let Ok(_guard) = self.recovery.try_lock() else {

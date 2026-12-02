@@ -1642,6 +1642,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "cst-collect",
  "cst-kit",
  "cst-os",
  "cst-search",
@@ -1706,6 +1707,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "cst-collect",
  "cst-os",
  "cst-updater",
  "csv",
@@ -1788,7 +1790,9 @@ dependencies = [
  "bytes",
  "chromiumoxide",
  "chrono",
+ "cst-collect",
  "cst-kit",
+ "cst-log",
  "cst-os",
  "cst-search",
  "ed25519-dalek",
@@ -1842,6 +1846,8 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
+ "cst-collect",
+ "cst-log",
  "cst-os",
  "ed25519-dalek",
  "regex",

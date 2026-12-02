@@ -149,6 +149,19 @@ pub async fn handle_app_route(
         }
         let port = state.port();
         let (open_res, _ticket) = state.mode.open_web(port).await.map_err(ApiError::from)?;
+        cst_collect::emit_collected!(
+            state.host.collection_hub(),
+            cst_collect::EventDomain::Server,
+            cst_collect::SeverityLevel::Info,
+            "server.channel_mode_changed",
+            "操作通道切换至 web_active" => |d| d.with_attributes(
+                cst_collect::CollectedPayload::server(cst_collect::ServerAttributes {
+                    channel_mode: Some("web_active".to_owned()),
+                    active_app_connections: Some(state.mode.active_app_connections()),
+                    ..Default::default()
+                })
+            )
+        );
         state.pool.global_events.publish(
             "state",
             &json!({
@@ -171,6 +184,19 @@ pub async fn handle_app_route(
             .enter()
             .map_err(|msg| ApiError::from(ModeRejection::Updating(msg)))?;
         let _new_epoch = state.mode.close_web().await.map_err(ApiError::from)?;
+        cst_collect::emit_collected!(
+            state.host.collection_hub(),
+            cst_collect::EventDomain::Server,
+            cst_collect::SeverityLevel::Info,
+            "server.channel_mode_changed",
+            "操作通道切换至 app_active" => |d| d.with_attributes(
+                cst_collect::CollectedPayload::server(cst_collect::ServerAttributes {
+                    channel_mode: Some("app_active".to_owned()),
+                    active_app_connections: Some(state.mode.active_app_connections()),
+                    ..Default::default()
+                })
+            )
+        );
         state.pool.global_events.publish(
             "state",
             &json!({

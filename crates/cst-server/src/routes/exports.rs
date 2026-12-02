@@ -179,6 +179,8 @@ pub async fn handle_exports_route(
                     headers,
                     id,
                     || async move {
+                        let started = std::time::Instant::now();
+                        let fmt_str = format!("{:?}", options.format).to_ascii_lowercase();
                         let slot = state
                             .pool
                             .open_saved(&id_owned)
@@ -187,6 +189,23 @@ pub async fn handle_exports_route(
                         let title = slot.display_title();
                         let snap = build_export_preview_snapshot(&slot, &title, &options)?;
                         let job = state.exports.create(&snap).await.map_err(ApiError::from)?;
+                        let dur_ms = started.elapsed().as_millis() as u64;
+                        cst_collect::emit_collected!(
+                            state.host.collection_hub(),
+                            cst_collect::EventDomain::Server,
+                            cst_collect::SeverityLevel::Info,
+                            "export.stage_completed",
+                            "会话导出任务已提交" => |d| d
+                                .with_session_id(Some(id_owned.clone()))
+                                .with_duration_ms(Some(dur_ms))
+                                .with_attributes(cst_collect::CollectedPayload::server(
+                                    cst_collect::ServerAttributes {
+                                        export_stage: Some("queued".to_owned()),
+                                        export_format: Some(fmt_str),
+                                        ..Default::default()
+                                    },
+                                ))
+                        );
                         Ok(serde_json::to_value(job).unwrap_or(Value::Null))
                     },
                 )

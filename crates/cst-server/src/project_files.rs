@@ -32,6 +32,10 @@ impl ProjectFileCache {
         let Ok(root) = policy.check_path(root) else {
             return Vec::new();
         };
+        let excluded_logs = resolve_logs_exclusion_prefixes(layout);
+        if is_under_excluded_logs(&root, &excluded_logs) {
+            return Vec::new();
+        }
         let root_str = root.to_string_lossy().into_owned();
         {
             let guard = self.inner.lock().expect("file cache lock");
@@ -43,7 +47,13 @@ impl ProjectFileCache {
                 drop(guard);
                 return files
                     .into_iter()
-                    .filter(|file| policy.check_path(root.join(file)).is_ok())
+                    .filter(|file| {
+                        let candidate = root.join(file);
+                        !is_under_excluded_logs(&candidate, &excluded_logs)
+                            && policy
+                                .check_path(&candidate)
+                                .is_ok_and(|verified| !is_under_excluded_logs(&verified, &excluded_logs))
+                    })
                     .collect();
             }
         }
@@ -62,7 +72,7 @@ impl ProjectFileCache {
         .collect();
 
         let mut files = Vec::new();
-        Self::walk(&root, "", 0, &skip, &policy, &mut files);
+        Self::walk(&root, "", 0, &skip, &excluded_logs, &policy, &mut files);
         files.sort();
 
         *self.inner.lock().expect("file cache lock") = Some(CachedFiles {
@@ -78,6 +88,7 @@ impl ProjectFileCache {
         prefix: &str,
         depth: usize,
         skip: &HashSet<&'static str>,
+        excluded_logs: &[String],
         policy: &PathGuardSession,
         files: &mut Vec<String>,
     ) {
@@ -95,30 +106,74 @@ impl ProjectFileCache {
             if name.starts_with('.') {
                 continue;
             }
+            let entry_path = entry.path();
+            if is_under_excluded_logs(&entry_path, excluded_logs) {
+                continue;
+            }
             let Ok(ft) = entry.file_type() else {
                 continue;
             };
             if ft.is_dir() {
                 if !skip.contains(name.as_str())
-                    && let Ok(verified) = policy.check_path(entry.path())
+                    && let Ok(verified) = policy.check_path(&entry_path)
+                    && !is_under_excluded_logs(&verified, excluded_logs)
                 {
                     Self::walk(
                         &verified,
                         &format!("{prefix}{name}/"),
                         depth + 1,
                         skip,
+                        excluded_logs,
                         policy,
                         files,
                     );
                 }
             } else if ft.is_file() {
                 let rel = format!("{prefix}{name}");
-                if policy.check_path(entry.path()).is_ok() {
+                if policy
+                    .check_path(&entry_path)
+                    .is_ok_and(|verified| !is_under_excluded_logs(&verified, excluded_logs))
+                {
                     files.push(rel);
                 }
             }
         }
     }
+}
+
+fn normalize_path_key(path: &Path) -> String {
+    let cleaned = cst_os::strip_windows_verbatim_prefix(path);
+    let unified = cleaned.to_string_lossy().replace('\\', "/");
+    let trimmed = unified.trim_end_matches('/');
+    if cfg!(windows) {
+        trimmed.to_lowercase()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn resolve_logs_exclusion_prefixes(layout: &KitLayout) -> Vec<String> {
+    let mut out = Vec::with_capacity(2);
+    let raw_logs = layout.logs_dir();
+    out.push(normalize_path_key(&raw_logs));
+    if let Ok(canon) = raw_logs.canonicalize() {
+        let k = normalize_path_key(&canon);
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+fn is_under_excluded_logs(candidate: &Path, excluded_prefixes: &[String]) -> bool {
+    let key = normalize_path_key(candidate);
+    excluded_prefixes.iter().any(|prefix| {
+        !prefix.is_empty()
+            && (key == *prefix
+                || (key.len() > prefix.len()
+                    && key.starts_with(prefix)
+                    && key.as_bytes()[prefix.len()] == b'/'))
+    })
 }
 
 #[cfg(test)]
@@ -155,11 +210,25 @@ mod tests {
                 fs::write(config.join(name), "{}").unwrap();
             }
             fs::write(state.join("server.json"), "{}").unwrap();
+            let daily_logs = layout.daily_logs_dir("2026-12-02");
+            fs::create_dir_all(&daily_logs).unwrap();
+            let slice_file = daily_logs.join("server-1234.0.jsonl");
+            fs::write(&slice_file, "{\"level\":\"info\"}\n").unwrap();
+
             let cache = ProjectFileCache::new();
             assert!(cache.list(&layout, &state).is_empty());
+            assert!(cache.list(&layout, &layout.logs_dir()).is_empty());
+            assert!(cache.list(&layout, &daily_logs).is_empty());
             assert_eq!(cache.list(&layout, &config), ["tui.json"]);
             assert_eq!(cache.list(&layout, layout.data_dir()), ["config/tui.json"]);
             assert_eq!(cache.list(&layout, &project), ["auth.json"]);
+            assert!(
+                PathGuard::from_layout(layout.clone())
+                    .session()
+                    .open_file(&slice_file)
+                    .is_ok(),
+                "PathGuard must keep log slices readable as ordinary files"
+            );
         }
     }
 }

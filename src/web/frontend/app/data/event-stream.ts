@@ -4,6 +4,7 @@ import {
 	type WorkerIncomingMessage,
 	type WorkerOutgoingMessage,
 } from "./event-stream-worker";
+import { reportWebLog } from "./web-log.ts";
 
 export type GlobalEventName = "open" | "state" | "reset" | "error";
 export type GlobalEventHandler = (name: GlobalEventName, event: MessageEvent | undefined) => void;
@@ -42,7 +43,12 @@ class PageEventStreamClient {
 				this.transportSend = (msg) => port.postMessage(msg);
 				return;
 			} catch {
-				/* 回退到当前标签页内的聚合协调器。 */
+				reportWebLog({
+					level: "warn",
+					eventName: "web.worker_state",
+					message: "SharedWorker 启动失败，已回退至标签页内聚合协调器",
+					attributes: { workerState: "fallback_tab_coordinator", workerShardCount: 1 },
+				});
 			}
 		}
 

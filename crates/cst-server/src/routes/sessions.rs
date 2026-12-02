@@ -1140,6 +1140,20 @@ pub async fn handle_sessions_route(
             })
             .await?;
 
+        cst_collect::emit_collected!(
+            state.host.collection_hub(),
+            cst_collect::EventDomain::Server,
+            cst_collect::SeverityLevel::Info,
+            "inbox.state_changed",
+            format!("会话收件箱接收消息：{:?}", item.status) => |d| d
+                .with_session_id(Some(id.to_owned()))
+                .with_attributes(cst_collect::CollectedPayload::server(
+                    cst_collect::ServerAttributes {
+                        inbox_status: Some(format!("{:?}", item.status).to_ascii_lowercase()),
+                        ..Default::default()
+                    },
+                ))
+        );
         state.pool.global_events.publish(
             "state",
             &json!({

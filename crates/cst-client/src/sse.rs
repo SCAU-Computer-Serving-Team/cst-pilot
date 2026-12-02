@@ -383,6 +383,7 @@ pub async fn run_keepalive_sse_loop(
 ) {
     let mut last_event_id: Option<String> = None;
     let mut backoff_ms = 120u64;
+    let mut reconnect_attempt = 0u32;
 
     while !stop.is_cancelled() {
         let open_res = tokio::select! {
@@ -393,11 +394,45 @@ pub async fn run_keepalive_sse_loop(
 
         let resp = match open_res {
             Ok(resp) => {
+                if let Some(hub) = http.collection_hub() {
+                    cst_collect::emit_collected!(
+                        hub,
+                        cst_collect::EventDomain::Client,
+                        cst_collect::SeverityLevel::Info,
+                        "client.sse_state",
+                        "软件端保活 SSE 已连接" => |d| d.with_attributes(
+                            cst_collect::CollectedPayload::client(cst_collect::ClientAttributes {
+                                sse_stream: Some("app".to_owned()),
+                                connection_state: Some("connected".to_owned()),
+                                reconnect_attempt: Some(reconnect_attempt),
+                                ..Default::default()
+                            })
+                        )
+                    );
+                }
                 backoff_ms = 120;
+                reconnect_attempt = 0;
                 let _ = tx.send(KeepaliveSignal::Connected);
                 resp
             }
             Err(_) => {
+                reconnect_attempt = reconnect_attempt.saturating_add(1);
+                if let Some(hub) = http.collection_hub() {
+                    cst_collect::emit_collected!(
+                        hub,
+                        cst_collect::EventDomain::Client,
+                        cst_collect::SeverityLevel::Warn,
+                        "client.sse_state",
+                        "软件端保活 SSE 建连失败，等待重连" => |d| d.with_attributes(
+                            cst_collect::CollectedPayload::client(cst_collect::ClientAttributes {
+                                sse_stream: Some("app".to_owned()),
+                                connection_state: Some("reconnecting".to_owned()),
+                                reconnect_attempt: Some(reconnect_attempt),
+                                ..Default::default()
+                            })
+                        )
+                    );
+                }
                 let _ = tx.send(KeepaliveSignal::Disconnected);
                 tokio::select! {
                     biased;
@@ -468,6 +503,7 @@ pub async fn run_multiplex_sse_loop(
 ) {
     let mut last_cursor = initial_cursor;
     let mut backoff_ms = 150u64;
+    let mut reconnect_attempt = 0u32;
     let path = format!("/api/events/stream?clientId={client_id}");
 
     while !mode_cancel.is_cancelled() {
@@ -479,10 +515,44 @@ pub async fn run_multiplex_sse_loop(
 
         let resp = match open_res {
             Ok(resp) => {
+                if let Some(hub) = http.collection_hub() {
+                    cst_collect::emit_collected!(
+                        hub,
+                        cst_collect::EventDomain::Client,
+                        cst_collect::SeverityLevel::Info,
+                        "client.sse_state",
+                        "多路复用会话 SSE 已连接" => |d| d.with_attributes(
+                            cst_collect::CollectedPayload::client(cst_collect::ClientAttributes {
+                                sse_stream: Some("session".to_owned()),
+                                connection_state: Some("connected".to_owned()),
+                                reconnect_attempt: Some(reconnect_attempt),
+                                ..Default::default()
+                            })
+                        )
+                    );
+                }
                 backoff_ms = 150;
+                reconnect_attempt = 0;
                 resp
             }
             Err(_) => {
+                reconnect_attempt = reconnect_attempt.saturating_add(1);
+                if let Some(hub) = http.collection_hub() {
+                    cst_collect::emit_collected!(
+                        hub,
+                        cst_collect::EventDomain::Client,
+                        cst_collect::SeverityLevel::Warn,
+                        "client.sse_state",
+                        "多路复用会话 SSE 断流重连中" => |d| d.with_attributes(
+                            cst_collect::CollectedPayload::client(cst_collect::ClientAttributes {
+                                sse_stream: Some("session".to_owned()),
+                                connection_state: Some("reconnecting".to_owned()),
+                                reconnect_attempt: Some(reconnect_attempt),
+                                ..Default::default()
+                            })
+                        )
+                    );
+                }
                 tx.send(
                     MultiplexEnvelope {
                         mux_generation,

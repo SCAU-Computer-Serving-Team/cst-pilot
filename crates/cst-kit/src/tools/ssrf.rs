@@ -142,6 +142,7 @@ pub struct SafeHttpClient {
     policy: NetworkPolicy,
     resolver: Arc<dyn DnsResolver>,
     connector: Arc<dyn Connector>,
+    hub: Option<Arc<cst_collect::CollectionHub>>,
 }
 
 impl SafeHttpClient {
@@ -150,6 +151,7 @@ impl SafeHttpClient {
             policy,
             resolver: Arc::new(SystemDns),
             connector: Arc::new(ReqwestConnector),
+            hub: None,
         }
     }
 
@@ -158,11 +160,45 @@ impl SafeHttpClient {
             policy,
             resolver,
             connector: Arc::new(ReqwestConnector),
+            hub: None,
         }
     }
 
+    pub fn with_collection_hub(mut self, hub: Option<Arc<cst_collect::CollectionHub>>) -> Self {
+        self.hub = hub;
+        self
+    }
+
+    fn emit_ssrf_blocked(&self, raw_target: &str, reason: &str) {
+        let Some(hub) = &self.hub else {
+            return;
+        };
+        let sanitized = cst_collect::sanitize_url_or_path(raw_target);
+        let host = Url::parse(&sanitized)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or(sanitized);
+        cst_collect::emit_collected!(
+            hub,
+            cst_collect::EventDomain::Tool,
+            cst_collect::SeverityLevel::Error,
+            "tool.ssrf_blocked",
+            reason => |d| d
+                .with_attributes(cst_collect::CollectedPayload::tool(cst_collect::ToolAttributes {
+                    tool_name: "web_access".to_owned(),
+                    guard_policy: Some("ssrf".to_owned()),
+                    blocked_host: Some(host),
+                    ..Default::default()
+                }))
+                .with_error(cst_collect::ErrorDetail::new("ssrf_blocked", reason))
+        );
+    }
+
     pub async fn resolve_target(&self, value: &str) -> Result<(Url, Vec<SocketAddr>), String> {
-        let url = self.policy.validate_url(value)?;
+        let url = self
+            .policy
+            .validate_url(value)
+            .inspect_err(|reason| self.emit_ssrf_blocked(value, reason))?;
         let port = url.port_or_known_default().ok_or("URL 缺少端口。")?;
         let addresses = match url.host().ok_or("URL 缺少主机。")? {
             Host::Ipv4(ip) => vec![SocketAddr::new(ip.into(), port)],
@@ -195,7 +231,9 @@ impl SafeHttpClient {
         }
         // Mixed public/private answers are rejected as a whole.
         for address in &addresses {
-            self.policy.validate_ip(address.ip())?;
+            self.policy
+                .validate_ip(address.ip())
+                .inspect_err(|reason| self.emit_ssrf_blocked(value, reason))?;
         }
         Ok((url, addresses))
     }

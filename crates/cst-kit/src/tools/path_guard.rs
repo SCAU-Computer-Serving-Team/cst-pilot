@@ -114,6 +114,7 @@ pub(crate) fn should_reject_windows_open_attrs(attrs: u32, reparse_tag: Option<u
 #[derive(Clone)]
 pub struct PathGuard {
     layout: KitLayout,
+    hub: Option<Arc<cst_collect::CollectionHub>>,
 }
 
 /// Single-operation security baseline created per call and dropped immediately after.
@@ -132,6 +133,7 @@ struct SessionInner {
     secret_paths: [PathBuf; 5],
     secret_keys: Vec<String>,
     secret_identities: Vec<FileIdentity>,
+    hub: Option<Arc<cst_collect::CollectionHub>>,
     /// Canonical ancestor directories already verified not to match `state_identity`
     /// during this single operation. Dropped with the session; never persists across calls.
     verified_non_state_dirs: RwLock<HashSet<String>>,
@@ -142,11 +144,16 @@ struct SessionInner {
 impl PathGuard {
     pub fn new(root: impl AsRef<Path>) -> Result<Self, String> {
         let layout = KitLayout::new(root)?;
-        Ok(Self { layout })
+        Ok(Self { layout, hub: None })
     }
 
     pub fn from_layout(layout: KitLayout) -> Self {
-        Self { layout }
+        Self { layout, hub: None }
+    }
+
+    pub fn with_collection_hub(mut self, hub: Arc<cst_collect::CollectionHub>) -> Self {
+        self.hub = Some(hub);
+        self
     }
 
     fn secret_paths(&self) -> [PathBuf; 5] {
@@ -196,6 +203,7 @@ impl PathGuard {
                 secret_paths,
                 secret_keys,
                 secret_identities,
+                hub: self.hub.clone(),
                 verified_non_state_dirs: RwLock::new(HashSet::new()),
                 #[cfg(test)]
                 checks: AtomicUsize::new(0),
@@ -599,9 +607,15 @@ impl PathGuardSession {
     pub fn check_path(&self, path: impl AsRef<Path>) -> Result<PathBuf, String> {
         self.record_check();
         let path = path.as_ref();
-        self.verify_requested(path)?;
+        if let Err(err) = self.verify_requested(path) {
+            self.emit_rejection(path, "protected_path", &err);
+            return Err(err);
+        }
         let (resolved, meta) = inspect_path(path).map_err(|_| "目标路径无法读取。")?;
-        self.verify_resolved(&resolved, meta)?;
+        if let Err(err) = self.verify_resolved(&resolved, meta) {
+            self.emit_rejection(path, "resolved_identity", &err);
+            return Err(err);
+        }
         Ok(resolved)
     }
 
@@ -609,17 +623,47 @@ impl PathGuardSession {
     pub fn open_file(&self, path: impl AsRef<Path>) -> Result<(File, u64), String> {
         self.record_check();
         let path = path.as_ref();
-        self.verify_requested(path)?;
+        if let Err(err) = self.verify_requested(path) {
+            self.emit_rejection(path, "protected_path", &err);
+            return Err(err);
+        }
         let file = open_read_handle(path).map_err(|err| classify_open_file_error(path, &err))?;
-        let (resolved, meta) = inspect_opened_file(&file, path).map_err(|_| denied())?;
+        let (resolved, meta) = inspect_opened_file(&file, path).map_err(|_| {
+            let err = denied();
+            self.emit_rejection(path, "inspect_opened_handle", &err);
+            err
+        })?;
         if meta.unhydrated {
             return Err("目标文件无法打开。".into());
         }
         if !meta.is_file {
             return Err("目标路径不是普通文件。".into());
         }
-        self.verify_resolved(&resolved, meta)?;
+        if let Err(err) = self.verify_resolved(&resolved, meta) {
+            self.emit_rejection(path, "resolved_identity", &err);
+            return Err(err);
+        }
         Ok((file, meta.file_size))
+    }
+
+    fn emit_rejection(&self, path: &Path, policy: &str, message: &str) {
+        let Some(hub) = &self.inner.hub else {
+            return;
+        };
+        cst_collect::emit_collected!(
+            hub,
+            cst_collect::EventDomain::Tool,
+            cst_collect::SeverityLevel::Warn,
+            "tool.guard_rejected",
+            message => |d| d
+                .with_attributes(cst_collect::CollectedPayload::tool(cst_collect::ToolAttributes {
+                    tool_name: "path_guard".to_owned(),
+                    guard_policy: Some(policy.to_owned()),
+                    rejected_path: Some(path.to_string_lossy().into_owned()),
+                    ..Default::default()
+                }))
+                .with_error(cst_collect::ErrorDetail::new("path_guard_rejected", message))
+        );
     }
 
     pub(crate) fn verify_requested(&self, path: &Path) -> Result<(), String> {

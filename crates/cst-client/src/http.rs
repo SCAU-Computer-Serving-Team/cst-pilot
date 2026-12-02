@@ -23,6 +23,7 @@ pub struct AppHttpClient {
     host_header: String,
     app_token: Zeroizing<String>,
     client: reqwest::Client,
+    hub: Option< std::sync::Arc<cst_collect::CollectionHub> >,
 }
 
 impl std::fmt::Debug for AppHttpClient {
@@ -51,7 +52,72 @@ impl AppHttpClient {
             host_header: format!("127.0.0.1:{port}"),
             app_token: Zeroizing::new(app_token.into()),
             client,
+            hub: None,
         })
+    }
+
+    pub fn with_collection_hub(
+        mut self,
+        hub: std::sync::Arc<cst_collect::CollectionHub>,
+    ) -> Self {
+        self.hub = Some(hub);
+        self
+    }
+
+    pub fn collection_hub(&self) -> Option<&std::sync::Arc<cst_collect::CollectionHub>> {
+        self.hub.as_ref()
+    }
+
+    fn next_http_request_id() -> String {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!("app_{:x}_{n:x}", std::process::id())
+    }
+
+    fn emit_http_roundtrip(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        req_id: &str,
+        status: Option<u16>,
+        duration_ms: u64,
+        err_msg: Option<&str>,
+    ) {
+        let Some(hub) = &self.hub else {
+            return;
+        };
+        let sanitized = cst_collect::sanitize_url_or_path(path_and_query);
+        let lvl = if err_msg.is_some() || status.is_some_and(|s| s >= 500) {
+            cst_collect::SeverityLevel::Error
+        } else if status.is_some_and(|s| !(200..300).contains(&s)) {
+            cst_collect::SeverityLevel::Warn
+        } else {
+            cst_collect::SeverityLevel::Debug
+        };
+        cst_collect::emit_collected!(
+            hub,
+            cst_collect::EventDomain::Client,
+            lvl,
+            "client.http_completed",
+            format!("{method} {sanitized}") => |d| {
+                let mut draft = d
+                    .with_http_request_id(Some(req_id.to_owned()))
+                    .with_duration_ms(Some(duration_ms))
+                    .with_attributes(cst_collect::CollectedPayload::client(
+                        cst_collect::ClientAttributes {
+                            server_port: Some(self.port),
+                            http_method: Some(method.to_owned()),
+                            route_path: Some(sanitized),
+                            http_status: status,
+                            ..Default::default()
+                        },
+                    ));
+                if let Some(msg) = err_msg {
+                    draft = draft.with_error(cst_collect::ErrorDetail::new("client_http_error", msg));
+                }
+                draft
+            }
+        );
     }
 
     pub fn port(&self) -> u16 {
@@ -115,6 +181,9 @@ impl AppHttpClient {
         idempotency_key: Option<&str>,
         timeout: Option<Duration>,
     ) -> Result<Value, ClientError> {
+        let started = std::time::Instant::now();
+        let req_id = Self::next_http_request_id();
+        let method_str = method.as_str().to_owned();
         let url = self.loopback_url(path_and_query)?;
         let is_read = method == Method::GET || method == Method::HEAD;
         let mut req = self
@@ -122,6 +191,7 @@ impl AppHttpClient {
             .request(method, url)
             .header("Host", &self.host_header)
             .header("X-CST-Client", "app")
+            .header("X-CST-Request-Id", &req_id)
             .header("Authorization", self.auth_header_value());
 
         if let Some(dur) = timeout {
@@ -140,20 +210,47 @@ impl AppHttpClient {
                 .body(body.unwrap_or_else(|| reqwest::Body::from("{}")));
         }
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| ClientError::Disconnected(format!("无法连接本机后台服务：{e}")))?;
+        let resp = req.send().await.map_err(|e| {
+            let msg = format!("无法连接本机后台服务：{e}");
+            self.emit_http_roundtrip(
+                &method_str,
+                path_and_query,
+                &req_id,
+                None,
+                started.elapsed().as_millis() as u64,
+                Some(&msg),
+            );
+            ClientError::Disconnected(msg)
+        })?;
         let status = resp.status().as_u16();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| ClientError::Disconnected(format!("读取本机后台服务响应中断：{e}")))?;
+        let bytes = resp.bytes().await.map_err(|e| {
+            let msg = format!("读取本机后台服务响应中断：{e}");
+            self.emit_http_roundtrip(
+                &method_str,
+                path_and_query,
+                &req_id,
+                Some(status),
+                started.elapsed().as_millis() as u64,
+                Some(&msg),
+            );
+            ClientError::Disconnected(msg)
+        })?;
         let parsed: Option<Value> = serde_json::from_slice(&bytes).ok();
+        let dur_ms = started.elapsed().as_millis() as u64;
 
         if !(200..300).contains(&status) {
-            return Err(ClientError::from_http_response(status, parsed.as_ref()));
+            let err = ClientError::from_http_response(status, parsed.as_ref());
+            self.emit_http_roundtrip(
+                &method_str,
+                path_and_query,
+                &req_id,
+                Some(status),
+                dur_ms,
+                Some(&err.to_string()),
+            );
+            return Err(err);
         }
+        self.emit_http_roundtrip(&method_str, path_and_query, &req_id, Some(status), dur_ms, None);
         Ok(parsed.unwrap_or(Value::Null))
     }
 
@@ -162,27 +259,57 @@ impl AppHttpClient {
         path_and_query: &str,
         timeout: Option<Duration>,
     ) -> Result<Vec<u8>, ClientError> {
+        let started = std::time::Instant::now();
+        let req_id = Self::next_http_request_id();
         let url = self.loopback_url(path_and_query)?;
         let req = self
             .client
             .get(url)
             .header("Host", &self.host_header)
             .header("X-CST-Client", "app")
+            .header("X-CST-Request-Id", &req_id)
             .header("Authorization", self.auth_header_value())
             .timeout(timeout.unwrap_or(Duration::from_secs(15)));
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| ClientError::Disconnected(format!("无法连接本机后台服务：{e}")))?;
+        let resp = req.send().await.map_err(|e| {
+            let msg = format!("无法连接本机后台服务：{e}");
+            self.emit_http_roundtrip(
+                "GET",
+                path_and_query,
+                &req_id,
+                None,
+                started.elapsed().as_millis() as u64,
+                Some(&msg),
+            );
+            ClientError::Disconnected(msg)
+        })?;
         let status = resp.status().as_u16();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| ClientError::Disconnected(format!("读取本机后台服务响应中断：{e}")))?;
+        let bytes = resp.bytes().await.map_err(|e| {
+            let msg = format!("读取本机后台服务响应中断：{e}");
+            self.emit_http_roundtrip(
+                "GET",
+                path_and_query,
+                &req_id,
+                Some(status),
+                started.elapsed().as_millis() as u64,
+                Some(&msg),
+            );
+            ClientError::Disconnected(msg)
+        })?;
+        let dur_ms = started.elapsed().as_millis() as u64;
         if !(200..300).contains(&status) {
             let parsed: Option<Value> = serde_json::from_slice(&bytes).ok();
-            return Err(ClientError::from_http_response(status, parsed.as_ref()));
+            let err = ClientError::from_http_response(status, parsed.as_ref());
+            self.emit_http_roundtrip(
+                "GET",
+                path_and_query,
+                &req_id,
+                Some(status),
+                dur_ms,
+                Some(&err.to_string()),
+            );
+            return Err(err);
         }
+        self.emit_http_roundtrip("GET", path_and_query, &req_id, Some(status), dur_ms, None);
         Ok(bytes.to_vec())
     }
 
@@ -191,27 +318,49 @@ impl AppHttpClient {
         path_and_query: &str,
         last_event_id: Option<&str>,
     ) -> Result<Response, ClientError> {
+        let started = std::time::Instant::now();
+        let req_id = Self::next_http_request_id();
         let url = self.loopback_url(path_and_query)?;
         let mut req = self
             .client
             .get(url)
             .header("Host", &self.host_header)
             .header("X-CST-Client", "app")
+            .header("X-CST-Request-Id", &req_id)
             .header("Accept", "text/event-stream")
             .header("Authorization", self.auth_header_value());
         if let Some(id) = last_event_id.filter(|s| !s.is_empty()) {
             req = req.header("Last-Event-ID", id);
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| ClientError::Disconnected(format!("建立事件流连接失败：{e}")))?;
+        let resp = req.send().await.map_err(|e| {
+            let msg = format!("建立事件流连接失败：{e}");
+            self.emit_http_roundtrip(
+                "GET",
+                path_and_query,
+                &req_id,
+                None,
+                started.elapsed().as_millis() as u64,
+                Some(&msg),
+            );
+            ClientError::Disconnected(msg)
+        })?;
         let status = resp.status().as_u16();
+        let dur_ms = started.elapsed().as_millis() as u64;
         if !(200..300).contains(&status) {
             let bytes = resp.bytes().await.unwrap_or_default();
             let parsed: Option<Value> = serde_json::from_slice(&bytes).ok();
-            return Err(ClientError::from_http_response(status, parsed.as_ref()));
+            let err = ClientError::from_http_response(status, parsed.as_ref());
+            self.emit_http_roundtrip(
+                "GET",
+                path_and_query,
+                &req_id,
+                Some(status),
+                dur_ms,
+                Some(&err.to_string()),
+            );
+            return Err(err);
         }
+        self.emit_http_roundtrip("GET", path_and_query, &req_id, Some(status), dur_ms, None);
         Ok(resp)
     }
 

@@ -16,6 +16,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::{AuthRuntime, Channel, oa::OaClient};
+use crate::collect_bridge::{ObservingBitLockerHost, SessionCollectBridge};
 use crate::telemetry::{TelemetryBinding, TelemetryOptions, TelemetryService, billing::OaBilling};
 use crate::tools::{fff, path_guard::PathGuard, read as read_tool, web_access::WebAccess};
 use crate::update::activity::ActivityGate;
@@ -45,6 +46,7 @@ pub const SKILL_NAMES: &[&str] = cst_updater::layout::REQUIRED_SKILL_NAMES;
 /// `ActivityGate` and per-root write serialization locks, while distinct kit roots stay isolated.
 pub(crate) struct KitRootState {
     pub(crate) gate: Arc<ActivityGate>,
+    pub(crate) collection_hub: Arc<cst_collect::CollectionHub>,
     pub(crate) auth_writes: Arc<tokio::sync::Mutex<()>>,
     pub(crate) runbook_writes: Arc<tokio::sync::Mutex<()>>,
     pub(crate) telemetry_file_lock: Arc<tokio::sync::Mutex<()>>,
@@ -53,6 +55,7 @@ pub(crate) struct KitRootState {
 
 struct WeakRootState {
     gate: Weak<ActivityGate>,
+    collection_hub: Weak<cst_collect::CollectionHub>,
     auth_writes: Weak<tokio::sync::Mutex<()>>,
     runbook_writes: Weak<tokio::sync::Mutex<()>>,
     telemetry_file_lock: Weak<tokio::sync::Mutex<()>>,
@@ -62,6 +65,7 @@ struct WeakRootState {
 impl WeakRootState {
     fn is_alive(&self) -> bool {
         self.gate.strong_count() > 0
+            || self.collection_hub.strong_count() > 0
             || self.auth_writes.strong_count() > 0
             || self.runbook_writes.strong_count() > 0
             || self.telemetry_file_lock.strong_count() > 0
@@ -80,6 +84,7 @@ pub(crate) fn root_state_for(root: &Path) -> Result<Arc<KitRootState>, String> {
     roots.retain(|_, weak| weak.is_alive());
     let entry = roots.entry(key).or_insert_with(|| WeakRootState {
         gate: Weak::new(),
+        collection_hub: Weak::new(),
         auth_writes: Weak::new(),
         runbook_writes: Weak::new(),
         telemetry_file_lock: Weak::new(),
@@ -88,6 +93,12 @@ pub(crate) fn root_state_for(root: &Path) -> Result<Arc<KitRootState>, String> {
     let gate = entry.gate.upgrade().unwrap_or_else(|| {
         let created = ActivityGate::new();
         entry.gate = Arc::downgrade(&created);
+        created
+    });
+    let collection_hub = entry.collection_hub.upgrade().unwrap_or_else(|| {
+        let created =
+            cst_collect::CollectionHub::with_default_identity(cst_collect::ProcessRole::Server);
+        entry.collection_hub = Arc::downgrade(&created);
         created
     });
     let auth_writes = entry.auth_writes.upgrade().unwrap_or_else(|| {
@@ -112,6 +123,7 @@ pub(crate) fn root_state_for(root: &Path) -> Result<Arc<KitRootState>, String> {
     });
     Ok(Arc::new(KitRootState {
         gate,
+        collection_hub,
         auth_writes,
         runbook_writes,
         telemetry_file_lock,
@@ -132,6 +144,7 @@ pub struct Kit {
     layout: KitLayout,
     guard: PathGuard,
     root_state: Arc<KitRootState>,
+    collection_hub: Arc<cst_collect::CollectionHub>,
 }
 
 pub(crate) fn open_data_storage(
@@ -157,13 +170,26 @@ pub(crate) fn open_data_storage(
 impl Kit {
     pub fn new(root: impl AsRef<Path>) -> Result<Self, String> {
         let layout = KitLayout::new(root.as_ref())?;
-        let guard = PathGuard::from_layout(layout.clone());
         let root_state = root_state_for(layout.root())?;
+        let collection_hub = root_state.collection_hub.clone();
+        let guard =
+            PathGuard::from_layout(layout.clone()).with_collection_hub(collection_hub.clone());
         Ok(Self {
             layout,
             guard,
             root_state,
+            collection_hub,
         })
+    }
+
+    pub fn with_collection_hub(mut self, hub: Arc<cst_collect::CollectionHub>) -> Self {
+        self.guard = PathGuard::from_layout(self.layout.clone()).with_collection_hub(hub.clone());
+        self.collection_hub = hub;
+        self
+    }
+
+    pub fn collection_hub(&self) -> &Arc<cst_collect::CollectionHub> {
+        &self.collection_hub
     }
 
     pub fn layout(&self) -> &KitLayout {
@@ -259,6 +285,18 @@ impl Kit {
             }
             if let Some(bytes) = app_storage.read_limited(&source, 8 * 1024 * 1024)? {
                 let _ = data_storage.atomic(&target, &bytes, false, &cancel);
+                cst_collect::emit_collected!(
+                    &self.collection_hub,
+                    cst_collect::EventDomain::Lifecycle,
+                    cst_collect::SeverityLevel::Info,
+                    "lifecycle.config_loaded",
+                    format!("初始化默认配置 {name}") => |d| d.with_attributes(
+                        cst_collect::CollectedPayload::lifecycle(cst_collect::LifecycleAttributes {
+                            config_file: Some(name.to_owned()),
+                            ..Default::default()
+                        })
+                    )
+                );
             }
         }
         Ok(())
@@ -272,7 +310,7 @@ impl Kit {
     ) -> Result<CreateAgentSessionOptions, String> {
         crate::update::service::startup_check(self.root())?;
         self.ensure_default_configs()?;
-        self.session_options_with_auth(options, None, None, None, None, None, None)
+        self.session_options_with_auth(options, None, None, None, None, None, None, None)
     }
 
     /// Validate local assembly during an updater-owned transaction without constructing all tools.
@@ -293,6 +331,7 @@ impl Kit {
         auth: Option<AuthHooks>,
         auth_runtime: Option<AuthRuntime>,
         telemetry: Option<Arc<TelemetryBinding>>,
+        collect_bridge: Option<Arc<SessionCollectBridge>>,
         updates: Option<Arc<UpdateService>>,
         bitlocker_executor: Option<crate::bitlocker::core::Executor>,
         bitlocker_host: Option<Arc<dyn crate::bitlocker::BitLockerHostChannel>>,
@@ -312,17 +351,21 @@ impl Kit {
             Arc::new(KitSettingsStorage(
                 FileSettingsStorage::with_lock_dir(&cwd, &config_dir, &locks_dir),
                 self.activity_gate().clone(),
+                self.collection_hub.clone(),
             )),
             false,
         );
+        let observed_bitlocker_host = bitlocker_host
+            .map(|h| ObservingBitLockerHost::wrap(h, self.collection_hub.clone()));
         let mut extension = CstPilotExtension::new_with_bitlocker_and_auth(
             self,
             bitlocker_executor,
-            bitlocker_host,
+            observed_bitlocker_host,
             auth_runtime,
         )?;
         extension.auth = auth;
         extension.telemetry = telemetry;
+        extension.collect_bridge = collect_bridge;
         let update_command = updates.is_some();
         extension.updates = updates;
         let active = extension.tool_names();
@@ -333,6 +376,19 @@ impl Kit {
             skill_paths.push(self.resource(&format!("skills/{name}/SKILL.md"))?);
         }
         let prompt = self.resource("prompts/APPEND_SYSTEM.md")?;
+        cst_collect::emit_collected!(
+            &self.collection_hub,
+            cst_collect::EventDomain::Lifecycle,
+            cst_collect::SeverityLevel::Debug,
+            "lifecycle.resource_loaded",
+            "完成内置技能与系统提示词装配" => |d| d.with_attributes(
+                cst_collect::CollectedPayload::lifecycle(cst_collect::LifecycleAttributes {
+                    resource_kind: Some("skills_and_prompt".to_owned()),
+                    resource_count: Some(skill_paths.len() + 1),
+                    ..Default::default()
+                })
+            )
+        );
         let resources = DefaultResourceLoader::new(DefaultResourceLoaderOptions {
             cwd: cwd.clone(),
             agent_dir: config_dir.clone(),
@@ -413,6 +469,7 @@ impl Kit {
         if auth.files.path("") != self.config_dir() {
             return Err("会话与认证目录不一致。".into());
         }
+        let auth = auth.with_collection_hub(self.collection_hub.clone());
         let updates = UpdateService::new(
             self.root(),
             auth.catalog.client.host(),
@@ -426,6 +483,9 @@ impl Kit {
             telemetry_options,
         )
         .await?;
+        if let Some(ref ts) = telemetry_service {
+            ts.set_collection_hub(self.collection_hub.clone());
+        }
         let stop = CancellationToken::new();
         let wake = Arc::new(tokio::sync::Notify::new());
         let bitlocker_executor = crate::bitlocker::core::Executor::new(Arc::new(
@@ -467,6 +527,7 @@ impl Kit {
             stop: opened.stop,
             maintenance: task,
             telemetry: opened.telemetry,
+            _collect_bridge: opened.collect_bridge,
             unsubscribe: opened.unsubscribe,
             bitlocker_verification: opened.bitlocker_verification,
         })
@@ -496,6 +557,7 @@ struct OpenedSessionParts {
     bitlocker_verification: Option<Value>,
     stop: CancellationToken,
     telemetry: Option<Arc<TelemetryBinding>>,
+    collect_bridge: Option<Arc<SessionCollectBridge>>,
     unsubscribe: Option<Box<dyn FnOnce() + Send + Sync>>,
 }
 
@@ -529,6 +591,19 @@ async fn open_session_inner(
             _ => "web",
         });
     let telemetry = telemetry_service.map(|service| TelemetryBinding::new(service.clone(), source));
+    let session_cwd = hosted
+        .session
+        .cwd
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| kit.layout().display_root().to_string_lossy().into_owned());
+    let currency_map = crate::telemetry::config::load_currency_map(kit.root());
+    let collect_bridge = Some(SessionCollectBridge::new(
+        kit.collection_hub().clone(),
+        source,
+        session_cwd,
+        currency_map,
+    ));
     let session_options = kit.session_options_with_auth(
         hosted.session,
         Some(AuthHooks {
@@ -539,6 +614,7 @@ async fn open_session_inner(
         }),
         Some(auth.clone()),
         telemetry.clone(),
+        collect_bridge.clone(),
         Some(updates.clone()),
         Some(bitlocker_executor.clone()),
         hosted.bitlocker_host,
@@ -560,15 +636,36 @@ async fn open_session_inner(
                 )
             })
             .map_err(|_| "BitLocker 中断复查记录无法保存。")?;
+        cst_collect::emit_collected!(
+            kit.collection_hub(),
+            cst_collect::EventDomain::Session,
+            cst_collect::SeverityLevel::Warn,
+            "session.startup_reconciled",
+            "完成启动时未决 BitLocker 状态复查" => |d| d
+                .with_session_id(Some(created.session.session_id()))
+                .with_attributes(cst_collect::CollectedPayload::session(
+                    cst_collect::SessionAttributes {
+                        channel: Some(source.to_owned()),
+                        reconciled_target: Some("bitlocker".to_owned()),
+                        ..Default::default()
+                    },
+                ))
+        );
     }
-    let unsubscribe = telemetry.as_ref().map(|binding| {
-        let binding = Arc::downgrade(binding);
-        created.session.subscribe(Arc::new(move |event| {
-            if let Some(binding) = binding.upgrade() {
-                binding.on_session_event(event);
-            }
-        }))
-    });
+    let telemetry_weak = telemetry.as_ref().map(Arc::downgrade);
+    let collect_weak = collect_bridge.as_ref().map(Arc::downgrade);
+    let unsubscribe = Some(created.session.subscribe(Arc::new(move |event| {
+        if let Some(weak_c) = &collect_weak
+            && let Some(cb) = weak_c.upgrade()
+        {
+            cb.on_session_event(event.clone());
+        }
+        if let Some(weak_t) = &telemetry_weak
+            && let Some(tb) = weak_t.upgrade()
+        {
+            tb.on_session_event(event);
+        }
+    })));
     let session_auth = auth.clone().with_runtime(created.model_runtime.clone());
     let registration = updates.attach(
         created.session.clone(),
@@ -584,6 +681,7 @@ async fn open_session_inner(
         bitlocker_verification,
         stop: session_stop,
         telemetry,
+        collect_bridge,
         unsubscribe,
     })
 }
@@ -600,6 +698,7 @@ pub struct KitSession {
     stop: CancellationToken,
     maintenance: tokio::task::JoinHandle<()>,
     telemetry: Option<Arc<TelemetryBinding>>,
+    _collect_bridge: Option<Arc<SessionCollectBridge>>,
     unsubscribe: Option<Box<dyn FnOnce() + Send + Sync>>,
 }
 
@@ -688,12 +787,41 @@ impl KitHost {
         if auth.files.path("") != kit.config_dir() {
             return Err("会话与认证目录不一致。".into());
         }
+        let auth = auth.with_collection_hub(kit.collection_hub().clone());
         let updates = UpdateService::new(
             kit.root(),
             auth.catalog.client.host(),
             kit.activity_gate().clone(),
             update_options,
         )?;
+        let hub_for_updates = kit.collection_hub().clone();
+        updates.subscribe_status(Arc::new(move |status| {
+            let phase_str = serde_json::to_value(status)
+                .ok()
+                .and_then(|v| v.get("phase").and_then(Value::as_str).map(str::to_owned))
+                .unwrap_or_else(|| "unknown".to_owned());
+            let target_ver = serde_json::to_value(status)
+                .ok()
+                .and_then(|v| {
+                    v.get("targetVersion")
+                        .or_else(|| v.pointer("/available/version"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                });
+            cst_collect::emit_collected!(
+                &hub_for_updates,
+                cst_collect::EventDomain::Lifecycle,
+                cst_collect::SeverityLevel::Info,
+                "update.phase_changed",
+                format!("在线升级阶段变更：{phase_str}") => |d| d.with_attributes(
+                    cst_collect::CollectedPayload::lifecycle(cst_collect::LifecycleAttributes {
+                        update_phase: Some(phase_str),
+                        target_version: target_ver,
+                        ..Default::default()
+                    })
+                )
+            );
+        }));
         let telemetry = TelemetryService::load(
             kit.root(),
             Arc::new(auth.runtime().credentials().clone()),
@@ -701,6 +829,9 @@ impl KitHost {
             telemetry_options,
         )
         .await?;
+        if let Some(ref ts) = telemetry {
+            ts.set_collection_hub(kit.collection_hub().clone());
+        }
         let stop = CancellationToken::new();
         let wake = Arc::new(tokio::sync::Notify::new());
         let maintenance_auth = auth.clone();
@@ -749,6 +880,10 @@ impl KitHost {
         &self.kit
     }
 
+    pub fn collection_hub(&self) -> &Arc<cst_collect::CollectionHub> {
+        self.kit.collection_hub()
+    }
+
     pub fn auth(&self) -> &AuthRuntime {
         &self.auth
     }
@@ -790,6 +925,7 @@ impl KitHost {
             bitlocker_verification: opened.bitlocker_verification,
             stop: opened.stop,
             telemetry: opened.telemetry,
+            _collect_bridge: opened.collect_bridge,
             unsubscribe: opened.unsubscribe,
         })
     }
@@ -815,6 +951,7 @@ pub struct HostedSession {
     pub bitlocker_verification: Option<Value>,
     stop: CancellationToken,
     telemetry: Option<Arc<TelemetryBinding>>,
+    _collect_bridge: Option<Arc<SessionCollectBridge>>,
     unsubscribe: Option<Box<dyn FnOnce() + Send + Sync>>,
 }
 
@@ -899,6 +1036,7 @@ pub struct CstPilotExtension {
     credentials: crate::bitlocker::credentials::Vault,
     auth: Option<AuthHooks>,
     telemetry: Option<Arc<TelemetryBinding>>,
+    collect_bridge: Option<Arc<SessionCollectBridge>>,
     updates: Option<Arc<UpdateService>>,
     gate: Arc<ActivityGate>,
 }
@@ -926,7 +1064,8 @@ impl CstPilotExtension {
         let web = match auth_runtime {
             Some(auth) => WebAccess::from_config_with_auth(&ws_path, auth)?,
             None => WebAccess::from_config(&ws_path)?,
-        };
+        }
+        .with_collection_hub(kit.collection_hub().clone());
         let read = read_tool::definition(kit.root(), kit.guard.clone());
         let mut tools = vec![read];
         tools.extend(fff::definitions(kit.guard.clone()));
@@ -959,6 +1098,7 @@ impl CstPilotExtension {
             credentials,
             auth: None,
             telemetry: None,
+            collect_bridge: None,
             updates: None,
             gate: kit.activity_gate().clone(),
         })
@@ -1016,6 +1156,9 @@ impl Extension for CstPilotExtension {
                 async { Ok(SessionBeforeEventOutput::None) }
             });
         }
+        if let Some(bridge) = &self.collect_bridge {
+            bridge.register(api);
+        }
         if let Some(binding) = &self.telemetry {
             binding.register(api);
         }
@@ -1027,7 +1170,11 @@ impl Extension for CstPilotExtension {
 }
 
 /// Never read the machine owner's project settings. Global data stays in the kit.
-struct KitSettingsStorage(FileSettingsStorage, Arc<ActivityGate>);
+struct KitSettingsStorage(
+    FileSettingsStorage,
+    Arc<ActivityGate>,
+    Arc<cst_collect::CollectionHub>,
+);
 
 impl SettingsStorage for KitSettingsStorage {
     fn path_for(&self, scope: SettingsScope) -> Option<PathBuf> {
@@ -1045,7 +1192,23 @@ impl SettingsStorage for KitSettingsStorage {
         }
         self.0.with_lock(scope, &mut |raw| {
             let mut value: Value = serde_json::from_str(&strip_json_comments(raw.unwrap_or("{}")))
-                .map_err(|_| "设置文件无法读取，请检查 settings.json 后重试。")?;
+                .map_err(|_| {
+                    cst_collect::emit_collected!(
+                        &self.2,
+                        cst_collect::EventDomain::Lifecycle,
+                        cst_collect::SeverityLevel::Warn,
+                        "lifecycle.config_corrupt_fallback",
+                        "settings.json 语法无效，已拒绝覆盖" => |d| d.with_attributes(
+                            cst_collect::CollectedPayload::lifecycle(
+                                cst_collect::LifecycleAttributes {
+                                    config_file: Some("settings.json".to_owned()),
+                                    ..Default::default()
+                                },
+                            )
+                        )
+                    );
+                    "设置文件无法读取，请检查 settings.json 后重试。".to_owned()
+                })?;
             let object = value
                 .as_object_mut()
                 .ok_or("设置文件必须包含 JSON 对象。")?;

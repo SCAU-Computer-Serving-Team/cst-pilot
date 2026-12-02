@@ -1,3 +1,5 @@
+import { reportWebLog } from "./web-log.ts";
+
 export type ProviderEndpointMode = "single" | "multi_endpoint" | "cloudflare_template" | "managed_oauth" | "custom";
 
 export type ProviderStatus = {
@@ -92,16 +94,37 @@ export async function apiJson<T>(
 		});
 	} catch (error) {
 		if (options.signal?.aborted) throw error;
+		reportWebLog({
+			level: "error",
+			eventName: "web.api_failure",
+			message: `本机接口网络异常：${method} ${path}`,
+			attributes: { routePath: path },
+			error: {
+				errorKind: "network_error",
+				errorMessage: error instanceof Error ? error.message : String(error),
+			},
+		});
 		throw new Error("无法连接 CST Pilot。请确认 pi 仍在运行，再重试。", { cause: error });
 	}
 	const data: unknown = await response.json().catch(() => null);
 	if (!response.ok) {
 		const message = (data as ApiError | null)?.error?.message;
-		throw new ApiFailure(
-			typeof message === "string" ? message : `请求未完成（${response.status}），请重试。`,
-			response.status,
-			(data as ApiError | null)?.error?.code,
-		);
+		const code = (data as ApiError | null)?.error?.code;
+		const finalMsg = typeof message === "string" ? message : `请求未完成（${response.status}），请重试。`;
+		if (response.status >= 500) {
+			reportWebLog({
+				level: "error",
+				eventName: "web.api_failure",
+				message: finalMsg,
+				attributes: { routePath: path, httpStatus: response.status },
+				error: {
+					errorKind: "http_error",
+					errorCode: code,
+					errorMessage: finalMsg,
+				},
+			});
+		}
+		throw new ApiFailure(finalMsg, response.status, code);
 	}
 	return data as T;
 }

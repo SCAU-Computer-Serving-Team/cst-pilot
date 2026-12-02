@@ -585,6 +585,153 @@ pub fn can_elevate_same_user() -> Result<bool, String> {
     }
 }
 
+/// Public OS and privilege snapshot safe for unconditional local logging (`collect`),
+/// guaranteed never to read `MachineGuid` or `identity.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicOsEnvironment {
+    pub os_platform: String,
+    pub os_name: Option<String>,
+    pub os_version: String,
+    pub os_display_version: Option<String>,
+    pub os_arch: Option<String>,
+    pub is_windows_pe: Option<bool>,
+    pub is_admin: Option<bool>,
+}
+
+pub fn probe_public_os_environment() -> PublicOsEnvironment {
+    #[cfg(windows)]
+    {
+        use windows::Win32::{
+            Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND},
+            System::{
+                Registry::{
+                    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY, REG_ROUTINE_FLAGS,
+                    RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6464KEY, RegCloseKey,
+                    RegGetValueW, RegOpenKeyExW,
+                },
+                SystemInformation::{
+                    GetNativeSystemInfo, PROCESSOR_ARCHITECTURE_AMD64,
+                    PROCESSOR_ARCHITECTURE_ARM64, PROCESSOR_ARCHITECTURE_INTEL, SYSTEM_INFO,
+                },
+            },
+        };
+        use windows::core::PCWSTR;
+
+        fn reg_raw(path: &str, name: &str, kind: REG_ROUTINE_FLAGS) -> Option<Vec<u8>> {
+            let path_w: Vec<u16> = path.encode_utf16().chain([0]).collect();
+            let name_w: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            let mut buf = vec![0u8; 2048];
+            let mut size = buf.len() as u32;
+            let res = unsafe {
+                RegGetValueW(
+                    HKEY_LOCAL_MACHINE,
+                    PCWSTR(path_w.as_ptr()),
+                    PCWSTR(name_w.as_ptr()),
+                    kind | RRF_SUBKEY_WOW6464KEY,
+                    None,
+                    Some(buf.as_mut_ptr().cast()),
+                    Some(&mut size),
+                )
+            };
+            if res.is_err() || size as usize > buf.len() {
+                return None;
+            }
+            buf.truncate(size as usize);
+            Some(buf)
+        }
+        fn reg_sz(path: &str, name: &str) -> Option<String> {
+            let bytes = reg_raw(path, name, RRF_RT_REG_SZ)?;
+            if bytes.len() % 2 != 0 {
+                return None;
+            }
+            let wide: Vec<u16> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(u16::from_le_bytes)
+                .take_while(|&c| c != 0)
+                .collect();
+            String::from_utf16(&wide)
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+        }
+        fn reg_dword(path: &str, name: &str) -> Option<u32> {
+            let bytes = reg_raw(path, name, RRF_RT_REG_DWORD)?;
+            Some(u32::from_le_bytes(bytes.try_into().ok()?))
+        }
+        fn key_exists(path: &str) -> Option<bool> {
+            let path_w: Vec<u16> = path.encode_utf16().chain([0]).collect();
+            let mut key = HKEY::default();
+            let res = unsafe {
+                RegOpenKeyExW(
+                    HKEY_LOCAL_MACHINE,
+                    PCWSTR(path_w.as_ptr()),
+                    Some(0),
+                    KEY_READ | KEY_WOW64_64KEY,
+                    &mut key,
+                )
+            };
+            if res.is_ok() {
+                unsafe {
+                    let _ = RegCloseKey(key);
+                }
+                Some(true)
+            } else if res == ERROR_FILE_NOT_FOUND || res == ERROR_PATH_NOT_FOUND {
+                Some(false)
+            } else {
+                None
+            }
+        }
+
+        let base = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        let major = reg_dword(base, "CurrentMajorVersionNumber");
+        let minor = reg_dword(base, "CurrentMinorVersionNumber");
+        let build = reg_sz(base, "CurrentBuildNumber");
+        let mut os_name = reg_sz(base, "ProductName");
+        if build
+            .as_deref()
+            .and_then(|v| v.parse::<u32>().ok())
+            .is_some_and(|b| b >= 22000)
+        {
+            os_name = os_name.map(|n| n.replacen("Windows 10", "Windows 11", 1));
+        }
+        let mut info = SYSTEM_INFO::default();
+        unsafe { GetNativeSystemInfo(&mut info) };
+        let os_arch = match unsafe { info.Anonymous.Anonymous.wProcessorArchitecture } {
+            PROCESSOR_ARCHITECTURE_AMD64 => Some("x64".to_owned()),
+            PROCESSOR_ARCHITECTURE_ARM64 => Some("arm64".to_owned()),
+            PROCESSOR_ARCHITECTURE_INTEL => Some("ia32".to_owned()),
+            _ => None,
+        };
+        PublicOsEnvironment {
+            os_platform: "win32".to_owned(),
+            os_name,
+            os_version: match (major, minor, build) {
+                (Some(ma), Some(mi), Some(bu)) => format!("{ma}.{mi}.{bu}"),
+                _ => String::new(),
+            },
+            os_display_version: reg_sz(base, "DisplayVersion"),
+            os_arch,
+            is_windows_pe: key_exists(r"SYSTEM\CurrentControlSet\Control\MiniNT"),
+            is_admin: is_elevated().ok(),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        PublicOsEnvironment {
+            os_platform: std::env::consts::OS.to_owned(),
+            os_name: None,
+            os_version: String::new(),
+            os_display_version: None,
+            os_arch: Some(std::env::consts::ARCH.to_owned()),
+            is_windows_pe: Some(false),
+            is_admin: Some(false),
+        }
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;

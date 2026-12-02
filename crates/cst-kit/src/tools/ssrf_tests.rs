@@ -42,6 +42,7 @@ fn client(replies: Vec<HttpHop>) -> (SafeHttpClient, Arc<MockConnector>) {
             policy: NetworkPolicy::default(),
             resolver: Arc::new(FixedDns),
             connector: connector.clone(),
+            hub: None,
         },
         connector,
     )
@@ -298,6 +299,7 @@ async fn allow_tun_strips_companion_ula_and_never_connects_to_private_v6() {
             "[fdfe:dcba:9876::1]:443".parse().unwrap(),
         ])),
         connector: connector.clone(),
+        hub: None,
     };
     let resp = dual_stack_client
         .request(

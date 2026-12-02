@@ -34,6 +34,7 @@ pub struct BootstrapOptions {
     pub startup_timeout: Duration,
     pub query_token_fn: TokenQueryFn,
     pub current_token_fn: CurrentTokenFn,
+    pub collection_hub: Option<Arc<cst_collect::CollectionHub>>,
 }
 
 impl Default for BootstrapOptions {
@@ -49,6 +50,7 @@ impl Default for BootstrapOptions {
             startup_timeout: Duration::from_secs(10),
             query_token_fn: Arc::new(query_process_token_info),
             current_token_fn: Arc::new(current_process_token_info),
+            collection_hub: None,
         }
     }
 }
@@ -275,8 +277,46 @@ pub async fn ensure_server_running(
 
     // Step 1: Probe existing `server.json` if present
     match probe_existing_server(&canonical_root, &self_token, options).await {
-        ProbeOutcome::Verified(endpoint) => return Ok(endpoint),
-        ProbeOutcome::Fatal(err) => return Err(err),
+        ProbeOutcome::Verified(mut endpoint) => {
+            if let Some(hub) = &options.collection_hub {
+                endpoint.http = endpoint.http.with_collection_hub(hub.clone());
+                cst_collect::emit_collected!(
+                    hub,
+                    cst_collect::EventDomain::Client,
+                    cst_collect::SeverityLevel::Info,
+                    "client.discovery_checked",
+                    "复用已运行的本机后台服务" => |d| d.with_attributes(
+                        cst_collect::CollectedPayload::client(cst_collect::ClientAttributes {
+                            discovery_outcome: Some("reused_verified".to_owned()),
+                            server_port: Some(endpoint.port),
+                            server_pid: Some(endpoint.pid),
+                            spawned_by_client: Some(false),
+                            ..Default::default()
+                        })
+                    )
+                );
+            }
+            return Ok(endpoint);
+        }
+        ProbeOutcome::Fatal(err) => {
+            if let Some(hub) = &options.collection_hub {
+                cst_collect::emit_collected!(
+                    hub,
+                    cst_collect::EventDomain::Client,
+                    cst_collect::SeverityLevel::Error,
+                    "client.discovery_checked",
+                    format!("本机服务发现校验拒绝：{err}") => |d| d
+                        .with_attributes(cst_collect::CollectedPayload::client(
+                            cst_collect::ClientAttributes {
+                                discovery_outcome: Some("rejected".to_owned()),
+                                ..Default::default()
+                            },
+                        ))
+                        .with_error(cst_collect::ErrorDetail::new("discovery_rejected", err.to_string()))
+                );
+            }
+            return Err(err);
+        }
         ProbeOutcome::Stopping(old_pid) => {
             // Wait up to 3s for the shutting-down server to release `ServerInstanceLock`
             let wait_deadline = Instant::now() + Duration::from_secs(3);
@@ -284,7 +324,22 @@ pub async fn ensure_server_running(
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         }
-        ProbeOutcome::AbsentOrStale => {}
+        ProbeOutcome::AbsentOrStale => {
+            if let Some(hub) = &options.collection_hub {
+                cst_collect::emit_collected!(
+                    hub,
+                    cst_collect::EventDomain::Client,
+                    cst_collect::SeverityLevel::Debug,
+                    "client.discovery_checked",
+                    "未发现运行中的后台服务，准备拉起新进程" => |d| d.with_attributes(
+                        cst_collect::CollectedPayload::client(cst_collect::ClientAttributes {
+                            discovery_outcome: Some("absent_or_stale".to_owned()),
+                            ..Default::default()
+                        })
+                    )
+                );
+            }
+        }
     }
 
     if !options.spawn_server_if_missing {
@@ -302,7 +357,44 @@ pub async fn ensure_server_running(
     }
 
     let mut spawned = if options.require_elevation && !self_token.elevated {
-        spawn_elevated_server_via_uac(&server_exe, &canonical_root, &options.server_extra_args)?
+        match spawn_elevated_server_via_uac(&server_exe, &canonical_root, &options.server_extra_args) {
+            Ok(h) => {
+                if let Some(hub) = &options.collection_hub {
+                    cst_collect::emit_collected!(
+                        hub,
+                        cst_collect::EventDomain::Client,
+                        cst_collect::SeverityLevel::Info,
+                        "client.uac_elevation",
+                        "已通过 UAC 授权拉起后台诊断服务" => |d| d.with_attributes(
+                            cst_collect::CollectedPayload::client(cst_collect::ClientAttributes {
+                                elevation_result: Some("granted".to_owned()),
+                                ..Default::default()
+                            })
+                        )
+                    );
+                }
+                h
+            }
+            Err(err) => {
+                if let Some(hub) = &options.collection_hub {
+                    cst_collect::emit_collected!(
+                        hub,
+                        cst_collect::EventDomain::Client,
+                        cst_collect::SeverityLevel::Warn,
+                        "client.uac_elevation",
+                        format!("UAC 提权拉起失败或已取消：{err}") => |d| d
+                            .with_attributes(cst_collect::CollectedPayload::client(
+                                cst_collect::ClientAttributes {
+                                    elevation_result: Some("cancelled_or_failed".to_owned()),
+                                    ..Default::default()
+                                },
+                            ))
+                            .with_error(cst_collect::ErrorDetail::new("uac_failed", err.to_string()))
+                    );
+                }
+                return Err(err);
+            }
+        }
     } else {
         let mut cmd = Command::new(&server_exe);
         apply_portable_sanitized_env(&mut cmd, &canonical_root)?;
@@ -329,6 +421,23 @@ pub async fn ensure_server_running(
         match probe_existing_server(&canonical_root, &self_token, options).await {
             ProbeOutcome::Verified(mut endpoint) => {
                 endpoint.spawned_by_client = true;
+                if let Some(hub) = &options.collection_hub {
+                    endpoint.http = endpoint.http.with_collection_hub(hub.clone());
+                    cst_collect::emit_collected!(
+                        hub,
+                        cst_collect::EventDomain::Client,
+                        cst_collect::SeverityLevel::Info,
+                        "client.server_spawned",
+                        "本机后台服务拉起并完成双向身份校验" => |d| d.with_attributes(
+                            cst_collect::CollectedPayload::client(cst_collect::ClientAttributes {
+                                server_port: Some(endpoint.port),
+                                server_pid: Some(endpoint.pid),
+                                spawned_by_client: Some(true),
+                                ..Default::default()
+                            })
+                        )
+                    );
+                }
                 return Ok(endpoint);
             }
             ProbeOutcome::Fatal(err) => return Err(err),
@@ -460,6 +569,24 @@ fn spawn_elevated_server_via_uac(
         params.push(quote_win32_arg(OsStr::new("--kit-root")));
         params.push(" ");
         params.push(quote_win32_arg(clean_root.as_os_str()));
+        if let Ok(explicit_data) = std::env::var("CST_PILOT_DATA_DIR") {
+            let trimmed = explicit_data.trim();
+            if !trimmed.is_empty() {
+                params.push(" ");
+                params.push(quote_win32_arg(OsStr::new("--data-dir")));
+                params.push(" ");
+                params.push(quote_win32_arg(OsStr::new(trimmed)));
+            }
+        }
+        if let Ok(explicit_log) = std::env::var("CST_LOG") {
+            let trimmed = explicit_log.trim();
+            if !trimmed.is_empty() {
+                params.push(" ");
+                params.push(quote_win32_arg(OsStr::new("--log-filter")));
+                params.push(" ");
+                params.push(quote_win32_arg(OsStr::new(trimmed)));
+            }
+        }
         for arg in extra_args {
             params.push(" ");
             params.push(quote_win32_arg(arg));
@@ -718,6 +845,8 @@ pub fn apply_portable_sanitized_env(
         "OS",
         "NUMBER_OF_PROCESSORS",
         "PROCESSOR_ARCHITECTURE",
+        "CST_PILOT_DATA_DIR",
+        "CST_LOG",
     ] {
         if let Some(val) = std::env::var_os(passthrough)
             && !val.is_empty()

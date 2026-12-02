@@ -155,6 +155,7 @@ pub fn classify(path: &str) -> Result<Area, String> {
                 | "tests"
                 | "obj"
                 | "sessions"
+                | "logs"
                 | "plans"
                 | "inbox"
                 | "exports"
@@ -177,6 +178,7 @@ pub fn classify(path: &str) -> Result<Area, String> {
                 | "identity.json"
         ) || p.starts_with(".env.")
             || *p == "agents.md"
+            || is_runtime_log_filename(p)
     }) || (lower.ends_with(".otf") && path != "app/fonts/SourceHanSansCN-VF.otf")
     {
         return Err("升级包包含运行状态或开发文件。".into());
@@ -210,6 +212,15 @@ pub fn classify(path: &str) -> Result<Area, String> {
     }
 }
 
+fn is_runtime_log_filename(lower_component: &str) -> bool {
+    lower_component.ends_with(".jsonl")
+        && (lower_component.starts_with("desktop-")
+            || lower_component.starts_with("server-")
+            || lower_component.starts_with("updater-")
+            || lower_component.starts_with("web-")
+            || lower_component.starts_with("crash-"))
+}
+
 pub(crate) fn reject_retired_release_path(path: &str) -> Result<(), String> {
     let path = path.to_ascii_lowercase();
     if ["wiztree", "app/tools/wiztree"].iter().any(|prefix| {
@@ -240,6 +251,7 @@ pub(crate) fn validate_release_dir_path(path: &str) -> Result<(), String> {
                 | "tests"
                 | "obj"
                 | "sessions"
+                | "logs"
                 | "plans"
                 | "inbox"
                 | "exports"
