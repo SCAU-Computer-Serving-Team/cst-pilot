@@ -34,6 +34,7 @@ pub(super) async fn execute_send_draft(
     draft: &ComposerDraft,
     previous: Option<watch::Receiver<()>>,
     preserve_workspace_draft: bool,
+    activation_generation: u64,
 ) -> Result<SendSubmissionOutcome, ClientError> {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -112,10 +113,17 @@ pub(super) async fn execute_send_draft(
                         .expect("outbox lock")
                         .bind_home_to_session(&created_sid)
                         .unwrap_or(item);
-                    core.workspace
-                        .lock()
-                        .expect("workspace lock")
-                        .set_active_session(Some(created_sid.clone()));
+                    {
+                        let mut ws = core.workspace.lock().expect("workspace lock");
+                        if ws.active_session_id().is_none()
+                            && ws.activation_generation() == activation_generation
+                            && !ws
+                                .draft(&DraftKey::NewSession)
+                                .is_some_and(ComposerDraft::has_unsent_content)
+                        {
+                            ws.set_active_session(Some(created_sid.clone()));
+                        }
+                    }
                     bump_revision(core, revision_tx);
                     (created_sid, bound, Some(tail_tx))
                 }
@@ -204,6 +212,11 @@ pub(super) async fn execute_retry_outbox(
     client_message_id: &str,
     previous: Option<watch::Receiver<()>>,
 ) -> Result<SendSubmissionOutcome, ClientError> {
+    let activation_generation = core
+        .workspace
+        .lock()
+        .expect("workspace lock")
+        .activation_generation();
     let (target_sid, item, check_receipt_first, _created_tail) = match session_id {
         None => {
             let (home_item, was_uncertain) = core
@@ -297,6 +310,7 @@ pub(super) async fn execute_retry_outbox(
             {
                 let mut ws = core.workspace.lock().expect("workspace lock");
                 if ws.active_session_id().is_none()
+                    && ws.activation_generation() == activation_generation
                     && !ws
                         .draft(&DraftKey::NewSession)
                         .is_some_and(ComposerDraft::has_unsent_content)

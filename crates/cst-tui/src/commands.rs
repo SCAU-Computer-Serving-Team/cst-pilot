@@ -201,6 +201,12 @@ pub fn filter_slash_commands(query: &str) -> Vec<&'static SlashCommandSpec> {
         return TUI_SLASH_CATALOG.iter().collect();
     }
     let needle = q.strip_prefix('/').unwrap_or(&q);
+    const DESKTOP_ALIAS: SlashCommandSpec = SlashCommandSpec {
+        command: "/desktop",
+        usage: "/desktop",
+        description: "切换到图形窗口",
+        category: SlashCategory::ViewLocal,
+    };
     let mut hits: Vec<&'static SlashCommandSpec> = TUI_SLASH_CATALOG
         .iter()
         .filter(|spec| {
@@ -209,6 +215,9 @@ pub fn filter_slash_commands(query: &str) -> Vec<&'static SlashCommandSpec> {
             cmd.contains(needle) || desc.contains(needle)
         })
         .collect();
+    if "desktop".starts_with(needle) {
+        hits.push(&DESKTOP_ALIAS);
+    }
     hits.sort_by_key(|spec| {
         let cmd = spec.command.strip_prefix('/').unwrap_or(spec.command);
         if cmd.starts_with(needle) {
@@ -232,6 +241,7 @@ pub enum TuiPopup {
         selected: usize,
     },
     FileCompletion {
+        request_id: u64,
         replace_start: usize,
         replace_end: usize,
         query: String,

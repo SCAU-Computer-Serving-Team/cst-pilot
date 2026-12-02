@@ -7,9 +7,11 @@
 
 pub mod bitlocker;
 pub mod bootstrap;
+pub mod conversation;
 pub mod error;
 pub mod http;
 pub mod outbox;
+pub mod queue;
 pub mod runtime;
 pub mod session_store;
 pub mod sse;

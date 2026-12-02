@@ -216,6 +216,26 @@ impl LoginView {
         cx.notify();
     }
 
+    pub fn open_provider(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let snapshot = self.client.snapshot();
+        let Some(provider) = snapshot
+            .auth_providers
+            .as_ref()
+            .and_then(|providers| providers.iter().find(|p| p.id.eq_ignore_ascii_case(id)))
+        else {
+            return;
+        };
+        if provider.id == "cstoa" {
+            self.open_tab_without_slide(LoginMethodTab::CstoaQr, cx);
+        } else if provider.supports_api_key {
+            self.open_tab_without_slide(LoginMethodTab::ApiKey, cx);
+            self.select_api_key_provider(&provider.id, window, cx);
+        } else if provider.supports_oauth {
+            self.open_tab_without_slide(LoginMethodTab::OAuth, cx);
+            self.selected_provider_id = provider.id.clone();
+        }
+    }
+
     pub fn open_tab_without_slide(&mut self, tab: LoginMethodTab, cx: &mut Context<Self>) {
         self.tab_slide = motion::PageSlide::default();
         if tab == LoginMethodTab::ApiKey {

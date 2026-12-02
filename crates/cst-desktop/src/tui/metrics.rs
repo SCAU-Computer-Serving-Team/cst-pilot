@@ -1,3 +1,5 @@
+use std::sync::{Arc, LazyLock};
+
 use gpui::{
     Font, FontFallbacks, FontFeatures, FontStyle, FontWeight, Pixels, SharedString, TextRun,
     Window, px,
@@ -32,12 +34,17 @@ impl CellMetrics {
             underline: None,
             strikethrough: None,
         };
-        let shaped =
-            window
-                .text_system()
-                .shape_line(SharedString::from("0"), font_size, &[run], None);
+        let shaped = window.text_system().shape_line(
+            SharedString::from("0"),
+            font_size,
+            std::slice::from_ref(&run),
+            None,
+        );
         let raw_w = f32::from(shaped.width()).max(font_size_px * 0.55);
-        let raw_h = (font_size_px * 1.44).max(font_size_px + 4.0);
+        let font_id = window.text_system().resolve_font(&run.font);
+        let ascent = window.text_system().ascent(font_id, font_size);
+        let descent = window.text_system().descent(font_id, font_size);
+        let raw_h = f32::from(ascent + descent.abs()).max(font_size_px + 4.0);
 
         let cell_w_logical = (raw_w * scale).round().max(6.0) / scale;
         let cell_h_logical = (raw_h * scale).round().max(12.0) / scale;
@@ -61,11 +68,20 @@ impl CellMetrics {
     }
 }
 
+static TUI_FONT_FEATURES: LazyLock<FontFeatures> = LazyLock::new(|| {
+    FontFeatures(Arc::new(
+        ["calt", "liga", "clig"]
+            .into_iter()
+            .map(|tag| (tag.to_owned(), 0))
+            .collect(),
+    ))
+});
+
 pub fn build_mono_font(family: SharedString, weight: FontWeight, style: FontStyle) -> Font {
     Font {
         family,
-        // Disable programming ligatures (`calt`/`liga`) so `->`, `>=`, `!=` stay 1:1 with cells.
-        features: FontFeatures::disable_ligatures(),
+        // Preserve column alignment even for fonts with contextual ligatures.
+        features: TUI_FONT_FEATURES.clone(),
         fallbacks: Some(FontFallbacks::from_fonts(vec![
             FALLBACK_MONO_FONT_FAMILY.to_owned(),
             UI_FONT_FAMILY.to_owned(),
@@ -79,7 +95,7 @@ pub fn build_mono_font(family: SharedString, weight: FontWeight, style: FontStyl
 pub fn build_cjk_font(ui_family: SharedString, weight: FontWeight, style: FontStyle) -> Font {
     Font {
         family: ui_family,
-        features: FontFeatures::disable_ligatures(),
+        features: TUI_FONT_FEATURES.clone(),
         fallbacks: Some(FontFallbacks::from_fonts(vec![
             FALLBACK_UI_FONT_FAMILY.to_owned(),
             MONO_FONT_FAMILY.to_owned(),

@@ -32,6 +32,6 @@ pub use engine::{
     MIN_TUI_COLS, MIN_TUI_ROWS, TuiAction, TuiEngine, TuiKey, TuiRenderContext, TuiScrollMode,
 };
 pub use markdown::{MarkdownRenderedLine, render_markdown_lines, wrap_plain_text, wrap_spans};
-pub use selection::{CellSelection, HitAction, HitRegion};
+pub use selection::{CellSelection, HitAction, HitRegion, QueueOperation};
 pub use status_bar::{StatusBarData, render_status_bar};
 pub use theme::{ResolvedTuiTheme, Rgb, TuiPalette};

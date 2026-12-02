@@ -137,9 +137,9 @@ fn grad_solid(t: f32, dark: bool) -> Rgb {
     } else {
         [
             (0.0, Rgb::from_hex(0x0C3378)),
-            (0.25, Rgb::from_hex(0x1D4ED8)),
-            (0.65, Rgb::from_hex(0x0284C7)),
-            (1.0, Rgb::from_hex(0x38BDF8)),
+            (0.25, Rgb::from_hex(0x1E40AF)),
+            (0.65, Rgb::from_hex(0x1E40AF)),
+            (1.0, Rgb::from_hex(0x2563EB)),
         ]
     };
     let t = t.clamp(0.0, 1.0);
@@ -162,7 +162,7 @@ fn grad_shadow(t: f32, dark: bool) -> Rgb {
     if dark {
         Rgb::from_hex(0x0D47A1).mix(Rgb::from_hex(0xBAE6FD), t)
     } else {
-        Rgb::from_hex(0x1E3A8A).mix(Rgb::from_hex(0x60A5FA), t)
+        Rgb::from_hex(0x1E3A8A).mix(Rgb::from_hex(0x2563EB), t)
     }
 }
 
@@ -198,7 +198,7 @@ fn speckled_solid(base: Rgb, x: usize, y: usize, dark: bool) -> Rgb {
         return if dark {
             Rgb::from_hex(0xBAE6FD)
         } else {
-            Rgb::from_hex(0x38BDF8)
+            Rgb::from_hex(0x2563EB)
         };
     }
     let r = cell_hash(x, y, 1337);

@@ -78,7 +78,7 @@ impl TuiPalette {
         Self {
             mode: ResolvedTuiTheme::Light,
             bg_workspace: Rgb::from_hex(0xFFFFFF),
-            bg_surface: Rgb::from_hex(0xF6F6F7),
+            bg_surface: Rgb::from_hex(0xF4F4F5),
             bg_hover: Rgb::from_hex(0xECECEF),
             bg_selection: Rgb::from_hex(0xDBEAFE),
             border_subtle: Rgb::from_hex(0xE6E6EA),
@@ -98,7 +98,7 @@ impl TuiPalette {
     pub const fn dark() -> Self {
         Self {
             mode: ResolvedTuiTheme::Dark,
-            bg_workspace: Rgb::from_hex(0x111214),
+            bg_workspace: Rgb::from_hex(0x0D0D0F),
             bg_surface: Rgb::from_hex(0x1A1B1F),
             bg_hover: Rgb::from_hex(0x25272D),
             bg_selection: Rgb::from_hex(0x1E3A5F),
@@ -107,7 +107,7 @@ impl TuiPalette {
             text_primary: Rgb::from_hex(0xEDEDEF),
             text_secondary: Rgb::from_hex(0xA1A1AA),
             text_muted: Rgb::from_hex(0x71717A),
-            text_on_accent: Rgb::from_hex(0xFFFFFF),
+            text_on_accent: Rgb::from_hex(0x0D0D0F),
             accent_solid: Rgb::from_hex(0x3B82F6),
             accent_ink: Rgb::from_hex(0x60A5FA),
             status_success: Rgb::from_hex(0x22C55E),

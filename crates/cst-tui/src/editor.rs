@@ -247,10 +247,14 @@ impl TuiEditor {
     }
 
     pub fn clear(&mut self) {
+        self.clear_text();
+        self.skill_token = None;
+    }
+
+    pub fn clear_text(&mut self) {
         self.text.clear();
         self.cursor_byte = 0;
         self.preedit = None;
-        self.skill_token = None;
     }
 
     pub fn set_text_and_cursor_char(&mut self, text: String, cursor_char: usize) {
@@ -266,7 +270,7 @@ impl TuiEditor {
         self.skill_token = draft
             .tokens
             .iter()
-            .find(|t| matches!(t, InlineToken::Command { .. }))
+            .find(|t| matches!(t, InlineToken::Command { name, .. } if name.starts_with("/skill:")))
             .cloned();
         self.last_synced_edit_rev = edit_rev;
     }
@@ -274,9 +278,9 @@ impl TuiEditor {
     pub fn write_to_draft(&self, draft: &mut ComposerDraft) {
         draft.text = self.text.clone();
         draft.cursor_char_offset = self.cursor_char_offset();
-        draft
-            .tokens
-            .retain(|t| !matches!(t, InlineToken::Command { .. }));
+        draft.tokens.retain(
+            |t| !matches!(t, InlineToken::Command { name, .. } if name.starts_with("/skill:")),
+        );
         if let Some(tok) = &self.skill_token {
             draft.tokens.insert(0, tok.clone());
         }
@@ -511,6 +515,72 @@ impl TuiEditor {
         true
     }
 
+    fn visual_carets(&self, width: usize) -> Vec<(usize, usize, usize)> {
+        let limit = width.max(4);
+        let mut carets = Vec::new();
+        let mut col = 0;
+        let mut row = 0;
+        for (byte, glyph) in self.text.grapheme_indices(true) {
+            let cells = glyph.width();
+            if glyph != "\n" && col > 0 && col + cells > limit {
+                row += 1;
+                col = 0;
+            }
+            carets.push((byte, col.min(limit - 1), row));
+            if glyph == "\n" {
+                col = 0;
+                row += 1;
+            } else {
+                col += cells;
+            }
+        }
+        carets.push((self.text.len(), col.min(limit - 1), row));
+        carets
+    }
+
+    pub fn move_visual_row(&mut self, width: usize, down: bool) -> bool {
+        let carets = self.visual_carets(width);
+        let Some((_, col, row)) = carets
+            .iter()
+            .find(|(at, _, _)| *at == self.cursor_byte)
+            .copied()
+        else {
+            return false;
+        };
+        let target = if down {
+            row.checked_add(1)
+        } else {
+            row.checked_sub(1)
+        };
+        let Some(target) = target else {
+            return false;
+        };
+        self.move_to_visual_caret(&carets, target, col)
+    }
+
+    pub fn click_visual_caret(&mut self, width: usize, row: usize, col: usize) -> bool {
+        self.cancel_preedit();
+        self.move_to_visual_caret(&self.visual_carets(width), row, col)
+    }
+
+    fn move_to_visual_caret(
+        &mut self,
+        carets: &[(usize, usize, usize)],
+        target: usize,
+        col: usize,
+    ) -> bool {
+        if let Some((byte, _, _)) = carets
+            .iter()
+            .filter(|(_, _, row)| *row == target)
+            .min_by_key(|(_, x, _)| x.abs_diff(col))
+        {
+            self.cursor_byte = *byte;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Detects a leading `/...` slash query when caret is in the first line before whitespace.
     pub fn active_slash_query(&self) -> Option<(usize, usize, String)> {
         if self.is_composing() {
@@ -597,19 +667,19 @@ impl TuiEditor {
                             cur_w: &mut usize,
                             ps: &mut Option<usize>,
                             pe: &mut Option<usize>| {
-            for ch in seg.chars() {
-                if ch == '\n' {
+            for glyph in seg.graphemes(true) {
+                if glyph == "\n" {
                     flush(lines, cur, cur_w, ps, pe);
                     continue;
                 }
-                let cw = ch.width().unwrap_or(0);
+                let cw = glyph.width();
                 if cw > 0 && *cur_w + cw > limit && *cur_w > 0 {
                     flush(lines, cur, cur_w, ps, pe);
                 }
                 if is_preedit && ps.is_none() {
                     *ps = Some(*cur_w);
                 }
-                cur.push(ch);
+                cur.push_str(glyph);
                 *cur_w += cw;
                 if is_preedit {
                     *pe = Some(*cur_w);

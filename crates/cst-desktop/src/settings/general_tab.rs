@@ -509,12 +509,18 @@ pub fn render_general_tab(
                         .aria_label("默认启动视图选择")
                         .flex()
                         .items_center()
-                        .gap(space::XS)
+                        .h(px(32.0))
+                        .gap(px(2.0))
+                        .px(px(3.0))
+                        .rounded(radius::CONTROL)
+                        .border_1()
+                        .border_color(palette.border_subtle)
+                        .bg(palette.bg_surface)
                         .child(light_chip_icon(
                             "settings-default-view-gui",
                             "gen-view-gui",
                             IconName::Monitor,
-                            "图形窗口",
+                            "图形",
                             gui_default_active,
                             kbd.kbd_active,
                             palette,
@@ -525,7 +531,7 @@ pub fn render_general_tab(
                             "settings-default-view-tui",
                             "gen-view-tui",
                             IconName::SquareTerminal,
-                            "内置终端",
+                            "终端",
                             tui_default_active,
                             kbd.kbd_active,
                             palette,
@@ -608,11 +614,23 @@ fn light_chip_custom(
     tracker: KbdDynamicBoundsTracker,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let segmented = matches!(
+        id,
+        "settings-default-view-gui" | "settings-default-view-tui"
+    );
     let base = if active {
         apply_scale(div(), scale::UI_MEDIUM)
-            .bg(palette.bg_surface)
+            .bg(if segmented {
+                palette.bg_elevated
+            } else {
+                palette.bg_surface
+            })
             .border_1()
-            .border_color(palette.border_subtle)
+            .border_color(if segmented {
+                gpui_kit::transparent_black()
+            } else {
+                palette.border_subtle
+            })
             .text_color(palette.text_primary)
     } else {
         apply_scale(div(), scale::UI)
@@ -625,7 +643,7 @@ fn light_chip_custom(
     base.id(id)
         .test_support()
         .a11y_tab(id, label, active)
-        .h(height::COMPACT)
+        .h(if segmented { px(26.0) } else { height::COMPACT })
         .px(px(10.0))
         .rounded(radius::CONTROL)
         .flex()

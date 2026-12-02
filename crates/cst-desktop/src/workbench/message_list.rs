@@ -4507,6 +4507,7 @@ mod tests {
         ]);
         let mut snap = SessionViewSnapshot {
             id: "sess-1".into(),
+            cwd: None,
             revision: 10,
             event_cursor: None,
             leaf_id: None,
@@ -4585,6 +4586,7 @@ mod tests {
         ]);
         let snap = SessionViewSnapshot {
             id: "sess-compact".into(),
+            cwd: None,
             revision: 1,
             event_cursor: None,
             leaf_id: Some("u2".into()),

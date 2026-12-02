@@ -26,6 +26,7 @@ pub struct TuiRenderCache {
     pub engine: TuiEngine,
     pub draft_key: Option<DraftKey>,
     pub metrics: Option<CellMetrics>,
+    metrics_font: Option<(SharedString, usize)>,
     pub last_bounds: Bounds<Pixels>,
     pub grid_origin: Point<Pixels>,
     pub cols: u16,
@@ -40,6 +41,7 @@ impl TuiRenderCache {
             engine: TuiEngine::new(80, 24),
             draft_key: None,
             metrics: None,
+            metrics_font: None,
             last_bounds: Bounds::default(),
             grid_origin: point(px(0.0), px(0.0)),
             cols: 80,
@@ -173,17 +175,27 @@ impl Element for TuiViewportElement {
         let palette = TuiPalette::for_mode(self.resolved_theme);
         let mut cache = self.cache.borrow_mut();
 
+        let font_key = (
+            self.mono_family.clone(),
+            window.text_system().font_generation(),
+        );
         let metrics = match cache.metrics {
-            Some(m) if m.matches(font_size_px, scale) => m,
+            Some(m)
+                if m.matches(font_size_px, scale)
+                    && cache.metrics_font.as_ref() == Some(&font_key) =>
+            {
+                m
+            }
             _ => {
                 let measured = CellMetrics::measure(font_size_px, &self.mono_family, window);
                 cache.metrics = Some(measured);
+                cache.metrics_font = Some(font_key);
                 measured
             }
         };
 
-        let pad_base_x = 12.0_f32;
-        let pad_base_y = 8.0_f32;
+        let pad_base_x = 16.0_f32;
+        let pad_base_y = 16.0_f32;
         let avail_w = (f32::from(element_bounds.size.width) - pad_base_x * 2.0).max(0.0);
         let avail_h = (f32::from(element_bounds.size.height) - pad_base_y * 2.0).max(0.0);
         let cw = f32::from(metrics.cell_w).max(1.0);
@@ -234,7 +246,12 @@ impl Element for TuiViewportElement {
             }
         });
 
-        let cwd = self.client.kit_root().to_string_lossy().into_owned();
+        let cwd = active_session
+            .and_then(|session| session.cwd.as_deref())
+            .map_or_else(
+                || self.client.kit_root().to_string_lossy().into_owned(),
+                str::to_owned,
+            );
         let render_ctx = TuiRenderContext {
             snapshot: snapshot.as_ref(),
             active_session,
@@ -286,7 +303,14 @@ impl Element for TuiViewportElement {
         let font_size = px(m.font_size_px);
 
         // 1. Solid workspace background fill
-        window.paint_quad(fill(element_bounds, rgb_to_hsla(palette.bg_workspace)));
+        window.paint_quad(gpui::quad(
+            element_bounds,
+            px(8.0),
+            rgb_to_hsla(palette.bg_workspace),
+            px(1.0),
+            rgb_to_hsla(palette.border_subtle),
+            gpui::BorderStyle::Solid,
+        ));
 
         let cache = self.cache.borrow();
         let buf = cache.engine.buffer();
@@ -481,12 +505,48 @@ impl Element for TuiViewportElement {
             if pos.x < cols && pos.y < rows {
                 let cx_px = origin.x + px(f32::from(pos.x) * cw);
                 let cy_px = origin.y + px(f32::from(pos.y) * ch);
-                let mut cursor_color = rgb_to_hsla(palette.accent_solid);
-                cursor_color.a = 0.72;
-                window.paint_quad(fill(
-                    bounds(point(cx_px, cy_px), size(m.cell_w, m.cell_h)),
-                    cursor_color,
-                ));
+                let symbol = buf[(pos.x, pos.y)].symbol();
+                let width = symbol.width().clamp(1, 2) as f32;
+                let rect = bounds(point(cx_px, cy_px), size(px(cw * width), m.cell_h));
+                window.paint_quad(fill(rect, rgb_to_hsla(palette.text_primary)));
+                if !symbol.trim().is_empty() {
+                    let family = if width > 1.0 {
+                        build_cjk_font(
+                            self.ui_family.clone(),
+                            FontWeight::NORMAL,
+                            FontStyle::Normal,
+                        )
+                    } else {
+                        build_mono_font(
+                            self.mono_family.clone(),
+                            FontWeight::NORMAL,
+                            FontStyle::Normal,
+                        )
+                    };
+                    let run = TextRun {
+                        len: symbol.len(),
+                        font: family,
+                        color: rgb_to_hsla(palette.bg_workspace),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    };
+                    let shaped = window.text_system().shape_line(
+                        symbol.to_owned().into(),
+                        font_size,
+                        &[run],
+                        None,
+                    );
+                    let dx = ((cw * width - f32::from(shaped.width())) / 2.0).max(0.0);
+                    let _ = shaped.paint(
+                        point(cx_px + px(dx), cy_px),
+                        m.line_height,
+                        TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                }
             }
         }
     }

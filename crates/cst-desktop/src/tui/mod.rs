@@ -2,6 +2,7 @@ pub mod element;
 pub mod metrics;
 
 use std::cell::RefCell;
+use std::io::Read as _;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -48,8 +49,13 @@ pub struct TuiView {
     cache: Rc<RefCell<TuiRenderCache>>,
     cursor_blink_on: bool,
     surface_visible: bool,
-    _tick_task: Option<Task<()>>,
-    _focus_out: gpui::Subscription,
+    surface_epoch: u64,
+    pending_font_size: Option<u16>,
+    font_write_seq: u64,
+    queue_mutation_pending: bool,
+    blink_task: Option<Task<()>>,
+    branding_task: Option<Task<()>>,
+    _window_subscriptions: [gpui::Subscription; 3],
 }
 
 impl EventEmitter<TuiViewEvent> for TuiView {}
@@ -72,17 +78,30 @@ impl TuiView {
             cache.engine.release_mouse(None);
             cx.notify();
         });
+        let activation = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            if !window.is_window_active() {
+                let mut cache = this.cache.borrow_mut();
+                cache.engine.zeroize_secret_input();
+                cache.engine.release_mouse(None);
+            }
+            cx.notify();
+        });
+        let visibility = cx.observe_window_visibility(window, |_, _, _, cx| cx.notify());
         let mut view = Self {
             client,
             focus_handle,
             cache,
             cursor_blink_on: true,
             surface_visible: false,
-            _tick_task: None,
-            _focus_out: focus_out,
+            surface_epoch: 0,
+            pending_font_size: None,
+            font_write_seq: 0,
+            queue_mutation_pending: false,
+            blink_task: None,
+            branding_task: None,
+            _window_subscriptions: [focus_out, activation, visibility],
         };
         view.sync_draft_from_workspace();
-        view.spawn_animation_and_blink_loop(window, cx);
         view
     }
 
@@ -102,7 +121,10 @@ impl TuiView {
             return;
         }
         self.surface_visible = visible;
+        self.surface_epoch = self.surface_epoch.wrapping_add(1);
         if !visible {
+            self.blink_task = None;
+            self.branding_task = None;
             self.cache.borrow_mut().engine.reset_session_surface();
         } else {
             self.sync_draft_from_workspace();
@@ -237,68 +259,63 @@ impl TuiView {
 
     fn animations_frozen(&self, window: &Window, cx: &App) -> bool {
         let snap = self.client.snapshot();
-        !window.is_window_active()
+        !self.surface_visible
+            || !window.is_visible()
+            || !window.is_window_active()
+            || !self.focus_handle.is_focused(window)
             || snap.channel_mode.is_web_active()
             || cx.reduce_motion()
             || has_active_hardware_diagnostic(&snap)
     }
 
-    fn spawn_animation_and_blink_loop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let task = cx.spawn_in(window, async move |weak, cx| {
-            let mut blink_accum_ms = 0u64;
-            loop {
+    fn sync_animation_tasks(&mut self, frozen: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if frozen {
+            self.blink_task = None;
+            self.branding_task = None;
+            self.cursor_blink_on = true;
+            return;
+        }
+        let snapshot = self.client.snapshot();
+        let sid = self.current_draft_key().0;
+        let has_messages = sid
+            .as_deref()
+            .and_then(|sid| snapshot.loaded_sessions.get(sid))
+            .is_some_and(|s| {
+                !s.messages.is_empty()
+                    || s.streaming_assistant.is_some()
+                    || !s.active_tools.is_empty()
+            });
+        let schedule_brand = self
+            .cache
+            .borrow()
+            .engine
+            .is_branding_animating(has_messages, false);
+        if !schedule_brand {
+            self.branding_task = None;
+        } else if self.branding_task.is_none() {
+            self.branding_task = Some(cx.spawn_in(window, async move |weak, cx| {
                 cx.background_executor()
-                    .timer(Duration::from_millis(100))
+                    .timer(Duration::from_millis(33))
                     .await;
-                blink_accum_ms = blink_accum_ms.saturating_add(100);
-                let should_toggle_blink = blink_accum_ms >= 530;
-                if should_toggle_blink {
-                    blink_accum_ms = 0;
-                }
-                let keep_going = cx
-                    .update(|window, cx| {
-                        weak.update(cx, |this, cx| {
-                            let frozen = this.animations_frozen(window, cx);
-                            if frozen {
-                                if !this.cursor_blink_on {
-                                    this.cursor_blink_on = true;
-                                    cx.notify();
-                                }
-                                return;
-                            }
-                            let snap = this.client.snapshot();
-                            let active_sid = this
-                                .client
-                                .with_workspace(|ws| ws.active_session_id().map(str::to_owned));
-                            let has_messages = active_sid
-                                .as_deref()
-                                .and_then(|sid| snap.loaded_sessions.get(sid))
-                                .is_some_and(|s| {
-                                    !s.messages.is_empty()
-                                        || s.streaming_assistant.is_some()
-                                        || !s.active_tools.is_empty()
-                                });
-                            let animating = this
-                                .cache
-                                .borrow()
-                                .engine
-                                .is_branding_animating(has_messages, frozen);
-                            if animating {
-                                cx.notify();
-                            } else if should_toggle_blink && this.focus_handle.is_focused(window) {
-                                this.cursor_blink_on = !this.cursor_blink_on;
-                                cx.notify();
-                            }
-                        })
-                        .is_ok()
-                    })
-                    .unwrap_or(false);
-                if !keep_going {
-                    break;
-                }
-            }
-        });
-        self._tick_task = Some(task);
+                let _ = weak.update_in(cx, |this, _, cx| {
+                    this.branding_task = None;
+                    cx.notify();
+                });
+            }));
+        }
+        if self.blink_task.is_none() {
+            self.blink_task = Some(cx.spawn_in(window, async move |weak, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(530))
+                    .await;
+                let _ = weak.update_in(cx, |this, window, cx| {
+                    this.blink_task = None;
+                    this.cursor_blink_on =
+                        this.animations_frozen(window, cx) || !this.cursor_blink_on;
+                    cx.notify();
+                });
+            }));
+        }
     }
 
     fn handle_key_down(
@@ -349,6 +366,19 @@ impl TuiView {
         }
     }
 
+    pub fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.prepare_input() {
+            return;
+        }
+        {
+            let mut cache = self.cache.borrow_mut();
+            cache.engine.open_model_picker(&self.client.snapshot());
+            cache.engine.sync_ime_target();
+        }
+        self.focus(window, cx);
+        self.notify_text_services(true, window, cx);
+    }
+
     pub fn dispatch_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.prepare_input() {
             return false;
@@ -376,11 +406,14 @@ impl TuiView {
             .as_deref()
             .and_then(|sid| snap.loaded_sessions.get(sid))
             .map(|a| a.as_ref());
-        let font_size = snap.tui_settings.font_size;
+        let font_size = self
+            .pending_font_size
+            .unwrap_or(snap.tui_settings.font_size);
 
         let (actions, canceled) = {
             let mut cache = self.cache.borrow_mut();
             let was_composing = cache.engine.ime_input().is_composing();
+            let was_secret = cache.engine.is_secret_input_active();
             let actions = cache.engine.handle_key(
                 tui_key,
                 snap.as_ref(),
@@ -392,7 +425,9 @@ impl TuiView {
             let target_changed = cache.engine.sync_ime_target();
             (
                 actions,
-                target_changed || (was_composing && !cache.engine.ime_input().is_composing()),
+                target_changed
+                    || (was_secret != cache.engine.is_secret_input_active())
+                    || (was_composing && !cache.engine.ime_input().is_composing()),
             )
         };
         self.execute_actions(actions, window, cx);
@@ -573,7 +608,8 @@ impl TuiView {
         cx: &mut Context<Self>,
     ) {
         let client = self.client.clone();
-        let (_, draft_key) = self.current_draft_key();
+        let (draft_key, revision) = self.draft_revision();
+        let epoch = self.surface_epoch;
         cx.spawn(async move |weak, cx| {
             let bg_res: Result<Vec<cst_client::SharedImageHandle>, String> = cx
                 .background_executor()
@@ -586,8 +622,16 @@ impl TuiView {
                     }
                     for path in external_paths {
                         let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                        let bytes = std::fs::read(&path)
+                        let mut bytes = Vec::new();
+                        std::fs::File::open(&path)
+                            .and_then(|file| {
+                                file.take(cst_client::MAX_SUBMISSION_IMAGE_BYTES as u64 + 1)
+                                    .read_to_end(&mut bytes)
+                            })
                             .map_err(|e| format!("无法读取粘贴的图片文件：{e}"))?;
+                        if bytes.len() > cst_client::MAX_SUBMISSION_IMAGE_BYTES {
+                            return Err("粘贴的图片超过 12 MiB。".into());
+                        }
                         let h = pool.admit_image(bytes, name).map_err(|e| e.to_string())?;
                         handles.push(h);
                     }
@@ -595,32 +639,175 @@ impl TuiView {
                 })
                 .await;
 
-            let _ = weak.update(cx, |this, cx| match bg_res {
-                Ok(handles) => {
-                    let attach_res =
-                        this.client
-                            .with_workspace_mut(|ws| -> Result<usize, ClientError> {
-                                let draft = ws.draft_mut(draft_key.clone());
-                                for h in handles {
-                                    draft.attach_image(h)?;
-                                }
-                                Ok(draft.images.len())
-                            });
-                    match attach_res {
-                        Ok(total) => {
-                            cx.emit(TuiViewEvent::TopNotice(format!(
-                                "已附带 {total} 张图片，发送时一并提交。"
-                            )));
+            let _ = weak.update(cx, |this, cx| {
+                if !this.can_interact() || this.surface_epoch != epoch {
+                    return;
+                }
+                match bg_res {
+                    Ok(handles) => {
+                        let attach_res =
+                            this.client
+                                .with_workspace_mut(|ws| -> Result<usize, ClientError> {
+                                    if ws.active_draft_key() != draft_key
+                                        || ws.draft_edit_revision(&draft_key) != revision
+                                    {
+                                        return Ok(0);
+                                    }
+                                    let mut draft =
+                                        ws.draft(&draft_key).cloned().unwrap_or_default();
+                                    for h in handles {
+                                        draft.attach_image(h)?;
+                                    }
+                                    let total = draft.images.len();
+                                    *ws.draft_mut(draft_key) = draft;
+                                    Ok(total)
+                                });
+                        match attach_res {
+                            Ok(0) => {}
+                            Ok(total) => {
+                                cx.emit(TuiViewEvent::TopNotice(format!(
+                                    "已附带 {total} 张图片，发送时一并提交。"
+                                )));
+                            }
+                            Err(err) => {
+                                cx.emit(TuiViewEvent::TopError(err.to_string()));
+                            }
                         }
-                        Err(err) => {
-                            cx.emit(TuiViewEvent::TopError(err.to_string()));
+                        cx.notify();
+                    }
+                    Err(msg) => {
+                        if this.draft_revision() == (draft_key, revision) {
+                            cx.emit(TuiViewEvent::TopError(msg));
                         }
                     }
-                    cx.notify();
                 }
-                Err(msg) => {
-                    cx.emit(TuiViewEvent::TopError(msg));
+            });
+        })
+        .detach();
+    }
+
+    fn draft_revision(&self) -> (DraftKey, u64) {
+        self.client.with_workspace(|ws| {
+            let key = ws.active_draft_key();
+            let rev = ws.draft_edit_revision(&key);
+            (key, rev)
+        })
+    }
+
+    fn mutate_queue(
+        &mut self,
+        sid: String,
+        id: String,
+        version: u64,
+        operation: cst_tui::QueueOperation,
+        cx: &mut Context<Self>,
+    ) {
+        use cst_tui::QueueOperation;
+        if self.queue_mutation_pending
+            || self.current_draft_key().0.as_deref() != Some(sid.as_str())
+        {
+            return;
+        }
+        let snap = self.client.snapshot();
+        let queue = cst_client::queue::ParsedQueueSnapshot::from_json(
+            snap.loaded_sessions
+                .get(&sid)
+                .and_then(|s| s.queue.as_ref()),
+        );
+        let Some(item) = queue
+            .items
+            .into_iter()
+            .find(|item| item.id == id && item.status == "pending" && !item.uncertain)
+            .filter(|_| queue.version == version)
+        else {
+            cx.emit(TuiViewEvent::TopError("排队消息已更新，请重试。".into()));
+            return;
+        };
+        let key = DraftKey::Session(sid.clone());
+        let (revision, has_draft, pool) = self.client.with_workspace(|ws| {
+            (
+                ws.draft_edit_revision(&key),
+                ws.draft(&key)
+                    .is_some_and(cst_client::ComposerDraft::has_unsent_content),
+                ws.image_pool().clone(),
+            )
+        });
+        if operation == QueueOperation::Edit && has_draft {
+            cx.emit(TuiViewEvent::TopNotice(
+                "输入框已有未发送草稿。请先发送或清空，再编辑排队消息。".into(),
+            ));
+            return;
+        }
+        self.queue_mutation_pending = true;
+        let epoch = self.surface_epoch;
+        let client = self.client.clone();
+        cx.spawn(async move |weak, cx| {
+            let result: Result<Option<cst_client::ComposerDraft>, ClientError> = async {
+                match operation {
+                    QueueOperation::Steer => {
+                        client.steer_queue_item(sid.clone(), id, version).await?;
+                        Ok(None)
+                    }
+                    QueueOperation::Remove => {
+                        client.delete_queue_item(sid.clone(), id, version).await?;
+                        Ok(None)
+                    }
+                    QueueOperation::Edit => {
+                        let mut draft = cst_client::ComposerDraft {
+                            cursor_char_offset: item.text.chars().count(),
+                            text: item.text,
+                            ..Default::default()
+                        };
+                        if let Some(skill) = item.skill {
+                            let raw = format!("/skill:{skill}");
+                            draft.tokens.push(cst_client::InlineToken::Command {
+                                name: raw.clone(),
+                                raw,
+                            });
+                        }
+                        for id in item.attachment_ids {
+                            let bytes =
+                                client.get_session_attachment_bytes(sid.clone(), id).await?;
+                            draft.attach_image(pool.admit_image(bytes, None)?)?;
+                        }
+                        client.delete_queue_item(sid.clone(), id, version).await?;
+                        Ok(Some(draft))
+                    }
                 }
+            }
+            .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.queue_mutation_pending = false;
+                match result {
+                    Ok(Some(draft)) => {
+                        let may_install = this.can_interact()
+                            && this.surface_epoch == epoch
+                            && !this.cache.borrow().engine.ime_input().is_composing();
+                        let installed = may_install
+                            && client.with_workspace_mut(|ws| {
+                                if ws.active_draft_key() != key
+                                    || ws.draft_edit_revision(&key) != revision
+                                {
+                                    return false;
+                                }
+                                ws.restore_draft(key, draft.clone());
+                                true
+                            });
+                        if installed {
+                            this.sync_draft_from_workspace();
+                        } else {
+                            match client.retain_recovered_payload(&sid, &draft) {
+                                Ok(()) => cx.emit(TuiViewEvent::TopNotice(
+                                    "排队消息已移到本地发件箱，可在原会话重新编辑。".into(),
+                                )),
+                                Err(error) => cx.emit(TuiViewEvent::TopError(error.to_string())),
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => cx.emit(TuiViewEvent::TopError(error.to_string())),
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -647,14 +834,31 @@ impl TuiView {
                     let (active_sid, draft_key) = self.current_draft_key();
                     // Check modality before submitting images to a non-vision model
                     let snap = self.client.snapshot();
-                    let has_images = self.client.with_workspace(|ws| {
-                        ws.draft(&draft_key).is_some_and(|d| !d.images.is_empty())
-                    });
-                    if has_images {
+                    let draft = self
+                        .client
+                        .with_workspace(|ws| ws.draft(&draft_key).cloned())
+                        .unwrap_or_default();
+                    if !draft.images.is_empty() {
                         let supports_image = snap
                             .models
                             .as_ref()
-                            .and_then(|m| m.selected.as_ref().or(m.default_model.as_ref()))
+                            .and_then(|models| {
+                                if active_sid.is_none() {
+                                    models
+                                        .models
+                                        .iter()
+                                        .chain(&models.catalog)
+                                        .find(|model| {
+                                            Some(model.id.as_str())
+                                                == draft.selected_model_id.as_deref()
+                                                && Some(model.provider.as_str())
+                                                    == draft.selected_provider.as_deref()
+                                        })
+                                        .or(models.default_model.as_ref())
+                                } else {
+                                    models.selected.as_ref()
+                                }
+                            })
                             .is_none_or(|sel| {
                                 sel.input.is_empty()
                                     || sel.input.iter().any(|k| k.eq_ignore_ascii_case("image"))
@@ -676,14 +880,25 @@ impl TuiView {
                             SendMode::Direct
                         };
                     });
+                    let from_home = active_sid.is_none();
+                    let epoch = self.surface_epoch;
                     let fut = self.client.begin_submit_draft(draft_key);
                     self.sync_draft_from_workspace();
                     cx.spawn(async move |weak, cx| match fut.await {
                         Ok(outcome) => {
                             let _ = weak.update(cx, |this, cx| {
-                                this.sync_draft_from_workspace();
-                                cx.emit(TuiViewEvent::SessionActivated(Some(outcome.session_id)));
-                                cx.notify();
+                                if this.can_interact() && this.surface_epoch == epoch {
+                                    this.sync_draft_from_workspace();
+                                    if from_home
+                                        && this.current_draft_key().0.as_deref()
+                                            == Some(&outcome.session_id)
+                                    {
+                                        cx.emit(TuiViewEvent::SessionActivated(Some(
+                                            outcome.session_id,
+                                        )));
+                                    }
+                                    cx.notify();
+                                }
                             });
                         }
                         Err(err) => {
@@ -711,35 +926,39 @@ impl TuiView {
                     .detach();
                 }
                 TuiAction::NewSession => {
-                    let client = self.client.clone();
-                    cx.spawn(async move |weak, cx| {
-                        let _ = client.activate_session(None).await;
-                        let _ = weak.update(cx, |this, cx| {
-                            this.sync_draft_from_workspace();
-                            cx.emit(TuiViewEvent::SessionActivated(None));
-                            cx.notify();
-                        });
+                    let activation = self.client.begin_activate_session(None);
+                    self.sync_draft_from_workspace();
+                    cx.emit(TuiViewEvent::SessionActivated(None));
+                    cx.spawn(async move |_, _| {
+                        let _ = activation.await;
                     })
                     .detach();
                 }
                 TuiAction::SwitchSession(sid) => {
-                    let client = self.client.clone();
                     let sid_emit = sid.clone();
-                    cx.spawn(async move |weak, cx| {
-                        match client.activate_session(Some(sid)).await {
-                            Ok(_) => {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.cache.borrow_mut().engine.zeroize_secret_input();
+                    let epoch = self.surface_epoch;
+                    let activation = self.client.begin_activate_session(Some(sid));
+                    let generation = self.client.with_workspace(|ws| ws.activation_generation());
+                    self.sync_draft_from_workspace();
+                    cx.spawn(async move |weak, cx| match activation.await {
+                        Ok(_) => {
+                            let _ = weak.update(cx, |this, cx| {
+                                if this.can_interact()
+                                    && this.surface_epoch == epoch
+                                    && this.client.with_workspace(|ws| {
+                                        ws.activation_generation() == generation
+                                    })
+                                {
                                     this.sync_draft_from_workspace();
                                     cx.emit(TuiViewEvent::SessionActivated(Some(sid_emit)));
                                     cx.notify();
-                                });
-                            }
-                            Err(err) => {
-                                let _ = weak.update(cx, |_, cx| {
-                                    cx.emit(TuiViewEvent::TopError(err.to_string()));
-                                });
-                            }
+                                }
+                            });
+                        }
+                        Err(err) => {
+                            let _ = weak.update(cx, |_, cx| {
+                                cx.emit(TuiViewEvent::TopError(err.to_string()));
+                            });
                         }
                     })
                     .detach();
@@ -790,7 +1009,7 @@ impl TuiView {
                     let entry_id = snap
                         .loaded_sessions
                         .get(&session_id)
-                        .and_then(|s| s.leaf_id.clone());
+                        .and_then(|s| crate::workbench::message_list::latest_forkable_entry_id(s));
                     let Some(eid) = entry_id else {
                         cx.emit(TuiViewEvent::TopError(
                             "当前会话暂无可派生节点。".to_owned(),
@@ -798,16 +1017,27 @@ impl TuiView {
                         continue;
                     };
                     let client = self.client.clone();
+                    let epoch = self.surface_epoch;
+                    let generation = client.with_workspace(|ws| ws.activation_generation());
                     cx.spawn(async move |weak, cx| {
                         match client.fork_session(session_id, eid).await {
                             Ok(new_id) => {
-                                let has_new = !new_id.is_empty();
-                                if has_new {
-                                    let _ = client.activate_session(Some(new_id.clone())).await;
-                                }
                                 let _ = weak.update(cx, |this, cx| {
-                                    this.sync_draft_from_workspace();
-                                    if has_new {
+                                    if !new_id.is_empty()
+                                        && this.can_interact()
+                                        && this.surface_epoch == epoch
+                                        && this.client.with_workspace(|ws| {
+                                            ws.activation_generation() == generation
+                                        })
+                                    {
+                                        let activation = this
+                                            .client
+                                            .begin_activate_session(Some(new_id.clone()));
+                                        cx.spawn(async move |_, _| {
+                                            let _ = activation.await;
+                                        })
+                                        .detach();
+                                        this.sync_draft_from_workspace();
                                         cx.emit(TuiViewEvent::SessionActivated(Some(new_id)));
                                     }
                                     cx.emit(TuiViewEvent::TopNotice(
@@ -827,12 +1057,13 @@ impl TuiView {
                 }
                 TuiAction::SelectModel { provider, model_id } => {
                     let (active_sid, draft_key) = self.current_draft_key();
-                    // Always mirror into ComposerDraft so blank-session first submit carries the selection.
-                    self.client.with_workspace_mut(|ws| {
-                        let d = ws.draft_mut(draft_key.clone());
-                        d.selected_provider = Some(provider.clone());
-                        d.selected_model_id = Some(model_id.clone());
-                    });
+                    if active_sid.is_none() {
+                        self.client.with_workspace_mut(|ws| {
+                            let d = ws.draft_mut(draft_key);
+                            d.selected_provider = Some(provider.clone());
+                            d.selected_model_id = Some(model_id.clone());
+                        });
+                    }
                     if let Some(sid) = active_sid {
                         let client = self.client.clone();
                         let label = format!("{provider}/{model_id}");
@@ -861,10 +1092,11 @@ impl TuiView {
                 }
                 TuiAction::SetThinkingLevel(level) => {
                     let (active_sid, draft_key) = self.current_draft_key();
-                    self.client.with_workspace_mut(|ws| {
-                        let d = ws.draft_mut(draft_key.clone());
-                        d.selected_thinking_level = Some(level.clone());
-                    });
+                    if active_sid.is_none() {
+                        self.client.with_workspace_mut(|ws| {
+                            ws.draft_mut(draft_key).selected_thinking_level = Some(level.clone())
+                        });
+                    }
                     if let Some(sid) = active_sid {
                         let client = self.client.clone();
                         let lv = level.clone();
@@ -961,6 +1193,9 @@ impl TuiView {
                     .detach();
                 }
                 TuiAction::UpdateFontSize(size) => {
+                    self.pending_font_size = Some(size);
+                    self.font_write_seq = self.font_write_seq.wrapping_add(1);
+                    let sequence = self.font_write_seq;
                     let client = self.client.clone();
                     cx.spawn(async move |weak, cx| {
                         match client
@@ -971,16 +1206,20 @@ impl TuiView {
                             .await
                         {
                             Ok(_) => {
-                                let _ = weak.update(cx, |_, cx| {
-                                    cx.emit(TuiViewEvent::TopNotice(format!(
-                                        "终端字号已调整为 {size}px。"
-                                    )));
-                                    cx.notify();
+                                let _ = weak.update(cx, |this, cx| {
+                                    if this.font_write_seq == sequence {
+                                        this.pending_font_size = None;
+                                        cx.notify();
+                                    }
                                 });
                             }
                             Err(err) => {
-                                let _ = weak.update(cx, |_, cx| {
-                                    cx.emit(TuiViewEvent::TopError(err.to_string()));
+                                let _ = weak.update(cx, |this, cx| {
+                                    if this.font_write_seq == sequence {
+                                        this.pending_font_size = None;
+                                        cx.emit(TuiViewEvent::TopError(err.to_string()));
+                                        cx.notify();
+                                    }
                                 });
                             }
                         }
@@ -1003,17 +1242,28 @@ impl TuiView {
                         cx.emit(TuiViewEvent::TopNotice("当前草稿没有图片附件。".to_owned()));
                     }
                 }
-                TuiAction::RequestFileCompletion { session_id, query } => {
+                TuiAction::RequestFileCompletion {
+                    request_id,
+                    session_id,
+                    query,
+                } => {
                     let client = self.client.clone();
                     let q_clone = query.clone();
+                    let binding = self.draft_revision();
+                    let epoch = self.surface_epoch;
                     cx.spawn(async move |weak, cx| {
                         if let Ok(files) = client.search_files(session_id, query).await {
                             let _ = weak.update(cx, |this, cx| {
-                                this.cache
-                                    .borrow_mut()
-                                    .engine
-                                    .apply_file_completion_results(&q_clone, files);
-                                cx.notify();
+                                if this.can_interact()
+                                    && this.surface_epoch == epoch
+                                    && this.draft_revision() == binding
+                                {
+                                    this.cache
+                                        .borrow_mut()
+                                        .engine
+                                        .apply_file_completion_results(request_id, &q_clone, files);
+                                    cx.notify();
+                                }
                             });
                         }
                     })
@@ -1022,28 +1272,32 @@ impl TuiView {
                 TuiAction::CopyToClipboard(text) => {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
-                TuiAction::ExportRunbook { runbook_id } => {
+                TuiAction::ExportRunbook {
+                    entry_id,
+                    runbook_id,
+                } => {
                     let (active_sid, _) = self.current_draft_key();
                     let Some(sid) = active_sid else {
                         continue;
                     };
-                    let entry_id = self
-                        .client
-                        .snapshot()
-                        .loaded_sessions
-                        .get(&sid)
-                        .and_then(|s| find_entry_id_for_tool_call(&s.entries, &runbook_id))
-                        .unwrap_or_default();
                     let client = self.client.clone();
                     cx.spawn(async move |weak, cx| {
                         match client
                             .export_session_runbook(sid, entry_id, runbook_id, true)
                             .await
                         {
-                            Ok(_) => {
+                            Ok(receipt) => {
                                 let _ = weak.update(cx, |_, cx| {
                                     cx.emit(TuiViewEvent::TopNotice(
-                                        "命令清单已导出并在记事本打开。".to_owned(),
+                                        if receipt
+                                            .get("launched")
+                                            .and_then(serde_json::Value::as_bool)
+                                            == Some(false)
+                                        {
+                                            "命令清单已导出，记事本未能打开。".to_owned()
+                                        } else {
+                                            "命令清单已导出并在记事本打开。".to_owned()
+                                        },
                                     ));
                                 });
                             }
@@ -1251,6 +1505,14 @@ impl TuiView {
                         cx.emit(TuiViewEvent::TopError(err.to_string()));
                     }
                 },
+                TuiAction::QueueItem {
+                    session_id,
+                    id,
+                    version,
+                    operation,
+                } => {
+                    self.mutate_queue(session_id, id, version, operation, cx);
+                }
                 TuiAction::RequestClipboardPaste => {
                     self.handle_clipboard_paste(window, cx);
                 }
@@ -1424,10 +1686,27 @@ impl Render for TuiView {
 
         let snap = self.client.snapshot();
         let resolved_theme = Self::resolve_tui_theme(snap.tui_settings.theme, window.appearance());
-        let font_size_u16 = snap.tui_settings.font_size.clamp(12, 20);
+        let font_size_u16 = self
+            .pending_font_size
+            .unwrap_or(snap.tui_settings.font_size)
+            .clamp(12, 20);
         let animations_frozen = self.animations_frozen(window, cx);
+        self.sync_animation_tasks(animations_frozen, window, cx);
         let (cols, rows) = self.grid_dimensions();
-        let a11y_label = format!("窗口内置终端视图（{cols}×{rows}，{font_size_u16}px）");
+        let sid = self.current_draft_key().0;
+        let title = sid
+            .as_deref()
+            .and_then(|sid| snap.sessions.iter().find(|s| s.id == sid))
+            .map_or_else(
+                || sid.as_deref().unwrap_or("新会话"),
+                |session| session.title.as_str(),
+            );
+        let a11y_label = format!("终端：{title}，{rows} 行 {cols} 列");
+        let editor_label = if self.cache.borrow().engine.is_secret_input_active() {
+            "BitLocker 恢复密码，内容已隐藏"
+        } else {
+            "终端编辑区"
+        };
 
         let viewport = TuiViewportElement {
             view: cx.entity(),
@@ -1445,7 +1724,7 @@ impl Render for TuiView {
         div()
             .id("tui-viewport")
             .test_support()
-            .a11y_region("tui-viewport", a11y_label)
+            .a11y_label(gpui::Role::Group, "tui-viewport", a11y_label)
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
@@ -1453,7 +1732,14 @@ impl Render for TuiView {
             .on_mouse_move(cx.listener(Self::handle_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
             .on_scroll(cx.listener(Self::handle_scroll_wheel))
-            .child(viewport)
+            .child(
+                div()
+                    .id("tui-editor-region")
+                    .test_support()
+                    .a11y_region("tui-editor-region", editor_label)
+                    .size_full()
+                    .child(viewport),
+            )
     }
 }
 
@@ -1480,6 +1766,9 @@ fn map_gpui_key(key: &str, key_char: Option<&str>, mods: &gpui::Modifiers) -> Op
         "backspace" => Some(TuiKey::Backspace),
         "delete" => Some(TuiKey::Delete),
         "escape" => Some(TuiKey::Escape),
+        "f6" => Some(TuiKey::BrowseAction {
+            reverse: mods.shift,
+        }),
         "up" => Some(TuiKey::Up),
         "down" => Some(TuiKey::Down),
         "left" => Some(TuiKey::Left),
@@ -1518,28 +1807,4 @@ fn is_supported_image_extension(path: &std::path::Path) -> bool {
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .is_some_and(|ext| matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp"))
-}
-
-fn find_entry_id_for_tool_call(
-    entries: &[serde_json::Value],
-    tool_call_id: &str,
-) -> Option<String> {
-    for entry in entries.iter().rev() {
-        let Some(id) = entry.get("id").and_then(serde_json::Value::as_str) else {
-            continue;
-        };
-        let msg = entry.get("message").unwrap_or(entry);
-        if msg.get("toolCallId").and_then(serde_json::Value::as_str) == Some(tool_call_id) {
-            return Some(id.to_owned());
-        }
-        if let Some(parts) = msg.get("content").and_then(serde_json::Value::as_array)
-            && parts.iter().any(|p| {
-                p.get("type").and_then(serde_json::Value::as_str) == Some("toolCall")
-                    && p.get("id").and_then(serde_json::Value::as_str) == Some(tool_call_id)
-            })
-        {
-            return Some(id.to_owned());
-        }
-    }
-    None
 }

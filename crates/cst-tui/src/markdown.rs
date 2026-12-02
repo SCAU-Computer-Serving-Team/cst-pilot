@@ -2,15 +2,24 @@ use markdown::mdast::Node;
 use markdown::{Constructs, ParseOptions};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation as _;
+use unicode_width::UnicodeWidthStr;
 
 use crate::theme::{Rgb, TuiPalette};
+
+#[derive(Debug, Clone)]
+pub struct CopySlice {
+    pub text: String,
+    pub start_col: usize,
+    pub soft_continuation: bool,
+}
 
 /// Output line from Markdown layout, optionally carrying a `[Copy]` tag target for fenced code blocks.
 #[derive(Debug, Clone)]
 pub struct MarkdownRenderedLine {
     pub line: Line<'static>,
     pub copy_tag: Option<(u16, u16, String)>,
+    pub copy_slice: Option<CopySlice>,
 }
 
 impl MarkdownRenderedLine {
@@ -18,6 +27,15 @@ impl MarkdownRenderedLine {
         Self {
             line,
             copy_tag: None,
+            copy_slice: None,
+        }
+    }
+
+    fn mapped(line: Line<'static>, copy_slice: CopySlice) -> Self {
+        Self {
+            line,
+            copy_tag: None,
+            copy_slice: Some(copy_slice),
         }
     }
 }
@@ -83,9 +101,11 @@ fn render_block(
             };
             spans.push(Span::styled(format!("{hashes} "), h_style));
             collect_inline(&h.children, h_style, palette, &mut spans);
-            for line in wrap_spans(&spans, avail, &prefix, &prefix) {
-                out.push(MarkdownRenderedLine::plain(line));
-            }
+            out.extend(
+                wrap_mapped(&spans, avail, &prefix, &prefix)
+                    .into_iter()
+                    .map(|(line, copy)| MarkdownRenderedLine::mapped(line, copy)),
+            );
             if h.depth == 1 {
                 out.push(MarkdownRenderedLine::plain(Line::from(Span::styled(
                     format!("{prefix}{}", "─".repeat(avail)),
@@ -97,9 +117,11 @@ fn render_block(
             let base = Style::default().fg(palette.text_primary.to_ratatui());
             let mut spans = Vec::new();
             collect_inline(&p.children, base, palette, &mut spans);
-            for line in wrap_spans(&spans, avail, &prefix, &prefix) {
-                out.push(MarkdownRenderedLine::plain(line));
-            }
+            out.extend(
+                wrap_mapped(&spans, avail, &prefix, &prefix)
+                    .into_iter()
+                    .map(|(line, copy)| MarkdownRenderedLine::mapped(line, copy)),
+            );
         }
         Node::Blockquote(bq) => {
             let bar_style = Style::default().fg(palette.border_strong.to_ratatui());
@@ -116,7 +138,15 @@ fn render_block(
                     let st = s.style.fg(palette.text_secondary.to_ratatui());
                     spans.push(Span::styled(s.content, st));
                 }
-                out.push(MarkdownRenderedLine::plain(Line::from(spans)));
+                let copy_slice = item.copy_slice.map(|mut copy| {
+                    copy.start_col += prefix.width() + 2;
+                    copy
+                });
+                out.push(MarkdownRenderedLine {
+                    line: Line::from(spans),
+                    copy_tag: None,
+                    copy_slice,
+                });
             }
         }
         Node::List(list) => {
@@ -258,6 +288,7 @@ fn render_code_block(
     out.push(MarkdownRenderedLine {
         line: header_line,
         copy_tag: Some((copy_col_start, copy_col_end, code.to_owned())),
+        copy_slice: None,
     });
 
     // Subtle divider under header
@@ -277,8 +308,9 @@ fn render_code_block(
     };
     for raw_line in raw_lines {
         let highlighted = highlight_code_line(raw_line, lang, palette);
-        let wrapped = wrap_spans(&highlighted, inner_w, "", "");
-        for wl in wrapped {
+        let wrapped = wrap_mapped(&highlighted, inner_w, "", "");
+        for (wl, mut copy) in wrapped {
+            copy.start_col += prefix.width() + 2;
             let used: usize = wl.spans.iter().map(|s| s.content.width()).sum();
             let pad = inner_w.saturating_sub(used);
             let mut spans = vec![Span::raw(prefix.to_owned()), Span::styled("│ ", border_st)];
@@ -292,7 +324,7 @@ fn render_code_block(
                 spans.push(Span::styled(" ".repeat(pad), bg_st));
             }
             spans.push(Span::styled(" │", border_st));
-            out.push(MarkdownRenderedLine::plain(Line::from(spans)));
+            out.push(MarkdownRenderedLine::mapped(Line::from(spans), copy));
         }
     }
 
@@ -485,7 +517,24 @@ fn render_table(
 
     let gap = 2usize;
     let total_gaps = gap * col_count.saturating_sub(1);
-    let usable = avail.saturating_sub(total_gaps).max(col_count * 4);
+    if avail < total_gaps.saturating_add(col_count.saturating_mul(4)) {
+        let Some((headings, body)) = rows.split_first() else {
+            return;
+        };
+        for row in body {
+            for (column, value) in row.iter().enumerate() {
+                let title = headings.get(column).map_or("", String::as_str);
+                let text = format!("{title}：{value}");
+                for line in wrap_plain_text(&text, avail, Style::default()) {
+                    let mut spans = vec![Span::raw(prefix.to_owned())];
+                    spans.extend(line.spans);
+                    out.push(MarkdownRenderedLine::plain(Line::from(spans)));
+                }
+            }
+        }
+        return;
+    }
+    let usable = avail - total_gaps;
     let mut widths = vec![4usize; col_count];
     for r in &rows {
         for (ci, cell) in r.iter().enumerate() {
@@ -494,9 +543,10 @@ fn render_table(
     }
     let sum_w: usize = widths.iter().sum();
     if sum_w > usable {
-        let scale = (usable as f32) / (sum_w as f32);
-        for w in &mut widths {
-            *w = ((*w as f32) * scale).floor().max(4.0) as usize;
+        let spare = usable - col_count * 4;
+        let desired = sum_w - col_count * 4;
+        for width in &mut widths {
+            *width = 4 + (*width - 4).saturating_mul(spare) / desired;
         }
     }
     let line_w: usize = widths.iter().sum::<usize>() + total_gaps;
@@ -588,6 +638,7 @@ fn collect_inline(
                     .fg(palette.accent_ink.to_ratatui())
                     .add_modifier(Modifier::UNDERLINED);
                 collect_inline(&l.children, st, palette, out);
+                out.push(Span::styled(format!(" ({})", l.url), st));
             }
             Node::Break(_) => out.push(Span::styled("\n", base)),
             _ => {
@@ -612,11 +663,22 @@ pub fn wrap_spans(
     first_prefix: &str,
     cont_prefix: &str,
 ) -> Vec<Line<'static>> {
+    wrap_mapped(spans, max_width, first_prefix, cont_prefix)
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect()
+}
+
+pub(crate) fn wrap_mapped(
+    spans: &[Span<'static>],
+    max_width: usize,
+    first_prefix: &str,
+    cont_prefix: &str,
+) -> Vec<(Line<'static>, CopySlice)> {
     let limit = max_width.max(4);
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut cur: Vec<Span<'static>> = Vec::new();
+    let mut lines = Vec::new();
+    let mut cur = Vec::<Span<'static>>::new();
     let mut cur_w = 0usize;
-    let mut is_first = true;
 
     let push_prefix = |cur: &mut Vec<Span<'static>>, is_first: bool| {
         let p = if is_first { first_prefix } else { cont_prefix };
@@ -626,39 +688,53 @@ pub fn wrap_spans(
     };
     push_prefix(&mut cur, true);
 
-    let flush = |lines: &mut Vec<Line<'static>>,
+    let mut copy = CopySlice {
+        text: String::new(),
+        start_col: first_prefix.width(),
+        soft_continuation: false,
+    };
+    let flush = |lines: &mut Vec<(Line<'static>, CopySlice)>,
                  cur: &mut Vec<Span<'static>>,
                  cur_w: &mut usize,
-                 is_first: &mut bool| {
-        lines.push(Line::from(std::mem::take(cur)));
+                 copy: &mut CopySlice,
+                 soft_continuation: bool| {
+        let next = CopySlice {
+            text: String::new(),
+            start_col: cont_prefix.width(),
+            soft_continuation,
+        };
+        lines.push((
+            Line::from(std::mem::take(cur)),
+            std::mem::replace(copy, next),
+        ));
         *cur_w = 0;
-        *is_first = false;
         push_prefix(cur, false);
     };
 
     for span in spans {
-        for ch in span.content.chars() {
-            if ch == '\n' {
-                flush(&mut lines, &mut cur, &mut cur_w, &mut is_first);
+        for glyph in span.content.graphemes(true) {
+            if glyph == "\n" || glyph == "\r\n" {
+                flush(&mut lines, &mut cur, &mut cur_w, &mut copy, false);
                 continue;
             }
-            let cw = ch.width().unwrap_or(0);
+            let cw = glyph.width();
             if cw > 0 && cur_w + cw > limit && cur_w > 0 {
-                flush(&mut lines, &mut cur, &mut cur_w, &mut is_first);
+                flush(&mut lines, &mut cur, &mut cur_w, &mut copy, true);
             }
             if let Some(last) = cur.last_mut()
                 && last.style == span.style
             {
-                last.content.to_mut().push(ch);
+                last.content.to_mut().push_str(glyph);
             } else {
-                cur.push(Span::styled(ch.to_string(), span.style));
+                cur.push(Span::styled(glyph.to_owned(), span.style));
             }
+            copy.text.push_str(glyph);
             cur_w += cw;
         }
     }
 
     if !cur.is_empty() || lines.is_empty() {
-        lines.push(Line::from(cur));
+        lines.push((Line::from(cur), copy));
     }
     lines
 }

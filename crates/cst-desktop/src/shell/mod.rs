@@ -608,7 +608,20 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         let prev = self.client.with_workspace(|ws| ws.active_view());
+        if prev == WorkspaceView::Gui && target == WorkspaceView::Tui {
+            let wb = self.workbench.read(cx);
+            let composer = match (self.route, self.session_subview) {
+                (ShellRoute::Home, _) => Some(wb.home_composer().clone()),
+                (ShellRoute::Session, SessionSubView::Chat) => Some(wb.session_composer().clone()),
+                _ => None,
+            };
+            if let Some(composer) = composer {
+                composer.update(cx, |view, cx| view.persist_caret(window, cx));
+            }
+        }
         if prev != target {
+            self.client
+                .with_workspace_mut(|ws| ws.invalidate_activation_intent());
             self.clear_workspace_secrets(cx);
         }
         self.return_to_view = None;
@@ -712,6 +725,8 @@ impl AppShell {
     ) {
         self.search_selection_seq = self.search_selection_seq.wrapping_add(1);
         if self.route != route || self.session_subview != subview {
+            self.client
+                .with_workspace_mut(|ws| ws.invalidate_activation_intent());
             self.clear_workspace_secrets(cx);
             #[cfg(feature = "test-support")]
             crate::ux_probe::mark_input("route_switch");
@@ -1808,6 +1823,8 @@ impl AppShell {
                     }
                     if prev_mode != this.snapshot.channel_mode {
                         if this.snapshot.channel_mode == ChannelModeDto::WebActive {
+                            this.client
+                                .with_workspace_mut(|ws| ws.invalidate_activation_intent());
                             this.clear_workspace_secrets(cx);
                             this.set_banner_hovered(
                                 true,
@@ -1990,7 +2007,9 @@ impl AppShell {
         self.set_route(ShellRoute::Home, cx);
         self.sidebar_batch_mode = false;
         self.sidebar_selected_ids.clear();
-        if route_changed {
+        if self.shows_tui() {
+            self.tui_view.update(cx, |tv, cx| tv.focus(window, cx));
+        } else if route_changed {
             self.root_focus.focus(window, cx);
         }
         let c = self.client.clone();
@@ -2006,7 +2025,10 @@ impl AppShell {
         if self.blocks_workspace_shortcuts(cx) {
             return;
         }
-        if matches!(self.route, ShellRoute::Home)
+        if self.shows_tui() {
+            self.tui_view
+                .update(cx, |tv, cx| tv.open_model_picker(window, cx));
+        } else if self.route == ShellRoute::Home
             || (self.route == ShellRoute::Session && self.session_subview == SessionSubView::Chat)
         {
             let _ = self
@@ -3317,15 +3339,28 @@ impl AppShell {
                 });
                 self.set_route(ShellRoute::Settings, cx);
             }
-            TuiViewEvent::NavigateLogin(_provider) => {
+            TuiViewEvent::NavigateLogin(provider) => {
                 self.return_to_view = Some(WorkspaceView::Tui);
                 self.set_route(ShellRoute::Login, cx);
+                if let Some(provider) = provider {
+                    self.login_view
+                        .update(cx, |view, cx| view.open_provider(provider, window, cx));
+                }
+                self.focus_primary_input(window, cx);
             }
             TuiViewEvent::SessionActivated(maybe_sid) => {
-                if let Some(_sid) = maybe_sid {
-                    self.set_workspace_route(ShellRoute::Session, SessionSubView::Chat, cx);
-                } else {
-                    self.set_workspace_route(ShellRoute::Home, SessionSubView::Chat, cx);
+                if self.shows_tui()
+                    && self
+                        .client
+                        .with_workspace(|ws| ws.active_session_id() == maybe_sid.as_deref())
+                {
+                    let route = if maybe_sid.is_some() {
+                        ShellRoute::Session
+                    } else {
+                        ShellRoute::Home
+                    };
+                    self.set_workspace_route(route, SessionSubView::Chat, cx);
+                    self.tui_view.update(cx, |tv, cx| tv.focus(window, cx));
                 }
             }
             TuiViewEvent::TopNotice(msg) => {
@@ -3483,6 +3518,11 @@ impl AppShell {
             LoginViewEvent::CredentialsSavedReturn => {
                 if self.pending_return_session_id.is_some() {
                     self.return_after_credentials_saved(window, cx);
+                } else if self.return_to_view.take() == Some(WorkspaceView::Tui) {
+                    let route = self.login_return_route;
+                    self.set_workspace_route(route, SessionSubView::Chat, cx);
+                    self.tui_view
+                        .update(cx, |tv, cx| tv.on_enter_view(window, cx));
                 } else {
                     self.set_route(ShellRoute::Home, cx);
                     self.root_focus.focus(window, cx);

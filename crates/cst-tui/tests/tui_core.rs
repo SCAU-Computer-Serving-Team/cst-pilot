@@ -230,6 +230,7 @@ fn bitlocker_secret_buffer_zeroizes_and_never_leaks_plaintext_into_ratatui_buffe
     let snap = ClientSnapshot::default();
     let session = SessionViewSnapshot {
         id: "s1".to_owned(),
+        cwd: None,
         revision: 1,
         event_cursor: None,
         leaf_id: Some("e1".to_owned()),
@@ -303,6 +304,7 @@ fn engine_preserves_scroll_anchor_on_resize_and_renders_outbox_uncertain_and_hom
     }
     let session = SessionViewSnapshot {
         id: "s-scroll".to_owned(),
+        cwd: None,
         revision: 2,
         event_cursor: None,
         leaf_id: Some("leaf-1".to_owned()),

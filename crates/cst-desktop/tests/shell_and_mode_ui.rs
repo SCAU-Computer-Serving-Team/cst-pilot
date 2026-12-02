@@ -534,6 +534,7 @@ fn shader_frame_scheduler_zero_fps_freeze_and_static_start_frame() {
         "s1".to_owned(),
         Arc::new(SessionViewSnapshot {
             id: "s1".to_owned(),
+            cwd: None,
             revision: 1,
             event_cursor: None,
             leaf_id: None,

@@ -10,6 +10,7 @@ pub struct StatusBarData {
     pub cwd: String,
     pub running: bool,
     pub compacting: bool,
+    pub aborted: bool,
     pub status_elapsed_label: Option<String>,
     pub context_used_tokens: Option<u64>,
     pub context_window_tokens: Option<u64>,
@@ -68,6 +69,11 @@ pub fn render_status_bar(
             Some(el) => format!("● running {el}"),
             None => "● running".to_owned(),
         }
+    } else if data.aborted {
+        match &data.status_elapsed_label {
+            Some(el) => format!("✕ aborted {el}"),
+            None => "✕ aborted".to_owned(),
+        }
     } else {
         match &data.status_elapsed_label {
             Some(el) => format!("✓ done {el}"),
@@ -76,6 +82,8 @@ pub fn render_status_bar(
     };
     let status_color = if data.running || data.compacting {
         palette.accent_ink
+    } else if data.aborted {
+        palette.status_warning
     } else {
         palette.status_success
     };

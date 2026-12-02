@@ -1,12 +1,20 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueueOperation {
+    Steer,
+    Edit,
+    Remove,
+}
+
 /// Clickable interactive target tracked per rendered frame for mouse hit-testing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HitAction {
     CopyText(String),
     ToggleFold(String),
     ExportRunbook {
+        entry_id: String,
         runbook_id: String,
     },
     FocusBitlockerInput {
@@ -31,6 +39,12 @@ pub enum HitAction {
         session_id: Option<String>,
         client_message_id: String,
         is_uncertain: bool,
+    },
+    QueueItem {
+        session_id: String,
+        id: String,
+        version: u64,
+        operation: QueueOperation,
     },
     SelectPopupItem(usize),
     FocusEditor,

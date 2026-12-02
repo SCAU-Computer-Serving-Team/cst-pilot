@@ -798,6 +798,7 @@ impl SessionSlot {
         let raw = json!({
             "id": self.id,
             "eventCursor": event_cursor,
+            "cwd": session.with_session_manager(|manager| manager.get_cwd().to_owned()),
             "leafId": leaf_id,
             "bitlocker": self.bitlocker.snapshot(),
             "messages": messages,

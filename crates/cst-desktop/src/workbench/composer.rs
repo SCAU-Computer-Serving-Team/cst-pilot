@@ -560,6 +560,29 @@ impl ComposerView {
         }
     }
 
+    pub fn persist_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_ime_composing(window, cx) {
+            window.cancel_ime_composition();
+        }
+        let textarea = self.textarea.read(cx);
+        let cursor = projected_draft_offset(&textarea.content(), textarea.cursor());
+        let key = self.draft_key.clone();
+        if let Some(rev) = self.client.with_workspace_mut(|ws| {
+            if ws.active_draft_key() != key
+                || ws.draft_edit_revision(&key) != self.last_synced_edit_rev
+                || ws
+                    .draft(&key)
+                    .is_none_or(|d| d.cursor_char_offset == cursor)
+            {
+                return None;
+            }
+            ws.draft_mut(key.clone()).cursor_char_offset = cursor;
+            Some(ws.draft_edit_revision(&key))
+        }) {
+            self.last_synced_edit_rev = rev;
+        }
+    }
+
     fn pull_from_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (draft, rev) = self.client.with_workspace(|ws| {
             (
@@ -569,6 +592,18 @@ impl ComposerView {
         });
         self.last_synced_edit_rev = rev;
         let content = build_input_content_from_draft(&draft);
+        let full = content.text();
+        let prefix = full.len().saturating_sub(draft.text.len());
+        let body_byte = draft
+            .text
+            .char_indices()
+            .nth(draft.cursor_char_offset)
+            .map_or(draft.text.len(), |(byte, _)| byte);
+        let before = &full.as_ref()[..prefix + body_byte];
+        let target = gpui_kit::base::input::Position::new(
+            before.bytes().filter(|byte| *byte == b'\n').count() as u32,
+            before.rsplit('\n').next().unwrap_or("").chars().count() as u32,
+        );
         let had_ime_mark = self.is_ime_composing(window, cx);
         if self.textarea.read(cx).content() != content || had_ime_mark {
             self.clear_completion();
@@ -581,12 +616,22 @@ impl ComposerView {
                 st.set_value(content, window, cx);
             });
         }
+        if self.textarea.read(cx).cursor_position() != target {
+            let prior = window.focused(cx);
+            self.textarea
+                .update(cx, |st, cx| st.set_cursor_position(target, window, cx));
+            if let Some(prior) = prior {
+                prior.focus(window, cx);
+            } else {
+                window.blur(cx);
+            }
+        }
     }
 
     fn push_to_workspace(&mut self, cx: &mut Context<Self>) {
         let content = self.textarea.read(cx).content();
         let (plain_text, draft_tokens) = extract_draft_text_and_tokens(&content);
-        let cursor_chars = plain_text.chars().count();
+        let cursor_chars = projected_draft_offset(&content, self.textarea.read(cx).cursor());
         let key = self.draft_key.clone();
         let new_rev = self.client.with_workspace_mut(|ws| {
             let d = ws.draft_mut(key.clone());
@@ -3237,6 +3282,25 @@ fn build_input_content_from_draft(draft: &ComposerDraft) -> InputContent {
         }
     }
     content
+}
+
+fn projected_draft_offset(content: &InputContent, cursor: usize) -> usize {
+    let full = content.text();
+    let raw: &str = full.as_ref();
+    let cursor = cursor.min(raw.len());
+    let hidden: usize = content
+        .tokens()
+        .iter()
+        .filter(|span| !span.token().id().starts_with("file:"))
+        .map(|span| {
+            let range = span.range();
+            let end = range.end + usize::from(raw.as_bytes().get(range.end) == Some(&b' '));
+            raw[range.start.min(cursor)..end.min(cursor)]
+                .chars()
+                .count()
+        })
+        .sum();
+    raw[..cursor].chars().count().saturating_sub(hidden)
 }
 
 fn extract_draft_text_and_tokens(content: &InputContent) -> (String, Vec<DraftToken>) {
