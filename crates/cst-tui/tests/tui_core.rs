@@ -507,3 +507,218 @@ fn gui_compact_chip_handoff_and_home_draft_model_thinking_popup_stay_in_sync() {
             if levels == &vec!["low".to_owned(), "medium".to_owned(), "high".to_owned(), "xhigh".to_owned()]
     ));
 }
+
+#[test]
+fn all_special_and_batch_tools_render_and_expand_without_utf8_panic() {
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let mut engine = TuiEngine::new(120, 36);
+
+    let assistant_batch = json!({
+        "id": "asst-batch",
+        "role": "assistant",
+        "content": [
+            {"type": "text", "text": "好，我把诊断类工具全部跑一遍。"},
+            {"type": "toolCall", "id": "tc-sys-ov", "name": "sys", "arguments": {"scope": "overview"}},
+            {"type": "toolCall", "id": "tc-sys-proc", "name": "sys", "arguments": {"scope": "proc", "top": 10}},
+            {"type": "toolCall", "id": "tc-disk", "name": "disk", "arguments": {"scope": "info"}},
+            {"type": "toolCall", "id": "tc-drv", "name": "driver", "arguments": {"scope": "problem"}},
+            {"type": "toolCall", "id": "tc-evt", "name": "eventlog", "arguments": {"scope": "recent"}},
+            {"type": "toolCall", "id": "tc-ws", "name": "web_search", "arguments": {"queries": ["Windows 0xc0000409 排查"]}},
+            {"type": "toolCall", "id": "tc-rb", "name": "runbook", "arguments": {"title": "修复方案"}},
+            {"type": "toolCall", "id": "tc-bl", "name": "bitlocker", "arguments": {"scope": "status"}},
+            {"type": "toolCall", "id": "tc-ls", "name": "ls", "arguments": {"path": "C:\\Users"}}
+        ]
+    });
+
+    // 1. Streaming state before toolResults arrive
+    let streaming_session = SessionViewSnapshot {
+        id: "s-all-tools".to_owned(),
+        cwd: Some(r"E:\Learning\Programming\cst-pilot".to_owned()),
+        revision: 1,
+        event_cursor: None,
+        leaf_id: Some("u-1".to_owned()),
+        running: true,
+        compacting: false,
+        messages: Arc::new(vec![json!({"role": "user", "content": "所有工具都用一遍"})]),
+        entries: Arc::new(vec![]),
+        context_usage: None,
+        usage: None,
+        queue: None,
+        ui: None,
+        bitlocker: None,
+        streaming_assistant: Some(assistant_batch.clone()),
+        active_tools: Arc::new(BTreeMap::new()),
+        active_turn_started_ms: Some(1_000),
+        estimated_bytes: 0,
+    };
+    for width in [20u16, 40, 80, 120, 160] {
+        let ctx = make_render_ctx(
+            &snap,
+            Some(&streaming_session),
+            Some("s-all-tools"),
+            &draft,
+            &[],
+            ResolvedTuiTheme::Dark,
+        );
+        engine.resize_and_render(width, 32, &ctx);
+    }
+
+    // 2. Completed toolResults for special & normal tools (exercises SysOverview multi-byte header, Runbook, WebSearch, BitLocker, normal fold groups)
+    let msgs = vec![
+        json!({"role": "user", "content": "所有工具都用一遍"}),
+        assistant_batch,
+        json!({
+            "role": "toolResult",
+            "toolCallId": "tc-sys-ov",
+            "toolName": "sys",
+            "isError": false,
+            "content": [{"type": "text", "text": "ok"}],
+            "details": {
+                "scope": "overview",
+                "os": {"caption": "Microsoft Windows 11 专业版", "version": "10.0.26100", "uptimeSeconds": 86400},
+                "system": {"manufacturer": "ASUS", "model": "ROG Strix"},
+                "cpu": {"name": "AMD Ryzen 9", "loadPercent": 24.5},
+                "memory": {"usedBytes": 17179869184u64, "totalBytes": 34359738368u64, "usedPercent": 50.0}
+            }
+        }),
+        json!({
+            "role": "toolResult",
+            "toolCallId": "tc-sys-proc",
+            "toolName": "sys",
+            "isError": false,
+            "content": [{"type": "text", "text": "proc ok"}],
+            "details": {"scope": "proc", "elapsedMs": 12, "processes": [{"pid": 4, "name": "System", "cpuPercent": 1.2, "workingSetBytes": 1048576}]}
+        }),
+        json!({
+            "role": "toolResult",
+            "toolCallId": "tc-disk",
+            "toolName": "disk",
+            "isError": false,
+            "content": [{"type": "text", "text": "disk ok"}],
+            "details": {"scope": "info", "elapsedMs": 18, "disks": [{"number": 0, "model": "Samsung 990 PRO", "busType": "NVMe", "sizeBytes": 1000204886016u64}]}
+        }),
+        json!({
+            "role": "toolResult",
+            "toolCallId": "tc-drv",
+            "toolName": "driver",
+            "isError": false,
+            "content": [{"type": "text", "text": "driver ok"}],
+            "details": {"scope": "problem", "elapsedMs": 9, "devices": []}
+        }),
+        json!({
+            "role": "toolResult",
+            "toolCallId": "tc-evt",
+            "toolName": "eventlog",
+            "isError": false,
+            "content": [{"type": "text", "text": "evt ok"}],
+            "details": {"scope": "recent", "elapsedMs": 22, "events": [{"timeCreated": "2026-12-02T20:20:00+08:00", "provider": "Application Error", "id": 1000, "level": "Error", "message": "崩溃记录"}]}
+        }),
+        json!({
+            "role": "toolResult",
+            "toolCallId": "tc-ws",
+            "toolName": "web_search",
+            "isError": false,
+            "content": [{"type": "text", "text": "search ok"}],
+            "details": {"provider": "exa", "queries": ["Windows 0xc0000409 排查"], "results": [{"title": "排查指南", "url": "https://example.com"}]}
+        }),
+        json!({
+            "role": "toolResult",
+            "toolCallId": "tc-rb",
+            "toolName": "runbook",
+            "isError": false,
+            "content": [{"type": "text", "text": "runbook ok"}],
+            "details": {
+                "title": "网络与系统修复命令",
+                "level": "safe",
+                "summary": "只读核验命令",
+                "commands": [{"shell": "powershell", "admin": false, "summary": "查看路由", "command": "Get-NetRoute"}],
+                "delivery": {"name": "001-check.txt", "file": "artifacts/2026-12-02/001-check.txt"}
+            }
+        }),
+        json!({
+            "role": "toolResult",
+            "toolCallId": "tc-bl",
+            "toolName": "bitlocker",
+            "isError": false,
+            "content": [{"type": "text", "text": "bitlocker ok"}],
+            "details": {"scope": "status", "volumes": [{"drive": "C:", "conversionStatus": "FullyDecrypted", "lockStatus": "Unlocked"}]}
+        }),
+        json!({
+            "role": "toolResult",
+            "toolCallId": "tc-ls",
+            "toolName": "ls",
+            "isError": true,
+            "content": [{"type": "text", "text": "拒绝访问受保护目录"}]
+        }),
+    ];
+
+    let full_session = SessionViewSnapshot {
+        id: "s-all-tools".to_owned(),
+        cwd: Some(r"E:\Learning\Programming\cst-pilot".to_owned()),
+        revision: 2,
+        event_cursor: None,
+        leaf_id: Some("asst-batch".to_owned()),
+        running: false,
+        compacting: false,
+        messages: Arc::new(msgs),
+        entries: Arc::new(vec![]),
+        context_usage: None,
+        usage: None,
+        queue: None,
+        ui: None,
+        bitlocker: None,
+        streaming_assistant: None,
+        active_tools: Arc::new(BTreeMap::new()),
+        active_turn_started_ms: None,
+        estimated_bytes: 0,
+    };
+
+    for width in [20u16, 40, 80, 120, 160] {
+        for theme in [ResolvedTuiTheme::Light, ResolvedTuiTheme::Dark] {
+            let ctx = make_render_ctx(
+                &snap,
+                Some(&full_session),
+                Some("s-all-tools"),
+                &draft,
+                &[],
+                theme,
+            );
+            engine.resize_and_render(width, 40, &ctx);
+        }
+    }
+
+    // Expand all folds via keyboard F6 (`BrowseAction`) + Enter and re-verify across widths
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&full_session),
+        Some("s-all-tools"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    for _pass in 0..2 {
+        engine.resize_and_render(120, 40, &ctx);
+        for _ in 0..10 {
+            engine.handle_key(
+                TuiKey::BrowseAction { reverse: false },
+                &snap,
+                Some(&full_session),
+                Some("s-all-tools"),
+                false,
+                14,
+            );
+            let _ = engine.handle_key(
+                TuiKey::Enter,
+                &snap,
+                Some(&full_session),
+                Some("s-all-tools"),
+                false,
+                14,
+            );
+        }
+        for width in [20u16, 40, 80, 120] {
+            engine.resize_and_render(width, 40, &ctx);
+        }
+    }
+}

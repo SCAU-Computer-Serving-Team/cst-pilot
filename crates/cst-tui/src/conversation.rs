@@ -849,14 +849,14 @@ fn render_special_tool_lines(
             fields,
             ..
         } => {
-            let head = format!("● {title}  {machine}");
+            let head = format!("{title}  {machine}");
             lines.push(ConvLine::plain(
                 block_id.to_owned(),
                 line_idx,
                 Line::from(vec![
                     Span::styled("● ", Style::default().fg(dot_color.to_ratatui())),
                     Span::styled(
-                        truncate_to_width_ellipsis(head[2..].trim_start(), width.saturating_sub(2)),
+                        truncate_to_width_ellipsis(head.trim(), width.saturating_sub(2)),
                         Style::default()
                             .fg(palette.text_primary.to_ratatui())
                             .add_modifier(Modifier::BOLD),
