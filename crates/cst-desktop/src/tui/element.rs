@@ -239,9 +239,7 @@ impl Element for TuiViewportElement {
         cache.rows = rows;
         cache.resolved_theme = self.resolved_theme;
         cache.font_size_px = font_size_px;
-        if grid_changed
-            && let Some(hub) = self.client.collection_hub()
-        {
+        if grid_changed && let Some(hub) = self.client.collection_hub() {
             cst_collect::emit_collected!(
                 hub,
                 cst_collect::EventDomain::Desktop,

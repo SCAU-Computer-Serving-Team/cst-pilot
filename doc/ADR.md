@@ -265,7 +265,7 @@
 - **日期 / 状态**：`2026-12-02` · 已拍板
 - **结论**：
   1. **纯内存全软件收集层（`crates/cst-collect`）**：仅依赖 `serde`/`serde_json`（零 OS、零磁盘、零异步运行时），由宿主按根目录实例持有 `CollectionHub`（`--health-check`、`--key-fingerprint`、`--help` 在环境初始化前最先短路返回），覆盖常驻双进程与独立更新器的八大采集域，采用 `env!("CARGO_PKG_NAME")` 填入精确 `crateName`，源头禁采 Cookie、OAuth 令牌、APIKEY、`appToken`、`?ticket=` 与恢复密码。
-  2. **按实例独占分片的本地日志系统（`crates/cst-log`）**：经 `cst_os::Storage` 防重解析点验证目录后，按 `<role>-<pid>.<seq>.jsonl` 独占创建文件（`GENERIC_WRITE` + `FILE_SHARE_READ`），单片上限 `8 MiB`（关旧开新免重命名）、单行编码后上限 `8 KiB`（适配内置 `ffgrep` `10 MiB / 8 KiB` 上限）；保留完整本地业务路径、参数与报错现场；队列受 `4096` 条与 `8 MiB` 双重有界约束，退出限时 `500ms` 排空且绝不阻塞应用退出与升级；Panic 钩子用重入门闩零分配写独立 `crash-<role>-<pid>.jsonl`；`ProjectFileCache` 排除 `logs_dir()`，桌面端「设置 · 常规」（`q8TgB`）新增表驱动键盘导航的「打开日志文件夹」行（高权限无法降权打开时回退展示可复制路径）。
+  2. **按实例独占分片的本地日志系统（`crates/cst-log`）**：经 `cst_os::Storage` 防重解析点验证目录后，按 `<role>-<pid>.<seq>.jsonl` 独占创建文件（`GENERIC_WRITE` + `FILE_SHARE_READ`），单片上限 `8 MiB`（关旧开新免重命名）、单行编码后上限 `8 KiB`（适配内置 `ffgrep` `10 MiB / 8 KiB` 上限）；保留完整本地业务路径、参数与报错现场；队列受 `4096` 条与 `8 MiB` 双重有界约束，退出限时 `500ms` 排空且绝不阻塞应用退出与升级；Panic 钩子基于已验证当日目录句柄零分配独占新建 `crash-<role>-<pid>[.<seq>].jsonl`（不含原始 Panic 载荷正文）；`ProjectFileCache` 排除 `logs_dir()`，桌面端「设置 · 常规」（`q8TgB`）新增表驱动键盘导航的「打开日志文件夹」行（高权限无法降权打开时回退展示可复制路径）。
   3. **遥测零偏移锁定**：`telemetry` 维持既有 11 个钩子、注入 `Clock`（秒级快照）、后台单次 `EnvironmentSource`、未截断助手错误前 10 组聚合、针对 `"cstoa"` 的查账登记、可 `await` 5 秒关闭屏障与非阻塞 `Drop` 崩溃标记，新采集与日志流绝不改变遥测快照字节。
 - **依据**：单写者实例分片彻底消除 Windows 跨进程追加交错、`FlushFileBuffers` 权限不足与重命名共享冲突，`8 MiB / 8 KiB` 保证内置检索零静默漏检，双轨隔离确保遥测现有测试基线 100% 等价。
 - **放弃**：多进程共享写同一 `.jsonl` 及重命名切片；`32 MiB / 64 KiB` 超出 `ffgrep` 上限的片／行尺寸；由截断日志 DTO 反推遥测错误分组；在 `cst-collect` 引入系统或异步依赖。

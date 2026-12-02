@@ -525,8 +525,8 @@ impl EventDraft {
     }
 
     pub fn with_http_request_id(mut self, http_request_id: Option<String>) -> Self {
-        self.http_request_id = http_request_id
-            .and_then(|id| crate::validate_http_request_id(&id).map(str::to_owned));
+        self.http_request_id =
+            http_request_id.and_then(|id| crate::validate_http_request_id(&id).map(str::to_owned));
         self
     }
 

@@ -361,8 +361,8 @@ impl Kit {
             )),
             false,
         );
-        let observed_bitlocker_host = bitlocker_host
-            .map(|h| ObservingBitLockerHost::wrap(h, self.collection_hub.clone()));
+        let observed_bitlocker_host =
+            bitlocker_host.map(|h| ObservingBitLockerHost::wrap(h, self.collection_hub.clone()));
         let mut extension = CstPilotExtension::new_with_bitlocker_and_auth(
             self,
             bitlocker_executor,
@@ -803,7 +803,9 @@ impl KitHost {
         )?;
         updates.set_handoff_log_context(
             Some(kit.layout().display_data_dir()),
-            std::env::var("CST_LOG").ok().filter(|v| !v.trim().is_empty()),
+            std::env::var("CST_LOG")
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
         );
         let hub_for_updates = kit.collection_hub().clone();
         updates.subscribe_status(Arc::new(move |status| {
@@ -811,14 +813,12 @@ impl KitHost {
                 .ok()
                 .and_then(|v| v.get("phase").and_then(Value::as_str).map(str::to_owned))
                 .unwrap_or_else(|| "unknown".to_owned());
-            let target_ver = serde_json::to_value(status)
-                .ok()
-                .and_then(|v| {
-                    v.get("targetVersion")
-                        .or_else(|| v.pointer("/available/version"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                });
+            let target_ver = serde_json::to_value(status).ok().and_then(|v| {
+                v.get("targetVersion")
+                    .or_else(|| v.pointer("/available/version"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
             cst_collect::emit_collected!(
                 &hub_for_updates,
                 cst_collect::EventDomain::Lifecycle,
@@ -1129,9 +1129,8 @@ fn wrap_tool_timing(tools: &mut [ToolDefinition]) {
             let tool_name = tool_name.clone();
             let sid = ctx.session_id();
             let call_id = id.clone();
-            Box::pin(CURRENT_TOOL_EXECUTION_IDS.scope(
-                (sid, call_id, tool_name),
-                async move {
+            Box::pin(
+                CURRENT_TOOL_EXECUTION_IDS.scope((sid, call_id, tool_name), async move {
                     let started = std::time::Instant::now();
                     let outcome = execute(id, args, cancel, update, ctx).await;
                     let elapsed_ms = started.elapsed().as_millis() as u64;
@@ -1143,8 +1142,8 @@ fn wrap_tool_timing(tools: &mut [ToolDefinition]) {
                             crate::diagnostics::result::error_result(message, elapsed_ms)
                         }
                     })
-                },
-            ))
+                }),
+            )
         });
     }
 }

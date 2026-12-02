@@ -399,10 +399,8 @@ impl SessionCollectBridge {
                         StopReason::Aborted => SeverityLevel::Warn,
                         _ => SeverityLevel::Info,
                     };
-                    let currency = resolve_provider_currency(
-                        &msg.provider,
-                        bridge.currency.as_ref(),
-                    );
+                    let currency =
+                        resolve_provider_currency(&msg.provider, bridge.currency.as_ref());
                     let estimated_cost = if msg.provider == "cstoa" {
                         None
                     } else if msg.usage.cost.total.is_finite() && msg.usage.cost.total >= 0.0 {
@@ -421,7 +419,9 @@ impl SessionCollectBridge {
                         msg.error_message
                             .as_ref()
                             .filter(|s| !s.is_empty())
-                            .map(|m| ErrorDetail::new("model_turn_error", redact_hard_credentials(m)))
+                            .map(|m| {
+                                ErrorDetail::new("model_turn_error", redact_hard_credentials(m))
+                            })
                     } else {
                         None
                     };
@@ -542,9 +542,8 @@ impl SessionCollectBridge {
             }
             SessionLifecycleEvent::SessionShutdown { reason, .. } => {
                 let (_, generation, _) = self.snapshot_ids();
-                let entries =
-                    pi_session::build_context_entries(&ctx.session_branch(), None, None).len()
-                        as u64;
+                let entries = pi_session::build_context_entries(&ctx.session_branch(), None, None)
+                    .len() as u64;
                 self.tracker.clear_session_generation(generation);
                 emit_collected!(
                     &self.hub,
@@ -894,9 +893,7 @@ impl SessionCollectBridge {
             }
             let err_kind = if is_validation_err {
                 "validation_failed"
-            } else if msg.contains("已取消")
-                || msg.contains("aborted")
-                || msg.contains("cancelled")
+            } else if msg.contains("已取消") || msg.contains("aborted") || msg.contains("cancelled")
             {
                 "tool_cancelled"
             } else if msg.contains("超时") || msg.contains("timed out") {

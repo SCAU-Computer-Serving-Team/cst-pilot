@@ -190,7 +190,11 @@ impl DriftFixture {
         for name in SKILL_NAMES {
             let p = dir.join(format!("app/skills/{name}/SKILL.md"));
             fs::create_dir_all(p.parent().unwrap()).unwrap();
-            fs::write(p, format!("---\nname: {name}\ndescription: 测试\n---\n测试。\n")).unwrap();
+            fs::write(
+                p,
+                format!("---\nname: {name}\ndescription: 测试\n---\n测试。\n"),
+            )
+            .unwrap();
         }
         if enabled {
             use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -263,9 +267,13 @@ async fn run_identical_scenario(enable_debug_logger: bool) -> (Vec<CapturedPost>
         None
     };
 
-    let auth = AuthRuntime::create(&f.0, Channel::Gui, OaClient::new("http://127.0.0.1:9").unwrap())
-        .await
-        .unwrap();
+    let auth = AuthRuntime::create(
+        &f.0,
+        Channel::Gui,
+        OaClient::new("http://127.0.0.1:9").unwrap(),
+    )
+    .await
+    .unwrap();
     let faux = create_faux_provider();
     auth.runtime().register_provider(faux.provider.clone());
     faux.set_responses(vec![
@@ -308,8 +316,18 @@ async fn run_identical_scenario(enable_debug_logger: bool) -> (Vec<CapturedPost>
         .unwrap();
 
     let telemetry = session.telemetry().unwrap();
-    session.created.session.prompt("diag check 1", None).await.unwrap();
-    session.created.session.prompt("diag check 2", None).await.unwrap();
+    session
+        .created
+        .session
+        .prompt("diag check 1", None)
+        .await
+        .unwrap();
+    session
+        .created
+        .session
+        .prompt("diag check 2", None)
+        .await
+        .unwrap();
     session.shutdown().await.unwrap();
     telemetry.drain().await;
     telemetry.flush(true).await;
@@ -361,7 +379,11 @@ async fn run_identical_scenario(enable_debug_logger: bool) -> (Vec<CapturedPost>
         let slice = layout
             .daily_logs_dir(&today)
             .join(format!("server-{}.0.jsonl", std::process::id()));
-        assert!(slice.is_file(), "expected local debug slice {}", slice.display());
+        assert!(
+            slice.is_file(),
+            "expected local debug slice {}",
+            slice.display()
+        );
         let log_content = fs::read_to_string(&slice).unwrap();
         assert!(log_content.contains("\"session.start\""));
         assert!(log_content.contains("\"model.turn_end\""));
@@ -374,7 +396,10 @@ async fn run_identical_scenario(enable_debug_logger: bool) -> (Vec<CapturedPost>
     }
 
     let captured = network.post_requests.lock().unwrap().clone();
-    assert!(!captured.is_empty(), "expected uploaded POST batch to endpoint A");
+    assert!(
+        !captured.is_empty(),
+        "expected uploaded POST batch to endpoint A"
+    );
     (captured, remaining_b)
 }
 
@@ -454,9 +479,13 @@ async fn disabled_telemetry_stays_completely_silent_on_disk_and_network_while_lo
     let (hub, logger) = LoggerHandle::init(log_opts);
 
     let kit = Kit::new(&f.0).unwrap().with_collection_hub(hub);
-    let auth = AuthRuntime::create(&f.0, Channel::Gui, OaClient::new("http://127.0.0.1:9").unwrap())
-        .await
-        .unwrap();
+    let auth = AuthRuntime::create(
+        &f.0,
+        Channel::Gui,
+        OaClient::new("http://127.0.0.1:9").unwrap(),
+    )
+    .await
+    .unwrap();
     let faux = create_faux_provider();
     auth.runtime().register_provider(faux.provider.clone());
     faux.set_responses(vec![FauxResponseStep::Static(faux_text_message("ok"))]);
@@ -483,9 +512,17 @@ async fn disabled_telemetry_stays_completely_silent_on_disk_and_network_while_lo
         .unwrap();
 
     assert!(session.telemetry().is_none());
-    session.created.session.prompt("check silent", None).await.unwrap();
+    session
+        .created
+        .session
+        .prompt("check silent", None)
+        .await
+        .unwrap();
     session.shutdown().await.unwrap();
-    assert_eq!(logger.flush_and_close(Duration::from_millis(500)), FlushOutcome::Flushed);
+    assert_eq!(
+        logger.flush_and_close(Duration::from_millis(500)),
+        FlushOutcome::Flushed
+    );
 
     assert!(
         !f.0.join("data/telemetry").exists(),

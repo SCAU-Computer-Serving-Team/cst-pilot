@@ -50,9 +50,9 @@ impl ProjectFileCache {
                     .filter(|file| {
                         let candidate = root.join(file);
                         !is_under_excluded_logs(&candidate, &excluded_logs)
-                            && policy
-                                .check_path(&candidate)
-                                .is_ok_and(|verified| !is_under_excluded_logs(&verified, &excluded_logs))
+                            && policy.check_path(&candidate).is_ok_and(|verified| {
+                                !is_under_excluded_logs(&verified, &excluded_logs)
+                            })
                     })
                     .collect();
             }

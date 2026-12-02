@@ -623,11 +623,23 @@ impl AppShell {
             let sw = crate::background::d3d_is_software_adapter();
             let rdp = shell.shader_scheduler.is_remote_session();
             let (pipe_lvl, pipe_state, fallback_reason) = if !sm50 {
-                (cst_collect::SeverityLevel::Warn, "software_fallback", Some("d3d11_sm50_unsupported"))
+                (
+                    cst_collect::SeverityLevel::Warn,
+                    "software_fallback",
+                    Some("d3d11_sm50_unsupported"),
+                )
             } else if sw {
-                (cst_collect::SeverityLevel::Info, "software_fallback", Some("software_adapter"))
+                (
+                    cst_collect::SeverityLevel::Info,
+                    "software_fallback",
+                    Some("software_adapter"),
+                )
             } else if rdp {
-                (cst_collect::SeverityLevel::Info, "paused", Some("remote_desktop_session"))
+                (
+                    cst_collect::SeverityLevel::Info,
+                    "paused",
+                    Some("remote_desktop_session"),
+                )
             } else {
                 (cst_collect::SeverityLevel::Info, "ready", None)
             };

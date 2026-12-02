@@ -377,10 +377,8 @@ async fn async_main(args: CliArgs, kit_root: PathBuf) -> ExitCode {
         }
     };
 
-    let mut log_opts = cst_log::LogOptions::new(
-        cst_collect::ProcessRole::Server,
-        base_kit.layout().clone(),
-    );
+    let mut log_opts =
+        cst_log::LogOptions::new(cst_collect::ProcessRole::Server, base_kit.layout().clone());
     log_opts.filter_override = args.log_filter.clone();
     log_opts.install_diagnostic_bridge = true;
     let (hub, logger) = cst_log::LoggerHandle::init(log_opts);

@@ -196,8 +196,7 @@ impl LogFilter {
             let pat = item.normalized_target.as_str();
             if norm_crate == pat
                 || norm_mod == pat
-                || (norm_mod.starts_with(pat)
-                    && norm_mod[pat.len()..].starts_with("::"))
+                || (norm_mod.starts_with(pat) && norm_mod[pat.len()..].starts_with("::"))
             {
                 return Some(item.rule);
             }

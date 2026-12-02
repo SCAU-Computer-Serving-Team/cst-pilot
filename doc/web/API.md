@@ -106,7 +106,7 @@ CSTOA 远端网关协议见 [../auth/API.md](../auth/API.md)。本机模型与�
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| `GET` / `PATCH` | `/api/settings` | 读取或更新 `web-settings.json` 中的 Web 外观主题 |
+| `GET` / `PATCH` | `/api/settings` | 读取或更新 `data/config/web.json` 中的 Web 外观主题与方向键选中样式 |
 | `GET` / `POST` | `/api/ui-hints`、`/api/ui-hints/missing-key-prompt/claim` | 读取 `.state/ui-hints.json` 运行态提示 / 原子申领三端共用的 24 小时缺密钥自动提示窗口（返回 `{ claimed, missingKeyPromptedAtMs }`） |
 | `GET` | `/api/state` | 启动与通道协商快照（版本、`stage`、`channelMode`、`multiplexStream: true`、会话列表及命令技能清单） |
 | `GET` | `/api/health` | 返回服务存活与退出标记（`connected`、`stopping`；软件端 Bearer 调用额外返回 `pid`、`processCreated`、`kitRoot`、`version`、`elevated`） |
@@ -114,6 +114,7 @@ CSTOA 远端网关协议见 [../auth/API.md](../auth/API.md)。本机模型与�
 | `GET` / `PUT` | `/api/events/stream?clientId=<uuid>`、`/api/events/stream/<clientId>/subscriptions` | 多会话聚合 SSE 事件流与最多 32 会话动态订阅更新（协议见 [../server/API.md](../server/API.md#sse-帧协议与多会话聚合流)） |
 | `GET` | `/api/events` | 单路全局状态 SSE 事件流 |
 | `GET` | `/api/files?sessionId=<id>&query=<text>` | 按会话 `cwd` 扫描文件（跳过隐藏项与构建目录，限深 6 层、最多 4000 条、缓存 30 秒），返回最多 50 条匹配项供 `@` 补全使用 |
+| `POST` | `/api/logs/web` | 同源 `WebActive` 会话上报浏览器异常、`SharedWorker` 状态与接口失败（请求体上限 `8 KiB`，按会话代次每秒限流 `10` 条，返回 `204`；契约见 [../log/API.md](../log/API.md#3-web-运行态上报路由契约post-apilogsweb)） |
 | `POST` | `/api/lifecycle/telemetry` | 传入 `{ reason: "pagehide" \| "pageshow" \| "online" }` 触发遥测提交与补发（2 秒合并，返回 `202 { accepted: true }`，无需 `Idempotency-Key`） |
 | `POST` | `/api/lifecycle/exit` | 传入 `{ confirm: "stop" }`（无需 `Idempotency-Key`），停止全部会话、完成遥测定稿并退出后台服务 |
 

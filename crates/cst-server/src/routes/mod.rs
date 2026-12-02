@@ -467,7 +467,10 @@ fn extract_route_session_id(pathname: &str) -> Option<String> {
     Some(seg.to_owned())
 }
 
-fn attach_request_id_header(mut resp: Response<SseOrBytesBody>, req_id: &str) -> Response<SseOrBytesBody> {
+fn attach_request_id_header(
+    mut resp: Response<SseOrBytesBody>,
+    req_id: &str,
+) -> Response<SseOrBytesBody> {
     if let Ok(val) = HeaderValue::from_str(req_id) {
         resp.headers_mut().insert("x-cst-request-id", val);
     }

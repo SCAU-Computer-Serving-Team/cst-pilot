@@ -60,11 +60,14 @@ struct TrackerInner {
 
 impl TrackerInner {
     fn evict_expired(&mut self, now: Instant) {
-        self.tools
-            .retain(|_, entry| now.saturating_duration_since(entry.started_at) < STALE_IN_FLIGHT_TTL);
+        self.tools.retain(|_, entry| {
+            now.saturating_duration_since(entry.started_at) < STALE_IN_FLIGHT_TTL
+        });
         let mut remaining = 0usize;
         self.models.retain(|_, stack| {
-            stack.retain(|entry| now.saturating_duration_since(entry.started_at) < STALE_IN_FLIGHT_TTL);
+            stack.retain(|entry| {
+                now.saturating_duration_since(entry.started_at) < STALE_IN_FLIGHT_TTL
+            });
             remaining += stack.len();
             !stack.is_empty()
         });

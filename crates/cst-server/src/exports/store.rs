@@ -762,9 +762,7 @@ impl SessionExportStore {
                     .collect();
                 guard.0.result.status = "completed".to_owned();
             }
-            completed_artifact_path = published
-                .first()
-                .map(|p| p.to_string_lossy().into_owned());
+            completed_artifact_path = published.first().map(|p| p.to_string_lossy().into_owned());
             self.commit_work_sync(work)?;
             Ok(())
         }
@@ -796,66 +794,66 @@ impl SessionExportStore {
                 }
             }
             Err(err) => {
-            for created in published.drain(..) {
-                let _ = fs::remove_file(created);
-            }
-            let override_err = self
-                .inner
-                .lock()
-                .expect("export queue lock")
-                .active_cancel_error
-                .clone();
-            let final_err = override_err.unwrap_or_else(|| {
-                if cancel.is_cancelled()
-                    && err.code == "export_interrupted"
-                    && self.closing.load(Ordering::SeqCst)
-                {
-                    ServiceError::new(
-                        ServiceErrorKind::Unavailable,
-                        "export_interrupted",
-                        "导出已随程序退出取消，请重新导出",
-                    )
-                } else {
-                    err
+                for created in published.drain(..) {
+                    let _ = fs::remove_file(created);
                 }
-            });
-            let record_to_save = {
-                let mut guard = work.state.lock().expect("work state lock");
-                guard.0.result.status = "failed".to_owned();
-                guard.0.result.files.clear();
-                guard.0.stored.clear();
-                guard.0.result.error = Some(json!({
-                    "code": final_err.code,
-                    "message": final_err.message,
-                }));
-                guard.1 = guard.0.result.clone();
-                guard.0.clone()
-            };
-            if let Some(ref hub) = self.collection_hub {
-                cst_collect::emit_collected!(
-                    hub,
-                    cst_collect::EventDomain::Server,
-                    cst_collect::SeverityLevel::Error,
-                    "export.stage_completed",
-                    format!("会话导出任务失败：{}", final_err.code) => |d| d
-                        .with_session_id(export_session_id)
-                        .with_duration_ms(Some(render_elapsed_ms))
-                        .with_attributes(cst_collect::CollectedPayload::server(
-                            cst_collect::ServerAttributes {
-                                export_stage: Some("failed".to_owned()),
-                                export_format: Some(expected_format),
-                                ..Default::default()
-                            },
-                        ))
-                        .with_error(cst_collect::ErrorDetail::with_code(
-                            "export_failed",
-                            "export_store",
-                            final_err.code,
-                            &final_err.message,
-                        ))
-                );
-            }
-            let _ = self.save_record_sync(&record_to_save);
+                let override_err = self
+                    .inner
+                    .lock()
+                    .expect("export queue lock")
+                    .active_cancel_error
+                    .clone();
+                let final_err = override_err.unwrap_or_else(|| {
+                    if cancel.is_cancelled()
+                        && err.code == "export_interrupted"
+                        && self.closing.load(Ordering::SeqCst)
+                    {
+                        ServiceError::new(
+                            ServiceErrorKind::Unavailable,
+                            "export_interrupted",
+                            "导出已随程序退出取消，请重新导出",
+                        )
+                    } else {
+                        err
+                    }
+                });
+                let record_to_save = {
+                    let mut guard = work.state.lock().expect("work state lock");
+                    guard.0.result.status = "failed".to_owned();
+                    guard.0.result.files.clear();
+                    guard.0.stored.clear();
+                    guard.0.result.error = Some(json!({
+                        "code": final_err.code,
+                        "message": final_err.message,
+                    }));
+                    guard.1 = guard.0.result.clone();
+                    guard.0.clone()
+                };
+                if let Some(ref hub) = self.collection_hub {
+                    cst_collect::emit_collected!(
+                        hub,
+                        cst_collect::EventDomain::Server,
+                        cst_collect::SeverityLevel::Error,
+                        "export.stage_completed",
+                        format!("会话导出任务失败：{}", final_err.code) => |d| d
+                            .with_session_id(export_session_id)
+                            .with_duration_ms(Some(render_elapsed_ms))
+                            .with_attributes(cst_collect::CollectedPayload::server(
+                                cst_collect::ServerAttributes {
+                                    export_stage: Some("failed".to_owned()),
+                                    export_format: Some(expected_format),
+                                    ..Default::default()
+                                },
+                            ))
+                            .with_error(cst_collect::ErrorDetail::with_code(
+                                "export_failed",
+                                "export_store",
+                                final_err.code,
+                                &final_err.message,
+                            ))
+                    );
+                }
+                let _ = self.save_record_sync(&record_to_save);
             }
         }
 

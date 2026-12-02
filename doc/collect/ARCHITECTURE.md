@@ -49,10 +49,10 @@ flowchart TB
 |---|---|
 | `domain.rs` | 八大采集域位掩码 `EventDomain`、严重级别与 `SubscriptionFilter` |
 | `event.rs` | 统一信封 `CollectedEvent`（含 `processInstanceId`、`eventOrigin`、编译期 `crateName`）与按事件分型的 `CollectedPayload` |
-| `sanitize_url.rs` | URL 与路由路径查询串清洗函数：剥离 `ticket`、`token`、`code`、`key` 等凭据型查询参数（含大小写与百分号编码变体），保留路径与安全业务参数 |
+| `sanitize_url.rs` | URL、路由路径与嵌套文本硬凭据清洗函数：剥离 `ticket`、`token`、`code`、`key` 等查询参数（含大小写、受限递归嵌套与百分号编码变体），掩码请求头与认证凭据，保留路径与安全业务参数 |
 | `normalize.rs` | 无状态纯函数：默认 `toolScope`、`AgentToolResult` 特征提取与只读币种表查询 |
 | `tracker.rs` | 按 `(hostSessionGeneration, turnId, toolCallId)` 复合键管理的在途计时表，分别为模型请求与工具调用设独立有界容量，取消或超时主动清理，缺失耗时返回 `None`（禁止补 `0`） |
-| `hub.rs` | `CollectionHub`：维护原子联合过滤掩码 `combined_mask` 与 `RwLock<Arc<[SubscriberSlot]>>` 快照切片，锁外按固定顺序调用订阅者并统计回调异常计数 |
+| `hub.rs` | `CollectionHub`：以单原子 `combined_filter` 合并域掩码与最小级别，维护 `RwLock<Arc<[SubscriberSlot]>>` 快照切片，在锁外读取订阅过滤器、调用订阅回调并析构旧快照，支持重入与回调异常计数 |
 
 ## 热路径开销与隔离约束
 

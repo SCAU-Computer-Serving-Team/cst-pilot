@@ -102,18 +102,17 @@ pub fn extract_tool_result_features(
                 .and_then(Value::as_str)
                 .is_some_and(|v| !v.is_empty()));
 
-    let delivered_item_count =
-        if !is_error && matches!(tool_name, "runbook" | "runbook_deliver") {
-            Some(
-                details
-                    .get("items")
-                    .or_else(|| details.pointer("/runbook/items"))
-                    .and_then(|v| v.as_u64().or_else(|| v.as_array().map(|a| a.len() as u64)))
-                    .unwrap_or(0),
-            )
-        } else {
-            None
-        };
+    let delivered_item_count = if !is_error && matches!(tool_name, "runbook" | "runbook_deliver") {
+        Some(
+            details
+                .get("items")
+                .or_else(|| details.pointer("/runbook/items"))
+                .and_then(|v| v.as_u64().or_else(|| v.as_array().map(|a| a.len() as u64)))
+                .unwrap_or(0),
+        )
+    } else {
+        None
+    };
 
     let public_provider = if tool_name == "web_search" {
         sanitize_public_distribution_token(details.get("provider"))

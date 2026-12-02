@@ -17,7 +17,7 @@ flowchart LR
         Project["8 KiB 字节预算投影器\n(UTF-8 边界安全裁剪)"]
         Queue["有界异步队列 (desktop/server)\n上限 4096 条且 <= 8 MiB"]
         SyncWriter["单写者实例分片写入器\n(GENERIC_WRITE + FILE_SHARE_READ)"]
-        CrashChannel["预置独立崩溃句柄\ncrash-<role>-<pid>.jsonl"]
+        CrashChannel["已验证当日目录句柄独占创建\ncrash-<role>-<pid>[.<seq>].jsonl"]
     end
 
     Collect & Tracing --> Project
@@ -33,10 +33,10 @@ flowchart LR
 | 模块 | 职责 |
 |---|---|
 | `subscriber.rs` | 订阅进程内 `CollectionHub` 并挂载 `tracing::Subscriber` 与 `log::Log` 诊断桥接（对已通过 `collect` 发布的事件按标志去重），按 `CST_LOG` 规则执行落盘前过滤 |
-| `projector.rs` | 将事件序列化为单行 JSONL；当编码后超过 `8 KiB` 时，按优先级裁剪大体积属性或错误长文本，保证合法 UTF-8 与闭合 JSON，并标注 `logTruncated = true` 及原始字节数 |
-| `writer.rs` | 单写者实例分片管理器：通过 `cst_os::Storage` 验证无重解析点父目录，以 `GENERIC_WRITE` + `FILE_SHARE_READ` 独占创建 `<role>-<pid>.<seq>.jsonl`；满 `8 MiB` 或跨本机自然日时刷盘关闭旧片并创建新片；磁盘只读或写满时退化至 `2 MiB` 有界内存环 |
-| `panic_hook.rs` | 常态初始化时预先缓存静态进程元数据与固定栈缓冲；Panic 触发时通过线程级 `AtomicBool` 防递归门闩，零堆分配、不抓慢速符号栈、不碰常规写锁，尽力向独立 `crash-<role>-<pid>.jsonl` 写入一条 `process.panic_observed` 记录 |
-| `cleanup.rs` | 按规范化实际数据根选出清理执行者，在启动与新片创建触发容量阈值时运行；仅按文件名模式匹配删除非当前打开的历史 `.jsonl` 切片并在目录变空后移除空日期目录，禁用递归删除 |
+| `projector.rs` | 将事件序列化为单行 JSONL。编码后超过 `8 KiB` 时，按优先级裁剪大体积属性或错误长文本，保证合法 UTF-8 与闭合 JSON，并标注 `logTruncated = true` 及原始字节数 |
+| `writer.rs` | 单写者实例分片管理器：通过 `cst_os::Storage` 与锁定父目录句柄验证无重解析点路径，以 `GENERIC_WRITE` + `FILE_SHARE_READ` 独占创建 `<role>-<pid>.<seq>.jsonl`。满 `8 MiB` 或跨本机自然日时刷盘关闭旧片并创建新片。磁盘只读或写满时退化至 `2 MiB` 有界内存环 |
+| `panic_hook.rs` | 仅对启用崩溃观测的实例登记静态进程元数据与已验证当日目录句柄。Panic 触发时通过线程级门闩防重入，零堆分配、不抓慢速符号栈、不碰常规写锁、不写入原始 Panic 载荷正文，在已验证目录句柄下独占新建 `crash-<role>-<pid>[.<seq>].jsonl` 写入一条 `process.panic_observed` 记录 |
+| `cleanup.rs` | 按规范化数据根加非阻塞文件锁选出清理执行者，在启动与新片创建触发容量阈值时运行。以属性句柄计入活跃分片大小，仅按白名单文件名通过已验证父目录句柄删除非当前打开的历史 `.jsonl` 切片，并在目录变空后按句柄删除空日期目录，禁用递归删除 |
 
 ## 安全路径、权限与多实例隔离机制
 

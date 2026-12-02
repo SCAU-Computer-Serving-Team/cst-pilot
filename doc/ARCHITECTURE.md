@@ -85,7 +85,7 @@ Rust 主线按 `app/`（只读程序区）、`data/`（用户持久数据区，�
 | `data/exports/` | 会话导出任务登记与渲染临时目录（`work/`） | `SessionExportStore` 管理。重启时清理 `work/` 并将未完成任务标为中断失败 |
 | `data/plans/<ID>/` | 多轮命令方案各版本 JSON | `runbook` 持有命名管道目录锁校验 `baseVersion` 后原子保存 |
 | `data/telemetry/` | 匿名安装密钥、会话恢复草稿（`drafts/`）、双端发送队列与状态摘要 | 遥测服务通过目录锁与命名管道存活证明维护 |
-| `data/logs/<YYYY-MM-DD>/` | `<role>-<pid>.<seq>.jsonl` 与 `crash-<role>-<pid>.jsonl` 按运行实例结构化日志 | `cst-log` 单写者独占分片写入（单片 `8 MiB`、单行 `8 KiB`、总上限 `256 MiB`／`14` 天），`PathGuard` 开放普通文件读取，`ProjectFileCache` 排除 `@` 补全，在线升级保留 |
+| `data/logs/<YYYY-MM-DD>/` | `<role>-<pid>.<seq>.jsonl` 与 `crash-<role>-<pid>[.<seq>].jsonl` 按运行实例结构化日志 | `cst-log` 单写者独占分片写入（单片 `8 MiB`、单行 `8 KiB`、总上限 `256 MiB`／`14` 天），`PathGuard` 开放普通文件读取，`ProjectFileCache` 排除 `@` 补全，在线升级保留 |
 | `artifacts/<YYYY-MM-DD>/runbook/` | 手动修复命令清单 TXT（UTF-8 BOM + CRLF） | `runbook` 按当天序号与版本号排他原子写入 |
 | `artifacts/<YYYY-MM-DD>/sessions/` | 导出的会话长图 PNG 与离线 HTML | 导出引擎排他发布，读取时核验 SHA-256 |
 | `.state/` | `server.json` 服务凭证、`ui-hints.json` 三端共享冷却提示、`locks/` 写锁、`update/` 升级事务与 `tmp/` 临时目录 | 软件端与后台服务维护，`PathGuard` 全面封锁模型工具访问 |

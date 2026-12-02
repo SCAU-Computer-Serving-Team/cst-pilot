@@ -7,7 +7,7 @@
 | 项目 | 规格要求 |
 |---|---|
 | 日期目录归档 | 统一存放在 `<data_dir>/logs/<YYYY-MM-DD>/` 下（默认 `data/logs/<YYYY-MM-DD>/`，支持 `CST_PILOT_DATA_DIR` 覆写；拒绝指向 `app/` 或 `.state/` 保留区）。日期按事件发生时的本机时区切分 |
-| 按运行实例独占分片 | 每日目录下按 `角色-进程ID.片号.jsonl` 创建独立文件：`desktop-<pid>.<seq>.jsonl`、`server-<pid>.<seq>.jsonl`、`updater-<pid>.<seq>.jsonl`、`web-<serverPid>.<seq>.jsonl`；Panic 观察通道独立写入 `crash-<role>-<pid>.jsonl`。每个运行实例独占自身写句柄，零跨进程写争用 |
+| 按运行实例独占分片 | 每日目录下按 `角色-进程ID.片号.jsonl` 创建独立文件：`desktop-<pid>.<seq>.jsonl`、`server-<pid>.<seq>.jsonl`、`updater-<pid>.<seq>.jsonl`、`web-<serverPid>.<seq>.jsonl`；Panic 观察通道基于已验证当日目录句柄独占创建 `crash-<role>-<pid>[.<seq>].jsonl`（不含原始 Panic 载荷正文）。每个运行实例独占自身写句柄，零跨进程写争用 |
 | 适配检索上限的切片与行长 | 单片上限 `8 MiB`（写满直接关闭当前片并新建 `.<seq+1>.jsonl`，无需重命名在用文件）；单行编码后（含换行符）上限 `8 KiB`，保证全部切片与日志行均落在内置 `ffgrep` 目录扫描上限（`10 MiB` 单文件／`8 KiB` 单行）之内 |
 | 只读校验探针前置免写盘 | `--health-check`、`--key-fingerprint` 与 `--help` 在进程入口最先返回，不创建任何目录、不打开日志文件、不触发清理 |
 | 提权与重启路径交接 | `CST_LOG` 与 `CST_PILOT_DATA_DIR` 纳入 `cst-server --sanitize-env` 白名单、父子提权参数及更新器重启交接，确保各进程日志根与过滤配置一致 |

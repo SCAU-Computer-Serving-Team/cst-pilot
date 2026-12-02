@@ -198,7 +198,8 @@ impl KitLayout {
     /// reserved read-only `app/`, ephemeral `.state/`, or directly on the kit root itself.
     pub fn validate_logs_data_dir(&self) -> Result<(), String> {
         let root_norm = normalize_lexical_for_compare(&strip_windows_verbatim_prefix(&self.root));
-        let app_norm = normalize_lexical_for_compare(&strip_windows_verbatim_prefix(&self.app_dir()));
+        let app_norm =
+            normalize_lexical_for_compare(&strip_windows_verbatim_prefix(&self.app_dir()));
         let state_norm =
             normalize_lexical_for_compare(&strip_windows_verbatim_prefix(&self.state_dir()));
         let data_clean = strip_windows_verbatim_prefix(&self.data_dir);
@@ -229,7 +230,8 @@ impl KitLayout {
                     ));
                     if path_is_equal_or_descendant(&actual_norm, &res_norm) {
                         return Err(
-                            "日志与用户数据目录真实路径不能落入 app/ 或 .state/ 保留区。".to_owned(),
+                            "日志与用户数据目录真实路径不能落入 app/ 或 .state/ 保留区。"
+                                .to_owned(),
                         );
                     }
                 }

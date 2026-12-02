@@ -63,12 +63,12 @@
 |---|---|---|
 | `400` | `invalid_json` / `invalid_request` / `invalid_path` / `invalid_hint` / `invalid_parent_process` / `invalid_bitlocker_input` / `invalid_export` / `empty_export` / `export_layout_invalid` / `export_asset_forbidden` / `runbook_invalid_file` | JSON 语法错误、未知字段、参数或路径不合法、升级宿主进程身份不匹配，以及 BitLocker 动作／48 位密码格式错误（保留原 `requestId` 可重试）或导出／清单校验失败 |
 | `401` | `unauthorized` | 软件端请求缺失 `Authorization: Bearer <token>` 或令牌不匹配 |
-| `403` | `invalid_host` / `invalid_origin` / `web_mode_inactive` / `runbook_access_denied` / `export_directory_invalid` / `export_directory_denied` | 非回环 Host、跨站 Origin、缺少同源头，或在 `AppActive` 下通过浏览器访问业务接口，以及清单／导出目录越界或无权限 |
+| `403` | `invalid_host` / `invalid_origin` / `web_mode_inactive` / `forbidden` / `runbook_access_denied` / `export_directory_invalid` / `export_directory_denied` | 非回环 Host、跨站 Origin、缺少同源头，或在 `AppActive` 下通过浏览器访问业务接口、非有效同源 Web 会话上报浏览器日志，以及清单／导出目录越界或无权限 |
 | `404` | `not_found` / `session_not_found` / `runbook_missing` / `export_not_found` / `export_file_missing` / `export_directory_missing` | 会话、附件、导出任务、导出产物目录或已交付清单不存在 |
 | `405` | `method_not_allowed` | 请求 HTTP 方法不被目标路由支持 |
 | `409` | `web_mode_active` / `session_owned` / `credentials_required` / `conflict` / `config_conflict` / `already_compacted` / `nothing_to_compact` / `expired_request` / `export_file_changed` / `export_not_completed` / `stopping` / `update_in_progress` / `update_busy` / `update_not_available` / `update_not_ready` / `app_not_connected` / `session_busy_for_update` | 通道锁定或跨进程写权占用。模型缺凭据、幂等键或版本号冲突、手动压缩边界。BitLocker 请求过期或导出文件已被修改，以及服务正在退出、升级交接进行中或升级前置状态不满足 |
-| `413` | `invalid_request` / `export_too_large` / `export_too_tall` | 请求体超出上限（普通 JSON `128 KiB`，消息请求 `17 MiB` / 原始图片 `12 MiB`）或导出产物超限 |
-| `429` | `export_busy` | 会话导出队列已满（上限 8 个任务） |
+| `413` | `invalid_request` / `payload_too_large` / `export_too_large` / `export_too_tall` | 请求体超出上限（浏览器日志 `8 KiB`，普通 JSON `128 KiB`，消息请求 `17 MiB` / 原始图片 `12 MiB`）或导出产物超限 |
+| `429` | `export_busy` / `rate_limited` | 会话导出队列已满（上限 8 个任务），或同源 Web 会话日志上报超过每秒 10 条限额 |
 | `500` / `507` | `server_error` / `storage_unavailable` / `storage_full` / `runbook_unavailable` / `export_failed` / `export_document_failed` / `export_record_unavailable` | 介质只读写保护、磁盘空间已满，或内部导出与清单读取失败 |
 | `503` | `configuration_unavailable` / `static_missing` / `runbook_launch_failed` / `export_browser_missing` / `export_browser_incompatible` / `export_browser_launch_failed` / `export_launch_failed` / `export_stopping` / `export_interrupted` | 配置文件语法损坏、前端静态产物缺失、外部程序启动失败，或导出任务因退出中断 |
 | `504` | `export_timeout` | 会话导出单任务渲染超过 120 秒预算 |

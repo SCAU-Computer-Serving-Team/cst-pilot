@@ -23,7 +23,7 @@ pub struct AppHttpClient {
     host_header: String,
     app_token: Zeroizing<String>,
     client: reqwest::Client,
-    hub: Option< std::sync::Arc<cst_collect::CollectionHub> >,
+    hub: Option<std::sync::Arc<cst_collect::CollectionHub>>,
 }
 
 impl std::fmt::Debug for AppHttpClient {
@@ -56,10 +56,7 @@ impl AppHttpClient {
         })
     }
 
-    pub fn with_collection_hub(
-        mut self,
-        hub: std::sync::Arc<cst_collect::CollectionHub>,
-    ) -> Self {
+    pub fn with_collection_hub(mut self, hub: std::sync::Arc<cst_collect::CollectionHub>) -> Self {
         self.hub = Some(hub);
         self
     }
@@ -250,7 +247,14 @@ impl AppHttpClient {
             );
             return Err(err);
         }
-        self.emit_http_roundtrip(&method_str, path_and_query, &req_id, Some(status), dur_ms, None);
+        self.emit_http_roundtrip(
+            &method_str,
+            path_and_query,
+            &req_id,
+            Some(status),
+            dur_ms,
+            None,
+        );
         Ok(parsed.unwrap_or(Value::Null))
     }
 

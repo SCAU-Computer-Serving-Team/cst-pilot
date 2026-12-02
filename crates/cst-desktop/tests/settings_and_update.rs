@@ -3014,7 +3014,11 @@ fn general_tab_runtime_logs_row_opens_existing_date_or_logs_root_and_falls_back_
 ) {
     let fixture = KitTempFixture::create();
     fs::create_dir_all(fixture.root.join("app/prompts")).unwrap();
-    fs::write(fixture.root.join("app/prompts/APPEND_SYSTEM.md"), "# prompt\n").unwrap();
+    fs::write(
+        fixture.root.join("app/prompts/APPEND_SYSTEM.md"),
+        "# prompt\n",
+    )
+    .unwrap();
     let backend = Step6MockBackend::start();
     let self_id = ProcessIdentity::current().unwrap();
     let endpoint = VerifiedServerEndpoint {
@@ -3124,7 +3128,9 @@ fn general_tab_runtime_logs_row_opens_existing_date_or_logs_root_and_falls_back_
     // 4) Switch opener to elevated/WinPE fallback mode and press Enter -> inline fallback path appears without clobbering clipboard;
     //    then press Down -> Enter on `CopyLogsPath` to copy via keyboard (`P2-02`)!
     cx.update(|cx| {
-        cx.write_to_clipboard(gpui::ClipboardItem::new_string("preserve-existing-clipboard".into()));
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            "preserve-existing-clipboard".into(),
+        ));
     });
     force_fallback.store(true, Ordering::Relaxed);
     cx.update_window(win_handle, |_, window, cx| {

@@ -139,9 +139,7 @@ impl EntityInputHandler for TuiView {
             cache.engine.bump_local_rev();
             !was_composing && cache.engine.ime_input().is_composing()
         };
-        if started_composing
-            && let Some(hub) = self.client.collection_hub()
-        {
+        if started_composing && let Some(hub) = self.client.collection_hub() {
             cst_collect::emit_collected!(
                 hub,
                 cst_collect::EventDomain::Desktop,
