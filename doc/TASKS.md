@@ -12,7 +12,7 @@
 | 阶段 9.2 | `os` / `updater` / `kit` / `server` / `desktop` / `xtask` | 代码实现与本地发行包基础测试已完成。待发布前真机与签名验收 | [9.2.config-isolation-and-packaging.md](rust/plan/9.2.config-isolation-and-packaging.md) |
 | 阶段 9.3 | `kit` / `client` / `server` / `desktop` / `updater` / `xtask` | 阶段 1（`ls`/`disk` 纯 Rust `$MFT` 与 Win32 IOCTL 存储重构）已完成 `1A–1D`，待补多环境实盘验收（`1E`）；阶段 2（`2A` 文件检索、`2B` 系统诊断原生化、`2C` 工具契约与联网/`runbook` 重设计）代码、单测、本机 Release 基准与 `doc/tools/` 迁移均已完成，`fffind`/`ffgrep` 全电脑双模检索与流式改造按 `ADR-025` 推进；阶段 3 尚未开始。进度见 [阶段 9.3 分阶段执行清单](#阶段-93-分阶段执行清单) | [9.3.optimization.md](rust/plan/9.3.optimization.md) · [ADR-014](ADR.md#adr-014移除-wiztree存储诊断改用纯-rust-mft-与-win32-ioctl) · [ADR-018](ADR.md#adr-018文件检索采用单次基线单句柄核验与无状态并行多编码引擎) · [ADR-020](ADR.md#adr-020全量工具注入-elapsedmsread-改-json-并统一错误与降级)–[ADR-023](ADR.md#adr-023系统诊断改用原生-win32nt-接口与结构化事件渲染) · [ADR-025](ADR.md#adr-025fffind-升级全电脑双模检索ffgrep-拆分独立契约并支持单文件流式扫描) |
 | 阶段 9.4 | `desktop` / `web` | 已确立全项目「键盘友好交互」正式产品特性与三态切换模型，并完成 P0（设置 · 常规「四角 / 游标」切换、全部会话、分支树、导出会话、`Ctrl+J` 输入聚焦）、P1-1（双端确认与提示类模态弹窗方向键横切夹紧与危险色滑移指示器）、P1-2（`Alt + M` 双级选择器、`/` 与 `@` 补全滑移、排队栏与输入区底栏方向键、7 级 `Esc` 优先级链）与 P1-3（双端设置页无框通栏细线流重构与键盘态）。待按 `P1-4`（侧栏与抽屉）→ `P2`（对话浏览态、登录账号、灯箱与快捷面板视觉统一）顺序推进 | [SPEC.md](SPEC.md#键盘友好交互需求) · [9.4.keyboard-navigation.md](rust/plan/9.4.keyboard-navigation.md) · [ADR.md](ADR.md#adr-024设置页改用无框通栏细线流并确立-altm-键位与单键全选切换) · [storybook.html](../design/storybook.html) |
-| 阶段 10 | `desktop` | 待验双主题真窗截图、异构 DPI、中文输入法候选框与停帧表现。按桌面核查表记录 | [10.tui.md](rust/plan/10.tui.md) · [桌面核查表](test/desktop-ui-audit.md) |
+| 阶段 10 | `desktop` | 待移除 `cst-tui` 特殊工具与普通工具分流（统一开放工具同等待遇排版），并完成双主题真窗截图、异构 DPI、中文输入法候选框与停帧核查 | [10.tui.md](rust/plan/10.tui.md) · [ADR-039](ADR.md#adr-039内置-tui-统一全部工具的终端同等待遇渲染) · [桌面核查表](test/desktop-ui-audit.md) |
 | 阶段 11 | `release` | 构建单文件便携引导器（`portable.exe`）与直观自有目录结构（根部仅保留主程序与清晰子目录，去除 `agent/home/` 等 Pi 遗留目录及过渡期 TS/`pack/` 资产），接入生产升级公钥 `CST_UPDATE_PUBLIC_KEY`，保持文档功能、签名推送更新与设计系统一致 | [0.PLAN.md](rust/plan/0.PLAN.md#11-便携打包与三端验收) · [ADR.md](ADR.md#adr-006阶段-11-采用单文件便携引导器与直观子目录分发) |
 
 ### 阶段 9.3 分阶段执行清单
@@ -39,7 +39,8 @@
 | 模块 | 待办项 | 规格依据 |
 |---|---|---|
 | `web` | 兼容版：面向 Chromium 86 单独构建 Tailwind 3.4 样式并验证组件交互 | [web/SPEC.md](web/SPEC.md#浏览器基线与分发) |
-| `web` / `desktop` | 仪表盘：实现 `/dashboard` 用量概览、趋势、筛选与逐请求本地日志，确定本地存储位置、保留期和清理方式 | [web/SPEC.md](web/SPEC.md#仪表盘) |
+| `collect` / `log` / `telemetry` / `desktop` | 全软件信息收集与实例分片日志改造：先冻结 `telemetry` 既有测试快照基线，新建纯内存 `crates/cst-collect` 与单写者分片 `crates/cst-log`（`<role>-<pid>.<seq>.jsonl`、`8 MiB / 8 KiB`），接入八大域生产点与 `@` 候选排除，同步对齐画布 `q8TgB`（含修正 `erY7S`）与 `storybook.html` 并以控件表驱动常规页「打开日志文件夹」 | [collect/SPEC.md](collect/SPEC.md) · [log/SPEC.md](log/SPEC.md) · [ADR-038](ADR.md#adr-038独立全软件信息收集包作为上游日志按运行实例分片留存现场并锁定遥测原有契约) |
+| `web` / `desktop` | 仪表盘：实现 `/dashboard` 用量概览、趋势与筛选，复用共用日志采集输出展示逐请求记录 | [web/SPEC.md](web/SPEC.md#仪表盘) · [log/SPEC.md](log/SPEC.md) |
 | `web` / `desktop` | 分享：复用会话导出接口，确定发送渠道、链接承载、敏感信息核对与销毁规则 | [web/SPEC.md](web/SPEC.md#命令与功能对应) |
 | `web` / `desktop` | 会话内查找（`Ctrl+F` 当前会话内逐条定位；侧栏全文搜索与 `Ctrl+O` 拼音／模糊已实现） | [web/SPEC.md](web/SPEC.md#聊天工作台) |
 | `web` | 视觉令牌微调（`P2`）：将 `.composer-chip .chip-remove` 热区放大至 `≥ 20×20px`，校准 `/sessions` 会话行高至 `40px`，对齐 `/login` 缩放标签与 `special-tool` 附属图标最小尺寸 | [ux-e2e.md](web/test/ux-e2e.md) |

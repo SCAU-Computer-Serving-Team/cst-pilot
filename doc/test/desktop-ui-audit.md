@@ -48,6 +48,7 @@
 ### 03 · 设置（`Trond`）
 
 - [x] `sxkCI` 常规（`VPWAF` 设置导航、外观浅/深/跟随系统切换、系统集成与更新状态行 `c4PWw` 已完成双主题 `winapp` 核查）
+- [ ] `q8TgB` 常规新增「运行日志 → 打开日志文件夹」通栏细线行及 `erY7S` 默认启动视图画布对齐（待按 [ADR-038](../ADR.md#adr-038独立全软件信息收集包作为上游日志按运行实例分片留存现场并锁定遥测原有契约) 同步 `.pen`、`storybook.html`、控件表驱动方向键导航与双主题真窗核查）
 - [x] `t7zsNf` 模型服务（已核查列表与 `T5us8O` `已连接` 徽标、自定义网关 `q8NLwK` 增删改、`providers-apikey-input` 掩码及 1 级红框校验、凭据请求流内存清零及 `delete_custom_provider` 修复；真窗 `winapp` 与 `settings_and_update` 闭环）
 - [x] `b9mFa` 模型偏好（已核查 `H2p2z` 默认模型/筛选毛玻璃浮层及 Z 轴叠放序、`search`/`refresh-cw`/`plus` 组头、`N 个已启用` 计数、乐观排序回滚及 `cst-server` 全量重排保留顺序；真窗 `winapp` 与 `settings_and_update` 闭环）
 - [ ] `i6TeGT` 快捷键（已按 [ADR-012](../ADR.md) 更新为 `Ctrl + P` / `Ctrl + O` 并移除分支树快捷键分组条目，代码与编译已落地，待重跑双主题 `winapp` 真窗核查）
