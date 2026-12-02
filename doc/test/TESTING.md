@@ -35,6 +35,27 @@
 
 完整验收先单独验证隔离 Chrome 的启动与退出，启动失败时写出 `browser-startup.json` 记录退出码与标准错误，并在超时或失败后回收测试进程。
 
+### 窗口内置终端回归
+
+| 层 | 测试范围 |
+|---|---|
+| `cst-tui` | 短视口浮层、软换行选区复制、UTF-16 组合串、缓存失效、宽字和 BitLocker 输入状态 |
+| `cst-client`、`cst-server` | BitLocker 服务端快照三个分支、配置读写，以及真实数据根与敏感路径过滤 |
+| `cst-desktop` | 同窗切换、草稿和缩放、通过回环 SSE 刷新可见视口与设置 |
+
+本机执行 Rust 命令前，先按 [AGENTS.md](../../AGENTS.md#运行与调试) 设置 PowerShell 进程 CPU 亲和性。阶段门禁执行：
+
+```powershell
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --workspace --all-targets --locked --features test-support -- -D warnings
+cargo test -p cst-tui -p cst-client -p cst-server -p cst-desktop -p cst-kit --locked
+cargo build -p cst-desktop --bin cst-pilot -p cst-server --bin cst-server --locked
+node --test src/test/*.test.mjs
+```
+
+浅色、深色、多显示器 DPI、Windows 输入法候选框和真实停帧需按 [桌面核查表](desktop-ui-audit.md) 单独验收。
+
 ### Rust 测试环境
 
 Rust CI 使用 `1.99.1` 工具链。日常任务中，Linux 运行工作区非桌面包的静态检查与核心回归，Windows 独立运行 `cst-desktop` 编译、Clippy 与无头界面测试；完整验收在 Windows 同步编译并验证 `cst-server` 与浏览器导出。测试统一将 `CARGO_TARGET_DIR` 与 `PI_CODING_AGENT_DIR` 指向隔离临时目录，并固定设置 `PI_OFFLINE=1`。
@@ -98,7 +119,7 @@ cargo test -p pi-ai live_deepseek_responses_roundtrip_with_tools --locked -- --i
 | 编号 | 核查项 | 通过标准 |
 |---|---|---|
 | S01–S05 | 通道切换与模型范围 | 软件端与 Web 切换通道后会话状态衔接一致。输入框切换仅改当前会话，模型偏好页保存新会话默认值。各端模型启用范围与排序实时同步 |
-| S06–S07 | 三端独立主题与配置合并 | 共享配置（`data/config/settings.json`）、Web 设置（`data/config/web.json`）、桌面端设置（`data/config/desktop.json`）与阶段 10 终端设置（`data/config/tui.json`）互不覆盖。共享设置按字段合并 |
+| S06–S07 | 三端独立主题与配置合并 | 共享配置（`data/config/settings.json`）、Web 设置（`data/config/web.json`）、桌面端设置（`data/config/desktop.json`）与终端设置（`data/config/tui.json`）互不覆盖。共享设置按字段合并 |
 | S08–S12 | 目录、凭据与思考强度 | `models.json` 与 `models-store.json` 更新后即时生效。任一端登录或退出单服务后全局广播同步。思考强度按模型支持档位保存 |
 | S13–S15 | 历史、`cwd` 与单写权 | 改名与续答跨端可见。历史会话沿用记录中的 `cwd` 执行 `read` 与 `@` 补全。会话被其他进程持有写权时返回 `409` |
 | S16–S21 | 隔离与共享资源 | 忽略工作目录 `AGENTS.md`、保留 `APPEND_SYSTEM.md`。14 工具白名单一致。损坏配置按类别提示且不暴露密钥。收件箱、扫描缓存与遥测互不干扰 |

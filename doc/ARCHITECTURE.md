@@ -9,7 +9,7 @@ flowchart TB
     subgraph Kit["便携工具包 (Windows 10/11 x64)"]
         subgraph AppProc["软件端进程 cst-pilot.exe"]
             Desktop["GPUI 桌面视图 (cst-desktop)"]
-            TUI["内置 TUI 视图 (cst-tui · 阶段 10 规划)"]
+            TUI["内置终端视图 (cst-tui)"]
             Client["客户端状态层 (cst-client)"]
             Desktop & TUI --> Client
         end
@@ -47,7 +47,7 @@ flowchart TB
 | `auth` | `crates/cst-kit/src/auth/`、`crates/cst-server/src/routes/{auth,models}.rs` | `cstoa` 设备码 OAuth 与 APIKEY 双路由、官方模型能力对齐、多服务异步授权流、自定义服务与 60 秒额度缓存 | [SPEC](auth/SPEC.md) · [ARCHITECTURE](auth/ARCHITECTURE.md) · [API](auth/API.md) |
 | `telemetry` | `crates/cst-kit/src/telemetry/`、`cst-pilot-server` | 会话统计累加、CSTOA 请求扣点核对、命名管道草稿存活证明、双端独立发送队列与 Go + SQLite 接收端 | [SPEC](telemetry/SPEC.md) · [ARCHITECTURE](telemetry/ARCHITECTURE.md) · [API](telemetry/API.md) · [OPERATIONS](telemetry/OPERATIONS.md) |
 | `web` | `src/web/frontend/`、`crates/cst-server/src/exports/`、`design/cst-pilot-web.pen` | React 19 单页应用、`SharedWorker` 32 会话分片聚合流、乐观发送状态机、工具卡片渲染及 PNG/离线 HTML 导出 | [SPEC](web/SPEC.md) · [ARCHITECTURE](web/ARCHITECTURE.md) · [API](web/API.md) |
-| `desktop` | `design/cst-pilot-desktop.pen`、`crates/{cst-client,cst-desktop}`（阶段 10 规划 `crates/cst-tui`） | 原生 GPUI 桌面工作台、单窗口 D3D11 着色器背景与毛玻璃、清零密码框及预留窗口内置 TUI 视图 | [SPEC](desktop/SPEC.md) · [ARCHITECTURE](desktop/ARCHITECTURE.md) |
+| `desktop` | `design/cst-pilot-desktop.pen`、`crates/{cst-client,cst-desktop,cst-tui}` | 同窗图形与终端工作台、共享草稿、清零输入、桌面背景与窗口管理 | [SPEC](desktop/SPEC.md) · [ARCHITECTURE](desktop/ARCHITECTURE.md) |
 | `release` | `crates/cst-updater/`、`crates/cst-kit/src/update/`、`crates/xtask/`、`src/web/frontend/scripts/` | Ed25519 双重签名在线升级与独立更新器回滚、纯 Rust `xtask` 装配与干净发行树校验及共享可变字体分发 | [SPEC](release/SPEC.md) · [ARCHITECTURE](release/ARCHITECTURE.md) |
 
 注：跨进程基础原语位于 `crates/cst-os`，独立更新器位于 `crates/cst-updater`，业务核心位于 `crates/cst-kit`，`crates/cst-desktop` 编译产出主程序 `cst-pilot.exe`。阶段 11 移除前，仓库冻结保留 `agent/home/extensions/` 与 `pack/`，供 `v0.6.2` 旧版对照。
@@ -73,7 +73,7 @@ Rust 主线按 `app/`（只读程序区）、`data/`（用户持久数据区，�
 | `data/config/settings.json` | 默认模型、启用范围、思考强度 | 三端共用模型配置，按字段合并原子更新 |
 | `data/config/web.json` | Web 主题、方向键选中样式与空模型范围标记 | Web 独占，默认 `light` 与 `brackets`，串行原子替换 |
 | `data/config/desktop.json` | 桌面端主题、方向键选中样式、默认视图、侧栏状态与窗口几何 | 桌面端独占，按顶层 JSON 对象局部合并更新 |
-| `data/config/tui.json` | 阶段 10 内置 TUI 独立外观配置 | 阶段 10 预留，与共享设置分开保存 |
+| `data/config/tui.json` | 终端主题与字号 | 软件端经 `GET/PATCH /api/app/tui-settings` 读写；与桌面和 Web 外观独立 |
 | `data/config/models.json` | 自定义兼容模型服务与模型覆盖配置 | 三端共用，带 `revision` 防并发覆盖，严禁进入发行包 |
 | `data/config/models-store.json` | 内置离线模型与动态目录缓存 | 首次按模板初始化。CSTOA 动态条目按凭据摘要隔离，损坏时备份重建 |
 | `data/config/auth.json` | 各模型服务的 OAuth 令牌与 APIKEY | `FileAuthStorage` 加锁原子读写，严禁进入客户端存储、日志或发行包 |

@@ -32,11 +32,11 @@
 
 | 配置内容 | 存储位置 | 共享与隔离规则 |
 |---|---|---|
-| 新会话默认模型、启用范围、默认思考强度 | `agent/home/settings.json` | 三端共用，修改后通过全局 SSE 实时广播 |
+| 新会话默认模型、启用范围、默认思考强度 | `data/config/settings.json` | 三端共用，修改后通过全局 SSE 实时广播 |
 | 自定义服务、模型目录与认证凭据 | `models.json`、`models-store.json`、`auth.json` | 三端共用。单服务退出仅清除该服务凭据，不影响其他服务或正在进行的请求 |
-| TUI 外观主题 | `agent/home/settings.json` | 内置 TUI 独占 |
-| Web 外观主题与空模型范围标记 | `agent/home/web-settings.json` | Web 独占，默认浅色 `light` |
-| 桌面端主题、默认视图、侧栏折叠与窗口位置尺寸 | `agent/home/desktop.json` | 软件端独占，按顶层对象局部合并并保留未知扩展字段 |
+| 终端主题与字号 | `data/config/tui.json` | 终端独立外观，使用 [软件端配置接口](API.md#软件端专属控制接口apiapp) |
+| Web 外观主题与空模型范围标记 | `data/config/web.json` | Web 独占，默认浅色 `light` |
+| 桌面端主题、默认视图、侧栏折叠与窗口位置尺寸 | `data/config/desktop.json` | 软件端独占，局部补丁保留其他字段 |
 | 缺密钥首次自动提示 24 小时冷却记录 | `.state/ui-hints.json` | 三端共用，原子申领占用 |
 
 发行默认模型固定为 `deepseek/deepseek-flash`。缺少有效凭据时保留指定模型身份并返回 `409 credentials_required`，禁止静默切换至其他服务。任何配置文件语法损坏时保留原文件不变，返回 `503 configuration_unavailable` 中文修复提示，不输出配置原文或密钥。

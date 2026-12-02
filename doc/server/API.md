@@ -30,7 +30,8 @@
 | `GET` | `/api/app/events` | 软件端存活监测与全局状态 SSE 流。建连递增活跃连接计数，保持当前 `ChannelMode` 不变。末条连接断开启动 6 秒退出宽限期 |
 | `POST` | `/api/app/web/open` | 持有 `ActivityLease` 切换至 `WebActive`（已激活时幂等复用），生成 30 秒单次票据，返回 `{ url, mode: "web_active" }` |
 | `POST` | `/api/app/web/close` | 持有 `ActivityLease` 切回 `AppActive`，递增 `web_cookie_epoch` 作废旧 Cookie，广播 `channel_mode_changed` 并断开全部 Web SSE 连接，返回 `{ mode: "app_active" }` |
-| `GET` / `PATCH` | `/api/app/settings` | 读取或按顶层对象局部合并更新 `agent/home/desktop.json`（`PATCH` 持有 `ActivityLease` 并广播 `scope: "desktop"` 的 `settings_changed`），返回桌面外观、默认视图、侧栏折叠与窗口位置尺寸 |
+| `GET` / `PATCH` | `/api/app/settings` | 读取或按顶层对象局部合并更新 `data/config/desktop.json`（`PATCH` 持有 `ActivityLease` 并广播 `scope: "desktop"` 的 `settings_changed`），返回桌面外观、默认视图、侧栏折叠与窗口位置尺寸 |
+| `GET` / `PATCH` | `/api/app/tui-settings` | 读取或更新 `data/config/tui.json`，返回 `{ theme, fontSize }`。补丁使用升级活动门禁；保存后广播 `settings_changed`（`scope: "tui"`）。`WebActive` 不阻断配置接口 |
 | `GET` | `/api/app/update/status` | 要求 `X-CST-Client: app`，返回 `{ currentVersion, status: UpdateStatus, lastReport }` |
 | `POST` | `/api/app/update/check` | 要求 `X-CST-Client: app`，检查更新并广播 `update_changed`，返回 `UpdateStatus`（未启用在线更新时原样返回 `200`） |
 | `POST` | `/api/app/update/prepare` | 要求 `X-CST-Client: app`，分配 `operationId` 流式下载归档并双重验签解压至暂存目录，返回 `UpdateStatus` |
@@ -44,7 +45,7 @@
 
 | 端点 | 顶层 `event:` | `id:` 游标格式 | `data:` JSON 载荷 |
 |---|---|---|---|
-| `GET /api/events`<br>`GET /api/app/events`<br>`GET /api/events/stream` | `state` | `<epoch>:<seq>`（单流）<br>完整向量游标（聚合流） | `sessions_changed`、`models_changed`、`auth_changed`、`settings_changed`（附 `scope: "desktop" \| "web" \| "shared"`）、`update_changed`（附 `status: UpdateStatus`）、`usage_changed`、`quota_changed`、`channel_mode_changed`、`oauth_state`、`oauth_device_code`、`oauth_result`、`stream_ready`（聚合流初始同步帧） |
+| `GET /api/events`<br>`GET /api/app/events`<br>`GET /api/events/stream` | `state` | `<epoch>:<seq>`（单流）<br>完整向量游标（聚合流） | `sessions_changed`、`models_changed`、`auth_changed`、`settings_changed`（附 `scope: "desktop" \| "tui" \| "web" \| "shared"`）、`update_changed`（附 `status: UpdateStatus`）、`usage_changed`、`quota_changed`、`channel_mode_changed`、`oauth_state`、`oauth_device_code`、`oauth_result`、`stream_ready`（聚合流初始同步帧） |
 | `GET /api/sessions/<id>/events`<br>`GET /api/events/stream` | `session` | `<epoch>:<seq>`（单流）<br>完整向量游标（聚合流） | 单会话流直接发送事件对象，聚合流外包 `{ sessionId, event }`，包含脱敏后的 `AgentSessionEvent`、`ui_requests` 与 `bitlocker_requests_changed` |
 | `GET /api/sessions/<id>/events`<br>`GET /api/events/stream` | `queue` | `<epoch>:<seq>`（单流）<br>完整向量游标（聚合流） | 单会话流直接发送 `InboxSnapshot`，聚合流外包 `{ sessionId, queue }` |
 | 全部 SSE 端点 | `heartbeat` / `reset` | 无 `id` | `heartbeat` 每 20 秒发送 `{}`。游标缺失或超出 256 条窗口时发送 `reset`（聚合流附 `{ scope: "global" \| "session", sessionId? }`）驱动客户端重拉快照 |
