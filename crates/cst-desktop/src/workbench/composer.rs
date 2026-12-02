@@ -1248,14 +1248,24 @@ impl ComposerView {
             let client = self.client.clone();
             let key = self.draft_key.clone();
             cx.spawn(async move |weak, cx| {
-                let res = cx
+                let (res, attempted_bytes) = cx
                     .background_executor()
                     .spawn(async move {
-                        let bytes = read_attachment_file(&path)?;
+                        let bytes = match read_attachment_file(&path) {
+                            Ok(b) => b,
+                            Err(e) => return (Err(e), None),
+                        };
+                        let len = bytes.len();
                         let fname = path.file_name().and_then(|s| s.to_str()).map(str::to_owned);
                         let pool = client.with_workspace(|ws| ws.image_pool().clone());
-                        let handle = pool.admit_image(bytes, fname)?;
-                        client.with_workspace_mut(|ws| ws.draft_mut(key).attach_image(handle))
+                        let handle = match pool.admit_image(bytes, fname) {
+                            Ok(h) => h,
+                            Err(e) => return (Err(e), Some(len)),
+                        };
+                        (
+                            client.with_workspace_mut(|ws| ws.draft_mut(key).attach_image(handle)),
+                            Some(len),
+                        )
                     })
                     .await;
                 let _ = weak.update(cx, |this, cx| {
@@ -1263,7 +1273,23 @@ impl ComposerView {
                         .client
                         .with_workspace(|ws| ws.draft_edit_revision(&this.draft_key));
                     if let Err(err) = res {
-                        cx.emit(ComposerHostEvent::ErrorMessage(err.to_string()));
+                        let msg = err.to_string();
+                        if let Some(hub) = this.client.collection_hub() {
+                            cst_collect::emit_collected!(
+                                hub,
+                                cst_collect::EventDomain::Desktop,
+                                cst_collect::SeverityLevel::Warn,
+                                "desktop.attachment_rejected",
+                                "桌面端图片附件校验未通过" => |d| d.with_attributes(
+                                    cst_collect::CollectedPayload::desktop(cst_collect::DesktopAttributes {
+                                        reject_reason: Some(msg.clone()),
+                                        attachment_bytes: attempted_bytes.map(|n| n as u64),
+                                        ..Default::default()
+                                    })
+                                )
+                            );
+                        }
+                        cx.emit(ComposerHostEvent::ErrorMessage(msg));
                     }
                     cx.notify();
                 });

@@ -1681,6 +1681,8 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "cst-client",
+ "cst-collect",
+ "cst-log",
  "cst-os",
  "cst-search",
  "cst-tui",

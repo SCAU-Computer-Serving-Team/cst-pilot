@@ -841,6 +841,31 @@ impl TuiView {
             if !self.can_interact() {
                 break;
             }
+            if !matches!(action, TuiAction::DraftMutated)
+                && let Some(hub) = self.client.collection_hub()
+            {
+                let cmd_name = match &action {
+                    TuiAction::DraftMutated => "draft_mutated",
+                    TuiAction::SubmitDraft { steer: true } => "submit_steer",
+                    TuiAction::SubmitDraft { steer: false } => "submit_prompt",
+                    TuiAction::AbortSession(_) => "abort_session",
+                    TuiAction::NewSession => "/new",
+                    TuiAction::SwitchSession(_) => "/resume",
+                    _ => "tui_action",
+                };
+                cst_collect::emit_collected!(
+                    hub,
+                    cst_collect::EventDomain::Desktop,
+                    cst_collect::SeverityLevel::Debug,
+                    "tui.command_executed",
+                    format!("内置终端执行交互指令：{cmd_name}") => |d| d.with_attributes(
+                        cst_collect::CollectedPayload::desktop(cst_collect::DesktopAttributes {
+                            command_name: Some(cmd_name.to_owned()),
+                            ..Default::default()
+                        })
+                    )
+                );
+            }
             match action {
                 TuiAction::DraftMutated => {
                     self.flush_draft_to_workspace();

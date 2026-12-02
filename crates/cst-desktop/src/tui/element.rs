@@ -232,12 +232,30 @@ impl Element for TuiViewportElement {
             ((f32::from(element_bounds.origin.y) + leftover_y * 0.5) * scale).round() / scale;
         let grid_origin = point(px(origin_x), px(origin_y));
 
+        let grid_changed = cache.cols != cols || cache.rows != rows;
         cache.last_bounds = element_bounds;
         cache.grid_origin = grid_origin;
         cache.cols = cols;
         cache.rows = rows;
         cache.resolved_theme = self.resolved_theme;
         cache.font_size_px = font_size_px;
+        if grid_changed
+            && let Some(hub) = self.client.collection_hub()
+        {
+            cst_collect::emit_collected!(
+                hub,
+                cst_collect::EventDomain::Desktop,
+                cst_collect::SeverityLevel::Debug,
+                "tui.viewport_resized",
+                format!("内置终端字符网格调整为 {cols}x{rows}") => |d| d.with_attributes(
+                    cst_collect::CollectedPayload::desktop(cst_collect::DesktopAttributes {
+                        columns: Some(cols),
+                        rows: Some(rows),
+                        ..Default::default()
+                    })
+                )
+            );
+        }
 
         // Read client snapshot + active session + draft + outbox (all lock-free / fast mutex reads)
         let snapshot = self.client.snapshot();
@@ -315,7 +333,29 @@ impl Element for TuiViewportElement {
         };
 
         // Synchronous same-frame Ratatui resize & layout!
+        let layout_started = std::time::Instant::now();
         cache.engine.resize_and_render(cols, rows, &render_ctx);
+        let layout_ms = layout_started.elapsed().as_millis() as u64;
+        if layout_ms >= 25
+            && let Some(hub) = self.client.collection_hub()
+        {
+            cst_collect::emit_collected!(
+                hub,
+                cst_collect::EventDomain::Desktop,
+                cst_collect::SeverityLevel::Warn,
+                "tui.layout_stall",
+                format!("内置终端单帧排版超过阈值：{layout_ms}ms") => |d| d
+                    .with_duration_ms(Some(layout_ms))
+                    .with_attributes(cst_collect::CollectedPayload::desktop(
+                        cst_collect::DesktopAttributes {
+                            columns: Some(cols),
+                            rows: Some(rows),
+                            frame_duration_ms: Some(layout_ms),
+                            ..Default::default()
+                        },
+                    ))
+            );
+        }
         key.interaction_revision = cache.engine.local_state_rev;
         cache.frame_key = Some(key);
 

@@ -67,6 +67,27 @@ pub fn parse_managed_log_filename(file_name: &str) -> Option<ManagedLogFile> {
     })
 }
 
+/// Resolves the runtime logs directory to open in the file manager:
+/// - If today's `YYYY-MM-DD` directory already exists (verified via [`Storage`]), returns it.
+/// - Otherwise ensures `<data_dir>/logs/` exists without creating an empty date subdirectory.
+pub fn resolve_logs_open_target(layout: &KitLayout) -> Result<PathBuf, String> {
+    let (storage, logs_rel) = open_logs_storage(layout)?;
+    let _logs_pin = storage.pin_directory(&logs_rel, true)?;
+    let logs_root = cst_os::strip_windows_verbatim_prefix(&layout.logs_dir());
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let daily = layout.daily_logs_dir(&today);
+    if let Ok(meta) = fs::symlink_metadata(&daily)
+        && meta.is_dir()
+        && !is_reparse_or_symlink(&meta)
+    {
+        let daily_rel = logs_rel.join(&today);
+        if storage.pin_directory(&daily_rel, false).is_ok() {
+            return Ok(cst_os::strip_windows_verbatim_prefix(&daily));
+        }
+    }
+    Ok(logs_root)
+}
+
 /// Opens an anchored [`cst_os::Storage`] covering `<data_dir>` and returns `(Storage, relative_logs_dir)`.
 pub(crate) fn open_logs_storage(layout: &KitLayout) -> Result<(Storage, PathBuf), String> {
     layout.validate_logs_data_dir()?;

@@ -20,6 +20,8 @@ test-support = ["gpui-kit/test-support"]
 admin-manifest = []
 
 [dependencies]
+cst-collect = { path = "../cst-collect" }
+cst-log = { path = "../cst-log" }
 cst-os = { path = "../cst-os" }
 cst-search = { path = "../cst-search" }
 cst-client = { path = "../cst-client" }

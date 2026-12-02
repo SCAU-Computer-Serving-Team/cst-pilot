@@ -28,6 +28,77 @@ pub type UpdateCardActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type GeneralKeyDownFn = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 pub type GeneralMouseMoveFn = Rc<dyn Fn(&MouseMoveEvent, &mut Window, &mut App)>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeneralControlRow {
+    Theme,
+    KeyboardFocusStyle,
+    DefaultView,
+    RuntimeLogs,
+    SoftwareUpdate,
+}
+
+/// Table-driven focusable control order for the `常规` settings tab (`q8TgB`).
+pub fn general_focusable_rows(update_actionable: bool) -> Vec<GeneralControlRow> {
+    let mut rows = vec![
+        GeneralControlRow::Theme,
+        GeneralControlRow::KeyboardFocusStyle,
+        GeneralControlRow::DefaultView,
+        GeneralControlRow::RuntimeLogs,
+    ];
+    if update_actionable {
+        rows.push(GeneralControlRow::SoftwareUpdate);
+    }
+    rows
+}
+
+pub fn is_update_row_actionable(update_state: Option<&UpdateStateDto>) -> bool {
+    let phase = update_state
+        .map(|u| u.status.phase)
+        .unwrap_or(UpdatePhaseDto::Idle);
+    let manual_upgrade_required = phase == UpdatePhaseDto::Failed
+        && update_state.and_then(|u| u.status.error_kind.as_deref())
+            == Some("manual_upgrade_required");
+    !matches!(
+        phase,
+        UpdatePhaseDto::Unavailable
+            | UpdatePhaseDto::Checking
+            | UpdatePhaseDto::Launching
+            | UpdatePhaseDto::ExitRequired
+    ) && !manual_upgrade_required
+}
+
+pub fn general_row_track_key(
+    row: GeneralControlRow,
+    desktop_settings: &DesktopSettingsDto,
+) -> (&'static str, KbdRailPlacement) {
+    match row {
+        GeneralControlRow::Theme => {
+            let key = match desktop_settings.theme {
+                ThemeModeDto::System => "gen-theme-system",
+                ThemeModeDto::Light => "gen-theme-light",
+                ThemeModeDto::Dark => "gen-theme-dark",
+            };
+            (key, KbdRailPlacement::BottomCenter)
+        }
+        GeneralControlRow::KeyboardFocusStyle => {
+            let key = match desktop_settings.keyboard_focus_style {
+                KeyboardFocusStyleDto::Brackets => "gen-kbd-brackets",
+                KeyboardFocusStyleDto::Rail => "gen-kbd-rail",
+            };
+            (key, KbdRailPlacement::BottomCenter)
+        }
+        GeneralControlRow::DefaultView => {
+            let key = match desktop_settings.default_view {
+                DefaultViewDto::Gui => "gen-view-gui",
+                DefaultViewDto::Tui => "gen-view-tui",
+            };
+            (key, KbdRailPlacement::BottomCenter)
+        }
+        GeneralControlRow::RuntimeLogs => ("gen-open-logs", KbdRailPlacement::LeftOutside),
+        GeneralControlRow::SoftwareUpdate => ("gen-update", KbdRailPlacement::LeftOutside),
+    }
+}
+
 pub struct GeneralTabKbdProps {
     pub focus_handle: FocusHandle,
     pub kbd_active: bool,
@@ -39,14 +110,15 @@ pub struct GeneralTabKbdProps {
 
 /// Renders the `常规` settings tab (`cst-pilot-desktop.pen` 「03 · 设置」 `q8TgB`):
 /// Frameless full-width hairline rows (`52px`) with light-chip option groups (`28px` / `4px` radius,
-/// `$bg-surface` + `$border-subtle` active, zero outer gray pill tracks), read-only `图形窗口`,
+/// `$bg-surface` + `$border-subtle` active), segmented `默认启动视图` (`erY7S`), `运行日志` (`lgRw8`),
 /// and `40px` separated `软件更新 当前 vX.Y.Z` hairline status row with `120×4px` progress track.
 #[allow(clippy::too_many_arguments)]
 pub fn render_general_tab(
     desktop_settings: &DesktopSettingsDto,
     current_version: &str,
     update_state: Option<&UpdateStateDto>,
-    _mono_family: SharedString,
+    logs_fallback_path: Option<&str>,
+    mono_family: SharedString,
     palette: &DesktopPalette,
     kbd: GeneralTabKbdProps,
     window: &mut Window,
@@ -54,6 +126,8 @@ pub fn render_general_tab(
     on_select_theme: SelectThemeFn,
     on_select_kbd_focus_style: SelectKbdFocusStyleFn,
     on_select_default_view: SelectDefaultViewFn,
+    on_open_logs_folder: UpdateCardActionFn,
+    on_copy_logs_path: UpdateCardActionFn,
     on_check_or_open_update: UpdateCardActionFn,
     on_cancel_update: UpdateCardActionFn,
 ) -> impl IntoElement {
@@ -323,41 +397,109 @@ pub fn render_general_tab(
     let gui_default_active = desktop_settings.default_view == DefaultViewDto::Gui;
     let tui_default_active = desktop_settings.default_view == DefaultViewDto::Tui;
 
+    let focusable_rows = general_focusable_rows(is_update_row_actionable(update_state));
     let active_kbd_spec = if kbd.kbd_active {
-        match kbd.row_idx {
-            0 => {
-                let key = match desktop_settings.theme {
-                    ThemeModeDto::System => "gen-theme-system",
-                    ThemeModeDto::Light => "gen-theme-light",
-                    ThemeModeDto::Dark => "gen-theme-dark",
-                };
-                Some(KbdDynamicSpec::control(key, KbdRailPlacement::BottomCenter))
-            }
-            1 => {
-                let key = if brackets_active {
-                    "gen-kbd-brackets"
-                } else {
-                    "gen-kbd-rail"
-                };
-                Some(KbdDynamicSpec::control(key, KbdRailPlacement::BottomCenter))
-            }
-            2 => {
-                let key = if gui_default_active {
-                    "gen-view-gui"
-                } else {
-                    "gen-view-tui"
-                };
-                Some(KbdDynamicSpec::control(key, KbdRailPlacement::BottomCenter))
-            }
-            3 if !unavailable => Some(KbdDynamicSpec::control(
-                "gen-update",
-                KbdRailPlacement::LeftOutside,
-            )),
-            _ => None,
-        }
+        focusable_rows
+            .get(kbd.row_idx)
+            .or_else(|| focusable_rows.last())
+            .map(|&row| {
+                let (key, placement) = general_row_track_key(row, desktop_settings);
+                KbdDynamicSpec::control(key, placement)
+            })
     } else {
         None
     };
+
+    let tr_open_logs = kbd.tracker.clone();
+    let kbd_active_for_logs = kbd.kbd_active;
+    let logs_row = div()
+        .id("settings-logs-row-lgrw8")
+        .test_support()
+        .a11y_region("settings-logs-row", "运行日志")
+        .w_full()
+        .h(px(52.0))
+        .border_b_1()
+        .border_color(palette.border_subtle)
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            apply_scale(div(), scale::BODY)
+                .text_color(palette.text_primary)
+                .child(cjk_inline_label("运行日志")),
+        )
+        .child(
+            apply_scale(div(), scale::UI_MEDIUM)
+                .id("settings-open-logs-btn")
+                .test_support()
+                .a11y_button("settings-open-logs-btn", "打开日志文件夹")
+                .h(height::COMPACT)
+                .px(px(10.0))
+                .mr(px(-10.0))
+                .rounded(radius::CONTROL)
+                .text_color(palette.text_primary)
+                .flex()
+                .items_center()
+                .hover(move |s| {
+                    if kbd_active_for_logs {
+                        s
+                    } else {
+                        s.bg(palette.bg_item_hover)
+                    }
+                })
+                .active(|s| s.bg(palette.bg_active_press))
+                .on_click(move |_, w, cx| (on_open_logs_folder)(w, cx))
+                .on_prepaint(move |bounds, _, _| tr_open_logs.set("gen-open-logs", bounds))
+                .child(cjk_inline_label("打开日志文件夹")),
+        );
+
+    let fallback_path_row = logs_fallback_path.map(|path_str| {
+        let path_text = SharedString::from(path_str.to_owned());
+        let kbd_active_for_copy = kbd.kbd_active;
+        div()
+            .id("settings-logs-fallback-path")
+            .test_support()
+            .w_full()
+            .py(space::SM)
+            .border_b_1()
+            .border_color(palette.border_subtle)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::MD)
+            .child(
+                apply_scale(div(), scale::CAPTION)
+                    .font_family(mono_family)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(palette.text_secondary)
+                    .child(path_text),
+            )
+            .child(
+                apply_scale(div(), scale::UI)
+                    .id("settings-copy-logs-path-btn")
+                    .test_support()
+                    .a11y_button("settings-copy-logs-path-btn", "复制路径")
+                    .h(height::COMPACT)
+                    .px(px(10.0))
+                    .mr(px(-10.0))
+                    .rounded(radius::CONTROL)
+                    .text_color(palette.text_primary)
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .hover(move |s| {
+                        if kbd_active_for_copy {
+                            s
+                        } else {
+                            s.bg(palette.bg_item_hover)
+                        }
+                    })
+                    .active(|s| s.bg(palette.bg_active_press))
+                    .on_click(move |_, w, cx| (on_copy_logs_path)(w, cx))
+                    .child(cjk_inline_label("复制路径")),
+            )
+    });
 
     let on_key = kbd.on_key_down;
     let on_move = kbd.on_mouse_move;
@@ -540,6 +682,8 @@ pub fn render_general_tab(
                         )),
                 ),
         )
+        .child(logs_row)
+        .children(fallback_path_row)
         // 40px gap -> 软件更新 当前 vX.Y.Z
         .child(
             div()

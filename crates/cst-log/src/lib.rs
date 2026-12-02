@@ -8,7 +8,10 @@ pub mod projector;
 pub mod subscriber;
 pub mod writer;
 
-pub use cleanup::{ManagedLogFile, parse_date_dir_name, parse_managed_log_filename, run_cleanup};
+pub use cleanup::{
+    ManagedLogFile, parse_date_dir_name, parse_managed_log_filename, resolve_logs_open_target,
+    run_cleanup,
+};
 pub use filter::LogFilter;
 pub use panic_hook::install_panic_hook;
 pub use projector::{LogRecord, MAX_LOG_LINE_BYTES, PanicDetail, project_jsonl_line};

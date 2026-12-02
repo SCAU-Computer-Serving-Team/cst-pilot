@@ -62,6 +62,20 @@ impl EntityInputHandler for TuiView {
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let changed = self.cache.borrow_mut().engine.cancel_ime();
         if changed {
+            if let Some(hub) = self.client.collection_hub() {
+                cst_collect::emit_collected!(
+                    hub,
+                    cst_collect::EventDomain::Desktop,
+                    cst_collect::SeverityLevel::Debug,
+                    "desktop.ime_state_changed",
+                    "内置终端输入法组合态已清除" => |d| d.with_attributes(
+                        cst_collect::CollectedPayload::desktop(cst_collect::DesktopAttributes {
+                            ime_active: Some(false),
+                            ..Default::default()
+                        })
+                    )
+                );
+            }
             self.cache.borrow_mut().engine.bump_local_rev();
             cx.notify();
         }
@@ -114,14 +128,32 @@ impl EntityInputHandler for TuiView {
         if !self.native_target_current() || !self.cache.borrow().engine.accepts_ime() {
             return;
         }
-        {
+        let started_composing = {
             let mut cache = self.cache.borrow_mut();
+            let was_composing = cache.engine.ime_input().is_composing();
             cache.engine.ime_input_mut().mark_utf16(
                 range_utf16,
                 new_text,
                 new_selected_range_utf16,
             );
             cache.engine.bump_local_rev();
+            !was_composing && cache.engine.ime_input().is_composing()
+        };
+        if started_composing
+            && let Some(hub) = self.client.collection_hub()
+        {
+            cst_collect::emit_collected!(
+                hub,
+                cst_collect::EventDomain::Desktop,
+                cst_collect::SeverityLevel::Debug,
+                "desktop.ime_state_changed",
+                "内置终端进入输入法组合态" => |d| d.with_attributes(
+                    cst_collect::CollectedPayload::desktop(cst_collect::DesktopAttributes {
+                        ime_active: Some(true),
+                        ..Default::default()
+                    })
+                )
+            );
         }
         cx.notify();
     }

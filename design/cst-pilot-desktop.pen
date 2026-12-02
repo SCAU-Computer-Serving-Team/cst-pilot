@@ -48105,8 +48105,143 @@
                                                 },
                                                 {
                                                   "type": "frame",
-                                                  "id": "V4VooE",
-                                                  "name": "只读视图值对齐槽",
+                                                  "id": "vGrp8",
+                                                  "name": "视图二段开关",
+                                                  "height": 32,
+                                                  "fill": "$bg-surface",
+                                                  "cornerRadius": "$radius-control",
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": 1,
+                                                  "strokeAlignment": "inner",
+                                                  "gap": "$space-micro",
+                                                  "padding": "$space-tight",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "vGuiC",
+                                                      "name": "选项 · 图形",
+                                                      "height": 24,
+                                                      "fill": "$bg-elevated",
+                                                      "cornerRadius": "$radius-control",
+                                                      "stroke": "$border-subtle",
+                                                      "strokeWidth": 1,
+                                                      "strokeAlignment": "inner",
+                                                      "gap": "$space-detail",
+                                                      "padding": [
+                                                        0,
+                                                        10
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "icon",
+                                                          "id": "vGuiI",
+                                                          "name": "选项图标",
+                                                          "width": 14,
+                                                          "height": 14,
+                                                          "icon": "monitor",
+                                                          "library": "lucide",
+                                                          "fill": "$text-primary"
+                                                        },
+                                                        {
+                                                          "type": "frame",
+                                                          "id": "vGuiS",
+                                                          "name": "选项文案对齐槽",
+                                                          "padding": [
+                                                            0,
+                                                            0,
+                                                            "$space-micro",
+                                                            0
+                                                          ],
+                                                          "alignItems": "center",
+                                                          "children": [
+                                                            {
+                                                              "type": "text",
+                                                              "id": "vGuiT",
+                                                              "name": "选项文案",
+                                                              "fill": "$text-primary",
+                                                              "content": "图形",
+                                                              "lineHeight": 1.4286,
+                                                              "fontFamily": "Source Han Sans CN",
+                                                              "fontSize": "$font-ui",
+                                                              "fontWeight": "500"
+                                                            }
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "vTuiC",
+                                                      "name": "选项 · 终端",
+                                                      "height": 24,
+                                                      "cornerRadius": "$radius-control",
+                                                      "gap": "$space-detail",
+                                                      "padding": [
+                                                        0,
+                                                        10
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "icon",
+                                                          "id": "vTuiI",
+                                                          "name": "选项图标",
+                                                          "width": 14,
+                                                          "height": 14,
+                                                          "icon": "square-terminal",
+                                                          "library": "lucide",
+                                                          "fill": "$text-secondary"
+                                                        },
+                                                        {
+                                                          "type": "frame",
+                                                          "id": "vTuiS",
+                                                          "name": "选项文案对齐槽",
+                                                          "padding": [
+                                                            0,
+                                                            0,
+                                                            "$space-micro",
+                                                            0
+                                                          ],
+                                                          "alignItems": "center",
+                                                          "children": [
+                                                            {
+                                                              "type": "text",
+                                                              "id": "vTuiT",
+                                                              "name": "选项文案",
+                                                              "fill": "$text-secondary",
+                                                              "content": "终端",
+                                                              "lineHeight": 1.4286,
+                                                              "fontFamily": "Source Han Sans CN",
+                                                              "fontSize": "$font-ui",
+                                                              "fontWeight": "normal"
+                                                            }
+                                                          ]
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "lgRw8",
+                                              "name": "行 · 运行日志",
+                                              "width": "fill_container",
+                                              "height": 52,
+                                              "stroke": "$border-subtle",
+                                              "strokeWidth": {
+                                                "bottom": 1
+                                              },
+                                              "justifyContent": "space_between",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "lgTlS",
+                                                  "name": "设置项标题对齐槽",
                                                   "padding": [
                                                     0,
                                                     0,
@@ -48117,14 +48252,53 @@
                                                   "children": [
                                                     {
                                                       "type": "text",
-                                                      "id": "hzxtZ",
-                                                      "name": "只读视图值",
-                                                      "fill": "$text-secondary",
-                                                      "content": "图形窗口",
-                                                      "lineHeight": 1.4286,
+                                                      "id": "lgTlT",
+                                                      "name": "设置项标题",
+                                                      "fill": "$text-primary",
+                                                      "content": "运行日志",
+                                                      "lineHeight": 1.5,
                                                       "fontFamily": "Source Han Sans CN",
-                                                      "fontSize": "$font-ui",
+                                                      "fontSize": "$font-body",
                                                       "fontWeight": "normal"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "lgBtn",
+                                                  "name": "打开日志文件夹轻按钮",
+                                                  "height": 28,
+                                                  "cornerRadius": "$radius-control",
+                                                  "padding": [
+                                                    0,
+                                                    10
+                                                  ],
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "lgBtnS",
+                                                      "name": "动作文案对齐槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "lgBtnT",
+                                                          "name": "动作文案",
+                                                          "fill": "$text-primary",
+                                                          "content": "打开日志文件夹",
+                                                          "lineHeight": 1.4286,
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-ui",
+                                                          "fontWeight": "500"
+                                                        }
+                                                      ]
                                                     }
                                                   ]
                                                 }

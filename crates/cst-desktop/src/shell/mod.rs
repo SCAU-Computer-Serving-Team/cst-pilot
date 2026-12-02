@@ -582,6 +582,53 @@ impl AppShell {
         shell.maybe_check_startup_missing_key_and_updates(window, cx);
         shell.spawn_client_revision_listener(window, cx);
         shell.spawn_wakeup_listener(window, cx);
+        if let Some(hub) = shell.client.collection_hub() {
+            let vp = window.viewport_size();
+            let active_view_str = shell.client.with_workspace(|ws| match ws.active_view() {
+                WorkspaceView::Gui => "gui",
+                WorkspaceView::Tui => "tui",
+            });
+            cst_collect::emit_collected!(
+                hub,
+                cst_collect::EventDomain::Desktop,
+                cst_collect::SeverityLevel::Info,
+                "desktop.window_ready",
+                "桌面端主窗口已完成挂载" => |d| d.with_attributes(cst_collect::CollectedPayload::desktop(
+                    cst_collect::DesktopAttributes {
+                        active_view: Some(active_view_str.to_owned()),
+                        logical_width: Some(f32::from(vp.width).max(0.0).round() as u32),
+                        logical_height: Some(f32::from(vp.height).max(0.0).round() as u32),
+                        ..Default::default()
+                    },
+                ))
+            );
+            let sm50 = crate::background::d3d_sm50_supported();
+            let sw = crate::background::d3d_is_software_adapter();
+            let rdp = shell.shader_scheduler.is_remote_session();
+            let (pipe_lvl, pipe_state, fallback_reason) = if !sm50 {
+                (cst_collect::SeverityLevel::Warn, "software_fallback", Some("d3d11_sm50_unsupported"))
+            } else if sw {
+                (cst_collect::SeverityLevel::Info, "software_fallback", Some("software_adapter"))
+            } else if rdp {
+                (cst_collect::SeverityLevel::Info, "paused", Some("remote_desktop_session"))
+            } else {
+                (cst_collect::SeverityLevel::Info, "ready", None)
+            };
+            cst_collect::emit_collected!(
+                hub,
+                cst_collect::EventDomain::Desktop,
+                pipe_lvl,
+                "desktop.shader_pipeline_state",
+                format!("DXBC 着色器管线状态：{pipe_state}") => |d| d.with_attributes(
+                    cst_collect::CollectedPayload::desktop(cst_collect::DesktopAttributes {
+                        shader_name: Some("sky_and_frosted_glass".to_owned()),
+                        pipeline_state: Some(pipe_state.to_owned()),
+                        fallback_reason: fallback_reason.map(str::to_owned),
+                        ..Default::default()
+                    })
+                )
+            );
+        }
         shell
     }
 
@@ -627,6 +674,26 @@ impl AppShell {
         self.return_to_view = None;
         self.client
             .with_workspace_mut(|ws| ws.switch_view(target, None));
+        if prev != target
+            && let Some(hub) = self.client.collection_hub()
+        {
+            let target_str = match target {
+                WorkspaceView::Gui => "gui",
+                WorkspaceView::Tui => "tui",
+            };
+            cst_collect::emit_collected!(
+                hub,
+                cst_collect::EventDomain::Desktop,
+                cst_collect::SeverityLevel::Info,
+                "desktop.view_switched",
+                format!("主窗口工作视图切换至 {target_str}") => |d| d.with_attributes(
+                    cst_collect::CollectedPayload::desktop(cst_collect::DesktopAttributes {
+                        active_view: Some(target_str.to_owned()),
+                        ..Default::default()
+                    })
+                )
+            );
+        }
         if target == WorkspaceView::Tui {
             // Ensure we are on a workbench route (`Home` or `Session(Chat)`) when switching to TUI
             let in_workbench = self.route == ShellRoute::Home
@@ -1936,7 +2003,29 @@ impl AppShell {
                     })
                     .map(|d| d.hint);
                 if let (Some(id), Some(hint)) = (current_display_id, resolved.as_ref()) {
+                    let display_switched = self
+                        .cached_display_hint
+                        .as_ref()
+                        .is_some_and(|(old_id, _)| *old_id != id);
                     self.cached_display_hint = Some((id, hint.clone()));
+                    if display_switched
+                        && let Some(hub) = self.client.collection_hub()
+                    {
+                        cst_collect::emit_collected!(
+                            hub,
+                            cst_collect::EventDomain::Process,
+                            cst_collect::SeverityLevel::Info,
+                            "process.display_changed",
+                            "窗口跨显示器或缩放比例变更" => |d| d.with_attributes(
+                                cst_collect::CollectedPayload::process(cst_collect::ProcessAttributes {
+                                    logical_width: Some(f32::from(bounds.size.width).max(0.0).round() as u32),
+                                    logical_height: Some(f32::from(bounds.size.height).max(0.0).round() as u32),
+                                    dpi_scale: Some(f64::from(window.scale_factor())),
+                                    ..Default::default()
+                                })
+                            )
+                        );
+                    }
                 }
                 resolved
             }
@@ -2887,6 +2976,7 @@ impl AppShell {
         self.update_dialog.launch_pending = false;
         self.allow_immediate_close = true;
         cx.notify();
+        crate::flush_desktop_logger_before_quit("update_handoff", "update_dialog", cx);
         window.remove_window();
         cx.quit();
     }
@@ -3027,6 +3117,7 @@ impl AppShell {
                 .await;
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.allow_immediate_close = true;
+                crate::flush_desktop_logger_before_quit("quit", "exit_dialog", cx);
                 window.remove_window();
                 cx.quit();
             });
@@ -3842,6 +3933,7 @@ impl Render for AppShell {
             modal_occluding_sky,
             hw_diag_active,
             cx.reduce_motion(),
+            self.client.collection_hub(),
             window,
         );
         self.last_sky_time = sky_time;

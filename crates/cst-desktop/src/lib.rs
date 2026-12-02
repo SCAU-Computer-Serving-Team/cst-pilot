@@ -36,22 +36,31 @@ const REQUIRED_FONT_NAMES: &[&str] = &[
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesktopCliArgs {
+    pub help: bool,
     pub health_check: bool,
     pub ui: Option<RestartUi>,
     pub kit_root: Option<PathBuf>,
+    pub data_dir: Option<PathBuf>,
+    pub log_filter: Option<String>,
 }
+
+pub const DESKTOP_CLI_USAGE: &str = "用法：cst-pilot [--ui desktop|tui|web] [--kit-root <工具包目录>] [--data-dir <数据目录>] [--log-filter <过滤表达式>] [--health-check]";
 
 pub fn parse_cli_args<I>(args: I) -> Result<DesktopCliArgs, String>
 where
     I: IntoIterator<Item = String>,
 {
+    let mut help = false;
     let mut health_check = false;
     let mut ui = None;
     let mut kit_root = None;
+    let mut data_dir = None;
+    let mut log_filter = None;
 
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
+            "--help" | "-h" => help = true,
             "--health-check" => health_check = true,
             "--ui" => {
                 let raw = iter
@@ -68,14 +77,25 @@ where
                 let raw = iter.next().ok_or("`--kit-root` 缺少路径参数。")?;
                 kit_root = Some(PathBuf::from(raw));
             }
+            "--data-dir" => {
+                let raw = iter.next().ok_or("`--data-dir` 缺少路径参数。")?;
+                data_dir = Some(PathBuf::from(raw));
+            }
+            "--log-filter" => {
+                let raw = iter.next().ok_or("`--log-filter` 缺少过滤表达式参数。")?;
+                log_filter = Some(raw);
+            }
             other => return Err(format!("未知的命令行参数：{other}")),
         }
     }
 
     Ok(DesktopCliArgs {
+        help,
         health_check,
         ui,
         kit_root,
+        data_dir,
+        log_filter,
     })
 }
 
@@ -247,6 +267,14 @@ pub fn run_desktop_health_check(
 
 /// Forwards `--ui web` to `<app>/cst-server.exe --standalone-web --open-browser` under a sanitized environment.
 pub fn forward_standalone_web(kit_root: &Path) -> Result<(), String> {
+    forward_standalone_web_with_overrides(kit_root, None, None)
+}
+
+pub fn forward_standalone_web_with_overrides(
+    kit_root: &Path,
+    data_dir: Option<&Path>,
+    log_filter: Option<&str>,
+) -> Result<(), String> {
     let canonical_root = cst_os::strip_windows_verbatim_prefix(
         &kit_root
             .canonicalize()
@@ -281,6 +309,22 @@ pub fn forward_standalone_web(kit_root: &Path) -> Result<(), String> {
     if cst_os::is_offline_env_enabled() {
         cmd.env("CST_OFFLINE", "1");
     }
+    let effective_data_dir = data_dir
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::var_os("CST_PILOT_DATA_DIR").map(PathBuf::from));
+    if let Some(ref d) = effective_data_dir
+        && !d.as_os_str().is_empty()
+    {
+        cmd.env("CST_PILOT_DATA_DIR", d).arg("--data-dir").arg(d);
+    }
+    let effective_log_filter = log_filter
+        .map(str::to_owned)
+        .or_else(|| std::env::var("CST_LOG").ok());
+    if let Some(ref spec) = effective_log_filter
+        && !spec.trim().is_empty()
+    {
+        cmd.env("CST_LOG", spec).arg("--log-filter").arg(spec);
+    }
 
     #[cfg(windows)]
     {
@@ -306,6 +350,39 @@ pub fn forward_standalone_web(kit_root: &Path) -> Result<(), String> {
 
 struct OwnedClientGlobal(#[allow(dead_code)] CstClient);
 impl Global for OwnedClientGlobal {}
+
+#[derive(Clone)]
+pub(crate) struct DesktopRuntimeObservabilityGlobal {
+    pub layout: cst_os::KitLayout,
+    pub hub: std::sync::Arc<cst_collect::CollectionHub>,
+    pub logger: cst_log::LoggerHandle,
+    pub started_at: std::time::Instant,
+    pub stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl Global for DesktopRuntimeObservabilityGlobal {}
+
+pub(crate) fn flush_desktop_logger_before_quit(exit_reason: &str, stop_origin: &str, cx: &App) {
+    if let Some(obs) = cx.try_global::<DesktopRuntimeObservabilityGlobal>()
+        && !obs.stopped.swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        cst_collect::emit_collected!(
+            &obs.hub,
+            cst_collect::EventDomain::Process,
+            cst_collect::SeverityLevel::Info,
+            "process.stop",
+            format!("桌面端退出：{exit_reason}") => |d| d
+                .with_duration_ms(Some(obs.started_at.elapsed().as_millis() as u64))
+                .with_attributes(cst_collect::CollectedPayload::process(
+                    cst_collect::ProcessAttributes {
+                        exit_reason: Some(exit_reason.to_owned()),
+                        stop_origin: Some(stop_origin.to_owned()),
+                        ..Default::default()
+                    },
+                ))
+        );
+        let _ = obs.logger.flush_and_close(std::time::Duration::from_millis(500));
+    }
+}
 
 /// Mounts `AppShell` onto a headless or live GPUI `App` from an existing [`ClientHandle`],
 /// returning both the window handle and the shell entity.
@@ -367,23 +444,154 @@ pub(crate) fn sync_system_reduce_motion(cx: &mut App) {
 
 /// Runs the full desktop application lifecycle (`CstClient::bootstrap` + `gpui_kit::application`).
 pub fn run_desktop_app(kit_root: PathBuf, initial_ui: Option<RestartUi>) -> Result<(), String> {
+    run_desktop_app_with_options(kit_root, initial_ui, None, None)
+}
+
+pub fn run_desktop_app_with_options(
+    kit_root: PathBuf,
+    initial_ui: Option<RestartUi>,
+    data_dir_override: Option<PathBuf>,
+    log_filter_override: Option<String>,
+) -> Result<(), String> {
     #[cfg(feature = "test-support")]
     ux_probe::init_if_requested(Some(&kit_root));
+
+    let started_at = std::time::Instant::now();
+    let layout = match data_dir_override.as_ref() {
+        Some(explicit) => cst_os::KitLayout::with_data_dir(&kit_root, explicit)?,
+        None => cst_os::KitLayout::new(&kit_root)?,
+    };
+    let mut log_opts = cst_log::LogOptions::new(cst_collect::ProcessRole::Desktop, layout.clone());
+    log_opts.filter_override = log_filter_override.clone();
+    log_opts.install_diagnostic_bridge = true;
+    let (hub, logger) = cst_log::LoggerHandle::init(log_opts);
+    let pub_env = cst_os::probe_public_os_environment();
+    let kit_ver = read_kit_version_file(layout.root(), option_env!("CST_BUILD_VERSION")).ok();
+    cst_collect::emit_collected!(
+        &hub,
+        cst_collect::EventDomain::Process,
+        cst_collect::SeverityLevel::Info,
+        "process.start",
+        "桌面端主进程启动" => |d| d.with_attributes(cst_collect::CollectedPayload::process(
+            cst_collect::ProcessAttributes {
+                kit_version: kit_ver,
+                is_admin: pub_env.is_admin,
+                root_dir: Some(layout.display_root().to_string_lossy().into_owned()),
+                data_dir: Some(layout.display_data_dir().to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        ))
+    );
+    cst_collect::emit_collected!(
+        &hub,
+        cst_collect::EventDomain::Process,
+        cst_collect::SeverityLevel::Info,
+        "process.environment_ready",
+        "桌面端公开宿主环境已采集" => |d| d.with_attributes(cst_collect::CollectedPayload::process(
+            cst_collect::ProcessAttributes {
+                is_admin: pub_env.is_admin,
+                os_platform: Some(pub_env.os_platform),
+                os_name: pub_env.os_name,
+                os_version: (!pub_env.os_version.is_empty()).then_some(pub_env.os_version),
+                os_display_version: pub_env.os_display_version,
+                os_arch: pub_env.os_arch,
+                is_windows_pe: pub_env.is_windows_pe,
+                ..Default::default()
+            },
+        ))
+    );
+
     let (desktop_exe, server_exe, updater_exe) = resolve_sibling_kit_binaries(&kit_root)?;
+    let mut server_extra_args = Vec::new();
+    if let Some(ref d) = data_dir_override {
+        server_extra_args.push(std::ffi::OsString::from("--data-dir"));
+        server_extra_args.push(d.as_os_str().to_os_string());
+    }
+    if let Some(ref spec) = log_filter_override {
+        server_extra_args.push(std::ffi::OsString::from("--log-filter"));
+        server_extra_args.push(std::ffi::OsString::from(spec));
+    }
     let mut boot_opts = BootstrapOptions {
         allow_uac_server_spawn: cfg!(windows),
         expected_desktop_exe: Some(desktop_exe),
         expected_server_exe: Some(server_exe),
         expected_updater_exe: Some(updater_exe),
+        server_extra_args,
+        collection_hub: Some(hub.clone()),
         ..BootstrapOptions::default()
     };
     if std::env::var("CST_ALLOW_UNELEVATED").as_deref() == Ok("1") {
         boot_opts.require_elevation = false;
     }
 
-    let client = match CstClient::bootstrap(&kit_root, boot_opts).map_err(|e| e.to_string())? {
-        ClientBootstrapResult::ActivatedExisting { .. } => return Ok(()),
-        ClientBootstrapResult::Started(c) => c,
+    let client = match CstClient::bootstrap(&kit_root, boot_opts) {
+        Ok(ClientBootstrapResult::ActivatedExisting { owner_pid }) => {
+            cst_collect::emit_collected!(
+                &hub,
+                cst_collect::EventDomain::Process,
+                cst_collect::SeverityLevel::Info,
+                "process.single_instance_result",
+                format!("已唤醒同目录既有桌面实例（PID {owner_pid}）") => |d| d.with_attributes(
+                    cst_collect::CollectedPayload::process(cst_collect::ProcessAttributes {
+                        wakeup_outcome: Some("activated_existing".to_owned()),
+                        ..Default::default()
+                    })
+                )
+            );
+            cst_collect::emit_collected!(
+                &hub,
+                cst_collect::EventDomain::Process,
+                cst_collect::SeverityLevel::Info,
+                "process.stop",
+                "单实例唤醒完成并退出当前进程" => |d| d
+                    .with_duration_ms(Some(started_at.elapsed().as_millis() as u64))
+                    .with_attributes(cst_collect::CollectedPayload::process(
+                        cst_collect::ProcessAttributes {
+                            exit_reason: Some("activated_existing".to_owned()),
+                            stop_origin: Some("single_instance".to_owned()),
+                            ..Default::default()
+                        },
+                    ))
+            );
+            let _ = logger.flush_and_close(std::time::Duration::from_millis(500));
+            return Ok(());
+        }
+        Ok(ClientBootstrapResult::Started(c)) => {
+            cst_collect::emit_collected!(
+                &hub,
+                cst_collect::EventDomain::Process,
+                cst_collect::SeverityLevel::Info,
+                "process.single_instance_result",
+                "已获取桌面单实例锁" => |d| d.with_attributes(
+                    cst_collect::CollectedPayload::process(cst_collect::ProcessAttributes {
+                        wakeup_outcome: Some("acquired".to_owned()),
+                        ..Default::default()
+                    })
+                )
+            );
+            c
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            cst_collect::emit_collected!(
+                &hub,
+                cst_collect::EventDomain::Process,
+                cst_collect::SeverityLevel::Error,
+                "process.stop",
+                "桌面端启动引导失败" => |d| d
+                    .with_duration_ms(Some(started_at.elapsed().as_millis() as u64))
+                    .with_attributes(cst_collect::CollectedPayload::process(
+                        cst_collect::ProcessAttributes {
+                            exit_reason: Some("bootstrap_failed".to_owned()),
+                            stop_origin: Some("bootstrap".to_owned()),
+                            ..Default::default()
+                        },
+                    ))
+                    .with_error(cst_collect::ErrorDetail::new("bootstrap_failed", msg.clone()))
+            );
+            let _ = logger.flush_and_close(std::time::Duration::from_millis(500));
+            return Err(msg);
+        }
     };
     #[cfg(feature = "test-support")]
     ux_probe::mark_bootstrap_done();
@@ -399,10 +607,44 @@ pub fn run_desktop_app(kit_root: PathBuf, initial_ui: Option<RestartUi>) -> Resu
     };
     handle.with_workspace_mut(|ws| ws.switch_view(startup_view, None));
 
+    let hub_for_app = hub.clone();
+    let logger_for_app = logger.clone();
+    let layout_for_app = layout;
+    let stopped_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stopped_for_app = stopped_flag.clone();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
+            cx.set_global(DesktopRuntimeObservabilityGlobal {
+                layout: layout_for_app.clone(),
+                hub: hub_for_app.clone(),
+                logger: logger_for_app.clone(),
+                started_at,
+                stopped: stopped_for_app.clone(),
+            });
             let font_report = load_bundled_fonts(&kit_root, cx);
+            let (font_lvl, font_src, font_fallback) = match font_report.warning.as_deref() {
+                None => (cst_collect::SeverityLevel::Info, "bundled", None),
+                Some(w) => (cst_collect::SeverityLevel::Warn, "system_fallback", Some(w.to_owned())),
+            };
+            cst_collect::emit_collected!(
+                &hub_for_app,
+                cst_collect::EventDomain::Process,
+                font_lvl,
+                "process.font_loaded",
+                "桌面端字体加载完成" => |d| {
+                    let mut draft = d.with_attributes(cst_collect::CollectedPayload::process(
+                        cst_collect::ProcessAttributes {
+                            font_source: Some(font_src.to_owned()),
+                            ..Default::default()
+                        },
+                    ));
+                    if let Some(reason) = font_fallback {
+                        draft = draft.with_error(cst_collect::ErrorDetail::new("font_fallback", reason));
+                    }
+                    draft
+                }
+            );
             #[cfg(feature = "test-support")]
             ux_probe::mark_fonts_loaded();
             gpui_kit::init(cx);
@@ -416,5 +658,23 @@ pub fn run_desktop_app(kit_root: PathBuf, initial_ui: Option<RestartUi>) -> Resu
             ux_probe::mark_window_opened();
         });
 
+    if !stopped_flag.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        cst_collect::emit_collected!(
+            &hub,
+            cst_collect::EventDomain::Process,
+            cst_collect::SeverityLevel::Info,
+            "process.stop",
+            "桌面端主循环结束退出" => |d| d
+                .with_duration_ms(Some(started_at.elapsed().as_millis() as u64))
+                .with_attributes(cst_collect::CollectedPayload::process(
+                    cst_collect::ProcessAttributes {
+                        exit_reason: Some("quit".to_owned()),
+                        stop_origin: Some("app_loop".to_owned()),
+                        ..Default::default()
+                    },
+                ))
+        );
+        let _ = logger.flush_and_close(std::time::Duration::from_millis(500));
+    }
     Ok(())
 }
