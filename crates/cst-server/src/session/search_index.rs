@@ -101,6 +101,7 @@ struct CachedSearchSnapshot {
     query: String,
     active_session_id: Option<String>,
     created_at: Instant,
+    unique_session_count: usize,
     title_matches: Vec<TitleSearchMatchDto>,
     content_matches: Vec<ContentSearchMatchDto>,
 }
@@ -333,9 +334,16 @@ impl SessionSearchIndex {
     }
 
     pub fn search(&self, params: SearchQueryParams<'_>) -> SessionSearchResponseDto {
+        self.search_with_unique_count(params).0
+    }
+
+    pub fn search_with_unique_count(
+        &self,
+        params: SearchQueryParams<'_>,
+    ) -> (SessionSearchResponseDto, usize) {
         let trimmed_query = params.query.trim();
         if trimmed_query.is_empty() {
-            return SessionSearchResponseDto::default();
+            return (SessionSearchResponseDto::default(), 0);
         }
 
         let title_limit = params.title_limit.clamp(1, MAX_PAGE_LIMIT);
@@ -352,12 +360,15 @@ impl SessionSearchIndex {
                     && s.query == trimmed_query
                     && s.active_session_id.as_deref() == params.active_session_id
             }) {
-                return slice_snapshot(
-                    snap,
-                    params.title_offset,
-                    title_limit,
-                    params.content_offset,
-                    content_limit,
+                return (
+                    slice_snapshot(
+                        snap,
+                        params.title_offset,
+                        title_limit,
+                        params.content_offset,
+                        content_limit,
+                    ),
+                    snap.unique_session_count,
                 );
             }
         }
@@ -465,12 +476,19 @@ impl SessionSearchIndex {
         let guard = self.state.read().expect("search index read lock");
         title_scored.retain(|item| !guard.removed.contains(&item.3.session_id));
         content_scored.retain(|item| !guard.removed.contains(&item.5.session_id));
+        let unique_session_count = title_scored
+            .iter()
+            .map(|x| x.3.session_id.as_str())
+            .chain(content_scored.iter().map(|x| x.5.session_id.as_str()))
+            .collect::<HashSet<_>>()
+            .len();
         let token = uuid_v7().replace('-', "");
         let snap = CachedSearchSnapshot {
             token,
             query: trimmed_query.to_owned(),
             active_session_id: params.active_session_id.map(str::to_owned),
             created_at: Instant::now(),
+            unique_session_count,
             title_matches: title_scored.into_iter().map(|x| x.3).collect(),
             content_matches: content_scored.into_iter().map(|x| x.5).collect(),
         };
@@ -496,7 +514,7 @@ impl SessionSearchIndex {
         }
         cache.push_back(snap);
 
-        response
+        (response, unique_session_count)
     }
 }
 
@@ -1203,7 +1221,7 @@ mod tests {
         }
 
         // Active session s-01 (older timestamp) must pin to index 0
-        let page1 = idx.search(SearchQueryParams {
+        let (page1, unique_count) = idx.search_with_unique_count(SearchQueryParams {
             query: "huancun",
             active_session_id: Some("s-01"),
             title_offset: 0,
@@ -1212,6 +1230,7 @@ mod tests {
             content_limit: 10,
             snapshot_token: None,
         });
+        assert_eq!(unique_count, 14);
         assert_eq!(page1.title_total, 14);
         assert_eq!(page1.title_matches.len(), 10);
         assert!(page1.title_has_more);
@@ -1222,7 +1241,7 @@ mod tests {
         assert_eq!(page1.content_matches[0].session_id, "s-01");
 
         // Second page with snapshotToken returns remaining 4 items with zero duplicates
-        let page2 = idx.search(SearchQueryParams {
+        let (page2, cached_unique_count) = idx.search_with_unique_count(SearchQueryParams {
             query: "huancun",
             active_session_id: Some("s-01"),
             title_offset: 10,
@@ -1231,6 +1250,7 @@ mod tests {
             content_limit: 10,
             snapshot_token: Some(&page1.snapshot_token),
         });
+        assert_eq!(cached_unique_count, 14);
         assert_eq!(page2.title_matches.len(), 4);
         assert!(!page2.title_has_more);
         assert_eq!(page2.content_matches.len(), 4);

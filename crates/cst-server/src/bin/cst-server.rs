@@ -19,6 +19,7 @@ enum OfflineCliMode {
 
 #[derive(Debug, PartialEq, Eq)]
 struct CliArgs {
+    help: bool,
     health_check: bool,
     key_fingerprint: bool,
     standalone_web: bool,
@@ -27,6 +28,8 @@ struct CliArgs {
     offline_mode: OfflineCliMode,
     port: Option<u16>,
     kit_root: Option<PathBuf>,
+    data_dir: Option<PathBuf>,
+    log_filter: Option<String>,
     cwd: Option<PathBuf>,
     static_dir: Option<PathBuf>,
 }
@@ -39,6 +42,7 @@ fn parse_args_from<I>(args: I) -> Result<CliArgs, String>
 where
     I: IntoIterator<Item = String>,
 {
+    let mut help = false;
     let mut health_check = false;
     let mut key_fingerprint = false;
     let mut standalone_web = false;
@@ -48,12 +52,15 @@ where
     let mut force_online = false;
     let mut port = None;
     let mut kit_root = None;
+    let mut data_dir = None;
+    let mut log_filter = None;
     let mut cwd = None;
     let mut static_dir = None;
 
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
+            "--help" | "-h" => help = true,
             "--health-check" => health_check = true,
             "--key-fingerprint" => key_fingerprint = true,
             "--standalone-web" => standalone_web = true,
@@ -68,6 +75,14 @@ where
             "--kit-root" => {
                 let val = iter.next().ok_or("`--kit-root` 缺少路径参数")?;
                 kit_root = Some(PathBuf::from(val));
+            }
+            "--data-dir" => {
+                let val = iter.next().ok_or("`--data-dir` 缺少路径参数")?;
+                data_dir = Some(PathBuf::from(val));
+            }
+            "--log-filter" => {
+                let val = iter.next().ok_or("`--log-filter` 缺少过滤规则参数")?;
+                log_filter = Some(val);
             }
             "--cwd" => {
                 let val = iter.next().ok_or("`--cwd` 缺少路径参数")?;
@@ -94,6 +109,7 @@ where
     };
 
     Ok(CliArgs {
+        help,
         health_check,
         key_fingerprint,
         standalone_web,
@@ -102,6 +118,8 @@ where
         offline_mode,
         port,
         kit_root,
+        data_dir,
+        log_filter,
         cwd,
         static_dir,
     })
@@ -187,6 +205,8 @@ fn sanitize_current_process_env(
         "OS",
         "NUMBER_OF_PROCESSORS",
         "PROCESSOR_ARCHITECTURE",
+        "CST_PILOT_DATA_DIR",
+        "CST_LOG",
     ];
 
     let cur_cst = std::env::var("CST_OFFLINE").ok();
@@ -233,6 +253,18 @@ fn main() -> ExitCode {
         }
     };
 
+    // 1. Read-only fast-exit probes (`--help`, `--key-fingerprint`, `--health-check`) MUST execute
+    // BEFORE `--sanitize-env`, directory creation, Tokio runtime, or logger initialization.
+    if args.help {
+        cst_os::attach_parent_console_if_stdio_missing();
+        let _ = writeln!(
+            std::io::stdout(),
+            "用法：cst-server [--kit-root <dir>] [--data-dir <dir>] [--log-filter <spec>] [--standalone-web [--open-browser]] [--port <port>] [--health-check] [--key-fingerprint]"
+        );
+        let _ = std::io::stdout().flush();
+        return ExitCode::SUCCESS;
+    }
+
     if args.key_fingerprint {
         cst_os::attach_parent_console_if_stdio_missing();
         return match cst_kit::update::service::compiled_update_key_fingerprint() {
@@ -267,6 +299,24 @@ fn main() -> ExitCode {
         }
     };
 
+    if args.health_check {
+        return match cst_kit::update::handoff::run_cli_health_check_with_version(
+            &kit_root,
+            option_env!("CST_BUILD_VERSION"),
+        ) {
+            Ok(version) => {
+                let _ = writeln!(std::io::stdout(), "cst-pilot {version}");
+                let _ = std::io::stdout().flush();
+                ExitCode::SUCCESS
+            }
+            Err(msg) => {
+                let _ = writeln!(std::io::stderr(), "{msg}");
+                let _ = std::io::stderr().flush();
+                ExitCode::FAILURE
+            }
+        };
+    }
+
     if args.sanitize_env {
         if let Err(msg) = sanitize_current_process_env(&kit_root, args.offline_mode) {
             let _ = writeln!(std::io::stderr(), "{msg}");
@@ -292,6 +342,16 @@ fn main() -> ExitCode {
         }
     }
 
+    // Apply explicit UAC / parent handoff overrides before spawning multi-threaded runtime.
+    unsafe {
+        if let Some(ref data_dir) = args.data_dir {
+            std::env::set_var("CST_PILOT_DATA_DIR", data_dir);
+        }
+        if let Some(ref log_filter) = args.log_filter {
+            std::env::set_var("CST_LOG", log_filter);
+        }
+    }
+
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -308,25 +368,7 @@ fn main() -> ExitCode {
 }
 
 async fn async_main(args: CliArgs, kit_root: PathBuf) -> ExitCode {
-    if args.health_check {
-        return match cst_kit::update::handoff::run_cli_health_check_with_version(
-            &kit_root,
-            option_env!("CST_BUILD_VERSION"),
-        ) {
-            Ok(version) => {
-                let _ = writeln!(std::io::stdout(), "cst-pilot {version}");
-                let _ = std::io::stdout().flush();
-                ExitCode::SUCCESS
-            }
-            Err(msg) => {
-                let _ = writeln!(std::io::stderr(), "{msg}");
-                let _ = std::io::stderr().flush();
-                ExitCode::FAILURE
-            }
-        };
-    }
-
-    let kit = match Kit::new(&kit_root) {
+    let base_kit = match Kit::new(&kit_root) {
         Ok(k) => k,
         Err(msg) => {
             let _ = writeln!(std::io::stderr(), "{msg}");
@@ -334,9 +376,54 @@ async fn async_main(args: CliArgs, kit_root: PathBuf) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    let mut log_opts =
+        cst_log::LogOptions::new(cst_collect::ProcessRole::Server, base_kit.layout().clone());
+    log_opts.filter_override = args.log_filter.clone();
+    log_opts.install_diagnostic_bridge = true;
+    let (hub, logger) = cst_log::LoggerHandle::init(log_opts);
+    let kit = base_kit.with_collection_hub(hub.clone());
+
+    let pub_env = cst_os::probe_public_os_environment();
+    let kit_ver = cst_kit::update::layout::read_version(kit.root()).ok();
+    cst_collect::emit_collected!(
+        &hub,
+        cst_collect::EventDomain::Process,
+        cst_collect::SeverityLevel::Info,
+        "process.start",
+        "后台服务进程启动" => |d| d.with_attributes(cst_collect::CollectedPayload::process(
+            cst_collect::ProcessAttributes {
+                kit_version: kit_ver,
+                is_admin: pub_env.is_admin,
+                root_dir: Some(kit.layout().display_root().to_string_lossy().into_owned()),
+                data_dir: Some(kit.layout().display_data_dir().to_string_lossy().into_owned()),
+                ..Default::default()
+            },
+        ))
+    );
+    cst_collect::emit_collected!(
+        &hub,
+        cst_collect::EventDomain::Process,
+        cst_collect::SeverityLevel::Info,
+        "process.environment_ready",
+        "后台服务公开系统环境就绪" => |d| d.with_attributes(cst_collect::CollectedPayload::process(
+            cst_collect::ProcessAttributes {
+                is_admin: pub_env.is_admin,
+                os_platform: Some(pub_env.os_platform),
+                os_name: pub_env.os_name,
+                os_version: (!pub_env.os_version.is_empty()).then_some(pub_env.os_version),
+                os_display_version: pub_env.os_display_version,
+                os_arch: pub_env.os_arch,
+                is_windows_pe: pub_env.is_windows_pe,
+                ..Default::default()
+            },
+        ))
+    );
+
     if let Err(msg) = kit.ensure_default_configs() {
         let _ = writeln!(std::io::stderr(), "{msg}");
         let _ = std::io::stderr().flush();
+        let _ = logger.flush_and_close(std::time::Duration::from_millis(500));
         return ExitCode::FAILURE;
     }
 
@@ -377,10 +464,19 @@ async fn async_main(args: CliArgs, kit_root: PathBuf) -> ExitCode {
     config.port = args.port;
     config.cwd = args.cwd.or_else(|| std::env::current_dir().ok());
     config.static_dir = args.static_dir;
+    config.logger = Some(logger.clone());
 
     let server = match RunningServer::start(host, config).await {
         Ok(s) => s,
         Err(msg) => {
+            cst_collect::emit_collected!(
+                &hub,
+                cst_collect::EventDomain::Server,
+                cst_collect::SeverityLevel::Fatal,
+                "server.http_rejected",
+                format!("后台服务监听启动失败：{msg}")
+            );
+            let _ = logger.flush_and_close(std::time::Duration::from_millis(500));
             let _ = writeln!(std::io::stderr(), "{msg}");
             let _ = std::io::stderr().flush();
             return ExitCode::FAILURE;
@@ -398,14 +494,29 @@ async fn async_main(args: CliArgs, kit_root: PathBuf) -> ExitCode {
     }
 
     let stop_token = server.state.server_stop.clone();
-    tokio::select! {
-        _ = stop_token.cancelled() => {},
+    let stop_origin = tokio::select! {
+        _ = stop_token.cancelled() => "graceful",
         _ = tokio::signal::ctrl_c() => {
             let _ = server.state.execute_shutdown().await;
+            "ctrl_c"
         }
-    }
+    };
 
     server.shutdown().await;
+    cst_collect::emit_collected!(
+        &hub,
+        cst_collect::EventDomain::Process,
+        cst_collect::SeverityLevel::Info,
+        "process.stop",
+        "后台服务进程退出" => |d| d.with_attributes(cst_collect::CollectedPayload::process(
+            cst_collect::ProcessAttributes {
+                exit_reason: Some("quit".to_owned()),
+                stop_origin: Some(stop_origin.to_owned()),
+                ..Default::default()
+            },
+        ))
+    );
+    let _ = logger.flush_and_close(std::time::Duration::from_millis(500));
     ExitCode::SUCCESS
 }
 

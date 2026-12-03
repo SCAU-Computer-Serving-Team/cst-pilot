@@ -333,6 +333,19 @@ impl SessionPool {
         self.index.is_deleted_sync(id)
     }
 
+    pub async fn has_known_session(&self, id: &str) -> bool {
+        if self.is_deleted_sync(id).unwrap_or(true) {
+            return false;
+        }
+        if self.slots.lock().await.contains_key(id) {
+            return true;
+        }
+        self.list_all_project_sessions()
+            .await
+            .iter()
+            .any(|entry| entry.id == id)
+    }
+
     fn read_created_sync(&self) -> Result<BTreeMap<String, Option<String>>, SessionPoolError> {
         self.index.read_created_sync()
     }
@@ -547,6 +560,7 @@ impl SessionPool {
             self.search.clone(),
             on_flushed,
             self.next_touch(),
+            self.host.collection_hub().clone(),
         )
         .map_err(SessionPoolError::Conflict)?;
 
@@ -584,8 +598,17 @@ impl SessionPool {
                 }
             };
             if let Some(slot) = slot {
+                let hub = self.host.collection_hub().clone();
+                let evicted_id = id.clone();
                 slot.close().await;
                 drop(slot);
+                cst_collect::emit_collected!(
+                    &hub,
+                    cst_collect::EventDomain::Server,
+                    cst_collect::SeverityLevel::Info,
+                    "server.pool_evicted",
+                    "空闲会话池 LRU 淘汰完成" => |d| d.with_session_id(Some(evicted_id))
+                );
             }
         }
     }
@@ -672,14 +695,29 @@ impl SessionPool {
                 .as_deref()
                 .and_then(parse_model_thinking_level_cli);
 
-            Box::pin(self.build_slot(
+            let recovered_slot = Box::pin(self.build_slot(
                 manager,
                 "new",
                 model_override,
                 thinking_override,
                 unflushed.name.clone(),
             ))
-            .await?
+            .await?;
+            cst_collect::emit_collected!(
+                self.host.collection_hub(),
+                cst_collect::EventDomain::Session,
+                cst_collect::SeverityLevel::Info,
+                "session.load_recovered",
+                "从 unflushed 快照恢复未落盘会话" => |d| d
+                    .with_session_id(Some(id.to_owned()))
+                    .with_attributes(cst_collect::CollectedPayload::session(
+                        cst_collect::SessionAttributes {
+                            start_reason: Some("unflushed_recovery".to_owned()),
+                            ..Default::default()
+                        },
+                    ))
+            );
+            recovered_slot
         } else {
             let created = self.read_created_sync()?;
             if !created.values().any(|v| v.as_deref() == Some(id)) {
@@ -1085,6 +1123,8 @@ impl SessionPool {
         &self,
         params: SearchQueryParams<'_>,
     ) -> cst_search::SessionSearchResponseDto {
+        let started = std::time::Instant::now();
+        let raw_query_for_log = params.query.to_owned();
         let search = self.search.clone();
         let index = self.index.clone();
         let query = params.query.to_owned();
@@ -1103,12 +1143,12 @@ impl SessionPool {
             .acquire_owned()
             .await
             .expect("search query semaphore");
-        tokio::task::spawn_blocking(move || {
+        let (dto, matched) = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             if !search.is_synced() {
                 search.sync_all(&index);
             }
-            search.search(SearchQueryParams {
+            search.search_with_unique_count(SearchQueryParams {
                 query: &query,
                 active_session_id: active_session_id.as_deref(),
                 title_offset,
@@ -1119,7 +1159,28 @@ impl SessionPool {
             })
         })
         .await
-        .unwrap_or_default()
+        .unwrap_or_default();
+
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let query_chars = raw_query_for_log.chars().count();
+        cst_collect::emit_collected!(
+            self.host.collection_hub(),
+            cst_collect::EventDomain::Server,
+            cst_collect::SeverityLevel::Info,
+            "search.query_completed",
+            "会话全文与拼音检索完成" => |d| d
+                .with_http_request_id(crate::routes::current_http_request_id())
+                .with_duration_ms(Some(elapsed_ms))
+                .with_attributes(cst_collect::CollectedPayload::server(
+                    cst_collect::ServerAttributes {
+                        query_text: Some(raw_query_for_log),
+                        query_chars: Some(query_chars),
+                        matched_session_count: Some(matched),
+                        ..Default::default()
+                    },
+                ))
+        );
+        dto
     }
 
     pub async fn list(&self) -> Result<Vec<SessionListRow>, SessionPoolError> {

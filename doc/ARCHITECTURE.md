@@ -9,7 +9,7 @@ flowchart TB
     subgraph Kit["便携工具包 (Windows 10/11 x64)"]
         subgraph AppProc["软件端进程 cst-pilot.exe"]
             Desktop["GPUI 桌面视图 (cst-desktop)"]
-            TUI["内置 TUI 视图 (cst-tui · 阶段 10 规划)"]
+            TUI["内置终端视图 (cst-tui)"]
             Client["客户端状态层 (cst-client)"]
             Desktop & TUI --> Client
         end
@@ -45,9 +45,11 @@ flowchart TB
 | `server` | `crates/cst-server`、`pi-web-rust.cmd` | 单实例服务发现、正交存活与通道状态机、本机 HTTP/SSE 路由、10 空闲会话 LRU 池、持久化收件箱与交互桥接 | [SPEC](server/SPEC.md) · [ARCHITECTURE](server/ARCHITECTURE.md) · [API](server/API.md) |
 | `tools` | `crates/cst-kit/src/{kit,tools,diagnostics,runbook,bitlocker}`、`app/skills/` | 14 个开放工具白名单、统一 `elapsedMs` 与凭据/SSRF 拦截、Windows 原生软硬件采集（Win32/NT/SCM/SetupAPI/IOCTL、无条目上限并行目录遍历与默认 `$MFT`）、Exa/DeepSeek 联网检索、单工具 `runbook` 及原生加密 WMI BitLocker | [SPEC](tools/SPEC.md) · [ARCHITECTURE](tools/ARCHITECTURE.md) · [API](tools/API.md) |
 | `auth` | `crates/cst-kit/src/auth/`、`crates/cst-server/src/routes/{auth,models}.rs` | `cstoa` 设备码 OAuth 与 APIKEY 双路由、官方模型能力对齐、多服务异步授权流、自定义服务与 60 秒额度缓存 | [SPEC](auth/SPEC.md) · [ARCHITECTURE](auth/ARCHITECTURE.md) · [API](auth/API.md) |
-| `telemetry` | `crates/cst-kit/src/telemetry/`、`cst-pilot-server` | 会话统计累加、CSTOA 请求扣点核对、命名管道草稿存活证明、双端独立发送队列与 Go + SQLite 接收端 | [SPEC](telemetry/SPEC.md) · [ARCHITECTURE](telemetry/ARCHITECTURE.md) · [API](telemetry/API.md) · [OPERATIONS](telemetry/OPERATIONS.md) |
+| `collect` | `crates/cst-collect` | 纯内存无 I/O 的全软件八大域运行事实收集、公共字段归一化与实例级按域过滤广播中心 `CollectionHub` | [SPEC](collect/SPEC.md) · [ARCHITECTURE](collect/ARCHITECTURE.md) · [API](collect/API.md) |
+| `telemetry` | `crates/cst-kit/src/telemetry/`、`cst-pilot-server` | 维持既有 11 钩子、受控时钟与隐私契约的会话指标累加、CSTOA 请求扣点核对、双命名管道草稿存活证明、双端独立队列与 Go + SQLite 接收端 | [SPEC](telemetry/SPEC.md) · [ARCHITECTURE](telemetry/ARCHITECTURE.md) · [API](telemetry/API.md) · [OPERATIONS](telemetry/OPERATIONS.md) |
+| `log` | `crates/cst-log` | 订阅 `collect` 八大域并汇聚 `tracing`/`log`/Panic、按运行实例分片（`<role>-<pid>.<seq>.jsonl`、`8 MiB / 8 KiB`）保留完整排障现场落盘及常规设置目录直达 | [SPEC](log/SPEC.md) · [ARCHITECTURE](log/ARCHITECTURE.md) · [API](log/API.md) |
 | `web` | `src/web/frontend/`、`crates/cst-server/src/exports/`、`design/cst-pilot-web.pen` | React 19 单页应用、`SharedWorker` 32 会话分片聚合流、乐观发送状态机、工具卡片渲染及 PNG/离线 HTML 导出 | [SPEC](web/SPEC.md) · [ARCHITECTURE](web/ARCHITECTURE.md) · [API](web/API.md) |
-| `desktop` | `design/cst-pilot-desktop.pen`、`crates/{cst-client,cst-desktop}`（阶段 10 规划 `crates/cst-tui`） | 原生 GPUI 桌面工作台、单窗口 D3D11 着色器背景与毛玻璃、清零密码框及预留窗口内置 TUI 视图 | [SPEC](desktop/SPEC.md) · [ARCHITECTURE](desktop/ARCHITECTURE.md) |
+| `desktop` | `design/cst-pilot-desktop.pen`、`crates/{cst-client,cst-desktop,cst-tui}` | 同窗图形与终端工作台、共享草稿、清零输入、桌面背景与窗口管理 | [SPEC](desktop/SPEC.md) · [ARCHITECTURE](desktop/ARCHITECTURE.md) |
 | `release` | `crates/cst-updater/`、`crates/cst-kit/src/update/`、`crates/xtask/`、`src/web/frontend/scripts/` | Ed25519 双重签名在线升级与独立更新器回滚、纯 Rust `xtask` 装配与干净发行树校验及共享可变字体分发 | [SPEC](release/SPEC.md) · [ARCHITECTURE](release/ARCHITECTURE.md) |
 
 注：跨进程基础原语位于 `crates/cst-os`，独立更新器位于 `crates/cst-updater`，业务核心位于 `crates/cst-kit`，`crates/cst-desktop` 编译产出主程序 `cst-pilot.exe`。阶段 11 移除前，仓库冻结保留 `agent/home/extensions/` 与 `pack/`，供 `v0.6.2` 旧版对照。
@@ -73,7 +75,7 @@ Rust 主线按 `app/`（只读程序区）、`data/`（用户持久数据区，�
 | `data/config/settings.json` | 默认模型、启用范围、思考强度 | 三端共用模型配置，按字段合并原子更新 |
 | `data/config/web.json` | Web 主题、方向键选中样式与空模型范围标记 | Web 独占，默认 `light` 与 `brackets`，串行原子替换 |
 | `data/config/desktop.json` | 桌面端主题、方向键选中样式、默认视图、侧栏状态与窗口几何 | 桌面端独占，按顶层 JSON 对象局部合并更新 |
-| `data/config/tui.json` | 阶段 10 内置 TUI 独立外观配置 | 阶段 10 预留，与共享设置分开保存 |
+| `data/config/tui.json` | 终端主题与字号 | 软件端经 `GET/PATCH /api/app/tui-settings` 读写；与桌面和 Web 外观独立 |
 | `data/config/models.json` | 自定义兼容模型服务与模型覆盖配置 | 三端共用，带 `revision` 防并发覆盖，严禁进入发行包 |
 | `data/config/models-store.json` | 内置离线模型与动态目录缓存 | 首次按模板初始化。CSTOA 动态条目按凭据摘要隔离，损坏时备份重建 |
 | `data/config/auth.json` | 各模型服务的 OAuth 令牌与 APIKEY | `FileAuthStorage` 加锁原子读写，严禁进入客户端存储、日志或发行包 |
@@ -83,6 +85,7 @@ Rust 主线按 `app/`（只读程序区）、`data/`（用户持久数据区，�
 | `data/exports/` | 会话导出任务登记与渲染临时目录（`work/`） | `SessionExportStore` 管理。重启时清理 `work/` 并将未完成任务标为中断失败 |
 | `data/plans/<ID>/` | 多轮命令方案各版本 JSON | `runbook` 持有命名管道目录锁校验 `baseVersion` 后原子保存 |
 | `data/telemetry/` | 匿名安装密钥、会话恢复草稿（`drafts/`）、双端发送队列与状态摘要 | 遥测服务通过目录锁与命名管道存活证明维护 |
+| `data/logs/<YYYY-MM-DD>/` | `<role>-<pid>.<seq>.jsonl` 与 `crash-<role>-<pid>[.<seq>].jsonl` 按运行实例结构化日志 | `cst-log` 单写者独占分片写入（单片 `8 MiB`、单行 `8 KiB`、总上限 `256 MiB`／`14` 天），`PathGuard` 开放普通文件读取，`ProjectFileCache` 排除 `@` 补全，在线升级保留 |
 | `artifacts/<YYYY-MM-DD>/runbook/` | 手动修复命令清单 TXT（UTF-8 BOM + CRLF） | `runbook` 按当天序号与版本号排他原子写入 |
 | `artifacts/<YYYY-MM-DD>/sessions/` | 导出的会话长图 PNG 与离线 HTML | 导出引擎排他发布，读取时核验 SHA-256 |
 | `.state/` | `server.json` 服务凭证、`ui-hints.json` 三端共享冷却提示、`locks/` 写锁、`update/` 升级事务与 `tmp/` 临时目录 | 软件端与后台服务维护，`PathGuard` 全面封锁模型工具访问 |

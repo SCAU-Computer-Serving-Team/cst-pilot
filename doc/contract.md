@@ -53,7 +53,7 @@
 | `identity.environmentId` | 当前工具包密钥下的操作系统环境摘要 | 64 位小写十六进制或 `null` |
 | `identity.environmentSource` | 环境标识来源 | `"windows-machine-guid"`、`"unavailable"` |
 
-`installationId` 与 32 字节随机密钥 `identityKey` 在首次运行时写入 `agent/home/telemetry/identity.json`。`identityKey` 仅留本地，不上传。环境标识通过 HMAC-SHA256 派生，原始 `MachineGuid` 不落盘且不上传：
+`installationId` 与 32 字节随机密钥 `identityKey` 在首次运行时写入 `<data_dir>/telemetry/identity.json`（默认 `data/telemetry/identity.json`）。`identityKey` 仅留本地，不上传。环境标识通过 HMAC-SHA256 派生，原始 `MachineGuid` 不落盘且不上传：
 
 ```text
 message = UTF-8(JSON.stringify(["environment", MachineGuid.trim().toLowerCase()]))
@@ -134,7 +134,7 @@ environmentId = HMAC-SHA256(identityKey, message)
 - 用户输入正文、系统提示词、模型回复正文与思考内容
 - 工具调用的业务参数（文件路径、搜索词、URL、命令正文、BitLocker 恢复密码）与工具返回正文
 - 会话标题、机主计算机名、Windows 用户名、账户 SID 与原始 `MachineGuid`
-- 模型 APIKEY、OAuth 令牌与网关请求 ID（`x-oneapi-request-id` 仅存本地草稿用于查账）
+- 模型 APIKEY、OAuth 令牌与网关请求 ID（在遥测系统内 `x-oneapi-request-id` 仅存本地草稿用于查账，禁止进入上传信封或记录；本地排障日志见 [log/API.md](log/API.md)）
 - 硬件序列号、U 盘序列号、MAC 地址、具体 CPU／内存／显卡型号与磁盘文件列表
 
 **唯一正文例外**：会话记录的 `errors[].message` 保留最多 10 组高频模型请求错误原文（不截断、不上传前脱敏），服务端在接收满 180 天后自动清除错误原文。

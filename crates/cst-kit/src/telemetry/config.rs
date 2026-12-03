@@ -96,18 +96,7 @@ impl Config {
         if endpoints.is_empty() {
             return Ok(None);
         }
-        let currency = read(
-            &app_storage,
-            Path::new("app/telemetry/currency.json"),
-            64 * 1024,
-        )
-        .ok()
-        .flatten()
-        .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, String>>(&bytes).ok())
-        .map(|mut map| {
-            map.retain(|_, currency| matches!(currency.as_str(), "CNY" | "USD"));
-            map
-        });
+        let currency = load_currency_from_storage(&app_storage);
         Ok(Some(Self {
             endpoints,
             auth_provider: raw
@@ -120,11 +109,30 @@ impl Config {
         }))
     }
     pub fn currency_of(&self, provider: &str) -> &str {
-        match &self.currency {
-            Some(map) => map.get(provider).map(String::as_str).unwrap_or("USD"),
-            None => "",
-        }
+        cst_collect::resolve_provider_currency(provider, self.currency.as_ref())
     }
+}
+
+/// Reads the public read-only `app/telemetry/currency.json` mapping without touching `telemetry.json`,
+/// `identity.json`, or `MachineGuid` (safe when remote telemetry is disabled).
+pub fn load_currency_map(root: &Path) -> Option<BTreeMap<String, String>> {
+    let app_storage = Storage::new(root).ok()?;
+    load_currency_from_storage(&app_storage)
+}
+
+fn load_currency_from_storage(app_storage: &Storage) -> Option<BTreeMap<String, String>> {
+    read(
+        app_storage,
+        Path::new("app/telemetry/currency.json"),
+        64 * 1024,
+    )
+    .ok()
+    .flatten()
+    .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, String>>(&bytes).ok())
+    .map(|mut map| {
+        map.retain(|_, currency| matches!(currency.as_str(), "CNY" | "USD"));
+        map
+    })
 }
 pub fn endpoint_url(text: &str) -> Option<String> {
     let url = Url::parse(text).ok()?;

@@ -330,6 +330,7 @@ impl ComposerDraft {
 pub struct WorkspaceState {
     active_view: WorkspaceView,
     active_session_id: Option<String>,
+    activation_generation: u64,
     drafts: BTreeMap<DraftKey, ComposerDraft>,
     edit_revisions: BTreeMap<DraftKey, u64>,
     next_edit_rev: u64,
@@ -347,6 +348,7 @@ impl WorkspaceState {
         Self {
             active_view: WorkspaceView::Gui,
             active_session_id: None,
+            activation_generation: 0,
             drafts: BTreeMap::new(),
             edit_revisions: BTreeMap::new(),
             next_edit_rev: 1,
@@ -377,7 +379,16 @@ impl WorkspaceState {
         self.active_session_id.as_deref()
     }
 
+    pub fn activation_generation(&self) -> u64 {
+        self.activation_generation
+    }
+
+    pub fn invalidate_activation_intent(&mut self) {
+        self.activation_generation = self.activation_generation.wrapping_add(1);
+    }
+
     pub fn set_active_session(&mut self, session_id: Option<String>) {
+        self.invalidate_activation_intent();
         self.active_session_id = session_id;
     }
 

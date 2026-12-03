@@ -6742,13 +6742,24 @@ const STORIES = [
       stageEl.classList.add("stretch");
       const tabRowsHtml = [
         `<div class="settings-hairline-list">
-          <div class="settings-hairline-row settings-hairline-row--compact">
+          <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
             <span style="font-size:15px;color:var(--text-primary);">界面主题</span>
             <span style="font-size:13px;color:var(--text-secondary);">跟随系统 / 浅色 / 深色</span>
           </div>
-          <div class="settings-hairline-row settings-hairline-row--compact">
+          <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
             <span style="font-size:15px;color:var(--text-primary);">方向键选中样式</span>
             <span style="font-size:13px;color:var(--text-secondary);">四角 / 游标</span>
+          </div>
+          <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
+            <span style="font-size:15px;color:var(--text-primary);">默认启动视图</span>
+            <span style="display:inline-flex;align-items:center;height:32px;padding:0 3px;gap:2px;border-radius:4px;border:1px solid var(--border-subtle);background:var(--bg-surface);">
+              <span style="display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:3px;background:var(--bg-elevated);font-size:13px;font-weight:500;color:var(--text-primary);">${icon("monitor", 14)} 图形</span>
+              <span style="display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:3px;font-size:13px;color:var(--text-secondary);">${icon("square-terminal", 14)} 终端</span>
+            </span>
+          </div>
+          <div class="settings-hairline-row" style="min-height:52px;padding-block:0;">
+            <span style="font-size:15px;color:var(--text-primary);">运行日志</span>
+            <button type="button" class="btn btn--ghost" style="height:28px;padding:0 10px;font-size:13px;font-weight:500;color:var(--text-primary);">打开日志文件夹</button>
           </div>
         </div>`,
         `<div class="settings-hairline-list">

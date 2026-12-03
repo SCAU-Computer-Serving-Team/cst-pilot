@@ -158,6 +158,11 @@ impl WorkbenchView {
         &self.session_composer
     }
 
+    pub fn zeroize_secret_inputs(&mut self, cx: &mut Context<Self>) {
+        self.message_list
+            .update(cx, MessageListView::zeroize_secret_inputs);
+    }
+
     pub fn message_list(&self) -> &Entity<MessageListView> {
         &self.message_list
     }

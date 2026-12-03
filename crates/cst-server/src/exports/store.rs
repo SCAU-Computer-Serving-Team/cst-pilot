@@ -129,6 +129,7 @@ pub struct SessionExportStore {
     metadata: PathBuf,
     work_initialized: Arc<Mutex<bool>>,
     renderer: Arc<dyn ExportRenderer>,
+    collection_hub: Option<Arc<cst_collect::CollectionHub>>,
     inner: Arc<Mutex<QueueState>>,
     revision: Arc<AtomicU64>,
     closing: Arc<AtomicBool>,
@@ -181,6 +182,7 @@ impl SessionExportStore {
             metadata: metadata.into(),
             work_initialized: Arc::new(Mutex::new(false)),
             renderer,
+            collection_hub: None,
             inner: Arc::new(Mutex::new(QueueState {
                 queue: VecDeque::new(),
                 active: None,
@@ -195,6 +197,11 @@ impl SessionExportStore {
             creating_done: Arc::new(Notify::new()),
             close_lock: Arc::new(AsyncMutex::new(false)),
         }
+    }
+
+    pub fn with_collection_hub(mut self, hub: Arc<cst_collect::CollectionHub>) -> Self {
+        self.collection_hub = Some(hub);
+        self
     }
 
     pub fn set_origin(&self, origin: &str) {
@@ -480,6 +487,14 @@ impl SessionExportStore {
             bytes: usize,
         }
 
+        let render_started = std::time::Instant::now();
+        let export_session_id = work
+            .state
+            .lock()
+            .ok()
+            .map(|g| g.0.result.session_id.clone());
+        let mut completed_artifact_path: Option<String> = None;
+
         let outcome: Result<(), ServiceError> = async {
             if self.closing.load(Ordering::SeqCst) {
                 return Err(ServiceError::new(
@@ -494,6 +509,23 @@ impl SessionExportStore {
                 guard.0.result.status = "rendering".to_owned();
             }
             self.commit_work_sync(work)?;
+            if let Some(ref hub) = self.collection_hub {
+                cst_collect::emit_collected!(
+                    hub,
+                    cst_collect::EventDomain::Server,
+                    cst_collect::SeverityLevel::Debug,
+                    "export.stage_completed",
+                    "会话导出进入渲染阶段" => |d| d
+                        .with_session_id(export_session_id.clone())
+                        .with_attributes(cst_collect::CollectedPayload::server(
+                            cst_collect::ServerAttributes {
+                                export_stage: Some("rendering".to_owned()),
+                                export_format: Some(expected_format.clone()),
+                                ..Default::default()
+                            },
+                        ))
+                );
+            }
 
             fs::create_dir_all(&staging).map_err(|err| {
                 let full = is_enospc(&err);
@@ -730,50 +762,99 @@ impl SessionExportStore {
                     .collect();
                 guard.0.result.status = "completed".to_owned();
             }
+            completed_artifact_path = published.first().map(|p| p.to_string_lossy().into_owned());
             self.commit_work_sync(work)?;
             Ok(())
         }
         .await;
 
         timeout_handle.abort();
+        let render_elapsed_ms = render_started.elapsed().as_millis() as u64;
 
-        if let Err(err) = outcome {
-            for created in published.drain(..) {
-                let _ = fs::remove_file(created);
-            }
-            let override_err = self
-                .inner
-                .lock()
-                .expect("export queue lock")
-                .active_cancel_error
-                .clone();
-            let final_err = override_err.unwrap_or_else(|| {
-                if cancel.is_cancelled()
-                    && err.code == "export_interrupted"
-                    && self.closing.load(Ordering::SeqCst)
-                {
-                    ServiceError::new(
-                        ServiceErrorKind::Unavailable,
-                        "export_interrupted",
-                        "导出已随程序退出取消，请重新导出",
-                    )
-                } else {
-                    err
+        match outcome {
+            Ok(()) => {
+                if let Some(ref hub) = self.collection_hub {
+                    cst_collect::emit_collected!(
+                        hub,
+                        cst_collect::EventDomain::Server,
+                        cst_collect::SeverityLevel::Info,
+                        "export.stage_completed",
+                        "会话导出产物已生成完成" => |d| d
+                            .with_session_id(export_session_id)
+                            .with_duration_ms(Some(render_elapsed_ms))
+                            .with_attributes(cst_collect::CollectedPayload::server(
+                                cst_collect::ServerAttributes {
+                                    export_stage: Some("completed".to_owned()),
+                                    export_format: Some(expected_format),
+                                    artifact_path: completed_artifact_path,
+                                    ..Default::default()
+                                },
+                            ))
+                    );
                 }
-            });
-            let record_to_save = {
-                let mut guard = work.state.lock().expect("work state lock");
-                guard.0.result.status = "failed".to_owned();
-                guard.0.result.files.clear();
-                guard.0.stored.clear();
-                guard.0.result.error = Some(json!({
-                    "code": final_err.code,
-                    "message": final_err.message,
-                }));
-                guard.1 = guard.0.result.clone();
-                guard.0.clone()
-            };
-            let _ = self.save_record_sync(&record_to_save);
+            }
+            Err(err) => {
+                for created in published.drain(..) {
+                    let _ = fs::remove_file(created);
+                }
+                let override_err = self
+                    .inner
+                    .lock()
+                    .expect("export queue lock")
+                    .active_cancel_error
+                    .clone();
+                let final_err = override_err.unwrap_or_else(|| {
+                    if cancel.is_cancelled()
+                        && err.code == "export_interrupted"
+                        && self.closing.load(Ordering::SeqCst)
+                    {
+                        ServiceError::new(
+                            ServiceErrorKind::Unavailable,
+                            "export_interrupted",
+                            "导出已随程序退出取消，请重新导出",
+                        )
+                    } else {
+                        err
+                    }
+                });
+                let record_to_save = {
+                    let mut guard = work.state.lock().expect("work state lock");
+                    guard.0.result.status = "failed".to_owned();
+                    guard.0.result.files.clear();
+                    guard.0.stored.clear();
+                    guard.0.result.error = Some(json!({
+                        "code": final_err.code,
+                        "message": final_err.message,
+                    }));
+                    guard.1 = guard.0.result.clone();
+                    guard.0.clone()
+                };
+                if let Some(ref hub) = self.collection_hub {
+                    cst_collect::emit_collected!(
+                        hub,
+                        cst_collect::EventDomain::Server,
+                        cst_collect::SeverityLevel::Error,
+                        "export.stage_completed",
+                        format!("会话导出任务失败：{}", final_err.code) => |d| d
+                            .with_session_id(export_session_id)
+                            .with_duration_ms(Some(render_elapsed_ms))
+                            .with_attributes(cst_collect::CollectedPayload::server(
+                                cst_collect::ServerAttributes {
+                                    export_stage: Some("failed".to_owned()),
+                                    export_format: Some(expected_format),
+                                    ..Default::default()
+                                },
+                            ))
+                            .with_error(cst_collect::ErrorDetail::with_code(
+                                "export_failed",
+                                "export_store",
+                                final_err.code,
+                                &final_err.message,
+                            ))
+                    );
+                }
+                let _ = self.save_record_sync(&record_to_save);
+            }
         }
 
         let _ = fs::remove_dir_all(&staging);

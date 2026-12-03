@@ -1,13 +1,13 @@
 # 项目文档
 
-本目录按顶层总览、八个功能模块与 Rust 子包设计组织文档。各模块通过同名文件划分规格、架构、接口与运维职责。
+本目录按顶层总览、十个功能模块与 Rust 子包设计组织文档。各模块通过同名文件划分规格、架构、接口与运维职责。
 
 ## 顶层文档
 
 | 文档 | 职责 |
 |---|---|
 | [SPEC.md](SPEC.md) | 产品定位、诊断与受控操作需求、软件内升级要求、三端通道与全局约束 |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | 双进程三端拓扑、八大模块边界、存储状态归属与安全隔离策略 |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | 双进程三端拓扑、十大模块边界、存储状态归属与安全隔离策略 |
 | [test/TESTING.md](test/TESTING.md) | 自动化检查命令、隔离原则、诊断公共核查组（B01–B35）与实机验收矩阵 |
 | [test/desktop-ui-audit.md](test/desktop-ui-audit.md) | 桌面端 `.pen` 节点、`storybook.html` 动效交互与 `DESIGN.md` 规范核验清单及复核流程 |
 | [TASKS.md](TASKS.md) | 主线阶段待办、功能迭代、设计规范重构、分类待决议题与实机生产验收清单 |
@@ -25,9 +25,11 @@
 | [server](server/SPEC.md) | `crates/cst-server`、`pi-web-rust.cmd` | [SPEC](server/SPEC.md) · [ARCHITECTURE](server/ARCHITECTURE.md) · [API](server/API.md) |
 | [tools](tools/SPEC.md) | `crates/cst-kit/src/{kit,tools,diagnostics,runbook,bitlocker}`、`app/skills/` | [SPEC](tools/SPEC.md) · [ARCHITECTURE](tools/ARCHITECTURE.md) · [API](tools/API.md) · [工具评估与测试规范](tools/test/tools-test-spec.md) |
 | [auth](auth/SPEC.md) | `crates/cst-kit/src/auth/`、`crates/cst-server/src/routes/{auth,models}.rs` | [SPEC](auth/SPEC.md) · [ARCHITECTURE](auth/ARCHITECTURE.md) · [API](auth/API.md) |
+| [collect](collect/SPEC.md) | `crates/cst-collect` | [SPEC](collect/SPEC.md) · [ARCHITECTURE](collect/ARCHITECTURE.md) · [API](collect/API.md) |
 | [telemetry](telemetry/SPEC.md) | `crates/cst-kit/src/telemetry/`、`cst-pilot-server` | [SPEC](telemetry/SPEC.md) · [ARCHITECTURE](telemetry/ARCHITECTURE.md) · [API](telemetry/API.md) · [OPERATIONS](telemetry/OPERATIONS.md) |
+| [log](log/SPEC.md) | `crates/cst-log` | [SPEC](log/SPEC.md) · [ARCHITECTURE](log/ARCHITECTURE.md) · [API](log/API.md) |
 | [web](web/SPEC.md) | `src/web/frontend/`、`crates/cst-server/src/exports/`、`design/cst-pilot-web.pen` | [SPEC](web/SPEC.md) · [ARCHITECTURE](web/ARCHITECTURE.md) · [API](web/API.md) · [路由广度 E2E](web/test/bsk-e2e.md) · [深度状态机 E2E](web/test/bsk-deep-e2e.md) · [UX 量化 E2E](web/test/ux-e2e.md) |
-| [desktop](desktop/SPEC.md) | `design/cst-pilot-desktop.pen`、`crates/{cst-client,cst-desktop}`、`scripts/dev/desktop-{secret,record}.ps1` | [SPEC](desktop/SPEC.md) · [ARCHITECTURE](desktop/ARCHITECTURE.md) · [CLI 自动化手册](desktop/test/winapp-cli.md) · [全功能遍历 E2E](desktop/test/feature-e2e.md) · [UX 与性能 E2E](desktop/test/ux-e2e.md) · [Windows 兼容性与真机验收](desktop/test/windows-compat.md) |
+| [desktop](desktop/SPEC.md) | `design/cst-pilot-desktop.pen`、`crates/{cst-client,cst-desktop,cst-tui}`、`scripts/dev/desktop-{secret,record}.ps1` | [SPEC](desktop/SPEC.md) · [ARCHITECTURE](desktop/ARCHITECTURE.md) · [CLI 自动化手册](desktop/test/winapp-cli.md) · [全功能遍历 E2E](desktop/test/feature-e2e.md) · [UX 与性能 E2E](desktop/test/ux-e2e.md) · [Windows 兼容性与真机验收](desktop/test/windows-compat.md) |
 | [release](release/SPEC.md) | `crates/cst-updater/`、`crates/cst-kit/src/update/`、`src/web/frontend/scripts/`、`pack/` | [SPEC](release/SPEC.md) · [ARCHITECTURE](release/ARCHITECTURE.md) |
 
 ## Rust 子包设计与路线图

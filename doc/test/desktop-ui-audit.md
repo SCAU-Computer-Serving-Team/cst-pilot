@@ -34,7 +34,7 @@
 - [x] `l84goO` 对话（含 `s0bIf`/`FY9tR` 对话排版、过程折叠头、Markdown 标题/表格/代码块/行内代码深浅色对比、`s4IJwS` 中断与报错详情、`ivhR0` 原比例灯箱、`qFaoI` 深色与本地 SSE 实时流式输出；已完成双主题 `winapp` 真窗核查，并通过 `sol` 工程复核及灯箱冒泡/尺寸/弹窗语义修复与复测）
 - [ ] `l84goO / KLzVw & GM9WU` 长会话上滑出现 `40px` 黑底「回到底部」悬浮按钮与 `507` 本机失败用户气泡（`CircleAlert` 图标）真窗触发截图（`KLzVw` 已通过 Win32 滚轮在浅深双主题真窗完成触发态截图与 `scroll-to-bottom-btn` 核验；`GM9WU` 静态与无头集成测试已覆盖，真窗触发态截图待非锁屏桌面补采）
 - [x] `zdtJ6` 对话中的工具混排流与多工具折叠切换（已修正独立 `read` 图片脱离折叠段并保持折叠锚点 `expansion_anchor` 不串位，已完成双主题 `winapp` 与 `workbench_and_ime_ui` 单测验证）
-- [ ] `Ed7xS` 终端（内置 TUI 视图切换、顶栏分段控件 `topbar-view-gui-btn` / `topbar-view-tui-btn`、窄幅与草稿衔接；阶段 10 待开发：`crates/cst-tui` 尚未创建，点击「终端」切换呈现占位说明「窗口内置终端视图将在阶段 10 开放。」）
+- [ ] 「01 · 工作台 / 终端」区域 `Ed7xS`：保留 `topbar-view-gui-btn`、`topbar-view-tui-btn`、`tui-viewport` 和 `tui-editor-region`。无头回归覆盖同窗切换、草稿与重排、SSE、短窗浮层、IME 清标记和密码缓冲。待验浅色与深色真窗截图、跨屏 DPI、中文候选框位置和停帧。操作步骤见 [winapp 手册](../desktop/test/winapp-cli.md#窗口内置终端)。
 - [x] `juqeU` 状态提示与软件更新（`h1BufF` 顶部通知、`WO6NQ` 更新/凭据缺省弹层、`pFooK` 退出确认「继续使用」/「停止任务并退出」与红标已完成双主题 `winapp` 截图核查；更新下载进度、取消与交接锁屏、焦点陷阱与降级草稿检查由 `settings_and_update` 与 `shell_and_mode_ui` 实测覆盖，无线上签名更新包实机截图）
 - [ ] `OmK5U` 输入与快捷面板（已对齐输入浮层 Z 轴叠放序、补全标题栏与 `/skill:` 分隔线；`/`/`@` 补全、上下文圆环额度弹层与双级模型/思考强度已完成双主题 `winapp` 截图核查；`queue`/`steer` 乐观重排回滚、IME/动作层键位、防重入与 `sol` 并发修补由 `workbench_and_ime_ui` 实测通过；`X9p2ZR` `Ctrl+P` 命令与导航面板及 `MMTeT` `Ctrl+O` 会话与近期导出面板已完成画布、代码与 `settings_and_update` / `shell_and_mode_ui` 回归测试，待补双主题 `winapp` 真窗核查）
 - [ ] `KsR0v` 仪表盘（概览指标卡片、图表/配额布局与深浅色对比度；待开发占位：当前显示「本地用量仪表盘将在后续版本开放。」）
@@ -48,6 +48,7 @@
 ### 03 · 设置（`Trond`）
 
 - [x] `sxkCI` 常规（`VPWAF` 设置导航、外观浅/深/跟随系统切换、系统集成与更新状态行 `c4PWw` 已完成双主题 `winapp` 核查）
+- [ ] 「03 · 设置 / 常规」区域 `q8TgB`：已同步画布 `erY7S` 默认启动视图、`lgRw8`「运行日志 → 打开日志文件夹」通栏细线行、`storybook.html` 静态结构及控件表驱动方向键导航（含高权限路径复制回退无头回归），待补浅深双主题 `winapp` 真窗核查（[ADR-038](../ADR.md#adr-038独立全软件信息收集包作为上游日志按运行实例分片留存现场并锁定遥测原有契约)）
 - [x] `t7zsNf` 模型服务（已核查列表与 `T5us8O` `已连接` 徽标、自定义网关 `q8NLwK` 增删改、`providers-apikey-input` 掩码及 1 级红框校验、凭据请求流内存清零及 `delete_custom_provider` 修复；真窗 `winapp` 与 `settings_and_update` 闭环）
 - [x] `b9mFa` 模型偏好（已核查 `H2p2z` 默认模型/筛选毛玻璃浮层及 Z 轴叠放序、`search`/`refresh-cw`/`plus` 组头、`N 个已启用` 计数、乐观排序回滚及 `cst-server` 全量重排保留顺序；真窗 `winapp` 与 `settings_and_update` 闭环）
 - [ ] `i6TeGT` 快捷键（已按 [ADR-012](../ADR.md) 更新为 `Ctrl + P` / `Ctrl + O` 并移除分支树快捷键分组条目，代码与编译已落地，待重跑双主题 `winapp` 真窗核查）

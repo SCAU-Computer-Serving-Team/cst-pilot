@@ -534,6 +534,7 @@ fn shader_frame_scheduler_zero_fps_freeze_and_static_start_frame() {
         "s1".to_owned(),
         Arc::new(SessionViewSnapshot {
             id: "s1".to_owned(),
+            cwd: None,
             revision: 1,
             event_cursor: None,
             leaf_id: None,
@@ -679,7 +680,9 @@ fn desktop_cli_health_check_lock_free_and_corrupt_asset_rejection() {
     ])
     .unwrap();
     assert!(parsed.health_check);
-    assert_eq!(parsed.ui, RestartUi::Tui);
+    assert_eq!(parsed.ui, Some(RestartUi::Tui));
+    let parsed_default = parse_cli_args(std::iter::empty::<String>()).unwrap();
+    assert_eq!(parsed_default.ui, None);
 
     let fixture = KitTempFixture::create();
     let ver = run_desktop_health_check(&fixture.root, Some("0.1.0")).unwrap();
@@ -709,6 +712,17 @@ fn desktop_cli_health_check_lock_free_and_corrupt_asset_rejection() {
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(stdout.trim(), "cst-pilot v0.1.0");
+    assert!(
+        !fixture.root.join("data/logs").exists(),
+        "--health-check must have zero log directory / slice side effects"
+    );
+    let help_output = Command::new(exe)
+        .arg("--help")
+        .current_dir(&fixture.root)
+        .output()
+        .unwrap();
+    assert!(help_output.status.success());
+    assert!(!fixture.root.join("data/logs").exists());
     drop(guard);
 
     // Missing required skill (e.g., new `files` or `web-search`) -> health check must fail cleanly

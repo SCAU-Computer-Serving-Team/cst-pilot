@@ -959,6 +959,7 @@ pub struct WebAccess {
     auth: Option<crate::auth::AuthRuntime>,
     static_config: WebSearchConfig,
     transport_override: Option<Arc<dyn HttpTransport>>,
+    hub: Option<Arc<cst_collect::CollectionHub>>,
     cache: Arc<Mutex<VecDeque<CachedContent>>>,
     limiter: Arc<Mutex<(usize, Arc<Semaphore>)>>,
 }
@@ -973,6 +974,7 @@ impl WebAccess {
             auth: None,
             static_config: config,
             transport_override: None,
+            hub: None,
             cache: Arc::new(Mutex::new(VecDeque::new())),
             limiter: Arc::new(Mutex::new((cap, Arc::new(Semaphore::new(cap))))),
         })
@@ -987,6 +989,11 @@ impl WebAccess {
 
     pub fn with_auth(mut self, auth: crate::auth::AuthRuntime) -> Self {
         self.auth = Some(auth);
+        self
+    }
+
+    pub fn with_collection_hub(mut self, hub: Arc<cst_collect::CollectionHub>) -> Self {
+        self.hub = Some(hub);
         self
     }
 
@@ -1006,6 +1013,7 @@ impl WebAccess {
             auth: None,
             static_config: config,
             transport_override: Some(transport),
+            hub: None,
             cache: Arc::new(Mutex::new(VecDeque::new())),
             limiter: Arc::new(Mutex::new((cap, Arc::new(Semaphore::new(cap))))),
         }
@@ -1042,7 +1050,7 @@ impl WebAccess {
         let policy = NetworkPolicy {
             allow_tun: !config.ssrf.allow_ranges.is_empty(),
         };
-        Arc::new(SafeHttpClient::new(policy))
+        Arc::new(SafeHttpClient::new(policy).with_collection_hub(self.hub.clone()))
     }
 
     async fn resolve_deepseek_key(&self, config: &WebSearchConfig) -> Option<String> {

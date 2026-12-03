@@ -82,6 +82,25 @@ PowerShell 中串联多条命令统一使用 `;` 分隔。常规点击与文本�
 
 ---
 
+## 窗口内置终端
+
+用隔离工具包启动同一个 `cst-pilot.exe`。可在顶栏点击「终端」，或为启动命令增加 `--ui tui`。验收浅色和深色前，分别将隔离目录 `data/config/tui.json` 的 `theme` 设为 `light` 和 `dark`。
+
+| AutomationId | 检查项 |
+|---|---|
+| `topbar-view-gui-btn`、`topbar-view-tui-btn` | 双向切换同一窗口，检查会话与草稿 |
+| `tui-viewport` | `Group`；检查当前会话与行列摘要 |
+| `tui-editor-region` | 编辑区标识；使用按键输入。密码态不得返回明文值 |
+
+```powershell
+winapp ui invoke topbar-view-tui-btn -w $hwnd --json
+winapp ui get-property tui-viewport -w $hwnd --json
+winapp ui get-property tui-editor-region -w $hwnd --json
+winapp ui screenshot -w $hwnd -o "$outDir/tui-dark.png" --json
+```
+
+在 100%、125%、150% 和 200% 缩放下记录双主题截图。至少实测一次跨不同 DPI 显示器拖动，以及中文候选框定位、短窗浮层、失焦和硬件诊断停帧。无头测试结果不能代替此项。核查结果记入 [桌面核查表](../../test/desktop-ui-audit.md)。
+
 ## 无回显凭据输入
 
 登录页 APIKey（`login-apikey-input`）、设置页自定义服务密钥（`providers-apikey-input`）与 BitLocker 恢复密码框（`bitlocker-pwd-input-<call_id>`）默认显示掩码，且不向 UI Automation 返回明文。填写前请清空输入框并保持掩码开启。脚本运行时，目标窗口必须在前台。若从前台终端启动，可在命令前加 `Start-Sleep -Seconds 3;`，随后手动切到目标窗口。

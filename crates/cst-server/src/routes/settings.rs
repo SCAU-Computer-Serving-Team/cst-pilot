@@ -344,7 +344,9 @@ pub async fn handle_settings_route(
         } else {
             state.pool.default_cwd().to_path_buf()
         };
-        let all = state.file_cache.list(&target_cwd);
+        let all = state
+            .file_cache
+            .list(state.host.kit().layout(), &target_cwd);
         let total = all.len();
         let matches: Vec<Value> = all
             .into_iter()

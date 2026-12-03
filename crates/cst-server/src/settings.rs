@@ -140,6 +140,43 @@ pub struct DesktopSettingsPatch {
     pub terminal: Option<serde_json::Map<String, Value>>,
 }
 
+pub const MIN_TUI_FONT_SIZE: u16 = 12;
+pub const MAX_TUI_FONT_SIZE: u16 = 20;
+pub const DEFAULT_TUI_FONT_SIZE: u16 = 14;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TuiSettingsData {
+    #[serde(default = "default_tui_theme")]
+    pub theme: ThemeMode,
+    #[serde(default = "default_tui_font_size")]
+    pub font_size: u16,
+}
+
+fn default_tui_theme() -> ThemeMode {
+    ThemeMode::System
+}
+
+fn default_tui_font_size() -> u16 {
+    DEFAULT_TUI_FONT_SIZE
+}
+
+impl Default for TuiSettingsData {
+    fn default() -> Self {
+        Self {
+            theme: ThemeMode::System,
+            font_size: DEFAULT_TUI_FONT_SIZE,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TuiSettingsPatch {
+    pub theme: Option<ThemeMode>,
+    pub font_size: Option<u16>,
+}
+
 #[derive(Debug, Clone)]
 pub enum SettingsError {
     InvalidInput(String),
@@ -541,6 +578,124 @@ impl DesktopSettingsStore {
     }
 }
 
+/// Manages `data/config/tui.json` (`theme` and `fontSize`), isolated from Desktop (`desktop.json`)
+/// and Web (`web.json`). Preserves unknown top-level keys and unmodified unrecognized values on disk.
+#[derive(Clone)]
+pub struct TuiSettingsStore {
+    file: PathBuf,
+    serial: Arc<AsyncMutex<()>>,
+}
+
+fn decode_tui_map(map: &serde_json::Map<String, Value>) -> TuiSettingsData {
+    let theme = map
+        .get("theme")
+        .and_then(Value::as_str)
+        .and_then(ThemeMode::parse)
+        .unwrap_or(ThemeMode::System);
+    let font_size = map
+        .get("fontSize")
+        .and_then(Value::as_u64)
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|sz| (MIN_TUI_FONT_SIZE..=MAX_TUI_FONT_SIZE).contains(sz))
+        .unwrap_or(DEFAULT_TUI_FONT_SIZE);
+    TuiSettingsData { theme, font_size }
+}
+
+impl TuiSettingsStore {
+    pub fn new(config_dir: impl AsRef<Path>) -> Self {
+        Self {
+            file: config_dir.as_ref().join("tui.json"),
+            serial: Arc::new(AsyncMutex::new(())),
+        }
+    }
+
+    async fn read_raw_map(&self) -> Result<Option<serde_json::Map<String, Value>>, SettingsError> {
+        let path = self.file.clone();
+        tokio::task::spawn_blocking(move || match fs::read(&path) {
+            Ok(bytes) => {
+                let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
+                    SettingsError::ConfigurationUnavailable(
+                        "终端外观配置无法读取，请检查 tui.json 后重试。".to_owned(),
+                    )
+                })?;
+                let Some(obj) = value.as_object() else {
+                    return Err(SettingsError::ConfigurationUnavailable(
+                        "终端外观配置无法读取，请检查 tui.json 后重试。".to_owned(),
+                    ));
+                };
+                Ok(Some(obj.clone()))
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(SettingsError::Storage(StorageError::from_io(
+                &err,
+                "读取终端设置",
+            ))),
+        })
+        .await
+        .map_err(|_| {
+            SettingsError::ConfigurationUnavailable("读取终端设置任务异常结束".to_owned())
+        })?
+    }
+
+    pub async fn read(&self) -> Result<TuiSettingsData, SettingsError> {
+        match self.read_raw_map().await? {
+            Some(map) => Ok(decode_tui_map(&map)),
+            None => Ok(TuiSettingsData::default()),
+        }
+    }
+
+    pub async fn patch(&self, patch: TuiSettingsPatch) -> Result<TuiSettingsData, SettingsError> {
+        if patch
+            .font_size
+            .is_some_and(|sz| !(MIN_TUI_FONT_SIZE..=MAX_TUI_FONT_SIZE).contains(&sz))
+        {
+            return Err(SettingsError::InvalidInput(format!(
+                "请求的终端字号无效，允许范围为 {MIN_TUI_FONT_SIZE}–{MAX_TUI_FONT_SIZE}。"
+            )));
+        }
+
+        let _guard = self.serial.lock().await;
+        let mut map = match self.read_raw_map().await? {
+            Some(existing) => existing,
+            None => {
+                let mut init = serde_json::Map::new();
+                init.insert(
+                    "theme".to_owned(),
+                    Value::String(ThemeMode::System.as_str().to_owned()),
+                );
+                init.insert(
+                    "fontSize".to_owned(),
+                    Value::Number(DEFAULT_TUI_FONT_SIZE.into()),
+                );
+                init
+            }
+        };
+
+        if let Some(theme) = patch.theme {
+            map.insert("theme".to_owned(), Value::String(theme.as_str().to_owned()));
+        } else if !map.contains_key("theme") {
+            map.insert(
+                "theme".to_owned(),
+                Value::String(ThemeMode::System.as_str().to_owned()),
+            );
+        }
+
+        if let Some(font_size) = patch.font_size {
+            map.insert("fontSize".to_owned(), Value::Number(font_size.into()));
+        } else if !map.contains_key("fontSize") {
+            map.insert(
+                "fontSize".to_owned(),
+                Value::Number(DEFAULT_TUI_FONT_SIZE.into()),
+            );
+        }
+
+        atomic_write_json(&self.file, &Value::Object(map.clone()), "保存终端设置")
+            .await
+            .map_err(SettingsError::Storage)?;
+        Ok(decode_tui_map(&map))
+    }
+}
+
 pub const MISSING_KEY_PROMPT_COOLDOWN_MS: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -729,5 +884,66 @@ impl WebSearchSettingsStore {
                 cancel,
             )
             .await)
+    }
+}
+
+#[cfg(test)]
+mod tui_settings_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tui_settings_store_merges_fields_preserves_unknown_keys_and_protects_corrupt_file() {
+        let dir = std::env::temp_dir().join(format!("cst-tui-settings-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let store = TuiSettingsStore::new(&dir);
+
+        // Missing file -> defaults (`system`, `14`)
+        let initial = store.read().await.unwrap();
+        assert_eq!(initial.theme, ThemeMode::System);
+        assert_eq!(initial.font_size, DEFAULT_TUI_FONT_SIZE);
+
+        // Seed unknown key & partial patch -> preserves unknown key
+        let file = dir.join("tui.json");
+        fs::write(&file, r#"{"customField": 42, "theme": "dark"}"#).unwrap();
+        let updated = store
+            .patch(TuiSettingsPatch {
+                theme: None,
+                font_size: Some(16),
+            })
+            .await
+            .unwrap();
+        assert_eq!(updated.theme, ThemeMode::Dark);
+        assert_eq!(updated.font_size, 16);
+
+        let raw: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(raw["customField"], 42);
+        assert_eq!(raw["theme"], "dark");
+        assert_eq!(raw["fontSize"], 16);
+
+        // Invalid font size rejected with 400
+        let err = store
+            .patch(TuiSettingsPatch {
+                theme: None,
+                font_size: Some(99),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.status_code(), 400);
+
+        // Corrupt JSON returns 503 and never overwrites original bytes
+        fs::write(&file, "{broken json").unwrap();
+        let read_err = store.read().await.unwrap_err();
+        assert_eq!(read_err.status_code(), 503);
+        let patch_err = store
+            .patch(TuiSettingsPatch {
+                theme: Some(ThemeMode::Light),
+                font_size: None,
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(patch_err.status_code(), 503);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{broken json");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

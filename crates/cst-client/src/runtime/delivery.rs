@@ -34,6 +34,7 @@ pub(super) async fn execute_send_draft(
     draft: &ComposerDraft,
     previous: Option<watch::Receiver<()>>,
     preserve_workspace_draft: bool,
+    activation_generation: u64,
 ) -> Result<SendSubmissionOutcome, ClientError> {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -112,10 +113,17 @@ pub(super) async fn execute_send_draft(
                         .expect("outbox lock")
                         .bind_home_to_session(&created_sid)
                         .unwrap_or(item);
-                    core.workspace
-                        .lock()
-                        .expect("workspace lock")
-                        .set_active_session(Some(created_sid.clone()));
+                    {
+                        let mut ws = core.workspace.lock().expect("workspace lock");
+                        if ws.active_session_id().is_none()
+                            && ws.activation_generation() == activation_generation
+                            && !ws
+                                .draft(&DraftKey::NewSession)
+                                .is_some_and(ComposerDraft::has_unsent_content)
+                        {
+                            ws.set_active_session(Some(created_sid.clone()));
+                        }
+                    }
                     bump_revision(core, revision_tx);
                     (created_sid, bound, Some(tail_tx))
                 }
@@ -124,6 +132,20 @@ pub(super) async fn execute_send_draft(
                         .lock()
                         .expect("outbox lock")
                         .mark_home_uncertain(err.to_string());
+                    if let Some(hub) = core.http.collection_hub() {
+                        cst_collect::emit_collected!(
+                            hub,
+                            cst_collect::EventDomain::Client,
+                            cst_collect::SeverityLevel::Warn,
+                            "client.outbox_receipt",
+                            "新建会话请求断连，发件箱进入待核验态" => |d| d.with_attributes(
+                                cst_collect::CollectedPayload::client(cst_collect::ClientAttributes {
+                                    receipt_status: Some("uncertain".to_owned()),
+                                    ..Default::default()
+                                })
+                            )
+                        );
+                    }
                     bump_revision(core, revision_tx);
                     return Err(err);
                 }
@@ -143,6 +165,25 @@ pub(super) async fn execute_send_draft(
                             ob.mark_home_failed(&err);
                         }
                     }
+                    if let Some(hub) = core.http.collection_hub() {
+                        cst_collect::emit_collected!(
+                            hub,
+                            cst_collect::EventDomain::Client,
+                            cst_collect::SeverityLevel::Error,
+                            "client.outbox_receipt",
+                            "新建会话请求失败" => |d| d
+                                .with_attributes(cst_collect::CollectedPayload::client(
+                                    cst_collect::ClientAttributes {
+                                        receipt_status: Some("failed".to_owned()),
+                                        ..Default::default()
+                                    },
+                                ))
+                                .with_error(cst_collect::ErrorDetail::new(
+                                    "outbox_create_failed",
+                                    err.to_string(),
+                                ))
+                        );
+                    }
                     bump_revision(core, revision_tx);
                     return Err(err);
                 }
@@ -161,6 +202,22 @@ pub(super) async fn execute_send_draft(
                 .lock()
                 .expect("outbox lock")
                 .mark_accepted(&session_id, &client_message_id);
+            if let Some(hub) = core.http.collection_hub() {
+                cst_collect::emit_collected!(
+                    hub,
+                    cst_collect::EventDomain::Client,
+                    cst_collect::SeverityLevel::Info,
+                    "client.outbox_receipt",
+                    "发件箱消息已由服务端签收" => |d| d
+                        .with_session_id(Some(session_id.clone()))
+                        .with_attributes(cst_collect::CollectedPayload::client(
+                            cst_collect::ClientAttributes {
+                                receipt_status: Some("accepted".to_owned()),
+                                ..Default::default()
+                            },
+                        ))
+                );
+            }
             bump_revision(core, revision_tx);
             Ok(SendSubmissionOutcome {
                 session_id,
@@ -191,6 +248,31 @@ pub(super) async fn execute_send_draft(
                     &err,
                 );
             }
+            if let Some(hub) = core.http.collection_hub() {
+                let status = if err.is_disconnected() {
+                    "uncertain"
+                } else {
+                    "failed"
+                };
+                cst_collect::emit_collected!(
+                    hub,
+                    cst_collect::EventDomain::Client,
+                    cst_collect::SeverityLevel::Warn,
+                    "client.outbox_receipt",
+                    format!("发件箱消息投递未确认：{status}") => |d| d
+                        .with_session_id(Some(session_id.clone()))
+                        .with_attributes(cst_collect::CollectedPayload::client(
+                            cst_collect::ClientAttributes {
+                                receipt_status: Some(status.to_owned()),
+                                ..Default::default()
+                            },
+                        ))
+                        .with_error(cst_collect::ErrorDetail::new(
+                            "outbox_delivery_error",
+                            err.to_string(),
+                        ))
+                );
+            }
             bump_revision(core, revision_tx);
             Err(err)
         }
@@ -203,6 +285,7 @@ pub(super) async fn execute_retry_outbox(
     session_id: Option<String>,
     client_message_id: &str,
     previous: Option<watch::Receiver<()>>,
+    activation_generation: u64,
 ) -> Result<SendSubmissionOutcome, ClientError> {
     let (target_sid, item, check_receipt_first, _created_tail) = match session_id {
         None => {
@@ -219,7 +302,25 @@ pub(super) async fn execute_retry_outbox(
 
             let created_sid = if was_uncertain {
                 match core.http.check_session_creation(&req_key).await {
-                    Ok((status, Some(sid))) if status == "done" => Some(sid),
+                    Ok((status, Some(sid))) if status == "done" => {
+                        if let Some(hub) = core.http.collection_hub() {
+                            cst_collect::emit_collected!(
+                                hub,
+                                cst_collect::EventDomain::Client,
+                                cst_collect::SeverityLevel::Info,
+                                "client.outbox_receipt",
+                                "重投前核验发现会话已在服务端创建完成" => |d| d
+                                    .with_session_id(Some(sid.clone()))
+                                    .with_attributes(cst_collect::CollectedPayload::client(
+                                        cst_collect::ClientAttributes {
+                                            receipt_status: Some("reconciled".to_owned()),
+                                            ..Default::default()
+                                        },
+                                    ))
+                            );
+                        }
+                        Some(sid)
+                    }
                     Ok((status, _)) if status == "started" => {
                         core.outbox
                             .lock()
@@ -297,6 +398,7 @@ pub(super) async fn execute_retry_outbox(
             {
                 let mut ws = core.workspace.lock().expect("workspace lock");
                 if ws.active_session_id().is_none()
+                    && ws.activation_generation() == activation_generation
                     && !ws
                         .draft(&DraftKey::NewSession)
                         .is_some_and(ComposerDraft::has_unsent_content)
@@ -427,16 +529,7 @@ pub(super) async fn reconcile_uncertain_items(
                             .expect("outbox lock")
                             .reconcile_home_bound(&item, &sid, already_accepted, &not_delivered);
                         if applied {
-                            {
-                                let mut ws = core.workspace.lock().expect("workspace lock");
-                                if ws.active_session_id().is_none()
-                                    && !ws
-                                        .draft(&DraftKey::NewSession)
-                                        .is_some_and(ComposerDraft::has_unsent_content)
-                                {
-                                    ws.set_active_session(Some(sid.clone()));
-                                }
-                            }
+                            // Background receipt checks update the outbox, never navigation.
                             report.recovered_home_session_id = Some(sid);
                             report.resolved_count += 1;
                         }

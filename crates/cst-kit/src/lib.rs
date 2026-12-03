@@ -1,6 +1,7 @@
 //! CST Pilot business extensions, built exclusively on public Pi APIs.
 pub mod auth;
 pub mod bitlocker;
+pub mod collect_bridge;
 pub mod diagnostics;
 pub mod kit;
 pub mod runbook;

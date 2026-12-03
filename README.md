@@ -66,8 +66,11 @@
 
 ### 开发版（本仓库）
 
+在 Windows 运行 `pi-desktop-rust.cmd` 打开 Rust 桌面端。顶栏「图形 / 终端」切换工作台，两种视图保留当前会话和草稿。默认启动视图在「设置 · 常规」中选择。
+
 ```text
 cst-pilot/
+|-- pi-desktop-rust.cmd        Rust 同窗图形与终端入口
 |-- pi-web-rust.cmd            Rust 独立 Web 服务调试入口（主线）
 |-- pi.cmd                     TUI 启动入口（v0.6.2 过渡轨）
 |-- pi-web.cmd                 启动 TUI 宿主并打开 Web（v0.6.2 过渡轨）

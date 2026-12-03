@@ -3,6 +3,7 @@ pub mod auth;
 pub mod events;
 pub mod exports;
 pub mod lifecycle;
+pub mod logs;
 pub mod models;
 pub mod sessions;
 pub mod settings;
@@ -337,6 +338,23 @@ pub fn bytes_response(
     resp
 }
 
+pub fn empty_response(status: StatusCode) -> Response<SseOrBytesBody> {
+    let mut resp = Response::new(SseOrBytesBody::Bytes(Full::new(Bytes::new())));
+    *resp.status_mut() = status;
+    let headers = resp.headers_mut();
+    headers.insert(
+        http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    headers.insert(http::header::CONNECTION, HeaderValue::from_static("close"));
+    resp
+}
+
 pub fn sse_response(sse_body: SseStreamBody) -> Response<SseOrBytesBody> {
     let mut resp = Response::new(SseOrBytesBody::Sse(sse_body));
     *resp.status_mut() = StatusCode::OK;
@@ -409,32 +427,104 @@ async fn collect_request_body(
     Ok(buf)
 }
 
+tokio::task_local! {
+    static CURRENT_HTTP_REQUEST_ID: Option<String>;
+}
+
+/// Returns the single-request `X-CST-Request-Id` bound to the active HTTP handler (never inherited by spawned background tasks).
+pub fn current_http_request_id() -> Option<String> {
+    CURRENT_HTTP_REQUEST_ID
+        .try_with(Clone::clone)
+        .ok()
+        .flatten()
+}
+
+fn resolve_or_mint_http_request_id(headers: &HeaderMap) -> String {
+    if let Some(valid) = headers
+        .get("x-cst-request-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(cst_collect::validate_http_request_id)
+    {
+        return valid.to_owned();
+    }
+    static REQ_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = REQ_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("srv_{:x}_{seq:x}", std::process::id())
+}
+
+fn extract_route_session_id(pathname: &str) -> Option<String> {
+    let rest = pathname.strip_prefix("/api/sessions/")?;
+    let seg = rest.split('/').next().unwrap_or("").trim();
+    if seg.is_empty()
+        || seg == "search"
+        || seg.len() > 64
+        || !seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+    Some(seg.to_owned())
+}
+
+fn attach_request_id_header(
+    mut resp: Response<SseOrBytesBody>,
+    req_id: &str,
+) -> Response<SseOrBytesBody> {
+    if let Ok(val) = HeaderValue::from_str(req_id) {
+        resp.headers_mut().insert("x-cst-request-id", val);
+    }
+    resp
+}
+
 pub async fn handle_http_request(
     state: Arc<ServerState>,
     req: Request<Incoming>,
     conn_cancel: CancellationToken,
 ) -> Result<Response<SseOrBytesBody>, Infallible> {
+    let started = std::time::Instant::now();
     let method = req.method().clone();
     let raw_path = req.uri().path().to_owned();
     let query = req.uri().query().map(str::to_owned);
     let headers: HeaderMap = req.headers().clone();
+    let req_id = resolve_or_mint_http_request_id(&headers);
+    let sanitized_route = match &query {
+        Some(q) if !q.is_empty() => cst_collect::sanitize_url_or_path(&format!("{raw_path}?{q}")),
+        _ => cst_collect::sanitize_url_or_path(&raw_path),
+    };
 
     let port = state.port();
     if let Err(err) = validate_host_and_origin(&method, &headers, port) {
-        return Ok(error_response(&ApiError::from(err)));
+        let api_err = ApiError::from(err);
+        emit_http_rejected(
+            &state,
+            &method,
+            &sanitized_route,
+            api_err.status.as_u16(),
+            api_err.code,
+            &api_err.message,
+            &req_id,
+        );
+        return Ok(attach_request_id_header(error_response(&api_err), &req_id));
     }
 
     let Ok(decoded_cow) = percent_decode_str(&raw_path).decode_utf8() else {
-        return Ok(error_response(&ApiError::new(
-            StatusCode::BAD_REQUEST,
+        let api_err = ApiError::new(StatusCode::BAD_REQUEST, "invalid_path", "页面地址无效。");
+        emit_http_rejected(
+            &state,
+            &method,
+            &sanitized_route,
+            400,
             "invalid_path",
             "页面地址无效。",
-        )));
+            &req_id,
+        );
+        return Ok(attach_request_id_header(error_response(&api_err), &req_id));
     };
     let pathname = decoded_cow.into_owned();
 
     if pathname != "/api" && !pathname.starts_with("/api/") {
-        return Ok(static_files::serve_static_or_spa(
+        let resp = static_files::serve_static_or_spa(
             &method,
             &pathname,
             query.as_deref(),
@@ -443,7 +533,8 @@ pub async fn handle_http_request(
             state.fonts_dir(),
             &state.mode,
         )
-        .await);
+        .await;
+        return Ok(attach_request_id_header(resp, &req_id));
     }
 
     let caller = match authenticate_api_request(
@@ -457,13 +548,34 @@ pub async fn handle_http_request(
     .await
     {
         Ok(c) => c,
-        Err(err) => return Ok(error_response(&ApiError::from(err))),
+        Err(err) => {
+            let api_err = ApiError::from(err);
+            emit_http_rejected(
+                &state,
+                &method,
+                &sanitized_route,
+                api_err.status.as_u16(),
+                api_err.code,
+                &api_err.message,
+                &req_id,
+            );
+            return Ok(attach_request_id_header(error_response(&api_err), &req_id));
+        }
     };
+
+    // Pre-body rate & caller gate for `/api/logs/web` (`P1-07`, never recursively self-logs).
+    if pathname == "/api/logs/web"
+        && let Err(err) = logs::precheck_web_log_admission(&state, caller, &method)
+    {
+        return Ok(attach_request_id_header(error_response(&err), &req_id));
+    }
 
     let is_messages_post = method == Method::POST
         && pathname.starts_with("/api/sessions/")
         && pathname.ends_with("/messages");
-    let max_body_limit = if is_messages_post {
+    let max_body_limit = if pathname == "/api/logs/web" {
+        8 * 1024
+    } else if is_messages_post {
         17 * 1024 * 1024
     } else {
         128 * 1024
@@ -471,30 +583,197 @@ pub async fn handle_http_request(
 
     let raw_body = match collect_request_body(req.into_body(), max_body_limit).await {
         Ok(b) => b,
-        Err(err) => return Ok(error_response(&err)),
+        Err(err) => {
+            if pathname != "/api/logs/web" {
+                emit_http_rejected(
+                    &state,
+                    &method,
+                    &sanitized_route,
+                    err.status.as_u16(),
+                    err.code,
+                    &err.message,
+                    &req_id,
+                );
+            }
+            return Ok(attach_request_id_header(error_response(&err), &req_id));
+        }
     };
 
-    let route_res = Box::pin(dispatch_api_route(
-        &state,
-        caller,
-        &method,
-        &pathname,
-        query.as_deref(),
-        &headers,
-        &raw_body,
-        conn_cancel,
-    ))
-    .await;
+    let route_res = CURRENT_HTTP_REQUEST_ID
+        .scope(
+            Some(req_id.clone()),
+            Box::pin(dispatch_api_route(
+                &state,
+                caller,
+                &method,
+                &pathname,
+                query.as_deref(),
+                &headers,
+                &raw_body,
+                conn_cancel,
+            )),
+        )
+        .await;
 
-    match route_res {
-        Ok(Some(resp)) => Ok(resp),
-        Ok(None) => Ok(error_response(&ApiError::new(
+    let resp = match route_res {
+        Ok(Some(resp)) => resp,
+        Ok(None) => error_response(&ApiError::new(
             StatusCode::NOT_FOUND,
             "not_found",
             "接口不存在",
-        ))),
-        Err(err) => Ok(error_response(&err)),
+        )),
+        Err(err) => {
+            if matches!(
+                err.code,
+                "update_in_progress"
+                    | "configuration_unavailable"
+                    | "conflict"
+                    | "web_mode_active"
+                    | "web_mode_inactive"
+                    | "forbidden"
+                    | "unauthorized"
+            ) {
+                emit_http_rejected(
+                    &state,
+                    &method,
+                    &sanitized_route,
+                    err.status.as_u16(),
+                    err.code,
+                    &err.message,
+                    &req_id,
+                );
+            }
+            error_response(&err)
+        }
+    };
+
+    let status_u16 = resp.status().as_u16();
+    // Avoid recursive self-logging on `/api/logs/web` and keep high-frequency `/api/health` at debug.
+    if pathname != "/api/logs/web" {
+        let dur_ms = started.elapsed().as_millis() as u64;
+        let caller_kind = match caller {
+            crate::mode::CallerIdentity::App => "app",
+            crate::mode::CallerIdentity::Web { .. } => "web",
+        };
+        let lvl = if status_u16 >= 500 {
+            cst_collect::SeverityLevel::Error
+        } else if pathname == "/api/health" {
+            cst_collect::SeverityLevel::Debug
+        } else {
+            cst_collect::SeverityLevel::Info
+        };
+        let route_sid = extract_route_session_id(&pathname);
+        cst_collect::emit_collected!(
+            state.host.collection_hub(),
+            cst_collect::EventDomain::Server,
+            lvl,
+            "server.http_completed",
+            format!("{} {} -> {status_u16}", method.as_str(), pathname) => |d| d
+                .with_session_id(route_sid)
+                .with_http_request_id(Some(req_id.clone()))
+                .with_duration_ms(Some(dur_ms))
+                .with_attributes(cst_collect::CollectedPayload::server(
+                    cst_collect::ServerAttributes {
+                        http_method: Some(method.as_str().to_owned()),
+                        route_path: Some(sanitized_route),
+                        http_status: Some(status_u16),
+                        caller_kind: Some(caller_kind.to_owned()),
+                        ..Default::default()
+                    },
+                ))
+        );
     }
+
+    Ok(attach_request_id_header(resp, &req_id))
+}
+
+fn emit_http_rejected(
+    state: &ServerState,
+    method: &Method,
+    sanitized_route: &str,
+    status: u16,
+    code: &str,
+    message: &str,
+    req_id: &str,
+) {
+    if sanitized_route.starts_with("/api/logs/web") {
+        return;
+    }
+    if code == "update_in_progress" {
+        cst_collect::emit_collected!(
+            state.host.collection_hub(),
+            cst_collect::EventDomain::Server,
+            cst_collect::SeverityLevel::Warn,
+            "server.activity_gate_blocked",
+            format!("升级切换期间已阻断写入请求：{sanitized_route}") => |d| d
+                .with_http_request_id(Some(req_id.to_owned()))
+                .with_attributes(cst_collect::CollectedPayload::server(
+                    cst_collect::ServerAttributes {
+                        http_method: Some(method.as_str().to_owned()),
+                        route_path: Some(sanitized_route.to_owned()),
+                        blocked_operation: Some(format!("{} {sanitized_route}", method.as_str())),
+                        ..Default::default()
+                    },
+                ))
+        );
+    } else if code == "configuration_unavailable" {
+        cst_collect::emit_collected!(
+            state.host.collection_hub(),
+            cst_collect::EventDomain::Lifecycle,
+            cst_collect::SeverityLevel::Warn,
+            "lifecycle.config_corrupt_fallback",
+            format!("配置读取不可用并保留原文件：{sanitized_route}") => |d| d
+                .with_http_request_id(Some(req_id.to_owned()))
+                .with_attributes(cst_collect::CollectedPayload::lifecycle(
+                    cst_collect::LifecycleAttributes {
+                        config_file: Some(sanitized_route.to_owned()),
+                        ..Default::default()
+                    },
+                ))
+        );
+    } else if code == "conflict"
+        && (sanitized_route.starts_with("/api/settings")
+            || sanitized_route.starts_with("/api/app/settings")
+            || sanitized_route.starts_with("/api/models"))
+    {
+        cst_collect::emit_collected!(
+            state.host.collection_hub(),
+            cst_collect::EventDomain::Lifecycle,
+            cst_collect::SeverityLevel::Warn,
+            "lifecycle.config_conflict",
+            format!("配置写请求发生版本冲突：{sanitized_route}") => |d| d
+                .with_http_request_id(Some(req_id.to_owned()))
+                .with_attributes(cst_collect::CollectedPayload::lifecycle(
+                    cst_collect::LifecycleAttributes {
+                        config_file: Some(sanitized_route.to_owned()),
+                        ..Default::default()
+                    },
+                ))
+        );
+    }
+    cst_collect::emit_collected!(
+        state.host.collection_hub(),
+        cst_collect::EventDomain::Server,
+        cst_collect::SeverityLevel::Warn,
+        "server.http_rejected",
+        format!("本机 HTTP 请求被拒绝：{code}") => |d| d
+            .with_http_request_id(Some(req_id.to_owned()))
+            .with_attributes(cst_collect::CollectedPayload::server(
+                cst_collect::ServerAttributes {
+                    http_method: Some(method.as_str().to_owned()),
+                    route_path: Some(sanitized_route.to_owned()),
+                    http_status: Some(status),
+                    reject_reason: Some(code.to_owned()),
+                    ..Default::default()
+                },
+            ))
+            .with_error(cst_collect::ErrorDetail::with_code(
+                "http_rejected",
+                "server_guard",
+                code,
+                message,
+            ))
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -518,6 +797,14 @@ async fn dispatch_api_route(
             conn_cancel,
         ))
         .await;
+    }
+
+    if let Some(resp) = Box::pin(logs::handle_logs_route(
+        state, caller, method, pathname, raw_body,
+    ))
+    .await?
+    {
+        return Ok(Some(resp));
     }
 
     if let Some(resp) = Box::pin(lifecycle::handle_lifecycle_route(

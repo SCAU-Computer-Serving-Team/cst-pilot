@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+cst-collect = { path = "../cst-collect" }
 cst-os = { path = "../cst-os" }
 cst-search = { path = "../cst-search" }
 base64.workspace = true

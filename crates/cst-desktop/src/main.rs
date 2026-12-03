@@ -4,7 +4,8 @@ use std::io::Write as _;
 use std::process::ExitCode;
 
 use cst_desktop::{
-    forward_standalone_web, parse_cli_args, run_desktop_app, run_desktop_health_check,
+    DESKTOP_CLI_USAGE, forward_standalone_web_with_overrides, parse_cli_args,
+    run_desktop_app_with_options, run_desktop_health_check,
 };
 use cst_os::RestartUi;
 
@@ -46,6 +47,8 @@ fn show_error_dialog(message: &str) {
 fn ensure_elevated_at_entry(
     kit_root: &std::path::Path,
     has_explicit_kit_root: bool,
+    has_explicit_data_dir: bool,
+    has_explicit_log_filter: bool,
 ) -> Result<bool, String> {
     if std::env::var("CST_ALLOW_UNELEVATED").as_deref() == Ok("1") {
         return Ok(true);
@@ -103,6 +106,28 @@ fn ensure_elevated_at_entry(
             joined_params.push(" ");
             joined_params.push(quote_win32_arg(kit_root.as_os_str()));
         }
+        if !has_explicit_data_dir
+            && let Some(data_dir) = std::env::var_os("CST_PILOT_DATA_DIR")
+            && !data_dir.is_empty()
+        {
+            if !joined_params.is_empty() {
+                joined_params.push(" ");
+            }
+            joined_params.push(quote_win32_arg(OsStr::new("--data-dir")));
+            joined_params.push(" ");
+            joined_params.push(quote_win32_arg(&data_dir));
+        }
+        if !has_explicit_log_filter
+            && let Ok(log_spec) = std::env::var("CST_LOG")
+            && !log_spec.trim().is_empty()
+        {
+            if !joined_params.is_empty() {
+                joined_params.push(" ");
+            }
+            joined_params.push(quote_win32_arg(OsStr::new("--log-filter")));
+            joined_params.push(" ");
+            joined_params.push(quote_win32_arg(OsStr::new(&log_spec)));
+        }
 
         let verb_w: Vec<u16> = OsStr::new("runas").encode_wide().chain([0]).collect();
         let file_w: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
@@ -127,7 +152,12 @@ fn ensure_elevated_at_entry(
 
     #[cfg(not(windows))]
     {
-        let _ = (kit_root, has_explicit_kit_root);
+        let _ = (
+            kit_root,
+            has_explicit_kit_root,
+            has_explicit_data_dir,
+            has_explicit_log_filter,
+        );
         Ok(true)
     }
 }
@@ -143,11 +173,20 @@ fn main() -> ExitCode {
         }
     };
 
+    if cli.help {
+        cst_os::attach_parent_console_if_stdio_missing();
+        let _ = writeln!(std::io::stdout(), "{DESKTOP_CLI_USAGE}");
+        let _ = std::io::stdout().flush();
+        return ExitCode::SUCCESS;
+    }
+
     if cli.health_check {
         cst_os::attach_parent_console_if_stdio_missing();
     }
 
     let has_explicit_kit_root = cli.kit_root.is_some();
+    let has_explicit_data_dir = cli.data_dir.is_some();
+    let has_explicit_log_filter = cli.log_filter.is_some();
     let kit_root = match cli
         .kit_root
         .map(Ok)
@@ -181,8 +220,12 @@ fn main() -> ExitCode {
     }
 
     // 2. `--ui web` standalone browser forwarding
-    if cli.ui == RestartUi::Web {
-        return match forward_standalone_web(&kit_root) {
+    if cli.ui == Some(RestartUi::Web) {
+        return match forward_standalone_web_with_overrides(
+            &kit_root,
+            cli.data_dir.as_deref(),
+            cli.log_filter.as_deref(),
+        ) {
             Ok(()) => ExitCode::SUCCESS,
             Err(msg) => {
                 show_error_dialog(&msg);
@@ -192,7 +235,12 @@ fn main() -> ExitCode {
     }
 
     // 3. UAC administrator elevation at entry boundary
-    match ensure_elevated_at_entry(&kit_root, has_explicit_kit_root) {
+    match ensure_elevated_at_entry(
+        &kit_root,
+        has_explicit_kit_root,
+        has_explicit_data_dir,
+        has_explicit_log_filter,
+    ) {
         Ok(true) => {}
         Ok(false) => return ExitCode::SUCCESS,
         Err(msg) => {
@@ -202,7 +250,7 @@ fn main() -> ExitCode {
     }
 
     // 4. Desktop GUI lifecycle
-    match run_desktop_app(kit_root, cli.ui) {
+    match run_desktop_app_with_options(kit_root, cli.ui, cli.data_dir, cli.log_filter) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             show_error_dialog(&msg);

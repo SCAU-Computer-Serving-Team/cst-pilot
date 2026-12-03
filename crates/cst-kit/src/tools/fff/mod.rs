@@ -247,6 +247,7 @@ pub fn definitions(guard: PathGuard) -> Vec<ToolDefinition> {
         move |_, input, cancel, _, ctx| {
             let guard = find_guard.clone();
             async move {
+                let guard = guard.with_call_context(crate::kit::current_tool_execution_ids());
                 let cancel = cancel.unwrap_or_default();
                 let cwd = PathBuf::from(ctx.cwd());
                 let (model_val, details_val) = tokio::task::spawn_blocking(move || {
@@ -269,6 +270,7 @@ pub fn definitions(guard: PathGuard) -> Vec<ToolDefinition> {
         move |_, input, cancel, _, ctx| {
             let guard = grep_guard.clone();
             async move {
+                let guard = guard.with_call_context(crate::kit::current_tool_execution_ids());
                 let cancel = cancel.unwrap_or_default();
                 let cwd = PathBuf::from(ctx.cwd());
                 let (model_val, details_val) = tokio::task::spawn_blocking(move || {

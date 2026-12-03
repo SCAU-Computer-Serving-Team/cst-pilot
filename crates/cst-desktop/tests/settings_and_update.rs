@@ -2143,7 +2143,7 @@ async fn headless_settings_keyboard_navigation_complete(cx: &mut gpui_kit::TestA
     cx.update(|cx| {
         assert_eq!(
             shell.read(cx).settings_view().read(cx).general_row_index(),
-            2
+            4
         );
     });
     press(cx, "home");
@@ -3006,4 +3006,176 @@ async fn headless_ctrl_o_route_switch_and_composer_blur_keep_global_shortcuts_al
         );
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn general_tab_runtime_logs_row_opens_existing_date_or_logs_root_and_falls_back_to_copyable_path(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let fixture = KitTempFixture::create();
+    fs::create_dir_all(fixture.root.join("app/prompts")).unwrap();
+    fs::write(
+        fixture.root.join("app/prompts/APPEND_SYSTEM.md"),
+        "# prompt\n",
+    )
+    .unwrap();
+    let backend = Step6MockBackend::start();
+    let self_id = ProcessIdentity::current().unwrap();
+    let endpoint = VerifiedServerEndpoint {
+        kit_root: fixture.root.clone(),
+        pid: self_id.pid,
+        process_created: self_id.created,
+        port: backend.port,
+        version: "v0.1.0".into(),
+        http: AppHttpClient::new(backend.port, &backend.token).unwrap(),
+        spawned_by_client: false,
+    };
+    let handle = CstClient::from_verified_endpoint(backend.rt().handle(), endpoint, None).unwrap();
+    backend.rt().block_on(handle.refresh_globals()).unwrap();
+
+    let opened_targets: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
+    let force_fallback = Arc::new(AtomicBool::new(false));
+
+    let (win_handle, shell) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_shell_keys(cx);
+        let layout = cst_os::KitLayout::new(&fixture.root).unwrap();
+        assert!(
+            !layout.logs_dir().exists(),
+            "Logs directory must not exist before opening"
+        );
+        open_desktop_shell_window_with_handle(handle.clone(), None, cx).unwrap()
+    });
+
+    // Inject deterministic opener and hermetic `fixture.root` layout into SettingsView
+    let targets_clone = Arc::clone(&opened_targets);
+    let fallback_clone = Arc::clone(&force_fallback);
+    let fixture_layout = cst_os::KitLayout::new(&fixture.root).unwrap();
+    cx.update(|cx| {
+        let sv_entity = shell.read(cx).settings_view().clone();
+        sv_entity.update(cx, |sv, _| {
+            sv.set_logs_layout_override(fixture_layout.clone());
+            sv.set_logs_opener(Arc::new(move |target| {
+                targets_clone.lock().unwrap().push(target.to_path_buf());
+                if fallback_clone.load(Ordering::Relaxed) {
+                    Ok(cst_desktop::settings::LogsOpenOutcome::FallbackCopyPath(
+                        target.to_path_buf(),
+                    ))
+                } else {
+                    Ok(cst_desktop::settings::LogsOpenOutcome::OpenedExplorer(
+                        target.to_path_buf(),
+                    ))
+                }
+            }));
+        });
+    });
+
+    // Verify `resolve_logs_open_target` directly on `fixture.root` first:
+    // 1) Without today's folder, creates `data/logs` ONLY (no empty `YYYY-MM-DD`).
+    let layout = cst_os::KitLayout::new(&fixture.root).unwrap();
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let first_target = cst_desktop::settings::resolve_logs_open_target(&layout).unwrap();
+    assert_eq!(
+        first_target,
+        cst_os::strip_windows_verbatim_prefix(&layout.logs_dir())
+    );
+    assert!(layout.logs_dir().is_dir());
+    assert!(
+        !layout.daily_logs_dir(&today).exists(),
+        "Opening logs before any slice exists must NOT create an empty date directory"
+    );
+
+    // 2) Once today's folder exists, `resolve_logs_open_target` targets `data/logs/<YYYY-MM-DD>`.
+    fs::create_dir_all(layout.daily_logs_dir(&today)).unwrap();
+    let second_target = cst_desktop::settings::resolve_logs_open_target(&layout).unwrap();
+    assert_eq!(
+        second_target,
+        cst_os::strip_windows_verbatim_prefix(&layout.daily_logs_dir(&today))
+    );
+
+    // 3) Navigate to `设置 · 常规`, traverse table-driven rows via keyboard (`Down` to row 3 = RuntimeLogs), and press `Enter`.
+    cx.update_window(win_handle, |_, window, cx| {
+        window.press("ctrl-,", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-logs-row-lgrw8").is_some());
+        assert!(window.try_find("settings-open-logs-btn").is_some());
+        assert!(window.try_find("settings-logs-fallback-path").is_none());
+
+        // Enter General content from tab bar -> row 0 (Theme), then Down x3 -> row 3 (RuntimeLogs)
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+        window.press("down", cx);
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        assert_eq!(
+            shell.read(cx).settings_view().read(cx).general_row_index(),
+            3
+        );
+    });
+
+    // Trigger normal Explorer open via Enter
+    cx.update_window(win_handle, |_, window, cx| {
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("settings-logs-fallback-path").is_none());
+    })
+    .unwrap();
+    assert_eq!(opened_targets.lock().unwrap().len(), 1);
+
+    // 4) Switch opener to elevated/WinPE fallback mode and press Enter -> inline fallback path appears without clobbering clipboard;
+    //    then press Down -> Enter on `CopyLogsPath` to copy via keyboard (`P2-02`)!
+    cx.update(|cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            "preserve-existing-clipboard".into(),
+        ));
+    });
+    force_fallback.store(true, Ordering::Relaxed);
+    cx.update_window(win_handle, |_, window, cx| {
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find("settings-logs-fallback-path").is_some(),
+            "Elevated/fallback mode must surface copyable inline path row"
+        );
+        assert!(window.try_find("settings-copy-logs-path-btn").is_some());
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        let clip_before_copy = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(
+            clip_before_copy.as_deref(),
+            Some("preserve-existing-clipboard"),
+            "Opening fallback row must not silently overwrite user clipboard before clicking/activating Copy"
+        );
+    });
+
+    cx.update_window(win_handle, |_, window, cx| {
+        window.press("down", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        assert_eq!(
+            shell.read(cx).settings_view().read(cx).general_row_index(),
+            4
+        );
+        let fb = shell
+            .read(cx)
+            .settings_view()
+            .read(cx)
+            .logs_fallback_path()
+            .map(str::to_owned);
+        assert_eq!(
+            fb.as_deref(),
+            Some(second_target.to_string_lossy().as_ref())
+        );
+        let clip = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(clip, fb);
+    });
 }

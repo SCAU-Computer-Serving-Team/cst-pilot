@@ -199,16 +199,11 @@ impl Collector {
                     } else {
                         Some(0.0)
                     },
-                    currency: self
-                        .currency
-                        .as_ref()
-                        .map(|map| {
-                            map.get(&message.provider)
-                                .map(String::as_str)
-                                .unwrap_or("USD")
-                        })
-                        .unwrap_or("")
-                        .into(),
+                    currency: cst_collect::resolve_provider_currency(
+                        &message.provider,
+                        self.currency.as_ref(),
+                    )
+                    .into(),
                     ..Default::default()
                 });
                 add(&mut agg.turns, 1);
@@ -268,40 +263,7 @@ impl Collector {
         if self.pending.contains_key(id) || self.pending.len() >= 1024 {
             return;
         }
-        let default = match name {
-            "sys" => Some("overview"),
-            "driver" => Some("problem"),
-            "eventlog" => Some("recent"),
-            "bitlocker" => Some("status"),
-            _ => None,
-        };
-        let scope = if default.is_some() || name == "disk" {
-            input
-                .get("scope")
-                .and_then(Value::as_str)
-                .filter(|scope| match name {
-                    "sys" => matches!(*scope, "overview" | "proc" | "gpu" | "io" | "sensor"),
-                    "driver" => matches!(*scope, "problem" | "core" | "external" | "find"),
-                    "eventlog" => matches!(
-                        *scope,
-                        "recent"
-                            | "boot"
-                            | "crash"
-                            | "service"
-                            | "disk"
-                            | "security"
-                            | "query"
-                            | "detail"
-                    ),
-                    "bitlocker" => matches!(*scope, "status" | "unlock" | "decrypt"),
-                    "disk" => matches!(*scope, "space" | "info" | "health" | "all" | "usage"),
-                    _ => false,
-                })
-                .or(default)
-                .map(str::to_owned)
-        } else {
-            None
-        };
+        let scope = cst_collect::normalize_tool_scope(name, input);
         self.pending.insert(
             id.into(),
             PendingTool {
@@ -351,53 +313,33 @@ impl Collector {
                 _ => None,
             })
             .collect();
-        add(&mut agg.result_bytes, text.len() as u64);
-        let details = &result.details;
-        let text_truncated = serde_json::from_str::<Value>(&text)
-            .ok()
-            .is_some_and(|v| v.get("outputTruncated") == Some(&Value::Bool(true)));
-        if text_truncated
-            || details.pointer("/truncation/truncated") == Some(&Value::Bool(true))
-            || details.get("outputTruncated") == Some(&Value::Bool(true))
-            || details.get("truncated") == Some(&Value::Bool(true))
-        {
+        let features = cst_collect::extract_tool_result_features(
+            &agg.name,
+            agg.scope.as_deref(),
+            is_error,
+            &text,
+            &result.details,
+        );
+        add(&mut agg.result_bytes, features.result_bytes);
+        if features.is_truncated {
             add(&mut agg.truncated, 1);
         }
-        let scope = agg.scope.as_deref().unwrap_or("");
-        if details.get("degraded") == Some(&Value::Bool(true))
-            || details.get(&agg.name).and_then(|v| v.get("degraded")) == Some(&Value::Bool(true))
-            || (!scope.is_empty()
-                && details.get(scope).and_then(|v| v.get("degraded")) == Some(&Value::Bool(true)))
-            || (agg.name == "disk"
-                && details
-                    .pointer("/usage/degradedFrom")
-                    .and_then(Value::as_str)
-                    .is_some_and(|v| !v.is_empty()))
-            || (agg.name == "ls"
-                && details
-                    .get("degradedFrom")
-                    .and_then(Value::as_str)
-                    .is_some_and(|v| !v.is_empty()))
-        {
+        if features.is_degraded {
             add(&mut agg.degraded, 1);
         }
-        if !is_error && matches!(agg.name.as_str(), "runbook" | "runbook_deliver") {
-            let count = details
-                .get("items")
-                .or_else(|| details.pointer("/runbook/items"))
-                .and_then(|v| v.as_u64().or_else(|| v.as_array().map(|a| a.len() as u64)))
-                .unwrap_or(0);
+        if let Some(count) = features.delivered_item_count {
             add(agg.entries_total.get_or_insert(0), count);
         }
         // Distributions are from public enum-like output fields only; never record URL/provider headers.
-        if agg.name == "web_search" {
-            distribution(&mut agg.providers, details.get("provider"));
+        if let Some(prov) = features.public_provider
+            && (agg.providers.contains_key(&prov) || agg.providers.len() < 16)
+        {
+            add(agg.providers.entry(prov).or_default(), 1);
         }
-        if matches!(agg.name.as_str(), "web_fetch" | "fetch_content") {
-            distribution(
-                &mut agg.modes,
-                details.get("fetchMode").or_else(|| details.get("mode")),
-            );
+        if let Some(mode) = features.public_fetch_mode
+            && (agg.modes.contains_key(&mode) || agg.modes.len() < 16)
+        {
+            add(agg.modes.entry(mode).or_default(), 1);
         }
     }
     pub fn has_activity(&self) -> bool {
@@ -452,15 +394,4 @@ impl Collector {
 }
 fn add(target: &mut u64, value: u64) {
     *target = target.saturating_add(value).min(9_007_199_254_740_991);
-}
-fn distribution(map: &mut BTreeMap<String, u64>, value: Option<&Value>) {
-    if let Some(value) = value.and_then(Value::as_str).filter(|v| {
-        !v.is_empty()
-            && v.len() <= 64
-            && v.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-    }) && (map.contains_key(value) || map.len() < 16)
-    {
-        add(map.entry(value.into()).or_default(), 1);
-    }
 }

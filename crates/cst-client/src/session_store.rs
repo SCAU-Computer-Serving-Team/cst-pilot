@@ -12,6 +12,7 @@ pub const DEFAULT_MAX_LOADING_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Debug, Clone)]
 pub struct SessionViewSnapshot {
     pub id: String,
+    pub cwd: Option<String>,
     pub revision: u64,
     pub event_cursor: Option<SessionCursor>,
     pub leaf_id: Option<String>,
@@ -62,6 +63,7 @@ impl SessionViewSnapshot {
                 .unwrap_or(512);
         Some(Self {
             id,
+            cwd: obj.get("cwd").and_then(Value::as_str).map(str::to_owned),
             revision,
             event_cursor,
             leaf_id,

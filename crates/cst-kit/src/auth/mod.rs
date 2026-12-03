@@ -35,6 +35,7 @@ pub struct AuthRuntime {
     channel: Channel,
     pub(crate) accounts: Arc<account::AccountService>,
     config_writes: Arc<tokio::sync::Mutex<()>>,
+    collection_hub: Option<Arc<cst_collect::CollectionHub>>,
 }
 impl AuthRuntime {
     pub async fn create(
@@ -69,6 +70,7 @@ impl AuthRuntime {
             channel,
             accounts: Arc::default(),
             config_writes: Arc::default(),
+            collection_hub: None,
         };
         auth.runtime.register_provider(auth.provider()?);
         let restored = auth
@@ -86,6 +88,10 @@ impl AuthRuntime {
     }
     pub(crate) fn with_runtime(mut self, runtime: ModelRuntime) -> Self {
         self.runtime = runtime;
+        self
+    }
+    pub fn with_collection_hub(mut self, hub: Arc<cst_collect::CollectionHub>) -> Self {
+        self.collection_hub = Some(hub);
         self
     }
     pub fn runtime(&self) -> &ModelRuntime {
@@ -186,13 +192,40 @@ impl AuthRuntime {
         if force {
             self.invalidate_account();
         }
-        self.runtime
+        let res = self
+            .runtime
             .refresh(Some(ModelsRefreshOptions {
                 allow_network: Some(true),
                 providers: Some(vec!["cstoa".into()]),
                 force: Some(force),
             }))
-            .await
+            .await;
+        if let Some(ref hub) = self.collection_hub
+            && (force || !res.errors.is_empty())
+        {
+            let level = if res.errors.is_empty() {
+                cst_collect::SeverityLevel::Info
+            } else {
+                cst_collect::SeverityLevel::Warn
+            };
+            cst_collect::emit_collected!(
+                hub,
+                cst_collect::EventDomain::Lifecycle,
+                level,
+                "auth.token_refreshed",
+                if res.errors.is_empty() {
+                    "提供方目录与凭据刷新完成"
+                } else {
+                    "提供方目录与凭据刷新返回错误"
+                } => |d| d.with_attributes(cst_collect::CollectedPayload::lifecycle(
+                    cst_collect::LifecycleAttributes {
+                        provider: Some("cstoa".to_owned()),
+                        ..Default::default()
+                    },
+                ))
+            );
+        }
+        res
     }
     /// Refreshes CSTOA and all registered provider catalogs together in a single pass
     /// so intermediate snapshots never drop dynamic providers mid-refresh.
@@ -208,13 +241,38 @@ impl AuthRuntime {
         if force {
             self.invalidate_account();
         }
-        self.runtime
+        let res = self
+            .runtime
             .refresh(Some(ModelsRefreshOptions {
                 allow_network: Some(true),
                 providers: None,
                 force: Some(force),
             }))
-            .await
+            .await;
+        if let Some(ref hub) = self.collection_hub {
+            let level = if res.errors.is_empty() {
+                cst_collect::SeverityLevel::Info
+            } else {
+                cst_collect::SeverityLevel::Warn
+            };
+            cst_collect::emit_collected!(
+                hub,
+                cst_collect::EventDomain::Lifecycle,
+                level,
+                "auth.token_refreshed",
+                if res.errors.is_empty() {
+                    "全量提供方目录与凭据刷新完成"
+                } else {
+                    "全量提供方目录与凭据刷新返回错误"
+                } => |d| d.with_attributes(cst_collect::CollectedPayload::lifecycle(
+                    cst_collect::LifecycleAttributes {
+                        provider: Some("all".to_owned()),
+                        ..Default::default()
+                    },
+                ))
+            );
+        }
+        res
     }
 
     /// Lightweight zero-token connection probe for a model provider API key (saved or unsaved).
@@ -230,17 +288,61 @@ impl AuthRuntime {
         use serde_json::json;
 
         let started = Instant::now();
+        let pid_owned_for_log = input
+            .provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let hub_for_probe = self.collection_hub.clone();
+        let emit_probe = |passed: bool, latency_ms: u64, msg: &str| {
+            if let Some(ref hub) = hub_for_probe {
+                let lvl = if passed {
+                    cst_collect::SeverityLevel::Info
+                } else {
+                    cst_collect::SeverityLevel::Warn
+                };
+                cst_collect::emit_collected!(
+                    hub,
+                    cst_collect::EventDomain::Lifecycle,
+                    lvl,
+                    "auth.connection_tested",
+                    format!("提供方连接测试：{}", if passed { "通过" } else { "未通过" }) => |d| {
+                        let mut draft = d
+                            .with_duration_ms(Some(latency_ms))
+                            .with_attributes(cst_collect::CollectedPayload::lifecycle(
+                                cst_collect::LifecycleAttributes {
+                                    provider: pid_owned_for_log.clone(),
+                                    test_passed: Some(passed),
+                                    ..Default::default()
+                                },
+                            ));
+                        if !passed {
+                            draft = draft.with_error(cst_collect::ErrorDetail::new(
+                                "connection_probe_failed",
+                                msg.to_owned(),
+                            ));
+                        }
+                        draft
+                    }
+                );
+            }
+        };
         let fail = |msg: String| {
+            let latency_ms = started.elapsed().as_millis() as u64;
+            emit_probe(false, latency_ms, &msg);
             json!({
                 "ok": false,
-                "latencyMs": started.elapsed().as_millis() as u64,
+                "latencyMs": latency_ms,
                 "message": msg,
             })
         };
         let ok_res = |msg: &str| {
+            let latency_ms = started.elapsed().as_millis() as u64;
+            emit_probe(true, latency_ms, msg);
             json!({
                 "ok": true,
-                "latencyMs": started.elapsed().as_millis() as u64,
+                "latencyMs": latency_ms,
                 "message": msg,
             })
         };

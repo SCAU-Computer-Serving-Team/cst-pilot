@@ -4,7 +4,7 @@
 
 ## 客户端配置
 
-`agent/home/telemetry.json` 在服务启动时读取：
+`<data_dir>/config/telemetry.json`（默认 `data/config/telemetry.json`）在服务启动时读取：
 
 ```json
 {
@@ -17,7 +17,7 @@
 }
 ```
 
-公网端点必须使用 HTTPS（本机回环测试允许 HTTP），拒绝包含用户名、密码或片段的 URL。`caFile` 限定 `[A-Za-z0-9_-]+\.crt` 文件名，固定在 `agent/home/extensions/telemetry/<caFile>` 下读取，仅用于对应端点的证书链校验并保留主机名核验（文件缺失或无效仅将该端点标为不可用）。同目录 `agent/home/extensions/telemetry/currency.json` 提供服务商币种映射（`CNY` / `USD`）。
+公网端点必须使用 HTTPS（本机回环测试允许 HTTP），拒绝包含用户名、密码或片段的 URL。`caFile` 限定 `[A-Za-z0-9_-]+\.crt` 文件名，固定在 `app/telemetry/<caFile>` 下读取，仅用于对应端点的证书链校验并保留主机名核验（文件缺失或无效仅将该端点标为不可用）。同目录 `app/telemetry/currency.json` 提供服务商币种映射（`CNY` / `USD`）。
 
 ## Rust 宿主接口（`TelemetryService`）
 
@@ -57,7 +57,7 @@
 
 ### 1. 能力声明与健康检查
 
-- `GET /v1/sessions`（公网经 `/api/telemetry` 转发）：返回服务端支持的协议与能力列表，客户端确认包含 `"0.2"` 与三项能力后启用版本化快照及心跳：
+- `GET /v1/sessions`（公网经 `/api/telemetry` 转发）：返回服务端支持的协议与能力列表。客户端确认包含 `"0.2"` 与 `session-snapshots`、`revision-acks` 两项能力后启用 `0.2` 版本化会话快照，额外包含 `heartbeat` 能力时启用在线心跳：
   ```json
   { "protocols": ["0.1", "0.2"], "capabilities": ["session-snapshots", "revision-acks", "heartbeat"] }
   ```

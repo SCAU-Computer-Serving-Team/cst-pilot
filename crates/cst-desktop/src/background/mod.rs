@@ -100,6 +100,7 @@ impl ShaderFrameScheduler {
         (self.accumulated_time_sec, true)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn sample_for_window(
         &mut self,
         route_has_sky_shader: bool,
@@ -107,6 +108,7 @@ impl ShaderFrameScheduler {
         occluded_by_modal: bool,
         hardware_diagnostic_active: bool,
         reduce_motion: bool,
+        collection_hub: Option<&Arc<cst_collect::CollectionHub>>,
         window: &mut Window,
     ) -> f32 {
         self.remote_session = is_remote_desktop_session();
@@ -124,7 +126,31 @@ impl ShaderFrameScheduler {
             software_adapter: d3d_is_software_adapter(),
             sm50_supported: d3d_sm50_supported(),
         };
-        let (t, request_next) = self.step(inputs, Instant::now());
+        let now = Instant::now();
+        let raw_gap_ms = self
+            .last_frame_instant
+            .map(|prev| now.saturating_duration_since(prev).as_millis() as u64);
+        let (t, request_next) = self.step(inputs, now);
+        if request_next
+            && let Some(gap_ms) = raw_gap_ms
+            && gap_ms >= 100
+            && let Some(hub) = collection_hub
+        {
+            cst_collect::emit_collected!(
+                hub,
+                cst_collect::EventDomain::Desktop,
+                cst_collect::SeverityLevel::Warn,
+                "desktop.frame_stall",
+                format!("桌面端渲染帧间隔尖峰：{gap_ms}ms") => |d| d
+                    .with_duration_ms(Some(gap_ms))
+                    .with_attributes(cst_collect::CollectedPayload::desktop(
+                        cst_collect::DesktopAttributes {
+                            frame_duration_ms: Some(gap_ms),
+                            ..Default::default()
+                        },
+                    ))
+            );
+        }
         if request_next {
             window.request_animation_frame();
         }

@@ -20,9 +20,13 @@ test-support = ["gpui-kit/test-support"]
 admin-manifest = []
 
 [dependencies]
+cst-collect = { path = "../cst-collect" }
+cst-log = { path = "../cst-log" }
 cst-os = { path = "../cst-os" }
 cst-search = { path = "../cst-search" }
 cst-client = { path = "../cst-client" }
+cst-tui = { path = "../cst-tui" }
+unicode-width.workspace = true
 gpui-kit = "0.10.0"
 gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false, features = ["windows-manifest-provided-by-host"] }
 anyhow = "1.0"

@@ -342,6 +342,11 @@ impl TextSystem {
             .next()
     }
 
+    /// Changes when the set of registered font faces is invalidated.
+    pub fn font_generation(&self) -> usize {
+        self.font_generation.load(Ordering::Acquire)
+    }
+
     /// Resolves the specified font, falling back to the default font stack if
     /// the font fails to load.
     ///

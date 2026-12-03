@@ -1,0 +1,39 @@
+//! Pure Rust in-window terminal engine for `cst-pilot.exe` (Phase 10).
+//!
+//! Renders `cst-client` state into an in-memory Ratatui `Buffer` with zero GPUI or OS console
+//! dependencies so `cst-desktop/src/tui/` can rasterize cells directly on the GPU in the same
+//! frame as window resizes, DPI changes, and sidebar transitions.
+
+pub mod backend;
+pub mod branding;
+pub mod commands;
+pub mod conversation;
+pub mod editor;
+pub mod engine;
+mod layout_cache;
+pub mod markdown;
+pub mod selection;
+pub mod status_bar;
+pub mod theme;
+
+pub use backend::MemoryBackend;
+pub use branding::{BRANDING_FREEZE_AT_SECS, BrandingHeaderInput, render_branding_header};
+pub use commands::{
+    ALL_THINKING_LEVELS, FontCommandArg, ParsedSlashCommand, SlashCategory, SlashCommandSpec,
+    TUI_SLASH_CATALOG, TuiPopup, filter_slash_commands, parse_slash_command,
+};
+pub use conversation::{
+    ConvLine, ConversationBuildInput, ConversationBuildOutput, LineHit, PendingBitlockerInfo,
+    ScrollAnchor, build_conversation_lines,
+};
+pub use editor::{
+    ImePreedit, MAX_BITLOCKER_PASSWORD_BYTES, TuiEditor, TuiSecretBuffer, WrappedEditorLine,
+};
+pub use engine::{
+    MIN_TUI_COLS, MIN_TUI_ROWS, TuiAction, TuiEngine, TuiKey, TuiRenderContext, TuiScrollMode,
+};
+pub use markdown::{MarkdownRenderedLine, render_markdown_lines, wrap_plain_text, wrap_spans};
+pub use ratatui::style::{Color as CellColor, Modifier as CellModifier};
+pub use selection::{CellSelection, HitAction, HitRegion, QueueOperation};
+pub use status_bar::{StatusBarData, render_status_bar};
+pub use theme::{ResolvedTuiTheme, Rgb, TuiPalette};

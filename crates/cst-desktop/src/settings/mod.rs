@@ -9,7 +9,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use cst_client::{
-    ClientHandle, DesktopSettingsPatchDto, KeyboardFocusStyleDto, ThemeModeDto, UpdatePhaseDto,
+    ClientHandle, DefaultViewDto, DesktopSettingsPatchDto, KeyboardFocusStyleDto, ThemeModeDto,
+    UpdatePhaseDto,
 };
 use gpui::{FocusHandle, KeyDownEvent, MouseMoveEvent, Pixels, Point, ScrollHandle, point};
 use gpui_kit::assets::IconName;
@@ -22,7 +23,10 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
-use crate::settings::general_tab::{GeneralTabKbdProps, render_general_tab};
+use crate::settings::general_tab::{
+    GeneralControlRow, GeneralTabKbdProps, general_focusable_rows, general_row_track_key,
+    is_update_row_actionable, render_general_tab,
+};
 use crate::settings::preferences_tab::{PreferencesTabEvent, PreferencesTabView};
 use crate::settings::providers_tab::{ProvidersTabEvent, ProvidersTabView};
 use crate::settings::shortcuts_tab::render_shortcuts_tab;
@@ -125,7 +129,78 @@ pub enum SettingsViewEvent {
     ErrorMessage(String),
 }
 
-/// 4-Tab Settings View (`cst-pilot-desktop.pen` 「03 · 设置」 master `VPWAF`):
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogsOpenOutcome {
+    OpenedExplorer(std::path::PathBuf),
+    FallbackCopyPath(std::path::PathBuf),
+}
+
+pub type LogsDirectoryOpenerFn =
+    std::sync::Arc<dyn Fn(&std::path::Path) -> Result<LogsOpenOutcome, String> + Send + Sync>;
+
+/// Resolves the runtime logs directory to open:
+/// - If today's `YYYY-MM-DD` subdirectory already exists on disk (and is not a reparse point), returns it.
+/// - Otherwise creates `data/logs/` (verified via `cst_os::Storage`) without creating an empty date subdirectory.
+pub fn resolve_logs_open_target(layout: &cst_os::KitLayout) -> Result<std::path::PathBuf, String> {
+    cst_log::resolve_logs_open_target(layout)
+}
+
+#[cfg(windows)]
+fn can_launch_interactive_shell_explorer() -> bool {
+    if std::env::var("CST_FORCE_ELEVATED_LOG_FALLBACK").as_deref() == Ok("1") {
+        return false;
+    }
+    if cst_os::probe_public_os_environment().is_windows_pe == Some(true) {
+        return false;
+    }
+    let Ok(cur_tok) = cst_os::current_process_token_info() else {
+        return false;
+    };
+    if cur_tok.elevated {
+        // Never spawn `explorer.exe` directly under an elevated administrator token (`P2-02`).
+        return false;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+    let shell_hwnd = unsafe { GetShellWindow() };
+    if shell_hwnd.0.is_null() {
+        return false;
+    }
+    let mut shell_pid: u32 = 0;
+    unsafe {
+        let _ = GetWindowThreadProcessId(shell_hwnd, Some(&mut shell_pid));
+    }
+    if shell_pid == 0 {
+        return false;
+    }
+    match cst_os::query_process_token_info(shell_pid) {
+        Ok(Some(shell_tok)) => {
+            shell_tok.session_id == cur_tok.session_id && shell_tok.user_sid == cur_tok.user_sid
+        }
+        _ => !cur_tok.elevated,
+    }
+}
+
+pub fn default_logs_directory_opener() -> LogsDirectoryOpenerFn {
+    std::sync::Arc::new(|target: &std::path::Path| {
+        #[cfg(windows)]
+        {
+            if !can_launch_interactive_shell_explorer() {
+                return Ok(LogsOpenOutcome::FallbackCopyPath(target.to_path_buf()));
+            }
+            let explorer = cst_os::windows_directory()?.join("explorer.exe");
+            match std::process::Command::new(explorer).arg(target).spawn() {
+                Ok(_) => Ok(LogsOpenOutcome::OpenedExplorer(target.to_path_buf())),
+                Err(_) => Ok(LogsOpenOutcome::FallbackCopyPath(target.to_path_buf())),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(LogsOpenOutcome::FallbackCopyPath(target.to_path_buf()))
+        }
+    })
+}
+
+/// 5-Tab Settings View (`cst-pilot-desktop.pen` 「03 · 设置」 master `VPWAF`):
 /// Top full-width `44px` `xWJOf` subpage header + `816px` center column with `40px` tabbar (`2px` `$accent-solid` indicator at `bottom: -1px`).
 pub struct SettingsView {
     client: ClientHandle,
@@ -142,6 +217,9 @@ pub struct SettingsView {
     general_kbd_active: bool,
     general_last_pointer: Option<Point<Pixels>>,
     general_tracker: KbdDynamicBoundsTracker,
+    logs_fallback_path: Option<String>,
+    logs_opener: LogsDirectoryOpenerFn,
+    logs_layout_override: Option<cst_os::KitLayout>,
     shortcuts_focus: FocusHandle,
     shortcuts_kbd_active: bool,
     providers_tab: Entity<ProvidersTabView>,
@@ -151,6 +229,9 @@ pub struct SettingsView {
     optimistic_keyboard_style: Option<KeyboardFocusStyleDto>,
     keyboard_style_saving: bool,
     pending_keyboard_style: Option<KeyboardFocusStyleDto>,
+    optimistic_default_view: Option<DefaultViewDto>,
+    default_view_saving: bool,
+    pending_default_view: Option<DefaultViewDto>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -286,6 +367,9 @@ impl SettingsView {
             general_kbd_active: false,
             general_last_pointer: None,
             general_tracker: KbdDynamicBoundsTracker::new(),
+            logs_fallback_path: None,
+            logs_opener: default_logs_directory_opener(),
+            logs_layout_override: None,
             shortcuts_focus,
             shortcuts_kbd_active: false,
             providers_tab,
@@ -295,6 +379,9 @@ impl SettingsView {
             optimistic_keyboard_style: None,
             keyboard_style_saving: false,
             pending_keyboard_style: None,
+            optimistic_default_view: None,
+            default_view_saving: false,
+            pending_default_view: None,
             _subscriptions: subs,
         }
     }
@@ -420,8 +507,38 @@ impl SettingsView {
         }
     }
 
+    pub fn set_logs_opener(&mut self, opener: LogsDirectoryOpenerFn) {
+        self.logs_opener = opener;
+    }
+
+    pub fn set_logs_layout_override(&mut self, layout: cst_os::KitLayout) {
+        self.logs_layout_override = Some(layout);
+    }
+
+    pub fn logs_fallback_path(&self) -> Option<&str> {
+        self.logs_fallback_path.as_deref()
+    }
+
+    fn emit_desktop_setting_changed(&self, key: &str) {
+        if let Some(hub) = self.client.collection_hub() {
+            cst_collect::emit_collected!(
+                hub,
+                cst_collect::EventDomain::Desktop,
+                cst_collect::SeverityLevel::Info,
+                "desktop.settings_changed",
+                format!("桌面端偏好已更新：{key}") => |d| d.with_attributes(
+                    cst_collect::CollectedPayload::desktop(cst_collect::DesktopAttributes {
+                        setting_key: Some(key.to_owned()),
+                        ..Default::default()
+                    })
+                )
+            );
+        }
+    }
+
     fn select_theme(&mut self, theme: ThemeModeDto, cx: &mut Context<Self>) {
         self.optimistic_theme = Some(theme);
+        self.emit_desktop_setting_changed("theme");
         cx.emit(SettingsViewEvent::ThemeChanged(theme));
         cx.notify();
     }
@@ -434,6 +551,7 @@ impl SettingsView {
 
     fn save_keyboard_style(&mut self, style: KeyboardFocusStyleDto, cx: &mut Context<Self>) {
         self.optimistic_keyboard_style = Some(style);
+        self.emit_desktop_setting_changed("keyboardFocusStyle");
         cx.notify();
         if self.keyboard_style_saving {
             self.pending_keyboard_style = Some(style);
@@ -458,6 +576,41 @@ impl SettingsView {
                         cx.emit(SettingsViewEvent::ErrorMessage(err.to_string()));
                     } else if this.optimistic_keyboard_style == Some(style) {
                         this.optimistic_keyboard_style = None;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_default_view(&mut self, view: DefaultViewDto, cx: &mut Context<Self>) {
+        self.optimistic_default_view = Some(view);
+        self.emit_desktop_setting_changed("defaultView");
+        cx.notify();
+        if self.default_view_saving {
+            self.pending_default_view = Some(view);
+            return;
+        }
+        self.default_view_saving = true;
+        let client = self.client.clone();
+        cx.spawn(async move |weak, cx| {
+            let result = client
+                .patch_desktop_settings(DesktopSettingsPatchDto {
+                    default_view: Some(view),
+                    ..DesktopSettingsPatchDto::default()
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.default_view_saving = false;
+                if let Some(next) = this.pending_default_view.take() {
+                    this.save_default_view(next, cx);
+                } else {
+                    if let Err(err) = result {
+                        this.optimistic_default_view = None;
+                        cx.emit(SettingsViewEvent::ErrorMessage(err.to_string()));
+                    } else if this.optimistic_default_view == Some(view) {
+                        this.optimistic_default_view = None;
                     }
                 }
                 cx.notify();
@@ -757,6 +910,55 @@ impl SettingsView {
         .detach();
     }
 
+    pub fn open_logs_folder(&mut self, cx: &mut Context<Self>) {
+        let resolved_layout = self
+            .logs_layout_override
+            .clone()
+            .or_else(|| {
+                cx.try_global::<crate::DesktopRuntimeObservabilityGlobal>()
+                    .map(|g| g.layout.clone())
+            })
+            .or_else(|| cst_os::KitLayout::new(self.client.kit_root()).ok());
+        let Some(layout) = resolved_layout else {
+            cx.emit(SettingsViewEvent::ErrorMessage(
+                "日志目录路径无法解析。".to_owned(),
+            ));
+            return;
+        };
+        let target = match resolve_logs_open_target(&layout) {
+            Ok(p) => p,
+            Err(err) => {
+                cx.emit(SettingsViewEvent::ErrorMessage(err));
+                return;
+            }
+        };
+        match (self.logs_opener)(&target) {
+            Ok(LogsOpenOutcome::OpenedExplorer(_)) => {
+                if self.logs_fallback_path.take().is_some() {
+                    cx.notify();
+                }
+            }
+            Ok(LogsOpenOutcome::FallbackCopyPath(path)) => {
+                let path_str = path.to_string_lossy().into_owned();
+                self.logs_fallback_path = Some(path_str);
+                cx.emit(SettingsViewEvent::Notice(
+                    "当前环境不支持直接打开普通桌面文件夹，请按需复制下方日志目录路径。".to_owned(),
+                ));
+                cx.notify();
+            }
+            Err(err) => {
+                cx.emit(SettingsViewEvent::ErrorMessage(err));
+            }
+        }
+    }
+
+    fn copy_logs_fallback_path(&mut self, cx: &mut Context<Self>) {
+        if let Some(ref path_str) = self.logs_fallback_path {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(path_str.clone()));
+            cx.emit(SettingsViewEvent::Notice("已复制日志目录路径。".to_owned()));
+        }
+    }
+
     fn handle_general_key(
         &mut self,
         event: &KeyDownEvent,
@@ -772,20 +974,11 @@ impl SettingsView {
             .as_ref()
             .map(|u| u.status.phase)
             .unwrap_or(UpdatePhaseDto::Idle);
-        let manual_upgrade_required = phase == UpdatePhaseDto::Failed
-            && snap
-                .update_state
-                .as_ref()
-                .and_then(|u| u.status.error_kind.as_deref())
-                == Some("manual_upgrade_required");
-        let update_actionable = !matches!(
-            phase,
-            UpdatePhaseDto::Unavailable
-                | UpdatePhaseDto::Checking
-                | UpdatePhaseDto::Launching
-                | UpdatePhaseDto::ExitRequired
-        ) && !manual_upgrade_required;
-        let max_row = if update_actionable { 2 } else { 1 };
+        let update_actionable = is_update_row_actionable(snap.update_state.as_deref());
+        let rows = general_focusable_rows(update_actionable, self.logs_fallback_path.is_some());
+        let max_row = rows.len().saturating_sub(1);
+        self.general_row_idx = self.general_row_idx.min(max_row);
+        let current_row = rows[self.general_row_idx];
         let themes = [
             ThemeModeDto::System,
             ThemeModeDto::Light,
@@ -799,7 +992,7 @@ impl SettingsView {
                     self.general_row_idx = self.general_row_idx.saturating_sub(1);
                     self.general_kbd_active = true;
                     self.general_last_pointer = Some(window.mouse_position());
-                    self.scroll_general_row_into_view(&snap.desktop_settings, window);
+                    self.scroll_general_row_into_view(&rows, &snap.desktop_settings, window);
                 }
                 cx.stop_propagation();
                 cx.notify();
@@ -808,7 +1001,7 @@ impl SettingsView {
                 self.general_row_idx = (self.general_row_idx + 1).min(max_row);
                 self.general_kbd_active = true;
                 self.general_last_pointer = Some(window.mouse_position());
-                self.scroll_general_row_into_view(&snap.desktop_settings, window);
+                self.scroll_general_row_into_view(&rows, &snap.desktop_settings, window);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -824,7 +1017,7 @@ impl SettingsView {
                 self.general_row_idx = max_row;
                 self.general_kbd_active = true;
                 self.general_last_pointer = Some(window.mouse_position());
-                self.scroll_general_row_into_view(&snap.desktop_settings, window);
+                self.scroll_general_row_into_view(&rows, &snap.desktop_settings, window);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -832,8 +1025,8 @@ impl SettingsView {
                 let forward = event.keystroke.key.as_str() == "right";
                 self.general_kbd_active = true;
                 self.general_last_pointer = Some(window.mouse_position());
-                match self.general_row_idx {
-                    0 => {
+                match current_row {
+                    GeneralControlRow::Theme => {
                         let effective_theme =
                             self.optimistic_theme.unwrap_or(snap.desktop_settings.theme);
                         let cur = themes
@@ -849,7 +1042,7 @@ impl SettingsView {
                             self.select_theme(themes[next], cx);
                         }
                     }
-                    1 => {
+                    GeneralControlRow::KeyboardFocusStyle => {
                         let effective_style = self
                             .optimistic_keyboard_style
                             .unwrap_or(snap.desktop_settings.keyboard_focus_style);
@@ -862,7 +1055,22 @@ impl SettingsView {
                             self.save_keyboard_style(next, cx);
                         }
                     }
-                    _ => {}
+                    GeneralControlRow::DefaultView => {
+                        let effective_view = self
+                            .optimistic_default_view
+                            .unwrap_or(snap.desktop_settings.default_view);
+                        let next = if forward {
+                            DefaultViewDto::Tui
+                        } else {
+                            DefaultViewDto::Gui
+                        };
+                        if next != effective_view {
+                            self.save_default_view(next, cx);
+                        }
+                    }
+                    GeneralControlRow::RuntimeLogs
+                    | GeneralControlRow::CopyLogsPath
+                    | GeneralControlRow::SoftwareUpdate => {}
                 }
                 cx.stop_propagation();
                 cx.notify();
@@ -870,8 +1078,8 @@ impl SettingsView {
             "enter" | "space" if !event.is_held => {
                 self.general_kbd_active = true;
                 self.general_last_pointer = Some(window.mouse_position());
-                match self.general_row_idx {
-                    0 => {
+                match current_row {
+                    GeneralControlRow::Theme => {
                         let effective_theme =
                             self.optimistic_theme.unwrap_or(snap.desktop_settings.theme);
                         let cur = themes
@@ -881,7 +1089,7 @@ impl SettingsView {
                         let next = (cur + 1) % themes.len();
                         self.select_theme(themes[next], cx);
                     }
-                    1 => {
+                    GeneralControlRow::KeyboardFocusStyle => {
                         let effective_style = self
                             .optimistic_keyboard_style
                             .unwrap_or(snap.desktop_settings.keyboard_focus_style);
@@ -891,14 +1099,29 @@ impl SettingsView {
                         };
                         self.save_keyboard_style(next, cx);
                     }
-                    2 if update_actionable => {
+                    GeneralControlRow::DefaultView => {
+                        let effective_view = self
+                            .optimistic_default_view
+                            .unwrap_or(snap.desktop_settings.default_view);
+                        let next = match effective_view {
+                            DefaultViewDto::Gui => DefaultViewDto::Tui,
+                            DefaultViewDto::Tui => DefaultViewDto::Gui,
+                        };
+                        self.save_default_view(next, cx);
+                    }
+                    GeneralControlRow::RuntimeLogs => {
+                        self.open_logs_folder(cx);
+                    }
+                    GeneralControlRow::CopyLogsPath => {
+                        self.copy_logs_fallback_path(cx);
+                    }
+                    GeneralControlRow::SoftwareUpdate => {
                         if phase == UpdatePhaseDto::Preparing {
                             cx.emit(SettingsViewEvent::CancelUpdate);
                         } else {
                             self.trigger_update_check_or_open(cx);
                         }
                     }
-                    _ => {}
                 }
                 cx.stop_propagation();
                 cx.notify();
@@ -909,24 +1132,25 @@ impl SettingsView {
 
     fn scroll_general_row_into_view(
         &self,
+        rows: &[GeneralControlRow],
         desktop_settings: &cst_client::DesktopSettingsDto,
         window: &mut Window,
     ) {
-        let key = match self.general_row_idx {
-            0 => match self.optimistic_theme.unwrap_or(desktop_settings.theme) {
-                ThemeModeDto::System => "gen-theme-system",
-                ThemeModeDto::Light => "gen-theme-light",
-                ThemeModeDto::Dark => "gen-theme-dark",
-            },
-            1 => match self
-                .optimistic_keyboard_style
-                .unwrap_or(desktop_settings.keyboard_focus_style)
-            {
-                KeyboardFocusStyleDto::Brackets => "gen-kbd-brackets",
-                KeyboardFocusStyleDto::Rail => "gen-kbd-rail",
-            },
-            _ => "gen-update",
-        };
+        let mut effective = desktop_settings.clone();
+        if let Some(t) = self.optimistic_theme {
+            effective.theme = t;
+        }
+        if let Some(s) = self.optimistic_keyboard_style {
+            effective.keyboard_focus_style = s;
+        }
+        if let Some(v) = self.optimistic_default_view {
+            effective.default_view = v;
+        }
+        let target_row = rows
+            .get(self.general_row_idx)
+            .copied()
+            .unwrap_or(GeneralControlRow::Theme);
+        let (key, _) = general_row_track_key(target_row, &effective);
         scroll_dynamic_target_into_view(
             &self.body_scroll,
             &self.general_tracker,
@@ -967,12 +1191,20 @@ impl Render for SettingsView {
         {
             self.optimistic_keyboard_style = None;
         }
+        if !self.default_view_saving
+            && self.optimistic_default_view == Some(snap.desktop_settings.default_view)
+        {
+            self.optimistic_default_view = None;
+        }
         let mut effective_desktop_settings = snap.desktop_settings.clone();
         if let Some(theme) = self.optimistic_theme {
             effective_desktop_settings.theme = theme;
         }
         if let Some(style) = self.optimistic_keyboard_style {
             effective_desktop_settings.keyboard_focus_style = style;
+        }
+        if let Some(view) = self.optimistic_default_view {
+            effective_desktop_settings.default_view = view;
         }
         let kbd_style = effective_desktop_settings.keyboard_focus_style;
 
@@ -1113,22 +1345,35 @@ impl Render for SettingsView {
         let entity = cx.entity();
         let e_theme = entity.clone();
         let e_kbd_style = entity.clone();
+        let e_default_view = entity.clone();
+        let e_open_logs = entity.clone();
+        let e_copy_logs = entity.clone();
         let e_check = entity.clone();
         let e_cancel = entity.clone();
         let e_gen_key = entity.clone();
         let e_gen_move = entity.clone();
+        let clamped_general_row = {
+            let max_idx = general_focusable_rows(
+                is_update_row_actionable(snap.update_state.as_deref()),
+                self.logs_fallback_path.is_some(),
+            )
+            .len()
+            .saturating_sub(1);
+            self.general_row_idx.min(max_idx)
+        };
 
         let content_el = match self.category {
             SettingsCategory::General => render_general_tab(
                 &effective_desktop_settings,
                 &snap.version,
                 snap.update_state.as_deref(),
+                self.logs_fallback_path.as_deref(),
                 mono_family,
                 &palette,
                 GeneralTabKbdProps {
                     focus_handle: self.general_focus.clone(),
                     kbd_active: self.general_kbd_active && self.general_focus.is_focused(window),
-                    row_idx: self.general_row_idx,
+                    row_idx: clamped_general_row,
                     tracker: self.general_tracker.clone(),
                     on_key_down: Rc::new(move |ev, w, cx| {
                         e_gen_key.update(cx, |this, cx| this.handle_general_key(ev, w, cx));
@@ -1159,6 +1404,24 @@ impl Render for SettingsView {
                     e_kbd_style.update(cx, |this, cx| {
                         this.general_kbd_active = false;
                         this.save_keyboard_style(style, cx);
+                    });
+                }),
+                Rc::new(move |view: DefaultViewDto, _, cx| {
+                    e_default_view.update(cx, |this, cx| {
+                        this.general_kbd_active = false;
+                        this.save_default_view(view, cx);
+                    });
+                }),
+                Rc::new(move |_, cx| {
+                    e_open_logs.update(cx, |this, cx| {
+                        this.general_kbd_active = false;
+                        this.open_logs_folder(cx);
+                    });
+                }),
+                Rc::new(move |_, cx| {
+                    e_copy_logs.update(cx, |this, cx| {
+                        this.general_kbd_active = false;
+                        this.copy_logs_fallback_path(cx);
                     });
                 }),
                 Rc::new(move |_, cx| {

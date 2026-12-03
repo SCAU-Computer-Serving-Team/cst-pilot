@@ -1,19 +1,19 @@
 # 遥测系统架构
 
-本页说明 `crates/cst-kit/src/telemetry/` 发送端与双端 Go 接收端（`cst-pilot-server`）的内部组成，涵盖目录锁并发、草稿存活核验、队列确认与数据库存储结构。行为规则见 [SPEC.md](SPEC.md)，协议格式见 [API.md](API.md)。
+本页说明 `crates/cst-kit/src/telemetry/` 发送端与双端 Go 接收端（`cst-pilot-server`）的内部组成，涵盖目录锁并发、草稿存活核验、队列确认与数据库存储结构。上游信息收集架构见 [../collect/ARCHITECTURE.md](../collect/ARCHITECTURE.md)，行为规则见 [SPEC.md](SPEC.md)，协议格式见 [API.md](API.md)。
 
 ## 数据流与组成
 
 ```mermaid
 flowchart LR
-    subgraph Client["客户端宿主进程 (crates/cst-kit)"]
-        Events["会话事件与响应头钩子"] --> Collect["collect.rs 内存累加 + billing.rs 请求 ID"]
-        Collect --> Draft["draft.rs 原子恢复草稿 (绑定双命名管道)"]
-        Triggers["agent_settled / 查账更新 / 30s 调度 / 关闭 / 恢复"] --> Submit["submission.rs 冻结与递增 revision"]
+    subgraph Client["客户端宿主进程 (按 KitHost 实例显式持有)"]
+        Hooks["11 个会话与请求原钩子 (注入 Clock / 未截断错误)"] --> Collect["collect.rs 内存累加 + billing.rs CSTOA 请求 ID"]
+        Collect --> Draft["draft.rs 原子恢复草稿 (绑定进程级双命名管道 Owner)"]
+        Triggers["agent_settled / 查账更新 / 30s 指纹调度 / await 关闭 / 恢复"] --> Submit["submission.rs 事件线程冻结与递增 revision"]
         Submit <-->|"有界查账 <= 4.5s"| Bill["OA /api/agent/llm/billing"]
         Submit --> Q1["CSTOA 队列 pending-<hash1>.jsonl"]
         Submit --> Q2["Tim 队列 pending-<hash2>.jsonl"]
-        HB["heartbeat.rs 进程级在线状态"]
+        HB["heartbeat.rs 服务级在线状态"]
     end
 
     Q1 & HB -->|"HTTPS POST"| R1["CSTOA 接收端 (Go + SQLite)"]
@@ -22,11 +22,11 @@ flowchart LR
 
 ## 发送端模块划分
 
-`TelemetryService` 在同一工具包 `agent/home` 下共享后台 30 秒调度、恢复扫描与退出截止预算：
+`TelemetryService` 由 `KitHost`（或单会话 `Kit::create_session*`）显式持有，共享该服务实例内的后台 30 秒调度、恢复扫描与 5 秒退出等待预算：
 
 | 模块 | 职责 |
 |---|---|
-| `sdk.rs`、`service.rs` | 订阅公开会话事件（跨扩展重载保留当前统计实例），按规范化 home 共享调度器、后台恢复与 5 秒关闭预算 |
+| `sdk.rs`、`service.rs` | 绑定 11 个会话与请求钩子（跨扩展 `reload` 保留同一统计实例），与公共采集流并行共享 `cst-collect::normalize` 纯函数但独立维持自身 `Clock`、快照时序与可 `await` 的 `finalize` / `close_process` 控制面 |
 | `submission.rs` | 事件到达时冻结累计快照，串行写入恢复草稿与双端队列。账单回填生成新 `revision`，失败重试沿用已封存版本 |
 | `config.rs`、`identity.rs`、`environment.rs` | 解析静默开关、专用 CA 与币种配置，管理持久安装密钥与 Ed25519 签名，采集原生系统环境快照 |
 | `collect.rs`、`record.rs`、`billing.rs` | 内存指标累加、启用精确浮点往返的快照序列化，以及 4.5 秒总预算内的请求扣点汇总 |

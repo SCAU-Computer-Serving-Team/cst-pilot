@@ -128,6 +128,7 @@ pub struct UpdateService {
     auto_download_on_available: bool,
     state: Mutex<State>,
     listeners: Mutex<Vec<StatusListener>>,
+    handoff_log_context: Mutex<(Option<PathBuf>, Option<String>)>,
     operation: tokio::sync::Mutex<()>,
     sessions: Arc<Mutex<Vec<Weak<SessionRegistration>>>>,
     stop: CancellationToken,
@@ -201,6 +202,7 @@ impl UpdateService {
                 handoff_gate: None,
             }),
             listeners: Mutex::new(Vec::new()),
+            handoff_log_context: Mutex::new((None, None)),
             client,
             operation: tokio::sync::Mutex::new(()),
             sessions: root_state.update_sessions.clone(),
@@ -313,6 +315,12 @@ impl UpdateService {
             entry.ui.set_status("cst-update", Some(&status.message));
         }
         entry
+    }
+
+    pub fn set_handoff_log_context(&self, data_dir: Option<PathBuf>, log_filter: Option<String>) {
+        if let Ok(mut guard) = self.handoff_log_context.lock() {
+            *guard = (data_dir, log_filter);
+        }
     }
 
     pub async fn check(&self, cancel: CancellationToken) -> Result<UpdateStatus, String> {
@@ -801,8 +809,22 @@ impl UpdateService {
         self.publish(Phase::Launching, "正在启动独立更新器。");
         let root = self.root.clone();
         let launcher = self.launcher.clone();
+        let (handoff_data_dir, handoff_log_filter) = self
+            .handoff_log_context
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or((None, None));
         let prepared = tokio::task::spawn_blocking(move || {
-            let handoff = Handoff::prepare(&root, package, &key, parents, ui, &cancel)?;
+            let handoff = Handoff::prepare_with_context(
+                &root,
+                package,
+                &key,
+                parents,
+                ui,
+                handoff_data_dir,
+                handoff_log_filter,
+                &cancel,
+            )?;
             if cancel.is_cancelled() {
                 return Err("升级交接已取消。".to_owned());
             }

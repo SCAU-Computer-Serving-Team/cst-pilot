@@ -119,6 +119,45 @@ pub struct DesktopSettingsPatchDto {
     pub terminal: Option<Option<Value>>,
 }
 
+pub const MIN_TUI_FONT_SIZE: u16 = 12;
+pub const MAX_TUI_FONT_SIZE: u16 = 20;
+pub const DEFAULT_TUI_FONT_SIZE: u16 = 14;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TuiSettingsDto {
+    #[serde(default = "default_tui_theme")]
+    pub theme: ThemeModeDto,
+    #[serde(default = "default_tui_font_size")]
+    pub font_size: u16,
+}
+
+fn default_tui_theme() -> ThemeModeDto {
+    ThemeModeDto::System
+}
+
+fn default_tui_font_size() -> u16 {
+    DEFAULT_TUI_FONT_SIZE
+}
+
+impl Default for TuiSettingsDto {
+    fn default() -> Self {
+        Self {
+            theme: ThemeModeDto::System,
+            font_size: DEFAULT_TUI_FONT_SIZE,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TuiSettingsPatchDto {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<ThemeModeDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<u16>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSummary {
@@ -320,6 +359,8 @@ pub struct AppHealthDto {
     pub process_created: Option<u64>,
     #[serde(default)]
     pub kit_root: Option<String>,
+    #[serde(default)]
+    pub data_dir: Option<String>,
     #[serde(default)]
     pub version: Option<String>,
     #[serde(default)]
@@ -548,6 +589,9 @@ pub struct ClientSnapshot {
     pub account: Option<Arc<AccountStatusDto>>,
     pub desktop_settings: DesktopSettingsDto,
     pub desktop_settings_corrupt: bool,
+    pub(crate) tui_settings_op_revision: u64,
+    pub tui_settings: TuiSettingsDto,
+    pub tui_settings_corrupt: bool,
     pub update_state: Option<Arc<UpdateStateDto>>,
     pub last_oauth_event: Option<Arc<Value>>,
 }
@@ -569,6 +613,9 @@ impl Default for ClientSnapshot {
             account: None,
             desktop_settings: DesktopSettingsDto::default(),
             desktop_settings_corrupt: false,
+            tui_settings_op_revision: 0,
+            tui_settings: TuiSettingsDto::default(),
+            tui_settings_corrupt: false,
             update_state: None,
             last_oauth_event: None,
         }

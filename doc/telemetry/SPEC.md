@@ -1,24 +1,27 @@
 # 使用情况遥测规格
 
-`telemetry` 模块在宿主进程内采集会话级聚合统计，并将会话快照同时上传至 CSTOA 与 `timserver_1` 两个独立接收端。逐请求本地日志列入[功能迭代](../TASKS.md#功能迭代)。字段定义与隐私边界以 [../contract.md](../contract.md) 为准，内部架构见 [ARCHITECTURE.md](ARCHITECTURE.md)，协议与接口见 [API.md](API.md)，部署运维见 [OPERATIONS.md](OPERATIONS.md)。
+`telemetry` 模块在宿主进程内采集会话级聚合统计，并将会话快照同时上传至 CSTOA 与 `timserver_1` 两个独立接收端（本地运行日志由 [log](../log/SPEC.md) 消费上游 [collect](../collect/SPEC.md) 独立落盘）。字段定义与隐私边界以 [../contract.md](../contract.md) 为准，内部架构见 [ARCHITECTURE.md](ARCHITECTURE.md)，协议与接口见 [API.md](API.md)，部署运维见 [OPERATIONS.md](OPERATIONS.md)。
 
 ## 启停与运行条件
 
 | 条件 | 行为要求 |
 |---|---|
-| `telemetry.json` 中 `enabled=true` | 订阅会话事件累计指标。在回答结束、定时检查、正常关闭与启动恢复时持久化快照并入队上传 |
-| `enabled=false` | 保持静默：不订阅会话与请求事件，不探测系统环境，不读写本地遥测文件，也不发起任何网络请求 |
-| 存在有效 CSTOA OAuth 令牌 | 优先以 Bearer 令牌上传（`0.2` 同步附安装签名），服务端经 OA 内省填充上传者 `mid` 与 `deviceId` |
+| `telemetry.json` 中 `enabled=true` | 绑定当前宿主实例的 11 个会话与请求钩子累计会话指标。在回答结束、定时检查、正常关闭与启动恢复时持久化快照并入队上传 |
+| `enabled=false` | 远端遥测挂载后零开销静默：读取开关返回 `None` 后，不创建 `Owner` 管道、不探测或读取 `MachineGuid` 与 `identity.json`、不读写 `data/telemetry/`、不注册遥测回调、不发起任何遥测网络请求 |
+| 存在有效上传服务商 OAuth 令牌 | 按 `config.authProvider` 读取凭据，优先以 Bearer 令牌上传（`0.2` 同步附安装签名），服务端经 OA 内省填充上传者 `mid` 与 `deviceId` |
 | 未登录、令牌过期或被拒（401/403） | 自动回退本地安装密钥（Ed25519）签名上传。两端首次验签通过后永久绑定该 `installationId` 的公钥 |
 | 网络故障或接收端 429/5xx | 快照保留在各端独立持久队列中，后续定时检查、唤醒或重启后自动补发。过期纯心跳直接丢弃 |
 | 队列容量与单条体积 | 每端最多保留 200 条不同实例记录，超限时丢弃最旧记录。单条 JSON 超过 1 MiB 时不入队。单批发送上限为 900 KiB，队首超限记录隔离保存后移出队列 |
 
-## 多触发提交与心跳在线规则
+## 原有姿态保持与钩子对接规则
 
-1. **统一提交入口**：每个活跃会话实例独立累计指标，在每次模型请求收发与 `turn_end` 时实时更新本地恢复草稿。触发**回答结束（`agent_settled`）**、**异步账单确认更新扣点**、**30 秒定时检查检测到变化**、**实例正常关闭**或**启动恢复残留草稿**时，冻结当前统计并生成递增 `revision` 的 `0.2` 快照写入双端队列。
-2. **实例持续累计**：回答结束提交快照后，会话实例保持活跃，后续提问在同一 `recordId` 上继续累加并递增 `revision`。提问数、轮次数与请求尝试数全为 0 的空实例在关闭时不产生遥测记录。
-3. **进程级心跳与在线判定**：每个宿主进程维护单一 `runId` 与递增心跳序号 `sequence`，每 30 秒向两端发送在线状态（`idle` / `busy` / `closed`）。接收端按服务端接收时间判定，90 秒未收到有效更新标记为失联。失联或纯心跳不增加会话数、模型用量或活动时长，历史快照补发不恢复旧进程在线状态。
-4. **共享关闭预算与中断恢复**：进程正常退出时同一工具包目录共享 5 秒总截止预算，完成本地草稿封存、有界账单查询与最终快照入队，不阻塞等待远端网络上传。进程强杀、断电或拔盘留下的未关闭草稿在下次启动时按 `endReason="crash"`（截止时间取最后已保存活动时刻）恢复入队。关闭查账前中断的记录在恢复阶段补做有界查账，已封存记录保持原值。
+与 `collect` / `log` 并存期间，遥测保持既有输入钩子、注入时钟与输出快照字节级一致（不受 `CST_LOG` 或日志队列影响）：
+
+1. **检查点与结算触发链**：`on_before_provider_headers`、`on_after_provider_response` 与边界 `on_turn_end` 同步冻结状态并更新未封存恢复草稿（`checkpoint`，不入发送队列）；`turn_start` 用遥测注入 `Clock` 记录轮次起点以累计 `activeMs`；`agent_start` 置活跃心跳 `busy = true`；`agent_settled` 置 `busy = false`，先执行 `submit()` 入队，仅在任务成功后异步启动排他门闩保护的 `settle_billing()` 查询 CSTOA 账单（扣点更新后再次入队新 `revision`）。30 秒定时检查按指纹（排除 `revision`/`endedAt`/`durationMs`）判定实质变化后入队。
+2. **实例持续累计、重载复用与非空判定**：同一 `sessionId` 触发扩展 `reload` 时复用当前实例不切新 `recordId`；触发 `new`/`resume`/`fork` 时按对应原因定稿旧实例，其余异常切换按 `"crash"` 定稿。只要 `prompts > 0`、`turns > 0` 或存在至少一次针对 `"cstoa"` 的模型请求尝试（无论是否已确认扣点），即视为活跃实例；三者全空时关闭不产生记录。
+3. **受控时钟、后台单次环境准备与身份独占**：事件时刻、快照时间（秒级输出）与上传签名统一取 `TelemetryOptions` 注入的 `Clock`（调度与关闭预算取 `tokio::time::Instant`）。每个 `TelemetryService` 在后台准备阶段单次捕获 `EnvironmentSource` 与 `VERSION`（显式注入优先，缺失为空字符串），启动恢复直接沿用旧草稿保存的环境与版本。`identity.json` 与基于域分隔 JSON 字节的 `environmentId`（算法见 [../contract.md](../contract.md#客户端匿名标识)）由遥测内部独占。
+4. **控制面关闭屏障与非阻塞 `Drop`**：`SessionShutdown`、`KitSession::finalize_telemetry` 与 `KitHost::shutdown` 维持显式可 `await` 关闭定稿流程（同服务共享 5 秒等待与 4.5 秒查账预算，本地落盘任务可在调用方超时返回后继续完成）；宿主 `Drop` 仅在存在当前 Tokio 运行时时非阻塞安排 `finalize("crash")`，严禁 `block_on`。
+5. **错误原文契约与精确统计保真**：遥测直接读取原始未截断助手错误原文聚合前 10 组（遵循 [../contract.md](../contract.md#不采集清单) 唯一正文例外，禁止消费经日志 `8 KiB` 裁剪后的数据）；固定对服务商 `"cstoa"` 登记 `x-oneapi-request-id` 查账（不上传该请求号）；完整保留无响应 `Error` 计入 `networkErrors`、`incompleteUsageTurns` 判定、纯文本块 `resultBytes`、容量上限及 `float_roundtrip` 精确浮点往返。
 
 ## 统计口径与保留期
 

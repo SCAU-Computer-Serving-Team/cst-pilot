@@ -26,12 +26,7 @@ pub fn redact(text: &str) -> String {
 }
 pub fn validate(password: Zeroizing<String>) -> Result<Zeroizing<String>, String> {
     let trimmed = Zeroizing::new(password.trim().to_owned());
-    if trimmed.len() != 55
-        || trimmed.split('-').count() != 8
-        || trimmed
-            .split('-')
-            .any(|s| s.len() != 6 || !s.bytes().all(|c| c.is_ascii_digit()))
-    {
+    if !cst_os::bitlocker_password::is_recovery_password(trimmed.as_bytes()) {
         return Err("恢复密码必须为八组六位数字，用连字符分隔。".into());
     }
     Ok(trimmed)

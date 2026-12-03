@@ -353,7 +353,7 @@ pub async fn classify(
         let url = format!("{base}/systemone");
         let client = reqwest::Client::new();
 
-        let resp = send_with_retry(
+        let resp = super::scope_retry_slot(send_with_retry(
             &client,
             &url,
             headers,
@@ -362,7 +362,7 @@ pub async fn classify(
             options.and_then(|o| o.max_retries).unwrap_or(2),
             options.and_then(|o| o.max_retry_delay_ms),
             options.and_then(|o| o.cancel_token.as_ref()),
-        )
+        ))
         .await?;
 
         let body: Value =

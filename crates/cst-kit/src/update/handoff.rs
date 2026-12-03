@@ -51,6 +51,7 @@ pub fn health_check(root: &Path) -> Result<(), String> {
             "device.json",
             "desktop.json",
             "web.json",
+            "tui.json",
         ] {
             if let Some(bytes) = data_storage.read_limited(
                 &data_storage.root.join(&cfg_rel).join(name),

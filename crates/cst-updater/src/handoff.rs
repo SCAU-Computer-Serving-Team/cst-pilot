@@ -13,7 +13,7 @@ use crate::applier::{Applier, ApplyOutcome, Recovery, UpdateHost};
 use crate::io;
 use crate::layout;
 use crate::manifest::ReleaseKey;
-use crate::process::{self, NativeHost, ProcessIdentity, RestartUi};
+use crate::process::{self, ConfiguredNativeHost, ProcessIdentity, RestartUi};
 use crate::verify::VerifiedPackage;
 
 /// Owns the prepared package until the independent updater has been started successfully.
@@ -32,6 +32,20 @@ impl Handoff {
         key: &ReleaseKey,
         parents: Vec<ProcessIdentity>,
         ui: RestartUi,
+        cancel: &CancellationToken,
+    ) -> Result<Self, String> {
+        Self::prepare_with_context(root, package, key, parents, ui, None, None, cancel)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_with_context(
+        root: &Path,
+        package: VerifiedPackage,
+        key: &ReleaseKey,
+        parents: Vec<ProcessIdentity>,
+        ui: RestartUi,
+        data_dir: Option<PathBuf>,
+        log_filter: Option<String>,
         cancel: &CancellationToken,
     ) -> Result<Self, String> {
         let applier = Applier::new(root, key.clone())?;
@@ -69,12 +83,18 @@ impl Handoff {
         {
             return Err("目标版本未高于当前工具包版本。".into());
         }
+        let normalized_data_dir = data_dir.map(|d| cst_os::strip_windows_verbatim_prefix(&d));
+        let normalized_filter = log_filter
+            .map(|f| f.trim().to_owned())
+            .filter(|f| !f.is_empty());
         let request = HandoffRequest {
             v: 1,
             id: uuid::Uuid::new_v4().to_string(),
             stage,
             parents,
             ui,
+            data_dir: normalized_data_dir,
+            log_filter: normalized_filter,
         };
         let updater = storage
             .root
@@ -142,16 +162,21 @@ impl Handoff {
             .open_read(&self.updater)?
             .ok_or("独立更新器已消失。")?;
         io::same(&self.storage, &self.updater, Some(expected), &cancel)?;
-        let pid = process::launch(
-            &self.updater,
-            &[
-                "--root".into(),
-                self.storage.root.as_os_str().into(),
-                "--request".into(),
-                self.request.id.clone().into(),
-            ],
-            &self.storage.root,
-        )?;
+        let mut updater_args: Vec<std::ffi::OsString> = vec![
+            "--root".into(),
+            self.storage.root.as_os_str().into(),
+            "--request".into(),
+            self.request.id.clone().into(),
+        ];
+        if let Some(ref data_dir) = self.request.data_dir {
+            updater_args.push("--data-dir".into());
+            updater_args.push(data_dir.as_os_str().to_os_string());
+        }
+        if let Some(ref log_filter) = self.request.log_filter {
+            updater_args.push("--log-filter".into());
+            updater_args.push(log_filter.into());
+        }
+        let pid = process::launch(&self.updater, &updater_args, &self.storage.root)?;
         drop(image);
         self.package.stage.retain = true;
         self.launched = true;
@@ -219,6 +244,16 @@ fn copy_updater(
 
 /// Production updater entry. Trust comes exclusively from its compiled release key.
 pub fn run_request(root: &Path, id: &str, key: ReleaseKey) -> Result<ApplyOutcome, String> {
+    run_request_with_overrides(root, id, key, None, None)
+}
+
+pub fn run_request_with_overrides(
+    root: &Path,
+    id: &str,
+    key: ReleaseKey,
+    data_dir: Option<PathBuf>,
+    log_filter: Option<String>,
+) -> Result<ApplyOutcome, String> {
     if uuid::Uuid::parse_str(id)
         .map(|v| v.to_string())
         .ok()
@@ -264,7 +299,11 @@ pub fn run_request(root: &Path, id: &str, key: ReleaseKey) -> Result<ApplyOutcom
         &cancel,
     )?;
     process::wait_for_parents(&request.parents, Duration::from_secs(60), &cancel)?;
-    let host = NativeHost { ui: request.ui };
+    let host = ConfiguredNativeHost {
+        ui: request.ui,
+        data_dir: data_dir.or(request.data_dir),
+        log_filter: log_filter.or(request.log_filter),
+    };
     let outcome = match applier.recover()? {
         Recovery::CompletedCleanup => ApplyOutcome::Updated {
             restarted: host.restart(applier.root()).is_ok(),

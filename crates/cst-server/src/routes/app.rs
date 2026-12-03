@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::auth_guard::is_app_client_header;
 use crate::mode::{CallerIdentity, ModeRejection};
 use crate::routes::{ApiError, SseOrBytesBody, json_response, read_json_body, sse_response};
-use crate::settings::DesktopSettingsPatch;
+use crate::settings::{DesktopSettingsPatch, TuiSettingsPatch};
 use crate::state::ServerState;
 
 #[derive(Debug, Default, Deserialize)]
@@ -149,6 +149,21 @@ pub async fn handle_app_route(
         }
         let port = state.port();
         let (open_res, _ticket) = state.mode.open_web(port).await.map_err(ApiError::from)?;
+        cst_collect::emit_collected!(
+            state.host.collection_hub(),
+            cst_collect::EventDomain::Server,
+            cst_collect::SeverityLevel::Info,
+            "server.channel_mode_changed",
+            "操作通道切换至 web_active" => |d| d
+                .with_http_request_id(crate::routes::current_http_request_id())
+                .with_attributes(cst_collect::CollectedPayload::server(
+                    cst_collect::ServerAttributes {
+                        channel_mode: Some("web_active".to_owned()),
+                        active_app_connections: Some(state.mode.active_app_connections()),
+                        ..Default::default()
+                    },
+                ))
+        );
         state.pool.global_events.publish(
             "state",
             &json!({
@@ -171,6 +186,21 @@ pub async fn handle_app_route(
             .enter()
             .map_err(|msg| ApiError::from(ModeRejection::Updating(msg)))?;
         let _new_epoch = state.mode.close_web().await.map_err(ApiError::from)?;
+        cst_collect::emit_collected!(
+            state.host.collection_hub(),
+            cst_collect::EventDomain::Server,
+            cst_collect::SeverityLevel::Info,
+            "server.channel_mode_changed",
+            "操作通道切换至 app_active" => |d| d
+                .with_http_request_id(crate::routes::current_http_request_id())
+                .with_attributes(cst_collect::CollectedPayload::server(
+                    cst_collect::ServerAttributes {
+                        channel_mode: Some("app_active".to_owned()),
+                        active_app_connections: Some(state.mode.active_app_connections()),
+                        ..Default::default()
+                    },
+                ))
+        );
         state.pool.global_events.publish(
             "state",
             &json!({
@@ -224,6 +254,50 @@ pub async fn handle_app_route(
                 &json!({
                     "type": "settings_changed",
                     "scope": "desktop",
+                }),
+            );
+            return Ok(Some(json_response(
+                StatusCode::OK,
+                &serde_json::to_value(updated).unwrap_or(Value::Null),
+                method,
+            )));
+        }
+    }
+
+    if pathname == "/api/app/tui-settings" {
+        if *method == Method::GET {
+            let data = state.tui_settings.read().await.map_err(ApiError::from)?;
+            return Ok(Some(json_response(
+                StatusCode::OK,
+                &serde_json::to_value(data).unwrap_or(Value::Null),
+                method,
+            )));
+        }
+        if *method == Method::PATCH {
+            let _activity = state
+                .host
+                .kit()
+                .activity_gate()
+                .enter()
+                .map_err(|msg| ApiError::from(ModeRejection::Updating(msg)))?;
+            let body_val = read_json_body(raw_body, 64 * 1024)?;
+            let patch: TuiSettingsPatch = serde_json::from_value(body_val).map_err(|_| {
+                ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "请求的终端设置无效",
+                )
+            })?;
+            let updated = state
+                .tui_settings
+                .patch(patch)
+                .await
+                .map_err(ApiError::from)?;
+            state.pool.global_events.publish(
+                "state",
+                &json!({
+                    "type": "settings_changed",
+                    "scope": "tui",
                 }),
             );
             return Ok(Some(json_response(

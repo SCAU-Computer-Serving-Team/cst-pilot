@@ -27,7 +27,7 @@ use crate::runbook::{RunbookOpenerFn, default_runbook_opener};
 use crate::session::receipts::{ReceiptError, compute_request_signature};
 use crate::session::{DEFAULT_MAX_IDLE_SESSIONS, SessionPool};
 use crate::settings::{
-    DesktopSettingsStore, UiHintsStore, WebSearchSettingsStore, WebSettingsStore,
+    DesktopSettingsStore, TuiSettingsStore, UiHintsStore, WebSearchSettingsStore, WebSettingsStore,
 };
 
 pub const DEFAULT_SERVER_PORT: u16 = 52831;
@@ -46,6 +46,7 @@ pub struct ServerConfig {
     pub open_runbook: Option<RunbookOpenerFn>,
     pub export_renderer: Option<Arc<dyn ExportRenderer>>,
     pub open_export_directory: Option<ExportDirectoryOpenerFn>,
+    pub logger: Option<cst_log::LoggerHandle>,
 }
 
 impl ServerConfig {
@@ -63,6 +64,7 @@ impl ServerConfig {
             open_runbook: None,
             export_renderer: None,
             open_export_directory: None,
+            logger: None,
         }
     }
 }
@@ -85,12 +87,15 @@ pub struct ServerState {
     pub web_settings: WebSettingsStore,
     pub web_search_settings: WebSearchSettingsStore,
     pub desktop_settings: DesktopSettingsStore,
+    pub tui_settings: TuiSettingsStore,
     pub ui_hints: UiHintsStore,
     pub oauth_flows: OAuthFlowManager,
     pub file_cache: ProjectFileCache,
     pub exports: SessionExportStore,
     pub open_runbook: RunbookOpenerFn,
     pub open_export_directory: ExportDirectoryOpenerFn,
+    pub logger: Option<cst_log::LoggerHandle>,
+    pub web_log_rate: std::sync::Mutex<std::collections::HashMap<u64, (std::time::Instant, u32)>>,
     pub server_stop: CancellationToken,
     shutdown_mutex: AsyncMutex<bool>,
 }
@@ -136,6 +141,7 @@ impl ServerState {
         let web_settings = WebSettingsStore::new(&config_dir);
         let web_search_settings = WebSearchSettingsStore::new(&config_dir, host.auth().clone());
         let desktop_settings = DesktopSettingsStore::new(&config_dir);
+        let tui_settings = TuiSettingsStore::new(&config_dir);
         let ui_hints = UiHintsStore::new(&kit_root);
 
         let global_for_updates = pool.global_events.clone();
@@ -152,7 +158,21 @@ impl ServerState {
         let global_for_oauth = pool.global_events.clone();
         let invalid_for_oauth = pool.invalid_auth.clone();
         let host_for_oauth = host.clone();
+        let hub_for_oauth = host.collection_hub().clone();
         let oauth_flows = OAuthFlowManager::new(move |provider_id, view| {
+            cst_collect::emit_collected!(
+                &hub_for_oauth,
+                cst_collect::EventDomain::Lifecycle,
+                cst_collect::SeverityLevel::Info,
+                "auth.oauth_step",
+                format!("OAuth 授权状态变更：{provider_id} -> {}", view.state) => |d| d.with_attributes(
+                    cst_collect::CollectedPayload::lifecycle(cst_collect::LifecycleAttributes {
+                        provider: Some(provider_id.to_owned()),
+                        oauth_step: Some(view.state.clone()),
+                        ..Default::default()
+                    })
+                )
+            );
             let mut state_evt = serde_json::to_value(view).unwrap_or_else(|_| json!({}));
             if let Some(obj) = state_evt.as_object_mut() {
                 obj.insert("type".to_owned(), json!("oauth_state"));
@@ -212,7 +232,8 @@ impl ServerState {
             .expect("default export renderer")
         });
         let exports =
-            SessionExportStore::new(artifacts_root.clone(), metadata_dir, export_renderer);
+            SessionExportStore::new(artifacts_root.clone(), metadata_dir, export_renderer)
+                .with_collection_hub(host.collection_hub().clone());
 
         Arc::new(Self {
             host,
@@ -232,6 +253,7 @@ impl ServerState {
             web_settings,
             web_search_settings,
             desktop_settings,
+            tui_settings,
             ui_hints,
             oauth_flows,
             file_cache: ProjectFileCache::new(),
@@ -244,6 +266,8 @@ impl ServerState {
                 .open_export_directory
                 .clone()
                 .unwrap_or_else(default_export_directory_opener),
+            logger: config.logger.clone(),
+            web_log_rate: std::sync::Mutex::new(std::collections::HashMap::new()),
             server_stop: CancellationToken::new(),
             shutdown_mutex: AsyncMutex::new(false),
         })
@@ -428,6 +452,9 @@ impl ServerState {
         self.mode.begin_shutdown();
         if let Err(msg) = self.pool.shutdown().await {
             self.mode.cancel_shutdown();
+            if let Some(logger) = &self.logger {
+                logger.resume_accepting();
+            }
             return Err(ServiceError::new(
                 ServiceErrorKind::Conflict,
                 "conflict",

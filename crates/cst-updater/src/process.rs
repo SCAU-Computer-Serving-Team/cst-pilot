@@ -12,6 +12,12 @@ pub struct NativeHost {
     pub ui: RestartUi,
 }
 
+pub struct ConfiguredNativeHost {
+    pub ui: RestartUi,
+    pub data_dir: Option<std::path::PathBuf>,
+    pub log_filter: Option<String>,
+}
+
 impl UpdateHost for NativeHost {
     fn health_check(&self, root: &Path, cancel: &CancellationToken) -> Result<(), String> {
         let expected_version = crate::layout::read_version(root)?;
@@ -37,6 +43,27 @@ impl UpdateHost for NativeHost {
             root,
         )
         .map(|_| ())
+    }
+}
+
+impl UpdateHost for ConfiguredNativeHost {
+    fn health_check(&self, root: &Path, cancel: &CancellationToken) -> Result<(), String> {
+        NativeHost { ui: self.ui }.health_check(root, cancel)
+    }
+
+    fn restart(&self, root: &Path) -> Result<(), String> {
+        let mut args: Vec<OsString> = vec!["--ui".into(), self.ui.argument().into()];
+        if let Some(ref data_dir) = self.data_dir {
+            args.push("--data-dir".into());
+            args.push(data_dir.as_os_str().to_os_string());
+        }
+        if let Some(ref log_filter) = self.log_filter
+            && !log_filter.trim().is_empty()
+        {
+            args.push("--log-filter".into());
+            args.push(log_filter.into());
+        }
+        launch(&root.join("cst-pilot.exe"), &args, root).map(|_| ())
     }
 }
 

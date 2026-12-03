@@ -128,6 +128,20 @@ pub const SLASH_CATALOG: &[SlashEntrySpec] = &[
         nav_target: None,
     },
     SlashEntrySpec {
+        command: "/skill:files",
+        short_label: "files",
+        description: "查找文件和检索正文",
+        is_skill_or_token: true,
+        nav_target: None,
+    },
+    SlashEntrySpec {
+        command: "/skill:web-search",
+        short_label: "web-search",
+        description: "联网检索错误码与技术资料",
+        is_skill_or_token: true,
+        nav_target: None,
+    },
+    SlashEntrySpec {
         command: "/skill:runbook",
         short_label: "runbook",
         description: "生成可审阅的手动修复命令清单",
@@ -560,6 +574,29 @@ impl ComposerView {
         }
     }
 
+    pub fn persist_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_ime_composing(window, cx) {
+            window.cancel_ime_composition();
+        }
+        let textarea = self.textarea.read(cx);
+        let cursor = projected_draft_offset(&textarea.content(), textarea.cursor());
+        let key = self.draft_key.clone();
+        if let Some(rev) = self.client.with_workspace_mut(|ws| {
+            if ws.active_draft_key() != key
+                || ws.draft_edit_revision(&key) != self.last_synced_edit_rev
+                || ws
+                    .draft(&key)
+                    .is_none_or(|d| d.cursor_char_offset == cursor)
+            {
+                return None;
+            }
+            ws.draft_mut(key.clone()).cursor_char_offset = cursor;
+            Some(ws.draft_edit_revision(&key))
+        }) {
+            self.last_synced_edit_rev = rev;
+        }
+    }
+
     fn pull_from_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (draft, rev) = self.client.with_workspace(|ws| {
             (
@@ -569,6 +606,18 @@ impl ComposerView {
         });
         self.last_synced_edit_rev = rev;
         let content = build_input_content_from_draft(&draft);
+        let full = content.text();
+        let prefix = full.len().saturating_sub(draft.text.len());
+        let body_byte = draft
+            .text
+            .char_indices()
+            .nth(draft.cursor_char_offset)
+            .map_or(draft.text.len(), |(byte, _)| byte);
+        let before = &full.as_ref()[..prefix + body_byte];
+        let target = gpui_kit::base::input::Position::new(
+            before.bytes().filter(|byte| *byte == b'\n').count() as u32,
+            before.rsplit('\n').next().unwrap_or("").chars().count() as u32,
+        );
         let had_ime_mark = self.is_ime_composing(window, cx);
         if self.textarea.read(cx).content() != content || had_ime_mark {
             self.clear_completion();
@@ -581,12 +630,22 @@ impl ComposerView {
                 st.set_value(content, window, cx);
             });
         }
+        if self.textarea.read(cx).cursor_position() != target {
+            let prior = window.focused(cx);
+            self.textarea
+                .update(cx, |st, cx| st.set_cursor_position(target, window, cx));
+            if let Some(prior) = prior {
+                prior.focus(window, cx);
+            } else {
+                window.blur(cx);
+            }
+        }
     }
 
     fn push_to_workspace(&mut self, cx: &mut Context<Self>) {
         let content = self.textarea.read(cx).content();
         let (plain_text, draft_tokens) = extract_draft_text_and_tokens(&content);
-        let cursor_chars = plain_text.chars().count();
+        let cursor_chars = projected_draft_offset(&content, self.textarea.read(cx).cursor());
         let key = self.draft_key.clone();
         let new_rev = self.client.with_workspace_mut(|ws| {
             let d = ws.draft_mut(key.clone());
@@ -1189,14 +1248,24 @@ impl ComposerView {
             let client = self.client.clone();
             let key = self.draft_key.clone();
             cx.spawn(async move |weak, cx| {
-                let res = cx
+                let (res, attempted_bytes) = cx
                     .background_executor()
                     .spawn(async move {
-                        let bytes = read_attachment_file(&path)?;
+                        let bytes = match read_attachment_file(&path) {
+                            Ok(b) => b,
+                            Err(e) => return (Err(e), None),
+                        };
+                        let len = bytes.len();
                         let fname = path.file_name().and_then(|s| s.to_str()).map(str::to_owned);
                         let pool = client.with_workspace(|ws| ws.image_pool().clone());
-                        let handle = pool.admit_image(bytes, fname)?;
-                        client.with_workspace_mut(|ws| ws.draft_mut(key).attach_image(handle))
+                        let handle = match pool.admit_image(bytes, fname) {
+                            Ok(h) => h,
+                            Err(e) => return (Err(e), Some(len)),
+                        };
+                        (
+                            client.with_workspace_mut(|ws| ws.draft_mut(key).attach_image(handle)),
+                            Some(len),
+                        )
                     })
                     .await;
                 let _ = weak.update(cx, |this, cx| {
@@ -1204,7 +1273,23 @@ impl ComposerView {
                         .client
                         .with_workspace(|ws| ws.draft_edit_revision(&this.draft_key));
                     if let Err(err) = res {
-                        cx.emit(ComposerHostEvent::ErrorMessage(err.to_string()));
+                        let msg = err.to_string();
+                        if let Some(hub) = this.client.collection_hub() {
+                            cst_collect::emit_collected!(
+                                hub,
+                                cst_collect::EventDomain::Desktop,
+                                cst_collect::SeverityLevel::Warn,
+                                "desktop.attachment_rejected",
+                                "桌面端图片附件校验未通过" => |d| d.with_attributes(
+                                    cst_collect::CollectedPayload::desktop(cst_collect::DesktopAttributes {
+                                        reject_reason: Some(msg.clone()),
+                                        attachment_bytes: attempted_bytes.map(|n| n as u64),
+                                        ..Default::default()
+                                    })
+                                )
+                            );
+                        }
+                        cx.emit(ComposerHostEvent::ErrorMessage(msg));
                     }
                     cx.notify();
                 });
@@ -3239,6 +3324,25 @@ fn build_input_content_from_draft(draft: &ComposerDraft) -> InputContent {
     content
 }
 
+fn projected_draft_offset(content: &InputContent, cursor: usize) -> usize {
+    let full = content.text();
+    let raw: &str = full.as_ref();
+    let cursor = cursor.min(raw.len());
+    let hidden: usize = content
+        .tokens()
+        .iter()
+        .filter(|span| !span.token().id().starts_with("file:"))
+        .map(|span| {
+            let range = span.range();
+            let end = range.end + usize::from(raw.as_bytes().get(range.end) == Some(&b' '));
+            raw[range.start.min(cursor)..end.min(cursor)]
+                .chars()
+                .count()
+        })
+        .sum();
+    raw[..cursor].chars().count().saturating_sub(hidden)
+}
+
 fn extract_draft_text_and_tokens(content: &InputContent) -> (String, Vec<DraftToken>) {
     let raw = content.text().as_ref();
     let spans = content.tokens();
@@ -3258,19 +3362,20 @@ fn extract_draft_text_and_tokens(content: &InputContent) -> (String, Vec<DraftTo
         let ui_tok = span.token();
         let id_str = ui_tok.id().as_ref();
         if let Some(file_path) = id_str.strip_prefix("file:") {
-            tokens.push(DraftToken::FileRef {
-                path: file_path.to_owned(),
-                display_name: ui_tok.label().to_string(),
-            });
+            // Keep `@path` inline in `draft.text` so GUI <-> TUI switches and `OutboxItem::from_draft`
+            // preserve file references verbatim without dropping them.
+            plain.push('@');
+            plain.push_str(file_path);
+            cursor = r.end.min(raw.len());
         } else {
             tokens.push(DraftToken::Command {
                 raw: ui_tok.text().to_string(),
                 name: id_str.to_owned(),
             });
-        }
-        cursor = r.end.min(raw.len());
-        if raw[cursor..].starts_with(' ') {
-            cursor += 1;
+            cursor = r.end.min(raw.len());
+            if raw[cursor..].starts_with(' ') {
+                cursor += 1;
+            }
         }
     }
     if cursor < raw.len() {

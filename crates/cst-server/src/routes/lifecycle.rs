@@ -32,6 +32,7 @@ pub async fn handle_lifecycle_route(
                 "pid": std::process::id(),
                 "processCreated": state.process_created(),
                 "kitRoot": state.kit_root().to_string_lossy(),
+                "dataDir": state.host.kit().layout().display_data_dir().to_string_lossy(),
                 "version": state.kit_version(),
                 "elevated": state.is_elevated(),
             }),
