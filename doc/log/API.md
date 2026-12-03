@@ -99,7 +99,7 @@ impl LoggerHandle {
 
 ## AI 筛选约定
 
-由于 JSON 对象字段顺序不做跨版本承诺，多条件组合查询统一采用结构化解析或独立单字段预筛（完整模板见 [.agents/skills/cst-logs/SKILL.md](../../.agents/skills/cst-logs/SKILL.md)）：
+由于 JSON 对象字段顺序不做跨版本承诺，多条件组合查询统一采用结构化解析或独立单字段预筛：
 
 | 排查目标 | `ffgrep` 预筛路径 | 单条件正则 `pattern` |
 |---|---|---|
