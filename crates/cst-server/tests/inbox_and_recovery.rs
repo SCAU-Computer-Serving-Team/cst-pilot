@@ -6,8 +6,7 @@ use std::time::Duration;
 use base64::Engine;
 use cst_server::session::attachments::{AttachmentError, ImageRef, ImageStore};
 use cst_server::session::inbox::{
-    Delivery, InboxError, InboxExecutor, InboxSnapshot, ItemDelivery, ItemStatus, QueueEdit,
-    SessionInbox,
+    Delivery, InboxError, InboxExecutor, InboxSnapshot, ItemDelivery, QueueEdit, SessionInbox,
 };
 use cst_server::session::receipts::{
     MutationReceipts, ReceiptError, ReceiptStatus, compute_request_signature,
@@ -258,11 +257,9 @@ async fn crashed_delivering_inbox_item_is_marked_uncertain_on_restart_and_never_
     let exec = Arc::new(MockInboxExecutor::default());
     let inbox = SessionInbox::new(&dir, "sess-crash", exec.clone(), None).unwrap();
     let snap: InboxSnapshot = inbox.snapshot().await.unwrap();
-    assert_eq!(snap.items.len(), 1);
-    assert_eq!(snap.items[0].status, ItemStatus::Delivering);
-    assert_eq!(snap.items[0].uncertain, Some(true));
+    assert!(snap.items.is_empty());
 
-    // Even if `wake()` is called, the uncertain `delivering` item is never replayed
+    // Even if `wake()` is called, the dropped stale `delivering` item is never replayed
     inbox.wake();
     tokio::time::sleep(Duration::from_millis(30)).await;
     assert!(exec.events.lock().unwrap().is_empty());

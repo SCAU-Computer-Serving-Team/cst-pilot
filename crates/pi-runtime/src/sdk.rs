@@ -11,7 +11,7 @@ use pi_session::{
     ExtensionFlagValue, ExtensionMode, ExtensionRunner, ExtensionUiContext,
     ResolvedPhysicalRequest, SessionEntry, SessionLifecycleEvent, SessionManager,
     SessionReloadOutcome, SkillPromptEntry, ToolDefinition, format_no_models_available_message,
-    get_branch_selection, is_unconfigured_model,
+    get_branch_selection_refs, is_unconfigured_model,
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -487,20 +487,45 @@ pub async fn create_agent_session(
     let session_runner = session_resources.extensions.runner.clone();
     model_runtime.bind_extension_runner(&session_runner);
 
-    // Check if session has existing data to restore
-    let existing_context = session_manager.build_session_context();
-    let branch_entries = session_manager.get_branch(None);
-    let has_existing_session = !existing_context.messages.is_empty();
-    let has_thinking_entry = branch_entries
-        .iter()
-        .any(|e| matches!(e, SessionEntry::ThinkingLevelChange(_)));
+    // Inspect existing session state without cloning the entire transcript or branch.
+    let (has_existing_session, has_thinking_entry, existing_thinking_level, session_model_sel) =
+        session_manager.with_branch_refs(None, |branch_refs| {
+            let mut has_context_edit = false;
+            let mut has_message_entry = false;
+            let mut last_thinking: Option<&str> = None;
+            for entry in branch_refs {
+                match entry {
+                    SessionEntry::ContextEdit(_) => has_context_edit = true,
+                    SessionEntry::Message(_)
+                    | SessionEntry::CustomMessage(_)
+                    | SessionEntry::Compaction(_) => has_message_entry = true,
+                    SessionEntry::BranchSummary(bs) if !bs.summary.is_empty() => {
+                        has_message_entry = true;
+                    }
+                    SessionEntry::ThinkingLevelChange(tl) => {
+                        last_thinking = Some(tl.thinking_level.as_str());
+                    }
+                    _ => {}
+                }
+            }
+            let has_existing = if has_context_edit {
+                !session_manager.build_session_context().messages.is_empty()
+            } else {
+                has_message_entry
+            };
+            let sel = get_branch_selection_refs(branch_refs, |prov, mid| {
+                model_runtime.get_model(prov, mid)
+            });
+            (
+                has_existing,
+                last_thinking.is_some(),
+                last_thinking.unwrap_or("off").to_owned(),
+                sel,
+            )
+        });
 
     let mut model = options.model;
     let mut model_fallback_message: Option<String> = None;
-
-    let session_model_sel = get_branch_selection(&branch_entries, |prov, mid| {
-        model_runtime.get_model(prov, mid)
-    });
 
     if model.is_none()
         && has_existing_session
@@ -554,7 +579,7 @@ pub async fn create_agent_session(
     let mut thinking_level = options.thinking_level;
     if thinking_level.is_none() && has_existing_session {
         thinking_level = if has_thinking_entry {
-            pi_session::parse_model_thinking_level(&existing_context.thinking_level)
+            pi_session::parse_model_thinking_level(&existing_thinking_level)
         } else {
             Some(
                 settings_manager

@@ -8,10 +8,10 @@
 
 | 项目 | 规则 |
 |---|---|
-| 上游来源 | Adobe Source Han Sans 固定提交 `a4f7cf94edfb9d7ffbdfc4841de276358bd7e0f2` 的 `Variable/OTF/Subset/SourceHanSansCN-VF.otf` 及许可证，逐文件校验 SHA-256 |
-| 字符集与字重 | 保留原版全部 30,926 个 Unicode 码位与 `wght 250–900` 连续字重轴，覆盖常用与生僻汉字、简繁字符及中西文符号 |
-| 双端共享托管 | 统一落盘至 `assets/fonts/`（ZIP 压缩后约 `8.6 MB`）。GPUI 桌面端直接加载该文件，`cst-server` 将 `/fonts/*` 映射至 `assets/fonts/*` 供本机浏览器读取，`agent/home/extensions/web/static/` 不重复存放字体副本 |
-| 导出与回退 | PNG 导出由本机浏览器加载内置可变字体渲染截图；离线 HTML 导出仅内嵌轻量等宽字体 `JetBrains Mono`，正文字体回退本机字体栈。罕见扩展字符与彩色 Emoji 交由系统回退链渲染 |
+| 上游来源 | Adobe Source Han Sans 固定提交 `a4f7cf94edfb9d7ffbdfc4841de276358bd7e0f2` 的 `Variable/OTF/Subset/SourceHanSansCN-VF.otf`，以及 Nerd Fonts `v3.5.1`（固定提交 `b894ea7803af6aade63d60a4381e006098ec9c4d`）的 `JetBrainsMonoNLNerdFontMono-{Regular,Medium}.ttf` 及 OFL 许可证，逐文件校验 SHA-256 |
+| 字符集与字重 | 思源黑体保留原版全部 30,926 个 Unicode 码位与 `wght 250–900` 连续字重轴；`JetBrainsMonoNL Nerd Font Mono` 保留 12,226 个字形（原生无连字 + 单列等宽 Nerd Font 图标集 + `400/500` 字重） |
+| 双端共享托管 | 统一落盘至 `assets/fonts/`（共 5 份文件，未压缩约 `20.6 MB`，ZIP 压缩后约 `10.4 MB`）。GPUI 桌面端直接加载该目录，`cst-server` 将 `/fonts/*` 映射至 `assets/fonts/*` 供本机浏览器读取，`agent/home/extensions/web/static/` 不重复存放字体副本 |
+| 导出与回退 | PNG 导出由本机浏览器加载内置字体渲染截图；离线 HTML 导出内嵌 `JetBrainsMonoNL Nerd Font Mono` 等宽字体，正文字体回退本机字体栈。罕见扩展字符与彩色 Emoji 交由系统回退链渲染 |
 
 ## Rust 升级包准备
 

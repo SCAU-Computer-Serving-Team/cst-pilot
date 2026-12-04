@@ -20,9 +20,9 @@ pub mod tool_presenter;
 pub mod workspace;
 
 pub use bootstrap::{
-    BootstrapOptions, DesktopInstanceGuard, DesktopInstanceOutcome, VerifiedServerEndpoint,
-    acquire_or_activate_desktop_instance, ensure_server_running,
-    recover_pending_update_transaction,
+    BootstrapOptions, DesktopInstanceGuard, DesktopInstanceOutcome, PendingServerLaunch,
+    ServerLaunchOutcome, VerifiedServerEndpoint, acquire_or_activate_desktop_instance,
+    ensure_server_running, probe_or_spawn_server, recover_pending_update_transaction,
 };
 pub use cst_search::{
     ContentSearchBestHitDto, ContentSearchMatchDto, MatchSpan, SearchContentKind,
@@ -33,7 +33,7 @@ pub use http::AppHttpClient;
 pub use outbox::{ExitCheckReport, OutboxItem, OutboxItemState, SessionOutbox, WebSwitchCheck};
 pub use runtime::{
     ClientBootstrapResult, ClientHandle, ClientRuntimeOptions, CstClient, OpReceipt,
-    ReconcileReport, SendSubmissionOutcome,
+    PendingClientBootstrap, PreparedBootstrap, ReconcileReport, SendSubmissionOutcome,
 };
 pub use session_store::{FinishLoadingOutcome, SessionStore, SessionViewSnapshot};
 pub use state::{

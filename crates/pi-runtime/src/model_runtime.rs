@@ -324,6 +324,9 @@ impl ModelRuntime {
             prev.set_on_catalog_changed(None);
             prev.detach_models();
         }
+        // Bind models before attaching the catalog-changed listener so bind_models does not
+        // trigger a duplicate refresh_snapshot_sync() right before the explicit refresh below.
+        runner.bind_models(self.models.clone());
         // The observer uses snapshot inputs only; retaining bound_runner here would
         // create a runner -> observer -> runtime -> runner ownership cycle.
         let rt = Self {
@@ -334,7 +337,6 @@ impl ModelRuntime {
             rt.refresh_generation.fetch_add(1, Ordering::SeqCst);
             rt.refresh_snapshot_sync();
         })));
-        runner.bind_models(self.models.clone());
         *self.bound_runner.write().expect("runner lock") = Some(runner.clone());
         self.refresh_snapshot_sync();
     }
@@ -450,15 +452,24 @@ impl ModelRuntime {
         let mut available_keys = BTreeSet::new();
 
         let provider_ids = self.models.get_providers();
+        let pid_refs: Vec<&str> = provider_ids.iter().map(|p| p.id()).collect();
+        let mut inspections = self.credentials.inspect_all(&pid_refs);
+        let mut models_by_provider: BTreeMap<&str, Vec<Model>> = BTreeMap::new();
+        for model in &all {
+            models_by_provider
+                .entry(model.provider.as_str())
+                .or_default()
+                .push(model.clone());
+        }
+        let empty_models: Vec<Model> = Vec::new();
         for provider in &provider_ids {
             let pid = provider.id();
-            let provider_models: Vec<Model> =
-                all.iter().filter(|m| m.provider == pid).cloned().collect();
+            let provider_models = models_by_provider.get(pid).unwrap_or(&empty_models);
             let mut is_configured = false;
             let mut source: Option<String> = None;
             let mut auth_type = AuthType::ApiKey;
 
-            let inspection = self.credentials.inspect(pid);
+            let inspection = inspections.remove(pid);
             let is_runtime_key = self.credentials.has_runtime_api_key(pid);
             if inspection.is_some() && !is_runtime_key {
                 stored_providers.insert(pid.to_owned());
@@ -525,7 +536,7 @@ impl ModelRuntime {
 
             if is_configured
                 && auth_type == AuthType::ApiKey
-                && !has_required_cloudflare_ids(pid, &provider_models, stored_env)
+                && !has_required_cloudflare_ids(pid, provider_models, stored_env)
             {
                 is_configured = false;
                 source = None;
@@ -534,10 +545,9 @@ impl ModelRuntime {
             if is_configured {
                 configured_providers.insert(pid.to_owned());
                 auth_map.insert(pid.to_owned(), AuthCheck { source, auth_type });
-                for model in provider.filter_chat_models(
-                    &provider_models,
-                    inspection.as_ref().map(|s| &s.credential),
-                ) {
+                for model in provider
+                    .filter_chat_models(provider_models, inspection.as_ref().map(|s| &s.credential))
+                {
                     available_keys.insert((model.provider, model.id));
                 }
             }

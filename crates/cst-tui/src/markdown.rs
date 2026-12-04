@@ -5,6 +5,7 @@ use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::UnicodeWidthStr;
 
+use crate::branding::truncate_to_width_ellipsis;
 use crate::theme::{Rgb, TuiPalette};
 
 #[derive(Debug, Clone)]
@@ -14,12 +15,14 @@ pub struct CopySlice {
     pub soft_continuation: bool,
 }
 
-/// Output line from Markdown layout, optionally carrying a `[Copy]` tag target for fenced code blocks.
+/// Output line from Markdown layout, carrying optional `[Copy]` hit bounds and visual row hints.
 #[derive(Debug, Clone)]
 pub struct MarkdownRenderedLine {
     pub line: Line<'static>,
     pub copy_tag: Option<(u16, u16, String)>,
     pub copy_slice: Option<CopySlice>,
+    pub heading_level: Option<u8>,
+    pub quote_rail_col: Option<u16>,
 }
 
 impl MarkdownRenderedLine {
@@ -28,6 +31,8 @@ impl MarkdownRenderedLine {
             line,
             copy_tag: None,
             copy_slice: None,
+            heading_level: None,
+            quote_rail_col: None,
         }
     }
 
@@ -36,12 +41,13 @@ impl MarkdownRenderedLine {
             line,
             copy_tag: None,
             copy_slice: Some(copy_slice),
+            heading_level: None,
+            quote_rail_col: None,
         }
     }
 }
 
-/// Renders GFM Markdown into wrapped Ratatui lines using the workspace `markdown = "1.0.0"` AST.
-/// Follows `DESIGN.md`: restrained 3-color code highlighting and borderless-column horizontal tables.
+/// Renders GFM Markdown into wrapped Ratatui lines aligned with `pi-tui` aesthetics and CJK rules.
 pub fn render_markdown_lines(
     source: &str,
     max_width: usize,
@@ -89,28 +95,25 @@ fn render_block(
     match node {
         Node::Heading(h) => {
             let mut spans = Vec::new();
-            let hashes = "#".repeat(h.depth as usize);
-            let h_style = if h.depth <= 5 {
-                Style::default()
+            let h_style = match h.depth {
+                1..=5 => Style::default()
                     .fg(palette.accent_ink.to_ratatui())
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
+                    .add_modifier(Modifier::BOLD),
+                _ => Style::default()
                     .fg(palette.text_secondary.to_ratatui())
-                    .add_modifier(Modifier::BOLD)
+                    .add_modifier(Modifier::BOLD),
             };
-            spans.push(Span::styled(format!("{hashes} "), h_style));
             collect_inline(&h.children, h_style, palette, &mut spans);
-            out.extend(
-                wrap_mapped(&spans, avail, &prefix, &prefix)
-                    .into_iter()
-                    .map(|(line, copy)| MarkdownRenderedLine::mapped(line, copy)),
-            );
-            if h.depth == 1 {
-                out.push(MarkdownRenderedLine::plain(Line::from(Span::styled(
-                    format!("{prefix}{}", "─".repeat(avail)),
-                    Style::default().fg(palette.border_subtle.to_ratatui()),
-                ))));
+            let wrap_avail = match h.depth {
+                1 => ((avail * 2) / 3).max(8),
+                2 => ((avail * 4) / 5).max(8),
+                3 => ((avail * 8) / 9).max(8),
+                _ => avail,
+            };
+            for (line, copy) in wrap_mapped(&spans, wrap_avail, &prefix, &prefix) {
+                let mut ml = MarkdownRenderedLine::mapped(line, copy);
+                ml.heading_level = Some(h.depth.clamp(1, 6));
+                out.push(ml);
             }
         }
         Node::Paragraph(p) => {
@@ -124,7 +127,6 @@ fn render_block(
             );
         }
         Node::Blockquote(bq) => {
-            let bar_style = Style::default().fg(palette.border_strong.to_ratatui());
             let mut inner = Vec::new();
             for (i, ch) in bq.children.iter().enumerate() {
                 if i > 0 {
@@ -132,10 +134,14 @@ fn render_block(
                 }
                 render_block(ch, avail.saturating_sub(2).max(8), 0, palette, &mut inner);
             }
+            let rail_col = indent as u16;
             for item in inner {
-                let mut spans = vec![Span::styled(format!("{prefix}│ "), bar_style)];
+                let mut spans = vec![Span::raw(format!("{prefix}  "))];
                 for s in item.line.spans {
-                    let st = s.style.fg(palette.text_secondary.to_ratatui());
+                    let st = s
+                        .style
+                        .fg(palette.text_secondary.to_ratatui())
+                        .add_modifier(Modifier::ITALIC);
                     spans.push(Span::styled(s.content, st));
                 }
                 let copy_slice = item.copy_slice.map(|mut copy| {
@@ -146,6 +152,8 @@ fn render_block(
                     line: Line::from(spans),
                     copy_tag: None,
                     copy_slice,
+                    heading_level: None,
+                    quote_rail_col: Some(rail_col),
                 });
             }
         }
@@ -153,20 +161,20 @@ fn render_block(
             let start = list.start.unwrap_or(1);
             for (idx, item) in list.children.iter().enumerate() {
                 if let Node::ListItem(li) = item {
-                    let marker = if let Some(checked) = li.checked {
+                    let (marker, marker_fg) = if let Some(checked) = li.checked {
                         if checked {
-                            "[x] ".to_owned()
+                            ("- [x] ".to_owned(), palette.status_success)
                         } else {
-                            "[ ] ".to_owned()
+                            ("- [ ] ".to_owned(), palette.accent_ink)
                         }
                     } else if list.ordered {
-                        format!("{}. ", start + idx as u32)
+                        (format!("{}. ", start + idx as u32), palette.accent_ink)
                     } else {
-                        "• ".to_owned()
+                        ("- ".to_owned(), palette.accent_ink)
                     };
                     let marker_w = marker.width();
+                    let child_indent = indent + marker_w.max(4);
                     let cont_prefix = format!("{prefix}{}", " ".repeat(marker_w));
-                    let first_prefix = format!("{prefix}{marker}");
                     let mut rendered_first = false;
                     for child in &li.children {
                         if let Node::Paragraph(p) = child {
@@ -177,22 +185,26 @@ fn render_block(
                             };
                             let mut spans = Vec::new();
                             collect_inline(&p.children, base, palette, &mut spans);
-                            let fp = if rendered_first {
-                                cont_prefix.as_str()
+                            let first_span = if rendered_first {
+                                None
                             } else {
-                                first_prefix.as_str()
+                                Some(Span::styled(
+                                    marker.clone(),
+                                    Style::default().fg(marker_fg.to_ratatui()),
+                                ))
                             };
-                            for line in wrap_spans(
+                            for (line, copy) in wrap_mapped_with_styled_prefix(
                                 &spans,
                                 width.saturating_sub(indent + marker_w).max(8),
-                                fp,
+                                &prefix,
+                                first_span,
                                 &cont_prefix,
                             ) {
-                                out.push(MarkdownRenderedLine::plain(line));
+                                out.push(MarkdownRenderedLine::mapped(line, copy));
                             }
                             rendered_first = true;
                         } else {
-                            render_block(child, width, indent + marker_w, palette, out);
+                            render_block(child, width, child_indent, palette, out);
                             rendered_first = true;
                         }
                     }
@@ -240,67 +252,36 @@ fn render_code_block(
     palette: TuiPalette,
     out: &mut Vec<MarkdownRenderedLine>,
 ) {
-    let box_w = avail.max(16);
-    let inner_w = box_w.saturating_sub(4).max(8);
-    let border_st = Style::default()
-        .fg(palette.border_subtle.to_ratatui())
-        .bg(palette.bg_surface.to_ratatui());
-    let bg_st = Style::default().bg(palette.bg_surface.to_ratatui());
+    let muted = Style::default().fg(palette.text_muted.to_ratatui());
+    let copy_st = muted;
     let lang_label = lang
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("text");
+    let fence_head = format!("```{lang_label}");
     let copy_label = "[Copy]";
 
-    // Top border
-    out.push(MarkdownRenderedLine::plain(Line::from(vec![
-        Span::raw(prefix.to_owned()),
-        Span::styled(
-            format!("╭{}╮", "─".repeat(box_w.saturating_sub(2))),
-            border_st,
-        ),
-    ])));
-
-    // Header row: language + [Copy]
-    let gap = inner_w
-        .saturating_sub(lang_label.width() + copy_label.width())
+    let gap = avail
+        .saturating_sub(fence_head.width() + copy_label.width())
         .max(1);
-    let copy_col_start = (prefix.width() + 2 + lang_label.width() + gap) as u16;
+    let copy_col_start = (prefix.width() + fence_head.width() + gap) as u16;
     let copy_col_end = copy_col_start + copy_label.width() as u16;
     let header_line = Line::from(vec![
         Span::raw(prefix.to_owned()),
-        Span::styled("│ ", border_st),
-        Span::styled(
-            lang_label.to_owned(),
-            Style::default()
-                .fg(palette.text_muted.to_ratatui())
-                .bg(palette.bg_surface.to_ratatui()),
-        ),
-        Span::styled(" ".repeat(gap), bg_st),
-        Span::styled(
-            copy_label.to_owned(),
-            Style::default()
-                .fg(palette.text_secondary.to_ratatui())
-                .bg(palette.bg_surface.to_ratatui()),
-        ),
-        Span::styled(" │", border_st),
+        Span::styled(fence_head, muted),
+        Span::raw(" ".repeat(gap)),
+        Span::styled(copy_label.to_owned(), copy_st),
     ]);
     out.push(MarkdownRenderedLine {
         line: header_line,
         copy_tag: Some((copy_col_start, copy_col_end, code.to_owned())),
         copy_slice: None,
+        heading_level: None,
+        quote_rail_col: None,
     });
 
-    // Subtle divider under header
-    out.push(MarkdownRenderedLine::plain(Line::from(vec![
-        Span::raw(prefix.to_owned()),
-        Span::styled(
-            format!("├{}┤", "─".repeat(box_w.saturating_sub(2))),
-            border_st,
-        ),
-    ])));
-
-    // Highlighted code lines (3-color restrained highlighting per DESIGN.md)
+    let code_indent = format!("{prefix}  ");
+    let code_avail = avail.saturating_sub(2).max(8);
     let raw_lines: Vec<&str> = if code.is_empty() {
         vec![""]
     } else {
@@ -308,40 +289,23 @@ fn render_code_block(
     };
     for raw_line in raw_lines {
         let highlighted = highlight_code_line(raw_line, lang, palette);
-        let wrapped = wrap_mapped(&highlighted, inner_w, "", "");
-        for (wl, mut copy) in wrapped {
-            copy.start_col += prefix.width() + 2;
-            let used: usize = wl.spans.iter().map(|s| s.content.width()).sum();
-            let pad = inner_w.saturating_sub(used);
-            let mut spans = vec![Span::raw(prefix.to_owned()), Span::styled("│ ", border_st)];
-            for s in wl.spans {
-                spans.push(Span::styled(
-                    s.content,
-                    s.style.bg(palette.bg_surface.to_ratatui()),
-                ));
-            }
-            if pad > 0 {
-                spans.push(Span::styled(" ".repeat(pad), bg_st));
-            }
-            spans.push(Span::styled(" │", border_st));
-            out.push(MarkdownRenderedLine::mapped(Line::from(spans), copy));
+        for (wl, copy) in wrap_mapped(&highlighted, code_avail, &code_indent, &code_indent) {
+            out.push(MarkdownRenderedLine::mapped(wl, copy));
         }
     }
 
-    // Bottom border
     out.push(MarkdownRenderedLine::plain(Line::from(vec![
         Span::raw(prefix.to_owned()),
-        Span::styled(
-            format!("╰{}╯", "─".repeat(box_w.saturating_sub(2))),
-            border_st,
-        ),
+        Span::styled("```".to_owned(), muted),
     ])));
 }
 
 fn highlight_code_line(line: &str, lang: Option<&str>, palette: TuiPalette) -> Vec<Span<'static>> {
     let normal = Style::default().fg(palette.text_primary.to_ratatui());
+    let flag_st = Style::default().fg(palette.text_secondary.to_ratatui());
     let comment_st = Style::default().fg(palette.text_muted.to_ratatui());
     let kw_st = Style::default().fg(palette.accent_ink.to_ratatui());
+    let pipe_st = Style::default().fg(palette.status_warning.to_ratatui());
     let val_st = Style::default().fg(palette.status_success.to_ratatui());
 
     let trimmed = line.trim_start();
@@ -372,10 +336,23 @@ fn highlight_code_line(line: &str, lang: Option<&str>, palette: TuiPalette) -> V
     let mut spans = Vec::new();
     let bytes = line.as_bytes();
     let mut i = 0usize;
-    let mut first_word_seen = false;
+    let mut expect_command = is_shell;
+    let mut after_slash_switch = false;
 
     while i < bytes.len() {
         let ch = line[i..].chars().next().unwrap();
+        // Pipe & logical OR operators (`|`, `||`) highlighted in `$status-warning`
+        if ch == '|' {
+            let start = i;
+            i += 1;
+            if i < bytes.len() && bytes[i] == b'|' {
+                i += 1;
+            }
+            spans.push(Span::styled(line[start..i].to_owned(), pipe_st));
+            expect_command = is_shell;
+            after_slash_switch = false;
+            continue;
+        }
         // String literals
         if ch == '"' || ch == '\'' {
             let quote = ch;
@@ -394,7 +371,8 @@ fn highlight_code_line(line: &str, lang: Option<&str>, palette: TuiPalette) -> V
                 }
             }
             spans.push(Span::styled(line[start..i].to_owned(), val_st));
-            first_word_seen = true;
+            expect_command = false;
+            after_slash_switch = false;
             continue;
         }
         // Inline comment
@@ -417,28 +395,44 @@ fn highlight_code_line(line: &str, lang: Option<&str>, palette: TuiPalette) -> V
             spans.push(Span::styled(line[start..i].to_owned(), normal));
             continue;
         }
-        // Flag / parameter (e.g. -Force, --all, /h)
+        // Hyphen flag (`-Recurse`, `-Desc`, `--all-targets`) rendered in `$text-secondary`
+        if is_shell && !expect_command && ch == '-' {
+            let start = i;
+            while i < bytes.len() {
+                let c = line[i..].chars().next().unwrap();
+                if c.is_whitespace() || c == '|' {
+                    break;
+                }
+                i += c.len_utf8();
+            }
+            spans.push(Span::styled(line[start..i].to_owned(), flag_st));
+            after_slash_switch = false;
+            continue;
+        }
+        // Slash switch (`/h`, `/f`) rendered in `$status-success` (matches `tF0uV`)
         if is_shell
-            && first_word_seen
-            && (ch == '-'
-                || (ch == '/' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphabetic()))
+            && !expect_command
+            && ch == '/'
+            && i + 1 < bytes.len()
+            && bytes[i + 1].is_ascii_alphabetic()
         {
             let start = i;
             while i < bytes.len() {
                 let c = line[i..].chars().next().unwrap();
-                if c.is_whitespace() {
+                if c.is_whitespace() || c == '|' {
                     break;
                 }
                 i += c.len_utf8();
             }
             spans.push(Span::styled(line[start..i].to_owned(), val_st));
+            after_slash_switch = true;
             continue;
         }
         // Word token
         let start = i;
         while i < bytes.len() {
             let c = line[i..].chars().next().unwrap();
-            if c.is_whitespace() || c == '"' || c == '\'' {
+            if c.is_whitespace() || matches!(c, '"' | '\'' | '|') {
                 break;
             }
             i += c.len_utf8();
@@ -448,6 +442,14 @@ fn highlight_code_line(line: &str, lang: Option<&str>, palette: TuiPalette) -> V
             .chars()
             .all(|c| c.is_ascii_digit() || matches!(c, '.' | '%' | '_'))
             && tok.chars().any(|c| c.is_ascii_digit());
+        let is_path = is_shell
+            && !expect_command
+            && (tok.contains(":\\")
+                || tok.contains(":/")
+                || tok.starts_with("./")
+                || tok.starts_with("../")
+                || tok.starts_with(".\\")
+                || tok.starts_with("..\\"));
         let is_keyword = matches!(
             tok,
             "fn" | "let"
@@ -474,14 +476,15 @@ fn highlight_code_line(line: &str, lang: Option<&str>, palette: TuiPalette) -> V
                 | "None"
                 | "Some"
         );
-        let style = if (is_shell && !first_word_seen) || is_keyword {
+        let style = if expect_command || is_keyword {
             kw_st
-        } else if is_number {
+        } else if is_number || is_path || (after_slash_switch && matches!(tok, "on" | "off")) {
             val_st
         } else {
             normal
         };
-        first_word_seen = true;
+        expect_command = matches!(tok, ";" | "&&" | "||");
+        after_slash_switch = false;
         spans.push(Span::styled(tok.to_owned(), style));
     }
 
@@ -515,9 +518,9 @@ fn render_table(
         return;
     }
 
-    let gap = 2usize;
-    let total_gaps = gap * col_count.saturating_sub(1);
-    if avail < total_gaps.saturating_add(col_count.saturating_mul(4)) {
+    // Full box-drawn borders require: `│` + (` ` + cell(>=4) + ` `) * cols + (cols - 1) * `│` + `│`
+    let overhead = col_count * 3 + 1;
+    if avail < overhead.saturating_add(col_count.saturating_mul(4)) {
         let Some((headings, body)) = rows.split_first() else {
             return;
         };
@@ -534,7 +537,8 @@ fn render_table(
         }
         return;
     }
-    let usable = avail - total_gaps;
+
+    let usable = avail - overhead;
     let mut widths = vec![4usize; col_count];
     for r in &rows {
         for (ci, cell) in r.iter().enumerate() {
@@ -543,48 +547,89 @@ fn render_table(
     }
     let sum_w: usize = widths.iter().sum();
     if sum_w > usable {
-        let spare = usable - col_count * 4;
-        let desired = sum_w - col_count * 4;
+        let spare = usable.saturating_sub(col_count * 4);
+        let desired = sum_w.saturating_sub(col_count * 4).max(1);
         for width in &mut widths {
             *width = 4 + (*width - 4).saturating_mul(spare) / desired;
         }
+        let assigned: usize = widths.iter().sum();
+        if usable > assigned
+            && let Some(last) = widths.last_mut()
+        {
+            *last += usable - assigned;
+        }
+    } else if sum_w < usable
+        && let Some(last) = widths.last_mut()
+    {
+        *last += usable - sum_w;
     }
-    let line_w: usize = widths.iter().sum::<usize>() + total_gaps;
-    let rule_st = Style::default().fg(palette.border_subtle.to_ratatui());
 
+    let border_st = Style::default().fg(palette.text_primary.to_ratatui());
+    let draw_rule = |left: &str, mid: &str, right: &str| {
+        let mut s = String::from(left);
+        for (ci, &cw) in widths.iter().enumerate() {
+            if ci > 0 {
+                s.push_str(mid);
+            }
+            s.push_str(&"─".repeat(cw + 2));
+        }
+        s.push_str(right);
+        MarkdownRenderedLine::plain(Line::from(vec![
+            Span::raw(prefix.to_owned()),
+            Span::styled(s, border_st),
+        ]))
+    };
+
+    out.push(draw_rule("┌", "┬", "┐"));
     for (ri, r) in rows.iter().enumerate() {
         let cell_st = if ri == 0 {
             Style::default()
-                .fg(palette.text_secondary.to_ratatui())
-                .bg(palette.bg_surface.to_ratatui())
+                .fg(palette.text_primary.to_ratatui())
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(palette.text_primary.to_ratatui())
         };
-        let mut spans = vec![Span::raw(prefix.to_owned())];
+
+        let mut wrapped_cols: Vec<Vec<String>> = Vec::with_capacity(col_count);
+        let mut max_sublines = 1usize;
         for (ci, &cw) in widths.iter().enumerate() {
-            if ci > 0 {
-                spans.push(Span::styled("  ", cell_st));
-            }
             let raw = r.get(ci).map(String::as_str).unwrap_or("");
-            let cut = crate::branding::truncate_to_width_ellipsis(raw, cw);
-            let pad = cw.saturating_sub(cut.width());
-            spans.push(Span::styled(format!("{cut}{}", " ".repeat(pad)), cell_st));
+            let lines: Vec<String> = wrap_plain_text(raw, cw, cell_st)
+                .into_iter()
+                .map(|l| truncate_to_width_ellipsis(&l.to_string(), cw))
+                .collect();
+            let lines = if lines.is_empty() {
+                vec![String::new()]
+            } else {
+                lines
+            };
+            max_sublines = max_sublines.max(lines.len());
+            wrapped_cols.push(lines);
         }
-        out.push(MarkdownRenderedLine::plain(Line::from(spans)));
+
+        for sub in 0..max_sublines {
+            let mut spans = vec![Span::raw(prefix.to_owned()), Span::styled("│", border_st)];
+            for (ci, &cw) in widths.iter().enumerate() {
+                let txt = wrapped_cols[ci].get(sub).map(String::as_str).unwrap_or("");
+                let pad = cw.saturating_sub(txt.width());
+                spans.push(Span::styled(format!(" {txt}{} ", " ".repeat(pad)), cell_st));
+                spans.push(Span::styled("│", border_st));
+            }
+            out.push(MarkdownRenderedLine::plain(Line::from(spans)));
+        }
+
         if ri + 1 < rows.len() {
-            out.push(MarkdownRenderedLine::plain(Line::from(vec![
-                Span::raw(prefix.to_owned()),
-                Span::styled("─".repeat(line_w.min(avail)), rule_st),
-            ])));
+            out.push(draw_rule("├", "┼", "┤"));
         }
     }
+    out.push(draw_rule("└", "┴", "┘"));
+    out.push(MarkdownRenderedLine::plain(Line::default()));
 }
 
 fn extract_plain_text(node: &Node) -> String {
     match node {
-        Node::Text(t) => t.value.clone(),
-        Node::InlineCode(c) => c.value.clone(),
+        Node::Text(t) => t.value.replace("\\|", "|"),
+        Node::InlineCode(c) => c.value.replace("\\|", "|"),
         Node::Break(_) => " ".to_owned(),
         _ => {
             let mut s = String::new();
@@ -606,12 +651,10 @@ fn collect_inline(
 ) {
     for node in children {
         match node {
-            Node::Text(t) => out.push(Span::styled(t.value.clone(), base)),
+            Node::Text(t) => push_cjk_aware_text(&t.value, base, palette, out),
             Node::InlineCode(c) => {
-                let st = Style::default()
-                    .fg(palette.accent_ink.to_ratatui())
-                    .bg(palette.bg_surface.to_ratatui());
-                out.push(Span::styled(format!(" {} ", c.value), st));
+                let st = base.fg(palette.status_success.to_ratatui());
+                out.push(Span::styled(c.value.clone(), st));
             }
             Node::Strong(s) => {
                 collect_inline(&s.children, base.add_modifier(Modifier::BOLD), palette, out);
@@ -634,11 +677,17 @@ fn collect_inline(
                 );
             }
             Node::Link(l) => {
-                let st = base
+                let link_st = base
                     .fg(palette.accent_ink.to_ratatui())
                     .add_modifier(Modifier::UNDERLINED);
-                collect_inline(&l.children, st, palette, out);
-                out.push(Span::styled(format!(" ({})", l.url), st));
+                let label_text: String = l.children.iter().map(extract_plain_text).collect();
+                if label_text.trim() == l.url.trim() {
+                    collect_inline(&l.children, link_st, palette, out);
+                } else {
+                    collect_inline(&l.children, link_st, palette, out);
+                    let url_st = Style::default().fg(palette.text_muted.to_ratatui());
+                    out.push(Span::styled(format!(" ({})", l.url), url_st));
+                }
             }
             Node::Break(_) => out.push(Span::styled("\n", base)),
             _ => {
@@ -650,13 +699,88 @@ fn collect_inline(
     }
 }
 
+/// Splits residual CJK-flanked `**bold**` markers and bare `http(s)://` URLs cleanly before CJK punctuation.
+fn push_cjk_aware_text(text: &str, base: Style, palette: TuiPalette, out: &mut Vec<Span<'static>>) {
+    let mut rest = text;
+    while !rest.is_empty() {
+        if let Some(start) = rest.find("**")
+            && let Some(end_rel) = rest[start + 2..].find("**")
+            && end_rel > 0
+        {
+            if start > 0 {
+                push_bare_urls(&rest[..start], base, palette, out);
+            }
+            let inner = &rest[start + 2..start + 2 + end_rel];
+            push_bare_urls(inner, base.add_modifier(Modifier::BOLD), palette, out);
+            rest = &rest[start + 2 + end_rel + 2..];
+            continue;
+        }
+        push_bare_urls(rest, base, palette, out);
+        break;
+    }
+}
+
+fn push_bare_urls(text: &str, base: Style, palette: TuiPalette, out: &mut Vec<Span<'static>>) {
+    let mut rest = text;
+    while !rest.is_empty() {
+        let http_pos = rest
+            .find("http://")
+            .into_iter()
+            .chain(rest.find("https://"))
+            .min();
+        let Some(start) = http_pos else {
+            out.push(Span::styled(rest.to_owned(), base));
+            break;
+        };
+        if start > 0 {
+            out.push(Span::styled(rest[..start].to_owned(), base));
+        }
+        let after = &rest[start..];
+        let mut end = after.len();
+        for (idx, ch) in after.char_indices() {
+            if ch.is_whitespace() || is_cjk_or_bracket_boundary(ch) {
+                end = idx;
+                break;
+            }
+        }
+        let url_str = &after[..end];
+        let link_st = base
+            .fg(palette.accent_ink.to_ratatui())
+            .add_modifier(Modifier::UNDERLINED);
+        out.push(Span::styled(url_str.to_owned(), link_st));
+        rest = &after[end..];
+    }
+}
+
+fn is_cjk_or_bracket_boundary(ch: char) -> bool {
+    matches!(
+        ch,
+        '，' | '。'
+            | '、'
+            | '；'
+            | '：'
+            | '！'
+            | '？'
+            | '）'
+            | '】'
+            | '》'
+            | '」'
+            | '（'
+            | '【'
+            | '《'
+            | '「'
+            | ')'
+            | ']'
+            | '>'
+    ) || ('\u{3400}'..='\u{9FFF}').contains(&ch)
+}
+
 pub fn wrap_plain_text(text: &str, max_width: usize, style: Style) -> Vec<Line<'static>> {
     let spans = vec![Span::styled(text.to_owned(), style)];
     wrap_spans(&spans, max_width, "", "")
 }
 
-/// Wraps styled spans strictly by Unicode cell width (1 for ASCII, 2 for CJK/wide),
-/// never overflowing `max_width` and never splitting a wide character.
+/// Wraps styled spans strictly by Unicode cell width with CJK kinsoku and non-breaking tokens.
 pub fn wrap_spans(
     spans: &[Span<'static>],
     max_width: usize,
@@ -675,24 +799,38 @@ pub(crate) fn wrap_mapped(
     first_prefix: &str,
     cont_prefix: &str,
 ) -> Vec<(Line<'static>, CopySlice)> {
+    let first_span = (!first_prefix.is_empty()).then(|| Span::raw(first_prefix.to_owned()));
+    wrap_mapped_with_styled_prefix(spans, max_width, "", first_span, cont_prefix)
+}
+
+fn wrap_mapped_with_styled_prefix(
+    spans: &[Span<'static>],
+    max_width: usize,
+    outer_prefix: &str,
+    first_prefix_span: Option<Span<'static>>,
+    cont_prefix: &str,
+) -> Vec<(Line<'static>, CopySlice)> {
     let limit = max_width.max(4);
+    let tokens = tokenize_spans(spans);
     let mut lines = Vec::new();
     let mut cur = Vec::<Span<'static>>::new();
     let mut cur_w = 0usize;
+    let first_prefix_w =
+        outer_prefix.width() + first_prefix_span.as_ref().map_or(0, |s| s.content.width());
 
-    let push_prefix = |cur: &mut Vec<Span<'static>>, is_first: bool| {
-        let p = if is_first { first_prefix } else { cont_prefix };
-        if !p.is_empty() {
-            cur.push(Span::raw(p.to_owned()));
-        }
-    };
-    push_prefix(&mut cur, true);
+    if !outer_prefix.is_empty() {
+        cur.push(Span::raw(outer_prefix.to_owned()));
+    }
+    if let Some(p) = first_prefix_span {
+        cur.push(p);
+    }
 
     let mut copy = CopySlice {
         text: String::new(),
-        start_col: first_prefix.width(),
+        start_col: first_prefix_w,
         soft_continuation: false,
     };
+
     let flush = |lines: &mut Vec<(Line<'static>, CopySlice)>,
                  cur: &mut Vec<Span<'static>>,
                  cur_w: &mut usize,
@@ -708,26 +846,66 @@ pub(crate) fn wrap_mapped(
             std::mem::replace(copy, next),
         ));
         *cur_w = 0;
-        push_prefix(cur, false);
+        if !cont_prefix.is_empty() {
+            cur.push(Span::raw(cont_prefix.to_owned()));
+        }
     };
 
-    for span in spans {
-        for glyph in span.content.graphemes(true) {
-            if glyph == "\n" || glyph == "\r\n" {
-                flush(&mut lines, &mut cur, &mut cur_w, &mut copy, false);
-                continue;
+    for (tok, style) in tokens {
+        if tok == "\n" || tok == "\r\n" {
+            flush(&mut lines, &mut cur, &mut cur_w, &mut copy, false);
+            continue;
+        }
+        let tw = tok.width();
+        if tw <= limit && cur_w + tw <= limit {
+            push_token(&mut cur, &tok, style);
+            copy.text.push_str(&tok);
+            cur_w += tw;
+            continue;
+        }
+
+        // Token fits whole on the next line: wrap cleanly without splitting English words/flags
+        if tw <= limit && cur_w > 0 {
+            if is_kinsoku_no_start(&tok) {
+                if let Some((pulled, pulled_style, pulled_w)) =
+                    pop_kinsoku_carry(&mut cur, &mut copy, cur_w, limit.saturating_sub(tw))
+                {
+                    cur_w = cur_w.saturating_sub(pulled_w);
+                    flush(&mut lines, &mut cur, &mut cur_w, &mut copy, true);
+                    push_token(&mut cur, &pulled, pulled_style);
+                    copy.text.push_str(&pulled);
+                    cur_w += pulled_w;
+                } else {
+                    flush(&mut lines, &mut cur, &mut cur_w, &mut copy, true);
+                }
+            } else {
+                let mut carried = None;
+                if let Some((prev, prev_st, prev_w)) = pop_if_opening_punct(&mut cur, &mut copy) {
+                    cur_w = cur_w.saturating_sub(prev_w);
+                    carried = Some((prev, prev_st, prev_w));
+                }
+                flush(&mut lines, &mut cur, &mut cur_w, &mut copy, true);
+                if let Some((prev, prev_st, prev_w)) = carried {
+                    push_token(&mut cur, &prev, prev_st);
+                    copy.text.push_str(&prev);
+                    cur_w += prev_w;
+                }
             }
+            if !is_pure_ascii_spaces(&tok) || cur_w > 0 {
+                push_token(&mut cur, &tok, style);
+                copy.text.push_str(&tok);
+                cur_w += tw;
+            }
+            continue;
+        }
+
+        // Single token wider than `limit` (long path / URL): break cleanly per grapheme
+        for glyph in tok.graphemes(true) {
             let cw = glyph.width();
             if cw > 0 && cur_w + cw > limit && cur_w > 0 {
                 flush(&mut lines, &mut cur, &mut cur_w, &mut copy, true);
             }
-            if let Some(last) = cur.last_mut()
-                && last.style == span.style
-            {
-                last.content.to_mut().push_str(glyph);
-            } else {
-                cur.push(Span::styled(glyph.to_owned(), span.style));
-            }
+            push_token(&mut cur, glyph, style);
             copy.text.push_str(glyph);
             cur_w += cw;
         }
@@ -737,6 +915,218 @@ pub(crate) fn wrap_mapped(
         lines.push((Line::from(cur), copy));
     }
     lines
+}
+
+fn push_token(cur: &mut Vec<Span<'static>>, tok: &str, style: Style) {
+    if let Some(last) = cur.last_mut()
+        && last.style == style
+    {
+        last.content.to_mut().push_str(tok);
+    } else {
+        cur.push(Span::styled(tok.to_owned(), style));
+    }
+}
+
+fn is_pure_ascii_spaces(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b == b' ')
+}
+
+fn is_kinsoku_no_start(s: &str) -> bool {
+    let mut chars = s.chars();
+    let Some(ch) = chars.next() else {
+        return false;
+    };
+    chars.next().is_none()
+        && matches!(
+            ch,
+            '。' | '，'
+                | '、'
+                | '：'
+                | '；'
+                | '！'
+                | '？'
+                | '）'
+                | '》'
+                | '」'
+                | '】'
+                | '.'
+                | ','
+                | ':'
+                | ';'
+                | '!'
+                | '?'
+                | ')'
+                | ']'
+                | '}'
+                | '%'
+        )
+}
+
+fn is_kinsoku_no_end(ch: char) -> bool {
+    matches!(ch, '（' | '《' | '「' | '【' | '(' | '[' | '{')
+}
+
+fn pop_if_opening_punct(
+    cur: &mut Vec<Span<'static>>,
+    copy: &mut CopySlice,
+) -> Option<(String, Style, usize)> {
+    let last_span = cur.last()?;
+    let last_g = last_span.content.graphemes(true).next_back()?;
+    let mut chars = last_g.chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() || !is_kinsoku_no_end(ch) {
+        return None;
+    }
+    pop_last_grapheme(cur, copy)
+}
+
+fn pop_kinsoku_carry(
+    cur: &mut Vec<Span<'static>>,
+    copy: &mut CopySlice,
+    cur_w: usize,
+    max_pull_w: usize,
+) -> Option<(String, Style, usize)> {
+    if max_pull_w == 0 {
+        return None;
+    }
+    let last_span = cur.last()?;
+    let last_ch = last_span.content.chars().next_back()?;
+    if is_word_token_char(last_ch) {
+        let content = last_span.content.as_ref();
+        let mut cut = content.len();
+        for (idx, ch) in content.char_indices().rev() {
+            if is_word_token_char(ch) {
+                cut = idx;
+            } else {
+                break;
+            }
+        }
+        // Also pull an immediately preceding opening bracket (e.g. `(HKLM)`) if it fits cleanly.
+        if cut > 0
+            && let Some((open_idx, open_ch)) = content[..cut].char_indices().next_back()
+            && is_kinsoku_no_end(open_ch)
+        {
+            let with_open = &content[open_idx..];
+            let with_open_w = with_open.width();
+            if with_open_w <= max_pull_w && with_open_w < cur_w {
+                cut = open_idx;
+            }
+        }
+        let pulled = content[cut..].to_owned();
+        let pulled_w = pulled.width();
+        if pulled.is_empty()
+            || pulled_w > max_pull_w
+            || pulled_w >= cur_w
+            || copy.text.len() < pulled.len()
+            || !copy.text.ends_with(&pulled)
+        {
+            return None;
+        }
+        let last_mut = cur.last_mut()?;
+        let st = last_mut.style;
+        last_mut.content.to_mut().truncate(cut);
+        if last_mut.content.is_empty() {
+            cur.pop();
+        }
+        let copy_len = copy.text.len() - pulled.len();
+        copy.text.truncate(copy_len);
+        return Some((pulled, st, pulled_w));
+    }
+
+    let last_g = last_span.content.graphemes(true).next_back()?;
+    let gw = last_g.width();
+    if gw > max_pull_w || gw >= cur_w {
+        return None;
+    }
+    pop_last_grapheme(cur, copy)
+}
+
+fn pop_last_grapheme(
+    cur: &mut Vec<Span<'static>>,
+    copy: &mut CopySlice,
+) -> Option<(String, Style, usize)> {
+    let last_idx = cur.len().checked_sub(1)?;
+    let last_span = &mut cur[last_idx];
+    let g = last_span.content.graphemes(true).next_back()?.to_owned();
+    let w = g.width();
+    if copy.text.len() < g.len() || !copy.text.ends_with(&g) {
+        return None;
+    }
+    let st = last_span.style;
+    let new_len = last_span.content.len() - g.len();
+    last_span.content.to_mut().truncate(new_len);
+    if last_span.content.is_empty() {
+        cur.pop();
+    }
+    let copy_len = copy.text.len() - g.len();
+    copy.text.truncate(copy_len);
+    Some((g, st, w))
+}
+
+fn tokenize_spans(spans: &[Span<'static>]) -> Vec<(String, Style)> {
+    let mut out = Vec::new();
+    for span in spans {
+        let mut rest = span.content.as_ref();
+        while !rest.is_empty() {
+            if rest.starts_with("\r\n") {
+                out.push(("\n".to_owned(), span.style));
+                rest = &rest[2..];
+                continue;
+            }
+            if rest.starts_with('\n') {
+                out.push(("\n".to_owned(), span.style));
+                rest = &rest[1..];
+                continue;
+            }
+            if rest.starts_with(' ') {
+                let len = rest.bytes().take_while(|&b| b == b' ').count();
+                out.push((rest[..len].to_owned(), span.style));
+                rest = &rest[len..];
+                continue;
+            }
+            let first = rest.chars().next().unwrap();
+            if is_word_token_char(first) {
+                let mut byte_len = 0usize;
+                for (idx, ch) in rest.char_indices() {
+                    if !is_word_token_char(ch) {
+                        byte_len = idx;
+                        break;
+                    }
+                    byte_len = idx + ch.len_utf8();
+                }
+                let word = &rest[..byte_len];
+                // Keep hyphens attached inside `--flag` / `native-mft` unless followed by space;
+                // break after explicit `/` or `\` separators for long paths while keeping segments atomic.
+                split_path_keeping_hyphens(word, span.style, &mut out);
+                rest = &rest[byte_len..];
+                continue;
+            }
+            let glen = rest
+                .graphemes(true)
+                .next()
+                .map_or(first.len_utf8(), str::len);
+            out.push((rest[..glen].to_owned(), span.style));
+            rest = &rest[glen..];
+        }
+    }
+    out
+}
+
+fn is_word_token_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | '\\' | ':' | '@' | '~' | '=')
+}
+
+fn split_path_keeping_hyphens(word: &str, style: Style, out: &mut Vec<(String, Style)>) {
+    let mut start = 0usize;
+    for (idx, ch) in word.char_indices() {
+        if matches!(ch, '/' | '\\') && idx > start {
+            out.push((word[start..=idx].to_owned(), style));
+            start = idx + ch.len_utf8();
+        }
+    }
+    if start < word.len() {
+        out.push((word[start..].to_owned(), style));
+    }
 }
 
 /// Helper for converting `Rgb` to `ratatui::style::Color` in external modules.

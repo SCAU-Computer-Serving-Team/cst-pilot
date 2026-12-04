@@ -8,7 +8,7 @@ use gpui_kit::{
 
 pub const UI_FONT_FAMILY: &str = "Source Han Sans CN VF";
 pub const FALLBACK_UI_FONT_FAMILY: &str = "Microsoft YaHei UI";
-pub const MONO_FONT_FAMILY: &str = "JetBrains Mono";
+pub const MONO_FONT_FAMILY: &str = "JetBrainsMonoNL Nerd Font Mono";
 pub const FALLBACK_MONO_FONT_FAMILY: &str = "Consolas";
 
 /// Optical bottom offset (`$space-micro = 2px`) applied to inline CJK labels aligned alongside icons.
@@ -122,42 +122,105 @@ pub fn has_valid_sfnt_magic(bytes: &[u8], expected_magic: &[u8; 4]) -> bool {
     num_tables > 0 && bytes.len() >= 12 + num_tables * 16
 }
 
-/// Loads bundled `SourceHanSansCN-VF.otf` and `JetBrainsMono-{Regular,Medium}.ttf` from `<kit_root>/app/fonts/`
-/// (or `<repo>/assets/fonts/` in a dev workspace).
-/// Falls back cleanly to system DirectWrite fonts with a non-blocking Chinese warning if missing or corrupted.
-pub fn load_bundled_fonts(kit_root: &Path, cx: &App) -> FontLoadReport {
+/// Raw validated bundled font payloads read on a background thread before GPUI finishes GPU init.
+pub struct PreloadedBundledFonts {
+    fonts_dir: std::path::PathBuf,
+    cjk_bytes: Option<Vec<u8>>,
+    mono_bytes: Option<(Vec<u8>, Vec<u8>)>,
+}
+
+/// Reads and validates bundled font files from disk without touching GPUI or DirectWrite.
+/// Safe to execute on a background thread in parallel with D3D11 device creation.
+pub fn preload_bundled_fonts_bytes(kit_root: &Path) -> PreloadedBundledFonts {
     let fonts_dir = cst_os::KitLayout::new(kit_root)
         .map(|l| l.fonts_dir())
         .unwrap_or_else(|_| kit_root.join("app/fonts"));
-    let mut warnings = Vec::new();
 
-    let cjk_path = fonts_dir.join("SourceHanSansCN-VF.otf");
-    let add_cjk_ok = match fs::read(&cjk_path) {
-        Ok(bytes) if has_valid_sfnt_magic(&bytes, b"OTTO") => {
-            cx.text_system().add_fonts(vec![Cow::Owned(bytes)]).is_ok()
-        }
-        _ => false,
-    };
+    let cjk_bytes = fs::read(fonts_dir.join("SourceHanSansCN-VF.otf"))
+        .ok()
+        .filter(|bytes| has_valid_sfnt_magic(bytes, b"OTTO"));
 
-    let mono_reg = fonts_dir.join("JetBrainsMono-Regular.ttf");
-    let mono_med = fonts_dir.join("JetBrainsMono-Medium.ttf");
-    let add_mono_ok = match (fs::read(&mono_reg), fs::read(&mono_med)) {
+    let mono_bytes = match (
+        fs::read(fonts_dir.join("JetBrainsMonoNLNerdFontMono-Regular.ttf")),
+        fs::read(fonts_dir.join("JetBrainsMonoNLNerdFontMono-Medium.ttf")),
+    ) {
         (Ok(reg), Ok(med))
             if has_valid_sfnt_magic(&reg, &[0, 1, 0, 0])
                 && has_valid_sfnt_magic(&med, &[0, 1, 0, 0]) =>
         {
-            cx.text_system()
-                .add_fonts(vec![Cow::Owned(reg), Cow::Owned(med)])
-                .is_ok()
+            Some((reg, med))
         }
-        _ => false,
+        _ => None,
     };
 
-    let registered = cx.text_system().all_font_names();
+    PreloadedBundledFonts {
+        fonts_dir,
+        cjk_bytes,
+        mono_bytes,
+    }
+}
+
+/// Registers preloaded bundled fonts with GPUI/DirectWrite in a single zero-copy batched `add_fonts`
+/// call, falling back cleanly to per-group registration only if the combined batch fails.
+pub fn register_preloaded_fonts(preloaded: PreloadedBundledFonts, cx: &App) -> FontLoadReport {
+    let has_cjk = preloaded.cjk_bytes.is_some();
+    let has_mono = preloaded.mono_bytes.is_some();
+    let fonts_dir = preloaded.fonts_dir;
+
+    let (add_cjk_ok, add_mono_ok) = match (preloaded.cjk_bytes, preloaded.mono_bytes) {
+        (Some(cjk), Some((reg, med))) => {
+            if cx
+                .text_system()
+                .add_fonts(vec![Cow::Owned(cjk), Cow::Owned(reg), Cow::Owned(med)])
+                .is_ok()
+            {
+                (true, true)
+            } else {
+                // Rare failure fallback: re-read individually so a single corrupt font never blocks the other.
+                let cjk_ok = fs::read(fonts_dir.join("SourceHanSansCN-VF.otf"))
+                    .ok()
+                    .filter(|b| has_valid_sfnt_magic(b, b"OTTO"))
+                    .is_some_and(|b| cx.text_system().add_fonts(vec![Cow::Owned(b)]).is_ok());
+                let mono_ok = match (
+                    fs::read(fonts_dir.join("JetBrainsMonoNLNerdFontMono-Regular.ttf")),
+                    fs::read(fonts_dir.join("JetBrainsMonoNLNerdFontMono-Medium.ttf")),
+                ) {
+                    (Ok(r), Ok(m))
+                        if has_valid_sfnt_magic(&r, &[0, 1, 0, 0])
+                            && has_valid_sfnt_magic(&m, &[0, 1, 0, 0]) =>
+                    {
+                        cx.text_system()
+                            .add_fonts(vec![Cow::Owned(r), Cow::Owned(m)])
+                            .is_ok()
+                    }
+                    _ => false,
+                };
+                (cjk_ok, mono_ok)
+            }
+        }
+        (Some(cjk), None) => (
+            cx.text_system().add_fonts(vec![Cow::Owned(cjk)]).is_ok(),
+            false,
+        ),
+        (None, Some((reg, med))) => (
+            false,
+            cx.text_system()
+                .add_fonts(vec![Cow::Owned(reg), Cow::Owned(med)])
+                .is_ok(),
+        ),
+        (None, None) => (false, false),
+    };
+
+    let registered = if has_cjk || has_mono {
+        cx.text_system().all_font_names()
+    } else {
+        Vec::new()
+    };
     let has_registered = |target: &str| {
         registered.is_empty() || registered.iter().any(|n| n.eq_ignore_ascii_case(target))
     };
 
+    let mut warnings = Vec::new();
     let loaded_cjk = add_cjk_ok && has_registered(UI_FONT_FAMILY);
     if !loaded_cjk {
         warnings.push("思源黑体可变字体加载失败，已回退系统默认中文字体");
@@ -165,7 +228,7 @@ pub fn load_bundled_fonts(kit_root: &Path, cx: &App) -> FontLoadReport {
 
     let loaded_mono = add_mono_ok && has_registered(MONO_FONT_FAMILY);
     if !loaded_mono {
-        warnings.push("JetBrains Mono 等宽字体加载失败，已回退系统默认等宽字体");
+        warnings.push("JetBrainsMonoNL Nerd Font Mono 等宽字体加载失败，已回退系统默认等宽字体");
     }
 
     let warning = if warnings.is_empty() {
@@ -179,6 +242,14 @@ pub fn load_bundled_fonts(kit_root: &Path, cx: &App) -> FontLoadReport {
         loaded_mono,
         warning,
     }
+}
+
+/// Loads bundled `SourceHanSansCN-VF.otf` and `JetBrainsMonoNLNerdFontMono-{Regular,Medium}.ttf` from `<kit_root>/app/fonts/`
+/// (or `<repo>/assets/fonts/` in a dev workspace).
+/// Falls back cleanly to system DirectWrite fonts with a non-blocking Chinese warning if missing or corrupted.
+pub fn load_bundled_fonts(kit_root: &Path, cx: &App) -> FontLoadReport {
+    let preloaded = preload_bundled_fonts_bytes(kit_root);
+    register_preloaded_fonts(preloaded, cx)
 }
 
 /// Applies a [`TypographyScale`] to any GPUI [`Div`].

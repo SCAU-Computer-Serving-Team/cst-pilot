@@ -242,7 +242,7 @@
                                           "fill": "$text-primary",
                                           "content": "bg-shell",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -253,7 +253,7 @@
                                           "fill": "$text-muted",
                                           "content": "#F4F4F4",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -294,7 +294,7 @@
                                           "fill": "$text-primary",
                                           "content": "bg-workspace",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -305,7 +305,7 @@
                                           "fill": "$text-muted",
                                           "content": "#FFFFFF",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -346,7 +346,7 @@
                                           "fill": "$text-primary",
                                           "content": "bg-surface",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -357,7 +357,7 @@
                                           "fill": "$text-muted",
                                           "content": "#F4F4F5",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -398,7 +398,7 @@
                                           "fill": "$text-primary",
                                           "content": "bg-item-active",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -409,7 +409,7 @@
                                           "fill": "$text-muted",
                                           "content": "#EAEAEB",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -450,7 +450,7 @@
                                           "fill": "$text-primary",
                                           "content": "bg-special",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -461,7 +461,7 @@
                                           "fill": "$text-muted",
                                           "content": "#FCFCFC",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -537,7 +537,7 @@
                                           "fill": "$text-primary",
                                           "content": "text-primary",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -548,7 +548,7 @@
                                           "fill": "$text-muted",
                                           "content": "#111111",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -589,7 +589,7 @@
                                           "fill": "$text-primary",
                                           "content": "text-secondary",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -600,7 +600,7 @@
                                           "fill": "$text-muted",
                                           "content": "#6B6B6B",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -641,7 +641,7 @@
                                           "fill": "$text-primary",
                                           "content": "text-muted",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -652,7 +652,7 @@
                                           "fill": "$text-muted",
                                           "content": "#8A8A8E",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -693,7 +693,7 @@
                                           "fill": "$text-primary",
                                           "content": "border-subtle",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -704,7 +704,7 @@
                                           "fill": "$text-muted",
                                           "content": "#E4E4E7",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -745,7 +745,7 @@
                                           "fill": "$text-primary",
                                           "content": "border-strong",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -756,7 +756,7 @@
                                           "fill": "$text-muted",
                                           "content": "#D4D4D8",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -832,7 +832,7 @@
                                           "fill": "$text-primary",
                                           "content": "accent-solid",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -843,7 +843,7 @@
                                           "fill": "$text-muted",
                                           "content": "#1A4BE0",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -884,7 +884,7 @@
                                           "fill": "$text-primary",
                                           "content": "accent-tint",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -895,7 +895,7 @@
                                           "fill": "$text-muted",
                                           "content": "#EEF2FF",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -936,7 +936,7 @@
                                           "fill": "$text-primary",
                                           "content": "status-success",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -947,7 +947,7 @@
                                           "fill": "$text-muted",
                                           "content": "#16A34A",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -988,7 +988,7 @@
                                           "fill": "$text-primary",
                                           "content": "status-warning",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -999,7 +999,7 @@
                                           "fill": "$text-muted",
                                           "content": "#8C5A00",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -1040,7 +1040,7 @@
                                           "fill": "$text-primary",
                                           "content": "status-danger",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -1051,7 +1051,7 @@
                                           "fill": "$text-muted",
                                           "content": "#DC2626",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -1192,7 +1192,7 @@
                                           "fill": "$text-primary",
                                           "content": "bg-shell",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -1203,7 +1203,7 @@
                                           "fill": "$text-muted",
                                           "content": "#141416",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -1244,7 +1244,7 @@
                                           "fill": "$text-primary",
                                           "content": "bg-workspace",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -1255,7 +1255,7 @@
                                           "fill": "$text-muted",
                                           "content": "#0D0D0F",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -1296,7 +1296,7 @@
                                           "fill": "$text-primary",
                                           "content": "bg-surface",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -1307,7 +1307,7 @@
                                           "fill": "$text-muted",
                                           "content": "#1C1C20",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -1348,7 +1348,7 @@
                                           "fill": "$text-primary",
                                           "content": "bg-item-active",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -1359,7 +1359,7 @@
                                           "fill": "$text-muted",
                                           "content": "#242429",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -1400,7 +1400,7 @@
                                           "fill": "$text-primary",
                                           "content": "bg-special",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -1411,7 +1411,7 @@
                                           "fill": "$text-muted",
                                           "content": "#121215",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -1487,7 +1487,7 @@
                                           "fill": "$text-primary",
                                           "content": "text-primary",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -1498,7 +1498,7 @@
                                           "fill": "$text-muted",
                                           "content": "#F2F2F4",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -1539,7 +1539,7 @@
                                           "fill": "$text-primary",
                                           "content": "text-secondary",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -1550,7 +1550,7 @@
                                           "fill": "$text-muted",
                                           "content": "#85858B",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -1591,7 +1591,7 @@
                                           "fill": "$text-primary",
                                           "content": "text-muted",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -1602,7 +1602,7 @@
                                           "fill": "$text-muted",
                                           "content": "#636369",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -1643,7 +1643,7 @@
                                           "fill": "$text-primary",
                                           "content": "border-subtle",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -1654,7 +1654,7 @@
                                           "fill": "$text-muted",
                                           "content": "#26262B",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -1695,7 +1695,7 @@
                                           "fill": "$text-primary",
                                           "content": "border-strong",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -1706,7 +1706,7 @@
                                           "fill": "$text-muted",
                                           "content": "#34343A",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -1782,7 +1782,7 @@
                                           "fill": "$text-primary",
                                           "content": "accent-solid",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -1793,7 +1793,7 @@
                                           "fill": "$text-muted",
                                           "content": "#3B6BF5",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -1834,7 +1834,7 @@
                                           "fill": "$text-primary",
                                           "content": "accent-tint",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -1845,7 +1845,7 @@
                                           "fill": "$text-muted",
                                           "content": "#192342",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -1886,7 +1886,7 @@
                                           "fill": "$text-primary",
                                           "content": "status-success",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -1897,7 +1897,7 @@
                                           "fill": "$text-muted",
                                           "content": "#4CC38A",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -1938,7 +1938,7 @@
                                           "fill": "$text-primary",
                                           "content": "status-warning",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -1949,7 +1949,7 @@
                                           "fill": "$text-muted",
                                           "content": "#E4A247",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -1990,7 +1990,7 @@
                                           "fill": "$text-primary",
                                           "content": "status-danger",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "500"
                                         },
@@ -2001,7 +2001,7 @@
                                           "fill": "$text-muted",
                                           "content": "#E5484D",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -2125,7 +2125,7 @@
                                   "fill": "$accent-ink",
                                   "content": "$font-hero",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "500"
                                 },
@@ -2136,7 +2136,7 @@
                                   "fill": "$text-muted",
                                   "content": "40 / 48",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 }
@@ -2197,7 +2197,7 @@
                                   "fill": "$accent-ink",
                                   "content": "$font-title",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "500"
                                 },
@@ -2208,7 +2208,7 @@
                                   "fill": "$text-muted",
                                   "content": "20 / 28",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 }
@@ -2269,7 +2269,7 @@
                                   "fill": "$accent-ink",
                                   "content": "$font-body",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "500"
                                 },
@@ -2280,7 +2280,7 @@
                                   "fill": "$text-muted",
                                   "content": "16 / 24",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 }
@@ -2341,7 +2341,7 @@
                                   "fill": "$accent-ink",
                                   "content": "$font-ui",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "500"
                                 },
@@ -2352,7 +2352,7 @@
                                   "fill": "$text-muted",
                                   "content": "14 / 20",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 }
@@ -2413,7 +2413,7 @@
                                   "fill": "$accent-ink",
                                   "content": "$font-caption",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "500"
                                 },
@@ -2424,7 +2424,7 @@
                                   "fill": "$text-muted",
                                   "content": "12 / 16",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 }
@@ -2547,9 +2547,9 @@
                               "id": "G9qcO7",
                               "name": "字体名",
                               "fill": "$text-primary",
-                              "content": "JetBrainsMono-{Regular,Medium}.ttf",
+                              "content": "JetBrainsMonoNLNerdFontMono-{Regular,Medium}.ttf",
                               "lineHeight": 1.5,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-body",
                               "fontWeight": "500"
                             },
@@ -2641,7 +2641,7 @@
                                   "fill": "$accent-ink",
                                   "content": "pb: $space-micro",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "500"
                                 }
@@ -2701,7 +2701,7 @@
                                   "fill": "$text-muted",
                                   "content": "pb: 0",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 }
@@ -2883,7 +2883,7 @@
                               "fill": "$text-primary",
                               "content": "4px",
                               "lineHeight": 1.4,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-title",
                               "fontWeight": "600"
                             },
@@ -2894,7 +2894,7 @@
                               "fill": "$accent-ink",
                               "content": "$radius-control",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -2922,7 +2922,7 @@
                               "fill": "$text-primary",
                               "content": "8px",
                               "lineHeight": 1.4,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-title",
                               "fontWeight": "600"
                             },
@@ -2933,7 +2933,7 @@
                               "fill": "$text-secondary",
                               "content": "$radius-row",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -2961,7 +2961,7 @@
                               "fill": "$text-primary",
                               "content": "12px",
                               "lineHeight": 1.4,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-title",
                               "fontWeight": "600"
                             },
@@ -2972,7 +2972,7 @@
                               "fill": "$text-secondary",
                               "content": "$radius-special",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -3000,7 +3000,7 @@
                               "fill": "$text-primary",
                               "content": "9999",
                               "lineHeight": 1.4,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-title",
                               "fontWeight": "600"
                             },
@@ -3011,7 +3011,7 @@
                               "fill": "$text-secondary",
                               "content": "$radius-full",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -3056,7 +3056,7 @@
                               "fill": "$text-secondary",
                               "content": "12 · xs",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -3092,7 +3092,7 @@
                               "fill": "$text-secondary",
                               "content": "14 · sm",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -3128,7 +3128,7 @@
                               "fill": "$text-secondary",
                               "content": "16 · md",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -3214,7 +3214,7 @@
                                       "fill": "$text-primary",
                                       "content": "2",
                                       "lineHeight": 1.3333,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-caption",
                                       "fontWeight": "600"
                                     }
@@ -3238,7 +3238,7 @@
                               "fill": "$text-muted",
                               "content": "$space-micro",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -3274,7 +3274,7 @@
                                       "fill": "$text-primary",
                                       "content": "4",
                                       "lineHeight": 1.3333,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-caption",
                                       "fontWeight": "600"
                                     }
@@ -3298,7 +3298,7 @@
                               "fill": "$text-muted",
                               "content": "$space-tight",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -3334,7 +3334,7 @@
                                       "fill": "$text-primary",
                                       "content": "6",
                                       "lineHeight": 1.3333,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-caption",
                                       "fontWeight": "600"
                                     }
@@ -3358,7 +3358,7 @@
                               "fill": "$text-muted",
                               "content": "$space-detail",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -3394,7 +3394,7 @@
                                       "fill": "$text-primary",
                                       "content": "8",
                                       "lineHeight": 1.3333,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-caption",
                                       "fontWeight": "600"
                                     }
@@ -3418,7 +3418,7 @@
                               "fill": "$text-muted",
                               "content": "$space-inline",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -3454,7 +3454,7 @@
                                       "fill": "$text-primary",
                                       "content": "12",
                                       "lineHeight": 1.3333,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-caption",
                                       "fontWeight": "600"
                                     }
@@ -3478,7 +3478,7 @@
                               "fill": "$text-muted",
                               "content": "$space-component",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -3514,7 +3514,7 @@
                                       "fill": "$text-primary",
                                       "content": "16",
                                       "lineHeight": 1.3333,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-caption",
                                       "fontWeight": "600"
                                     }
@@ -3538,7 +3538,7 @@
                               "fill": "$text-muted",
                               "content": "$space-section",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -3574,7 +3574,7 @@
                                       "fill": "$text-primary",
                                       "content": "24",
                                       "lineHeight": 1.3333,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-caption",
                                       "fontWeight": "600"
                                     }
@@ -3598,7 +3598,7 @@
                               "fill": "$text-muted",
                               "content": "$space-group",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -3703,7 +3703,7 @@
                               "fill": "$text-primary",
                               "content": "24px",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "600"
                             }
@@ -3758,7 +3758,7 @@
                               "fill": "$text-primary",
                               "content": "28px",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "600"
                             }
@@ -3813,7 +3813,7 @@
                               "fill": "$text-primary",
                               "content": "32px",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "600"
                             }
@@ -3868,7 +3868,7 @@
                               "fill": "$text-primary",
                               "content": "40px",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "600"
                             }
@@ -3923,7 +3923,7 @@
                               "fill": "$text-primary",
                               "content": "44px",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "600"
                             }
@@ -4028,7 +4028,7 @@
                               "fill": "$text-muted",
                               "content": "1280 × 800",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -4062,7 +4062,7 @@
                                   "fill": "$text-primary",
                                   "content": "248",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "600"
                                 },
@@ -4073,7 +4073,7 @@
                                   "fill": "$text-muted",
                                   "content": "Sidebar",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 }
@@ -4113,7 +4113,7 @@
                                           "fill": "$text-muted",
                                           "content": "Workspace · 1032 (0px 圆角 · 全幅贴边)",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         },
@@ -4137,7 +4137,7 @@
                                               "fill": "$accent-ink",
                                               "content": "max-w 816",
                                               "lineHeight": 1.4286,
-                                              "fontFamily": "JetBrains Mono",
+                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                               "fontSize": "$font-ui",
                                               "fontWeight": "600"
                                             }
@@ -4201,7 +4201,7 @@
                               "fill": "$text-muted",
                               "content": "1280 × 800",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -4239,7 +4239,7 @@
                                   "fill": "$text-muted",
                                   "content": "44px 页头仅保留展开侧栏（主页左上浮置）",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 },
@@ -4250,7 +4250,7 @@
                                   "fill": "$text-secondary",
                                   "content": "h = 44",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "500"
                                 }
@@ -4282,7 +4282,7 @@
                                       "fill": "$text-muted",
                                       "content": "Workspace · 1280 (无壳层顶栏 · 0px 圆角)",
                                       "lineHeight": 1.3333,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-caption",
                                       "fontWeight": "normal"
                                     },
@@ -4306,7 +4306,7 @@
                                           "fill": "$accent-ink",
                                           "content": "max-w 816",
                                           "lineHeight": 1.4286,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-ui",
                                           "fontWeight": "600"
                                         }
@@ -4368,7 +4368,7 @@
                               "fill": "$text-muted",
                               "content": "≤960 / ≤760 / 390",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -4409,7 +4409,7 @@
                                   "fill": "$accent-ink",
                                   "content": "Drawer 248",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "600"
                                 },
@@ -6631,7 +6631,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\hiberfil.sys",
                                                                   "lineHeight": 1.4,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -6684,7 +6684,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "AppData\\Local",
                                                                   "lineHeight": 1.4,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -6849,7 +6849,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\hiberfil.sys",
                                                                   "lineHeight": 1.5,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -6932,7 +6932,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\Windows\\Temp",
                                                                   "lineHeight": 1.5,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -7022,7 +7022,7 @@
                                                               "fill": "$accent-ink",
                                                               "content": "powercfg",
                                                               "lineHeight": 1.5,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": 13,
                                                               "fontWeight": "normal"
                                                             },
@@ -7033,7 +7033,7 @@
                                                               "fill": "$status-success",
                                                               "content": " /h off",
                                                               "lineHeight": 1.5,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": 13,
                                                               "fontWeight": "normal"
                                                             }
@@ -7053,7 +7053,7 @@
                                                               "fill": "$text-muted",
                                                               "content": "cmd",
                                                               "lineHeight": 1.3333,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": "$font-caption",
                                                               "fontWeight": "normal"
                                                             },
@@ -7481,7 +7481,7 @@
                                                               "fill": "$text-primary",
                                                               "content": "C:\\hiberfil.sys",
                                                               "lineHeight": 1.4,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": 13,
                                                               "fontWeight": "normal"
                                                             }
@@ -7534,7 +7534,7 @@
                                                               "fill": "$text-primary",
                                                               "content": "AppData\\Local",
                                                               "lineHeight": 1.4,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": 13,
                                                               "fontWeight": "normal"
                                                             }
@@ -7699,7 +7699,7 @@
                                                               "fill": "$text-primary",
                                                               "content": "C:\\hiberfil.sys",
                                                               "lineHeight": 1.5,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": 13,
                                                               "fontWeight": "normal"
                                                             }
@@ -7782,7 +7782,7 @@
                                                               "fill": "$text-primary",
                                                               "content": "C:\\Windows\\Temp",
                                                               "lineHeight": 1.5,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": 13,
                                                               "fontWeight": "normal"
                                                             }
@@ -7872,7 +7872,7 @@
                                                           "fill": "$accent-ink",
                                                           "content": "powercfg",
                                                           "lineHeight": 1.5,
-                                                          "fontFamily": "JetBrains Mono",
+                                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                           "fontSize": 13,
                                                           "fontWeight": "normal"
                                                         },
@@ -7883,7 +7883,7 @@
                                                           "fill": "$status-success",
                                                           "content": " /h off",
                                                           "lineHeight": 1.5,
-                                                          "fontFamily": "JetBrains Mono",
+                                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                           "fontSize": 13,
                                                           "fontWeight": "normal"
                                                         }
@@ -7903,7 +7903,7 @@
                                                           "fill": "$text-muted",
                                                           "content": "cmd",
                                                           "lineHeight": 1.3333,
-                                                          "fontFamily": "JetBrains Mono",
+                                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                           "fontSize": "$font-caption",
                                                           "fontWeight": "normal"
                                                         },
@@ -8452,7 +8452,7 @@
                                                   "fill": "$text-secondary",
                                                   "content": "HTTP 429 rate_limit_exceeded · upstream quota exhausted (Authorization: Bearer [已隐藏])",
                                                   "lineHeight": 1.3333,
-                                                  "fontFamily": "JetBrains Mono",
+                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                   "fontSize": "$font-caption",
                                                   "fontWeight": "normal"
                                                 },
@@ -9016,7 +9016,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\hiberfil.sys",
                                                                   "lineHeight": 1.4,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -9069,7 +9069,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "AppData\\Local",
                                                                   "lineHeight": 1.4,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -9234,7 +9234,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\hiberfil.sys",
                                                                   "lineHeight": 1.5,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -9317,7 +9317,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\Windows\\Temp",
                                                                   "lineHeight": 1.5,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -9407,7 +9407,7 @@
                                                               "fill": "$accent-ink",
                                                               "content": "powercfg",
                                                               "lineHeight": 1.5,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": 13,
                                                               "fontWeight": "normal"
                                                             },
@@ -9418,7 +9418,7 @@
                                                               "fill": "$status-success",
                                                               "content": " /h off",
                                                               "lineHeight": 1.5,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": 13,
                                                               "fontWeight": "normal"
                                                             }
@@ -9438,7 +9438,7 @@
                                                               "fill": "$text-muted",
                                                               "content": "cmd",
                                                               "lineHeight": 1.3333,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": "$font-caption",
                                                               "fontWeight": "normal"
                                                             },
@@ -9984,7 +9984,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\hiberfil.sys",
                                                                   "lineHeight": 1.4,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -10037,7 +10037,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "AppData\\Local",
                                                                   "lineHeight": 1.4,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -10202,7 +10202,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\hiberfil.sys",
                                                                   "lineHeight": 1.5,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -10285,7 +10285,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\Windows\\Temp",
                                                                   "lineHeight": 1.5,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -10375,7 +10375,7 @@
                                                               "fill": "$accent-ink",
                                                               "content": "powercfg",
                                                               "lineHeight": 1.5,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": 13,
                                                               "fontWeight": "normal"
                                                             },
@@ -10386,7 +10386,7 @@
                                                               "fill": "$status-success",
                                                               "content": " /h off",
                                                               "lineHeight": 1.5,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": 13,
                                                               "fontWeight": "normal"
                                                             }
@@ -10406,7 +10406,7 @@
                                                               "fill": "$text-muted",
                                                               "content": "cmd",
                                                               "lineHeight": 1.3333,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": "$font-caption",
                                                               "fontWeight": "normal"
                                                             },
@@ -13900,7 +13900,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\hiberfil.sys",
                                                                   "lineHeight": 1.4,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -13953,7 +13953,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "AppData\\Local",
                                                                   "lineHeight": 1.4,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -14118,7 +14118,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\hiberfil.sys",
                                                                   "lineHeight": 1.5,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -14201,7 +14201,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\Windows\\Temp",
                                                                   "lineHeight": 1.5,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -14291,7 +14291,7 @@
                                                               "fill": "$accent-ink",
                                                               "content": "powercfg",
                                                               "lineHeight": 1.5,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": 13,
                                                               "fontWeight": "normal"
                                                             },
@@ -14302,7 +14302,7 @@
                                                               "fill": "$status-success",
                                                               "content": " /h off",
                                                               "lineHeight": 1.5,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": 13,
                                                               "fontWeight": "normal"
                                                             }
@@ -14322,7 +14322,7 @@
                                                               "fill": "$text-muted",
                                                               "content": "cmd",
                                                               "lineHeight": 1.3333,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": "$font-caption",
                                                               "fontWeight": "normal"
                                                             },
@@ -17415,7 +17415,7 @@
                                                       "fill": "$text-primary",
                                                       "content": "disk(scope: \"usage\", path: \"C:\\\\\")",
                                                       "lineHeight": 1.3333,
-                                                      "fontFamily": "JetBrains Mono",
+                                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                       "fontSize": "$font-caption",
                                                       "fontWeight": "normal"
                                                     }
@@ -21865,7 +21865,7 @@
                                                       "fill": "$text-primary",
                                                       "content": "disk(scope: \"usage\", path: \"C:\\\\\")",
                                                       "lineHeight": 1.3333,
-                                                      "fontFamily": "JetBrains Mono",
+                                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                       "fontSize": "$font-caption",
                                                       "fontWeight": "normal"
                                                     }
@@ -22564,7 +22564,7 @@
                               "fill": "$text-muted",
                               "content": "paused",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             }
@@ -28756,7 +28756,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\hiberfil.sys",
                                                                   "lineHeight": 1.4,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -28809,7 +28809,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "AppData\\Local",
                                                                   "lineHeight": 1.4,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -38558,7 +38558,7 @@
                                                           "fill": "$accent-ink",
                                                           "content": "powercfg",
                                                           "lineHeight": 1.5,
-                                                          "fontFamily": "JetBrains Mono",
+                                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                           "fontSize": 13,
                                                           "fontWeight": "normal"
                                                         },
@@ -38569,7 +38569,7 @@
                                                           "fill": "$status-success",
                                                           "content": " /h off",
                                                           "lineHeight": 1.5,
-                                                          "fontFamily": "JetBrains Mono",
+                                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                           "fontSize": 13,
                                                           "fontWeight": "normal"
                                                         }
@@ -38582,7 +38582,7 @@
                                                       "fill": "$text-muted",
                                                       "content": "cmd",
                                                       "lineHeight": 1.3333,
-                                                      "fontFamily": "JetBrains Mono",
+                                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                       "fontSize": "$font-caption",
                                                       "fontWeight": "normal"
                                                     }
@@ -39417,7 +39417,7 @@
                                                           "fill": "$accent-ink",
                                                           "content": "powercfg",
                                                           "lineHeight": 1.5,
-                                                          "fontFamily": "JetBrains Mono",
+                                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                           "fontSize": 13,
                                                           "fontWeight": "normal"
                                                         },
@@ -39428,7 +39428,7 @@
                                                           "fill": "$status-success",
                                                           "content": " /h off",
                                                           "lineHeight": 1.5,
-                                                          "fontFamily": "JetBrains Mono",
+                                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                           "fontSize": 13,
                                                           "fontWeight": "normal"
                                                         }
@@ -39441,7 +39441,7 @@
                                                       "fill": "$text-muted",
                                                       "content": "cmd",
                                                       "lineHeight": 1.3333,
-                                                      "fontFamily": "JetBrains Mono",
+                                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                       "fontSize": "$font-caption",
                                                       "fontWeight": "normal"
                                                     }
@@ -40261,7 +40261,7 @@
                                                           "fill": "$accent-ink",
                                                           "content": "powercfg",
                                                           "lineHeight": 1.5,
-                                                          "fontFamily": "JetBrains Mono",
+                                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                           "fontSize": 13,
                                                           "fontWeight": "normal"
                                                         },
@@ -40272,7 +40272,7 @@
                                                           "fill": "$status-success",
                                                           "content": " /h off",
                                                           "lineHeight": 1.5,
-                                                          "fontFamily": "JetBrains Mono",
+                                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                           "fontSize": 13,
                                                           "fontWeight": "normal"
                                                         }
@@ -40285,7 +40285,7 @@
                                                       "fill": "$text-muted",
                                                       "content": "cmd",
                                                       "lineHeight": 1.3333,
-                                                      "fontFamily": "JetBrains Mono",
+                                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                       "fontSize": "$font-caption",
                                                       "fontWeight": "normal"
                                                     }
@@ -41579,7 +41579,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\hiberfil.sys",
                                                                   "lineHeight": 1.4,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -41632,7 +41632,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "AppData\\Local",
                                                                   "lineHeight": 1.4,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -42512,7 +42512,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\hiberfil.sys",
                                                                   "lineHeight": 1.4,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -42565,7 +42565,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "AppData\\Local",
                                                                   "lineHeight": 1.4,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -42730,7 +42730,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\hiberfil.sys",
                                                                   "lineHeight": 1.5,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -42813,7 +42813,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\Windows\\Temp",
                                                                   "lineHeight": 1.5,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -42903,7 +42903,7 @@
                                                               "fill": "$accent-ink",
                                                               "content": "powercfg",
                                                               "lineHeight": 1.5,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": 13,
                                                               "fontWeight": "normal"
                                                             },
@@ -42914,7 +42914,7 @@
                                                               "fill": "$status-success",
                                                               "content": " /h off",
                                                               "lineHeight": 1.5,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": 13,
                                                               "fontWeight": "normal"
                                                             }
@@ -42934,7 +42934,7 @@
                                                               "fill": "$text-muted",
                                                               "content": "cmd",
                                                               "lineHeight": 1.3333,
-                                                              "fontFamily": "JetBrains Mono",
+                                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                               "fontSize": "$font-caption",
                                                               "fontWeight": "normal"
                                                             },
@@ -44301,7 +44301,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "C:\\hiberfil.sys",
                                                                   "lineHeight": 1.4,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -44354,7 +44354,7 @@
                                                                   "fill": "$text-primary",
                                                                   "content": "AppData\\Local",
                                                                   "lineHeight": 1.4,
-                                                                  "fontFamily": "JetBrains Mono",
+                                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                                   "fontSize": 13,
                                                                   "fontWeight": "normal"
                                                                 }
@@ -53466,7 +53466,7 @@
                               "fill": "$text-primary",
                               "content": "deepseek/deepseek-flash",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             },
@@ -53505,7 +53505,7 @@
                               "fill": "$text-primary",
                               "content": "cstoa/claude-sonnet",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             },
@@ -53544,7 +53544,7 @@
                               "fill": "$text-primary",
                               "content": "openai/gpt-5.4-mini",
                               "lineHeight": 1.3333,
-                              "fontFamily": "JetBrains Mono",
+                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "normal"
                             },
@@ -60915,7 +60915,7 @@
                                             "CMtmN": {
                                               "content": "sk-9f8a••••••••••••4c21",
                                               "fill": "$text-primary",
-                                              "fontFamily": "JetBrains Mono",
+                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                               "fontSize": "$font-ui",
                                               "lineHeight": 1.4286
                                             },
@@ -61585,7 +61585,7 @@
                                                 "CMtmN": {
                                                   "content": "my-gateway",
                                                   "fill": "$text-primary",
-                                                  "fontFamily": "JetBrains Mono",
+                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                   "fontSize": "$font-ui",
                                                   "lineHeight": 1.4286
                                                 },
@@ -61666,7 +61666,7 @@
                                             "CMtmN": {
                                               "content": "https://llm-gateway.local/v1",
                                               "fill": "$text-primary",
-                                              "fontFamily": "JetBrains Mono",
+                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                               "fontSize": "$font-ui",
                                               "lineHeight": 1.4286
                                             },
@@ -61709,7 +61709,7 @@
                                             "CMtmN": {
                                               "content": "deepseek-v4.1-flash",
                                               "fill": "$text-primary",
-                                              "fontFamily": "JetBrains Mono",
+                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                               "fontSize": "$font-ui",
                                               "lineHeight": 1.4286
                                             },
@@ -61752,7 +61752,7 @@
                                             "CMtmN": {
                                               "content": "sk-gw••••••••••••8a10",
                                               "fill": "$text-primary",
-                                              "fontFamily": "JetBrains Mono",
+                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                               "fontSize": "$font-ui",
                                               "lineHeight": 1.4286
                                             },
@@ -62444,7 +62444,7 @@
                                         "CMtmN": {
                                           "content": "sk-cstoa-••••••••••••7b3e",
                                           "fill": "$text-primary",
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-ui",
                                           "lineHeight": 1.4286
                                         },
@@ -66279,7 +66279,7 @@
                                           "fill": "$text-secondary",
                                           "content": "read(path: \"C:\\\\Users\\\\Owner\\\\Pictures\\\\BSOD_20261116.png\")",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -66380,7 +66380,7 @@
                                           "fill": "$text-primary",
                                           "content": "C:\\Users\\Owner\\Pictures\\BSOD_20261116.png",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -66611,7 +66611,7 @@
                                           "fill": "$text-secondary",
                                           "content": "eventlog(scope: \"security\")",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -66890,7 +66890,7 @@
                                           "fill": "$text-secondary",
                                           "content": "disk(scope: \"usage\", path: \"E:\\\\Backup_Old\")",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -67757,7 +67757,7 @@
                                   "fill": "$text-primary",
                                   "content": "AppData",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 },
@@ -67790,7 +67790,7 @@
                                   "fill": "$text-primary",
                                   "content": "System Volume Information",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 },
@@ -67823,7 +67823,7 @@
                                   "fill": "$text-primary",
                                   "content": "Downloads",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 },
@@ -67910,7 +67910,7 @@
                                   "width": "fill_container",
                                   "content": "[EventID 41 · Kernel-Power] 系统在未先正常关机的情况下重新启动。权限提示：Security 日志需管理员令牌读取。",
                                   "lineHeight": 1.6,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 }
@@ -69081,7 +69081,7 @@
                                       "fill": "$text-secondary",
                                       "content": "sys(scope: \"overview\")",
                                       "lineHeight": 1.3333,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-caption",
                                       "fontWeight": "normal"
                                     },
@@ -69486,7 +69486,7 @@
                                           "width": "fill_container",
                                           "content": "{\"overview\":{\"cpuTotalPct\":18,\"logicalCores\":32,\"mem\":{\"usedMB\":22220,\"totalMB\":32563,\"usedPct\":68}}}",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         },
@@ -71754,7 +71754,7 @@
                                       "fill": "$text-primary",
                                       "content": "{B7F2E491-8A3C-41D0-9E5B-6C12D480A3F7}",
                                       "lineHeight": 1.3333,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-caption",
                                       "fontWeight": "normal"
                                     }
@@ -74146,7 +74146,7 @@
                                       "fill": "$text-primary",
                                       "content": "powercfg /hibernate off",
                                       "lineHeight": 1.3333,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-caption",
                                       "fontWeight": "normal"
                                     },
@@ -76343,7 +76343,7 @@
                                                       "fill": "$text-primary",
                                                       "content": "C:\\Users\\Administrator\\AppData\\Local\\Packages\\MicrosoftWindows.Client…",
                                                       "lineHeight": 1.3333,
-                                                      "fontFamily": "JetBrains Mono",
+                                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                       "fontSize": "$font-caption",
                                                       "fontWeight": "normal"
                                                     }
@@ -76397,7 +76397,7 @@
                                                       "fill": "$text-primary",
                                                       "content": "C:\\ProgramData\\Microsoft\\Windows\\WER\\ReportArchive\\AppCrash_explorer…",
                                                       "lineHeight": 1.3333,
-                                                      "fontFamily": "JetBrains Mono",
+                                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                       "fontSize": "$font-caption",
                                                       "fontWeight": "normal"
                                                     }
@@ -76541,7 +76541,7 @@
                                                   "width": "fill_container",
                                                   "content": "Get-ChildItem -LiteralPath \"C:\\Windows\\SoftwareDistribution\\Download\" -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum",
                                                   "lineHeight": 1.3333,
-                                                  "fontFamily": "JetBrains Mono",
+                                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                                   "fontSize": "$font-caption",
                                                   "fontWeight": "normal"
                                                 }
@@ -83620,7 +83620,7 @@
                                           "fill": "$text-secondary",
                                           "content": "disk(scope: \"space\")",
                                           "lineHeight": 1.3333,
-                                          "fontFamily": "JetBrains Mono",
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                           "fontSize": "$font-caption",
                                           "fontWeight": "normal"
                                         }
@@ -84172,7 +84172,7 @@
                                       "fill": "$text-secondary",
                                       "content": "disk(scope: \"usage\", path: \"C:\\\\\", top: 3)",
                                       "lineHeight": 1.3333,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-caption",
                                       "fontWeight": "normal"
                                     }
@@ -84290,7 +84290,7 @@
                                               "fill": "$text-primary",
                                               "content": "C:\\",
                                               "lineHeight": 1.3333,
-                                              "fontFamily": "JetBrains Mono",
+                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                               "fontSize": "$font-caption",
                                               "fontWeight": "normal"
                                             }
@@ -84813,7 +84813,7 @@
                                       "fill": "$text-secondary",
                                       "content": "eventlog(scope: \"detail\", logName: \"System\", recordId: 48291)",
                                       "lineHeight": 1.3333,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-caption",
                                       "fontWeight": "normal"
                                     }
@@ -86320,7 +86320,7 @@
                                       "fill": "$text-primary",
                                       "content": "powercfg /hibernate off",
                                       "lineHeight": 1.3333,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-caption",
                                       "fontWeight": "normal"
                                     },
@@ -86431,7 +86431,7 @@
                                       "fill": "$text-primary",
                                       "content": "Remove-Item -Path $env:TEMP\\*,C:\\Windows\\Temp\\* -Recurse -Force -ErrorAction SilentlyContinue",
                                       "lineHeight": 1.3333,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-caption",
                                       "fontWeight": "normal"
                                     },
@@ -86806,7 +86806,7 @@
                                   "fill": "$text-primary",
                                   "content": "{B7F2E491-8A3C-41D0-9E5B-6C12D480A3F7}",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 }
@@ -86884,7 +86884,7 @@
                                     "CMtmN": {
                                       "content": "••••••-••••••-••••••-••••••-••••••-••••••-••••••-••••••",
                                       "fill": "$text-primary",
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": "$font-ui",
                                       "lineHeight": 1.4286
                                     },
@@ -87636,7 +87636,7 @@
                   "id": "LaWvi",
                   "name": "实现映射说明",
                   "fill": "$text-secondary",
-                  "content": "定稿规范 · 正文 Source Han Sans CN 16/26 · 代码/路径/数值 JetBrains Mono · 8px 代码/表圆角 · 无竖线表 · 3 色语义高亮",
+                  "content": "定稿规范 · 正文 Source Han Sans CN 16/26 · 代码/路径/数值 JetBrainsMonoNL Nerd Font Mono · 8px 代码/表圆角 · 无竖线表 · 3 色语义高亮",
                   "lineHeight": 1.3333,
                   "fontFamily": "Source Han Sans CN",
                   "fontSize": "$font-caption",
@@ -87765,7 +87765,7 @@
                                   "fill": "$text-muted",
                                   "content": "H1 · 24/32 + 1px 底线",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 }
@@ -87806,7 +87806,7 @@
                                   "fill": "$text-muted",
                                   "content": "H2 · 20/28",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 }
@@ -87847,7 +87847,7 @@
                                   "fill": "$text-muted",
                                   "content": "H3 · 17/25",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 }
@@ -87882,7 +87882,7 @@
                                   "fill": "$text-muted",
                                   "content": "H4–H5 · 15/24",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 }
@@ -87917,7 +87917,7 @@
                                   "fill": "$text-muted",
                                   "content": "H6 · 14/22 · muted",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 }
@@ -87996,7 +87996,7 @@
                                       "fill": "$text-primary",
                                       "content": "C:\\hiberfil.sys",
                                       "lineHeight": 1.4,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": 13,
                                       "fontWeight": "normal"
                                     }
@@ -88191,7 +88191,7 @@
                                               "fill": "$text-primary",
                                               "content": "C:\\Windows\\Temp",
                                               "lineHeight": 1.4,
-                                              "fontFamily": "JetBrains Mono",
+                                              "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                               "fontSize": 13,
                                               "fontWeight": "normal"
                                             }
@@ -88800,7 +88800,7 @@
                                       "fill": "$text-primary",
                                       "content": "C:\\hiberfil.sys",
                                       "lineHeight": 1.5,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": 13,
                                       "fontWeight": "normal"
                                     }
@@ -88883,7 +88883,7 @@
                                       "fill": "$text-primary",
                                       "content": "C:\\Windows\\Temp",
                                       "lineHeight": 1.5,
-                                      "fontFamily": "JetBrains Mono",
+                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                       "fontSize": 13,
                                       "fontWeight": "normal"
                                     }
@@ -88975,7 +88975,7 @@
                                   "fill": "$text-muted",
                                   "content": "# 关闭系统休眠并立即释放 hiberfil.sys",
                                   "lineHeight": 1.615,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": 13,
                                   "fontWeight": "normal"
                                 }
@@ -88995,7 +88995,7 @@
                                   "fill": "$accent-ink",
                                   "content": "powercfg",
                                   "lineHeight": 1.615,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": 13,
                                   "fontWeight": "normal"
                                 },
@@ -89006,7 +89006,7 @@
                                   "fill": "$text-primary",
                                   "content": " ",
                                   "lineHeight": 1.615,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": 13,
                                   "fontWeight": "normal"
                                 },
@@ -89017,7 +89017,7 @@
                                   "fill": "$status-success",
                                   "content": "/h off",
                                   "lineHeight": 1.615,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": 13,
                                   "fontWeight": "normal"
                                 }
@@ -89044,7 +89044,7 @@
                                   "fill": "$text-muted",
                                   "content": "# 校验 C 盘剩余可用空间（GB）",
                                   "lineHeight": 1.615,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": 13,
                                   "fontWeight": "normal"
                                 }
@@ -89064,7 +89064,7 @@
                                   "fill": "$accent-ink",
                                   "content": "Get-PSDrive",
                                   "lineHeight": 1.615,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": 13,
                                   "fontWeight": "normal"
                                 },
@@ -89075,7 +89075,7 @@
                                   "fill": "$text-primary",
                                   "content": " ",
                                   "lineHeight": 1.615,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": 13,
                                   "fontWeight": "normal"
                                 },
@@ -89086,7 +89086,7 @@
                                   "fill": "$status-success",
                                   "content": "C",
                                   "lineHeight": 1.615,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": 13,
                                   "fontWeight": "normal"
                                 },
@@ -89097,7 +89097,7 @@
                                   "fill": "$text-secondary",
                                   "content": " | ",
                                   "lineHeight": 1.615,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": 13,
                                   "fontWeight": "normal"
                                 },
@@ -89108,7 +89108,7 @@
                                   "fill": "$accent-ink",
                                   "content": "Select-Object",
                                   "lineHeight": 1.615,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": 13,
                                   "fontWeight": "normal"
                                 },
@@ -89119,7 +89119,7 @@
                                   "fill": "$text-primary",
                                   "content": " Used, Free",
                                   "lineHeight": 1.615,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": 13,
                                   "fontWeight": "normal"
                                 }
@@ -89143,7 +89143,7 @@
                                   "fill": "$text-muted",
                                   "content": "powershell",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 },
@@ -89202,7 +89202,7 @@
                                   "fill": "$accent-ink",
                                   "content": "powercfg",
                                   "lineHeight": 1.5,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": 13,
                                   "fontWeight": "normal"
                                 },
@@ -89213,7 +89213,7 @@
                                   "fill": "$status-success",
                                   "content": " /h off",
                                   "lineHeight": 1.5,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": 13,
                                   "fontWeight": "normal"
                                 }
@@ -89233,7 +89233,7 @@
                                   "fill": "$text-muted",
                                   "content": "cmd",
                                   "lineHeight": 1.3333,
-                                  "fontFamily": "JetBrains Mono",
+                                  "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": "$font-caption",
                                   "fontWeight": "normal"
                                 },
@@ -89969,6 +89969,15 @@
       "name": "Source Han Sans CN",
       "url": "fonts/SourceHanSansCN-Bold.otf",
       "weight": 700
+    },
+    {
+      "name": "JetBrainsMonoNL Nerd Font Mono",
+      "url": "fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf"
+    },
+    {
+      "name": "JetBrainsMonoNL Nerd Font Mono",
+      "url": "fonts/JetBrainsMonoNLNerdFontMono-Medium.ttf",
+      "weight": 500
     }
   ]
 }

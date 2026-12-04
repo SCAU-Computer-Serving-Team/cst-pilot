@@ -29,19 +29,20 @@ impl ExtensionCatalog {
         self.models.clone()
     }
 
-    pub fn bind(&mut self, models: Arc<Models>) {
+    pub fn bind(&mut self, models: Arc<Models>) -> bool {
         if self
             .models
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(current, &models))
         {
-            return;
+            return false;
         }
         self.detach();
         self.models = Some(models);
         for id in self.touched.clone() {
             self.publish(&id);
         }
+        true
     }
 
     pub fn detach(&mut self) {

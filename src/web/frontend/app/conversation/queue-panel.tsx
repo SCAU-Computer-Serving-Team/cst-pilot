@@ -1,6 +1,6 @@
 import { Button, Tooltip } from "@heroui/react";
-import { ArrowUp, CircleAlert, CircleHelp, GripVertical, Pause, Pencil, RotateCcw, Trash2 } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { ArrowUp, GripVertical, Pause, Pencil, Trash2 } from "lucide-react";
+import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useRef, useState } from "react";
 import { apiJson, sessionPath } from "../data/api";
 import type { InboxSnapshot } from "../data/web-state";
 import { KbdFocusOverlay, type KeyboardFocusTone, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
@@ -36,7 +36,6 @@ export function QueuePanel({
 	const [busy, setBusy] = useState(false);
 	const busyRef = useRef(false);
 	const locked = busy || disabled;
-	const [errorTipOpen, setErrorTipOpen] = useState(false);
 	const [confirmedQueue, setConfirmedQueue] = useState<InboxSnapshot>(queue);
 	const confirmedSessionRef = useRef(id);
 	const confirmedQueueRef = useRef<InboxSnapshot>(queue);
@@ -63,9 +62,6 @@ export function QueuePanel({
 	const clearKbd = useCallback(() => setKbdActive(false), []);
 	usePointerMutex(kbdActive, clearKbd);
 	const shell = useWorkspaceShell();
-	useEffect(() => {
-		if (shell?.appActive) setErrorTipOpen(false);
-	}, [shell?.appActive]);
 	const effectiveQueue = confirmedQueue;
 	const rawPending = visibleQueueItems(effectiveQueue.items);
 	const pending = (() => {
@@ -82,8 +78,6 @@ export function QueuePanel({
 			return item;
 		});
 	})();
-	const failed = pending.find((item) => item.status === "failed");
-	const uncertain = pending.some((item) => item.uncertain);
 	const queuedIds = pending
 		.filter((item) => item.status === "pending" && item.delivery === "queue")
 		.map((item) => item.id);
@@ -260,7 +254,7 @@ export function QueuePanel({
 	return (
 		<section
 			className="queue-panel"
-			data-state={failed ? "failed" : uncertain ? "uncertain" : effectiveQueue.paused ? "paused" : "queued"}
+			data-state={effectiveQueue.paused ? "paused" : "queued"}
 			data-kbd-active={validTargetId ? "true" : undefined}
 			aria-label="排队消息"
 			onBlur={(event) => {
@@ -271,34 +265,7 @@ export function QueuePanel({
 				}
 			}}
 		>
-			{failed ? (
-				<output className="queue-status queue-status--failed">
-					<span className="queue-status-left">
-						<CircleAlert size={14} className="queue-status-icon" aria-hidden="true" />
-						<span className="queue-status-title">投递失败</span>
-						<Tooltip
-							delay={80}
-							closeDelay={0}
-							isOpen={errorTipOpen && !shell?.appActive}
-							onOpenChange={(next) => setErrorTipOpen(!shell?.appActive && next)}
-						>
-							<Tooltip.Trigger className="queue-error-info" aria-label="查看投递失败原因">
-								<CircleHelp size={14} aria-hidden="true" />
-							</Tooltip.Trigger>
-							<Tooltip.Content className="tier-2-glass queue-error-tooltip" placement="top end">
-								{failed.error || "消息未能投递，请检查模型服务。"}
-							</Tooltip.Content>
-						</Tooltip>
-					</span>
-				</output>
-			) : uncertain ? (
-				<output className="queue-status queue-status--warning">
-					<span className="queue-status-left">
-						<CircleAlert size={14} className="queue-status-icon" aria-hidden="true" />
-						<span>上次投递结果待核对 · 请核对对话后再补充消息，不会自动重发</span>
-					</span>
-				</output>
-			) : queue.paused ? (
+			{queue.paused ? (
 				<output className="queue-status queue-status--paused">
 					<span className="queue-status-left">
 						<Pause size={14} className="queue-status-icon" aria-hidden="true" />
@@ -322,7 +289,6 @@ export function QueuePanel({
 					const draggable = item.status === "pending" && item.delivery === "queue";
 					const encodedId = encodeURIComponent(item.id);
 					const rowKey = `row:${item.id}`;
-					const retryKey = `act:${item.id}:retry`;
 					const steerKey = `act:${item.id}:steer`;
 					const editKey = `act:${item.id}:edit`;
 					const deleteKey = `act:${item.id}:delete`;
@@ -369,61 +335,33 @@ export function QueuePanel({
 						>
 							{draggable && <GripVertical size={14} aria-hidden="true" className="queue-grip" />}
 							<span className="queue-item-text">{item.text || "图片消息"}</span>
-							{(item.status === "pending" || item.status === "failed") && (
+							{item.status === "pending" && (
 								<span className="queue-item-actions">
-									{item.status === "failed" ? (
-										<Tooltip delay={80} closeDelay={0} isDisabled={!!shell?.appActive}>
-											<Button
-												ref={(node) => {
-													if (node) itemRefs.current.set(retryKey, node);
-													else itemRefs.current.delete(retryKey);
-												}}
-												variant="ghost"
-												isIconOnly
-												isDisabled={locked}
-												className="btn-icon xs-24 queue-action-retry"
-												aria-label="重试排队消息"
-												onFocus={(event) => {
-													setActiveRowId(item.id);
-													setActiveTargetId(retryKey);
-													setActiveTone("accent");
-													if (event.currentTarget.matches(":focus-visible")) setKbdActive(true);
-												}}
-												onPress={() => void change(`queue/${encodedId}/retry`, "POST", {})}
-											>
-												<RotateCcw size={14} aria-hidden="true" />
-											</Button>
-											<Tooltip.Content className="app-tooltip" placement="top">
-												重试发送
-											</Tooltip.Content>
-										</Tooltip>
-									) : (
-										<Tooltip delay={80} closeDelay={0} isDisabled={!!shell?.appActive}>
-											<Button
-												ref={(node) => {
-													if (node) itemRefs.current.set(steerKey, node);
-													else itemRefs.current.delete(steerKey);
-												}}
-												variant="ghost"
-												isIconOnly
-												isDisabled={locked}
-												className="btn-icon xs-24 queue-action-steer"
-												aria-label="立即发送"
-												onFocus={(event) => {
-													setActiveRowId(item.id);
-													setActiveTargetId(steerKey);
-													setActiveTone("accent");
-													if (event.currentTarget.matches(":focus-visible")) setKbdActive(true);
-												}}
-												onPress={() => void change(`queue/${encodedId}/steer`, "POST", {})}
-											>
-												<ArrowUp size={16} aria-hidden="true" />
-											</Button>
-											<Tooltip.Content className="app-tooltip" placement="top">
-												立即发送
-											</Tooltip.Content>
-										</Tooltip>
-									)}
+									<Tooltip delay={80} closeDelay={0} isDisabled={!!shell?.appActive}>
+										<Button
+											ref={(node) => {
+												if (node) itemRefs.current.set(steerKey, node);
+												else itemRefs.current.delete(steerKey);
+											}}
+											variant="ghost"
+											isIconOnly
+											isDisabled={locked}
+											className="btn-icon xs-24 queue-action-steer"
+											aria-label="立即发送"
+											onFocus={(event) => {
+												setActiveRowId(item.id);
+												setActiveTargetId(steerKey);
+												setActiveTone("accent");
+												if (event.currentTarget.matches(":focus-visible")) setKbdActive(true);
+											}}
+											onPress={() => void change(`queue/${encodedId}/steer`, "POST", {})}
+										>
+											<ArrowUp size={16} aria-hidden="true" />
+										</Button>
+										<Tooltip.Content className="app-tooltip" placement="top">
+											立即发送
+										</Tooltip.Content>
+									</Tooltip>
 									<Tooltip delay={80} closeDelay={0} isDisabled={!!shell?.appActive}>
 										<Button
 											ref={(node) => {

@@ -1,15 +1,20 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::UNIX_EPOCH;
 
-use pi_session::{SessionInfo, list_sessions_from_dir};
+use pi_session::{FileEntry, SessionInfo, build_session_info_sync};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::locks::{StorageError, atomic_write_json, atomic_write_json_sync};
 use crate::session::attachments::is_valid_session_id_key;
 use crate::session::{SessionPoolError, UnflushedSessionSnapshot};
+
+type FileFingerprint = (u64, u64);
+type HeaderCacheMap = HashMap<PathBuf, (FileFingerprint, Option<String>)>;
+type InfoCacheMap = HashMap<PathBuf, (FileFingerprint, Option<SessionInfo>)>;
 
 /// Persists and queries session index metadata (`created.json`, `unflushed/`, `deleted/` tombstones,
 /// and project JSONL directories) independently from in-memory `SessionSlot` management.
@@ -19,6 +24,8 @@ pub struct SessionIndexStore {
     inbox_root: PathBuf,
     created_lock: Arc<AsyncMutex<()>>,
     removed: Arc<Mutex<BTreeSet<String>>>,
+    header_cache: Arc<RwLock<HeaderCacheMap>>,
+    info_cache: Arc<RwLock<InfoCacheMap>>,
 }
 
 impl SessionIndexStore {
@@ -28,6 +35,8 @@ impl SessionIndexStore {
             inbox_root,
             created_lock: Arc::new(AsyncMutex::new(())),
             removed: Arc::new(Mutex::new(BTreeSet::new())),
+            header_cache: Arc::new(RwLock::new(HashMap::new())),
+            info_cache: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -207,26 +216,180 @@ impl SessionIndexStore {
         let _ = fs::remove_file(self.unflushed_file(id));
     }
 
-    /// Scans `data/sessions/*.jsonl` and all `data/sessions/--*--/*.jsonl` workspace subdirectories.
-    pub async fn list_all_project_sessions(&self) -> Vec<SessionInfo> {
-        let root = &self.sessions_root;
-        if !root.exists() {
-            return Vec::new();
-        }
-        let mut dirs = vec![root.clone()];
-        if let Ok(entries) = fs::read_dir(root) {
-            for entry in entries.filter_map(Result::ok) {
-                let path = entry.path();
-                if path.is_dir() && !dirs.contains(&path) {
-                    dirs.push(path);
+    /// Locates all persisted `.jsonl` files whose session header matches `id`, using an
+    /// `(mtime, size)`-validated header cache so opening a session never parses full JSONL histories.
+    pub async fn find_session_jsonl_paths(&self, id: &str) -> Vec<PathBuf> {
+        let store = self.clone();
+        let target_id = id.to_owned();
+        tokio::task::spawn_blocking(move || store.find_session_jsonl_paths_sync(&target_id))
+            .await
+            .unwrap_or_default()
+    }
+
+    fn find_session_jsonl_paths_sync(&self, target_id: &str) -> Vec<PathBuf> {
+        let files = collect_project_jsonl_files(&self.sessions_root);
+        let mut live_paths = HashSet::with_capacity(files.len());
+        let mut matches = Vec::new();
+        let mut to_update: Vec<(PathBuf, FileFingerprint, Option<String>)> = Vec::new();
+
+        {
+            let cache = self.header_cache.read().expect("header_cache read lock");
+            for path in &files {
+                let Some(fp) = jsonl_fingerprint(path) else {
+                    continue;
+                };
+                live_paths.insert(path.clone());
+                if let Some((cached_fp, cached_id)) = cache.get(path)
+                    && *cached_fp == fp
+                {
+                    if cached_id.as_deref() == Some(target_id) {
+                        matches.push(path.clone());
+                    }
+                    continue;
                 }
+                let parsed_id = read_session_header_id_sync(path);
+                if parsed_id.as_deref() == Some(target_id) {
+                    matches.push(path.clone());
+                }
+                to_update.push((path.clone(), fp, parsed_id));
             }
         }
-        let mut all = Vec::new();
-        for dir in dirs {
-            let mut items = list_sessions_from_dir(&dir, None, None).await;
-            all.append(&mut items);
+
+        if !to_update.is_empty()
+            || self
+                .header_cache
+                .read()
+                .expect("header_cache read lock")
+                .len()
+                > live_paths.len()
+        {
+            let mut cache = self.header_cache.write().expect("header_cache write lock");
+            cache.retain(|path, _| live_paths.contains(path));
+            for (path, fp, parsed_id) in to_update {
+                cache.insert(path, (fp, parsed_id));
+            }
         }
+        matches
+    }
+
+    /// Scans `data/sessions/*.jsonl` and all `data/sessions/--*--/*.jsonl` workspace subdirectories,
+    /// reusing `(mtime, size)`-validated cached `SessionInfo` entries for unchanged files.
+    pub async fn list_all_project_sessions(&self) -> Vec<SessionInfo> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || store.list_all_project_sessions_sync())
+            .await
+            .unwrap_or_default()
+    }
+
+    fn list_all_project_sessions_sync(&self) -> Vec<SessionInfo> {
+        let files = collect_project_jsonl_files(&self.sessions_root);
+        let mut live_paths = HashSet::with_capacity(files.len());
+        let mut all = Vec::with_capacity(files.len());
+        let mut info_updates: Vec<(PathBuf, FileFingerprint, Option<SessionInfo>)> = Vec::new();
+        let mut header_updates: Vec<(PathBuf, FileFingerprint, Option<String>)> = Vec::new();
+
+        {
+            let cache = self.info_cache.read().expect("info_cache read lock");
+            for path in &files {
+                let Some(fp) = jsonl_fingerprint(path) else {
+                    continue;
+                };
+                live_paths.insert(path.clone());
+                if let Some((cached_fp, cached_info)) = cache.get(path)
+                    && *cached_fp == fp
+                {
+                    if let Some(info) = cached_info {
+                        all.push(info.clone());
+                    }
+                    continue;
+                }
+                let built = build_session_info_sync(path);
+                let header_id = built.as_ref().map(|info| info.id.clone());
+                if let Some(ref info) = built {
+                    all.push(info.clone());
+                }
+                header_updates.push((path.clone(), fp, header_id));
+                info_updates.push((path.clone(), fp, built));
+            }
+        }
+
+        if !info_updates.is_empty()
+            || self.info_cache.read().expect("info_cache read lock").len() > live_paths.len()
+        {
+            let mut cache = self.info_cache.write().expect("info_cache write lock");
+            cache.retain(|path, _| live_paths.contains(path));
+            for (path, fp, info) in info_updates {
+                cache.insert(path, (fp, info));
+            }
+        }
+        if !header_updates.is_empty() {
+            let mut hcache = self.header_cache.write().expect("header_cache write lock");
+            hcache.retain(|path, _| live_paths.contains(path));
+            for (path, fp, id) in header_updates {
+                hcache.insert(path, (fp, id));
+            }
+        }
+        all.sort_by_key(|a| std::cmp::Reverse(a.modified_ms));
         all
+    }
+}
+
+fn collect_project_jsonl_files(root: &Path) -> Vec<PathBuf> {
+    if !root.exists() {
+        return Vec::new();
+    }
+    let mut dirs = vec![root.to_path_buf()];
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.is_dir() && !dirs.contains(&path) {
+                dirs.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) == Some("jsonl") {
+                files.push(path);
+            }
+        }
+    }
+    files
+}
+
+fn jsonl_fingerprint(path: &Path) -> Option<FileFingerprint> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos().min(u64::MAX as u128) as u64)
+        .unwrap_or(0);
+    Some((mtime_ns, meta.len()))
+}
+
+fn read_session_header_id_sync(path: &Path) -> Option<String> {
+    let file = File::open(path).ok()?;
+    let mut reader = BufReader::with_capacity(4096, file);
+    let mut first_line = String::new();
+    let n = reader.read_line(&mut first_line).ok()?;
+    if n == 0 {
+        return None;
+    }
+    let trimmed = first_line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match serde_json::from_str::<FileEntry>(trimmed).ok()? {
+        FileEntry::Session(header) if !header.id.is_empty() => Some(header.id),
+        _ => None,
     }
 }

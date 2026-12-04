@@ -17,7 +17,10 @@ pub mod status_bar;
 pub mod theme;
 
 pub use backend::MemoryBackend;
-pub use branding::{BRANDING_FREEZE_AT_SECS, BrandingHeaderInput, render_branding_header};
+pub use branding::{
+    BRANDING_FREEZE_AT_SECS, BrandingArtRow, BrandingArtSpan, BrandingHeaderInput,
+    branding_art_span, render_branding_header,
+};
 pub use commands::{
     ALL_THINKING_LEVELS, FontCommandArg, ParsedSlashCommand, SlashCategory, SlashCommandSpec,
     TUI_SLASH_CATALOG, TuiPopup, filter_slash_commands, parse_slash_command,
@@ -30,9 +33,11 @@ pub use editor::{
     ImePreedit, MAX_BITLOCKER_PASSWORD_BYTES, TuiEditor, TuiSecretBuffer, WrappedEditorLine,
 };
 pub use engine::{
-    MIN_TUI_COLS, MIN_TUI_ROWS, TuiAction, TuiEngine, TuiKey, TuiRenderContext, TuiScrollMode,
+    CursorVisualHint, MIN_TUI_COLS, MIN_TUI_ROWS, OverlayBoxRect, RowRenderMeta, TuiAction,
+    TuiEngine, TuiKey, TuiRenderContext, TuiScrollMode,
 };
 pub use markdown::{MarkdownRenderedLine, render_markdown_lines, wrap_plain_text, wrap_spans};
+pub use ratatui::buffer::Buffer as CellBuffer;
 pub use ratatui::style::{Color as CellColor, Modifier as CellModifier};
 pub use selection::{CellSelection, HitAction, HitRegion, QueueOperation};
 pub use status_bar::{StatusBarData, render_status_bar};

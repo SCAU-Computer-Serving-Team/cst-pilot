@@ -116,7 +116,7 @@ pub const TUI_SLASH_CATALOG: &[SlashCommandSpec] = &[
     },
     SlashCommandSpec {
         command: "/font",
-        usage: "/font [12..20|+|-|reset]",
+        usage: "/font [12..24|+|-|reset]",
         description: "调整终端字号（存 tui.json）",
         category: SlashCategory::ViewLocal,
     },
@@ -282,7 +282,7 @@ pub enum TuiPopup {
 impl TuiPopup {
     pub fn title(&self) -> &'static str {
         match self {
-            Self::SlashCompletion { .. } => "命令与技能补全（↑↓ 选择 · Tab/Enter 确认 · Esc 关闭）",
+            Self::SlashCompletion { .. } => "命令与技能补全（↑↓ 选择 · Tab 补全 · Enter 执行 · Esc 关闭）",
             Self::FileCompletion { .. } => "文件补全（↑↓ 选择 · Tab/Enter 插入 · Esc 关闭）",
             Self::ResumeSession { .. } => {
                 "切换历史会话（输入过滤 · ↑↓ 选择 · Enter 打开 · Esc 关闭）"
@@ -434,7 +434,7 @@ pub fn parse_slash_command(raw: &str) -> Option<ParsedSlashCommand> {
                     "-" | "down" | "dec" => ParsedSlashCommand::Font(FontCommandArg::Decrease),
                     "reset" | "default" => ParsedSlashCommand::Font(FontCommandArg::Reset),
                     other => match other.parse::<u16>() {
-                        Ok(sz) if (12..=20).contains(&sz) => {
+                        Ok(sz) if (12..=24).contains(&sz) => {
                             ParsedSlashCommand::Font(FontCommandArg::Set(sz))
                         }
                         _ => ParsedSlashCommand::Font(FontCommandArg::Invalid(other.to_owned())),
@@ -454,9 +454,9 @@ pub fn build_help_text() -> String {
         String::new(),
         "- **会话**：`/new` 新建 · `/resume [词]` 切换 · `/name [名]` 重命名 · `/compact [说明]` 压缩 · `/fork` 派生 · `/tree` 分支树 · `/export` 导出".to_owned(),
         "- **模型与认证**：`/model [词]` 换模型 · `/thinking [档位]` 思考强度（7 档含 `xhigh`）· `/scoped-models` 模型偏好 · `/login` 登录 · `/logout` 退出单服务".to_owned(),
-        "- **视图与终端**：`/gui` 切回桌面 · `/web` 打开网页 · `/theme [light|dark|system]` 终端主题 · `/font [12..20|+|-|reset]` 字号 · `/clear-images` 清草稿图片".to_owned(),
+        "- **视图与终端**：`/gui` 切回桌面 · `/web` 打开网页 · `/theme [light|dark|system]` 终端主题 · `/font [12..24|+|-|reset]` 字号 · `/clear-images` 清草稿图片".to_owned(),
         "- **技能**：输入 `/skill:` 补全 10 项诊断与检索技能；输入 `@` 补全工作目录文件。".to_owned(),
-        "- **快捷键**：`Enter` 发送 · `Shift+Enter` 换行 · `Ctrl+Enter` 立即插话 · `Ctrl+=/- /0` 调字号 · `Ctrl+C` 复制选区或停止生成 · `Tab` 补全或切换 BitLocker 密码焦点 · `Esc` 逐层退出浮层或停止生成。".to_owned(),
+        "- **快捷键**：`Enter` 发送 · `Shift+Enter` 换行 · `Ctrl+Enter` 立即插话 · `Ctrl+A` 全选 · `Ctrl+Backspace` 按词删除 · `Ctrl+←/→` 按词移动 · `Ctrl+↑/↓` 队列导航 · `Ctrl+=/-/0` 调字号 · `Ctrl+C` 复制选区或停止生成 · `F6` 切换操作焦点 · `Alt+M` 切换界面视图 · `Tab` 补全或切换 BitLocker 密码焦点 · `Esc` 逐层退出浮层或停止生成。".to_owned(),
     ];
     lines.push(String::new());
     lines.join("\n")

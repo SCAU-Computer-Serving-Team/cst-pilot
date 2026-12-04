@@ -230,6 +230,7 @@ pub struct SessionPool {
     index: SessionIndexStore,
     load_locks: KeyedLocks,
     eviction_lock: Arc<AsyncMutex<()>>,
+    services_refresh_lock: Arc<AsyncMutex<Option<ServicesConfigFingerprint>>>,
     scoped_models: Arc<Mutex<Vec<pi_runtime::ScopedModel>>>,
     pub invalid_auth: Arc<Mutex<BTreeSet<String>>>,
     pub images: ImageStore,
@@ -268,6 +269,8 @@ impl SessionPool {
         let index = SessionIndexStore::new(sessions_root.clone(), inbox_root.clone());
         let search = SessionSearchIndex::new(sessions_root.clone(), inbox_root.clone());
 
+        let initial_services_fp =
+            capture_services_config_fingerprint(&config_dir, host.auth().runtime());
         let pool = Self {
             host,
             default_cwd: canonical_cwd,
@@ -283,6 +286,7 @@ impl SessionPool {
             index,
             load_locks: KeyedLocks::new(),
             eviction_lock: Arc::new(AsyncMutex::new(())),
+            services_refresh_lock: Arc::new(AsyncMutex::new(Some(initial_services_fp))),
             scoped_models: Arc::new(Mutex::new(Vec::new())),
             invalid_auth: Arc::new(Mutex::new(BTreeSet::new())),
             images,
@@ -340,10 +344,7 @@ impl SessionPool {
         if self.slots.lock().await.contains_key(id) {
             return true;
         }
-        self.list_all_project_sessions()
-            .await
-            .iter()
-            .any(|entry| entry.id == id)
+        !self.index.find_session_jsonl_paths(id).await.is_empty()
     }
 
     fn read_created_sync(&self) -> Result<BTreeMap<String, Option<String>>, SessionPoolError> {
@@ -442,17 +443,27 @@ impl SessionPool {
                 "settings.json 配置无法解析，原文件已保留，请修正后重试。".to_owned(),
             ));
         }
-        self.host
-            .auth()
-            .runtime()
-            .refresh(Some(pi_ai::ModelsRefreshOptions {
-                allow_network: Some(false),
-                providers: None,
-                force: Some(false),
-            }))
-            .await;
-        if let Some(err) = self.host.auth().runtime().get_error() {
-            return Err(SessionPoolError::ConfigurationUnavailable(err));
+        let runtime = self.host.auth().runtime();
+        let mut last_fp = self.services_refresh_lock.lock().await;
+        let current_fp = capture_services_config_fingerprint(&self.config_dir, runtime);
+        let needs_refresh = runtime.get_error().is_some()
+            || last_fp.as_ref().is_none_or(|prev| prev != &current_fp);
+        if needs_refresh {
+            runtime
+                .refresh(Some(pi_ai::ModelsRefreshOptions {
+                    allow_network: Some(false),
+                    providers: None,
+                    force: Some(false),
+                }))
+                .await;
+            if let Some(err) = runtime.get_error() {
+                *last_fp = None;
+                return Err(SessionPoolError::ConfigurationUnavailable(err));
+            }
+            *last_fp = Some(capture_services_config_fingerprint(
+                &self.config_dir,
+                runtime,
+            ));
         }
         Ok(settings)
     }
@@ -487,16 +498,15 @@ impl SessionPool {
         };
 
         let settings = self.settings_manager();
-        let context_proj = manager.build_session_context();
+        let (branch_thinking, branch_model) = manager.branch_model_and_thinking();
         let target_model = explicit_model_override.unwrap_or_else(|| {
-            let (prov, mid) = context_proj
-                .model
+            let (prov, mid) = branch_model
                 .map(|m| (m.provider, m.model_id))
                 .unwrap_or_else(|| default_model_reference(&settings));
             explicit_model(self.host.auth().runtime(), &prov, &mid)
         });
-        let target_thinking = thinking_override
-            .or_else(|| parse_model_thinking_level_cli(&context_proj.thinking_level));
+        let target_thinking =
+            thinking_override.or_else(|| parse_model_thinking_level_cli(&branch_thinking));
 
         let ui = ServerUiBridge::new();
         let bitlocker = BitLockerSessionBridge::new();
@@ -564,7 +574,21 @@ impl SessionPool {
         )
         .map_err(SessionPoolError::Conflict)?;
 
-        self.search.upsert_from_slot(&slot);
+        if start_reason == "resume" {
+            // Avoid blocking cold session open on synchronous pinyin indexing or search write-lock
+            // contention when startup `sync_all()` is running or already indexed the session.
+            if !self.search.has_session(&slot.id)
+                && let Ok(handle) = tokio::runtime::Handle::try_current()
+            {
+                let search = self.search.clone();
+                let bg_slot = Arc::clone(&slot);
+                handle.spawn_blocking(move || {
+                    search.upsert_from_slot(&bg_slot);
+                });
+            }
+        } else {
+            self.search.upsert_from_slot(&slot);
+        }
         Ok(slot)
     }
 
@@ -650,13 +674,8 @@ impl SessionPool {
             }
         }
 
-        // Check if already persisted as a `.jsonl` file across all project directories
-        let matches: Vec<SessionInfo> = self
-            .list_all_project_sessions()
-            .await
-            .into_iter()
-            .filter(|entry| entry.id == id)
-            .collect();
+        // Locate persisted `.jsonl` file(s) across project directories using the header index
+        let matches = self.index.find_session_jsonl_paths(id).await;
         if matches.len() > 1 {
             return Err(SessionPoolError::NotFound(
                 "会话不存在或 ID 不唯一".to_owned(),
@@ -664,14 +683,20 @@ impl SessionPool {
         }
 
         let slot = if matches.len() == 1 {
-            let path = matches[0].path.clone();
-            let manager = SessionManager::open(&path, None, None).map_err(|err| match err {
-                SessionStoreError::SingleWriterLocked(_) => SessionPoolError::SessionOwned(
-                    "该会话正由另一端使用，请先关闭持有该会话的 TUI 或 Web 服务，再重新打开。"
-                        .to_owned(),
-                ),
-                other => SessionPoolError::Conflict(other.to_string()),
-            })?;
+            let path = matches[0].clone();
+            let manager =
+                tokio::task::spawn_blocking(move || SessionManager::open(&path, None, None))
+                    .await
+                    .map_err(|e| SessionPoolError::Conflict(format!("会话加载任务异常：{e}")))?
+                    .map_err(|err| {
+                        match err {
+                    SessionStoreError::SingleWriterLocked(_) => SessionPoolError::SessionOwned(
+                        "该会话正由另一端使用，请先关闭持有该会话的 TUI 或 Web 服务，再重新打开。"
+                            .to_owned(),
+                    ),
+                    other => SessionPoolError::Conflict(other.to_string()),
+                }
+                    })?;
             // Clean up any stale unflushed snapshot if the session is now on disk
             self.remove_unflushed_sync(id);
             Box::pin(self.build_slot(manager, "resume", None, None, None)).await?
@@ -1077,12 +1102,7 @@ impl SessionPool {
             return Err(SessionPoolError::Conflict("会话正在执行".to_owned()));
         }
 
-        let matches: Vec<SessionInfo> = self
-            .list_all_project_sessions()
-            .await
-            .into_iter()
-            .filter(|entry| entry.id == id)
-            .collect();
+        let matches = self.index.find_session_jsonl_paths(id).await;
         if matches.len() > 1 {
             return Err(SessionPoolError::Conflict("会话 ID 不唯一".to_owned()));
         }
@@ -1098,7 +1118,7 @@ impl SessionPool {
         slot.close().await;
 
         if matches.len() == 1 {
-            let _ = fs::remove_file(&matches[0].path);
+            let _ = fs::remove_file(&matches[0]);
         }
         self.remove_unflushed_sync(id);
         let _ = fs::remove_file(self.inbox_root.join(format!("{id}.json")));
@@ -1501,4 +1521,36 @@ pub fn read_session_summary_from_file(path: &Path) -> Option<SessionInfo> {
 
 pub fn parse_timestamp_or_zero(iso: &str) -> u64 {
     parse_iso_timestamp_ms(iso).unwrap_or(0)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ServicesConfigFingerprint {
+    files: [Option<(u128, u64)>; 4],
+    credentials_generation: u64,
+}
+
+fn config_file_stamp(path: &Path) -> Option<(u128, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((mtime_ns, meta.len()))
+}
+
+fn capture_services_config_fingerprint(
+    config_dir: &Path,
+    runtime: &pi_runtime::ModelRuntime,
+) -> ServicesConfigFingerprint {
+    ServicesConfigFingerprint {
+        files: [
+            config_file_stamp(&config_dir.join("settings.json")),
+            config_file_stamp(&config_dir.join("models.json")),
+            config_file_stamp(&config_dir.join("models-store.json")),
+            config_file_stamp(&config_dir.join("auth.json")),
+        ],
+        credentials_generation: runtime.credentials().generation(),
+    }
 }

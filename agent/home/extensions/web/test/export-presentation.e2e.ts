@@ -182,7 +182,7 @@ test("导出沿用聊天思考与工具组件：PNG 展开一层，HTML 离线�
 				assert.equal(await browser.evaluate("[...document.images].every(i=>i.naturalWidth>0)"), true);
 				assert.equal(
 					await browser.evaluate(
-						"document.fonts.check('400 13px \"JetBrains Mono\"', 'Thinking fixture') && [...document.fonts].some(f=>f.family==='JetBrains Mono' && f.status==='loaded')",
+						"document.fonts.check('400 13px \"JetBrainsMonoNL Nerd Font Mono\"', 'Thinking fixture') && [...document.fonts].some(f=>f.family==='JetBrainsMonoNL Nerd Font Mono' && f.status==='loaded')",
 					),
 					true,
 					"隐藏正文所用字体也已内嵌",

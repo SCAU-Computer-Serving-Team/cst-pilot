@@ -1595,12 +1595,8 @@ impl MessageListView {
             );
         }
 
-        let needs_local_intervention = matches!(
-            item.state,
-            OutboxItemState::PausedStorageFull { .. }
-                | OutboxItemState::Failed { .. }
-                | OutboxItemState::Uncertain { .. }
-        );
+        let needs_local_intervention =
+            matches!(item.state, OutboxItemState::PausedStorageFull { .. });
 
         let bubble_row = if needs_local_intervention {
             div()

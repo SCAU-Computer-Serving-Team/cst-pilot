@@ -119,6 +119,15 @@ pub fn get_branch_selection(
     branch: &[SessionEntry],
     get_model: impl Fn(&str, &str) -> Option<Model>,
 ) -> Option<SessionModelRef> {
+    let refs: Vec<&SessionEntry> = branch.iter().collect();
+    get_branch_selection_refs(&refs, get_model)
+}
+
+/// Zero-clone variant of [`get_branch_selection`] operating on entry references.
+pub fn get_branch_selection_refs(
+    branch: &[&SessionEntry],
+    get_model: impl Fn(&str, &str) -> Option<Model>,
+) -> Option<SessionModelRef> {
     for (i, entry) in branch.iter().enumerate().rev() {
         match entry {
             SessionEntry::ModelChange(mc) => {
@@ -135,7 +144,7 @@ pub fn get_branch_selection(
                         provider: a.provider.clone(),
                         model_id: a.model.clone(),
                     };
-                    if let Some(change) = find_last_model_change(branch, i)
+                    if let Some(change) = find_last_model_change_refs(branch, i)
                         && let Some(model) = get_model(&change.provider, &change.model_id)
                         && is_virtual_model(&model)
                     {
@@ -150,7 +159,7 @@ pub fn get_branch_selection(
     None
 }
 
-fn find_last_model_change(branch: &[SessionEntry], before: usize) -> Option<SessionModelRef> {
+fn find_last_model_change_refs(branch: &[&SessionEntry], before: usize) -> Option<SessionModelRef> {
     for entry in branch[..before].iter().rev() {
         if let SessionEntry::ModelChange(mc) = entry {
             return Some(SessionModelRef {

@@ -10,7 +10,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use cst_client::{
-    ClientError, ClientHandle, DraftKey, SendMode, ThemeModeDto, TuiSettingsPatchDto,
+    ClientError, ClientHandle, DraftKey, OutboxItemState, SendMode, ThemeModeDto,
+    TuiSettingsPatchDto,
 };
 use cst_tui::{ResolvedTuiTheme, TuiAction, TuiKey};
 use gpui::{
@@ -25,10 +26,10 @@ use zeroize::Zeroizing;
 
 use crate::accessibility::A11yElementExt as _;
 use crate::background::{
-    d3d_is_software_adapter, d3d_sm50_supported, has_active_hardware_diagnostic,
-    is_remote_desktop_session,
+    FrostedGlassSpec, d3d_is_software_adapter, d3d_sm50_supported, has_active_hardware_diagnostic,
+    is_remote_desktop_session, render_frosted_scrim,
 };
-use crate::theme::DesktopThemeGlobal;
+use crate::theme::{DesktopPalette, DesktopThemeGlobal, ResolvedTheme};
 use crate::tui::element::{TuiRenderCache, TuiViewportElement};
 
 #[derive(Debug, Clone)]
@@ -58,7 +59,7 @@ pub struct TuiView {
     queue_mutation_pending: bool,
     blink_task: Option<Task<()>>,
     branding_task: Option<Task<()>>,
-    _window_subscriptions: [gpui::Subscription; 3],
+    _window_subscriptions: [gpui::Subscription; 4],
 }
 
 impl EventEmitter<TuiViewEvent> for TuiView {}
@@ -74,8 +75,12 @@ impl TuiView {
         let focus_handle = cx.focus_handle().tab_stop(true);
         let cache = Rc::new(RefCell::new(TuiRenderCache::new()));
 
+        let focus_in = cx.on_focus_in(&focus_handle, window, |_, _, cx| {
+            cx.notify();
+        });
         let focus_out = cx.on_focus_out(&focus_handle, window, |this: &mut Self, _, _, cx| {
             let mut cache = this.cache.borrow_mut();
+            cache.smooth_scroll.cancel();
             cache.engine.cancel_ime();
             cache.engine.zeroize_secret_input();
             cache.engine.release_mouse(None);
@@ -84,6 +89,7 @@ impl TuiView {
         let activation = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
             if !window.is_window_active() {
                 let mut cache = this.cache.borrow_mut();
+                cache.smooth_scroll.cancel();
                 cache.engine.zeroize_secret_input();
                 cache.engine.release_mouse(None);
             }
@@ -102,7 +108,7 @@ impl TuiView {
             queue_mutation_pending: false,
             blink_task: None,
             branding_task: None,
-            _window_subscriptions: [focus_out, activation, visibility],
+            _window_subscriptions: [focus_in, focus_out, activation, visibility],
         };
         view.sync_draft_from_workspace();
         view
@@ -128,7 +134,9 @@ impl TuiView {
         if !visible {
             self.blink_task = None;
             self.branding_task = None;
-            self.cache.borrow_mut().engine.reset_session_surface();
+            let mut cache = self.cache.borrow_mut();
+            cache.smooth_scroll.cancel();
+            cache.engine.suspend_surface();
         } else {
             self.sync_draft_from_workspace();
         }
@@ -259,15 +267,9 @@ impl TuiView {
         }
     }
 
-    fn resolve_tui_theme(mode: ThemeModeDto, appearance: WindowAppearance) -> ResolvedTuiTheme {
-        match mode {
-            ThemeModeDto::Light => ResolvedTuiTheme::Light,
-            ThemeModeDto::Dark => ResolvedTuiTheme::Dark,
-            ThemeModeDto::System => match appearance {
-                WindowAppearance::Dark | WindowAppearance::VibrantDark => ResolvedTuiTheme::Dark,
-                WindowAppearance::Light | WindowAppearance::VibrantLight => ResolvedTuiTheme::Light,
-            },
-        }
+    fn resolve_tui_theme(_mode: ThemeModeDto, _appearance: WindowAppearance) -> ResolvedTuiTheme {
+        // Phase 10 dark-only TUI specification (`10.tui.md` §2.3 & §6.1).
+        ResolvedTuiTheme::Dark
     }
 
     fn animations_frozen(&self, window: &Window, cx: &App) -> bool {
@@ -293,25 +295,52 @@ impl TuiView {
         }
         let snapshot = self.client.snapshot();
         let sid = self.current_draft_key().0;
-        let has_messages = sid
+        let active_session = sid
             .as_deref()
-            .and_then(|sid| snapshot.loaded_sessions.get(sid))
-            .is_some_and(|s| {
-                !s.messages.is_empty()
-                    || s.streaming_assistant.is_some()
-                    || !s.active_tools.is_empty()
-            });
+            .and_then(|sid| snapshot.loaded_sessions.get(sid));
+        let has_sending_outbox = self.client.with_outbox(|ob| {
+            let items = if let Some(ref sid) = sid {
+                ob.session_items(sid)
+            } else {
+                ob.home_item().map(std::slice::from_ref).unwrap_or(&[])
+            };
+            items.iter().any(|item| {
+                matches!(
+                    item.state,
+                    OutboxItemState::CreatingSession { .. } | OutboxItemState::Sending
+                )
+            })
+        });
+        let has_messages = active_session.is_some_and(|s| {
+            !s.entries.is_empty()
+                || !s.messages.is_empty()
+                || s.streaming_assistant.is_some()
+                || !s.active_tools.is_empty()
+                || s.compacting
+        });
+        let is_running = has_sending_outbox
+            || active_session
+                .is_some_and(|s| s.running || s.compacting || !s.active_tools.is_empty());
         let schedule_brand = self
             .cache
             .borrow()
             .engine
             .is_branding_animating(has_messages, false);
-        if !schedule_brand {
+        let tick_ms = if is_running {
+            Some(80)
+        } else if schedule_brand {
+            Some(100)
+        } else {
+            None
+        };
+        if tick_ms.is_none() {
             self.branding_task = None;
-        } else if self.branding_task.is_none() {
+        } else if let Some(ms) = tick_ms
+            && self.branding_task.is_none()
+        {
             self.branding_task = Some(cx.spawn_in(window, async move |weak, cx| {
                 cx.background_executor()
-                    .timer(Duration::from_millis(100))
+                    .timer(Duration::from_millis(ms))
                     .await;
                 let _ = weak.update_in(cx, |this, _, cx| {
                     this.branding_task = None;
@@ -428,6 +457,12 @@ impl TuiView {
 
         let (actions, canceled) = {
             let mut cache = self.cache.borrow_mut();
+            if matches!(
+                tui_key,
+                TuiKey::PageUp | TuiKey::PageDown | TuiKey::Up | TuiKey::Down
+            ) {
+                cache.smooth_scroll.cancel();
+            }
             let was_composing = cache.engine.ime_input().is_composing();
             let was_secret = cache.engine.is_secret_input_active();
             let actions = cache.engine.handle_key(
@@ -477,6 +512,7 @@ impl TuiView {
         self.cursor_blink_on = true;
         let actions = {
             let mut cache = self.cache.borrow_mut();
+            cache.smooth_scroll.cancel();
             if let Some((col, row)) = cache.point_to_cell(event.position) {
                 cache.engine.mouse_down(col, row)
             } else {
@@ -530,29 +566,94 @@ impl TuiView {
     fn handle_scroll_wheel(
         &mut self,
         event: &ScrollEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if !self.can_interact() {
             return;
         }
-        let delta_lines: isize = match event.delta {
-            ScrollDelta::Lines(pt) => (-pt.y * 3.0).round() as isize,
-            ScrollDelta::Pixels(pt) => {
-                let ch = self
-                    .cache
-                    .borrow()
-                    .metrics
-                    .map(|m| f32::from(m.cell_h))
-                    .unwrap_or(20.0)
-                    .max(1.0);
-                (-f32::from(pt.y) / ch).round() as isize
+        let frozen = self.animations_frozen(window, cx);
+        let mut cache = self.cache.borrow_mut();
+        let ch = cache
+            .metrics
+            .map(|m| f32::from(m.cell_h))
+            .unwrap_or(24.0)
+            .max(1.0);
+
+        // Route wheel scrolling to open popups so it never leaks into the conversation behind them.
+        if cache.engine.popup.is_some() {
+            cache.smooth_scroll.cancel();
+            let raw_steps = match event.delta {
+                ScrollDelta::Lines(pt) => -pt.y / 3.0,
+                ScrollDelta::Pixels(pt) => -f32::from(pt.y) / ch,
+            };
+            cache.smooth_scroll.popup_accum += raw_steps;
+            let steps = cache.smooth_scroll.popup_accum.trunc() as isize;
+            cache.smooth_scroll.popup_accum -= steps as f32;
+            if steps != 0 {
+                cache.engine.scroll_popup(steps);
             }
-        };
-        if delta_lines != 0 {
-            self.cache.borrow_mut().engine.scroll_lines(delta_lines);
             cx.stop_propagation();
             cx.notify();
+            return;
+        }
+        cache.smooth_scroll.popup_accum = 0.0;
+
+        match event.delta {
+            // Precision touchpad / pixel scroll: 1:1 sub-row tracking with zero deadzone or rounding loss.
+            ScrollDelta::Pixels(pt) => {
+                cache.smooth_scroll.cancel();
+                let delta_rows = (-f32::from(pt.y) / ch) as f64;
+                if delta_rows.abs() > 1e-6 {
+                    let next = cache.engine.scroll_pos_rows() + delta_rows;
+                    cache.engine.set_scroll_pos_rows(next);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }
+            // Mouse wheel: `pt.y` already includes Windows `SPI_GETWHEELSCROLLLINES` (default 3 lines/notch).
+            ScrollDelta::Lines(pt) => {
+                let delta_rows = (-pt.y) as f64;
+                if delta_rows.abs() <= 1e-6 {
+                    return;
+                }
+                if frozen {
+                    cache.smooth_scroll.cancel();
+                    let next = cache.engine.scroll_pos_rows() + delta_rows;
+                    cache.engine.set_scroll_pos_rows(next);
+                } else {
+                    let max_f = cache.engine.conv_max_top() as f64;
+                    let cur = if cache.smooth_scroll.active {
+                        cache.smooth_scroll.current_rows.clamp(0.0, max_f)
+                    } else {
+                        cache.engine.scroll_pos_rows()
+                    };
+                    let base_target = if cache.smooth_scroll.active {
+                        cache.smooth_scroll.target_rows.clamp(0.0, max_f)
+                    } else {
+                        cur
+                    };
+                    let target = (base_target + delta_rows).clamp(0.0, max_f);
+                    // Immediate crisp first step on frame 0 so wheel input feels zero-latency
+                    let alpha0 = 1.0 - (-0.012_f64 / 0.045).exp();
+                    let next = cur + (target - cur) * alpha0;
+                    let eps = (0.35 / f64::from(ch)).max(0.008);
+                    if (target - next).abs() <= eps {
+                        cache.smooth_scroll.active = false;
+                        cache.smooth_scroll.current_rows = target;
+                        cache.smooth_scroll.target_rows = target;
+                        cache.engine.set_scroll_pos_rows(target);
+                    } else {
+                        cache.smooth_scroll.active = true;
+                        cache.smooth_scroll.current_rows = next;
+                        cache.smooth_scroll.target_rows = target;
+                        cache.smooth_scroll.last_tick = std::time::Instant::now();
+                        cache.engine.set_scroll_pos_rows(next);
+                    }
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
         }
     }
 
@@ -761,27 +862,16 @@ impl TuiView {
         let Some(item) = queue
             .items
             .into_iter()
-            .find(|item| item.id == id && item.status == "pending" && !item.uncertain)
+            .find(|item| item.id == id && item.status == "pending")
             .filter(|_| queue.version == version)
         else {
             cx.emit(TuiViewEvent::TopError("排队消息已更新，请重试。".into()));
             return;
         };
         let key = DraftKey::Session(sid.clone());
-        let (revision, has_draft, pool) = self.client.with_workspace(|ws| {
-            (
-                ws.draft_edit_revision(&key),
-                ws.draft(&key)
-                    .is_some_and(cst_client::ComposerDraft::has_unsent_content),
-                ws.image_pool().clone(),
-            )
-        });
-        if operation == QueueOperation::Edit && has_draft {
-            cx.emit(TuiViewEvent::TopNotice(
-                "输入框已有未发送草稿。请先发送或清空，再编辑排队消息。".into(),
-            ));
-            return;
-        }
+        let (revision, pool) = self
+            .client
+            .with_workspace(|ws| (ws.draft_edit_revision(&key), ws.image_pool().clone()));
         self.queue_mutation_pending = true;
         let epoch = self.surface_epoch;
         let client = self.client.clone();
@@ -1566,7 +1656,7 @@ impl TuiView {
                         Ok(_) => {
                             self.sync_draft_from_workspace();
                             cx.emit(TuiViewEvent::TopNotice(
-                                "已将失败消息回填至输入框。".to_owned(),
+                                "已将排队消息回填至输入框。".to_owned(),
                             ));
                         }
                         Err(ClientError::Conflict { code, .. }) if code == "draft_not_empty" => {
@@ -1607,6 +1697,30 @@ impl TuiView {
                 } => {
                     self.mutate_queue(session_id, id, version, operation, cx);
                 }
+                TuiAction::ReorderQueue {
+                    session_id,
+                    version,
+                    ordered_ids,
+                } => {
+                    if self.queue_mutation_pending
+                        || self.current_draft_key().0.as_deref() != Some(session_id.as_str())
+                    {
+                        continue;
+                    }
+                    self.queue_mutation_pending = true;
+                    let client = self.client.clone();
+                    cx.spawn(async move |weak, cx| {
+                        let res = client.reorder_queue(session_id, version, ordered_ids).await;
+                        let _ = weak.update(cx, |this, cx| {
+                            this.queue_mutation_pending = false;
+                            if let Err(err) = res {
+                                cx.emit(TuiViewEvent::TopError(err.to_string()));
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
                 TuiAction::RequestClipboardPaste => {
                     self.handle_clipboard_paste(window, cx);
                 }
@@ -1624,15 +1738,15 @@ impl TuiView {
 impl Render for TuiView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme_global = DesktopThemeGlobal::current(cx);
-        let mono_family = theme_global.mono_font_family;
-        let ui_family = theme_global.ui_font_family;
+        let mono_family = theme_global.mono_font_family.clone();
+        let ui_family = theme_global.ui_font_family.clone();
 
         let snap = self.client.snapshot();
         let resolved_theme = Self::resolve_tui_theme(snap.tui_settings.theme, window.appearance());
         let font_size_u16 = self
             .pending_font_size
             .unwrap_or(snap.tui_settings.font_size)
-            .clamp(12, 20);
+            .clamp(cst_client::MIN_TUI_FONT_SIZE, cst_client::MAX_TUI_FONT_SIZE);
         let animations_frozen = self.animations_frozen(window, cx);
         self.sync_animation_tasks(animations_frozen, window, cx);
         let (cols, rows) = self.grid_dimensions();
@@ -1664,10 +1778,28 @@ impl Render for TuiView {
             cursor_blink_on: self.cursor_blink_on,
         };
 
-        div()
+        let bitlocker_modal = {
+            let cache_ref = self.cache.borrow();
+            cache_ref
+                .engine
+                .active_bitlocker_password_prompt()
+                .map(|(info, buf)| {
+                    let drive = if info.drive.is_empty() {
+                        "目标卷".to_owned()
+                    } else {
+                        info.drive.clone()
+                    };
+                    let mask = buf.masked_display();
+                    let err = buf.error_message.clone();
+                    (drive, mask, err)
+                })
+        };
+
+        let mut root = div()
             .id("tui-viewport")
             .test_support()
             .a11y_label(gpui::Role::Group, "tui-viewport", a11y_label)
+            .relative()
             .size_full()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
@@ -1683,7 +1815,149 @@ impl Render for TuiView {
                     .a11y_region("tui-editor-region", editor_label)
                     .size_full()
                     .child(viewport),
+            );
+
+        if let Some((drive, mask, err)) = bitlocker_modal {
+            let dark_palette = DesktopPalette::for_mode(ResolvedTheme::Dark);
+            let scale_factor = window.scale_factor().max(1.0);
+            let transparency_enabled = theme_global.transparency_enabled;
+            let mono = theme_global.mono_font_family.clone();
+            let ui = theme_global.ui_font_family.clone();
+
+            let mut slot = div()
+                .w_full()
+                .min_h(gpui::px(48.0))
+                .py(gpui::px(12.0))
+                .px(gpui::px(14.0))
+                .bg(dark_palette.bg_surface)
+                .border_1()
+                .border_color(dark_palette.border_strong)
+                .flex()
+                .items_center()
+                .gap(gpui::px(2.0));
+            if !mask.is_empty() {
+                slot = slot.child(
+                    div()
+                        .font_family(mono.clone())
+                        .text_size(gpui::px(16.0))
+                        .text_color(dark_palette.text_primary)
+                        .child(mask),
+                );
+            }
+            slot = slot.child(if self.cursor_blink_on {
+                div()
+                    .w(gpui::px(2.0))
+                    .h(gpui::px(20.0))
+                    .bg(dark_palette.text_primary)
+            } else {
+                div().w(gpui::px(2.0)).h(gpui::px(20.0))
+            });
+
+            let mut card = div()
+                .id("tui-bitlocker-modal")
+                .w(gpui::px(480.0))
+                .p(gpui::px(24.0))
+                .bg(dark_palette.bg_workspace)
+                .border_1()
+                .border_color(dark_palette.text_primary)
+                .flex()
+                .flex_col()
+                .gap(gpui::px(16.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(gpui::px(8.0))
+                                .child(
+                                    div()
+                                        .font_family(mono.clone())
+                                        .text_size(gpui::px(16.0))
+                                        .text_color(dark_palette.text_secondary)
+                                        .child("\u{EA75}"),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(mono.clone())
+                                        .text_size(gpui::px(16.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(dark_palette.text_primary)
+                                        .child(format!("BitLocker · {drive}")),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .text_size(gpui::px(14.0))
+                                .text_color(dark_palette.text_muted)
+                                .child(div().font_family(mono.clone()).child("48 "))
+                                .child(div().font_family(ui.clone()).child("位恢复密码")),
+                        ),
+                )
+                .child(slot);
+            if let Some(err_text) = err {
+                card = card.child(
+                    div()
+                        .text_size(gpui::px(13.0))
+                        .font_family(ui.clone())
+                        .text_color(dark_palette.status_danger)
+                        .child(err_text),
+                );
+            }
+            card = card.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(gpui::px(14.0))
+                    .text_color(dark_palette.text_muted)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .child(div().font_family(mono.clone()).child("Enter "))
+                            .child(div().font_family(ui.clone()).child("解锁"))
+                            .child(div().font_family(mono.clone()).child("  ·  Esc "))
+                            .child(div().font_family(ui.clone()).child("取消")),
+                    )
+                    .child(div().font_family(ui).child("支持粘贴")),
+            );
+            let scrim_spec = FrostedGlassSpec {
+                blur_px: 14.0,
+                refract_px: 0.0,
+                vibrancy: 1.02,
+                grain: 0.0,
+                tint_rgb: [4.0 / 255.0, 4.0 / 255.0, 6.0 / 255.0],
+                tint_opacity: 0.36,
+                specular: 0.0,
+                corner_radius_px: 0.0,
+                opacity: 1.0,
+            };
+            let scrim = render_frosted_scrim(
+                "tui-bitlocker-scrim",
+                scrim_spec,
+                dark_palette.bg_scrim,
+                transparency_enabled,
+                scale_factor,
             )
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(card);
+            root = root.child(scrim);
+        }
+
+        root
     }
 }
 
@@ -1691,12 +1965,26 @@ fn map_gpui_key(key: &str, key_char: Option<&str>, mods: &gpui::Modifiers) -> Op
     let ctrl = mods.control || mods.platform;
     if ctrl && !mods.alt {
         return match key {
+            "a" => Some(TuiKey::CtrlA),
             "c" => Some(TuiKey::CtrlC),
             "v" => Some(TuiKey::CtrlV),
+            "backspace" => Some(TuiKey::CtrlBackspace),
+            "left" => Some(TuiKey::CtrlLeft),
+            "right" => Some(TuiKey::CtrlRight),
             "enter" => Some(TuiKey::CtrlEnter),
+            "up" => Some(TuiKey::CtrlUp),
+            "down" => Some(TuiKey::CtrlDown),
             "=" | "+" => Some(TuiKey::FontIncrease),
             "-" | "_" => Some(TuiKey::FontDecrease),
             "0" => Some(TuiKey::FontReset),
+            _ => None,
+        };
+    }
+    if mods.alt && !ctrl {
+        return match key {
+            "q" => Some(TuiKey::AltQ),
+            "up" => Some(TuiKey::AltUp),
+            "down" => Some(TuiKey::AltDown),
             _ => None,
         };
     }

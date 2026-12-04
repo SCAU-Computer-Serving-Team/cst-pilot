@@ -494,7 +494,7 @@ impl PreferencesTabView {
             .collect()
     }
 
-    fn sync_from_snapshot(&mut self) {
+    pub(crate) fn sync_from_snapshot(&mut self) {
         if self.scope_saving || self.scope_pending {
             return;
         }

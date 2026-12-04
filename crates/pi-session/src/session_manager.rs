@@ -951,6 +951,10 @@ pub fn build_context_entries(
     by_id: Option<&BTreeMap<String, SessionEntry>>,
 ) -> Vec<SessionEntry> {
     let path = build_session_path(entries, leaf_id, by_id);
+    apply_compaction_to_path(path)
+}
+
+fn apply_compaction_to_path(path: Vec<SessionEntry>) -> Vec<SessionEntry> {
     let mut latest_compaction_idx: Option<usize> = None;
     for (idx, entry) in path.iter().enumerate() {
         if matches!(entry, SessionEntry::Compaction(_)) {
@@ -991,7 +995,7 @@ pub fn build_session_projection(
 ) -> SessionProjection {
     let path = build_session_path(entries, leaf_id, by_id);
     let (thinking_level, model) = get_session_context_settings(&path);
-    let context_entries = build_context_entries(entries, leaf_id, by_id);
+    let context_entries = apply_compaction_to_path(path);
 
     let mut edits: BTreeMap<String, ContextEditEntry> = BTreeMap::new();
     for entry in &context_entries {
@@ -1860,31 +1864,105 @@ impl SessionManager {
         self.state.get_branch(from_id)
     }
 
+    /// Visits the active branch entries (root -> leaf) by reference without cloning entries.
+    pub fn with_branch_refs<R>(
+        &self,
+        from_id: Option<&str>,
+        f: impl FnOnce(&[&SessionEntry]) -> R,
+    ) -> R {
+        let start_id = from_id.or(self.state.leaf_id.as_deref());
+        let Some(mut current) = start_id.and_then(|id| self.state.by_id.get(id)) else {
+            return f(&[]);
+        };
+        let mut path: Vec<&SessionEntry> = Vec::new();
+        let mut visited: BTreeSet<&str> = BTreeSet::new();
+        loop {
+            if !visited.insert(current.id()) {
+                break;
+            }
+            path.push(current);
+            match current
+                .parent_id()
+                .and_then(|pid| self.state.by_id.get(pid))
+            {
+                Some(parent) => current = parent,
+                None => break,
+            }
+        }
+        path.reverse();
+        f(&path)
+    }
+
     pub fn build_context_entries(&self) -> Vec<SessionEntry> {
-        let entries = self.get_entries();
-        build_context_entries(
-            &entries,
-            Some(self.state.leaf_id.as_deref()),
-            Some(&self.state.by_id),
-        )
+        let leaf = self.state.leaf_id.as_deref();
+        if leaf.is_none_or(|id| self.state.by_id.contains_key(id)) {
+            build_context_entries(&[], Some(leaf), Some(&self.state.by_id))
+        } else {
+            let entries = self.get_entries();
+            build_context_entries(&entries, Some(leaf), Some(&self.state.by_id))
+        }
     }
 
     pub fn build_session_projection(&self) -> SessionProjection {
-        let entries = self.get_entries();
-        build_session_projection(
-            &entries,
-            Some(self.state.leaf_id.as_deref()),
-            Some(&self.state.by_id),
-        )
+        let leaf = self.state.leaf_id.as_deref();
+        if leaf.is_none_or(|id| self.state.by_id.contains_key(id)) {
+            build_session_projection(&[], Some(leaf), Some(&self.state.by_id))
+        } else {
+            let entries = self.get_entries();
+            build_session_projection(&entries, Some(leaf), Some(&self.state.by_id))
+        }
+    }
+
+    /// Extracts only the active branch's effective `(thinking_level, model)` by walking
+    /// `by_id` references from `leaf_id` without cloning any session entries or messages.
+    pub fn branch_model_and_thinking(&self) -> (String, Option<SessionModelRef>) {
+        let Some(leaf_id) = self.state.leaf_id.as_deref() else {
+            return ("off".to_owned(), None);
+        };
+        let mut thinking_level: Option<String> = None;
+        let mut model: Option<SessionModelRef> = None;
+        let mut current = self.state.by_id.get(leaf_id);
+        let mut visited: BTreeSet<&str> = BTreeSet::new();
+        while let Some(node) = current {
+            if !visited.insert(node.id()) {
+                break;
+            }
+            match node {
+                SessionEntry::ThinkingLevelChange(tl) if thinking_level.is_none() => {
+                    thinking_level = Some(tl.thinking_level.clone());
+                }
+                SessionEntry::ModelChange(mc) if model.is_none() => {
+                    model = Some(SessionModelRef {
+                        provider: mc.provider.clone(),
+                        model_id: mc.model_id.clone(),
+                    });
+                }
+                SessionEntry::Message(m) if model.is_none() => {
+                    if let AgentMessage::Assistant(a) = &m.message {
+                        model = Some(SessionModelRef {
+                            provider: a.provider.clone(),
+                            model_id: a.model.clone(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+            if thinking_level.is_some() && model.is_some() {
+                break;
+            }
+            current = node.parent_id().and_then(|pid| self.state.by_id.get(pid));
+        }
+        (thinking_level.unwrap_or_else(|| "off".to_owned()), model)
     }
 
     pub fn build_session_context(&self) -> SessionContext {
-        let entries = self.get_entries();
-        build_session_context(
-            &entries,
-            Some(self.state.leaf_id.as_deref()),
-            Some(&self.state.by_id),
-        )
+        let leaf = self.state.leaf_id.as_deref();
+        if leaf.is_none_or(|id| self.state.by_id.contains_key(id)) {
+            build_session_context(&[], Some(leaf), Some(&self.state.by_id))
+        } else {
+            let entries = self.get_entries();
+            build_session_context(&entries, Some(leaf), Some(&self.state.by_id))
+        }
     }
 
     pub fn get_tree(&self) -> Vec<SessionTreeNode> {

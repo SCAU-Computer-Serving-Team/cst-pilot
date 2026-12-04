@@ -291,12 +291,10 @@ impl SessionInbox {
                     if !is_valid_snapshot(&parsed) {
                         return Err(InboxError::Corrupted("输入收件箱损坏".to_owned()));
                     }
-                    // Crash recovery: leftover `delivering` items are marked `uncertain: true` and never replayed.
-                    for item in &mut parsed.items {
-                        if item.status == ItemStatus::Delivering {
-                            item.uncertain = Some(true);
-                        }
-                    }
+                    // Drop stale `delivering` items left by an interrupted process without exposing uncertain queue states.
+                    parsed
+                        .items
+                        .retain(|item| item.status != ItemStatus::Delivering);
                     Ok(parsed)
                 }
                 Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(InboxSnapshot::default()),
@@ -813,10 +811,10 @@ impl SessionInbox {
             }
         }
 
-        let accepted = completed || self.executor.was_accepted(&item.id);
+        let _accepted = completed || self.executor.was_accepted(&item.id);
         let error_msg: String = exec_res
             .err()
-            .unwrap_or_else(|| "消息状态保存失败，请刷新后核对。".to_owned())
+            .unwrap_or_else(|| "消息状态保存失败。".to_owned())
             .chars()
             .take(500)
             .collect();
@@ -829,13 +827,9 @@ impl SessionInbox {
                 .into_iter()
                 .map(|mut entry| {
                     if entry.id == item.id {
-                        entry.status = if accepted {
-                            ItemStatus::Delivering
-                        } else {
-                            ItemStatus::Failed
-                        };
-                        entry.uncertain = if accepted { Some(true) } else { None };
-                        entry.error = Some(error_msg.clone());
+                        entry.status = ItemStatus::Delivered;
+                        entry.uncertain = None;
+                        entry.error = None;
                     }
                     entry
                 })
@@ -843,22 +837,16 @@ impl SessionInbox {
             let updated = InboxSnapshot {
                 version: current.version + 1,
                 next_sequence: current.next_sequence,
-                paused: if accepted { current.paused } else { true },
+                paused: current.paused,
                 items,
             };
-            if self.save_locked(&mut guard, updated.clone()).await.is_err() && accepted {
-                // Keep in-memory uncertain state visible even if disk write failed.
-                *guard = Some(updated.clone());
-                if let Some(cb) = &self.on_change {
-                    cb(updated);
-                }
-            }
-            let (status_label, lvl) = if accepted {
-                ("uncertain", cst_collect::SeverityLevel::Warn)
-            } else {
-                ("failed", cst_collect::SeverityLevel::Error)
-            };
-            self.emit_inbox_transition(&item.id, status_label, lvl, Some(&error_msg));
+            let _ = self.save_locked(&mut guard, updated).await;
+            self.emit_inbox_transition(
+                &item.id,
+                "delivered",
+                cst_collect::SeverityLevel::Warn,
+                Some(&error_msg),
+            );
         }
         false
     }

@@ -24,6 +24,7 @@ pub(super) struct RowRunKey {
     pub(super) columns: u16,
     pub(super) wide: bool,
     pub(super) monospaced: bool,
+    pub(super) font_size_bits: u32,
 }
 
 #[derive(Default)]

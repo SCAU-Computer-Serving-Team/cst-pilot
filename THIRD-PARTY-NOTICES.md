@@ -45,7 +45,7 @@ CST Pilot 发行版包含以下第三方组件。各组件以其原有许可证�
 |---|---|---|---|---|
 | Source Han Sans CN（思源黑体可变字体） | 以随包 `SourceHanSansCN-VF.otf` 为准 | OFL-1.1 | https://github.com/adobe-fonts/source-han-sans | 界面正文与中文控件（桌面端与 Web 端共用 `250–900` 字重轴，许可证见 `assets/fonts/LICENSE.txt`） |
 | Inter | 以随包文件为准 | OFL-1.1 | https://github.com/rsms/inter | 产品名、模型名、页脚 |
-| JetBrains Mono | v2.304（随包 `JetBrainsMono-Regular.ttf` / `JetBrainsMono-Medium.ttf` 及 Web 字体） | OFL-1.1 | https://github.com/JetBrains/JetBrainsMono | 桌面端与聊天页等宽代码及行内工具名（许可证见 `assets/fonts/JetBrainsMono-OFL.txt`） |
+| JetBrainsMonoNL Nerd Font Mono | v3.5.1（随包 `JetBrainsMonoNLNerdFontMono-Regular.ttf` / `JetBrainsMonoNLNerdFontMono-Medium.ttf`） | OFL-1.1 | https://github.com/ryanoasis/nerd-fonts | 桌面端、内置 TUI 与 Web 端统一无连字等宽字体及终端状态栏图标（许可证见 `assets/fonts/JetBrainsMono-OFL.txt`） |
 | Noto Sans SC | 以随包文件为准 | OFL-1.1 | https://github.com/notofonts/noto-cjk | 仅设计画布说明文字，不进界面 |
 
 字体用法与分发边界见 [DESIGN.md · 令牌、用色与字体约束](DESIGN.md#令牌用色与字体约束)。

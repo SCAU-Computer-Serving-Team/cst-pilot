@@ -1,4 +1,23 @@
 use super::*;
+use std::any::TypeId;
+use std::collections::HashMap;
+use std::sync::{OnceLock, RwLock};
+
+fn cached_schema_for<P: JsonSchema + 'static>() -> Value {
+    static CACHE: OnceLock<RwLock<HashMap<TypeId, Value>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| RwLock::new(HashMap::new()));
+    let key = TypeId::of::<P>();
+    if let Ok(guard) = cache.read()
+        && let Some(existing) = guard.get(&key)
+    {
+        return existing.clone();
+    }
+    let value = schemars::schema_for!(P).to_value();
+    if let Ok(mut guard) = cache.write() {
+        guard.insert(key, value.clone());
+    }
+    value
+}
 
 // =============================================================================
 // 1. ToolExposure, ToolLoadout, ToolDefinition & Tool Context
@@ -173,8 +192,7 @@ impl ToolDefinition {
             + 'static,
         Fut: std::future::Future<Output = Result<AgentToolResult, String>> + Send + 'static,
     {
-        let root_schema = schemars::schema_for!(P);
-        let parameters = root_schema.to_value();
+        let parameters = cached_schema_for::<P>();
         let exec_fn = Arc::new(execute);
         let wrapped: ExtensionToolExecuteFn = Arc::new(
             move |tool_call_id, coerced_args, cancel_token, on_update, ctx| {

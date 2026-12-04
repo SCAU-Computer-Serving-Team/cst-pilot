@@ -276,3 +276,17 @@
 - **结论**：`crates/cst-tui` 取消 4 类特殊工具（`sys(overview)`、`runbook`、`web_search`、`bitlocker`）与普通工具的独立卡片分流，14 个开放工具（含 17 类历史兼容投影名）在终端视图统一采用同等待遇的工具行与连续工具折叠组排版，仅按运行态保留必要的内联恢复密码输入、解密确认与命令清单导出动作。
 - **依据**：终端网格重在紧凑一致的阅读节奏与统一展开操作，消除图形端特殊卡片向字符网格搬运带来的排版分叉。
 - **放弃**：在 TUI 对话流中继续维护独立的特殊工具卡片分支。
+
+## ADR-040：项目等宽字体统一切换为 `JetBrainsMonoNL Nerd Font Mono` 并建立终端状态栏图标体系
+
+- **日期 / 状态**：`2026-12-03` · 已拍板
+- **结论**：桌面端、内置 TUI、本机 Web 端、Storybook 与随包发行资产统一将等宽字体从原版 `JetBrains Mono` 切换为 Nerd Fonts `v3.5.1` 的 `JetBrainsMonoNL Nerd Font Mono`（`JetBrainsMonoNLNerdFontMono-{Regular,Medium}.ttf`，SIL OFL 1.1，由 `prepare-fonts.mjs` 按固定提交与 SHA-256 锁定至 `assets/fonts/`）。基于新字体建立单列等宽终端状态栏与工具态图标体系（目录 `U+EA83`、10 帧盲文运行态 `U+280B..U+280F`、压缩 `U+EA77`、完成 `U+EAB2`、中止/失败 `U+EA76`、降级 `U+EA6C`、8 档上下文环图 `U+F0A9E..U+F0AA5`、模型 `U+EC10`、缓存 `U+EACE`、密码锁 `U+EA75`），所有 PUA 图标限定仅用于界面铬件，不混入可复制 Markdown 正文。
+- **依据**：原版 `JetBrains Mono` 缺少盲文旋转符与终端常用状态图标，易触发系统字体回退造成列宽偏移；`NL` 变体原生无连字、`Mono` 变体保证全部图标严格单列等宽（`adv=600`），且桌面与 Web 共用同一对 `.ttf` 文件，不引入额外运行期依赖。
+- **放弃**：沿用原版 `JetBrains Mono` 仅靠几何圆相模拟状态图标；在 Web 端单独依赖 `@fontsource/jetbrains-mono` 造成双端字体分叉；将 PUA 图标写入用户可复制的 Markdown 正文。
+
+## ADR-041：移除桌面端与 TUI 排队区及消息框的 `failed` 与 `uncertain` 状态
+
+- **日期 / 状态**：`2026-12-03` · 已拍板
+- **结论**：桌面端、内置 TUI 与本机 Web 端的排队栏统一仅展示真实的 `pending` 排队与 `[steering]` 插队项，彻底移除排队区和用户消息框上的 `[failed]` 重试与 `[uncertain]` 异常中断核对补救态。本机后台服务（`127.0.0.1`）完全离线确定运行，收件箱启动时直接清理中断遗留的 `delivering` 项而不制造 `uncertain` 条目；所有模型或网关报错统一由助手侧固定输出中文错误回复承载，不滞留于排队区或输入框。
+- **依据**：本机进程间通信与离线收件箱不存在公网投递语义，为极端断电/强杀场景保留 `uncertain` 核对栏或将模型报错挂在排队区会干扰正常对话心智并与 `DESIGN.md` 的 3A 级助手报错分流冲突。
+- **放弃**：在排队栏展示 `投递失败` / `上次投递结果待核对` 标题和重试按钮；在服务端收件箱崩溃加载阶段将 `delivering` 转为 `uncertain: true`。

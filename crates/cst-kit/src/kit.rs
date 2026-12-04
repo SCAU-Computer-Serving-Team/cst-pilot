@@ -1,16 +1,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 
 use cst_os::{KitLayout, strip_windows_verbatim_prefix};
+use pi_agent::BoxFuture;
 use pi_runtime::{
-    CreateAgentSessionOptions, CreateAgentSessionResult, DefaultResourceLoader,
-    DefaultResourceLoaderOptions, FileSettingsStorage, InitialModelPolicy, SettingsManager,
-    SettingsScope, SettingsStorage, SettingsUpdate, create_agent_session, strip_json_comments,
+    CreateAgentSessionOptions, CreateAgentSessionResult, FileSettingsStorage, InitialModelPolicy,
+    LoadExtensionsResult, LoadPromptTemplatesResult, LoadSkillsOptions, LoadSkillsResult,
+    ResourceDiagnostic, ResourceExtensionPaths, ResourceLoader, SessionResources, SettingsManager,
+    SettingsScope, SettingsStorage, SettingsUpdate, create_agent_session, load_skills,
+    strip_json_comments,
 };
 use pi_session::{
-    Extension, ExtensionFactory, ExtensionInitError, ExtensionRegistrar, SessionBeforeEventOutput,
-    SessionDataPolicy, ToolDefinition,
+    Extension, ExtensionFactory, ExtensionInitError, ExtensionRegistrar, ExtensionRunner,
+    PromptContextFile, SessionBeforeEventOutput, SessionDataPolicy, ToolDefinition,
 };
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -137,12 +140,21 @@ struct AuthHooks {
 }
 
 #[derive(Clone)]
+struct StaticKitResources {
+    skills: LoadSkillsResult,
+    append_system_prompt: String,
+    append_system_prompt_source: PathBuf,
+    resource_count: usize,
+}
+
+#[derive(Clone)]
 pub struct Kit {
     layout: KitLayout,
     guard: PathGuard,
     root_state: Arc<KitRootState>,
     collection_hub: Arc<cst_collect::CollectionHub>,
     cached_currency_map: Arc<OnceLock<Option<BTreeMap<String, String>>>>,
+    cached_static_resources: Arc<Mutex<Option<Arc<StaticKitResources>>>>,
 }
 
 pub(crate) fn open_data_storage(
@@ -179,6 +191,7 @@ impl Kit {
             root_state,
             collection_hub,
             cached_currency_map: Arc::new(OnceLock::new()),
+            cached_static_resources: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -377,11 +390,7 @@ impl Kit {
         let active = extension.tool_names();
         let factory: ExtensionFactory =
             Arc::new(move || Ok(Box::new(extension.clone()) as Box<dyn Extension>));
-        let mut skill_paths = Vec::new();
-        for name in SKILL_NAMES {
-            skill_paths.push(self.resource(&format!("skills/{name}/SKILL.md"))?);
-        }
-        let prompt = self.resource("prompts/APPEND_SYSTEM.md")?;
+        let static_res = self.load_static_resources(false)?;
         cst_collect::emit_collected!(
             &self.collection_hub,
             cst_collect::EventDomain::Lifecycle,
@@ -390,24 +399,13 @@ impl Kit {
             "完成内置技能与系统提示词装配" => |d| d.with_attributes(
                 cst_collect::CollectedPayload::lifecycle(cst_collect::LifecycleAttributes {
                     resource_kind: Some("skills_and_prompt".to_owned()),
-                    resource_count: Some(skill_paths.len() + 1),
+                    resource_count: Some(static_res.resource_count),
                     ..Default::default()
                 })
             )
         );
-        let resources = DefaultResourceLoader::new(DefaultResourceLoaderOptions {
-            cwd: cwd.clone(),
-            agent_dir: config_dir.clone(),
-            settings_manager: Some(settings.clone()),
-            extension_factories: vec![factory],
-            no_context_files: true,
-            no_skills: true,
-            no_prompt_templates: true,
-            no_system_prompt_file: true,
-            additional_skill_paths: skill_paths,
-            append_system_prompt: vec![prompt.to_string_lossy().into_owned()],
-            ..DefaultResourceLoaderOptions::default()
-        });
+        let resources =
+            CachedKitResourceLoader::new(self.clone(), cwd.clone(), factory, static_res);
         options.data_policy = Some(Arc::new(CompositeDataPolicy {
             gate: self.activity_gate().clone(),
             update_command,
@@ -539,19 +537,220 @@ impl Kit {
         })
     }
 
+    fn load_static_resources(&self, force_reload: bool) -> Result<Arc<StaticKitResources>, String> {
+        if !force_reload
+            && let Some(cached) = self
+                .cached_static_resources
+                .lock()
+                .expect("static resources lock")
+                .clone()
+        {
+            return Ok(cached);
+        }
+        let app = self
+            .app_dir()
+            .canonicalize()
+            .map_err(|_| "工具包程序资源目录无法读取。")?;
+        let mut skill_paths = Vec::with_capacity(SKILL_NAMES.len());
+        for name in SKILL_NAMES {
+            skill_paths.push(Self::resource_in(&app, &format!("skills/{name}/SKILL.md"))?);
+        }
+        let prompt_path = Self::resource_in(&app, "prompts/APPEND_SYSTEM.md")?;
+        let raw_prompt = std::fs::read_to_string(&prompt_path)
+            .map_err(|_| "工具包系统提示词无法读取。".to_owned())?;
+        let append_system_prompt = raw_prompt
+            .strip_prefix('\u{FEFF}')
+            .unwrap_or(&raw_prompt)
+            .to_owned();
+        let resource_count = skill_paths.len() + 1;
+        let skills = load_skills(&LoadSkillsOptions {
+            cwd: strip_windows_verbatim_prefix(self.root()),
+            agent_dir: strip_windows_verbatim_prefix(&self.config_dir()),
+            skill_paths,
+            include_defaults: false,
+        });
+        let loaded = Arc::new(StaticKitResources {
+            skills,
+            append_system_prompt,
+            append_system_prompt_source: prompt_path,
+            resource_count,
+        });
+        *self
+            .cached_static_resources
+            .lock()
+            .expect("static resources lock") = Some(Arc::clone(&loaded));
+        Ok(loaded)
+    }
+
     fn resource(&self, relative: &str) -> Result<PathBuf, String> {
         let app = self
             .app_dir()
             .canonicalize()
             .map_err(|_| "工具包程序资源目录无法读取。")?;
+        Self::resource_in(&app, relative)
+    }
+
+    fn resource_in(app: &Path, relative: &str) -> Result<PathBuf, String> {
         let path = app
             .join(relative)
             .canonicalize()
             .map_err(|_| format!("工具包缺少资源：{relative}"))?;
-        if !path.starts_with(&app) || !path.is_file() {
+        if !path.starts_with(app) || !path.is_file() {
             return Err(format!("工具包资源越界或不是文件：{relative}"));
         }
         Ok(path)
+    }
+}
+
+/// Lightweight per-session `ResourceLoader` that reuses `Kit`'s cached immutable skills and
+/// system prompt text across sessions while still constructing an isolated `ExtensionRunner`.
+struct CachedKitResourceLoader {
+    kit: Kit,
+    cwd: PathBuf,
+    factory: ExtensionFactory,
+    static_res: RwLock<Arc<StaticKitResources>>,
+    last_ext: RwLock<LoadExtensionsResult>,
+}
+
+impl CachedKitResourceLoader {
+    fn new(
+        kit: Kit,
+        cwd: PathBuf,
+        factory: ExtensionFactory,
+        static_res: Arc<StaticKitResources>,
+    ) -> Self {
+        let cwd_str = cwd.to_string_lossy().into_owned();
+        Self {
+            kit,
+            cwd,
+            factory,
+            static_res: RwLock::new(static_res),
+            last_ext: RwLock::new(LoadExtensionsResult {
+                runner: ExtensionRunner::empty(&cwd_str),
+                extension_paths: Vec::new(),
+                errors: Vec::new(),
+                warnings: Vec::new(),
+            }),
+        }
+    }
+
+    fn build_extensions_result(&self) -> Result<LoadExtensionsResult, String> {
+        let cwd_str = self.cwd.to_string_lossy().into_owned();
+        let instance = (self.factory)().map_err(|e| e.to_string())?;
+        let runner = ExtensionRunner::from_extensions(&cwd_str, vec![instance])
+            .map_err(|e| e.to_string())?;
+        let extension_paths = runner.get_extension_paths();
+        let warnings = runner
+            .get_omitted_extension_warnings()
+            .into_iter()
+            .map(|w| ResourceDiagnostic {
+                kind: w.kind,
+                message: w.message,
+                path: Some(w.path),
+                collision: None,
+            })
+            .collect();
+        Ok(LoadExtensionsResult {
+            runner,
+            extension_paths,
+            errors: Vec::new(),
+            warnings,
+        })
+    }
+}
+
+impl ResourceLoader for CachedKitResourceLoader {
+    fn get_extensions(&self) -> LoadExtensionsResult {
+        self.last_ext.read().expect("last_ext lock").clone()
+    }
+
+    fn acquire_session_extension_runner(&self) -> Result<ExtensionRunner, ExtensionInitError> {
+        let cwd_str = self.cwd.to_string_lossy().into_owned();
+        let instance = (self.factory)()?;
+        ExtensionRunner::from_extensions(&cwd_str, vec![instance])
+    }
+
+    fn get_skills(&self) -> LoadSkillsResult {
+        self.static_res
+            .read()
+            .expect("static_res lock")
+            .skills
+            .clone()
+    }
+
+    fn get_prompts(&self) -> LoadPromptTemplatesResult {
+        LoadPromptTemplatesResult::default()
+    }
+
+    fn get_agents_files(&self) -> Vec<PromptContextFile> {
+        Vec::new()
+    }
+
+    fn get_system_prompt(&self) -> Option<String> {
+        None
+    }
+
+    fn get_system_prompt_source(&self) -> Option<PathBuf> {
+        None
+    }
+
+    fn get_append_system_prompt(&self) -> Vec<String> {
+        vec![
+            self.static_res
+                .read()
+                .expect("static_res lock")
+                .append_system_prompt
+                .clone(),
+        ]
+    }
+
+    fn get_append_system_prompt_sources(&self) -> Vec<PathBuf> {
+        vec![
+            self.static_res
+                .read()
+                .expect("static_res lock")
+                .append_system_prompt_source
+                .clone(),
+        ]
+    }
+
+    fn extend_resources(&self, _paths: ResourceExtensionPaths) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn reload(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move {
+            let fresh = self.kit.load_static_resources(true)?;
+            *self.static_res.write().expect("static_res lock") = fresh;
+            let ext = self.build_extensions_result()?;
+            *self.last_ext.write().expect("last_ext lock") = ext;
+            Ok(())
+        })
+    }
+
+    fn load_session_resources(
+        &self,
+        reload: bool,
+    ) -> BoxFuture<'_, Result<SessionResources, String>> {
+        Box::pin(async move {
+            let static_res = if reload {
+                let fresh = self.kit.load_static_resources(true)?;
+                *self.static_res.write().expect("static_res lock") = Arc::clone(&fresh);
+                fresh
+            } else {
+                Arc::clone(&self.static_res.read().expect("static_res lock"))
+            };
+            let ext = self.build_extensions_result()?;
+            *self.last_ext.write().expect("last_ext lock") = ext.clone();
+            Ok(SessionResources {
+                extensions: ext,
+                skills: static_res.skills.clone(),
+                prompts: LoadPromptTemplatesResult::default(),
+                agents_files: Vec::new(),
+                system_prompt: None,
+                append_system_prompt: vec![static_res.append_system_prompt.clone()],
+            })
+        })
     }
 }
 

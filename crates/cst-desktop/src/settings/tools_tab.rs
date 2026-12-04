@@ -189,7 +189,7 @@ impl ToolsTabView {
             }
         }));
 
-        let mut view = Self {
+        Self {
             client,
             body_scroll,
             settings: WebSearchSettingsDto::default(),
@@ -222,9 +222,7 @@ impl ToolsTabView {
             page_slide: motion::PageSlide::default(),
             generation: 0,
             _subscriptions: subs,
-        };
-        view.reload_settings(cx);
-        view
+        }
     }
 
     pub fn reload_settings(&mut self, cx: &mut Context<Self>) {
@@ -2604,6 +2602,9 @@ impl ToolsTabView {
 
 impl Render for ToolsTabView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.loaded && !self.loading {
+            self.reload_settings(cx);
+        }
         let snap = self.client.snapshot();
         if snap.web_search_revision != self.observed_ws_rev {
             self.observed_ws_rev = snap.web_search_revision;

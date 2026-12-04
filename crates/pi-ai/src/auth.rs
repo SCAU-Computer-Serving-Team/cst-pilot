@@ -346,6 +346,18 @@ pub trait CredentialStore: Send + Sync {
         None
     }
 
+    /// Batch-inspect multiple providers in a single pass.
+    /// File-backed stores should override this to read and parse their backing file once.
+    fn inspect_all(&self, provider_ids: &[&str]) -> BTreeMap<String, CredentialInspection> {
+        let mut out = BTreeMap::new();
+        for &provider_id in provider_ids {
+            if let Some(inspection) = self.inspect(provider_id) {
+                out.insert(provider_id.to_owned(), inspection);
+            }
+        }
+        out
+    }
+
     fn read<'a>(
         &'a self,
         provider_id: &'a str,
@@ -408,6 +420,27 @@ impl CredentialStore for InMemoryCredentialStore {
             credential,
             configured,
         })
+    }
+
+    fn inspect_all(&self, provider_ids: &[&str]) -> BTreeMap<String, CredentialInspection> {
+        let entries = self.entries.read().expect("entries lock poisoned");
+        let mut out = BTreeMap::new();
+        for &provider_id in provider_ids {
+            if let Some(credential) = entries.get(provider_id).cloned() {
+                let configured = match &credential {
+                    Credential::OAuth(_) => true,
+                    Credential::ApiKey(api) => api.key.as_ref().is_some_and(|key| !key.is_empty()),
+                };
+                out.insert(
+                    provider_id.to_owned(),
+                    CredentialInspection {
+                        credential,
+                        configured,
+                    },
+                );
+            }
+        }
+        out
     }
 
     fn read<'a>(

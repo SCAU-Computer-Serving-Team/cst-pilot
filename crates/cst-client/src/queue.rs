@@ -10,8 +10,6 @@ pub struct VisibleQueueItem {
     pub attachment_ids: Vec<String>,
     pub status: String,
     pub delivery: String,
-    pub uncertain: bool,
-    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -22,7 +20,7 @@ pub struct ParsedQueueSnapshot {
 }
 
 impl ParsedQueueSnapshot {
-    /// Parses `session.queue` JSON and filters `visibleQueueItems` identically to `conversation-parts.ts`.
+    /// Parses `session.queue` JSON and keeps only pending non-direct queue / steering items.
     pub fn from_json(raw: Option<&Value>) -> Self {
         let Some(obj) = raw.and_then(Value::as_object) else {
             return Self::default();
@@ -42,13 +40,7 @@ impl ParsedQueueSnapshot {
                     .and_then(Value::as_str)
                     .unwrap_or("queue")
                     .to_owned();
-                let uncertain = item
-                    .get("uncertain")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let visible = status == "failed"
-                    || (status == "delivering" && uncertain)
-                    || (status == "pending" && delivery != "direct");
+                let visible = status == "pending" && delivery != "direct";
                 if !visible {
                     continue;
                 }
@@ -82,8 +74,6 @@ impl ParsedQueueSnapshot {
                         .collect(),
                     status,
                     delivery,
-                    uncertain,
-                    error: item.get("error").and_then(Value::as_str).map(str::to_owned),
                 });
             }
         }

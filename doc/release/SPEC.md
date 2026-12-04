@@ -10,7 +10,7 @@
 |---|---|
 | 原生主程序 | 根目录提供 `cst-pilot.exe`（桌面与内置 TUI 统一入口，支持 `--ui desktop/tui/web`），`app/` 下提供 `app/cst-server.exe`（本机后台服务，编译期经 `embed-web` 内嵌前端静态产物）与 `app/cst-updater.exe`（独立升级程序） |
 | 业务提示词与技能 | `app/prompts/APPEND_SYSTEM.md`、`app/skills/`（10 份维护技能说明），以及 `app/telemetry/` 下的专用证书 `timserver_1.crt` 与币种映射 `currency.json` |
-| 界面与字体资产 | `app/fonts/` 下的双端共享可变字体 `SourceHanSansCN-VF.otf`、`LICENSE.txt` 与桌面等宽字体 `JetBrainsMono-Regular.ttf`、`JetBrainsMono-Medium.ttf`、`JetBrainsMono-OFL.txt` |
+| 界面与字体资产 | `app/fonts/` 下的双端共享可变字体 `SourceHanSansCN-VF.otf`、`LICENSE.txt` 与无连字等宽字体 `JetBrainsMonoNLNerdFontMono-Regular.ttf`、`JetBrainsMonoNLNerdFontMono-Medium.ttf`、`JetBrainsMono-OFL.txt` |
 | 预置标准配置 | `app/defaults/` 提供干净 `settings.json`、双端 `telemetry.json`、默认免费 Exa MCP 且仅放行 `198.18.0.0/15` 的 `web-search.json`，以及补齐默认模型 `deepseek/deepseek-flash` 的离线 `models-store.json` |
 | 文档、许可与校验 | 根目录 `VERSION`、`docs/`（含 `README.md`、`CHANGELOG.md`、`LICENSE`、`THIRD-PARTY-NOTICES.md`），以及 `app/licenses/`、`app/BUILD-INFO.json` 与全树 `app/SHA256SUMS` |
 
@@ -33,7 +33,7 @@
 
 1. **禁止开发与测试文件**：不得包含任何路径下的 `AGENTS.md`、前端源码（`src/`）、测试目录或编译缓存。
 2. **禁止运行态与个人数据**：发行包不得携带用户数据区（`data/`）与运行态产物，具体拒绝 `.state/`、`.git/`、`sessions/`、`plans/`、`inbox/`、`exports/`、`.cache/`、`artifacts/`、`outbox/`、`agent/home/fff/`、`agent/home/npm/`、`auth.json`、`models.json`、`mcp-auth.json`、`web-settings.json`、`desktop.json`、`desktop-settings.json`、`device.json`、`identity.json`、`telemetry/` 待发与草稿目录、`session-exports/`、`command-plans/`、`.env` 或 `.env.*`。发行树与升级包也拒绝已退役的 `wiztree/` 和 `app/tools/wiztree/` 组件目录，含空目录。
-3. **禁止越界路径与链接**：归档与发行树不得包含符号链接、Windows 目录联接（Junction）、硬链接、保留设备名、备用数据流（ADS）、`..` 越界路径或大小写冲突路径。仅精确放行随包共享字体目录（Rust 发行树 `app/fonts/`，过渡包 `assets/fonts/`）下的 `SourceHanSansCN-VF.otf` 与 `JetBrainsMono-{Regular,Medium}.ttf`，其余路径不得包含未裁剪 `.otf` 源文件。
+3. **禁止越界路径与链接**：归档与发行树不得包含符号链接、Windows 目录联接（Junction）、硬链接、保留设备名、备用数据流（ADS）、`..` 越界路径或大小写冲突路径。仅精确放行随包共享字体目录（Rust 发行树 `app/fonts/`，过渡包 `assets/fonts/`）下的 `SourceHanSansCN-VF.otf` 与 `JetBrainsMonoNLNerdFontMono-{Regular,Medium}.ttf`，其余路径不得包含未裁剪 `.otf` 源文件。
 4. **禁止任何凭据或密钥**：全树扫描拒绝疑似 API 密钥、GitHub 令牌、云厂商密钥、JWT 或私钥块。所有 `.json` 递归检查禁止出现非空的 `apiKey`、`accessToken`、`refreshToken`、`clientSecret`、`identityKey`、`privateKey`、`signingKey`、`secretKey`、`token`、`secret`、`password` 或 `authorization` 字段（仅放行 `null`、空字符串、空数组或空对象，布尔值与数值等均直接拒绝）。
 5. **预置配置精确匹配**：预置 `web-search.json` 与 `telemetry.json`（Rust 发行树 `app/defaults/`，过渡包 `agent/home/`）必须与发行标准常量一致，禁止把构建机本机配置带入发行包。
 6. **静态资源、字体与许可证齐备**：入口 HTML 与 CSS 引用的所有本地静态资源、全部随包字体（均须通过 SFNT 结构校验）、专用证书及第三方开源许可证文件必须全部存在于发行树内，且相对路径不得越出所属目录。

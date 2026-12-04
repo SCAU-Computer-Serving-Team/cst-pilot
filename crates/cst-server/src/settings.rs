@@ -141,8 +141,8 @@ pub struct DesktopSettingsPatch {
 }
 
 pub const MIN_TUI_FONT_SIZE: u16 = 12;
-pub const MAX_TUI_FONT_SIZE: u16 = 20;
-pub const DEFAULT_TUI_FONT_SIZE: u16 = 14;
+pub const MAX_TUI_FONT_SIZE: u16 = 24;
+pub const DEFAULT_TUI_FONT_SIZE: u16 = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -897,28 +897,28 @@ mod tui_settings_tests {
         fs::create_dir_all(&dir).unwrap();
         let store = TuiSettingsStore::new(&dir);
 
-        // Missing file -> defaults (`system`, `14`)
+        // Missing file -> defaults (`system`, `16`)
         let initial = store.read().await.unwrap();
         assert_eq!(initial.theme, ThemeMode::System);
         assert_eq!(initial.font_size, DEFAULT_TUI_FONT_SIZE);
 
-        // Seed unknown key & partial patch -> preserves unknown key
+        // Seed unknown key & partial patch -> preserves unknown key (supports up to 24px)
         let file = dir.join("tui.json");
         fs::write(&file, r#"{"customField": 42, "theme": "dark"}"#).unwrap();
         let updated = store
             .patch(TuiSettingsPatch {
                 theme: None,
-                font_size: Some(16),
+                font_size: Some(24),
             })
             .await
             .unwrap();
         assert_eq!(updated.theme, ThemeMode::Dark);
-        assert_eq!(updated.font_size, 16);
+        assert_eq!(updated.font_size, 24);
 
         let raw: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
         assert_eq!(raw["customField"], 42);
         assert_eq!(raw["theme"], "dark");
-        assert_eq!(raw["fontSize"], 16);
+        assert_eq!(raw["fontSize"], 24);
 
         // Invalid font size rejected with 400
         let err = store

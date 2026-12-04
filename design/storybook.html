@@ -110,6 +110,20 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     font-style: normal;
     font-display: swap;
   }
+  @font-face {
+    font-family: "JetBrainsMonoNL Nerd Font Mono";
+    src: url("./fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf") format("truetype");
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: "JetBrainsMonoNL Nerd Font Mono";
+    src: url("./fonts/JetBrainsMonoNLNerdFontMono-Medium.ttf") format("truetype");
+    font-weight: 500;
+    font-style: normal;
+    font-display: swap;
+  }
 
   @property --running-glyph-strength {
     syntax: "<number>";
@@ -306,7 +320,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   :root {
     /* --- A. 静态字体栈、圆角、间距与固定盒高（严格对应 cst-pilot-desktop.pen） --- */
     --font-sans: "Source Han Sans CN", -apple-system, BlinkMacSystemFont, "Noto Sans SC", system-ui, sans-serif;
-    --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+    --font-mono: "JetBrainsMonoNL Nerd Font Mono", "JetBrainsMonoNL Nerd Font Mono", "Cascadia Mono", Consolas, monospace;
 
     --radius-control: 4px;
     --radius-row: 8px;
@@ -4206,7 +4220,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   @keyframes spin-linear { to { transform: rotate(360deg); } }
   .spin-icon { animation: spin-linear 850ms linear infinite; }
 
-  /* 00H · Markdown 富文本 (HmEJM · 正文 Source Han Sans CN / 代码 JetBrains Mono) */
+  /* 00H · Markdown 富文本 (HmEJM · 正文 Source Han Sans CN / 代码 JetBrainsMonoNL Nerd Font Mono) */
   .md-prose {
     width: 100%;
     max-width: 816px;
@@ -4242,7 +4256,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   }
   .md-prose a:hover { opacity: 0.8; }
   .md-prose code {
-    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-family: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, monospace;
     font-size: 13px;
     line-height: 1.4;
     background: var(--bg-surface);
@@ -4318,7 +4332,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .md-table tbody tr { transition: background var(--fast) var(--ease-out); }
   .md-table tbody tr:hover { background: var(--bg-hover); }
   .md-table .md-num { text-align: right; font-family: var(--font-sans); font-size: 13px; font-variant-numeric: tabular-nums; }
-  .md-table .md-path { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 13px; }
+  .md-table .md-path { font-family: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, monospace; font-size: 13px; }
   .md-code-block {
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
@@ -4337,7 +4351,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .md-code-block pre {
     margin: 0;
     padding: 12px 14px;
-    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-family: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, monospace;
     font-size: 13px;
     line-height: 1.615;
     color: var(--text-primary);
@@ -4345,7 +4359,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     overflow-x: auto;
   }
   .md-code-lang {
-    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-family: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, monospace;
     font-size: var(--font-caption);
     color: var(--text-muted);
     user-select: none;
@@ -4476,7 +4490,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     gap: 8px;
   }
   .md-spec-code {
-    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-family: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, monospace;
     font-size: 11px;
     font-weight: 600;
     line-height: 16px;
@@ -4514,7 +4528,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     color: var(--text-muted);
   }
   .md-spec-params {
-    font-family: "JetBrains Mono", ui-monospace, monospace;
+    font-family: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, monospace;
     font-size: 11px;
     line-height: 17px;
     color: var(--text-secondary);
@@ -5193,7 +5207,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       ["思考态动效", "生成期间按单字逐字推进扫光权重，完成后冻结为耗时文本并解锁操作栏；减少动态下停帧"]
     ],
     "markdown-prose": [
-      ["字体与韵律", "除代码、路径与注释使用 JetBrains Mono 外，其余界面与正文统一思源黑体 Source Han Sans CN（16/26，段距 16px，列表距 6px）"],
+      ["字体与韵律", "除代码、路径与注释使用 JetBrainsMonoNL Nerd Font Mono 外，其余界面与正文统一思源黑体 Source Han Sans CN（16/26，段距 16px，列表距 6px）"],
       ["标题与行内", "H1 24/32 配 1px 底线，H2 20/28，H3 17/25，H4–H5 15/24，H6 14/22 次色；行内代码 13px 配 $bg-surface 与 1px $border-subtle 描边"],
       ["引用与表格", "引用块左 3px $border-strong + $bg-surface 浅底；表格 8px 圆角且去除内部竖线，表头 13px 次色配数据行悬停高亮"],
       ["代码块", "8px 圆角 + 1px 描边 + $bg-surface 底面，右上角并排语言名与 28px 复制钮（1.6s 绿勾反馈），采用 3 色克制语法高亮"]
@@ -8825,13 +8839,13 @@ Next: 核对开机自启项与后台高负载进程。</div>
     penIds: ["HmEJM"],
     meta: [
       ["母版尺寸", "816 × 自适应 · 对齐 00H 定稿母版 HmEJM"],
-      ["字体契约", "非代码、非注释场景统一思源黑体 Source Han Sans CN（16/26），代码/路径/注释使用 JetBrains Mono"]
+      ["字体契约", "非代码、非注释场景统一思源黑体 Source Han Sans CN（16/26），代码/路径/注释使用 JetBrainsMonoNL Nerd Font Mono"]
     ],
     thumb: `
       <div style="width:156px;display:flex;flex-direction:column;gap:5px;font-family:'Source Han Sans CN',sans-serif;text-align:left;">
         <div style="font-size:11px;font-weight:600;color:var(--text-primary);padding-bottom:3px;border-bottom:1px solid var(--border-subtle);">系统存储诊断</div>
-        <div style="font-size:9px;color:var(--text-secondary);line-height:1.4;">释放 <span style="font-family:'JetBrains Mono',monospace;background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:3px;padding:0 3px;color:var(--text-primary);">hiberfil.sys</span></div>
-        <div style="padding:4px 6px;border-radius:5px;background:var(--bg-surface);border:1px solid var(--border-subtle);font-family:'JetBrains Mono',monospace;font-size:8px;display:flex;justify-content:space-between;">
+        <div style="font-size:9px;color:var(--text-secondary);line-height:1.4;">释放 <span style="font-family:'JetBrainsMonoNL Nerd Font Mono',monospace;background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:3px;padding:0 3px;color:var(--text-primary);">hiberfil.sys</span></div>
+        <div style="padding:4px 6px;border-radius:5px;background:var(--bg-surface);border:1px solid var(--border-subtle);font-family:'JetBrainsMonoNL Nerd Font Mono',monospace;font-size:8px;display:flex;justify-content:space-between;">
           <span><span style="color:var(--accent-ink);">powercfg</span> <span style="color:var(--status-success);">/h off</span></span>
           <span style="color:var(--text-muted);">cmd</span>
         </div>
@@ -8857,13 +8871,13 @@ Next: 核对开机自启项与后台高负载进程。</div>
         { id: "h3",     code: "H3",         tag: "三级标题",   params: "Source Han Sans CN · 17/25 · 600 · $text-primary" },
         { id: "h46",    code: "H4–H6",      tag: "次级标题",   params: "H4–H5 15/24 $text-primary · H6 14/22 $text-secondary · 600" },
         { id: "body",   code: "PARAGRAPH",  tag: "正文段落",   params: "Source Han Sans CN · 16/26 (1.625) · 400 · 段距 16px" },
-        { id: "inline", code: "INLINE",     tag: "行内富文本", params: "行内代码 JetBrains Mono 13px + 1px 描边 4px 圆角 · 链接 $accent-ink 细底线 · 删除线次色" },
+        { id: "inline", code: "INLINE",     tag: "行内富文本", params: "行内代码 JetBrainsMonoNL Nerd Font Mono 13px + 1px 描边 4px 圆角 · 链接 $accent-ink 细底线 · 删除线次色" },
         { id: "lists",  code: "LIST",       tag: "嵌套列表",   params: "缩进 22px · 项距 6px · $text-muted 标记（• / ◦ · 1. / A. / a.）" },
         { id: "task",   code: "TASK LIST",  tag: "任务列表",   params: "16×16px 复选框 · 4px 圆角 · 已选 $accent-solid + $text-on-accent · 正文退次色" },
         { id: "quote",  code: "BLOCKQUOTE", tag: "引用块",     params: "左 3px $border-strong · $bg-surface 浅底 · 右圆角 4px · 15/24 次色" },
         { id: "hr",     code: "RULE",       tag: "水平分割线", params: "1px $border-subtle · 上下留白 8px" },
-        { id: "table",  code: "TABLE",      tag: "极简横线表", params: "8px 圆角 · 去内部竖线 · 表头 13px 次色 · 路径列 JetBrains Mono · 数值列思源黑体 tabular-nums" },
-        { id: "code",   code: "CODE BLOCK", tag: "代码块",     params: "8px 圆角 + 1px 描边 · 36px 顶栏（左语言名 + 右 28px 复制钮 + 1px 底线）· JetBrains Mono 13/21 · 3 色高亮" }
+        { id: "table",  code: "TABLE",      tag: "极简横线表", params: "8px 圆角 · 去内部竖线 · 表头 13px 次色 · 路径列 JetBrainsMonoNL Nerd Font Mono · 数值列思源黑体 tabular-nums" },
+        { id: "code",   code: "CODE BLOCK", tag: "代码块",     params: "8px 圆角 + 1px 描边 · 36px 顶栏（左语言名 + 右 28px 复制钮 + 1px 底线）· JetBrainsMonoNL Nerd Font Mono 13/21 · 3 色高亮" }
       ];
 
       controlsEl.innerHTML = `
@@ -8960,7 +8974,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
         if (ro) { ro.disconnect(); ro = null; }
         clearCopyTimers();
         hoverId = null;
-        const introText = "当前系统盘总容量 953.9 GB，可用空间低于安全阈值。非代码、非注释场景统一使用思源黑体（Source Han Sans CN），代码、命令行、路径与注释使用 JetBrains Mono。";
+        const introText = "当前系统盘总容量 953.9 GB，可用空间低于安全阈值。非代码、非注释场景统一使用思源黑体（Source Han Sans CN），代码、命令行、路径与注释使用 JetBrainsMonoNL Nerd Font Mono。";
         const introHtml = streamingDemo
           ? introText.match(/[A-Za-z0-9.]+|\s+|./g).map((tok, i) => /^\s+$/.test(tok) ? tok : `<span class="md-stream-w" style="animation-delay:${Math.min(i * 12, 900)}ms">${tok}</span>`).join("")
           : introText;
@@ -9168,7 +9182,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
       web: { note: "本机 Web 端由 react-markdown + remark-gfm + rehype-highlight 渲染，共享同等字阶、8px 无竖线表与 3 色高亮语义，并屏蔽 Markdown 外链 img。", html: `<span class="mono" style="font-size:12px;">Markdown.tsx · 统一视觉规格</span>` }
     },
     contracts: [
-      ["字体分工", "除行内代码、代码块、文件路径与注释使用 JetBrains Mono 外，其余正文、标题、普通单元格与数值列统一思源黑体 Source Han Sans CN"],
+      ["字体分工", "除行内代码、代码块、文件路径与注释使用 JetBrainsMonoNL Nerd Font Mono 外，其余正文、标题、普通单元格与数值列统一思源黑体 Source Han Sans CN"],
       ["流式稳定", "流式输出期间保持视图实例与文本选区不丢失；追加词元使用 280ms EaseOut 淡入，减少动态时禁用"],
       ["代码块复制", "36px 顶栏左侧显示语言名、右侧显示 28px 复制钮，点击后切换成功绿对勾 1.6s 并弹出顶部提示"]
     ]
@@ -12685,7 +12699,7 @@ function drawRulers() {
           ctx.stroke();
         }
       }
-      ctx.font = '600 10px "JetBrains Mono", Consolas, monospace';
+      ctx.font = '600 10px "JetBrainsMonoNL Nerd Font Mono", Consolas, monospace';
       const dimTxt = `${span.lw}px`;
       const dimW = ctx.measureText(dimTxt).width;
       const spanScreenW = span.x1 - span.x0;
@@ -12701,7 +12715,7 @@ function drawRulers() {
       }
     }
 
-    ctx.font = '10px "JetBrains Mono", Consolas, monospace';
+    ctx.font = '10px "JetBrainsMonoNL Nerd Font Mono", Consolas, monospace';
     ctx.textBaseline = "top";
     const startVal = Math.floor((-ox) / (stepCfg.minor * z)) * stepCfg.minor;
     const endVal = Math.ceil((tw - ox) / (stepCfg.minor * z)) * stepCfg.minor;
@@ -12772,7 +12786,7 @@ function drawRulers() {
           ctx.stroke();
         }
       }
-      ctx.font = '600 10px "JetBrains Mono", Consolas, monospace';
+      ctx.font = '600 10px "JetBrainsMonoNL Nerd Font Mono", Consolas, monospace';
       const dimTxt = `${span.lh}px`;
       const dimLen = ctx.measureText(dimTxt).width;
       const spanScreenH = span.y1 - span.y0;
@@ -12792,7 +12806,7 @@ function drawRulers() {
       }
     }
 
-    ctx.font = '10px "JetBrains Mono", Consolas, monospace';
+    ctx.font = '10px "JetBrainsMonoNL Nerd Font Mono", Consolas, monospace';
     const startVal = Math.floor((-oy) / (stepCfg.minor * z)) * stepCfg.minor;
     const endVal = Math.ceil((lh - oy) / (stepCfg.minor * z)) * stepCfg.minor;
     for (let v = startVal; v <= endVal; v += stepCfg.minor) {

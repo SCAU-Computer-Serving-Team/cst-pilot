@@ -448,6 +448,15 @@ impl SettingsView {
         .detach();
     }
 
+    pub fn sync_from_snapshot(&mut self, cx: &mut Context<Self>) {
+        self.preferences_tab.update(cx, |tab, cx| {
+            tab.sync_from_snapshot();
+            cx.notify();
+        });
+        self.providers_tab.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
     pub fn focus_on_return(
         &mut self,
         from_keyboard: bool,

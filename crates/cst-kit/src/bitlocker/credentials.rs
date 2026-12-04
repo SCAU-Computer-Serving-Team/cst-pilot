@@ -21,8 +21,46 @@ fn pattern() -> &'static Regex {
         Regex::new(r"(?:[0-9]{6}-){7}[0-9]{6}|[0-9]{48}").expect("fixed password regex")
     })
 }
+
+#[inline]
+fn maybe_contains_recovery_password(bytes: &[u8]) -> bool {
+    if bytes.len() < 48 {
+        return false;
+    }
+    let mut total_digits = 0usize;
+    let mut run = 0usize;
+    let mut has_six_run = false;
+    for &b in bytes {
+        if b.is_ascii_digit() {
+            total_digits += 1;
+            run += 1;
+            if run >= 6 {
+                has_six_run = true;
+            }
+            if has_six_run && total_digits >= 48 {
+                return true;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    false
+}
+
 pub fn redact(text: &str) -> String {
+    if !maybe_contains_recovery_password(text.as_bytes()) {
+        return text.to_owned();
+    }
     pattern().replace_all(text, HIDDEN).into_owned()
+}
+
+pub fn redact_in_place(text: &mut String) {
+    if !maybe_contains_recovery_password(text.as_bytes()) {
+        return;
+    }
+    if let std::borrow::Cow::Owned(replaced) = pattern().replace_all(text, HIDDEN) {
+        *text = replaced;
+    }
 }
 pub fn validate(password: Zeroizing<String>) -> Result<Zeroizing<String>, String> {
     let trimmed = Zeroizing::new(password.trim().to_owned());

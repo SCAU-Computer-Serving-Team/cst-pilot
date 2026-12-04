@@ -25,7 +25,6 @@ pub use cst_client::queue::{ParsedQueueSnapshot, VisibleQueueItem};
 
 pub(super) enum QueueMutation {
     Steer(String),
-    Retry(String),
     Delete(String),
     Reorder(Vec<String>),
 }
@@ -39,7 +38,6 @@ impl QueueMutation {
     ) -> Result<Value, ClientError> {
         match self {
             Self::Steer(id) => client.steer_queue_item(sid, id, version).await,
-            Self::Retry(id) => client.retry_queue_item(sid, id, version).await,
             Self::Delete(id) => client.delete_queue_item(sid, id, version).await,
             Self::Reorder(ids) => client.reorder_queue(sid, version, ids).await,
         }
@@ -73,7 +71,6 @@ pub enum QueueRowAction {
     MoveUp,
     MoveDown,
     Steer,
-    Retry,
     Edit,
     Delete,
 }
@@ -100,10 +97,6 @@ pub fn queue_item_action_slots(
         slots.push(QueueRowAction::Steer);
         slots.push(QueueRowAction::Edit);
         slots.push(QueueRowAction::Delete);
-    } else if item.status == "failed" {
-        slots.push(QueueRowAction::Retry);
-        slots.push(QueueRowAction::Edit);
-        slots.push(QueueRowAction::Delete);
     }
     slots
 }
@@ -127,7 +120,6 @@ pub struct QueueBarKbdProps {
 
 pub struct QueueBarCallbacks {
     pub on_steer: QueueItemActionFn,
-    pub on_retry: QueueItemActionFn,
     pub on_delete: QueueItemActionFn,
     pub on_reorder: QueueReorderFn,
     pub on_edit: QueueEditFn,
@@ -151,27 +143,16 @@ pub fn render_queue_bar(
 
     kbd.tracker.clear();
 
-    let failed_item = queue.items.iter().find(|i| i.status == "failed");
-    let has_uncertain = queue.items.iter().any(|i| i.uncertain);
     let queued_ids = queue.reorderable_ids();
     let version = queue.version;
 
-    let header_text = if let Some(f) = failed_item {
-        match f.error.as_deref().filter(|s| !s.is_empty()) {
-            Some(reason) => format!("投递失败 · {reason}"),
-            None => "投递失败 · 请检查模型服务".to_owned(),
-        }
-    } else if has_uncertain {
-        "上次投递结果待核对 · 请核对对话后再补充消息，不会自动重发".to_owned()
-    } else if queue.paused {
+    let header_text = if queue.paused {
         format!("排队已暂停（{} 条）· 发送新消息后继续", queue.items.len())
     } else {
         format!("排队 · {}", queue.items.len())
     };
 
-    let header_color = if failed_item.is_some() {
-        palette.status_danger
-    } else if has_uncertain || queue.paused {
+    let header_color = if queue.paused {
         palette.status_warning
     } else {
         palette.text_secondary
@@ -323,38 +304,20 @@ pub fn render_queue_bar(
             }
         }
 
-        if item.status == "pending" || item.status == "failed" {
-            let is_failed = item.status == "failed";
-            let action_fn = if is_failed {
-                Rc::clone(&cb.on_retry)
-            } else {
-                Rc::clone(&cb.on_steer)
-            };
+        if item.status == "pending" {
+            let action_fn = Rc::clone(&cb.on_steer);
             let iid_act = iid.clone();
             let item_for_edit = item.clone();
             let edit_fn = Rc::clone(&cb.on_edit);
             let iid_del = iid.clone();
             let del_fn = Rc::clone(&cb.on_delete);
-            let pri_id = SharedString::from(if is_failed {
-                format!("queue-retry-btn-{iid}")
-            } else {
-                format!("queue-steer-btn-{iid}")
-            });
-            let pri_tip = if is_failed {
-                "重试发送"
-            } else {
-                "立即发送"
-            };
+            let pri_id = SharedString::from(format!("queue-steer-btn-{iid}"));
+            let pri_tip = "立即发送";
             let edit_id = SharedString::from(format!("queue-edit-btn-{iid}"));
             let del_id = SharedString::from(format!("queue-delete-btn-{iid}"));
 
             let tr_pri = kbd.tracker.clone();
-            let pri_act = if is_failed {
-                QueueRowAction::Retry
-            } else {
-                QueueRowAction::Steer
-            };
-            let key_pri = SharedString::from(format!("act-{iid}-{pri_act:?}"));
+            let key_pri = SharedString::from(format!("act-{iid}-{:?}", QueueRowAction::Steer));
             let tr_edit = kbd.tracker.clone();
             let key_edit = SharedString::from(format!("act-{iid}-{:?}", QueueRowAction::Edit));
             let tr_del = kbd.tracker.clone();
@@ -386,13 +349,9 @@ pub fn render_queue_bar(
                         })
                         .on_prepaint(move |bounds, _, _| tr_pri.set(key_pri.clone(), bounds))
                         .child(
-                            Icon::new(if is_failed {
-                                IconName::RotateCcw
-                            } else {
-                                IconName::ArrowUp
-                            })
-                            .size(if is_failed { px(14.0) } else { px(18.0) })
-                            .text_color(palette.text_secondary),
+                            Icon::new(IconName::ArrowUp)
+                                .size(px(18.0))
+                                .text_color(palette.text_secondary),
                         ),
                 )
                 .child(

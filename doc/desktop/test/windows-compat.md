@@ -25,7 +25,7 @@
 |---|---|---|---|
 | **1. DWM 窗口属性** | `vendor/gpui-pre-windows/src/{window,util}.rs` | Win10 无 Win11 圆角与系统背景材质；部分旧版 Win10 的暗色属性号为 `19` | 按版本设置圆角与系统背景材质；暗色属性 `20` 返回 `E_INVALIDARG` 时尝试 `19`，两者均不支持时保留默认外观 |
 | **2. Direct3D 11 与着色器** | `vendor/gpui-pre-windows/src/directx_devices.rs`、`crates/cst-desktop/src/background/d3d11_surface.rs` | 老驱动可能不支持特性级 `11_0`；没有可用硬件适配器时可能使用 WARP 软件光栅 | D3D11 可用时，低于 `11_0` 或软件光栅下用静态背景和实底浮层；系统图形组件缺失需单独实测 |
-| **3. 字体与 DirectWrite** | `crates/cst-desktop/src/theme/typography.rs`、`vendor/gpui-pre-windows/src/direct_write.rs` | 精简镜像可能裁剪系统字体，解压不完整可能缺少随包字体 | 校验随包思源黑体和 JetBrains Mono 的文件头、字体表目录并注册。失败时提示并选用 `Microsoft YaHei UI` / `Consolas`；仍需检查系统回退字体是否可用 |
+| **3. 字体与 DirectWrite** | `crates/cst-desktop/src/theme/typography.rs`、`vendor/gpui-pre-windows/src/direct_write.rs` | 精简镜像可能裁剪系统字体，解压不完整可能缺少随包字体 | 校验随包思源黑体和 JetBrainsMonoNL Nerd Font Mono 的文件头、字体表目录并注册。失败时提示并选用 `Microsoft YaHei UI` / `Consolas`；仍需检查系统回退字体是否可用 |
 | **4. BitLocker WMI 与权限** | `crates/cst-kit/src/bitlocker/wmi_encryptable.rs`（`root\cimv2\Security\MicrosoftVolumeEncryption` / `Win32_EncryptableVolume`） | 家庭中文版可能无此命名空间或只读设备加密；标准用户权限不足；政府版策略受限 | 按明确中文提示返回受限/不支持原因与 `collectionErrors`，不得崩溃、不得把未枚举卷误报为「未加密」 |
 | **5. 国产杀软与二进制拦截** | 未签名或新发行的 `cst-{pilot,server,updater}.exe` | 360 / 火绒 / 腾讯电脑管家 / Defender SmartScreen 拦截或拖慢子进程建链 | `cst-server` 启动超时与端口被拦截时给出清晰排障提示 |
 | **6. TLS 根证书与校园网/代理** | `reqwest` + `rustls-platform-verifier`（走 Windows 系统根证书库）、`crates/cst-kit/src/auth/oa.rs` | 政府版/离线 LTSC 根证书长期未更新导致 HTTPS 握手失败；校园网认证劫持返回 HTML 或 3xx 重定向；TUN 代理或系统代理影响本地回环 | 本地 `cst-server` 回环通信禁止走系统代理；OA 请求严格拒绝 3xx 重定向与非预期响应体，并给出明确网络/代理提示 |

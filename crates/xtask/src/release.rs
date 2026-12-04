@@ -4424,11 +4424,11 @@ mod tests {
             ),
             ("app/fonts/LICENSE.txt".into(), b"SIL OFL 1.1".to_vec()),
             (
-                "app/fonts/JetBrainsMono-Regular.ttf".into(),
+                "app/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf".into(),
                 mock_sfnt(&[0, 1, 0, 0]),
             ),
             (
-                "app/fonts/JetBrainsMono-Medium.ttf".into(),
+                "app/fonts/JetBrainsMonoNLNerdFontMono-Medium.ttf".into(),
                 mock_sfnt(&[0, 1, 0, 0]),
             ),
             (
@@ -4641,12 +4641,16 @@ mod tests {
         .unwrap();
         fs::write(
             mock_client.join("assets/app.css"),
-            r#"@font-face { src: url("/fonts/SourceHanSansCN-VF.otf") format("opentype"), url("../fonts/JetBrainsMono-Regular.ttf") format("truetype"); }"#,
+            r#"@font-face { src: url("/fonts/SourceHanSansCN-VF.otf") format("opentype"), url("../fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf") format("truetype"); }"#,
         )
         .unwrap();
         assert!(verify_embedded_web_build_dir(&mock_client, &mock_web_repo).is_err());
         fs::write(mock_fonts.join("SourceHanSansCN-VF.otf"), b"OTTO").unwrap();
-        fs::write(mock_fonts.join("JetBrainsMono-Regular.ttf"), b"TTF").unwrap();
+        fs::write(
+            mock_fonts.join("JetBrainsMonoNLNerdFontMono-Regular.ttf"),
+            b"TTF",
+        )
+        .unwrap();
         assert!(verify_embedded_web_build_dir(&mock_client, &mock_web_repo).is_ok());
         fs::write(mock_fonts.join("UnpackagedExtra.ttf"), b"TTF").unwrap();
         fs::write(

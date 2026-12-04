@@ -59,12 +59,12 @@ fn drag_copy_joins_soft_wraps_and_drops_copy_button() {
     engine.resize_and_render(24, 28, &context);
     let row = |engine: &TuiEngine, symbol| {
         (0..28)
-            .find(|&y| engine.buffer()[(2, y)].symbol() == symbol)
+            .find(|&y| engine.buffer()[(0, y)].symbol() == symbol)
             .unwrap()
     };
     let from = row(&engine, "a");
     let to = row(&engine, "第");
-    engine.mouse_down(2, from);
+    engine.mouse_down(0, from);
     engine.mouse_move(20, to);
     engine.release_mouse(None);
     let actions = engine.handle_key(
@@ -73,13 +73,13 @@ fn drag_copy_joins_soft_wraps_and_drops_copy_button() {
         Some(&session),
         Some("s1"),
         false,
-        14,
+        16,
     );
     assert!(matches!(&actions[0], TuiAction::CopyToClipboard(text) if text == message));
-    // Both cells of the CJK character inherit the message band's background.
-    assert_eq!(engine.buffer()[(2, to)].bg, engine.buffer()[(3, to)].bg);
+    // Both cells of the CJK character inherit the user message band's background (`#252630`).
+    assert_eq!(engine.buffer()[(0, to)].bg, engine.buffer()[(1, to)].bg);
     assert_eq!(
-        engine.buffer()[(2, to)].bg,
-        TuiPalette::dark().bg_surface.to_ratatui()
+        engine.buffer()[(0, to)].bg,
+        TuiPalette::dark().user_msg_bg.to_ratatui()
     );
 }

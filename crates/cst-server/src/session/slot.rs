@@ -19,7 +19,7 @@ use crate::session::attachments::{ImageRef, ImageStore};
 use crate::session::decorators::{
     INPUT_MESSAGE_CUSTOM_TYPE, MessageDecorators, is_browser_visible_message,
 };
-use crate::session::events::{SessionEvents, browser_json_value};
+use crate::session::events::{SessionEvents, sanitize_browser_json_in_place};
 use crate::session::inbox::{InboxError, InboxExecutor, SessionInbox};
 use crate::session::interactions::{BitLockerSessionBridge, ServerUiBridge};
 use crate::session::search_index::SessionSearchIndex;
@@ -797,7 +797,7 @@ impl SessionSlot {
         }
 
         let queue = self.inbox.snapshot().await?;
-        let raw = json!({
+        let mut raw = json!({
             "id": self.id,
             "eventCursor": event_cursor,
             "cwd": session.with_session_manager(|manager| manager.get_cwd().to_owned()),
@@ -812,7 +812,8 @@ impl SessionSlot {
             "queue": queue,
             "ui": self.ui.snapshot(),
         });
-        Ok(browser_json_value(&raw))
+        sanitize_browser_json_in_place(&mut raw);
+        Ok(raw)
     }
 
     pub async fn close(&self) {

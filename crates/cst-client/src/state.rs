@@ -120,8 +120,8 @@ pub struct DesktopSettingsPatchDto {
 }
 
 pub const MIN_TUI_FONT_SIZE: u16 = 12;
-pub const MAX_TUI_FONT_SIZE: u16 = 20;
-pub const DEFAULT_TUI_FONT_SIZE: u16 = 14;
+pub const MAX_TUI_FONT_SIZE: u16 = 24;
+pub const DEFAULT_TUI_FONT_SIZE: u16 = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

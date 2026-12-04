@@ -7,8 +7,9 @@ use gpui_kit::{
 };
 
 pub use typography::{
-    CJK_INLINE_OPTICAL_OFFSET_PX, FontLoadReport, TypographyScale, apply_scale, cjk_inline_label,
-    has_valid_sfnt_magic, load_bundled_fonts, scale,
+    CJK_INLINE_OPTICAL_OFFSET_PX, FontLoadReport, PreloadedBundledFonts, TypographyScale,
+    apply_scale, cjk_inline_label, has_valid_sfnt_magic, load_bundled_fonts,
+    preload_bundled_fonts_bytes, register_preloaded_fonts, scale,
 };
 
 /// Seven-step spacing ladder (`2 / 4 / 6 / 8 / 12 / 16 / 24px`).
@@ -1732,6 +1733,10 @@ pub mod motion {
     pub(crate) struct RouteTransition(Option<ActiveRouteTransition>);
 
     impl RouteTransition {
+        pub(crate) fn clear(&mut self) {
+            self.0 = None;
+        }
+
         pub(crate) fn start(&mut self, kind: RouteTransitionKind, frozen_sky_time: f32, cx: &App) {
             if cx.reduce_motion() {
                 self.0 = None;

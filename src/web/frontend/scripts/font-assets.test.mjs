@@ -8,10 +8,10 @@ const webStaticFonts = new URL("../../../../agent/home/extensions/web/static/fon
 
 const EXPECTED_VF_SHA256 = "ad10f878ea1af97d66ec8bd10eb39798784f3a1ee3d5987a570ef6083f941ef3";
 const EXPECTED_VF_BYTES = 15_636_088;
-const EXPECTED_MONO_REGULAR_SHA256 = "a0bf60ef0f83c5ed4d7a75d45838548b1f6873372dfac88f71804491898d138f";
-const EXPECTED_MONO_REGULAR_BYTES = 273_900;
-const EXPECTED_MONO_MEDIUM_SHA256 = "31c92d01a8a08528b718a43addf0ad3df0af2ca4b7b3290a452f70f358e14d3d";
-const EXPECTED_MONO_MEDIUM_BYTES = 273_860;
+const EXPECTED_MONO_REGULAR_SHA256 = "d9a80146bbf2ff23b187316a3e82ee2a2ceab8220267fe09ac150ca46ab2c3bd";
+const EXPECTED_MONO_REGULAR_BYTES = 2_491_088;
+const EXPECTED_MONO_MEDIUM_SHA256 = "609259fa79a9e08721a2af1e71f7fa3009d374f890372c9d2816994cef683283";
+const EXPECTED_MONO_MEDIUM_BYTES = 2_490_820;
 
 function readSfntTableTags(buffer, expectedMagicHex) {
   assert.equal(buffer.subarray(0, 4).toString("hex"), expectedMagicHex);
@@ -35,8 +35,8 @@ test("桌面与 Web 共用单文件原版可变字体、等宽字体与 OFL 许�
   }
 
   for (const [fileName, expectedBytes, expectedSha256] of [
-    ["JetBrainsMono-Regular.ttf", EXPECTED_MONO_REGULAR_BYTES, EXPECTED_MONO_REGULAR_SHA256],
-    ["JetBrainsMono-Medium.ttf", EXPECTED_MONO_MEDIUM_BYTES, EXPECTED_MONO_MEDIUM_SHA256],
+    ["JetBrainsMonoNLNerdFontMono-Regular.ttf", EXPECTED_MONO_REGULAR_BYTES, EXPECTED_MONO_REGULAR_SHA256],
+    ["JetBrainsMonoNLNerdFontMono-Medium.ttf", EXPECTED_MONO_MEDIUM_BYTES, EXPECTED_MONO_MEDIUM_SHA256],
   ]) {
     const monoBytes = await readFile(new URL(fileName, sharedFonts));
     assert.equal(monoBytes.length, expectedBytes);

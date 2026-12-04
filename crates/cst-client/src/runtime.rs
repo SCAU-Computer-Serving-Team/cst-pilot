@@ -1,6 +1,6 @@
 mod delivery;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,8 +14,8 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::bootstrap::{
-    BootstrapOptions, DesktopInstanceGuard, DesktopInstanceOutcome, VerifiedServerEndpoint,
-    acquire_or_activate_desktop_instance, ensure_server_running,
+    BootstrapOptions, DesktopInstanceGuard, DesktopInstanceOutcome, ServerLaunchOutcome,
+    VerifiedServerEndpoint, acquire_or_activate_desktop_instance, probe_or_spawn_server,
     recover_pending_update_transaction,
 };
 use crate::error::ClientError;
@@ -45,6 +45,8 @@ const SUBSCRIPTION_DEBOUNCE_MS: u64 = 40;
 const STATE_REFRESH_COALESCE_MS: u64 = 25;
 const USAGE_REFRESH_COALESCE_MS: u64 = 60;
 const STARTUP_DESKTOP_SETTINGS_TIMEOUT: Duration = Duration::from_millis(500);
+const MAX_BACKGROUND_PRELOAD_SESSIONS: usize = 10;
+const BACKGROUND_PRELOAD_PACE_MS: u64 = 20;
 
 #[derive(Debug, Clone)]
 pub struct ClientRuntimeOptions {
@@ -92,6 +94,40 @@ pub struct ReconcileReport {
 pub enum ClientBootstrapResult {
     Started(CstClient),
     ActivatedExisting { owner_pid: u32 },
+}
+
+/// Two-phase desktop bootstrap result returned immediately after UAC approval so the caller
+/// can overlap GPU / Direct3D11 / font initialization with `cst-server.exe` cold boot.
+pub enum PreparedBootstrap {
+    Started(CstClient),
+    Pending(PendingClientBootstrap),
+    ActivatedExisting { owner_pid: u32 },
+}
+
+/// Background server readiness + initial settings handshake running on the client's Tokio runtime.
+pub struct PendingClientBootstrap {
+    instance_guard: DesktopInstanceGuard,
+    runtime: tokio::runtime::Runtime,
+    ready_rx: oneshot::Receiver<Result<ClientHandle, ClientError>>,
+}
+
+impl PendingClientBootstrap {
+    /// Waits for the background server handshake to complete and returns the ready [`CstClient`].
+    pub fn finish(self) -> Result<CstClient, ClientError> {
+        let Self {
+            instance_guard,
+            runtime,
+            ready_rx,
+        } = self;
+        let handle = runtime
+            .block_on(ready_rx)
+            .map_err(|_| ClientError::BootstrapFailed("后台服务就绪等待任务意外中断。".into()))??;
+        Ok(CstClient {
+            handle,
+            _instance_guard: Some(instance_guard),
+            runtime: Some(runtime),
+        })
+    }
 }
 
 enum WorkerCommand {
@@ -350,18 +386,18 @@ impl Drop for CstClient {
 }
 
 impl CstClient {
-    /// Full desktop startup flow:
+    /// Two-phase startup flow optimized for instant desktop launch:
     /// 1. Acquire per-kit desktop single-instance lock (or wake existing window & return `ActivatedExisting`)
     /// 2. Recover any interrupted `.state/update/transaction.json` via `cst-updater.exe --recover`
-    /// 3. Verify or spawn `cst-server.exe` (`CREATE_NO_WINDOW`) with bidirectional token/identity checks
-    /// 4. Start dedicated 2-worker Tokio runtime with isolated `/api/app/events` keepalive + on-demand skeleton load
-    pub fn bootstrap(
+    /// 3. Probe existing server or spawn `cst-server.exe` (via UAC if needed), returning `Pending`
+    ///    immediately so the UI thread can start GPUI/D3D11/font initialization in parallel.
+    pub fn prepare_bootstrap(
         kit_root: &Path,
         options: BootstrapOptions,
-    ) -> Result<ClientBootstrapResult, ClientError> {
+    ) -> Result<PreparedBootstrap, ClientError> {
         let instance_guard = match acquire_or_activate_desktop_instance(kit_root, &options)? {
             DesktopInstanceOutcome::ActivatedExisting { owner_pid } => {
-                return Ok(ClientBootstrapResult::ActivatedExisting { owner_pid });
+                return Ok(PreparedBootstrap::ActivatedExisting { owner_pid });
             }
             DesktopInstanceOutcome::Acquired(guard) => guard,
         };
@@ -375,23 +411,70 @@ impl CstClient {
             .build()
             .map_err(|e| ClientError::BootstrapFailed(format!("无法创建客户端异步运行时：{e}")))?;
 
-        let endpoint = runtime.block_on(ensure_server_running(kit_root, &options))?;
-        // Give saved bounds a chance to reach the first window without inheriting the
-        // normal settings request's timeout. The reducer refreshes settings on connect.
-        let initial_snapshot = runtime.block_on(load_startup_app_settings(&endpoint.http));
-        let handle = spawn_client_workers(
-            runtime.handle(),
-            endpoint,
-            instance_guard.subscribe_wakeup(),
-            ClientRuntimeOptions::default(),
-            initial_snapshot,
-        )?;
+        let launch = runtime.block_on(probe_or_spawn_server(kit_root, &options))?;
+        match launch {
+            ServerLaunchOutcome::Verified(endpoint) => {
+                // Existing server is already warm: finish handshake immediately (<2ms).
+                let initial_snapshot = runtime.block_on(load_startup_app_settings(&endpoint.http));
+                let handle = spawn_client_workers(
+                    runtime.handle(),
+                    endpoint,
+                    instance_guard.subscribe_wakeup(),
+                    ClientRuntimeOptions::default(),
+                    initial_snapshot,
+                )?;
+                Ok(PreparedBootstrap::Started(Self {
+                    handle,
+                    _instance_guard: Some(instance_guard),
+                    runtime: Some(runtime),
+                }))
+            }
+            ServerLaunchOutcome::Spawned(pending_server) => {
+                let (ready_tx, ready_rx) = oneshot::channel();
+                let rt_handle = runtime.handle().clone();
+                let wakeup_rx = instance_guard.subscribe_wakeup();
+                runtime.spawn(async move {
+                    let res = async {
+                        let endpoint = pending_server.wait_until_ready().await?;
+                        let initial_snapshot = load_startup_app_settings(&endpoint.http).await;
+                        spawn_client_workers(
+                            &rt_handle,
+                            endpoint,
+                            wakeup_rx,
+                            ClientRuntimeOptions::default(),
+                            initial_snapshot,
+                        )
+                    }
+                    .await;
+                    let _ = ready_tx.send(res);
+                });
+                Ok(PreparedBootstrap::Pending(PendingClientBootstrap {
+                    instance_guard,
+                    runtime,
+                    ready_rx,
+                }))
+            }
+        }
+    }
 
-        Ok(ClientBootstrapResult::Started(Self {
-            handle,
-            _instance_guard: Some(instance_guard),
-            runtime: Some(runtime),
-        }))
+    /// Full desktop startup flow:
+    /// 1. Acquire per-kit desktop single-instance lock (or wake existing window & return `ActivatedExisting`)
+    /// 2. Recover any interrupted `.state/update/transaction.json` via `cst-updater.exe --recover`
+    /// 3. Verify or spawn `cst-server.exe` (`CREATE_NO_WINDOW`) with bidirectional token/identity checks
+    /// 4. Start dedicated 2-worker Tokio runtime with isolated `/api/app/events` keepalive + on-demand skeleton load
+    pub fn bootstrap(
+        kit_root: &Path,
+        options: BootstrapOptions,
+    ) -> Result<ClientBootstrapResult, ClientError> {
+        match Self::prepare_bootstrap(kit_root, options)? {
+            PreparedBootstrap::ActivatedExisting { owner_pid } => {
+                Ok(ClientBootstrapResult::ActivatedExisting { owner_pid })
+            }
+            PreparedBootstrap::Started(client) => Ok(ClientBootstrapResult::Started(client)),
+            PreparedBootstrap::Pending(pending) => {
+                Ok(ClientBootstrapResult::Started(pending.finish()?))
+            }
+        }
     }
 
     /// Connects to an already-verified `VerifiedServerEndpoint` on an existing Tokio runtime handle (useful for tests).
@@ -1324,8 +1407,20 @@ impl ClientHandle {
         model_id: String,
     ) -> Result<Value, ClientError> {
         let http = self.core.http.clone();
-        self.spawn_tokio(async move { http.set_default_model(&provider, &model_id).await })
-            .await
+        let res = self
+            .spawn_tokio(async move { http.set_default_model(&provider, &model_id).await })
+            .await?;
+        // Single source of truth: clear any temporary NewSession draft model override so
+        // both GUI Home and TUI Home immediately reflect the newly saved default model.
+        let active_sid = self.with_workspace_mut(|ws| {
+            let d = ws.draft_mut(DraftKey::NewSession);
+            d.selected_provider = None;
+            d.selected_model_id = None;
+            d.selected_thinking_level = None;
+            ws.active_session_id().map(str::to_owned)
+        });
+        let _ = self.refresh_models(active_sid).await;
+        Ok(res)
     }
 
     pub async fn set_scoped_models(
@@ -1334,8 +1429,12 @@ impl ClientHandle {
         empty: bool,
     ) -> Result<Value, ClientError> {
         let http = self.core.http.clone();
-        self.spawn_tokio(async move { http.set_scoped_models(&patterns, empty).await })
-            .await
+        let res = self
+            .spawn_tokio(async move { http.set_scoped_models(&patterns, empty).await })
+            .await?;
+        let active_sid = self.with_workspace(|ws| ws.active_session_id().map(str::to_owned));
+        let _ = self.refresh_models(active_sid).await;
+        Ok(res)
     }
 
     /// Saves an explicit scope even when it currently matches the implicit default order.
@@ -1344,11 +1443,15 @@ impl ClientHandle {
         patterns: Vec<String>,
     ) -> Result<Value, ClientError> {
         let http = self.core.http.clone();
-        self.spawn_tokio(async move {
-            http.save_model_scope(&patterns, patterns.is_empty(), true)
-                .await
-        })
-        .await
+        let res = self
+            .spawn_tokio(async move {
+                http.save_model_scope(&patterns, patterns.is_empty(), true)
+                    .await
+            })
+            .await?;
+        let active_sid = self.with_workspace(|ws| ws.active_session_id().map(str::to_owned));
+        let _ = self.refresh_models(active_sid).await;
+        Ok(res)
     }
 
     pub async fn get_custom_provider(&self, provider_id: String) -> Result<Value, ClientError> {
@@ -1742,6 +1845,7 @@ struct DirtyRefreshFlags {
     sessions_and_state: bool,
     models: bool,
     auth: bool,
+    account: bool,
     desktop_settings: bool,
     tui_settings: bool,
     update_status: bool,
@@ -1752,6 +1856,7 @@ impl DirtyRefreshFlags {
         self.sessions_and_state
             || self.models
             || self.auth
+            || self.account
             || self.desktop_settings
             || self.tui_settings
             || self.update_status
@@ -1761,9 +1866,17 @@ impl DirtyRefreshFlags {
         self.sessions_and_state = true;
         self.models = true;
         self.auth = true;
+        self.account = true;
         self.desktop_settings = true;
         self.tui_settings = true;
         self.update_status = true;
+    }
+
+    fn mark_config_reconcile(&mut self) {
+        self.models = true;
+        self.auth = true;
+        self.desktop_settings = true;
+        self.tui_settings = true;
     }
 }
 
@@ -1788,6 +1901,11 @@ struct GlobalsFetchedPayload {
 
 enum InternalAsyncCompletion {
     GlobalsFetched(Box<GlobalsFetchedPayload>),
+    AccountFetched {
+        op_revision: u64,
+        from_explicit_command: bool,
+        account: Option<AccountStatusDto>,
+    },
     SessionSnapshotLoaded {
         session_id: String,
         generation: u64,
@@ -1798,6 +1916,7 @@ enum InternalAsyncCompletion {
         session_id: String,
         generation: u64,
     },
+    PumpBackgroundPreload,
     SessionUsageFetched {
         session_id: String,
         seq: u64,
@@ -1878,7 +1997,13 @@ async fn run_state_reducer_loop(
     let mut sub_debounce_pending = false;
     let mut dirty = DirtyRefreshFlags::default();
     dirty.mark_all();
+    let mut initial_globals_dispatched = false;
     let mut refresh_in_flight = false;
+    let mut account_refresh_in_flight = false;
+    let mut account_dirty = false;
+    let mut preload_queue: VecDeque<String> = VecDeque::new();
+    let mut preload_in_flight: Option<(String, u64)> = None;
+    let mut preload_pace_scheduled = false;
     let mut tui_patch_tail: Option<watch::Receiver<()>> = None;
 
     let mut mux_cancel: Option<CancellationToken> = None;
@@ -1946,11 +2071,15 @@ async fn run_state_reducer_loop(
     );
 
     const STREAM_PUBLISH_COALESCE_MS: u64 = 16;
+    const CONFIG_RECONCILE_INTERVAL_SECS: u64 = 5;
     let sub_sleep = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(sub_sleep);
     let refresh_sleep = tokio::time::sleep(Duration::from_millis(1));
     tokio::pin!(refresh_sleep);
     let mut refresh_timer_armed = true;
+    let config_reconcile_sleep =
+        tokio::time::sleep(Duration::from_secs(CONFIG_RECONCILE_INTERVAL_SECS));
+    tokio::pin!(config_reconcile_sleep);
     let usage_refresh_sleep = tokio::time::sleep(Duration::from_secs(3600));
     tokio::pin!(usage_refresh_sleep);
     let mut usage_timer_armed = false;
@@ -1978,10 +2107,12 @@ async fn run_state_reducer_loop(
                             snap.connected = true;
                             snap.reconnecting = false;
                         });
-                        dirty.mark_all();
-                        if !refresh_timer_armed {
-                            refresh_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(5));
-                            refresh_timer_armed = true;
+                        if was_reconnecting || !initial_globals_dispatched {
+                            dirty.mark_all();
+                            if !refresh_timer_armed {
+                                refresh_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(5));
+                                refresh_timer_armed = true;
+                            }
                         }
                         if was_reconnecting {
                             let c_clone = Arc::clone(&core);
@@ -2365,63 +2496,110 @@ async fn run_state_reducer_loop(
                             || apply_ds
                             || matches!(tui_settings, Some(Ok(_) | Err(ClientError::ConfigurationUnavailable(_))));
                         let snap_rev = if applied_any {
-                            publish(&core, &revision_tx, &mut |snap| {
-                                if apply_state && let Some(ref st) = state_val {
-                                    if let Some(v) = st.get("version").and_then(Value::as_str) {
-                                        snap.version = v.to_owned();
-                                    }
-                                    if let Some(cm) = st.get("channelMode").and_then(Value::as_str) {
-                                        snap.channel_mode = if cm == "web_active" {
-                                            ChannelModeDto::WebActive
-                                        } else {
-                                            ChannelModeDto::AppActive
-                                        };
-                                    }
-                                    if let Some(cmds) = st.get("commands").and_then(Value::as_array) {
-                                        snap.commands = Arc::new(
-                                            cmds.iter()
-                                                .filter_map(Value::as_str)
-                                                .map(str::to_owned)
-                                                .collect(),
-                                        );
-                                    }
-                                    if let Some(sess_arr) = st.get("sessions").and_then(Value::as_array)
-                                        && let Ok(parsed) = serde_json::from_value::<Vec<SessionSummary>>(Value::Array(sess_arr.clone()))
-                                    {
-                                        snap.sessions = Arc::new(parsed);
-                                    }
-                                }
-                                if apply_auth && let Some(a) = auth.clone() {
-                                    snap.auth_providers = Some(Arc::new(a));
-                                }
-                                if apply_account && let Some(acc) = account.clone() {
-                                    snap.account = Some(Arc::new(acc));
-                                }
-                                if apply_update
-                                    && let Some(us) = update_state.clone()
-                                    && should_apply_update_state(snap.update_state.as_deref(), &us)
+                            let mut guard = core.snapshot.lock().expect("snapshot lock");
+                            let mut next = (**guard).clone();
+                            let mut changed = from_explicit_command;
+                            if apply_state && let Some(ref st) = state_val {
+                                if let Some(v) = st.get("version").and_then(Value::as_str)
+                                    && next.version != v
                                 {
-                                    snap.update_state = Some(Arc::new(us));
+                                    next.version = v.to_owned();
+                                    changed = true;
                                 }
-                                if apply_models && let Some(m) = models.clone() {
-                                    snap.models = Some(Arc::new(m));
-                                }
-                                if apply_ds && let Some(ref ds_res) = desktop_settings {
-                                    match ds_res {
-                                        Ok(ds) => {
-                                            snap.desktop_settings = ds.clone();
-                                            snap.desktop_settings_corrupt = false;
-                                        }
-                                        Err(ClientError::ConfigurationUnavailable(_)) => {
-                                            snap.desktop_settings_corrupt = true;
-                                        }
-                                        Err(_) => {}
+                                if let Some(cm) = st.get("channelMode").and_then(Value::as_str) {
+                                    let next_mode = if cm == "web_active" {
+                                        ChannelModeDto::WebActive
+                                    } else {
+                                        ChannelModeDto::AppActive
+                                    };
+                                    if next.channel_mode != next_mode {
+                                        next.channel_mode = next_mode;
+                                        changed = true;
                                     }
                                 }
-                                if let Some(ref result) = tui_settings {
-                                    apply_tui_settings(snap, op_revision, result);
+                                if let Some(cmds) = st.get("commands").and_then(Value::as_array) {
+                                    let parsed_cmds: Vec<String> = cmds
+                                        .iter()
+                                        .filter_map(Value::as_str)
+                                        .map(str::to_owned)
+                                        .collect();
+                                    if next.commands.as_ref() != &parsed_cmds {
+                                        next.commands = Arc::new(parsed_cmds);
+                                        changed = true;
+                                    }
                                 }
-                            })
+                                if let Some(sess_arr) = st.get("sessions").and_then(Value::as_array)
+                                    && let Ok(parsed) = serde_json::from_value::<Vec<SessionSummary>>(Value::Array(sess_arr.clone()))
+                                    && next.sessions.as_ref() != &parsed
+                                {
+                                    next.sessions = Arc::new(parsed);
+                                    changed = true;
+                                }
+                            }
+                            if apply_auth && let Some(a) = auth.clone()
+                                && next.auth_providers.as_deref() != Some(&a)
+                            {
+                                next.auth_providers = Some(Arc::new(a));
+                                changed = true;
+                            }
+                            if apply_account && let Some(acc) = account.clone()
+                                && next.account.as_deref() != Some(&acc)
+                            {
+                                next.account = Some(Arc::new(acc));
+                                changed = true;
+                            }
+                            if apply_update
+                                && let Some(us) = update_state.clone()
+                                && should_apply_update_state(next.update_state.as_deref(), &us)
+                                && next.update_state.as_deref() != Some(&us)
+                            {
+                                next.update_state = Some(Arc::new(us));
+                                changed = true;
+                            }
+                            if apply_models && let Some(m) = models.clone()
+                                && next.models.as_deref() != Some(&m)
+                            {
+                                next.models = Some(Arc::new(m));
+                                changed = true;
+                            }
+                            if apply_ds && let Some(ref ds_res) = desktop_settings {
+                                match ds_res {
+                                    Ok(ds) => {
+                                        if next.desktop_settings != *ds || next.desktop_settings_corrupt {
+                                            next.desktop_settings = ds.clone();
+                                            next.desktop_settings_corrupt = false;
+                                            changed = true;
+                                        }
+                                    }
+                                    Err(ClientError::ConfigurationUnavailable(_)) => {
+                                        if !next.desktop_settings_corrupt {
+                                            next.desktop_settings_corrupt = true;
+                                            changed = true;
+                                        }
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                            if let Some(ref result) = tui_settings {
+                                let prev_tui = next.tui_settings.clone();
+                                let prev_corrupt = next.tui_settings_corrupt;
+                                if apply_tui_settings(&mut next, op_revision, result)
+                                    && (next.tui_settings != prev_tui
+                                        || next.tui_settings_corrupt != prev_corrupt)
+                                {
+                                    changed = true;
+                                }
+                            }
+                            if changed {
+                                next.revision = next.revision.wrapping_add(1);
+                                let rev = next.revision;
+                                *guard = Arc::new(next);
+                                drop(guard);
+                                notify_revision(&revision_tx, rev);
+                                rev
+                            } else {
+                                guard.revision
+                            }
                         } else {
                             core.snapshot.lock().expect("snapshot lock").revision
                         };
@@ -2456,35 +2634,77 @@ async fn run_state_reducer_loop(
                             sub_debounce_pending = true;
                             sub_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(SUBSCRIPTION_DEBOUNCE_MS));
                         }
-                        // Background preload the 10 most recent sessions so switching conversations opens instantly.
+                        // Serially warm up to 10 recent sessions in the background with gentle
+                        // pacing so opening any recent session is instant without contending with
+                        // startup or explicit user session switches.
                         if cur_mode == ChannelModeDto::AppActive {
                             let recent_ids: Vec<String> = {
                                 let guard = core.snapshot.lock().expect("snapshot lock");
                                 guard
                                     .sessions
                                     .iter()
-                                    .take(10)
+                                    .take(MAX_BACKGROUND_PRELOAD_SESSIONS)
                                     .map(|s| s.id.clone())
                                     .collect()
                             };
                             for sid in recent_ids {
                                 if !session_store.has_ready(&sid)
                                     && !session_store.is_loading(&sid)
-                                    && let Some(generation) = session_store.begin_loading_if_absent(&sid)
+                                    && !preload_queue.iter().any(|queued| queued == &sid)
                                 {
-                                    spawn_session_snapshot_fetch(
-                                        core.http.clone(),
-                                        done_tx.clone(),
-                                        sid,
-                                        generation,
-                                        Vec::new(),
-                                    );
+                                    preload_queue.push_back(sid);
                                 }
                             }
+                            if !preload_pace_scheduled {
+                                pump_background_preload(
+                                    &core,
+                                    &done_tx,
+                                    &mut session_store,
+                                    &pending_session_waiters,
+                                    &mut preload_queue,
+                                    &mut preload_in_flight,
+                                );
+                            }
+                        } else {
+                            preload_queue.clear();
                         }
                         if dirty.any() && !refresh_timer_armed {
                             refresh_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(STATE_REFRESH_COALESCE_MS));
                             refresh_timer_armed = true;
+                        }
+                    }
+                    InternalAsyncCompletion::AccountFetched {
+                        op_revision,
+                        from_explicit_command,
+                        account,
+                    } => {
+                        if !from_explicit_command {
+                            account_refresh_in_flight = false;
+                            if account_dirty {
+                                account_dirty = false;
+                                account_refresh_in_flight = true;
+                                let next_rev = core.alloc_op_revision();
+                                let http = core.http.clone();
+                                let done_tx_clone = done_tx.clone();
+                                tokio::spawn(async move {
+                                    let account = http.get_account(false).await.ok();
+                                    let _ = done_tx_clone.send(InternalAsyncCompletion::AccountFetched {
+                                        op_revision: next_rev,
+                                        from_explicit_command: false,
+                                        account,
+                                    });
+                                });
+                            }
+                        }
+                        if let Some(acc) = account {
+                            let mut wm = core.op_watermarks.lock().expect("op_watermarks lock");
+                            if op_revision >= wm.account_op_rev {
+                                wm.account_op_rev = op_revision;
+                                let acc_arc = Arc::new(acc);
+                                publish(&core, &revision_tx, &mut |snap| {
+                                    snap.account = Some(Arc::clone(&acc_arc));
+                                });
+                            }
                         }
                     }
                     InternalAsyncCompletion::SessionSnapshotLoaded {
@@ -2493,6 +2713,12 @@ async fn run_state_reducer_loop(
                         result,
                         mut waiters,
                     } => {
+                        if preload_in_flight
+                            .as_ref()
+                            .is_some_and(|(sid, pre_gen)| sid == &session_id && *pre_gen == generation)
+                        {
+                            preload_in_flight = None;
+                        }
                         let result = result.and_then(|payload| {
                             match session_store.finish_loading_snapshot(&session_id, generation, payload) {
                                 FinishLoadingOutcome::InvalidPayload => Err(ClientError::Server {
@@ -2575,6 +2801,39 @@ async fn run_state_reducer_loop(
                             Ok(FinishLoadingOutcome::StaleGeneration | FinishLoadingOutcome::InvalidPayload) => {
                                 unreachable!("completion was classified above");
                             }
+                        }
+                        if core.snapshot.lock().expect("snapshot lock").channel_mode
+                            == ChannelModeDto::AppActive
+                            && !preload_queue.is_empty()
+                            && preload_in_flight.is_none()
+                            && !preload_pace_scheduled
+                        {
+                            preload_pace_scheduled = true;
+                            let done_tx_pace = done_tx.clone();
+                            let stop_pace = core.stop.clone();
+                            tokio::spawn(async move {
+                                tokio::select! {
+                                    () = stop_pace.cancelled() => {}
+                                    () = tokio::time::sleep(Duration::from_millis(BACKGROUND_PRELOAD_PACE_MS)) => {
+                                        let _ = done_tx_pace.send(InternalAsyncCompletion::PumpBackgroundPreload);
+                                    }
+                                }
+                            });
+                        }
+                    }
+                    InternalAsyncCompletion::PumpBackgroundPreload => {
+                        preload_pace_scheduled = false;
+                        if core.snapshot.lock().expect("snapshot lock").channel_mode
+                            == ChannelModeDto::AppActive
+                        {
+                            pump_background_preload(
+                                &core,
+                                &done_tx,
+                                &mut session_store,
+                                &pending_session_waiters,
+                                &mut preload_queue,
+                                &mut preload_in_flight,
+                            );
                         }
                     }
                     InternalAsyncCompletion::RetrySessionSnapshot { session_id, generation } => {
@@ -2728,6 +2987,13 @@ async fn run_state_reducer_loop(
                         }
                         // A speculative GET may have captured its snapshot before the subscription
                         // existed. Supersede it after subscribing so no intervening frame is lost.
+                        preload_queue.retain(|queued| queued != &sid);
+                        if preload_in_flight
+                            .as_ref()
+                            .is_some_and(|(pre_sid, _)| pre_sid == &sid)
+                        {
+                            preload_in_flight = None;
+                        }
                         let generation = generation.unwrap_or_else(|| session_store.reset_to_loading(&sid));
                         spawn_session_snapshot_fetch(
                             core.http.clone(),
@@ -2761,12 +3027,23 @@ async fn run_state_reducer_loop(
                             .expect("workspace lock")
                             .active_session_id()
                             .map(str::to_owned);
+                        // Decouple remote `/api/account` from local endpoints so slow upstream OA
+                        // latency never blocks sessions, models, auth providers, or settings.
+                        let acc_http = http.clone();
+                        let acc_done_tx = done_tx_clone.clone();
                         tokio::spawn(async move {
-                            let (state_res, models_res, auth_res, acc_res, ds_res, ts_res, upd_res) = tokio::join!(
+                            let account = acc_http.get_account(false).await.ok();
+                            let _ = acc_done_tx.send(InternalAsyncCompletion::AccountFetched {
+                                op_revision,
+                                from_explicit_command: true,
+                                account,
+                            });
+                        });
+                        tokio::spawn(async move {
+                            let (state_res, models_res, auth_res, ds_res, ts_res, upd_res) = tokio::join!(
                                 http.state(),
                                 http.get_models(active_sid.as_deref()),
                                 http.get_auth_providers(),
-                                http.get_account(false),
                                 http.get_desktop_settings(),
                                 http.get_tui_settings(),
                                 http.get_update_status(),
@@ -2779,7 +3056,7 @@ async fn run_state_reducer_loop(
                                     state_val: state_res.ok(),
                                     models: models_res.ok(),
                                     auth: auth_res.ok(),
-                                    account: acc_res.ok(),
+                                    account: None,
                                     desktop_settings: Some(ds_res),
                                     tui_settings: Some(ts_res),
                                     update_state: upd_res.ok(),
@@ -3163,16 +3440,54 @@ async fn run_state_reducer_loop(
                     }
                 }
             }
+            () = &mut config_reconcile_sleep => {
+                config_reconcile_sleep.as_mut().reset(
+                    tokio::time::Instant::now()
+                        + Duration::from_secs(CONFIG_RECONCILE_INTERVAL_SECS),
+                );
+                let (connected, is_app_active) = {
+                    let guard = core.snapshot.lock().expect("snapshot lock");
+                    (
+                        guard.connected,
+                        guard.channel_mode == ChannelModeDto::AppActive,
+                    )
+                };
+                if connected && is_app_active && initial_globals_dispatched && !refresh_in_flight {
+                    dirty.mark_config_reconcile();
+                    if !refresh_timer_armed {
+                        refresh_sleep.as_mut().reset(tokio::time::Instant::now());
+                        refresh_timer_armed = true;
+                    }
+                }
+            }
             () = &mut refresh_sleep, if refresh_timer_armed => {
                 refresh_timer_armed = false;
                 if !dirty.any() || refresh_in_flight {
                     continue;
                 }
+                initial_globals_dispatched = true;
                 refresh_in_flight = true;
                 let flags = std::mem::take(&mut dirty);
                 let op_revision = core.alloc_op_revision();
                 let http = core.http.clone();
                 let done_tx_clone = done_tx.clone();
+                if flags.account {
+                    if account_refresh_in_flight {
+                        account_dirty = true;
+                    } else {
+                        account_refresh_in_flight = true;
+                        let acc_http = http.clone();
+                        let acc_done_tx = done_tx_clone.clone();
+                        tokio::spawn(async move {
+                            let account = acc_http.get_account(false).await.ok();
+                            let _ = acc_done_tx.send(InternalAsyncCompletion::AccountFetched {
+                                op_revision,
+                                from_explicit_command: false,
+                                account,
+                            });
+                        });
+                    }
+                }
                 let is_web_active = core.snapshot.lock().expect("snapshot lock").channel_mode == ChannelModeDto::WebActive;
                 let active_sid = core
                     .workspace
@@ -3219,13 +3534,6 @@ async fn run_state_reducer_loop(
                             None
                         }
                     };
-                    let acc_fut = async {
-                        if flags.auth {
-                            http.get_account(false).await.ok()
-                        } else {
-                            None
-                        }
-                    };
                     let ds_fut = async {
                         if flags.desktop_settings {
                             Some(http.get_desktop_settings().await)
@@ -3251,12 +3559,11 @@ async fn run_state_reducer_loop(
                         state_val,
                         models,
                         auth,
-                        account,
                         desktop_settings,
                         tui_settings,
                         update_state,
                     ) = tokio::join!(
-                        state_fut, models_fut, auth_fut, acc_fut, ds_fut, ts_fut, upd_fut
+                        state_fut, models_fut, auth_fut, ds_fut, ts_fut, upd_fut
                     );
                     let _ = done_tx_clone.send(InternalAsyncCompletion::GlobalsFetched(
                         Box::new(GlobalsFetchedPayload {
@@ -3265,7 +3572,7 @@ async fn run_state_reducer_loop(
                             state_val,
                             models,
                             auth,
-                            account,
+                            account: None,
                             desktop_settings,
                             tui_settings,
                             update_state,
@@ -3317,9 +3624,13 @@ fn handle_global_state_payload(
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
         }
-        "quota_changed" => dirty.auth = true,
+        "quota_changed" => {
+            dirty.auth = true;
+            dirty.account = true;
+        }
         "auth_changed" => {
             dirty.auth = true;
+            dirty.account = true;
             dirty.models = true;
             bump_web_search_rev();
         }
@@ -3400,6 +3711,7 @@ fn handle_global_state_payload(
             notify_revision(revision_tx, r);
             if ev_type == "oauth_result" {
                 dirty.auth = true;
+                dirty.account = true;
                 dirty.models = true;
             }
         }
@@ -3515,6 +3827,35 @@ impl Drop for UsageFetches {
     fn drop(&mut self) {
         for (_, task) in self.in_flight.values() {
             task.abort();
+        }
+    }
+}
+
+fn pump_background_preload(
+    core: &Arc<SharedClientCore>,
+    done_tx: &mpsc::UnboundedSender<InternalAsyncCompletion>,
+    session_store: &mut SessionStore,
+    pending_session_waiters: &BTreeMap<String, Vec<SessionLoadReply>>,
+    preload_queue: &mut VecDeque<String>,
+    preload_in_flight: &mut Option<(String, u64)>,
+) {
+    if preload_in_flight.is_some() || !pending_session_waiters.is_empty() {
+        return;
+    }
+    while let Some(sid) = preload_queue.pop_front() {
+        if session_store.has_ready(&sid) || session_store.is_loading(&sid) {
+            continue;
+        }
+        if let Some(generation) = session_store.begin_loading_if_absent(&sid) {
+            *preload_in_flight = Some((sid.clone(), generation));
+            spawn_session_snapshot_fetch(
+                core.http.clone(),
+                done_tx.clone(),
+                sid,
+                generation,
+                Vec::new(),
+            );
+            break;
         }
     }
 }

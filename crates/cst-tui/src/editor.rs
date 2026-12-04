@@ -198,6 +198,7 @@ pub struct TuiEditor {
     text: String,
     /// Caret position as a UTF-8 byte offset within `text` (always on a char/grapheme boundary).
     cursor_byte: usize,
+    all_selected: bool,
     preedit: Option<ImePreedit>,
     skill_token: Option<InlineToken>,
     compact_token: bool,
@@ -277,17 +278,39 @@ impl TuiEditor {
     pub fn clear_text(&mut self) {
         self.text.clear();
         self.cursor_byte = 0;
+        self.all_selected = false;
         self.preedit = None;
+    }
+
+    pub fn select_all(&mut self) -> bool {
+        self.preedit = None;
+        if self.text.is_empty() {
+            self.all_selected = false;
+            return false;
+        }
+        self.all_selected = true;
+        self.cursor_byte = self.text.len();
+        true
+    }
+
+    pub fn is_all_selected(&self) -> bool {
+        self.all_selected && !self.text.is_empty()
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.all_selected = false;
     }
 
     pub fn set_text_and_cursor_char(&mut self, text: String, cursor_char: usize) {
         self.text = text;
         self.cursor_byte = char_offset_to_byte(&self.text, cursor_char);
+        self.all_selected = false;
         self.preedit = None;
     }
 
     pub fn sync_from_draft(&mut self, draft: &ComposerDraft, edit_rev: u64) {
         self.text = draft.text.clone();
+        self.all_selected = false;
         self.cursor_byte = char_offset_to_byte(&self.text, draft.cursor_char_offset);
         self.preedit = None;
         self.skill_token = draft
@@ -333,6 +356,9 @@ impl TuiEditor {
     pub fn insert_str(&mut self, s: &str) {
         if s.is_empty() {
             return;
+        }
+        if self.all_selected {
+            self.clear_text();
         }
         let clean = s.replace("\r\n", "\n").replace('\r', "\n");
         self.preedit = None;
@@ -483,6 +509,11 @@ impl TuiEditor {
 
     pub fn backspace(&mut self) -> bool {
         self.preedit = None;
+        if self.all_selected && !self.text.is_empty() {
+            self.clear_text();
+            return true;
+        }
+        self.all_selected = false;
         if self.cursor_byte == 0 {
             if self.skill_token.take().is_some() {
                 return true;
@@ -499,8 +530,39 @@ impl TuiEditor {
         true
     }
 
+    pub fn delete_word_backward(&mut self) -> bool {
+        self.preedit = None;
+        if self.all_selected && !self.text.is_empty() {
+            self.clear_text();
+            return true;
+        }
+        self.all_selected = false;
+        if self.cursor_byte == 0 {
+            if self.skill_token.take().is_some() {
+                return true;
+            }
+            if self.compact_token {
+                self.compact_token = false;
+                return true;
+            }
+            return false;
+        }
+        let prev = prev_word_boundary(&self.text, self.cursor_byte);
+        if prev == self.cursor_byte {
+            return false;
+        }
+        self.text.drain(prev..self.cursor_byte);
+        self.cursor_byte = prev;
+        true
+    }
+
     pub fn delete_forward(&mut self) -> bool {
         self.preedit = None;
+        if self.all_selected && !self.text.is_empty() {
+            self.clear_text();
+            return true;
+        }
+        self.all_selected = false;
         if self.cursor_byte >= self.text.len() {
             return false;
         }
@@ -510,14 +572,35 @@ impl TuiEditor {
     }
 
     pub fn move_left(&mut self) {
+        if self.all_selected {
+            self.all_selected = false;
+            self.cursor_byte = 0;
+            return;
+        }
         self.cursor_byte = prev_grapheme_boundary(&self.text, self.cursor_byte);
     }
 
     pub fn move_right(&mut self) {
+        if self.all_selected {
+            self.all_selected = false;
+            self.cursor_byte = self.text.len();
+            return;
+        }
         self.cursor_byte = next_grapheme_boundary(&self.text, self.cursor_byte);
     }
 
+    pub fn move_word_left(&mut self) {
+        self.all_selected = false;
+        self.cursor_byte = prev_word_boundary(&self.text, self.cursor_byte);
+    }
+
+    pub fn move_word_right(&mut self) {
+        self.all_selected = false;
+        self.cursor_byte = next_word_boundary(&self.text, self.cursor_byte);
+    }
+
     pub fn move_home(&mut self) {
+        self.all_selected = false;
         let line_start = self.text[..self.cursor_byte]
             .rfind('\n')
             .map(|i| i + 1)
@@ -526,6 +609,7 @@ impl TuiEditor {
     }
 
     pub fn move_end(&mut self) {
+        self.all_selected = false;
         let line_end = self.text[self.cursor_byte..]
             .find('\n')
             .map(|rel| self.cursor_byte + rel)
@@ -534,6 +618,7 @@ impl TuiEditor {
     }
 
     pub fn move_up(&mut self) -> bool {
+        self.all_selected = false;
         let Some(prev_nl) = self.text[..self.cursor_byte].rfind('\n') else {
             return false;
         };
@@ -545,6 +630,7 @@ impl TuiEditor {
     }
 
     pub fn move_down(&mut self) -> bool {
+        self.all_selected = false;
         let Some(next_nl_rel) = self.text[self.cursor_byte..].find('\n') else {
             return false;
         };
@@ -872,6 +958,99 @@ fn next_grapheme_boundary(text: &str, byte_idx: usize) -> usize {
         }
     }
     text.len()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WordClass {
+    Whitespace,
+    AsciiWord,
+    Cjk,
+    Punct,
+}
+
+fn classify_word_char(ch: char) -> WordClass {
+    if ch.is_whitespace() {
+        WordClass::Whitespace
+    } else if ch.is_ascii_alphanumeric() || ch == '_' {
+        WordClass::AsciiWord
+    } else if ch.is_ascii_punctuation()
+        || matches!(
+            ch,
+            '。' | '，' | '、' | '：' | '；' | '！' | '？' | '（' | '）' | '《' | '》' | '「' | '」' | '【' | '】'
+        )
+    {
+        WordClass::Punct
+    } else {
+        WordClass::Cjk
+    }
+}
+
+pub(crate) fn prev_word_boundary(text: &str, byte_idx: usize) -> usize {
+    let mut i = clamp_char_boundary(text, byte_idx);
+    if i == 0 {
+        return 0;
+    }
+    // Skip trailing whitespace first.
+    while i > 0 {
+        let Some((pos, ch)) = text[..i].char_indices().next_back() else {
+            break;
+        };
+        if classify_word_char(ch) == WordClass::Whitespace {
+            i = pos;
+        } else {
+            break;
+        }
+    }
+    let Some((first_pos, first_ch)) = text[..i].char_indices().next_back() else {
+        return 0;
+    };
+    let cls = classify_word_char(first_ch);
+    i = first_pos;
+    while i > 0 {
+        let Some((pos, ch)) = text[..i].char_indices().next_back() else {
+            break;
+        };
+        if classify_word_char(ch) == cls {
+            i = pos;
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+pub(crate) fn next_word_boundary(text: &str, byte_idx: usize) -> usize {
+    let mut i = clamp_char_boundary(text, byte_idx);
+    if i >= text.len() {
+        return text.len();
+    }
+    // Skip leading whitespace first.
+    while i < text.len() {
+        let Some(ch) = text[i..].chars().next() else {
+            break;
+        };
+        if classify_word_char(ch) == WordClass::Whitespace {
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let Some(first_ch) = text[i..].chars().next() else {
+        return text.len();
+    };
+    let cls = classify_word_char(first_ch);
+    i += first_ch.len_utf8();
+    while i < text.len() {
+        let Some(ch) = text[i..].chars().next() else {
+            break;
+        };
+        if classify_word_char(ch) == cls {
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    i
 }
 
 fn byte_offset_for_display_col(line: &str, target_col: usize) -> usize {

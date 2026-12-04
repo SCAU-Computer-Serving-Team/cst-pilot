@@ -298,12 +298,86 @@ pub struct VerifiedServerEndpoint {
     pub spawned_by_client: bool,
 }
 
+pub enum ServerLaunchOutcome {
+    Verified(VerifiedServerEndpoint),
+    Spawned(PendingServerLaunch),
+}
+
+pub struct PendingServerLaunch {
+    canonical_root: PathBuf,
+    self_token: ProcessTokenInfo,
+    options: BootstrapOptions,
+    spawned: SpawnedServerHandle,
+    deadline: Instant,
+}
+
+impl PendingServerLaunch {
+    pub async fn wait_until_ready(mut self) -> Result<VerifiedServerEndpoint, ClientError> {
+        const POLL_BACKOFF_MS: &[u64] = &[5, 8, 12, 20, 35, 50];
+        let mut poll_step = 0usize;
+
+        loop {
+            match probe_existing_server(&self.canonical_root, &self.self_token, &self.options).await
+            {
+                ProbeOutcome::Verified(mut endpoint) => {
+                    endpoint.spawned_by_client = true;
+                    if let Some(hub) = &self.options.collection_hub {
+                        endpoint.http = endpoint.http.with_collection_hub(hub.clone());
+                        cst_collect::emit_collected!(
+                            hub,
+                            cst_collect::EventDomain::Client,
+                            cst_collect::SeverityLevel::Info,
+                            "client.server_spawned",
+                            "本机后台服务拉起并完成双向身份校验" => |d| d.with_attributes(
+                                cst_collect::CollectedPayload::client(cst_collect::ClientAttributes {
+                                    server_port: Some(endpoint.port),
+                                    server_pid: Some(endpoint.pid),
+                                    spawned_by_client: Some(true),
+                                    ..Default::default()
+                                })
+                            )
+                        );
+                    }
+                    return Ok(endpoint);
+                }
+                ProbeOutcome::Fatal(err) => return Err(err),
+                ProbeOutcome::Stopping(_) | ProbeOutcome::AbsentOrStale => {}
+            }
+
+            if let Some(exit_desc) = self.spawned.try_exited() {
+                // One final probe in case another paired instance won the race cleanly
+                if let ProbeOutcome::Verified(endpoint) =
+                    probe_existing_server(&self.canonical_root, &self.self_token, &self.options)
+                        .await
+                {
+                    return Ok(endpoint);
+                }
+                return Err(ClientError::BootstrapFailed(format!(
+                    "后台服务进程提前退出（{exit_desc}）。"
+                )));
+            }
+
+            if Instant::now() >= self.deadline {
+                self.spawned.terminate_best_effort();
+                return Err(ClientError::BootstrapFailed(
+                    "等待本机后台服务就绪超时（10 秒）。".into(),
+                ));
+            }
+
+            let delay_ms = POLL_BACKOFF_MS[poll_step.min(POLL_BACKOFF_MS.len() - 1)];
+            poll_step += 1;
+            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+        }
+    }
+}
+
 /// Discovers and bidirectionally verifies `.state/server.json` + Win32 process/token + `GET /api/health`,
-/// or spawns `<kit_root>/cst-server.exe` (`CREATE_NO_WINDOW`) with a sanitized environment whitelist.
-pub async fn ensure_server_running(
+/// or spawns `<kit_root>/cst-server.exe` (`CREATE_NO_WINDOW`) and returns immediately after spawn
+/// (including right after UAC approval) so the caller can overlap GPU/window init with server boot.
+pub async fn probe_or_spawn_server(
     kit_root: &Path,
     options: &BootstrapOptions,
-) -> Result<VerifiedServerEndpoint, ClientError> {
+) -> Result<ServerLaunchOutcome, ClientError> {
     let canonical_root = canonicalize_kit_root(kit_root)?;
     let self_token = (options.current_token_fn)().map_err(ClientError::BootstrapFailed)?;
     if options.require_elevation && !options.allow_uac_server_spawn && !self_token.elevated {
@@ -333,7 +407,7 @@ pub async fn ensure_server_running(
                     )
                 );
             }
-            return Ok(endpoint);
+            return Ok(ServerLaunchOutcome::Verified(endpoint));
         }
         ProbeOutcome::Fatal(err) => {
             if let Some(hub) = &options.collection_hub {
@@ -358,7 +432,7 @@ pub async fn ensure_server_running(
             // Wait up to 3s for the shutting-down server to release `ServerInstanceLock`
             let wait_deadline = Instant::now() + Duration::from_secs(3);
             while Instant::now() < wait_deadline && cst_os::is_process_alive(old_pid) {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                tokio::time::sleep(Duration::from_millis(25)).await;
             }
         }
         ProbeOutcome::AbsentOrStale => {
@@ -393,7 +467,7 @@ pub async fn ensure_server_running(
         )));
     }
 
-    let mut spawned = if options.require_elevation && !self_token.elevated {
+    let spawned = if options.require_elevation && !self_token.elevated {
         match spawn_elevated_server_via_uac(
             &server_exe,
             &canonical_root,
@@ -457,54 +531,24 @@ pub async fn ensure_server_running(
         SpawnedServerHandle::Direct(child)
     };
 
-    let deadline = Instant::now() + options.startup_timeout;
-    loop {
-        match probe_existing_server(&canonical_root, &self_token, options).await {
-            ProbeOutcome::Verified(mut endpoint) => {
-                endpoint.spawned_by_client = true;
-                if let Some(hub) = &options.collection_hub {
-                    endpoint.http = endpoint.http.with_collection_hub(hub.clone());
-                    cst_collect::emit_collected!(
-                        hub,
-                        cst_collect::EventDomain::Client,
-                        cst_collect::SeverityLevel::Info,
-                        "client.server_spawned",
-                        "本机后台服务拉起并完成双向身份校验" => |d| d.with_attributes(
-                            cst_collect::CollectedPayload::client(cst_collect::ClientAttributes {
-                                server_port: Some(endpoint.port),
-                                server_pid: Some(endpoint.pid),
-                                spawned_by_client: Some(true),
-                                ..Default::default()
-                            })
-                        )
-                    );
-                }
-                return Ok(endpoint);
-            }
-            ProbeOutcome::Fatal(err) => return Err(err),
-            ProbeOutcome::Stopping(_) | ProbeOutcome::AbsentOrStale => {}
-        }
+    Ok(ServerLaunchOutcome::Spawned(PendingServerLaunch {
+        canonical_root,
+        self_token,
+        options: options.clone(),
+        spawned,
+        deadline: Instant::now() + options.startup_timeout,
+    }))
+}
 
-        if let Some(exit_desc) = spawned.try_exited() {
-            // One final probe in case another paired instance won the race cleanly
-            if let ProbeOutcome::Verified(endpoint) =
-                probe_existing_server(&canonical_root, &self_token, options).await
-            {
-                return Ok(endpoint);
-            }
-            return Err(ClientError::BootstrapFailed(format!(
-                "后台服务进程提前退出（{exit_desc}）。"
-            )));
-        }
-
-        if Instant::now() >= deadline {
-            spawned.terminate_best_effort();
-            return Err(ClientError::BootstrapFailed(
-                "等待本机后台服务就绪超时（10 秒）。".into(),
-            ));
-        }
-
-        tokio::time::sleep(Duration::from_millis(50)).await;
+/// Discovers and bidirectionally verifies `.state/server.json` + Win32 process/token + `GET /api/health`,
+/// or spawns `<kit_root>/cst-server.exe` (`CREATE_NO_WINDOW`) with a sanitized environment whitelist.
+pub async fn ensure_server_running(
+    kit_root: &Path,
+    options: &BootstrapOptions,
+) -> Result<VerifiedServerEndpoint, ClientError> {
+    match probe_or_spawn_server(kit_root, options).await? {
+        ServerLaunchOutcome::Verified(endpoint) => Ok(endpoint),
+        ServerLaunchOutcome::Spawned(pending) => pending.wait_until_ready().await,
     }
 }
 

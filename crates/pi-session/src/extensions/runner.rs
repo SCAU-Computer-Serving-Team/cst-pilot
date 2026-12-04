@@ -1054,14 +1054,15 @@ impl ExtensionRunner {
 
     /// Bind the application catalog and publish queued extension registrations.
     pub fn bind_models(&self, models: Arc<Models>) {
-        {
-            self.inner
-                .catalog
-                .lock()
-                .expect("catalog lock")
-                .bind(models);
+        let changed = self
+            .inner
+            .catalog
+            .lock()
+            .expect("catalog lock")
+            .bind(models);
+        if changed {
+            self.inner.notify_catalog_changed();
         }
-        self.inner.notify_catalog_changed();
     }
 
     pub fn detach_models(&self) {

@@ -112,6 +112,9 @@ const EXCEPTIONS = {
   "9BA3B4": "om887 阳极黑瓷图标金属高光描边",
   "F4F5F7": "om887 品牌图标展示台浅色底板",
   "F7F8FA": "om887 品牌图标展示台浅色卡片底色",
+  // doc/rust/plan/10.tui.md「深色语义色映射」与 cst-pilot-desktop.pen 页 IoYJe（VjKKh）用户定稿色
+  "252630": "IoYJe VjKKh 终端用户消息通栏底色（深蓝灰）",
+  "FFED8A": "IoYJe VjKKh 终端用户消息文字与队列高亮色（淡浅黄）",
 };
 
 test("界面画布的颜色常量是色阶画布定义色与登记例外的子集", () => {

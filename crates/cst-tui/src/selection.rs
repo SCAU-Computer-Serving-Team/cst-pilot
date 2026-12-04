@@ -47,6 +47,7 @@ pub enum HitAction {
         operation: QueueOperation,
     },
     SelectPopupItem(usize),
+    ScrollToBottom,
     FocusEditor,
 }
 
@@ -154,8 +155,33 @@ impl CellSelection {
                     x = x.saturating_add(1);
                 }
             }
-            lines.push(row_text.trim_end().to_owned());
+            let trimmed = row_text.trim_end();
+            let cleaned = strip_tui_chrome_prefixes(trimmed);
+            lines.push(cleaned);
         }
         lines.join("\n")
     }
+}
+
+/// Removes non-text TUI chrome icons (Nerd Font PUA / Braille spinner / tree connectors)
+/// when copying rendered lines (`10.tui.md` §2.3 & §5.3).
+pub fn strip_tui_chrome_prefixes(line: &str) -> String {
+    let mut s: String = line
+        .chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\u{E000}'..='\u{F8FF}'
+                    | '\u{F0000}'..='\u{F0FFF}'
+                    | '⠋'..='⠏'
+            )
+        })
+        .collect();
+    for prefix in ["  ├ ", "  │ ", "  └ ", "│ "] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.to_owned();
+            break;
+        }
+    }
+    s.trim_end().to_owned()
 }

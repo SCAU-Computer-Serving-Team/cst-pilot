@@ -83,11 +83,11 @@ fn defaults() -> BTreeMap<String, Vec<u8>> {
         ),
         ("app/fonts/LICENSE.txt".into(), b"SIL OFL 1.1".to_vec()),
         (
-            "app/fonts/JetBrainsMono-Regular.ttf".into(),
+            "app/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf".into(),
             mock_sfnt(&[0, 1, 0, 0]),
         ),
         (
-            "app/fonts/JetBrainsMono-Medium.ttf".into(),
+            "app/fonts/JetBrainsMonoNLNerdFontMono-Medium.ttf".into(),
             mock_sfnt(&[0, 1, 0, 0]),
         ),
         (
@@ -343,7 +343,7 @@ fn signed_manifest_limits_duplicate_fields_and_windows_path_policy() {
         Area::Program
     );
     assert_eq!(
-        layout::classify("app/fonts/JetBrainsMono-Regular.ttf").unwrap(),
+        layout::classify("app/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf").unwrap(),
         Area::Program
     );
     assert_eq!(
@@ -865,8 +865,8 @@ mod windows_tests {
         for missing in [
             "app/cst-server.exe",
             "app/fonts/SourceHanSansCN-VF.otf",
-            "app/fonts/JetBrainsMono-Regular.ttf",
-            "app/fonts/JetBrainsMono-Medium.ttf",
+            "app/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf",
+            "app/fonts/JetBrainsMonoNLNerdFontMono-Medium.ttf",
             "app/fonts/JetBrainsMono-OFL.txt",
         ] {
             let f = Fixture::new();
@@ -893,7 +893,7 @@ mod windows_tests {
         let f = Fixture::new();
         let mut corrupt = defaults();
         corrupt.insert(
-            "app/fonts/JetBrainsMono-Regular.ttf".into(),
+            "app/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf".into(),
             b"not-a-valid-ttf".to_vec(),
         );
         let (info, zip) = bundle(&corrupt, &[]);

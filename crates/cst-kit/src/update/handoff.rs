@@ -18,8 +18,8 @@ pub fn health_check(root: &Path) -> Result<(), String> {
     for name in [
         "SourceHanSansCN-VF.otf",
         "LICENSE.txt",
-        "JetBrainsMono-Regular.ttf",
-        "JetBrainsMono-Medium.ttf",
+        "JetBrainsMonoNLNerdFontMono-Regular.ttf",
+        "JetBrainsMonoNLNerdFontMono-Medium.ttf",
         "JetBrainsMono-OFL.txt",
     ] {
         if storage
@@ -31,8 +31,8 @@ pub fn health_check(root: &Path) -> Result<(), String> {
     }
     for (name, magic) in [
         ("SourceHanSansCN-VF.otf", b"OTTO"),
-        ("JetBrainsMono-Regular.ttf", &[0, 1, 0, 0]),
-        ("JetBrainsMono-Medium.ttf", &[0, 1, 0, 0]),
+        ("JetBrainsMonoNLNerdFontMono-Regular.ttf", &[0, 1, 0, 0]),
+        ("JetBrainsMonoNLNerdFontMono-Medium.ttf", &[0, 1, 0, 0]),
     ] {
         let bytes = storage
             .read_limited(&storage.root.join(fonts_rel).join(name), 32 * 1024 * 1024)?

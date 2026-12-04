@@ -80,8 +80,8 @@ impl KitTempFixture {
         for font_file in [
             "SourceHanSansCN-VF.otf",
             "LICENSE.txt",
-            "JetBrainsMono-Regular.ttf",
-            "JetBrainsMono-Medium.ttf",
+            "JetBrainsMonoNLNerdFontMono-Regular.ttf",
+            "JetBrainsMonoNLNerdFontMono-Medium.ttf",
             "JetBrainsMono-OFL.txt",
         ] {
             fs::copy(
@@ -740,7 +740,9 @@ fn desktop_cli_health_check_lock_free_and_corrupt_asset_rejection() {
     }
 
     // Corrupt SFNT font header -> must fail cleanly without modifying files
-    let mono_path = fixture.root.join("app/fonts/JetBrainsMono-Regular.ttf");
+    let mono_path = fixture
+        .root
+        .join("app/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
     fs::write(&mono_path, b"BAD_FONT_HEADER_BYTES").unwrap();
     let bad_out = Command::new(exe)
         .arg("--health-check")
@@ -1113,7 +1115,7 @@ async fn headless_gpui_shell_sidebar_drawer_escape_web_lock_and_exit_confirm(
         assert!(font_report.loaded_cjk, "{font_report:?}");
         assert!(font_report.loaded_mono, "{font_report:?}");
         assert_eq!(font_report.ui_family(), "Source Han Sans CN VF");
-        assert_eq!(font_report.mono_family(), "JetBrains Mono");
+        assert_eq!(font_report.mono_family(), "JetBrainsMonoNL Nerd Font Mono");
         assert!(font_report.warning.is_none(), "{font_report:?}");
         gpui_kit::init(cx);
         register_shell_keys(cx);

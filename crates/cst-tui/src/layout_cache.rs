@@ -1,6 +1,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
+use cst_client::{ToolCallInput, ToolCardView, ToolResultInput, map_tool};
+use serde_json::Value;
+
 use crate::markdown::{MarkdownRenderedLine, render_markdown_lines};
 use crate::theme::{ResolvedTuiTheme, TuiPalette};
 
@@ -8,6 +11,7 @@ const MAX_BLOCKS: usize = 192;
 const MAX_SOURCE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_BLOCK_BYTES: usize = 32 * 1024;
 const MAX_BLOCK_LINES: usize = 512;
+const MAX_TOOL_CARDS: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct BlockKey {
@@ -19,19 +23,81 @@ struct BlockKey {
     theme: ResolvedTuiTheme,
 }
 
-/// Only committed text layout is cached. Decorations tied to live tool state and
-/// secrets are rebuilt separately.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ToolCardKey {
+    session: String,
+    branch: u64,
+    call_id: String,
+}
+
+struct CachedToolCard {
+    is_error: bool,
+    raw_text: String,
+    details: Option<Value>,
+    image_count: usize,
+    card: Arc<ToolCardView>,
+}
+
+/// Only committed text layout and completed tool projections are cached.
+/// Decorations tied to live tool state and secrets are rebuilt separately.
 #[derive(Default)]
 pub(crate) struct BlockLayoutCache {
     entries: HashMap<BlockKey, Arc<[MarkdownRenderedLine]>>,
     insertion_order: VecDeque<BlockKey>,
     source_bytes: usize,
+    tool_cards: HashMap<ToolCardKey, CachedToolCard>,
+    tool_card_order: VecDeque<ToolCardKey>,
     pub(crate) branch: u64,
 }
 
 impl BlockLayoutCache {
     pub(crate) fn branch_changed(&mut self) {
         self.branch = self.branch.wrapping_add(1);
+    }
+
+    pub(crate) fn tool_card(
+        &mut self,
+        session: &str,
+        call: &ToolCallInput,
+        result: &ToolResultInput,
+    ) -> Arc<ToolCardView> {
+        if call.id.is_empty() {
+            return Arc::new(map_tool(call, result));
+        }
+        let key = ToolCardKey {
+            session: session.to_owned(),
+            branch: self.branch,
+            call_id: call.id.clone(),
+        };
+        if let Some(cached) = self.tool_cards.get(&key)
+            && cached.is_error == result.is_error
+            && cached.image_count == result.images.len()
+            && cached.raw_text == result.raw_text
+            && cached.details == result.details
+        {
+            return Arc::clone(&cached.card);
+        }
+        let card = Arc::new(map_tool(call, result));
+        if !self.tool_cards.contains_key(&key) {
+            while self.tool_cards.len() >= MAX_TOOL_CARDS {
+                let Some(oldest) = self.tool_card_order.pop_front() else {
+                    break;
+                };
+                self.tool_cards.remove(&oldest);
+            }
+            self.tool_card_order.push_back(key.clone());
+        }
+        self.tool_cards.insert(
+            key,
+            CachedToolCard {
+                is_error: result.is_error,
+                raw_text: result.raw_text.clone(),
+                details: result.details.clone(),
+                image_count: result.images.len(),
+                card: Arc::clone(&card),
+            },
+        );
+        card
     }
 
     pub(crate) fn markdown(

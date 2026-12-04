@@ -133,14 +133,13 @@ pub struct SessionSearchIndex {
 impl SessionSearchIndex {
     pub fn new(sessions_root: PathBuf, inbox_root: PathBuf) -> Self {
         let cache_path = inbox_root.join("search-index.v1.json");
-        let loaded = load_persisted_cache(&cache_path).unwrap_or_default();
         Self {
             sessions_root,
             cache_path,
             state: Arc::new(RwLock::new(IndexState {
                 synced_initial: false,
                 dirty: false,
-                sessions: loaded,
+                sessions: BTreeMap::new(),
                 startup_overrides: HashSet::new(),
                 removed: HashSet::new(),
             })),
@@ -209,17 +208,19 @@ impl SessionSearchIndex {
     /// Reconciles the startup cache with disk once. Live slot updates publish independently.
     pub fn sync_all(&self, index_store: &SessionIndexStore) {
         let _sync = self.startup_sync.lock().expect("search index startup lock");
-        let cached_by_path: HashMap<_, _> = {
-            let guard = self.state.read().expect("search index read lock");
-            if guard.synced_initial {
-                return;
-            }
-            guard
-                .sessions
-                .values()
-                .filter_map(|session| Some((session.path.clone()?, session.clone())))
-                .collect()
-        };
+        if self
+            .state
+            .read()
+            .expect("search index read lock")
+            .synced_initial
+        {
+            return;
+        }
+        let persisted = load_persisted_cache(&self.cache_path).unwrap_or_default();
+        let cached_by_path: HashMap<_, _> = persisted
+            .values()
+            .filter_map(|session| Some((session.path.clone()?, session.clone())))
+            .collect();
         // A duplicated session ID cannot be opened unambiguously by the session pool.
         let mut disk_sessions = BTreeMap::new();
         let mut duplicate_ids = HashSet::new();
@@ -258,10 +259,19 @@ impl SessionSearchIndex {
         for id in duplicate_ids {
             disk_sessions.remove(&id);
         }
-        self.finish_startup_sync(disk_sessions);
+        self.finish_startup_sync_with_baseline(disk_sessions, Some(&persisted));
     }
 
-    fn finish_startup_sync(&self, mut disk_sessions: BTreeMap<String, Arc<IndexedSession>>) {
+    #[cfg(test)]
+    fn finish_startup_sync(&self, disk_sessions: BTreeMap<String, Arc<IndexedSession>>) {
+        self.finish_startup_sync_with_baseline(disk_sessions, None);
+    }
+
+    fn finish_startup_sync_with_baseline(
+        &self,
+        mut disk_sessions: BTreeMap<String, Arc<IndexedSession>>,
+        persisted_baseline: Option<&BTreeMap<String, Arc<IndexedSession>>>,
+    ) {
         let mut guard = self.state.write().expect("search index write lock");
         for id in std::mem::take(&mut guard.startup_overrides) {
             if let Some(live) = guard.sessions.get(&id) {
@@ -269,7 +279,8 @@ impl SessionSearchIndex {
             }
         }
         disk_sessions.retain(|id, _| !guard.removed.contains(id));
-        guard.dirty |= guard.sessions != disk_sessions;
+        let baseline = persisted_baseline.unwrap_or(&guard.sessions);
+        guard.dirty |= baseline != &disk_sessions;
         guard.sessions = disk_sessions;
         guard.synced_initial = true;
         let dirty = guard.dirty;
@@ -281,6 +292,14 @@ impl SessionSearchIndex {
 
     pub fn upsert_unflushed(&self, snap: &UnflushedSessionSnapshot) {
         self.upsert(indexed_from_unflushed(snap));
+    }
+
+    pub fn has_session(&self, session_id: &str) -> bool {
+        self.state
+            .read()
+            .expect("search index read lock")
+            .sessions
+            .contains_key(session_id)
     }
 
     pub fn upsert_from_slot(&self, slot: &SessionSlot) {

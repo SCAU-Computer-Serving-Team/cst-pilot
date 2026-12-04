@@ -18,19 +18,24 @@ pub mod shaders {
 
 use std::path::{Path, PathBuf};
 
-use cst_client::{BootstrapOptions, ClientBootstrapResult, ClientHandle, CstClient};
+use cst_client::{
+    BootstrapOptions, ClientHandle, CstClient, PendingClientBootstrap, PreparedBootstrap,
+};
 use cst_os::{REQUIRED_SKILL_NAMES, RestartUi, Storage, parse_local_json};
 use gpui_kit::{App, AppContext as _, Entity, Global};
 
 use crate::shell::window_bounds::{collect_app_displays, resolve_startup_window_geometry};
 use crate::shell::{AppShell, register_shell_keys};
-use crate::theme::{FontLoadReport, load_bundled_fonts, motion};
+use crate::theme::{
+    FontLoadReport, load_bundled_fonts, motion, preload_bundled_fonts_bytes,
+    register_preloaded_fonts,
+};
 
 const REQUIRED_FONT_NAMES: &[&str] = &[
     "SourceHanSansCN-VF.otf",
     "LICENSE.txt",
-    "JetBrainsMono-Regular.ttf",
-    "JetBrainsMono-Medium.ttf",
+    "JetBrainsMonoNLNerdFontMono-Regular.ttf",
+    "JetBrainsMonoNLNerdFontMono-Medium.ttf",
     "JetBrainsMono-OFL.txt",
 ];
 
@@ -223,8 +228,8 @@ pub fn run_desktop_health_check(
     }
     for (name, magic) in [
         ("SourceHanSansCN-VF.otf", b"OTTO"),
-        ("JetBrainsMono-Regular.ttf", &[0, 1, 0, 0]),
-        ("JetBrainsMono-Medium.ttf", &[0, 1, 0, 0]),
+        ("JetBrainsMonoNLNerdFontMono-Regular.ttf", &[0, 1, 0, 0]),
+        ("JetBrainsMonoNLNerdFontMono-Medium.ttf", &[0, 1, 0, 0]),
     ] {
         let bytes = storage
             .read_limited(&storage.root.join(fonts_rel).join(name), 32 * 1024 * 1024)?
@@ -527,8 +532,13 @@ pub fn run_desktop_app_with_options(
         boot_opts.require_elevation = false;
     }
 
-    let client = match CstClient::bootstrap(&kit_root, boot_opts) {
-        Ok(ClientBootstrapResult::ActivatedExisting { owner_pid }) => {
+    enum StartupClient {
+        Ready(CstClient),
+        Pending(PendingClientBootstrap),
+    }
+
+    let prepared_client = match CstClient::prepare_bootstrap(&kit_root, boot_opts) {
+        Ok(PreparedBootstrap::ActivatedExisting { owner_pid }) => {
             cst_collect::emit_collected!(
                 &hub,
                 cst_collect::EventDomain::Process,
@@ -559,7 +569,7 @@ pub fn run_desktop_app_with_options(
             let _ = logger.flush_and_close(std::time::Duration::from_millis(500));
             return Ok(());
         }
-        Ok(ClientBootstrapResult::Started(c)) => {
+        Ok(PreparedBootstrap::Started(c)) => {
             cst_collect::emit_collected!(
                 &hub,
                 cst_collect::EventDomain::Process,
@@ -572,7 +582,22 @@ pub fn run_desktop_app_with_options(
                     })
                 )
             );
-            c
+            StartupClient::Ready(c)
+        }
+        Ok(PreparedBootstrap::Pending(pending)) => {
+            cst_collect::emit_collected!(
+                &hub,
+                cst_collect::EventDomain::Process,
+                cst_collect::SeverityLevel::Info,
+                "process.single_instance_result",
+                "已获取桌面单实例锁" => |d| d.with_attributes(
+                    cst_collect::CollectedPayload::process(cst_collect::ProcessAttributes {
+                        wakeup_outcome: Some("acquired".to_owned()),
+                        ..Default::default()
+                    })
+                )
+            );
+            StartupClient::Pending(pending)
         }
         Err(err) => {
             let msg = err.to_string();
@@ -596,25 +621,21 @@ pub fn run_desktop_app_with_options(
             return Err(msg);
         }
     };
-    #[cfg(feature = "test-support")]
-    ux_probe::mark_bootstrap_done();
 
-    let handle = client.handle().clone();
-    let startup_view = match initial_ui {
-        Some(RestartUi::Tui) => cst_client::WorkspaceView::Tui,
-        Some(RestartUi::Desktop) => cst_client::WorkspaceView::Gui,
-        Some(RestartUi::Web) | None => match handle.snapshot().desktop_settings.default_view {
-            cst_client::DefaultViewDto::Tui => cst_client::WorkspaceView::Tui,
-            cst_client::DefaultViewDto::Gui => cst_client::WorkspaceView::Gui,
-        },
-    };
-    handle.with_workspace_mut(|ws| ws.switch_view(startup_view, None));
+    // Track 3: Pre-read bundled font payloads from disk in parallel with GPUI/D3D11 init and server boot.
+    let font_kit_root = kit_root.clone();
+    let font_preload_handle = std::thread::Builder::new()
+        .name("cst-font-preload".into())
+        .spawn(move || preload_bundled_fonts_bytes(&font_kit_root))
+        .ok();
 
     let hub_for_app = hub.clone();
     let logger_for_app = logger.clone();
     let layout_for_app = layout;
     let stopped_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let stopped_for_app = stopped_flag.clone();
+    let bootstrap_error = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+    let bootstrap_error_for_app = bootstrap_error.clone();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx| {
@@ -625,7 +646,10 @@ pub fn run_desktop_app_with_options(
                 started_at,
                 stopped: stopped_for_app.clone(),
             });
-            let font_report = load_bundled_fonts(&kit_root, cx);
+            let font_report = match font_preload_handle.and_then(|h| h.join().ok()) {
+                Some(preloaded) => register_preloaded_fonts(preloaded, cx),
+                None => load_bundled_fonts(&kit_root, cx),
+            };
             let (font_lvl, font_src, font_fallback) = match font_report.warning.as_deref() {
                 None => (cst_collect::SeverityLevel::Info, "bundled", None),
                 Some(w) => (cst_collect::SeverityLevel::Warn, "system_fallback", Some(w.to_owned())),
@@ -652,14 +676,63 @@ pub fn run_desktop_app_with_options(
             ux_probe::mark_fonts_loaded();
             gpui_kit::init(cx);
             register_shell_keys(cx);
-            cx.set_global(OwnedClientGlobal(client));
             sync_system_reduce_motion(cx);
+
+            let client = match prepared_client {
+                StartupClient::Ready(c) => c,
+                StartupClient::Pending(pending) => match pending.finish() {
+                    Ok(c) => c,
+                    Err(err) => {
+                        *bootstrap_error_for_app.lock().expect("bootstrap_error lock") =
+                            Some(err.to_string());
+                        cx.quit();
+                        return;
+                    }
+                },
+            };
+            #[cfg(feature = "test-support")]
+            ux_probe::mark_bootstrap_done();
+
+            let handle = client.handle().clone();
+            let startup_view = match initial_ui {
+                Some(RestartUi::Tui) => cst_client::WorkspaceView::Tui,
+                Some(RestartUi::Desktop) => cst_client::WorkspaceView::Gui,
+                Some(RestartUi::Web) | None => match handle.snapshot().desktop_settings.default_view {
+                    cst_client::DefaultViewDto::Tui => cst_client::WorkspaceView::Tui,
+                    cst_client::DefaultViewDto::Gui => cst_client::WorkspaceView::Gui,
+                },
+            };
+            handle.with_workspace_mut(|ws| ws.switch_view(startup_view, None));
+            cx.set_global(OwnedClientGlobal(client));
 
             let _shell = open_desktop_shell_window(handle, Some(font_report), cx)
                 .expect("failed to open CST Pilot desktop window");
             #[cfg(feature = "test-support")]
             ux_probe::mark_window_opened();
         });
+
+    if let Some(msg) = bootstrap_error.lock().expect("bootstrap_error lock").take() {
+        if !stopped_flag.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            cst_collect::emit_collected!(
+                &hub,
+                cst_collect::EventDomain::Process,
+                cst_collect::SeverityLevel::Error,
+                "process.stop",
+                "桌面端启动引导失败" => |d| d
+                    .with_duration_ms(Some(started_at.elapsed().as_millis() as u64))
+                    .with_attributes(cst_collect::CollectedPayload::process(
+                        cst_collect::ProcessAttributes {
+                            exit_reason: Some("bootstrap_failed".to_owned()),
+                            stop_origin: Some("bootstrap".to_owned()),
+                            ..Default::default()
+                        },
+                    ))
+                    .with_error(cst_collect::ErrorDetail::new("bootstrap_failed", msg.clone()))
+            );
+            let _ = logger.flush_and_close(std::time::Duration::from_millis(500));
+        }
+        return Err(msg);
+    }
 
     if !stopped_flag.swap(true, std::sync::atomic::Ordering::SeqCst) {
         cst_collect::emit_collected!(

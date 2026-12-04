@@ -844,39 +844,60 @@ impl AppShell {
                     }
                 }
             }
-            let kind = forced_transition.unwrap_or_else(|| {
-                match (self.route, self.session_subview, route, subview) {
-                    (ShellRoute::Home, _, dst, _) if dst != ShellRoute::Login => {
-                        motion::RouteTransitionKind::HomeToWorkspace
-                    }
-                    (src, _, ShellRoute::Home, _) if src != ShellRoute::Login => {
-                        motion::RouteTransitionKind::WorkspaceToHome
-                    }
+            let tui_home_chat_switch = self
+                .client
+                .with_workspace(|ws| ws.active_view() == WorkspaceView::Tui)
+                && matches!(
+                    (self.route, self.session_subview, route, subview),
                     (
-                        ShellRoute::Session,
-                        SessionSubView::Chat,
-                        ShellRoute::Session,
-                        SessionSubView::Tree | SessionSubView::Export,
-                    )
-                    | (
-                        ShellRoute::Session,
-                        SessionSubView::Chat,
-                        ShellRoute::Settings | ShellRoute::AllSessions | ShellRoute::Account,
+                        ShellRoute::Home,
                         _,
-                    )
-                    | (ShellRoute::Settings, _, ShellRoute::Account, _) => {
-                        motion::RouteTransitionKind::SlideForward
-                    }
-                    (
                         ShellRoute::Session,
-                        SessionSubView::Tree | SessionSubView::Export,
+                        SessionSubView::Chat
+                    ) | (
                         ShellRoute::Session,
                         SessionSubView::Chat,
-                    ) => motion::RouteTransitionKind::SlideBackward,
-                    _ => motion::RouteTransitionKind::CrossFade,
-                }
-            });
-            self.route_transition.start(kind, self.last_sky_time, cx);
+                        ShellRoute::Home,
+                        _
+                    )
+                );
+            if tui_home_chat_switch {
+                self.route_transition.clear();
+            } else {
+                let kind = forced_transition.unwrap_or_else(|| {
+                    match (self.route, self.session_subview, route, subview) {
+                        (ShellRoute::Home, _, dst, _) if dst != ShellRoute::Login => {
+                            motion::RouteTransitionKind::HomeToWorkspace
+                        }
+                        (src, _, ShellRoute::Home, _) if src != ShellRoute::Login => {
+                            motion::RouteTransitionKind::WorkspaceToHome
+                        }
+                        (
+                            ShellRoute::Session,
+                            SessionSubView::Chat,
+                            ShellRoute::Session,
+                            SessionSubView::Tree | SessionSubView::Export,
+                        )
+                        | (
+                            ShellRoute::Session,
+                            SessionSubView::Chat,
+                            ShellRoute::Settings | ShellRoute::AllSessions | ShellRoute::Account,
+                            _,
+                        )
+                        | (ShellRoute::Settings, _, ShellRoute::Account, _) => {
+                            motion::RouteTransitionKind::SlideForward
+                        }
+                        (
+                            ShellRoute::Session,
+                            SessionSubView::Tree | SessionSubView::Export,
+                            ShellRoute::Session,
+                            SessionSubView::Chat,
+                        ) => motion::RouteTransitionKind::SlideBackward,
+                        _ => motion::RouteTransitionKind::CrossFade,
+                    }
+                });
+                self.route_transition.start(kind, self.last_sky_time, cx);
+            }
             self.reset_account_menu();
             self.tooltip_overlay
                 .update(cx, motion::DesktopTooltips::dismiss);
@@ -1837,10 +1858,20 @@ impl AppShell {
                     let prev_pref_collapsed = prev_snap.desktop_settings.sidebar_collapsed;
                     let was_corrupt = prev_snap.desktop_settings_corrupt;
                     this.snapshot = latest_snap;
-                    if this.shows_tui() {
+                    if this.shows_tui() || shell_globals_changed {
                         this.tui_view.update(cx, |tv, cx| {
                             tv.sync_draft_from_workspace();
                             cx.notify();
+                        });
+                    }
+                    if shell_globals_changed {
+                        this.workbench.update(cx, |wb, cx| {
+                            wb.home_composer().update(cx, |_, cx| cx.notify());
+                            wb.session_composer().update(cx, |_, cx| cx.notify());
+                            cx.notify();
+                        });
+                        this.settings_view.update(cx, |sv, cx| {
+                            sv.sync_from_snapshot(cx);
                         });
                     }
 
@@ -3283,17 +3314,26 @@ impl AppShell {
         cx.notify();
     }
 
+    fn focus_active_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shows_tui() {
+            self.tui_view
+                .update(cx, |tv, cx| tv.on_enter_view(window, cx));
+        } else {
+            self.root_focus.focus(window, cx);
+        }
+    }
+
     fn return_after_credentials_saved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(target_opt) = self.pending_return_session_id.take() {
             match target_opt {
                 Some(sid) => {
                     // Return to original session WITHOUT auto-resending!
                     self.activate_session_by_id(sid, cx);
-                    self.root_focus.focus(window, cx);
+                    self.focus_active_workspace(window, cx);
                 }
                 None => {
                     self.set_route(ShellRoute::Home, cx);
-                    self.root_focus.focus(window, cx);
+                    self.focus_active_workspace(window, cx);
                     cx.notify();
                 }
             }
@@ -3395,7 +3435,7 @@ impl AppShell {
             }
             AllSessionsEvent::OpenSession(sid) => {
                 self.activate_session_by_id(sid.clone(), cx);
-                self.root_focus.focus(window, cx);
+                self.focus_active_workspace(window, cx);
             }
             AllSessionsEvent::SessionDeleted(sid) => {
                 if self
@@ -3975,7 +4015,12 @@ impl Render for AppShell {
         );
         self.last_sky_time = sky_time;
 
-        let route_sample = self.route_transition.sample(active_chat, window, cx);
+        let shows_tui = self.shows_tui();
+        let route_sample = if shows_tui {
+            motion::RouteTransitionSample::default()
+        } else {
+            self.route_transition.sample(active_chat, window, cx)
+        };
 
         let (active_session_id, active_view) = self
             .client
@@ -4230,7 +4275,7 @@ impl Render for AppShell {
                                 }
                             });
                         }),
-                        on_new_session: Rc::new(move |_, cx| {
+                        on_new_session: Rc::new(move |window, cx| {
                             e3.update(cx, |this, cx| {
                                 this.set_route(ShellRoute::Home, cx);
                                 this.sidebar_batch_mode = false;
@@ -4241,6 +4286,7 @@ impl Render for AppShell {
                                         let _ = c.activate_session(None).await;
                                     })
                                     .detach();
+                                this.focus_active_workspace(window, cx);
                                 cx.notify();
                             });
                         }),
@@ -4296,7 +4342,7 @@ impl Render for AppShell {
                         .child(self.render_workspace_body(&palette, &entity)),
                 );
 
-            if let Some(curtain) = route_sample.home_exit_curtain {
+            if !shows_tui && let Some(curtain) = route_sample.home_exit_curtain {
                 let curtain_layer = div()
                     .absolute()
                     .top_0()
@@ -4476,7 +4522,7 @@ impl Render for AppShell {
                         on_collapse: Rc::new(move |w, cx| {
                             s1.update(cx, |this, cx| this.toggle_sidebar(w, cx));
                         }),
-                        on_new_session: Rc::new(move |_, cx| {
+                        on_new_session: Rc::new(move |window, cx| {
                             s2.update(cx, |this, cx| {
                                 this.set_route(ShellRoute::Home, cx);
                                 this.sidebar_batch_mode = false;
@@ -4487,6 +4533,7 @@ impl Render for AppShell {
                                         let _ = c.activate_session(None).await;
                                     })
                                     .detach();
+                                this.focus_active_workspace(window, cx);
                                 cx.notify();
                             });
                         }),
@@ -4514,7 +4561,7 @@ impl Render for AppShell {
                         on_select_session: Rc::new(move |sid, window, cx| {
                             s5.update(cx, |this, cx| {
                                 this.activate_session_by_id(sid, cx);
-                                this.root_focus.focus(window, cx);
+                                this.focus_active_workspace(window, cx);
                             });
                         }),
                         on_select_search_content: Rc::new(move |hit, window, cx| {

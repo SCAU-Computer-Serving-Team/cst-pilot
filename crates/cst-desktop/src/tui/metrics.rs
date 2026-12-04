@@ -44,7 +44,7 @@ impl CellMetrics {
         let font_id = window.text_system().resolve_font(&run.font);
         let ascent = window.text_system().ascent(font_id, font_size);
         let descent = window.text_system().descent(font_id, font_size);
-        let raw_h = f32::from(ascent + descent.abs()).max(font_size_px + 4.0);
+        let raw_h = f32::from(ascent + descent.abs()).max(font_size_px * 1.5);
 
         let cell_w_logical = (raw_w * scale).round().max(6.0) / scale;
         let cell_h_logical = (raw_h * scale).round().max(12.0) / scale;
@@ -139,7 +139,8 @@ pub fn classify_cell_symbol(sym: &str) -> CellDrawClass {
 fn is_quad_box_or_block(ch: char) -> bool {
     matches!(
         ch,
-        '─' | '│'
+        '─' | '━'
+            | '│'
             | '┌'
             | '┐'
             | '└'
@@ -170,6 +171,26 @@ fn is_quad_box_or_block(ch: char) -> bool {
 fn is_anchored_mono_symbol(ch: char) -> bool {
     matches!(
         ch,
-        '╭' | '╮' | '╰' | '╯' | '░' | '▒' | '▓' | '●' | '▸' | '▾'
+        '╭' | '╮'
+            | '╰'
+            | '╯'
+            | '░'
+            | '▒'
+            | '▓'
+            | '●'
+            | '▸'
+            | '▾'
+            | '⠋'
+            | '⠙'
+            | '⠹'
+            | '⠸'
+            | '⠼'
+            | '⠴'
+            | '⠦'
+            | '⠧'
+            | '⠇'
+            | '⠏'
+            | '\u{E000}'..='\u{F8FF}'
+            | '\u{F0000}'..='\u{F0FFF}'
     )
 }

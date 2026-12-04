@@ -61,7 +61,7 @@
 
   /* --- B. 字体栈与动效时长/曲线/微缩放（严格对齐 design/storybook.html） --- */
   --font-sans: "Source Han Sans CN", -apple-system, BlinkMacSystemFont, "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  --font-mono: "JetBrainsMonoNL Nerd Font Mono", "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
 
   --motion-scale: 1;
   --instant: 0ms;

@@ -12,12 +12,27 @@
 @import "./conversation/markdown.css";
 @import "./conversation/outgoing-message.css";
 @import "@heroui/styles";
-@import "@fontsource/jetbrains-mono/latin-400.css";
 
 @font-face {
   font-family: "Source Han Sans CN";
   src: url("/fonts/SourceHanSansCN-VF.otf") format("opentype");
   font-weight: 250 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrainsMonoNL Nerd Font Mono";
+  src: url("/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "JetBrainsMonoNL Nerd Font Mono";
+  src: url("/fonts/JetBrainsMonoNLNerdFontMono-Medium.ttf") format("truetype");
+  font-weight: 500;
   font-style: normal;
   font-display: swap;
 }

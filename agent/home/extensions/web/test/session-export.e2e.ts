@@ -232,7 +232,7 @@ test("会话导出 API 与网页：实际浅深 PNG、离线 HTML、当前分支
 					await browser.evaluate("document.fonts.ready");
 					assert.equal(
 						await browser.evaluate(
-							"(()=>{const fonts=[...document.fonts].filter(f=>f.family==='JetBrains Mono');return fonts.length>0 && fonts.every(f=>f.status==='loaded')})()",
+							"(()=>{const fonts=[...document.fonts].filter(f=>f.family==='JetBrainsMonoNL Nerd Font Mono');return fonts.length>0 && fonts.every(f=>f.status==='loaded')})()",
 						),
 						true,
 					);

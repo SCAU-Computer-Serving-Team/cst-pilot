@@ -76,7 +76,11 @@ test("a direct submission is never rendered as a queued follow-up", () => {
 	);
 	assert.deepEqual(
 		visibleQueueItems([make("failed", "no-message", "direct")]).map((item) => item.id),
-		["no-message"],
+		[],
+	);
+	assert.deepEqual(
+		visibleQueueItems([{ ...make("failed", "failed-q", "queue"), uncertain: true }]).map((item) => item.id),
+		[],
 	);
 });
 

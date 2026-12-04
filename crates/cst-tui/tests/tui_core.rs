@@ -6,9 +6,10 @@ use cst_client::{
 };
 use cst_tui::{
     ALL_THINKING_LEVELS, BRANDING_FREEZE_AT_SECS, BrandingHeaderInput, FontCommandArg,
-    ParsedSlashCommand, ResolvedTuiTheme, TUI_SLASH_CATALOG, TuiAction, TuiEditor, TuiEngine,
-    TuiKey, TuiPalette, TuiRenderContext, TuiScrollMode, TuiSecretBuffer, filter_slash_commands,
-    parse_slash_command, render_branding_header, render_markdown_lines,
+    ParsedSlashCommand, ResolvedTuiTheme, StatusBarData, TUI_SLASH_CATALOG, TuiAction, TuiEditor,
+    TuiEngine, TuiKey, TuiPalette, TuiPopup, TuiRenderContext, TuiScrollMode, TuiSecretBuffer,
+    filter_slash_commands, parse_slash_command, render_branding_header, render_markdown_lines,
+    render_status_bar,
 };
 use serde_json::json;
 use unicode_width::UnicodeWidthStr;
@@ -367,8 +368,8 @@ fn engine_preserves_scroll_anchor_on_resize_and_renders_outbox_uncertain_and_hom
         screen_bottom.push('\n');
     }
     assert!(
-        screen_bottom.contains("[重试核对]"),
-        "expected uncertain retry prompt in buffer:\n{screen_bottom}"
+        !screen_bottom.contains("[重试核对]"),
+        "uncertain outbox items must not render retry prompts in TUI:\n{screen_bottom}"
     );
 
     // Scroll up into history -> enters Pinned anchor mode and survives width resize
@@ -400,19 +401,23 @@ fn model_and_resume_popups_at_four_rows_do_not_panic_or_pass_clicks_through() {
         let snapshot = ClientSnapshot::default();
         let draft = ComposerDraft::default();
         let context = make_render_ctx(&snapshot, None, None, &draft, &[], ResolvedTuiTheme::Dark);
-        let mut engine = TuiEngine::new(40, 9);
-        engine.resize_and_render(40, 9, &context);
+        let mut engine = TuiEngine::new(40, 8);
+        engine.resize_and_render(40, 8, &context);
         engine
             .editor
             .set_text_and_cursor_char(command.to_owned(), command.len());
         engine.handle_key(TuiKey::Enter, &snapshot, None, None, false, 14);
         assert!(engine.popup.is_some());
-        engine.resize_and_render(40, 9, &context);
+        engine.resize_and_render(40, 8, &context);
+        assert_eq!(engine.conv_rect().height, 4);
         assert!(engine.mouse_down(0, 1).is_empty());
         assert!(engine.release_mouse(Some((0, 1))).is_empty());
         assert!(engine.selection.is_none());
 
+        // Growing composer to 2 lines shrinks conv_rect to 3 rows (< 4) -> blocks confirmation with notice
+        engine.editor.set_text_and_cursor_char("a\nb".to_owned(), 3);
         engine.resize_and_render(40, 8, &context);
+        assert_eq!(engine.conv_rect().height, 3);
         assert!(matches!(
             engine
                 .handle_key(TuiKey::Enter, &snapshot, None, None, false, 14)
@@ -721,4 +726,1124 @@ fn all_special_and_batch_tools_render_and_expand_without_utf8_panic() {
             engine.resize_and_render(width, 40, &ctx);
         }
     }
+}
+
+fn buffer_to_text(engine: &TuiEngine) -> String {
+    let buf = engine.buffer();
+    let mut out = String::new();
+    for y in 0..buf.area.height {
+        let mut x = 0u16;
+        while x < buf.area.width {
+            let sym = buf[(x, y)].symbol();
+            if !sym.is_empty() {
+                out.push_str(sym);
+                let w = unicode_width::UnicodeWidthStr::width(sym).max(1) as u16;
+                x = x.saturating_add(w);
+            } else {
+                x = x.saturating_add(1);
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn markdown_pi_tui_headings_bordered_tables_and_borderless_code_pipes() {
+    let md = "# 主标题\n\n## 二级标题\n\n### 三级标题\n\n\
+        > 连续引用块正文\n\n\
+        - 列表项一\n\
+        - [x] 已完成项\n\
+        - [ ] 待完成项\n\n\
+        | 路径 | 建议 |\n\
+        |---|---|\n\
+        | C:\\\\hiberfil.sys | 执行 `dir \\| sort` 核查 |\n\n\
+        ```powershell\n\
+        Get-ChildItem C:\\ -Recurse | Sort-Object Length -Desc\n\
+        ```\n";
+
+    let palette = TuiPalette::dark();
+    let lines = render_markdown_lines(md, 80, palette);
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.heading_level == Some(1) && !l.line.to_string().contains('#'))
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.heading_level == Some(2) && !l.line.to_string().contains('#'))
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.heading_level == Some(3) && !l.line.to_string().contains('#'))
+    );
+    assert!(lines.iter().any(|l| l.quote_rail_col == Some(0)));
+
+    let all: String = lines
+        .iter()
+        .map(|l| l.line.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(all.contains("- [x] "));
+    assert!(all.contains("- [ ] "));
+    assert!(all.contains('┌') && all.contains('└') && all.contains('┼'));
+    assert!(all.contains("dir | sort"));
+    assert!(all.contains("```powershell"));
+    assert!(
+        !all.contains("╭"),
+        "code block must be borderless (no rounded box)"
+    );
+
+    // Pipe `|` in `$status-warning`, `-Recurse` in `$text-secondary`, `C:\` in `$status-success`
+    let has_warning_pipe = lines.iter().any(|l| {
+        l.line.spans.iter().any(|s| {
+            s.content.as_ref() == "|" && s.style.fg == Some(palette.status_warning.to_ratatui())
+        })
+    });
+    assert!(has_warning_pipe, "code pipe `|` must use $status-warning");
+    let has_secondary_flag = lines.iter().any(|l| {
+        l.line.spans.iter().any(|s| {
+            s.content.as_ref() == "-Recurse"
+                && s.style.fg == Some(palette.text_secondary.to_ratatui())
+        })
+    });
+    assert!(
+        has_secondary_flag,
+        "shell flags like `-Recurse` must use $text-secondary"
+    );
+    let has_success_path = lines.iter().any(|l| {
+        l.line.spans.iter().any(|s| {
+            s.content.as_ref() == "C:\\" && s.style.fg == Some(palette.status_success.to_ratatui())
+        })
+    });
+    assert!(has_success_path, "path `C:\\` must use $status-success");
+}
+
+#[test]
+fn attached_queue_dock_ctrl_nav_alt_edit_reorder_steer_and_below_composer_completion() {
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let session = SessionViewSnapshot {
+        id: "s-queue".to_owned(),
+        cwd: Some(r"E:\cst-pilot".to_owned()),
+        revision: 1,
+        event_cursor: None,
+        leaf_id: Some("e1".to_owned()),
+        running: true,
+        compacting: false,
+        messages: Arc::new(vec![json!({"role": "user", "content": "检查 C 盘"})]),
+        entries: Arc::new(vec![]),
+        context_usage: Some(json!({"tokens": 18_000, "contextWindow": 1_000_000})),
+        usage: Some(json!({"tokens": {"input": 18_000, "output": 1_400}, "cacheHitRate": 0.94})),
+        queue: Some(json!({
+            "version": 5,
+            "items": [
+                {"id": "q-direct", "delivery": "direct", "status": "pending", "text": "直发不可见"},
+                {"id": "q-1", "delivery": "steer", "status": "pending", "text": "先核对蓝屏日志"},
+                {"id": "q-2", "delivery": "queue", "status": "pending", "text": "清理临时目录"},
+                {"id": "q-3", "delivery": "queue", "status": "pending", "text": "导出报告"}
+            ]
+        })),
+        ui: None,
+        bitlocker: None,
+        streaming_assistant: None,
+        active_tools: Arc::new(BTreeMap::new()),
+        active_turn_started_ms: None,
+        estimated_bytes: 0,
+    };
+
+    let mut engine = TuiEngine::new(100, 28);
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-queue"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    engine.resize_and_render(100, 28, &ctx);
+    let screen = buffer_to_text(&engine);
+    assert!(screen.contains("排队 · 3"));
+    assert!(screen.contains("Ctrl+↑ 选中排队项"));
+    assert!(screen.contains("[steering]"));
+    assert!(screen.contains("1. [queue]"));
+    assert!(screen.contains("2. [queue]"));
+    assert!(!screen.contains("直发不可见"));
+    assert!(
+        screen.contains("2% · 18k/1M"),
+        "integer ctx pct & compact tokens expected:\n{screen}"
+    );
+    assert!(!screen.contains("14px") && !screen.contains("16px"));
+    assert!(
+        engine.cursor_hint().thin_bar,
+        "empty composer must show thin bar cursor"
+    );
+
+    // Ctrl+Up selects last visible queue item (`q-3`) and switches header hint to blue actions
+    engine.handle_key(
+        TuiKey::CtrlUp,
+        &snap,
+        Some(&session),
+        Some("s-queue"),
+        false,
+        16,
+    );
+    assert_eq!(engine.selected_queue_id(), Some("q-3"));
+    engine.resize_and_render(100, 28, &ctx);
+    assert!(!engine.left_rails().is_empty());
+    let sel_screen = buffer_to_text(&engine);
+    assert!(
+        sel_screen.contains("Alt+Q 覆盖编辑 · Alt+↑↓ 排序 · Ctrl+Enter 发送"),
+        "selected queue header must show blue shortcut actions:\n{sel_screen}"
+    );
+
+    // Alt+Up reorders `q-3` before `q-2`
+    let reorder = engine.handle_key(
+        TuiKey::AltUp,
+        &snap,
+        Some(&session),
+        Some("s-queue"),
+        false,
+        16,
+    );
+    assert!(matches!(
+        reorder.as_slice(),
+        [TuiAction::ReorderQueue { version: 5, ordered_ids, .. }]
+            if ordered_ids == &vec!["q-3".to_owned(), "q-2".to_owned()]
+    ));
+
+    // Ctrl+Enter steers selected queue item
+    let steer = engine.handle_key(
+        TuiKey::CtrlEnter,
+        &snap,
+        Some(&session),
+        Some("s-queue"),
+        false,
+        16,
+    );
+    assert!(matches!(
+        steer.as_slice(),
+        [TuiAction::QueueItem { id, version: 5, operation: cst_tui::QueueOperation::Steer, .. }]
+            if id == "q-3"
+    ));
+
+    // Ctrl+Up then Alt+Q edits selected item directly (overwriting composer)
+    engine.handle_key(
+        TuiKey::CtrlUp,
+        &snap,
+        Some(&session),
+        Some("s-queue"),
+        false,
+        16,
+    );
+    let edit = engine.handle_key(
+        TuiKey::AltQ,
+        &snap,
+        Some(&session),
+        Some("s-queue"),
+        false,
+        16,
+    );
+    assert!(matches!(
+        edit.as_slice(),
+        [TuiAction::QueueItem { id, operation: cst_tui::QueueOperation::Edit, .. }]
+            if id == "q-3"
+    ));
+    assert_eq!(engine.selected_queue_id(), None);
+
+    // `/` completion renders BELOW composer and ABOVE 2-line footer without covering history
+    engine.handle_key(
+        TuiKey::Char('/'),
+        &snap,
+        Some(&session),
+        Some("s-queue"),
+        false,
+        16,
+    );
+    engine.handle_key(
+        TuiKey::Char('s'),
+        &snap,
+        Some(&session),
+        Some("s-queue"),
+        false,
+        16,
+    );
+    engine.resize_and_render(100, 28, &ctx);
+    let comp_screen = buffer_to_text(&engine);
+    let comp_lines: Vec<&str> = comp_screen.lines().collect();
+    let input_y = comp_lines.iter().position(|l| l.contains("/s")).unwrap();
+    let skill_y = comp_lines
+        .iter()
+        .position(|l| l.contains("/skill:"))
+        .unwrap();
+    let footer_y = comp_lines.len() - 2;
+    assert!(
+        skill_y > input_y && skill_y < footer_y,
+        "completion row ({skill_y}) must lie between composer ({input_y}) and footer ({footer_y}):\n{comp_screen}"
+    );
+    assert!(
+        engine.cursor_visible(),
+        "composer cursor must remain visible during / completion"
+    );
+}
+
+#[test]
+fn single_tool_folds_into_process_group_and_font_reset_uses_16px() {
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let session = SessionViewSnapshot {
+        id: "s-one-tool".to_owned(),
+        cwd: Some(r"E:\cst-pilot".to_owned()),
+        revision: 1,
+        event_cursor: None,
+        leaf_id: Some("e1".to_owned()),
+        running: false,
+        compacting: false,
+        messages: Arc::new(vec![
+            json!({"role": "user", "content": "查一下 C 盘"}),
+            json!({
+                "role": "assistant",
+                "content": [
+                    {"type": "toolCall", "id": "tc-1", "name": "disk", "arguments": {"scope": "space", "drive": "C"}},
+                    {"type": "text", "text": "C 盘剩余 45.1 GB。"}
+                ]
+            }),
+            json!({
+                "role": "toolResult",
+                "toolCallId": "tc-1",
+                "toolName": "disk",
+                "isError": false,
+                "content": [{"type": "text", "text": "ok"}],
+                "details": {"scope": "space", "elapsedMs": 1400}
+            }),
+        ]),
+        entries: Arc::new(vec![]),
+        context_usage: None,
+        usage: None,
+        queue: None,
+        ui: None,
+        bitlocker: None,
+        streaming_assistant: None,
+        active_tools: Arc::new(BTreeMap::new()),
+        active_turn_started_ms: None,
+        estimated_bytes: 0,
+    };
+
+    let mut engine = TuiEngine::new(100, 24);
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-one-tool"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    engine.resize_and_render(100, 24, &ctx);
+    let screen = buffer_to_text(&engine);
+    assert!(
+        screen.contains("> 已工作 1.4s · 已完成 1 次工具调用"),
+        "even single completed tool must collapse under Process header:\n{screen}"
+    );
+    assert!(
+        !screen.contains("disk(scope"),
+        "collapsed Process hides tool body"
+    );
+    // Strict left alignment: user message text & collapsed Process header both start at inset col 2,
+    // while `#252630` spans col 0..width and collapsed Process header carries bottom hairline rule.
+    let buf = engine.buffer();
+    let user_y = (0..24)
+        .find(|&y| buf[(2, y)].symbol() == "查")
+        .expect("user message text starts at col 2");
+    assert_eq!(
+        buf[(0, user_y)].bg,
+        TuiPalette::dark().user_msg_bg.to_ratatui()
+    );
+    let proc_y = (0..24)
+        .find(|&y| buf[(2, y)].symbol() == ">")
+        .expect("collapsed process header aligns at col 2");
+    assert!(
+        engine.row_meta(proc_y).bottom_rule.is_some(),
+        "collapsed process header must carry 1px bottom hairline"
+    );
+
+    let reset = engine.handle_key(
+        TuiKey::FontReset,
+        &snap,
+        Some(&session),
+        Some("s-one-tool"),
+        false,
+        20,
+    );
+    assert!(matches!(reset.as_slice(), [TuiAction::UpdateFontSize(16)]));
+}
+
+#[test]
+fn scroll_is_strictly_monotonic_across_markdown_and_multi_turn_summaries() {
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let mut entries = Vec::new();
+    for turn in 1..=4u64 {
+        entries.push(json!({
+            "id": format!("u-{turn}"),
+            "message": {
+                "role": "user",
+                "content": format!("第 {turn} 轮排查请求"),
+                "timestamp": turn * 1000
+            }
+        }));
+        entries.push(json!({
+            "id": format!("a-{turn}"),
+            "message": {
+                "role": "assistant",
+                "content": [{
+                    "type": "text",
+                    "text": format!(
+                        "## 第 {turn} 轮标题\n\n第一段说明，包含若干文字以产生折行和字符偏移。\n\n| 指标 | 数值 |\n| --- | --- |\n| 盘符 | C: |\n| 剩余 | 45 GB |\n\n```powershell\nGet-ChildItem C:\\Temp\n```\n\n结尾总结段落 {turn}。"
+                    )
+                }],
+                "work": {"startedAt": turn * 1000, "endedAt": turn * 1000 + 1800},
+                "usage": {"input": 1200, "output": 420},
+                "timestamp": turn * 1000 + 500
+            }
+        }));
+    }
+    let session = SessionViewSnapshot {
+        id: "s-scroll-mono".to_owned(),
+        cwd: Some(r"E:\cst-pilot".to_owned()),
+        revision: 1,
+        event_cursor: None,
+        leaf_id: Some("a-4".to_owned()),
+        running: false,
+        compacting: false,
+        messages: Arc::new(vec![]),
+        entries: Arc::new(entries),
+        context_usage: None,
+        usage: None,
+        queue: None,
+        ui: None,
+        bitlocker: None,
+        streaming_assistant: None,
+        active_tools: Arc::new(BTreeMap::new()),
+        active_turn_started_ms: None,
+        estimated_bytes: 0,
+    };
+
+    let mut engine = TuiEngine::new(92, 22);
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-scroll-mono"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    engine.resize_and_render(92, 22, &ctx);
+    let max_top = engine.conv_max_top();
+    assert!(
+        max_top > 30,
+        "expected multi-turn markdown session to scroll"
+    );
+
+    // Step up 1 line at a time all the way to top, re-rendering every step:
+    // top line must decrease monotonically by 1 with zero teleport or bounce-back.
+    let mut expected = max_top;
+    while expected > 0 {
+        expected -= 1;
+        engine.scroll_lines(-1);
+        engine.resize_and_render(92, 22, &ctx);
+        assert_eq!(
+            engine.scroll_top_line(),
+            expected,
+            "unexpected scroll jump/bounce when stepping up to row {expected}"
+        );
+    }
+
+    // Verify anchor stability even when forcing a full conversation rebuild at every turn summary / markdown row
+    engine.set_scroll_pos_rows(14.35);
+    engine.resize_and_render(92, 22, &ctx);
+    assert_eq!(engine.scroll_top_line(), 14);
+    assert!((engine.scroll_sub_row() - 0.35).abs() < 0.01);
+    assert!(
+        engine.conv_overflow_row().is_some(),
+        "sub-row fractional scroll must render 1 spillover row for pixel clipping"
+    );
+
+    // Scrolling back to bottom clears fractional offset and restores FollowBottom
+    engine.set_scroll_pos_rows(max_top as f64);
+    engine.resize_and_render(92, 22, &ctx);
+    assert_eq!(engine.scroll_mode, TuiScrollMode::FollowBottom);
+    assert_eq!(engine.scroll_sub_row(), 0.0);
+    assert!(engine.conv_overflow_row().is_none());
+}
+
+#[test]
+fn compaction_running_and_summary_render_as_tool_fold_with_braille_spinner() {
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let session = SessionViewSnapshot {
+        id: "s-compact-tui".to_owned(),
+        cwd: Some(r"E:\cst-pilot".to_owned()),
+        revision: 1,
+        event_cursor: None,
+        leaf_id: Some("a-2".to_owned()),
+        running: false,
+        compacting: true,
+        messages: Arc::new(vec![]),
+        entries: Arc::new(vec![
+            json!({
+                "id": "u-1",
+                "message": {"role": "user", "content": "压缩前的历史提问", "timestamp": 1000}
+            }),
+            json!({
+                "id": "c-1",
+                "message": {
+                    "role": "compactionSummary",
+                    "summary": "- 已完成 C 盘空间与休眠排查\n- 待执行驱动修复",
+                    "tokensBefore": 148000,
+                    "timestamp": 2000
+                }
+            }),
+            json!({
+                "id": "u-2",
+                "message": {"role": "user", "content": "压缩后的继续提问", "timestamp": 3000}
+            }),
+        ]),
+        context_usage: None,
+        usage: None,
+        queue: None,
+        ui: None,
+        bitlocker: None,
+        streaming_assistant: None,
+        active_tools: Arc::new(BTreeMap::new()),
+        active_turn_started_ms: None,
+        estimated_bytes: 0,
+    };
+
+    let mut engine = TuiEngine::new(100, 34);
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-compact-tui"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    engine.resize_and_render(100, 34, &ctx);
+    let screen = buffer_to_text(&engine);
+    assert!(
+        screen.contains("压缩前的历史提问"),
+        "TUI must preserve pre-compaction history from entries:\n{screen}"
+    );
+    assert!(
+        screen.contains("> 已完成上下文压缩 · 压缩前 148k"),
+        "completed compaction summary defaults to collapsed tool fold:\n{screen}"
+    );
+    assert!(
+        !screen.contains("已完成 C 盘空间与休眠排查"),
+        "collapsed compaction fold hides summary body:\n{screen}"
+    );
+    assert!(
+        screen.contains("正在压缩上下文") && screen.contains("compact()"),
+        "active compacting renders live tool fold:\n{screen}"
+    );
+    assert!(
+        !screen.contains('\u{EA77}') && screen.contains("compacting"),
+        "status bar compacting must use Braille loading dots instead of static cod-sync:\n{screen}"
+    );
+
+    // Click the collapsed compaction header to expand its tool row & Markdown summary body
+    let compact_hit = engine
+        .hit_regions()
+        .iter()
+        .find(|h| matches!(&h.action, cst_tui::HitAction::ToggleFold(id) if id == "compact-c-1"))
+        .expect("compaction fold header must be clickable")
+        .rect;
+    let _ = engine.mouse_down(compact_hit.x, compact_hit.y);
+    let _ = engine.release_mouse(Some((compact_hit.x, compact_hit.y)));
+    engine.resize_and_render(100, 34, &ctx);
+    let expanded = buffer_to_text(&engine);
+    assert!(
+        expanded.contains("v 已完成上下文压缩 · 压缩前 148k")
+            && expanded.contains("compact(tokensBefore: \"148k\")")
+            && expanded.contains("已完成 C 盘空间与休眠排查")
+            && expanded.contains("[Copy]"),
+        "expanded compaction tool fold must show tool signature, copy tag, and summary:\n{expanded}"
+    );
+}
+
+#[test]
+fn composer_box_uses_compact_two_row_height_and_branding_emits_logo_art_meta() {
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let mut engine = TuiEngine::new(108, 30);
+    let ctx = make_render_ctx(&snap, None, None, &draft, &[], ResolvedTuiTheme::Dark);
+    engine.resize_and_render(108, 30, &ctx);
+
+    // 1-line composer occupies 2 grid rows (48px at 16px font) rather than bloated 3 rows (72px)
+    assert_eq!(engine.editor_rect().height, 2);
+    assert_eq!(engine.editor_inner_rect().height, 1);
+
+    // Branding ANSI-Shadow logo emits 8 rows of 2:1 aspect metadata so GPU paint never stretches it
+    let art_rows: Vec<_> = (0..engine.conv_rect().height)
+        .filter_map(|y| engine.row_meta(y).branding_art)
+        .collect();
+    assert_eq!(art_rows.len(), 8);
+    assert_eq!(art_rows[0].index, 0);
+    assert_eq!(art_rows[7].index, 7);
+    assert!(
+        art_rows
+            .iter()
+            .all(|r| r.total == 8 && r.col_end > r.col_start)
+    );
+
+    // 2-line draft expands composer by 1 row -> 3 rows total
+    engine
+        .editor
+        .set_text_and_cursor_char("第一行\n第二行".to_owned(), 7);
+    engine.resize_and_render(108, 30, &ctx);
+    assert_eq!(engine.editor_rect().height, 3);
+    assert_eq!(engine.editor_inner_rect().height, 2);
+}
+
+#[test]
+fn running_process_group_defaults_collapsed_survives_custom_leaf_and_tool_row_clicks_expand_details()
+ {
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let mut engine = TuiEngine::new(110, 34);
+
+    // 1. Live turn with tool #1 running -> process group defaults to collapsed (single stable row)
+    let mut session = SessionViewSnapshot {
+        id: "s-tool-fold".to_owned(),
+        cwd: Some(r"E:\cst-pilot".to_owned()),
+        revision: 1,
+        event_cursor: None,
+        leaf_id: Some("custom-exec-start-1".to_owned()),
+        running: true,
+        compacting: false,
+        messages: Arc::new(vec![]),
+        entries: Arc::new(vec![
+            json!({
+                "id": "u-1",
+                "message": {"role": "user", "content": "检查整机状态", "timestamp": 1000}
+            }),
+            json!({
+                "id": "a-1",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {"type": "toolCall", "id": "tc-1", "name": "sys", "arguments": {"scope": "overview"}}
+                    ],
+                    "timestamp": 1100
+                }
+            }),
+        ]),
+        context_usage: None,
+        usage: None,
+        queue: None,
+        ui: None,
+        bitlocker: None,
+        streaming_assistant: None,
+        active_tools: Arc::new(BTreeMap::from([(
+            "tc-1".to_owned(),
+            json!({"type": "tool_execution_start", "toolCallId": "tc-1"}),
+        )])),
+        active_turn_started_ms: Some(1_000),
+        estimated_bytes: 0,
+    };
+
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-tool-fold"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    engine.resize_and_render(110, 34, &ctx);
+    let collapsed_lines_count = engine.conv_total_lines();
+    let screen1 = buffer_to_text(&engine);
+    assert!(
+        screen1.contains("> ") && screen1.contains("正在调用 1 个工具"),
+        "running process group must default to collapsed:\n{screen1}"
+    );
+    assert!(
+        !screen1.contains("sys(scope"),
+        "collapsed running process group must hide tool rows:\n{screen1}"
+    );
+
+    // 2. Tool #1 completes and hidden custom entry advances `leaf_id` -> collapsed height stays identical
+    session.revision = 2;
+    session.leaf_id = Some("custom-exec-end-1".to_owned());
+    session.active_tools = Arc::new(BTreeMap::new());
+    Arc::make_mut(&mut session.entries).push(json!({
+        "id": "tr-1",
+        "message": {
+            "role": "toolResult",
+            "toolCallId": "tc-1",
+            "toolName": "sys",
+            "isError": false,
+            "content": [{"type": "text", "text": "overview ok"}],
+            "details": {
+                "scope": "overview",
+                "elapsedMs": 200,
+                "os": {"caption": "Windows 11 Pro", "version": "26100"},
+                "cpu": {"name": "AMD Ryzen 9", "loadPercent": 28.0, "logicalCores": 16}
+            }
+        }
+    }));
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-tool-fold"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    engine.resize_and_render(110, 34, &ctx);
+    assert_eq!(
+        engine.conv_total_lines(),
+        collapsed_lines_count,
+        "collapsed process group height must remain constant across tool completion"
+    );
+    let screen2 = buffer_to_text(&engine);
+    assert!(
+        screen2.contains("已完成 1 次工具调用 · 分析中"),
+        "between consecutive tools while turn is live, header stays active without flickering to done:\n{screen2}"
+    );
+
+    // 3. User manually clicks process group header to expand -> stays expanded even when tool #2 & custom leaf_id arrive
+    let proc_hit = engine
+        .hit_regions()
+        .iter()
+        .find(
+            |h| matches!(&h.action, cst_tui::HitAction::ToggleFold(id) if id.starts_with("proc-")),
+        )
+        .expect("process header must be clickable")
+        .rect;
+    let _ = engine.mouse_down(proc_hit.x + 2, proc_hit.y);
+    let _ = engine.release_mouse(Some((proc_hit.x + 2, proc_hit.y)));
+    engine.resize_and_render(110, 34, &ctx);
+    let screen_expanded = buffer_to_text(&engine);
+    assert!(
+        screen_expanded.contains("sys(scope: \"overview\")") && screen_expanded.contains("[展开]"),
+        "expanded process group must render tool row with expand cue:\n{screen_expanded}"
+    );
+
+    // Click on the far right of the tool's summary row (`└ Done · ...`) to expand its return details
+    let tool_hits: Vec<_> = engine
+        .hit_regions()
+        .iter()
+        .filter(|h| matches!(&h.action, cst_tui::HitAction::ToggleFold(id) if id == "tool-tc-1"))
+        .collect();
+    assert!(
+        tool_hits.len() >= 2,
+        "both tool signature row and summary row must be clickable"
+    );
+    let summary_row_hit = tool_hits[1].rect;
+    let click_x = summary_row_hit.x + summary_row_hit.width.saturating_sub(3);
+    let _ = engine.mouse_down(click_x, summary_row_hit.y);
+    let _ = engine.release_mouse(Some((click_x, summary_row_hit.y)));
+    engine.resize_and_render(110, 34, &ctx);
+    let tool_expanded = buffer_to_text(&engine);
+    assert!(
+        tool_expanded.contains("[收起]") && tool_expanded.contains("Windows 11 Pro"),
+        "clicking tool summary row must expand tool return details:\n{tool_expanded}"
+    );
+
+    // 4. Tool #2 starts with a brand new custom `leaf_id` not in `entries` -> neither process fold nor tool #1 detail may reset!
+    session.revision = 3;
+    session.leaf_id = Some("custom-exec-start-2".to_owned());
+    Arc::make_mut(&mut session.entries).push(json!({
+        "id": "a-2",
+        "message": {
+            "role": "assistant",
+            "content": [
+                {"type": "toolCall", "id": "tc-2", "name": "disk", "arguments": {"scope": "space"}}
+            ],
+            "timestamp": 1400
+        }
+    }));
+    session.active_tools = Arc::new(BTreeMap::from([(
+        "tc-2".to_owned(),
+        json!({"type": "tool_execution_start", "toolCallId": "tc-2"}),
+    )]));
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-tool-fold"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    engine.resize_and_render(110, 34, &ctx);
+    let screen_after_tool2 = buffer_to_text(&engine);
+    assert!(
+        screen_after_tool2.contains("Windows 11 Pro")
+            && screen_after_tool2.contains("disk(scope: \"space\")"),
+        "custom leaf_id change must NOT reset expanded process group or expanded tool detail:\n{screen_after_tool2}"
+    );
+
+    // 5. Turn completes (`running = false`) -> user's manual expansion stays open cleanly
+    session.revision = 4;
+    session.running = false;
+    session.active_tools = Arc::new(BTreeMap::new());
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-tool-fold"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    engine.resize_and_render(110, 34, &ctx);
+    let screen_done = buffer_to_text(&engine);
+    assert!(
+        screen_done.contains("v ")
+            && screen_done.contains("已完成 2 次工具调用")
+            && screen_done.contains("Windows 11 Pro"),
+        "manually expanded process group and tool detail must stay open after turn completion:\n{screen_done}"
+    );
+}
+
+#[test]
+fn u01_slash_completion_enter_executes_once_while_tab_completes() {
+    let mut engine = TuiEngine::new(100, 30);
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+
+    for ch in "/help".chars() {
+        engine.handle_key(TuiKey::Char(ch), &snap, None, None, false, 16);
+    }
+    assert!(
+        matches!(engine.popup, Some(TuiPopup::SlashCompletion { .. })),
+        "typing /help opens slash completion"
+    );
+    let ctx = make_render_ctx(&snap, None, None, &draft, &[], ResolvedTuiTheme::Dark);
+    engine.resize_and_render(100, 30, &ctx);
+
+    // Tab completes text with trailing space without executing.
+    engine.handle_key(TuiKey::Tab, &snap, None, None, false, 16);
+    assert!(engine.popup.is_none());
+    assert_eq!(engine.editor.text(), "/help ");
+
+    // Typing `/help` and pressing Enter executes `/help` directly in one keypress.
+    engine.editor.clear();
+    for ch in "/help".chars() {
+        engine.handle_key(TuiKey::Char(ch), &snap, None, None, false, 16);
+    }
+    engine.resize_and_render(100, 30, &ctx);
+    engine.handle_key(TuiKey::Enter, &snap, None, None, false, 16);
+    assert!(engine.popup.is_none());
+    assert!(engine.editor.text().is_empty());
+
+    engine.resize_and_render(100, 30, &ctx);
+    let screen = buffer_to_text(&engine);
+    assert!(
+        screen.contains("内置终端命令与快捷键") && screen.contains("/font [12..24"),
+        "single Enter on /help must render help notice with updated 12..24 range:\n{screen}"
+    );
+}
+
+#[test]
+fn u02_u11_tool_fields_show_group_titles_and_drag_select_does_not_toggle_fold() {
+    let mut engine = TuiEngine::new(110, 34);
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let mut session = SessionViewSnapshot::from_http_payload(
+        json!({
+            "id": "s-u02",
+            "entries": [
+                {
+                    "id": "u-1",
+                    "type": "message",
+                    "message": { "role": "user", "content": [{ "type": "text", "text": "检查磁盘" }] }
+                },
+                {
+                    "id": "a-1",
+                    "type": "message",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{
+                            "type": "toolCall",
+                            "id": "tc-disk",
+                            "name": "disk",
+                            "arguments": { "scope": "space" }
+                        }]
+                    }
+                },
+                {
+                    "id": "tr-1",
+                    "type": "message",
+                    "message": {
+                        "role": "toolResult",
+                        "toolCallId": "tc-disk",
+                        "toolName": "disk",
+                        "content": [{
+                            "type": "text",
+                            "text": json!({
+                                "volumes": [
+                                    { "drive": "C:", "totalGB": 299.1, "freeGB": 40.0, "usedPct": 86.6 },
+                                    { "drive": "D:", "totalGB": 512.0, "freeGB": 210.5, "usedPct": 58.9 }
+                                ]
+                            }).to_string()
+                        }]
+                    }
+                }
+            ]
+        }),
+        1,
+    )
+    .expect("session payload");
+
+    let ctx = make_render_ctx(&snap, Some(&session), Some("s-u02"), &draft, &[], ResolvedTuiTheme::Dark);
+    engine.resize_and_render(110, 34, &ctx);
+
+    // Click process header (mouse_down + release_mouse at same cell) to expand group.
+    let screen0 = buffer_to_text(&engine);
+    let proc_row = screen0
+        .lines()
+        .position(|l| l.contains("已完成 1 次工具调用"))
+        .expect("process group header") as u16;
+    engine.mouse_down(4, proc_row);
+    engine.release_mouse(Some((4, proc_row)));
+    engine.resize_and_render(110, 34, &ctx);
+
+    let screen1 = buffer_to_text(&engine);
+    let tool_row = screen1
+        .lines()
+        .position(|l| l.contains("disk(scope: \"space\")"))
+        .expect("tool signature row") as u16;
+
+    // U11: dragging across tool signature row selects text WITHOUT toggling fold!
+    engine.mouse_down(4, tool_row);
+    engine.mouse_move(20, tool_row);
+    engine.release_mouse(Some((20, tool_row)));
+    assert!(
+        engine.selection.as_ref().is_some_and(|s| !s.is_empty()),
+        "dragging across tool signature must produce a non-empty selection"
+    );
+    engine.resize_and_render(110, 34, &ctx);
+    let screen_after_drag = buffer_to_text(&engine);
+    assert!(
+        !screen_after_drag.contains("512.0 GB"),
+        "dragging across tool signature must NOT expand tool details"
+    );
+
+    // Clicking tool signature without drag expands details with volume titles (`C:`, `D:`).
+    engine.mouse_down(6, tool_row);
+    engine.release_mouse(Some((6, tool_row)));
+    session.revision = 2;
+    let ctx2 = make_render_ctx(&snap, Some(&session), Some("s-u02"), &draft, &[], ResolvedTuiTheme::Dark);
+    engine.resize_and_render(110, 34, &ctx2);
+    let screen_expanded = buffer_to_text(&engine);
+    assert!(
+        screen_expanded.contains("C:") && screen_expanded.contains("D:"),
+        "expanded disk(space) must render per-volume group titles:\n{screen_expanded}"
+    );
+}
+
+#[test]
+fn u03_u04_u09_popup_outside_click_dismisses_and_marks_active_model_and_thinking() {
+    let mut engine = TuiEngine::new(100, 30);
+    let mut snap = ClientSnapshot::default();
+    let m1: cst_client::ModelChoiceDto = serde_json::from_value(json!({
+        "provider": "deepseek",
+        "id": "deepseek-chat",
+        "name": "DeepSeek Chat",
+        "credentialReady": true,
+        "thinkingLevel": "high",
+        "thinkingLevels": ["off", "medium", "high"],
+        "reasoning": true
+    }))
+    .expect("m1");
+    let m2: cst_client::ModelChoiceDto = serde_json::from_value(json!({
+        "provider": "deepseek",
+        "id": "deepseek-flash",
+        "name": "DeepSeek Flash",
+        "credentialReady": true,
+        "thinkingLevel": "high",
+        "thinkingLevels": ["off", "medium", "high"],
+        "reasoning": true
+    }))
+    .expect("m2");
+    snap.models = Some(Arc::new(cst_client::ModelsSnapshot {
+        models: vec![m1.clone(), m2.clone()],
+        catalog: vec![m1.clone(), m2.clone()],
+        // Stale session `selected` is m1, while global `default_model` is m2!
+        selected: Some(m1),
+        default_model: Some(m2),
+        thinking_levels: vec!["off".into(), "medium".into(), "high".into()],
+        ..Default::default()
+    }));
+    let draft = ComposerDraft::default();
+
+    // Home (active_session_id = None) must display default_model (`deepseek-flash`), NOT stale `selected` (`deepseek-chat`)!
+    let ctx = make_render_ctx(&snap, None, None, &draft, &[], ResolvedTuiTheme::Dark);
+    engine.resize_and_render(100, 30, &ctx);
+    let home_screen = buffer_to_text(&engine);
+    assert!(
+        home_screen.contains("deepseek/deepseek-flash"),
+        "Home TUI must prefer default_model over stale selected:\n{home_screen}"
+    );
+    assert!(
+        home_screen.contains("输入问题，或输入 / 调用命令"),
+        "Empty session placeholder must say 输入问题:\n{home_screen}"
+    );
+
+    // Open `/model` -> pre-selects index 1 (`deepseek-flash`) and shows `[当前]`
+    for ch in "/model".chars() {
+        engine.handle_key(TuiKey::Char(ch), &snap, None, None, false, 16);
+    }
+    engine.handle_key(TuiKey::Enter, &snap, None, None, false, 16);
+    match &engine.popup {
+        Some(TuiPopup::SelectModel { selected, .. }) => assert_eq!(*selected, 1),
+        other => panic!("expected SelectModel popup, got {other:?}"),
+    }
+    engine.resize_and_render(100, 30, &ctx);
+    let model_screen = buffer_to_text(&engine);
+    assert!(
+        model_screen.contains("deepseek/deepseek-flash [当前]"),
+        "/model popup must mark active model with [当前]:\n{model_screen}"
+    );
+
+    // U04: clicking outside the popup closes it
+    engine.mouse_down(5, 1);
+    assert!(
+        engine.popup.is_none(),
+        "clicking outside modal popup must close it"
+    );
+
+    // Open `/thinking` -> pre-selects `high` (index 2) and shows `[当前]`
+    for ch in "/thinking".chars() {
+        engine.handle_key(TuiKey::Char(ch), &snap, None, None, false, 16);
+    }
+    engine.handle_key(TuiKey::Enter, &snap, None, None, false, 16);
+    match &engine.popup {
+        Some(TuiPopup::SelectThinking { selected, .. }) => assert_eq!(*selected, 2),
+        other => panic!("expected SelectThinking popup, got {other:?}"),
+    }
+    engine.resize_and_render(100, 30, &ctx);
+    let think_screen = buffer_to_text(&engine);
+    assert!(
+        think_screen.contains("● high  [当前]"),
+        "/thinking popup must mark current thinking level:\n{think_screen}"
+    );
+}
+
+#[test]
+fn u05_u06_suspend_preserves_scroll_and_resize_clears_selection() {
+    let mut engine = TuiEngine::new(90, 24);
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let mut entries = Vec::new();
+    for i in 0..25 {
+        entries.push(json!({
+            "id": format!("m-{i}"),
+            "type": "message",
+            "message": { "role": "assistant", "content": [{ "type": "text", "text": format!("段落内容行号 {i}：用于验证滚动位置保留与选区清理。") }] }
+        }));
+    }
+    let session = SessionViewSnapshot::from_http_payload(
+        json!({ "id": "s-u05", "entries": entries }),
+        1,
+    )
+    .expect("s-u05");
+    let ctx = make_render_ctx(&snap, Some(&session), Some("s-u05"), &draft, &[], ResolvedTuiTheme::Dark);
+    engine.resize_and_render(90, 24, &ctx);
+    engine.scroll_lines(-15);
+    assert!(matches!(engine.scroll_mode, cst_tui::TuiScrollMode::Pinned(_)));
+
+    // Render scrolled-up pill (`回到底部`)
+    engine.resize_and_render(90, 24, &ctx);
+    let scrolled_screen = buffer_to_text(&engine);
+    assert!(
+        scrolled_screen.contains("回到底部"),
+        "scrolled-up TUI must show scroll-to-bottom hint:\n{scrolled_screen}"
+    );
+
+    // Drag selection then suspend_surface -> clears selection, preserves Pinned scroll!
+    engine.mouse_down(4, 3);
+    engine.mouse_move(16, 3);
+    engine.release_mouse(Some((16, 3)));
+    assert!(engine.selection.is_some());
+
+    engine.suspend_surface();
+    assert!(engine.selection.is_none());
+    assert!(
+        matches!(engine.scroll_mode, cst_tui::TuiScrollMode::Pinned(_)),
+        "suspend_surface must preserve scroll_mode across view switches"
+    );
+
+    // U06: resize clears drag selection
+    engine.resize_and_render(90, 24, &ctx);
+    engine.mouse_down(4, 3);
+    engine.mouse_move(16, 3);
+    engine.release_mouse(Some((16, 3)));
+    assert!(engine.selection.is_some());
+    engine.resize_and_render(76, 24, &ctx);
+    assert!(
+        engine.selection.is_none(),
+        "grid width change must clear stale drag selection"
+    );
+}
+
+#[test]
+fn u07_u08_u10_u13_kinsoku_words_ctrl_editing_status_bar_and_font_24() {
+    // U07: English identifier before closing `)` or `、` is moved whole, never split into `pro` / `c)`
+    let palette = TuiPalette::dark();
+    let lines = render_markdown_lines("执行命令检查系统状态 sys(proc) 以及目录 (HKLM) 和进程 GameViewer、结束。", 28, palette);
+    let joined: Vec<String> = lines
+        .iter()
+        .map(|l| l.line.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+        .collect();
+    for line in &joined {
+        assert!(!line.ends_with("pro") && !line.starts_with("c)"), "must not split sys(proc): {joined:?}");
+        assert!(!line.ends_with("HKL") && !line.starts_with("M)"), "must not split (HKLM): {joined:?}");
+        assert!(!line.ends_with("GameViewe") && !line.starts_with("r、"), "must not split GameViewer、: {joined:?}");
+    }
+
+    // U08: Ctrl+A, Ctrl+Backspace, Ctrl+Left/Right, and single-line Up moves home instead of scrolling
+    let mut engine = TuiEngine::new(90, 24);
+    let snap = ClientSnapshot::default();
+    engine.editor.insert_str("hello world rust");
+    engine.handle_key(TuiKey::CtrlLeft, &snap, None, None, false, 16);
+    assert_eq!(engine.editor.cursor_byte(), "hello world ".len());
+    engine.handle_key(TuiKey::CtrlBackspace, &snap, None, None, false, 16);
+    assert_eq!(engine.editor.text(), "hello rust");
+    engine.handle_key(TuiKey::Up, &snap, None, None, false, 16);
+    assert_eq!(engine.editor.cursor_byte(), 0);
+    engine.handle_key(TuiKey::CtrlA, &snap, None, None, false, 16);
+    assert!(engine.editor.is_all_selected());
+    engine.handle_key(TuiKey::Backspace, &snap, None, None, false, 16);
+    assert!(engine.editor.text().is_empty());
+
+    // U10: Status bar row 2 keeps token/cache metrics at 76 cols (20px font width) when space permits
+    let status_lines = render_status_bar(
+        76,
+        &StatusBarData {
+            cwd: "E:\\kit".into(),
+            model_provider: "deepseek".into(),
+            model_id: "deepseek-flash".into(),
+            thinking_level: "high".into(),
+            input_tokens: Some(12_300),
+            output_tokens: Some(450),
+            cache_hit_rate: Some(0.82),
+            ..Default::default()
+        },
+        palette,
+    );
+    let row2: String = status_lines[1].spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(
+        row2.contains("↑12.3k") && row2.contains("82%"),
+        "row 2 at 76 cols must keep token & cache metrics:\n{row2}"
+    );
+
+    // U13: `/font 24` parses as valid font size
+    assert!(matches!(
+        parse_slash_command("/font 24"),
+        Some(cst_tui::ParsedSlashCommand::Font(cst_tui::FontCommandArg::Set(24)))
+    ));
 }

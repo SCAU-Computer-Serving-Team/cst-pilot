@@ -438,6 +438,19 @@ impl CredentialStore for FileAuthStorage {
         credentials.remove(provider_id).map(inspect_credential)
     }
 
+    fn inspect_all(&self, provider_ids: &[&str]) -> BTreeMap<String, CredentialInspection> {
+        let Ok((_, mut credentials)) = self.load_raw_unlocked() else {
+            return BTreeMap::new();
+        };
+        let mut out = BTreeMap::new();
+        for &provider_id in provider_ids {
+            if let Some(cred) = credentials.remove(provider_id) {
+                out.insert(provider_id.to_owned(), inspect_credential(cred));
+            }
+        }
+        out
+    }
+
     fn read<'a>(
         &'a self,
         provider_id: &'a str,
@@ -616,6 +629,19 @@ impl CredentialStore for ReadOnlyAuthStorage {
             .ok()?
             .remove(provider_id)
             .map(inspect_credential)
+    }
+
+    fn inspect_all(&self, provider_ids: &[&str]) -> BTreeMap<String, CredentialInspection> {
+        let Ok(mut creds) = self.load_map() else {
+            return BTreeMap::new();
+        };
+        let mut out = BTreeMap::new();
+        for &provider_id in provider_ids {
+            if let Some(cred) = creds.remove(provider_id) {
+                out.insert(provider_id.to_owned(), inspect_credential(cred));
+            }
+        }
+        out
     }
 
     fn read<'a>(
@@ -839,7 +865,7 @@ impl RuntimeCredentials {
         }
     }
 
-    pub(crate) fn generation(&self) -> u64 {
+    pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
     }
 
@@ -901,6 +927,34 @@ impl CredentialStore for RuntimeCredentials {
             });
         }
         self.store.inspect(provider_id)
+    }
+
+    fn inspect_all(&self, provider_ids: &[&str]) -> BTreeMap<String, CredentialInspection> {
+        let mut base = self.store.inspect_all(provider_ids);
+        let overrides = self.overrides.read().expect("overrides lock");
+        if overrides.is_empty() {
+            return base;
+        }
+        for &provider_id in provider_ids {
+            if let Some(key) = overrides.get(provider_id) {
+                let configured = !key.is_empty();
+                let base_env = base.remove(provider_id).and_then(|s| match s.credential {
+                    Credential::ApiKey(api) => api.env,
+                    Credential::OAuth(_) => None,
+                });
+                base.insert(
+                    provider_id.to_owned(),
+                    CredentialInspection {
+                        credential: Credential::ApiKey(ApiKeyCredential {
+                            key: Some(key.clone()),
+                            env: base_env,
+                        }),
+                        configured,
+                    },
+                );
+            }
+        }
+        base
     }
 
     fn read<'a>(

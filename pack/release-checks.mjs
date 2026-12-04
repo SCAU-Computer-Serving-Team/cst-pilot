@@ -83,8 +83,8 @@ export const REQUIRED_RELEASE_FILES = [
   'pwsh/LICENSE.txt',
   'assets/fonts/SourceHanSansCN-VF.otf',
   'assets/fonts/LICENSE.txt',
-  'assets/fonts/JetBrainsMono-Regular.ttf',
-  'assets/fonts/JetBrainsMono-Medium.ttf',
+  'assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf',
+  'assets/fonts/JetBrainsMonoNLNerdFontMono-Medium.ttf',
   'assets/fonts/JetBrainsMono-OFL.txt',
   `${WEB_STATIC}/index.html`,
   'agent/home/packages/pi-open-tui/LICENSE',
@@ -135,8 +135,8 @@ export function checkReleaseContent(root, files) {
     if (!present.has(rel)) throw new Error(`发行包缺少必需文件: ${rel}`);
   }
   assertParseableSfntFont(root, 'assets/fonts/SourceHanSansCN-VF.otf', '4f54544f');
-  assertParseableSfntFont(root, 'assets/fonts/JetBrainsMono-Regular.ttf', '00010000');
-  assertParseableSfntFont(root, 'assets/fonts/JetBrainsMono-Medium.ttf', '00010000');
+  assertParseableSfntFont(root, 'assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf', '00010000');
+  assertParseableSfntFont(root, 'assets/fonts/JetBrainsMonoNLNerdFontMono-Medium.ttf', '00010000');
   const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
   const assertRefs = (rel, refs) => {
     for (const ref of refs) {

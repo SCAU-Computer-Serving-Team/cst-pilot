@@ -7,7 +7,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use bytes::Bytes;
-use cst_kit::bitlocker::credentials::redact;
+use cst_kit::bitlocker::credentials::{redact, redact_in_place};
 use http_body::{Body, Frame};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -47,6 +47,31 @@ pub fn browser_json_value(value: &Value) -> Value {
                 }
             }
             Value::Object(out)
+        }
+    }
+}
+
+/// Mutates a JSON value in place to strip streaming deltas, mask explicit `recoveryPassword`
+/// keys, and redact any 48-digit BitLocker recovery password patterns without deep-cloning.
+pub fn sanitize_browser_json_in_place(value: &mut Value) {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        Value::String(s) => redact_in_place(s),
+        Value::Array(items) => {
+            for item in items {
+                sanitize_browser_json_in_place(item);
+            }
+        }
+        Value::Object(map) => {
+            map.remove("assistantMessageEvent");
+            map.remove("assistant_message_event");
+            for (k, v) in map.iter_mut() {
+                if (k == "recoveryPassword" || k == "recovery_password") && !v.is_null() {
+                    *v = Value::String(HIDDEN_PASSWORD_TEXT.to_owned());
+                } else {
+                    sanitize_browser_json_in_place(v);
+                }
+            }
         }
     }
 }

@@ -1500,3 +1500,244 @@ async fn post_compaction_agent_end_and_usage_changed_refresh_context_usage_and_c
 
     handle.stop();
 }
+
+#[tokio::test]
+async fn slow_account_does_not_block_local_globals_and_background_preload_is_serial() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let release_account = Arc::new(tokio::sync::Notify::new());
+    let release_account_bg = Arc::clone(&release_account);
+    let account_started = Arc::new(tokio::sync::Notify::new());
+    let account_started_bg = Arc::clone(&account_started);
+    let active_preloads = Arc::new(AtomicUsize::new(0));
+    let active_preloads_bg = Arc::clone(&active_preloads);
+    let max_concurrent_preloads = Arc::new(AtomicUsize::new(0));
+    let max_concurrent_preloads_bg = Arc::clone(&max_concurrent_preloads);
+    let preloaded_ids = Arc::new(Mutex::new(Vec::<String>::new()));
+    let preloaded_ids_bg = Arc::clone(&preloaded_ids);
+    let state_hits = Arc::new(AtomicUsize::new(0));
+    let state_hits_bg = Arc::clone(&state_hits);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let release_account = Arc::clone(&release_account_bg);
+            let account_started = Arc::clone(&account_started_bg);
+            let active_preloads = Arc::clone(&active_preloads_bg);
+            let max_concurrent_preloads = Arc::clone(&max_concurrent_preloads_bg);
+            let preloaded_ids = Arc::clone(&preloaded_ids_bg);
+            let state_hits = Arc::clone(&state_hits_bg);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let mut parts = req.lines().next().unwrap_or("").split_whitespace();
+                let method = parts.next().unwrap_or("GET");
+                let path = parts.next().unwrap_or("/");
+
+                if method == "GET"
+                    && (path.starts_with("/api/app/events")
+                        || path.starts_with("/api/events/stream"))
+                {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: keep-alive\r\n\r\n: ok\n\n")
+                        .await;
+                    if path.starts_with("/api/events/stream") {
+                        let _ = stream
+                            .write_all(b"id: global:g0:1\nevent: state\ndata: {\"type\":\"stream_ready\",\"subscribedSessions\":[]}\n\n")
+                            .await;
+                    }
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    return;
+                }
+
+                if method == "GET" && path.starts_with("/api/account") {
+                    account_started.notify_waiters();
+                    release_account.notified().await;
+                    let body = serde_json::to_vec(&json!({
+                        "providerId": "cstoa",
+                        "signedIn": true,
+                        "profile": { "name": "慢速测试账号" }
+                    }))
+                    .unwrap();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                    return;
+                }
+
+                if method == "GET"
+                    && let Some(sid) = path.strip_prefix("/api/sessions/")
+                {
+                    let sid = sid.split('?').next().unwrap_or(sid).to_owned();
+                    let cur = active_preloads.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_concurrent_preloads.fetch_max(cur, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(12)).await;
+                    preloaded_ids.lock().unwrap().push(sid.clone());
+                    active_preloads.fetch_sub(1, Ordering::SeqCst);
+                    let body = serde_json::to_vec(&json!({
+                        "session": {
+                            "id": sid,
+                            "title": "Preloaded",
+                            "running": false,
+                            "messages": [],
+                            "eventCursor": "ep1:1"
+                        }
+                    }))
+                    .unwrap();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                    return;
+                }
+
+                let body_val = match (method, path) {
+                    ("GET", "/api/state") => {
+                        state_hits.fetch_add(1, Ordering::SeqCst);
+                        json!({
+                            "version": "v0.1.0",
+                            "channelMode": "app_active",
+                            "commands": ["/new"],
+                            "sessions": [
+                                { "id": "s1", "title": "S1", "running": false },
+                                { "id": "s2", "title": "S2", "running": false },
+                                { "id": "s3", "title": "S3", "running": false },
+                                { "id": "s4", "title": "S4", "running": false },
+                                { "id": "s5", "title": "S5", "running": false },
+                                { "id": "s6", "title": "S6", "running": false },
+                                { "id": "s7", "title": "S7", "running": false },
+                                { "id": "s8", "title": "S8", "running": false },
+                                { "id": "s9", "title": "S9", "running": false },
+                                { "id": "s10", "title": "S10", "running": false },
+                                { "id": "s11", "title": "S11", "running": false },
+                                { "id": "s12", "title": "S12", "running": false }
+                            ]
+                        })
+                    }
+                    ("GET", p) if p.starts_with("/api/models") => json!({
+                        "models": [{ "id": "m1", "provider": "cstoa", "name": "M1", "providerName": "CSTOA", "credentialReady": true }],
+                        "available": [],
+                        "thinkingLevels": ["off"]
+                    }),
+                    ("GET", "/api/auth") => json!({ "providers": [] }),
+                    ("GET", "/api/app/settings") => {
+                        json!({ "theme": "light", "sidebarCollapsed": false })
+                    }
+                    ("GET", "/api/app/tui-settings") => json!({ "theme": "dark", "fontSize": 14 }),
+                    ("GET", "/api/app/update/status") => json!({ "status": { "phase": "idle" } }),
+                    ("PUT", p) if p.starts_with("/api/events/subscriptions") => {
+                        json!({ "subscribedSessions": [] })
+                    }
+                    _ => json!({}),
+                };
+                let body = serde_json::to_vec(&body_val).unwrap();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+
+    let endpoint = VerifiedServerEndpoint {
+        kit_root: std::env::temp_dir(),
+        pid: std::process::id(),
+        process_created: ProcessIdentity::current().unwrap().created,
+        port,
+        version: "v0.1.0".into(),
+        http: AppHttpClient::new(port, "test-token").unwrap(),
+        spawned_by_client: false,
+    };
+    let handle =
+        CstClient::from_verified_endpoint(&tokio::runtime::Handle::current(), endpoint, None)
+            .unwrap();
+
+    // 1. Even while `/api/account` is still blocked, sessions + models + auth publish immediately!
+    tokio::time::timeout(Duration::from_secs(2), account_started.notified())
+        .await
+        .expect("account fetch should start");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        let snap = handle.snapshot();
+        if snap.sessions.len() == 12 && snap.models.is_some() && snap.auth_providers.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let snap = handle.snapshot();
+    assert_eq!(
+        snap.sessions.len(),
+        12,
+        "local sessions must not wait for /api/account"
+    );
+    assert!(
+        snap.models.is_some(),
+        "local models must not wait for /api/account"
+    );
+    assert!(
+        snap.account.is_none(),
+        "account is still intentionally blocked"
+    );
+
+    // 2. Background preload warms the top 10 sessions serially (concurrency <= 1).
+    let preload_deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+    while tokio::time::Instant::now() < preload_deadline && preloaded_ids.lock().unwrap().len() < 10
+    {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert_eq!(
+        max_concurrent_preloads.load(Ordering::SeqCst),
+        1,
+        "background preloads must execute serially without spawning a concurrent storm"
+    );
+    let expected_preloads: Vec<String> = (1..=10).map(|i| format!("s{i}")).collect();
+    assert_eq!(
+        preloaded_ids.lock().unwrap().clone(),
+        expected_preloads,
+        "background preload should warm the top 10 most recent sessions serially"
+    );
+    assert_eq!(
+        state_hits.load(Ordering::SeqCst),
+        1,
+        "initial SSE Connected must not trigger a duplicate startup /api/state fetch"
+    );
+
+    // 3. Releasing `/api/account` populates `snapshot.account` asynchronously.
+    release_account.notify_waiters();
+    let acc_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < acc_deadline && handle.snapshot().account.is_none() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        handle.snapshot().account.as_ref().map(|a| a.signed_in),
+        Some(true)
+    );
+    assert_eq!(
+        handle
+            .snapshot()
+            .account
+            .as_ref()
+            .and_then(|a| a.profile.name.as_deref()),
+        Some("慢速测试账号")
+    );
+
+    handle.stop();
+}

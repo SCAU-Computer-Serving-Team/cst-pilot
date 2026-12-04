@@ -171,9 +171,8 @@ fn credential(value: Value) -> Result<Credential, String> {
         _ => Err("auth.json 凭据格式无效，原文件已保留。".into()),
     }
 }
-impl CredentialStore for KitCredentials {
-    fn inspect(&self, id: &str) -> Option<CredentialInspection> {
-        let value = self.0.read("auth.json").ok()??.get(id)?.clone();
+impl KitCredentials {
+    fn inspect_entry(&self, value: Value) -> Option<CredentialInspection> {
         let mut credential = credential(value).ok()?;
         let configured = match &mut credential {
             Credential::ApiKey(c) => match c.key.take() {
@@ -196,6 +195,31 @@ impl CredentialStore for KitCredentials {
             credential,
             configured,
         })
+    }
+}
+
+impl CredentialStore for KitCredentials {
+    fn inspect(&self, id: &str) -> Option<CredentialInspection> {
+        let value = self.0.read("auth.json").ok()??.get(id)?.clone();
+        self.inspect_entry(value)
+    }
+
+    fn inspect_all(
+        &self,
+        provider_ids: &[&str],
+    ) -> std::collections::BTreeMap<String, CredentialInspection> {
+        let mut out = std::collections::BTreeMap::new();
+        let Ok(Some(Value::Object(mut map))) = self.0.read("auth.json") else {
+            return out;
+        };
+        for &id in provider_ids {
+            if let Some(value) = map.remove(id)
+                && let Some(inspection) = self.inspect_entry(value)
+            {
+                out.insert(id.to_owned(), inspection);
+            }
+        }
+        out
     }
     fn read<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<Credential>, String>> {
         Box::pin(async move {

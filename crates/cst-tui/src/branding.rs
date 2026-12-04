@@ -15,11 +15,11 @@ pub const BRANDING_FREEZE_AT_SECS: f32 = 21.0;
 const LOOP_SECS: f32 = 12.0;
 
 const SWEEP_MARGIN: usize = 3;
-const SWEEP_PATCH: f32 = 38.0;
-const SWEEP_SPEED: f32 = 24.0;
-const SWEEP_DELAY: f32 = 0.2;
+const SWEEP_PATCH: f32 = 18.0;
+const SWEEP_SPEED: f32 = 96.0;
+const SWEEP_DELAY: f32 = 0.08;
 const SWEEP_SLANT: f32 = 0.55;
-const SWEEP_CUT: f32 = 38.0;
+const SWEEP_CUT: f32 = 18.0;
 
 const MIN_LEFT_WIDTH: usize = 28;
 const MIN_TIPS_WIDTH: usize = 16;
@@ -674,6 +674,43 @@ fn to_ratatui_line(runs: &[StyledRun], palette: TuiPalette) -> Line<'static> {
     Line::from(spans)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrandingArtRow {
+    pub index: u8,
+    pub total: u8,
+    pub col_start: u16,
+    pub col_end: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrandingArtSpan {
+    pub first_line_idx: usize,
+    pub line_count: usize,
+    pub col_start: u16,
+    pub col_end: u16,
+}
+
+/// Returns the line and column span of the ANSI-Shadow logo art band produced by
+/// [`render_branding_header`] at `width`, or `None` when falling back to plain text.
+pub fn branding_art_span(width: usize) -> Option<BrandingArtSpan> {
+    if width < 24 {
+        return None;
+    }
+    let inner_width = width.saturating_sub(2);
+    let (left_width, _, _) = header_column_widths(inner_width);
+    let short_w = build_shadow_art(PILOT_ART_TEXT)[0].chars().count();
+    if left_width < short_w + 2 * SWEEP_MARGIN {
+        return None;
+    }
+    // `out[0]` = top border, `out[1]` = top starfield, `out[2..10]` = 8 padded art rows (1 + 6 + 1).
+    Some(BrandingArtSpan {
+        first_line_idx: 2,
+        line_count: 8,
+        col_start: 1,
+        col_end: (1 + left_width).min(width.saturating_sub(1)) as u16,
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct BrandingHeaderInput<'a> {
     pub version: &'a str,
@@ -781,12 +818,12 @@ pub fn render_branding_header(
             (Vec::new(), 0, false)
         };
 
-    let fade_dur = 1.8_f32;
-    let fade_stagger = 0.1_f32;
+    let fade_dur = 0.45_f32;
+    let fade_stagger = 0.05_f32;
     let fade_start = if is_shadow_mode {
-        SWEEP_DELAY + (SWEEP_PATCH + SWEEP_CUT + padded_art_w as f32 + 2.0 + 6.0) / SWEEP_SPEED
+        SWEEP_DELAY + (SWEEP_PATCH + padded_art_w as f32) / SWEEP_SPEED
     } else {
-        0.6
+        0.25
     };
     let row_alpha = |delay: f32| -> f32 {
         match animated_time {
@@ -884,7 +921,7 @@ pub fn render_branding_header(
 
     let mut out = Vec::new();
     out.push(to_ratatui_line(
-        &border_line("╭", &title, "╮", width, border_c),
+        &border_line("┌", &title, "┐", width, border_c),
         palette,
     ));
 
@@ -912,7 +949,7 @@ pub fn render_branding_header(
     }
 
     out.push(to_ratatui_line(
-        &border_line("╰", &[], "╯", width, border_c),
+        &border_line("└", &[], "┘", width, border_c),
         palette,
     ));
     out

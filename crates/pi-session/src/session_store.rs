@@ -465,8 +465,9 @@ impl SessionStore for JsonlSessionStore {
         // 先校验首条非空记录是否为合法的 SessionHeader；若不是，严禁修复或改动原文件！
         let first_idx = non_blank_indices[0];
         let (fs_start, fs_end, _) = line_spans[first_idx];
-        let first_line = std::str::from_utf8(&raw_bytes[fs_start..fs_end]).ok();
-        let Some(FileEntry::Session(header)) = first_line.and_then(parse_session_entry_line) else {
+        let Some(FileEntry::Session(header)) =
+            serde_json::from_slice::<FileEntry>(&raw_bytes[fs_start..fs_end]).ok()
+        else {
             return Err(SessionStoreError::InvalidSessionFile(
                 self.path.display().to_string(),
             ));
@@ -477,16 +478,15 @@ impl SessionStore for JsonlSessionStore {
             ));
         }
 
-        let mut entries: Vec<FileEntry> = vec![FileEntry::Session(header)];
+        let mut entries: Vec<FileEntry> = Vec::with_capacity(non_blank_indices.len());
+        entries.push(FileEntry::Session(header));
         let mut skipped_intermediate = 0usize;
         let last_non_blank_idx = *non_blank_indices.last().expect("non_blank non-empty");
         let last_physical_idx = line_spans.len() - 1;
 
         for &idx in &non_blank_indices[1..] {
             let (s, e, has_newline) = line_spans[idx];
-            let parsed = std::str::from_utf8(&raw_bytes[s..e])
-                .ok()
-                .and_then(parse_session_entry_line);
+            let parsed = serde_json::from_slice::<FileEntry>(&raw_bytes[s..e]).ok();
             match parsed {
                 Some(entry) => {
                     entries.push(entry);

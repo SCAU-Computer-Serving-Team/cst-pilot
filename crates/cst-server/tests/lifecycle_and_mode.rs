@@ -519,7 +519,11 @@ fn cst_server_health_check_cli_validates_kit_fonts_and_version_without_taking_lo
     );
 
     // Corrupt a bundled font file -> `--health-check` must reject
-    fs::write(dir.join("app/fonts/JetBrainsMono-Regular.ttf"), b"bad-font").unwrap();
+    fs::write(
+        dir.join("app/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf"),
+        b"bad-font",
+    )
+    .unwrap();
     let bad_out = Command::new(exe)
         .arg("--health-check")
         .env("CST_PILOT_ROOT", &dir)

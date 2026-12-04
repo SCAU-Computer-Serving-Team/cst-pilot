@@ -380,6 +380,14 @@ async fn built_in_tui_switches_seamlessly_preserves_draft_and_reflows_same_frame
     })
     .unwrap();
 
+    let mut grid_before_zoom = (0u16, 0u16);
+    cx.update_window(win, |_, window, cx| {
+        window.render_frame(cx);
+        let tv = shell.read(cx).tui_view().read(cx);
+        grid_before_zoom = tv.grid_dimensions();
+    })
+    .unwrap();
+
     let marker = "实时增量测试";
     let backend_wait = backend.rt.handle().clone();
     let stream = backend.session_events.clone();
@@ -408,8 +416,18 @@ async fn built_in_tui_switches_seamlessly_preserves_draft_and_reflows_same_frame
     cx.update_window(win, |_, window, cx| {
         window.render_frame(cx);
         let tv = shell.read(cx).tui_view().read(cx);
-        assert!(tv.rendered_plain_lines().join("\n").contains(marker));
-        assert!(tv.rendered_plain_lines().join("\n").contains("19px"));
+        let rendered = tv.rendered_plain_lines().join("\n");
+        assert!(rendered.contains(marker));
+        assert!(
+            !rendered.contains("19px"),
+            "status bar must not render font size label"
+        );
+        assert!(
+            tv.grid_dimensions().0 < grid_before_zoom.0,
+            "19px font size must shrink rendered column count from {:?} -> {:?}",
+            grid_before_zoom,
+            tv.grid_dimensions()
+        );
     })
     .unwrap();
     cx.simulate_keystrokes(win, "alt-m escape");
@@ -433,6 +451,29 @@ async fn built_in_tui_switches_seamlessly_preserves_draft_and_reflows_same_frame
             .clone()),
         "/new "
     );
+
+    // Regression: mouse wheel `ScrollDelta::Lines` and touchpad `ScrollDelta::Pixels` in TUI
+    // must never invoke `window.request_animation_frame()` during event dispatch (GPUI panic guard).
+    cx.update_window(win, |_, window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                position: gpui::point(px(300.0), px(300.0)),
+                delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0)),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                position: gpui::point(px(300.0), px(300.0)),
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-18.0))),
+                ..Default::default()
+            }),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .unwrap();
 
     handle.stop();
     let _ = fs::remove_dir_all(&kit_root);

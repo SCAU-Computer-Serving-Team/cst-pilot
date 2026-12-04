@@ -10,6 +10,7 @@
 | [file-search-fff.md](file-search-fff.md) | `fffind` 与 `ffgrep` 文件检索 | 独立入参契约、`fffind` 全电脑 `$MFT + USN` 双模索引与 `ffgrep` 单文件流式扫描 | [ADR-018](../ADR.md#adr-018文件检索采用单次基线单句柄核验与无状态并行多编码引擎) / [ADR-025](../ADR.md#adr-025fffind-升级全电脑双模检索ffgrep-拆分独立契约并支持单文件流式扫描) | `2026-11-26` |
 | [system-diagnostics-native.md](system-diagnostics-native.md) | `sys`、`startup`、`driver`、`eventlog` | `NtQuerySystemInformation` 单次快照、Win32/SCM/SetupAPI 替代 WMI、`Toolhelp32` 与事件值渲染 | [ADR-023](../ADR.md#adr-023系统诊断改用原生-win32nt-接口与结构化事件渲染) | `2026-11-26` |
 | [tools-contract-web-runbook.md](tools-contract-web-runbook.md) | 全量工具契约、联网检索、`runbook` | 统一 `elapsedMs` 与 `read` JSON、Exa/DeepSeek 三工具联网检索、单工具 `runbook` 与一键导出 | [ADR-020](../ADR.md#adr-020全量工具注入-elapsedmsread-改-json-并统一错误与降级) / [ADR-021](../ADR.md#adr-021联网检索重设计为-exa-与-deepseek-双提供商三工具体系) / [ADR-022](../ADR.md#adr-022收敛为单工具-runbook双端卡片支持一键导出文本) | `2026-11-26` |
+| [startup-session-and-tui.md](startup-session-and-tui.md) | 桌面端启动、会话加载与 TUI 渲染 | 三轨并行启动与账号拆离、`inspect_all` 批量凭据与零克隆加载、10 会话串行让行预加载、TUI 默认折叠去闪烁与整行展开 | [10.tui.md](../rust/plan/10.tui.md) / [SPEC.md](../desktop/SPEC.md) | `2026-12-04` |
 
 ## 编写约定
 

@@ -1733,15 +1733,6 @@ impl ComposerView {
                             cx,
                         );
                     }
-                    QueueRowAction::Retry => {
-                        self.mutate_queue(
-                            sid.to_owned(),
-                            queue.version,
-                            QueueMutation::Retry(item.id.clone()),
-                            window,
-                            cx,
-                        );
-                    }
                     QueueRowAction::Edit => {
                         if self.queue_pending.is_none()
                             && self.draft_key == DraftKey::Session(sid.to_owned())
@@ -1973,11 +1964,19 @@ impl ComposerView {
         });
         let empty_models = cst_client::ModelsSnapshot::default();
         let models_ref = snap.models.as_deref().unwrap_or(&empty_models);
-        let base_model = models_ref
-            .selected
-            .as_ref()
-            .or(models_ref.default_model.as_ref())
-            .or_else(|| models_ref.models.first());
+        let base_model = if matches!(self.draft_key, DraftKey::NewSession) {
+            models_ref
+                .default_model
+                .as_ref()
+                .or(models_ref.selected.as_ref())
+                .or_else(|| models_ref.models.first())
+        } else {
+            models_ref
+                .selected
+                .as_ref()
+                .or(models_ref.default_model.as_ref())
+                .or_else(|| models_ref.models.first())
+        };
 
         let provider = draft_override
             .as_ref()
@@ -2367,7 +2366,6 @@ impl Render for ComposerView {
                 .filter(|(key, queue)| key == sid && queue.version == server_queue.version)
                 .map_or(&server_queue, |(_, projected)| projected);
             let q1 = (entity.clone(), sid.clone());
-            let q2 = (entity.clone(), sid.clone());
             let q3 = (entity.clone(), sid.clone());
             let q4 = (entity.clone(), sid.clone());
             let q_edit = (entity.clone(), sid.clone());
@@ -2418,17 +2416,6 @@ impl Render for ComposerView {
                                 q1.1.clone(),
                                 version,
                                 QueueMutation::Steer(id),
-                                w,
-                                cx,
-                            );
-                        });
-                    }),
-                    on_retry: Rc::new(move |id, version, w, cx| {
-                        q2.0.update(cx, |this, cx| {
-                            this.mutate_queue(
-                                q2.1.clone(),
-                                version,
-                                QueueMutation::Retry(id),
                                 w,
                                 cx,
                             );
