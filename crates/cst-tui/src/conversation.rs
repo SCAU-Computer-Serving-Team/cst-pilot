@@ -674,7 +674,7 @@ pub(crate) fn build_with_cache(
         }
     }
 
-    // 3. Optimistic SessionOutbox items (`Sending` / `PausedStorageFull` only; `ADR-041`)
+    // 3. Optimistic SessionOutbox items (`Sending` / `PausedStorageFull` / `Recovered`; `ADR-041`)
     for item in input.outbox_items {
         render_outbox_item(item, width, palette, input.spinner_frame, &mut lines);
     }

@@ -2631,7 +2631,7 @@ impl Render for ToolsTabView {
         };
         let load_status = self.load_error.clone().map(|error| {
             let id = "tools-settings-retry";
-            div()
+            apply_scale(div(), scale::CAPTION)
                 .flex()
                 .items_center()
                 .gap(space::SM)
@@ -2643,6 +2643,8 @@ impl Render for ToolsTabView {
                         .test_support()
                         .a11y_button(id, "重新读取工具设置")
                         .tab_index(0)
+                        .cursor_pointer()
+                        .text_color(palette.text_primary)
                         .on_click(cx.listener(|this, _, _, cx| this.reload_settings(cx)))
                         .child("重试"),
                 )

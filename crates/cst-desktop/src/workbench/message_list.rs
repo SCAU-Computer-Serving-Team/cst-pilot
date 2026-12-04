@@ -1626,7 +1626,11 @@ impl MessageListView {
             .child(bubble_row);
 
         if recovered {
-            outer = outer.child("已取回，待恢复");
+            outer = outer.child(
+                apply_scale(div(), scale::CAPTION)
+                    .text_color(palette.text_secondary)
+                    .child("已取回，待恢复"),
+            );
         }
         if needs_local_intervention {
             let sid_retry = session_id.to_owned();
