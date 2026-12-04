@@ -69,6 +69,8 @@ function makeTree() {
   };
   for (const rel of REQUIRED_RELEASE_FILES) write(rel, 'x');
   write('assets/fonts/SourceHanSansCN-VF.otf', makeMockSfnt('4f54544f'));
+  write('assets/fonts/JetBrainsMono-Regular.ttf', makeMockSfnt('00010000'));
+  write('assets/fonts/JetBrainsMono-Medium.ttf', makeMockSfnt('00010000'));
   write('assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf', makeMockSfnt('00010000'));
   write('assets/fonts/JetBrainsMonoNLNerdFontMono-Medium.ttf', makeMockSfnt('00010000'));
   write(
@@ -185,6 +187,8 @@ test('a referenced asset missing from the tree is rejected', () => {
 test('随包可变字体与桌面等宽字体缺失或损坏时拒绝打包', () => {
   for (const fontFile of [
     'assets/fonts/SourceHanSansCN-VF.otf',
+    'assets/fonts/JetBrainsMono-Regular.ttf',
+    'assets/fonts/JetBrainsMono-Medium.ttf',
     'assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf',
     'assets/fonts/JetBrainsMonoNLNerdFontMono-Medium.ttf',
   ]) {

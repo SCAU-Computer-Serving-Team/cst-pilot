@@ -432,10 +432,16 @@ impl SettingsView {
         self.tab_kbd_active = from_keyboard;
         self.tab_last_pointer = from_keyboard.then(|| window.mouse_position());
         self.tab_bar_focus.focus(window, cx);
-        if self.category == SettingsCategory::General {
-            self.sync_update_status(cx);
-        }
+        self.refresh_entered_category(cx);
         cx.notify();
+    }
+
+    fn refresh_entered_category(&self, cx: &mut Context<Self>) {
+        match self.category {
+            SettingsCategory::General => self.sync_update_status(cx),
+            SettingsCategory::Tools => self.tools_tab.update(cx, |tab, cx| tab.reload_settings(cx)),
+            _ => {}
+        }
     }
 
     fn sync_update_status(&self, cx: &mut Context<Self>) {
@@ -658,9 +664,7 @@ impl SettingsView {
         self.page_slide
             .start(if new_idx > old_idx { 1.0 } else { -1.0 }, cx);
         self.category = category;
-        if category == SettingsCategory::General {
-            self.sync_update_status(cx);
-        }
+        self.refresh_entered_category(cx);
         cx.notify();
     }
 

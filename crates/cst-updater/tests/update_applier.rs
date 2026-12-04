@@ -170,6 +170,14 @@ fn files() -> BTreeMap<String, Vec<u8>> {
         ),
         ("app/fonts/LICENSE.txt".into(), b"SIL OFL 1.1".to_vec()),
         (
+            "app/fonts/JetBrainsMono-Regular.ttf".into(),
+            mock_sfnt(&[0, 1, 0, 0]),
+        ),
+        (
+            "app/fonts/JetBrainsMono-Medium.ttf".into(),
+            mock_sfnt(&[0, 1, 0, 0]),
+        ),
+        (
             "app/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf".into(),
             mock_sfnt(&[0, 1, 0, 0]),
         ),

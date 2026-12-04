@@ -21,6 +21,9 @@ use crate::theme::{
     DesktopPalette, ResolvedTheme, apply_scale, height, motion, radius, scale, space, typography,
 };
 
+mod cjk_bold;
+use cjk_bold::CjkBold;
+
 pub type CodeCopiedCallback = Arc<dyn Fn(&mut App) + Send + Sync>;
 
 #[derive(Clone)]
@@ -552,211 +555,6 @@ pub fn highlight_code_block(
     out
 }
 
-/// Normalizes CommonMark-strict `**bold**` delimiters adjacent to CJK punctuation (e.g.
-/// `**优化建议：精简开机自启。**当前` or `当前**「重要」**`) by inserting U+200B inside the
-/// emphasis boundary outside fenced/inline code spans so `gpui-kit`'s CommonMark parser
-/// recognizes the emphasis identically to the built-in TUI renderer.
-fn normalize_cjk_bold_markers(src: &str) -> std::borrow::Cow<'_, str> {
-    if !src.contains("**") {
-        return std::borrow::Cow::Borrowed(src);
-    }
-    let mut out = String::with_capacity(src.len() + 16);
-    let mut changed = false;
-    let mut in_fence: Option<(char, usize)> = None;
-
-    for segment in src.split_inclusive('\n') {
-        let trimmed = segment.trim_start_matches([' ', '\t']);
-        if let Some((fence_ch, fence_len)) = in_fence {
-            out.push_str(segment);
-            let run = trimmed.chars().take_while(|&c| c == fence_ch).count();
-            if run >= fence_len && trimmed[run..].trim().is_empty() {
-                in_fence = None;
-            }
-            continue;
-        }
-        if let Some(first) = trimmed.chars().next()
-            && (first == '`' || first == '~')
-        {
-            let run = trimmed.chars().take_while(|&c| c == first).count();
-            if run >= 3 && (first == '~' || !trimmed[run..].contains('`')) {
-                in_fence = Some((first, run));
-                out.push_str(segment);
-                continue;
-            }
-        }
-        if !segment.contains("**") {
-            out.push_str(segment);
-            continue;
-        }
-        if normalize_cjk_bold_line(segment, &mut out) {
-            changed = true;
-        }
-    }
-
-    if changed {
-        std::borrow::Cow::Owned(out)
-    } else {
-        std::borrow::Cow::Borrowed(src)
-    }
-}
-
-fn is_cjk_adjacent_punct(ch: char) -> bool {
-    matches!(
-        ch,
-        '。' | '，'
-            | '、'
-            | '：'
-            | '；'
-            | '！'
-            | '？'
-            | '（'
-            | '）'
-            | '《'
-            | '》'
-            | '「'
-            | '」'
-            | '『'
-            | '』'
-            | '【'
-            | '】'
-            | '“'
-            | '”'
-            | '‘'
-            | '’'
-            | '—'
-            | '…'
-            | '·'
-            | '.'
-            | ','
-            | ':'
-            | ';'
-            | '!'
-            | '?'
-            | '('
-            | ')'
-            | '['
-            | ']'
-            | '"'
-            | '\''
-            | '%'
-    )
-}
-
-fn is_non_ws_non_punct(ch: char) -> bool {
-    !ch.is_whitespace() && !is_cjk_adjacent_punct(ch) && !ch.is_ascii_punctuation()
-}
-
-fn normalize_cjk_bold_line(line: &str, out: &mut String) -> bool {
-    let bytes = line.as_bytes();
-    let mut i = 0usize;
-    let mut changed = false;
-    while i < bytes.len() {
-        // Preserve inline code spans verbatim.
-        if bytes[i] == b'`' {
-            let start = i;
-            while i < bytes.len() && bytes[i] == b'`' {
-                i += 1;
-            }
-            let tick_len = i - start;
-            if let Some(close_rel) = find_closing_backticks(&line[i..], tick_len) {
-                let end = i + close_rel + tick_len;
-                out.push_str(&line[start..end]);
-                i = end;
-            } else {
-                out.push_str(&line[start..i]);
-            }
-            continue;
-        }
-        if line[i..].starts_with("**")
-            && (i == 0 || bytes[i - 1] != b'\\')
-            && !line[i + 2..].starts_with('*')
-            && let Some(close_rel) = find_closing_double_star(&line[i + 2..])
-        {
-            let inner = &line[i + 2..i + 2 + close_rel];
-            let after_close_idx = i + 2 + close_rel + 2;
-            let prev_ch = line[..i].chars().next_back();
-            let first_inner = inner.chars().next();
-            let last_inner = inner.chars().next_back();
-            let next_ch = line[after_close_idx..].chars().next();
-
-            let need_open_zwsp = prev_ch.is_some_and(is_non_ws_non_punct)
-                && first_inner.is_some_and(is_cjk_adjacent_punct);
-            let need_close_zwsp = last_inner.is_some_and(is_cjk_adjacent_punct)
-                && next_ch.is_some_and(is_non_ws_non_punct);
-
-            out.push_str("**");
-            if need_open_zwsp {
-                out.push('\u{200B}');
-                changed = true;
-            }
-            out.push_str(inner);
-            if need_close_zwsp {
-                out.push('\u{200B}');
-                changed = true;
-            }
-            out.push_str("**");
-            i = after_close_idx;
-            continue;
-        }
-        let ch = line[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
-    }
-    changed
-}
-
-fn find_closing_backticks(s: &str, tick_len: usize) -> Option<usize> {
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'`' {
-            let start = i;
-            while i < bytes.len() && bytes[i] == b'`' {
-                i += 1;
-            }
-            if i - start == tick_len {
-                return Some(start);
-            }
-        } else {
-            i += 1;
-        }
-    }
-    None
-}
-
-fn find_closing_double_star(s: &str) -> Option<usize> {
-    let bytes = s.as_bytes();
-    let mut i = 0usize;
-    while i + 1 < bytes.len() {
-        if bytes[i] == b'`' {
-            let start = i;
-            while i < bytes.len() && bytes[i] == b'`' {
-                i += 1;
-            }
-            let tick_len = i - start;
-            if let Some(close_rel) = find_closing_backticks(&s[i..], tick_len) {
-                i += close_rel + tick_len;
-            }
-            continue;
-        }
-        if bytes[i] == b'*'
-            && bytes[i + 1] == b'*'
-            && (i == 0 || bytes[i - 1] != b'\\')
-            && i > 0
-        {
-            let inner = &s[..i];
-            if !inner.trim().is_empty()
-                && !inner.starts_with(char::is_whitespace)
-                && !inner.ends_with(char::is_whitespace)
-            {
-                return Some(i);
-            }
-        }
-        i += 1;
-    }
-    None
-}
-
 /// Maintains stable `Entity<TextViewState>` instances keyed by message/entry ID so streaming
 /// incremental deltas (`push_str`) and snapshot replacements (`set_text`) never recreate the view
 /// or drop active user text selections.
@@ -774,8 +572,6 @@ impl MarkdownStreamStore {
         markdown_source: &str,
         cx: &mut App,
     ) -> Entity<TextViewState> {
-        let normalized = normalize_cjk_bold_markers(markdown_source);
-        let markdown_source = normalized.as_ref();
         if let Some((prev_text, entity)) = self.states.get_mut(key) {
             if prev_text != markdown_source {
                 if !prev_text.is_empty()
@@ -1000,6 +796,7 @@ pub fn render_assistant_markdown_with_copy_notice(
 
     let extensions = MarkdownExtensions::default()
         .parser_revision(1)
+        .plugin(CjkBold)
         .block_parser(|node, parse_cx| {
             let markdown_ast::Node::Code(code) = node else {
                 return None;
@@ -1212,6 +1009,7 @@ pub fn render_assistant_markdown_with_copy_notice(
             TextView::new(state)
                 .style(style)
                 .selectable(true)
+                .selection_format(SelectionFormat::SourceAcrossStyles)
                 .scrollable(false)
                 .motion(text_motion)
                 .markdown_extensions(extensions)
@@ -1234,6 +1032,7 @@ pub fn render_assistant_markdown_inert(
     let state_entity_id = state.entity_id();
     let extensions = MarkdownExtensions::default()
         .parser_revision(1)
+        .plugin(CjkBold)
         .block_parser(|node, parse_cx| {
             let markdown_ast::Node::Code(code) = node else {
                 return None;
@@ -1599,20 +1398,5 @@ mod tests {
             wrap_fenced_code_markdown("echo ```hello```"),
             "````\necho ```hello```\n````"
         );
-    }
-
-    #[test]
-    fn g01_cjk_punctuation_adjacent_bold_normalizes_boundaries_without_touching_code() {
-        let src = "**优化建议：精简开机自启。**当前系统正常，包含**「重点」**与 `**代码内不改。**原样`。\n```\n**代码块。**原样\n```\n";
-        let normalized = normalize_cjk_bold_markers(src);
-        assert_eq!(
-            normalized.as_ref(),
-            "**优化建议：精简开机自启。\u{200B}**当前系统正常，包含**\u{200B}「重点」\u{200B}**与 `**代码内不改。**原样`。\n```\n**代码块。**原样\n```\n"
-        );
-        // Normal emphasis without CJK punctuation collision stays borrowed (zero allocation).
-        assert!(matches!(
-            normalize_cjk_bold_markers("**正常加粗** 普通文本"),
-            std::borrow::Cow::Borrowed(_)
-        ));
     }
 }

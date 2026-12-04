@@ -83,6 +83,14 @@ fn defaults() -> BTreeMap<String, Vec<u8>> {
         ),
         ("app/fonts/LICENSE.txt".into(), b"SIL OFL 1.1".to_vec()),
         (
+            "app/fonts/JetBrainsMono-Regular.ttf".into(),
+            mock_sfnt(&[0, 1, 0, 0]),
+        ),
+        (
+            "app/fonts/JetBrainsMono-Medium.ttf".into(),
+            mock_sfnt(&[0, 1, 0, 0]),
+        ),
+        (
             "app/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf".into(),
             mock_sfnt(&[0, 1, 0, 0]),
         ),
@@ -865,6 +873,8 @@ mod windows_tests {
         for missing in [
             "app/cst-server.exe",
             "app/fonts/SourceHanSansCN-VF.otf",
+            "app/fonts/JetBrainsMono-Regular.ttf",
+            "app/fonts/JetBrainsMono-Medium.ttf",
             "app/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf",
             "app/fonts/JetBrainsMonoNLNerdFontMono-Medium.ttf",
             "app/fonts/JetBrainsMono-OFL.txt",

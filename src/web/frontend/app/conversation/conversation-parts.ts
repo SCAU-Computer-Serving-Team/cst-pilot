@@ -38,9 +38,9 @@ export function orderedParts(content: ContentPart[]): ConversationPart[] {
 	return parts;
 }
 
-/** The server classifies each accepted input; keep only real pending non-direct queue / steering items. */
+/** Show pending queue items and failures the user can recover or remove. */
 export function visibleQueueItems(items: QueueItem[]): QueueItem[] {
-	return items.filter((item) => item.status === "pending" && item.delivery !== "direct");
+	return items.filter((item) => item.status === "failed" || (item.status === "pending" && item.delivery !== "direct"));
 }
 
 export type TurnEntry = { id?: string; message: Message };

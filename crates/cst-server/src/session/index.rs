@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::UNIX_EPOCH;
 
-use pi_session::{FileEntry, SessionInfo, build_session_info_sync};
+use pi_session::{SessionInfo, build_session_info_sync, read_session_header};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::locks::{StorageError, atomic_write_json, atomic_write_json_sync};
@@ -286,7 +286,7 @@ impl SessionIndexStore {
         let mut live_paths = HashSet::with_capacity(files.len());
         let mut all = Vec::with_capacity(files.len());
         let mut info_updates: Vec<(PathBuf, FileFingerprint, Option<SessionInfo>)> = Vec::new();
-        let mut header_updates: Vec<(PathBuf, FileFingerprint, Option<String>)> = Vec::new();
+        let mut header_updates = Vec::new();
 
         {
             let cache = self.info_cache.read().expect("info_cache read lock");
@@ -304,11 +304,10 @@ impl SessionIndexStore {
                     continue;
                 }
                 let built = build_session_info_sync(path);
-                let header_id = built.as_ref().map(|info| info.id.clone());
                 if let Some(ref info) = built {
+                    header_updates.push((path.clone(), fp, Some(info.id.clone())));
                     all.push(info.clone());
                 }
-                header_updates.push((path.clone(), fp, header_id));
                 info_updates.push((path.clone(), fp, built));
             }
         }
@@ -377,19 +376,30 @@ fn jsonl_fingerprint(path: &Path) -> Option<FileFingerprint> {
 }
 
 fn read_session_header_id_sync(path: &Path) -> Option<String> {
-    let file = File::open(path).ok()?;
-    let mut reader = BufReader::with_capacity(4096, file);
-    let mut first_line = String::new();
-    let n = reader.read_line(&mut first_line).ok()?;
-    if n == 0 {
-        return None;
-    }
-    let trimmed = first_line.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    match serde_json::from_str::<FileEntry>(trimmed).ok()? {
-        FileEntry::Session(header) if !header.id.is_empty() => Some(header.id),
-        _ => None,
+    read_session_header(path)
+        .ok()
+        .flatten()
+        .map(|header| header.id)
+        .filter(|id| !id.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cold_index_skips_blank_lines_and_survives_unreadable_summary() {
+        let root = std::env::temp_dir().join(format!("cst-index-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("session.jsonl");
+        fs::write(&path, b"\r\n  \n{\"type\":\"session\",\"version\":3,\"id\":\"s1\",\"timestamp\":\"2026-01-01T00:00:00Z\",\"cwd\":\".\"}\n\xff\n").unwrap();
+        let index = SessionIndexStore::new(root.clone(), root.join("inbox"));
+        assert_eq!(
+            index.find_session_jsonl_paths_sync("s1"),
+            vec![path.clone()]
+        );
+        assert!(index.list_all_project_sessions_sync().is_empty());
+        assert_eq!(index.find_session_jsonl_paths_sync("s1"), vec![path]);
+        fs::remove_dir_all(root).unwrap();
     }
 }

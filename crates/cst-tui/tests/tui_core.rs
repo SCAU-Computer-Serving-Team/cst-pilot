@@ -214,6 +214,28 @@ fn editor_ime_preedit_and_draft_roundtrip_preserve_inline_file_refs_and_caret() 
 }
 
 #[test]
+fn editor_select_all_collapses_on_pointer_and_vertical_moves_and_ime_replaces_selection() {
+    let mut editor = TuiEditor::new();
+    editor.insert_str("甲😀乙");
+    assert!(editor.select_all());
+    assert_eq!(editor.selected_utf16_range(), 0..4);
+    assert_eq!(editor.text_for_utf16_range(0..4).0, "甲😀乙");
+    assert!(editor.click_visual_caret(20, 0, 2));
+    editor.insert_str("新");
+    assert_eq!(editor.text(), "甲新😀乙");
+    editor.select_all();
+    editor.move_visual_row(20, true);
+    assert!(!editor.is_all_selected());
+    editor.select_all();
+    editor.mark_utf16(None, "拼", Some(1..1));
+    assert_eq!(editor.virtual_text(), "拼");
+    assert_eq!(editor.selected_utf16_range(), 1..1);
+    assert!(editor.replace_ime_text(None, "替换"));
+    editor.insert_str("后续");
+    assert_eq!(editor.text(), "替换后续");
+}
+
+#[test]
 fn bitlocker_secret_buffer_zeroizes_and_never_leaks_plaintext_into_ratatui_buffer() {
     let mut secret = TuiSecretBuffer::new("req-bl-1");
     let raw_48 = "123456234567345678456789567890678901789012890123";
@@ -225,10 +247,6 @@ fn bitlocker_secret_buffer_zeroizes_and_never_leaks_plaintext_into_ratatui_buffe
     assert!(masked.contains('•') && masked.contains('-'));
 
     let mut engine = TuiEngine::new(100, 30);
-    engine.secret_buffer = Some(secret);
-    engine.secret_focused = true;
-
-    let snap = ClientSnapshot::default();
     let session = SessionViewSnapshot {
         id: "s1".to_owned(),
         cwd: None,
@@ -260,6 +278,8 @@ fn bitlocker_secret_buffer_zeroizes_and_never_leaks_plaintext_into_ratatui_buffe
         active_turn_started_ms: None,
         estimated_bytes: 0,
     };
+    let mut snap = ClientSnapshot::default();
+    Arc::make_mut(&mut snap.loaded_sessions).insert("s1".into(), Arc::new(session.clone()));
     let draft = ComposerDraft::default();
     let ctx = make_render_ctx(
         &snap,
@@ -269,6 +289,10 @@ fn bitlocker_secret_buffer_zeroizes_and_never_leaks_plaintext_into_ratatui_buffe
         &[],
         ResolvedTuiTheme::Dark,
     );
+    engine.resize_and_render(100, 30, &ctx);
+    engine.handle_key(TuiKey::Tab, &snap, Some(&session), Some("s1"), false, 16);
+    assert!(engine.is_secret_input_active());
+    engine.handle_paste_text(raw_48, &snap, Some("s1"));
     engine.resize_and_render(100, 30, &ctx);
 
     let buf = engine.buffer();
@@ -283,6 +307,12 @@ fn bitlocker_secret_buffer_zeroizes_and_never_leaks_plaintext_into_ratatui_buffe
     assert!(!all_text.contains("123456"));
     assert!(!all_text.contains("890123"));
 
+    for y in 0..30 {
+        assert!(engine.mouse_down(12, y).is_empty());
+        assert!(engine.release_mouse(Some((12, y))).is_empty());
+    }
+    assert_eq!(engine.secret_buffer.as_ref().unwrap().len(), 55);
+    assert!(engine.selection.is_none());
     engine.zeroize_secret_input();
     assert!(engine.secret_buffer.is_none());
     assert!(!engine.secret_focused);
@@ -337,7 +367,18 @@ fn engine_preserves_scroll_anchor_on_resize_and_renders_outbox_uncertain_and_hom
     uncertain.state = OutboxItemState::Uncertain {
         message: "连接中断".to_owned(),
     };
-    let outbox = vec![uncertain];
+    let mut recovered = OutboxItem::from_draft(
+        Some("s-scroll".into()),
+        &ComposerDraft {
+            text: "已从队列取回的消息".into(),
+            ..Default::default()
+        },
+        2,
+    )
+    .unwrap();
+    recovered.state = OutboxItemState::Recovered;
+    let recovered_id = recovered.client_message_id.clone();
+    let outbox = vec![uncertain, recovered];
 
     let ctx = make_render_ctx(
         &snap,
@@ -371,6 +412,9 @@ fn engine_preserves_scroll_anchor_on_resize_and_renders_outbox_uncertain_and_hom
         !screen_bottom.contains("[重试核对]"),
         "uncertain outbox items must not render retry prompts in TUI:\n{screen_bottom}"
     );
+    assert!(screen_bottom.contains("已取回，待恢复"));
+    assert!(engine.hit_regions().iter().any(|hit| matches!(&hit.action, cst_tui::HitAction::OutboxEdit { client_message_id, .. } if client_message_id == &recovered_id)));
+    assert!(engine.hit_regions().iter().any(|hit| matches!(&hit.action, cst_tui::HitAction::OutboxRemove { client_message_id, .. } if client_message_id == &recovered_id)));
 
     // Scroll up into history -> enters Pinned anchor mode and survives width resize
     engine.scroll_lines(-25);
@@ -881,7 +925,41 @@ fn attached_queue_dock_ctrl_nav_alt_edit_reorder_steer_and_below_composer_comple
         "empty composer must show thin bar cursor"
     );
 
-    // Ctrl+Up selects last visible queue item (`q-3`) and switches header hint to blue actions
+    // Clicking a queue row only selects it; an explicit edit cannot replace a draft.
+    let q2 = engine
+        .hit_regions()
+        .iter()
+        .find(|hit| matches!(&hit.action, cst_tui::HitAction::SelectQueueItem(id) if id == "q-2"))
+        .unwrap()
+        .rect;
+    engine.editor.insert_str("当前草稿");
+    assert!(engine.mouse_down(q2.x, q2.y).is_empty());
+    assert_eq!(engine.selected_queue_id(), Some("q-2"));
+    assert!(matches!(
+        engine
+            .handle_key(
+                TuiKey::AltQ,
+                &snap,
+                Some(&session),
+                Some("s-queue"),
+                false,
+                16
+            )
+            .as_slice(),
+        [TuiAction::ShowError(_)]
+    ));
+    assert_eq!(engine.editor.text(), "当前草稿");
+    engine.editor.clear();
+    engine.handle_key(
+        TuiKey::Escape,
+        &snap,
+        Some(&session),
+        Some("s-queue"),
+        false,
+        16,
+    );
+
+    // Ctrl+Up selects the last queue item and switches the header hint to blue actions
     engine.handle_key(
         TuiKey::CtrlUp,
         &snap,
@@ -895,7 +973,7 @@ fn attached_queue_dock_ctrl_nav_alt_edit_reorder_steer_and_below_composer_comple
     assert!(!engine.left_rails().is_empty());
     let sel_screen = buffer_to_text(&engine);
     assert!(
-        sel_screen.contains("Alt+Q 覆盖编辑 · Alt+↑↓ 排序 · Ctrl+Enter 发送"),
+        sel_screen.contains("Alt+Q 取回 · Alt+↑↓ 排序 · Ctrl+Enter 发送"),
         "selected queue header must show blue shortcut actions:\n{sel_screen}"
     );
 
@@ -929,7 +1007,7 @@ fn attached_queue_dock_ctrl_nav_alt_edit_reorder_steer_and_below_composer_comple
             if id == "q-3"
     ));
 
-    // Ctrl+Up then Alt+Q edits selected item directly (overwriting composer)
+    // Ctrl+Up then Alt+Q takes the selected item into the empty composer
     engine.handle_key(
         TuiKey::CtrlUp,
         &snap,
@@ -952,6 +1030,47 @@ fn attached_queue_dock_ctrl_nav_alt_edit_reorder_steer_and_below_composer_comple
             if id == "q-3"
     ));
     assert_eq!(engine.selected_queue_id(), None);
+
+    let mut long_queue = session.clone();
+    long_queue.queue = Some(
+        json!({"version": 4, "items": (1..=6).map(|n| json!({"id": format!("q-{n}"), "delivery": "queue", "status": "pending", "text": format!("queue-message-{n}")})).collect::<Vec<_>>() }),
+    );
+    let long_ctx = make_render_ctx(
+        &snap,
+        Some(&long_queue),
+        Some("s-queue"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    engine.resize_and_render(100, 28, &long_ctx);
+    assert!(!buffer_to_text(&engine).contains("queue-message-6"));
+    engine.handle_key(
+        TuiKey::CtrlUp,
+        &snap,
+        Some(&long_queue),
+        Some("s-queue"),
+        false,
+        16,
+    );
+    assert!(
+        engine
+            .handle_key(
+                TuiKey::Delete,
+                &snap,
+                Some(&long_queue),
+                Some("s-queue"),
+                false,
+                16
+            )
+            .is_empty()
+    );
+    engine.resize_and_render(100, 28, &long_ctx);
+    assert!(buffer_to_text(&engine).contains("6. [queue]  queue-message-6"));
+    assert!(
+        matches!(engine.handle_key(TuiKey::Delete, &snap, Some(&long_queue), Some("s-queue"), false, 16).as_slice(),
+        [TuiAction::QueueItem { id, operation: cst_tui::QueueOperation::Remove, .. }] if id == "q-6")
+    );
 
     // `/` completion renders BELOW composer and ABOVE 2-line footer without covering history
     engine.handle_key(
@@ -1598,7 +1717,14 @@ fn u02_u11_tool_fields_show_group_titles_and_drag_select_does_not_toggle_fold() 
     )
     .expect("session payload");
 
-    let ctx = make_render_ctx(&snap, Some(&session), Some("s-u02"), &draft, &[], ResolvedTuiTheme::Dark);
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-u02"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
     engine.resize_and_render(110, 34, &ctx);
 
     // Click process header (mouse_down + release_mouse at same cell) to expand group.
@@ -1636,7 +1762,14 @@ fn u02_u11_tool_fields_show_group_titles_and_drag_select_does_not_toggle_fold() 
     engine.mouse_down(6, tool_row);
     engine.release_mouse(Some((6, tool_row)));
     session.revision = 2;
-    let ctx2 = make_render_ctx(&snap, Some(&session), Some("s-u02"), &draft, &[], ResolvedTuiTheme::Dark);
+    let ctx2 = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-u02"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
     engine.resize_and_render(110, 34, &ctx2);
     let screen_expanded = buffer_to_text(&engine);
     assert!(
@@ -1746,15 +1879,23 @@ fn u05_u06_suspend_preserves_scroll_and_resize_clears_selection() {
             "message": { "role": "assistant", "content": [{ "type": "text", "text": format!("段落内容行号 {i}：用于验证滚动位置保留与选区清理。") }] }
         }));
     }
-    let session = SessionViewSnapshot::from_http_payload(
-        json!({ "id": "s-u05", "entries": entries }),
-        1,
-    )
-    .expect("s-u05");
-    let ctx = make_render_ctx(&snap, Some(&session), Some("s-u05"), &draft, &[], ResolvedTuiTheme::Dark);
+    let session =
+        SessionViewSnapshot::from_http_payload(json!({ "id": "s-u05", "entries": entries }), 1)
+            .expect("s-u05");
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-u05"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
     engine.resize_and_render(90, 24, &ctx);
     engine.scroll_lines(-15);
-    assert!(matches!(engine.scroll_mode, cst_tui::TuiScrollMode::Pinned(_)));
+    assert!(matches!(
+        engine.scroll_mode,
+        cst_tui::TuiScrollMode::Pinned(_)
+    ));
 
     // Render scrolled-up pill (`回到底部`)
     engine.resize_and_render(90, 24, &ctx);
@@ -1794,15 +1935,34 @@ fn u05_u06_suspend_preserves_scroll_and_resize_clears_selection() {
 fn u07_u08_u10_u13_kinsoku_words_ctrl_editing_status_bar_and_font_24() {
     // U07: English identifier before closing `)` or `、` is moved whole, never split into `pro` / `c)`
     let palette = TuiPalette::dark();
-    let lines = render_markdown_lines("执行命令检查系统状态 sys(proc) 以及目录 (HKLM) 和进程 GameViewer、结束。", 28, palette);
+    let lines = render_markdown_lines(
+        "执行命令检查系统状态 sys(proc) 以及目录 (HKLM) 和进程 GameViewer、结束。",
+        28,
+        palette,
+    );
     let joined: Vec<String> = lines
         .iter()
-        .map(|l| l.line.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+        .map(|l| {
+            l.line
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
         .collect();
     for line in &joined {
-        assert!(!line.ends_with("pro") && !line.starts_with("c)"), "must not split sys(proc): {joined:?}");
-        assert!(!line.ends_with("HKL") && !line.starts_with("M)"), "must not split (HKLM): {joined:?}");
-        assert!(!line.ends_with("GameViewe") && !line.starts_with("r、"), "must not split GameViewer、: {joined:?}");
+        assert!(
+            !line.ends_with("pro") && !line.starts_with("c)"),
+            "must not split sys(proc): {joined:?}"
+        );
+        assert!(
+            !line.ends_with("HKL") && !line.starts_with("M)"),
+            "must not split (HKLM): {joined:?}"
+        );
+        assert!(
+            !line.ends_with("GameViewe") && !line.starts_with("r、"),
+            "must not split GameViewer、: {joined:?}"
+        );
     }
 
     // U08: Ctrl+A, Ctrl+Backspace, Ctrl+Left/Right, and single-line Up moves home instead of scrolling
@@ -1835,7 +1995,11 @@ fn u07_u08_u10_u13_kinsoku_words_ctrl_editing_status_bar_and_font_24() {
         },
         palette,
     );
-    let row2: String = status_lines[1].spans.iter().map(|s| s.content.as_ref()).collect();
+    let row2: String = status_lines[1]
+        .spans
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
     assert!(
         row2.contains("↑12.3k") && row2.contains("82%"),
         "row 2 at 76 cols must keep token & cache metrics:\n{row2}"
@@ -1844,6 +2008,8 @@ fn u07_u08_u10_u13_kinsoku_words_ctrl_editing_status_bar_and_font_24() {
     // U13: `/font 24` parses as valid font size
     assert!(matches!(
         parse_slash_command("/font 24"),
-        Some(cst_tui::ParsedSlashCommand::Font(cst_tui::FontCommandArg::Set(24)))
+        Some(cst_tui::ParsedSlashCommand::Font(
+            cst_tui::FontCommandArg::Set(24)
+        ))
     ));
 }

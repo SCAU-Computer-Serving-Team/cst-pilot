@@ -214,6 +214,17 @@ struct OpWatermarks {
     update_op_rev: u64,
     models_op_rev: u64,
     desktop_settings_op_rev: u64,
+    desktop_settings_write_in_flight: bool,
+}
+
+impl OpWatermarks {
+    fn accept_desktop_settings_read(&mut self, revision: u64) -> bool {
+        if self.desktop_settings_write_in_flight || revision < self.desktop_settings_op_rev {
+            return false;
+        }
+        self.desktop_settings_op_rev = revision;
+        true
+    }
 }
 
 struct SharedClientCore {
@@ -266,11 +277,7 @@ impl SharedClientCore {
                 (true, revision)
             } else {
                 if let Some(hub) = self.http.collection_hub() {
-                    let local_wm = self
-                        .snapshot
-                        .lock()
-                        .expect("snapshot lock")
-                        .tui_settings_op_revision;
+                    let local_wm = guard.tui_settings_op_revision;
                     cst_collect::emit_collected!(
                         hub,
                         cst_collect::EventDomain::Client,
@@ -590,18 +597,12 @@ impl ClientHandle {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_millis() as u64);
         let item = OutboxItem::from_draft(Some(session_id.to_owned()), draft, now)?;
-        let id = item.client_message_id.clone();
-        let mut outbox = self.core.outbox.lock().expect("outbox lock");
-        outbox.enqueue_session(session_id, item);
-        // enqueue_session normalizes non-sending states.
-        outbox.mark_session_error(
-            session_id,
-            &id,
-            &ClientError::Conflict {
-                code: "draft_changed".into(),
-                message: "草稿已更新，请从此处恢复编辑。".into(),
-            },
-        );
+        self.core
+            .outbox
+            .lock()
+            .expect("outbox lock")
+            .retain_recovered(session_id, item);
+        self.core.publish(|_| {});
         Ok(())
     }
 
@@ -1406,17 +1407,24 @@ impl ClientHandle {
         provider: String,
         model_id: String,
     ) -> Result<Value, ClientError> {
+        let selection = self.with_workspace(WorkspaceState::home_model_selection);
         let http = self.core.http.clone();
         let res = self
             .spawn_tokio(async move { http.set_default_model(&provider, &model_id).await })
             .await?;
-        // Single source of truth: clear any temporary NewSession draft model override so
-        // both GUI Home and TUI Home immediately reflect the newly saved default model.
         let active_sid = self.with_workspace_mut(|ws| {
-            let d = ws.draft_mut(DraftKey::NewSession);
-            d.selected_provider = None;
-            d.selected_model_id = None;
-            d.selected_thinking_level = None;
+            if selection == ws.home_model_selection()
+                && ws.draft(&DraftKey::NewSession).is_some_and(|d| {
+                    d.selected_provider.is_some()
+                        || d.selected_model_id.is_some()
+                        || d.selected_thinking_level.is_some()
+                })
+            {
+                let d = ws.draft_model_mut(DraftKey::NewSession);
+                d.selected_provider = None;
+                d.selected_model_id = None;
+                d.selected_thinking_level = None;
+            }
             ws.active_session_id().map(str::to_owned)
         });
         let _ = self.refresh_models(active_sid).await;
@@ -1910,7 +1918,6 @@ enum InternalAsyncCompletion {
         session_id: String,
         generation: u64,
         result: Result<Value, ClientError>,
-        waiters: Vec<SessionLoadReply>,
     },
     RetrySessionSnapshot {
         session_id: String,
@@ -1998,6 +2005,7 @@ async fn run_state_reducer_loop(
     let mut dirty = DirtyRefreshFlags::default();
     dirty.mark_all();
     let mut initial_globals_dispatched = false;
+    let mut state_sync_required_since = None;
     let mut refresh_in_flight = false;
     let mut account_refresh_in_flight = false;
     let mut account_dirty = false;
@@ -2005,6 +2013,7 @@ async fn run_state_reducer_loop(
     let mut preload_in_flight: Option<(String, u64)> = None;
     let mut preload_pace_scheduled = false;
     let mut tui_patch_tail: Option<watch::Receiver<()>> = None;
+    let mut desktop_patch_tail: Option<watch::Receiver<()>> = None;
 
     let mut mux_cancel: Option<CancellationToken> = None;
     let mut active_mux_generation = 0u64;
@@ -2107,12 +2116,15 @@ async fn run_state_reducer_loop(
                             snap.connected = true;
                             snap.reconnecting = false;
                         });
+                        // A snapshot requested before the SSE subscription cannot cover this gap.
+                        state_sync_required_since = Some(core.alloc_op_revision());
+                        dirty.sessions_and_state = true;
                         if was_reconnecting || !initial_globals_dispatched {
                             dirty.mark_all();
-                            if !refresh_timer_armed {
-                                refresh_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(5));
-                                refresh_timer_armed = true;
-                            }
+                        }
+                        if !refresh_timer_armed {
+                            refresh_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(5));
+                            refresh_timer_armed = true;
                         }
                         if was_reconnecting {
                             let c_clone = Arc::clone(&core);
@@ -2345,7 +2357,6 @@ async fn run_state_reducer_loop(
                                 done_tx.clone(),
                                 session_id,
                                 generation,
-                                Vec::new(),
                             );
                         }
                         MultiplexSignal::QueueOverflow => {
@@ -2364,7 +2375,6 @@ async fn run_state_reducer_loop(
                                         done_tx.clone(),
                                         sid,
                                         generation,
-                                        Vec::new(),
                                     );
                                 }
                             }
@@ -2377,7 +2387,7 @@ async fn run_state_reducer_loop(
 
                 for session_id in reload_sessions {
                     let generation = session_store.reset_to_loading(&session_id);
-                    spawn_session_snapshot_fetch(core.http.clone(), done_tx.clone(), session_id, generation, Vec::new());
+                    spawn_session_snapshot_fetch(core.http.clone(), done_tx.clone(), session_id, generation);
                 }
                 for session_id in immediate_usage_sessions {
                     pending_usage_sessions.remove(&session_id);
@@ -2447,6 +2457,11 @@ async fn run_state_reducer_loop(
                         ) = {
                             let a_state = if state_val.is_some() && op_revision >= wm.state_op_rev {
                                 wm.state_op_rev = op_revision;
+                                if state_sync_required_since.is_some_and(|since| op_revision >= since)
+                                    && state_val.as_ref().is_some_and(|value| value.get("sessions").is_some() && value.get("channelMode").is_some())
+                                {
+                                    state_sync_required_since = None;
+                                }
                                 true
                             } else {
                                 false
@@ -2477,14 +2492,8 @@ async fn run_state_reducer_loop(
                             } else {
                                 false
                             };
-                            let ads = if desktop_settings.is_some()
-                                && op_revision >= wm.desktop_settings_op_rev
-                            {
-                                wm.desktop_settings_op_rev = op_revision;
-                                true
-                            } else {
-                                false
-                            };
+                            let ads = matches!(desktop_settings, Some(Ok(_) | Err(ClientError::ConfigurationUnavailable(_))))
+                                && wm.accept_desktop_settings_read(op_revision);
                             (a_state, a_auth, a_account, a_update, am, ads)
                         };
 
@@ -2711,7 +2720,6 @@ async fn run_state_reducer_loop(
                         session_id,
                         generation,
                         result,
-                        mut waiters,
                     } => {
                         if preload_in_flight
                             .as_ref()
@@ -2732,26 +2740,14 @@ async fn run_state_reducer_loop(
                         match result {
                             Ok(FinishLoadingOutcome::StaleGeneration)
                             | Err(_) if session_store.loading_generation(&session_id) != Some(generation) => {
-                                if session_store.is_loading(&session_id) {
-                                    pending_session_waiters.entry(session_id).or_default().extend(waiters);
-                                } else {
-                                    let existing = session_store.export_ready_map().get(&session_id).cloned();
-                                    for waiter in waiters {
-                                        let _ = waiter.send(Ok(existing.clone()));
-                                    }
-                                }
+                                // Waiters remain registered for the replacement generation.
                             }
                             Ok(FinishLoadingOutcome::BufferOverflowNeedsReload) => {
-                                if let Some(extra) = pending_session_waiters.remove(&session_id) {
-                                    waiters.extend(extra);
-                                }
                                 let next_gen = session_store.reset_to_loading(&session_id);
-                                spawn_session_snapshot_fetch(core.http.clone(), done_tx.clone(), session_id, next_gen, waiters);
+                                spawn_session_snapshot_fetch(core.http.clone(), done_tx.clone(), session_id, next_gen);
                             }
                             Ok(FinishLoadingOutcome::Installed(loaded)) => {
-                                if let Some(extra) = pending_session_waiters.remove(&session_id) {
-                                    waiters.extend(extra);
-                                }
+                                let waiters = pending_session_waiters.remove(&session_id).unwrap_or_default();
                                 if let Some(ref cur) = loaded.event_cursor {
                                     update_monotonic_session_cursor(&mut session_cursors, &session_id, cur);
                                 }
@@ -2775,10 +2771,7 @@ async fn run_state_reducer_loop(
                                 }
                             }
                             Err(err) => {
-                                if let Some(extra) = pending_session_waiters.remove(&session_id) {
-                                    waiters.extend(extra);
-                                }
-                                for waiter in waiters {
+                                for waiter in pending_session_waiters.remove(&session_id).unwrap_or_default() {
                                     let _ = waiter.send(Err(err.clone()));
                                 }
                                 if session_store.has_reload_fallback(&session_id)
@@ -2841,7 +2834,7 @@ async fn run_state_reducer_loop(
                             continue;
                         }
                         if compute_desired_subscriptions(&core).contains(&session_id) {
-                            spawn_session_snapshot_fetch(core.http.clone(), done_tx.clone(), session_id, generation, Vec::new());
+                            spawn_session_snapshot_fetch(core.http.clone(), done_tx.clone(), session_id, generation);
                         } else {
                             session_store.cancel_loading_if_generation(&session_id, generation);
                             if let Some(waiters) = pending_session_waiters.remove(&session_id) {
@@ -2995,12 +2988,12 @@ async fn run_state_reducer_loop(
                             preload_in_flight = None;
                         }
                         let generation = generation.unwrap_or_else(|| session_store.reset_to_loading(&sid));
+                        pending_session_waiters.entry(sid.clone()).or_default().push(reply);
                         spawn_session_snapshot_fetch(
                             core.http.clone(),
                             done_tx.clone(),
                             sid,
                             generation,
-                            vec![reply],
                         );
                     }
                     WorkerCommand::ReloadSession { session_id, reply } => {
@@ -3011,7 +3004,6 @@ async fn run_state_reducer_loop(
                             done_tx.clone(),
                             session_id,
                             generation,
-                            Vec::new(),
                         );
                     }
                     WorkerCommand::RefreshSessionUsage { session_id } => {
@@ -3119,8 +3111,7 @@ async fn run_state_reducer_loop(
                                     let (applied, snap_rev) = {
                                         let mut wm = core_clone.op_watermarks.lock().expect("op_watermarks lock");
                                         let mut guard = core_clone.snapshot.lock().expect("snapshot lock");
-                                        if op_revision >= wm.desktop_settings_op_rev {
-                                            wm.desktop_settings_op_rev = op_revision;
+                                        if wm.accept_desktop_settings_read(op_revision) {
                                             let mut next = (**guard).clone();
                                             next.desktop_settings = ds.clone();
                                             next.desktop_settings_corrupt = false;
@@ -3147,8 +3138,7 @@ async fn run_state_reducer_loop(
                                         let (applied, snap_rev) = {
                                             let mut wm = core_clone.op_watermarks.lock().expect("op_watermarks lock");
                                             let mut guard = core_clone.snapshot.lock().expect("snapshot lock");
-                                            if op_revision >= wm.desktop_settings_op_rev {
-                                                wm.desktop_settings_op_rev = op_revision;
+                                            if wm.accept_desktop_settings_read(op_revision) {
                                                 let mut next = (**guard).clone();
                                                 next.desktop_settings_corrupt = true;
                                                 next.revision = next.revision.wrapping_add(1);
@@ -3261,42 +3251,30 @@ async fn run_state_reducer_loop(
                         patch,
                         reply,
                     } => {
-                        let http = core.http.clone();
-                        let core_clone = Arc::clone(&core);
-                        let rev_tx = revision_tx.clone();
+                        let core = Arc::clone(&core);
+                        let (done, tail) = watch::channel(());
+                        let previous = desktop_patch_tail.replace(tail);
                         tokio::spawn(async move {
-                            match http.patch_desktop_settings(&patch).await {
-                                Ok(saved) => {
-                                    let (applied, snap_rev) = {
-                                        let mut wm = core_clone.op_watermarks.lock().expect("op_watermarks lock");
-                                        let mut guard = core_clone.snapshot.lock().expect("snapshot lock");
-                                        if op_revision >= wm.desktop_settings_op_rev {
-                                            wm.desktop_settings_op_rev = op_revision;
-                                            let mut next = (**guard).clone();
-                                            next.desktop_settings = saved.clone();
-                                            next.desktop_settings_corrupt = false;
-                                            next.revision = next.revision.wrapping_add(1);
-                                            let r = next.revision;
-                                            *guard = Arc::new(next);
-                                            (true, r)
-                                        } else {
-                                            (false, guard.revision)
-                                        }
-                                    };
-                                    if applied {
-                                        notify_revision(&rev_tx, snap_rev);
-                                    }
-                                    let _ = reply.send(Ok(OpReceipt {
-                                        op_revision,
-                                        snapshot_revision: snap_rev,
-                                        applied_to_snapshot: applied,
-                                        value: saved,
-                                    }));
-                                }
-                                Err(err) => {
-                                    let _ = reply.send(Err(err));
-                                }
+                            if let Some(mut previous) = previous {
+                                let _ = previous.changed().await;
                             }
+                            core.op_watermarks.lock().expect("op_watermarks lock").desktop_settings_write_in_flight = true;
+                            let result = core.http.patch_desktop_settings(&patch).await;
+                            let receipt = {
+                                let mut wm = core.op_watermarks.lock().expect("op_watermarks lock");
+                                wm.desktop_settings_write_in_flight = false;
+                                result.map(|value| {
+                                    // Reads issued during the write may still complete after it.
+                                    wm.desktop_settings_op_rev = core.alloc_op_revision();
+                                    let snapshot_revision = core.publish(|next| {
+                                        next.desktop_settings = value.clone();
+                                        next.desktop_settings_corrupt = false;
+                                    });
+                                    OpReceipt { op_revision, snapshot_revision, applied_to_snapshot: true, value }
+                                })
+                            };
+                            let _ = reply.send(receipt);
+                            drop(done);
                         });
                     }
                     WorkerCommand::PatchTuiSettings { op_revision, patch, reply } => {
@@ -3376,7 +3354,6 @@ async fn run_state_reducer_loop(
                                         done_tx.clone(),
                                         active_sid,
                                         generation,
-                                        Vec::new(),
                                     );
                                 } else {
                                     session_store.cancel_loading_if_generation(&active_sid, generation);
@@ -3452,9 +3429,12 @@ async fn run_state_reducer_loop(
                         guard.channel_mode == ChannelModeDto::AppActive,
                     )
                 };
-                if connected && is_app_active && initial_globals_dispatched && !refresh_in_flight {
-                    dirty.mark_config_reconcile();
-                    if !refresh_timer_armed {
+                if connected && initial_globals_dispatched && !refresh_in_flight {
+                    if is_app_active {
+                        dirty.mark_config_reconcile();
+                    }
+                    dirty.sessions_and_state |= state_sync_required_since.is_some();
+                    if dirty.any() && !refresh_timer_armed {
                         refresh_sleep.as_mut().reset(tokio::time::Instant::now());
                         refresh_timer_armed = true;
                     }
@@ -3848,13 +3828,7 @@ fn pump_background_preload(
         }
         if let Some(generation) = session_store.begin_loading_if_absent(&sid) {
             *preload_in_flight = Some((sid.clone(), generation));
-            spawn_session_snapshot_fetch(
-                core.http.clone(),
-                done_tx.clone(),
-                sid,
-                generation,
-                Vec::new(),
-            );
+            spawn_session_snapshot_fetch(core.http.clone(), done_tx.clone(), sid, generation);
             break;
         }
     }
@@ -3865,7 +3839,6 @@ fn spawn_session_snapshot_fetch(
     done_tx: mpsc::UnboundedSender<InternalAsyncCompletion>,
     session_id: String,
     generation: u64,
-    waiters: Vec<SessionLoadReply>,
 ) {
     tokio::spawn(async move {
         let result = http.get_session_snapshot(&session_id).await;
@@ -3873,7 +3846,6 @@ fn spawn_session_snapshot_fetch(
             session_id,
             generation,
             result,
-            waiters,
         });
     });
 }

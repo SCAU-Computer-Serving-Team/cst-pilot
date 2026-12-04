@@ -10,6 +10,8 @@ const sharedFonts = resolve(frontend, "../../../assets/fonts");
 const legacyPublicFonts = resolve(frontend, "public/fonts");
 const sourceHanRevision = "a4f7cf94edfb9d7ffbdfc4841de276358bd7e0f2";
 const sourceHanUpstream = `https://raw.githubusercontent.com/adobe-fonts/source-han-sans/${sourceHanRevision}`;
+const jetBrainsMonoRevision = "cd5227bd1f61dff3bbd6c814ceaf7ffd95e947d9";
+const jetBrainsMonoUpstream = `https://raw.githubusercontent.com/JetBrains/JetBrainsMono/${jetBrainsMonoRevision}/fonts/ttf`;
 const nerdFontsRevision = "b894ea7803af6aade63d60a4381e006098ec9c4d";
 const nerdFontsUpstream = `https://raw.githubusercontent.com/ryanoasis/nerd-fonts/${nerdFontsRevision}/patched-fonts/JetBrainsMono/NoLigatures`;
 const files = [
@@ -22,6 +24,16 @@ const files = [
     "LICENSE.txt",
     `${sourceHanUpstream}/LICENSE.txt`,
     "FCAC737E761EC63DBFBDCE11030A1780161920D80315EDBA9C8BEFF1C2BAC5A2",
+  ],
+  [
+    "JetBrainsMono-Regular.ttf",
+    `${jetBrainsMonoUpstream}/JetBrainsMono-Regular.ttf`,
+    "A0BF60EF0F83C5ED4D7A75D45838548B1F6873372DFAC88F71804491898D138F",
+  ],
+  [
+    "JetBrainsMono-Medium.ttf",
+    `${jetBrainsMonoUpstream}/JetBrainsMono-Medium.ttf`,
+    "31C92D01A8A08528B718A43ADDF0AD3DF0AF2CA4B7B3290A452F70F358E14D3D",
   ],
   [
     "JetBrainsMonoNLNerdFontMono-Regular.ttf",

@@ -15,29 +15,16 @@ pub fn health_check(root: &Path) -> Result<(), String> {
     let storage = Storage::new(layout_paths.root())?;
     let fonts_rel = layout_paths.fonts_relative_dir();
     let _fonts = storage.pin_directory(fonts_rel, false)?;
-    for name in [
-        "SourceHanSansCN-VF.otf",
-        "LICENSE.txt",
-        "JetBrainsMonoNLNerdFontMono-Regular.ttf",
-        "JetBrainsMonoNLNerdFontMono-Medium.ttf",
-        "JetBrainsMono-OFL.txt",
-    ] {
-        if storage
-            .read_limited(&storage.root.join(fonts_rel).join(name), 32 * 1024 * 1024)?
-            .is_none()
-        {
-            return Err("健康检查缺少必需随包字体或许可文件。".into());
-        }
-    }
-    for (name, magic) in [
-        ("SourceHanSansCN-VF.otf", b"OTTO"),
-        ("JetBrainsMonoNLNerdFontMono-Regular.ttf", &[0, 1, 0, 0]),
-        ("JetBrainsMonoNLNerdFontMono-Medium.ttf", &[0, 1, 0, 0]),
-    ] {
+    for rel in layout::REQUIRED_FONT_FILES {
+        let name = rel.strip_prefix("app/fonts/").expect("font prefix");
         let bytes = storage
             .read_limited(&storage.root.join(fonts_rel).join(name), 32 * 1024 * 1024)?
-            .ok_or("健康检查缺少随包字体。")?;
-        layout::validate_sfnt_font_bytes(&bytes, magic)?;
+            .ok_or("健康检查缺少必需随包字体或许可文件。")?;
+        if name.ends_with(".ttf") {
+            layout::validate_sfnt_font_bytes(&bytes, &[0, 1, 0, 0])?;
+        } else if name.ends_with(".otf") {
+            layout::validate_sfnt_font_bytes(&bytes, b"OTTO")?;
+        }
     }
     let config_dir = layout_paths.config_dir();
     if config_dir.exists() {

@@ -247,7 +247,6 @@ struct ConvCacheKey {
     secret_focused: bool,
     branding_animated: bool,
     compacting: bool,
-    spinner_frame: usize,
     model_label: String,
     thinking_label: String,
     cwd: String,
@@ -307,6 +306,7 @@ pub struct TuiEngine {
     block_layout_cache: BlockLayoutCache,
     hit_regions: Vec<HitRegion>,
     selected_queue_id: Option<String>,
+    queue_view_start: usize,
     row_meta: Vec<RowRenderMeta>,
     left_rails: Vec<(u16, u16, Rgb)>,
     outer_boxes: Vec<OverlayBoxRect>,
@@ -375,6 +375,7 @@ impl TuiEngine {
             block_layout_cache: BlockLayoutCache::default(),
             hit_regions: Vec::new(),
             selected_queue_id: None,
+            queue_view_start: 0,
             row_meta: Vec::new(),
             left_rails: Vec::new(),
             outer_boxes: Vec::new(),
@@ -921,6 +922,9 @@ impl TuiEngine {
     }
 
     pub fn mouse_down(&mut self, col: u16, row: u16) -> Vec<TuiAction> {
+        if self.is_secret_input_active() {
+            return Vec::new();
+        }
         self.pressed_popup_item = None;
         self.pending_fold_click = None;
         self.focused_action = None;
@@ -961,8 +965,9 @@ impl TuiEngine {
                 return self.dispatch_hit_action(region.action.clone());
             }
         }
+        self.selected_queue_id = None;
         if rect_contains(self.last_editor_rect, col, row) {
-            self.zeroize_secret_input();
+            self.editor.clear_selection();
             self.selection = None;
             self.bump_local_rev();
             if rect_contains(self.last_editor_inner, col, row)
@@ -982,6 +987,9 @@ impl TuiEngine {
     }
 
     pub fn mouse_move(&mut self, col: u16, row: u16) {
+        if self.is_secret_input_active() {
+            return;
+        }
         if let Some((start_pos, _)) = &self.pending_fold_click
             && (col != start_pos.x || row != start_pos.y)
         {
@@ -1014,7 +1022,7 @@ impl TuiEngine {
         }
         let (start, end) = selection.ordered();
         let mut out = String::new();
-        let mut previous_block: Option<&str> = None;
+        let mut previous: Option<(&str, u16, &str)> = None;
         let top = self.last_conv_rect.y;
         let bottom = self.last_conv_rect.bottom();
         for row in start.y.max(top)..=end.y.min(bottom.saturating_sub(1)) {
@@ -1040,13 +1048,15 @@ impl TuiEngine {
                 continue;
             }
             let cleaned = strip_tui_chrome_prefixes(&text);
-            if previous_block.is_some()
-                && !(copy.soft_continuation && previous_block == Some(line.block_id.as_str()))
-            {
-                out.push('\n');
+            if let Some((block, prev_row, trailing_spaces)) = previous {
+                if copy.soft_continuation && block == line.block_id && prev_row + 1 == row {
+                    out.push_str(trailing_spaces);
+                } else {
+                    out.push('\n');
+                }
             }
             out.push_str(&cleaned);
-            previous_block = Some(&line.block_id);
+            previous = Some((&line.block_id, row, &copy.hidden_trailing_spaces));
         }
         out
     }
@@ -1061,11 +1071,14 @@ impl TuiEngine {
     }
 
     pub fn release_mouse(&mut self, cell: Option<(u16, u16)>) -> Vec<TuiAction> {
-        if let Some((start_pos, action)) = self.pending_fold_click.take() {
-            if cell == Some((start_pos.x, start_pos.y)) {
-                self.selection = None;
-                return self.dispatch_hit_action(action);
-            }
+        if self.is_secret_input_active() {
+            return Vec::new();
+        }
+        if let Some((start_pos, action)) = self.pending_fold_click.take()
+            && cell == Some((start_pos.x, start_pos.y))
+        {
+            self.selection = None;
+            return self.dispatch_hit_action(action);
         }
         if let Some((index, identity)) = self.pressed_popup_item.take()
             && let Some((col, row)) = cell
@@ -1174,17 +1187,11 @@ impl TuiEngine {
                     }]
                 }
             }
-            HitAction::QueueItem {
-                session_id,
-                id,
-                version,
-                operation,
-            } => vec![TuiAction::QueueItem {
-                session_id,
-                id,
-                version,
-                operation,
-            }],
+            HitAction::SelectQueueItem(id) => {
+                self.selection = None;
+                self.selected_queue_id = Some(id);
+                Vec::new()
+            }
             HitAction::SelectPopupItem(idx) => {
                 if let Some(ref mut p) = self.popup {
                     match p {
@@ -1258,6 +1265,8 @@ impl TuiEngine {
             self.secret_buffer = Some(TuiSecretBuffer::new(request_id));
             self.secret_target = Some(target);
         }
+        self.selection = None;
+        self.pending_fold_click = None;
         self.secret_focused = true;
     }
 
@@ -1540,6 +1549,13 @@ impl TuiEngine {
             {
                 self.selected_queue_id = None;
             }
+            if matches!(key, TuiKey::AltQ | TuiKey::Delete | TuiKey::Backspace | TuiKey::CtrlEnter | TuiKey::AltUp | TuiKey::AltDown)
+                && let Some(id) = &self.selected_queue_id
+                && (active_sid != self.rendered_session_id.as_deref()
+                    || !self.hit_regions.iter().any(|hit| matches!(&hit.action, HitAction::SelectQueueItem(visible) if visible == id)))
+            {
+                return Vec::new();
+            }
             match key {
                 TuiKey::CtrlUp => {
                     if !queue.items.is_empty() {
@@ -1566,6 +1582,13 @@ impl TuiEngine {
                     return Vec::new();
                 }
                 TuiKey::AltQ => {
+                    if self.selected_queue_id.is_some()
+                        && (!self.editor.is_empty() || draft_has_images)
+                    {
+                        return vec![TuiAction::ShowError(
+                            "请先处理当前草稿，再取回排队消息。".into(),
+                        )];
+                    }
                     if let Some(cur) = self.selected_queue_id.take()
                         && let Some(sid) = active_sid
                         && queue.items.iter().any(|i| i.id == cur)
@@ -1598,7 +1621,7 @@ impl TuiEngine {
                         && queue
                             .items
                             .iter()
-                            .any(|i| i.id == cur && i.delivery == "queue")
+                            .any(|i| i.id == cur && i.status == "pending" && i.delivery == "queue")
                     {
                         let id = cur.to_owned();
                         self.selected_queue_id = None;
@@ -1615,12 +1638,7 @@ impl TuiEngine {
                     if let Some(cur) = self.selected_queue_id.as_deref()
                         && let Some(sid) = active_sid
                     {
-                        let mut queued_ids: Vec<String> = queue
-                            .items
-                            .iter()
-                            .filter(|i| i.delivery == "queue")
-                            .map(|i| i.id.clone())
-                            .collect();
+                        let mut queued_ids = queue.reorderable_ids();
                         if let Some(pos) = queued_ids.iter().position(|id| id == cur) {
                             let target = if matches!(key, TuiKey::AltUp) {
                                 pos.checked_sub(1)
@@ -2357,9 +2375,7 @@ impl TuiEngine {
                 let selected = active_pair
                     .as_ref()
                     .and_then(|(ap, am)| {
-                        items
-                            .iter()
-                            .position(|m| m.provider == *ap && m.id == *am)
+                        items.iter().position(|m| m.provider == *ap && m.id == *am)
                     })
                     .unwrap_or(0);
                 self.popup = Some(TuiPopup::SelectModel {
@@ -2724,7 +2740,6 @@ impl TuiEngine {
             secret_focused: self.secret_focused,
             branding_animated: branding_anim,
             compacting,
-            spinner_frame,
             model_label: model_full.clone(),
             thinking_label: thinking_level.clone(),
             cwd: ctx.cwd.to_owned(),
@@ -2775,14 +2790,6 @@ impl TuiEngine {
         {
             self.selected_queue_id = None;
         }
-        let has_numbered_queue = visible_queue
-            .items
-            .iter()
-            .any(|item| item.delivery == "queue");
-        let queue_item_rows = visible_queue.items.len().min(4) as u16;
-        let queue_header_rows = u16::from(has_numbered_queue && queue_item_rows > 0);
-        let queue_rows = queue_header_rows + queue_item_rows;
-
         let inner_editor_w = width_usize.saturating_sub(4).max(8);
         let (wrapped_editor, (caret_col, caret_row)) = self.editor.layout_wrapped(inner_editor_w);
         let extra_image_paths: Vec<String> = ctx
@@ -2810,9 +2817,33 @@ impl TuiEngine {
         // Allocate `content + 1` grid rows so GPUI centers the inner lines vertically with exact
         // `0.5 * cell_h` (`12px` at 16px font -> `48px` total for 1 line, matching `.pen` `V18mZa`).
         let editor_box_h = badge_rows + editor_content_h + 1;
-        let dock_h = queue_rows + editor_box_h;
         let status_h = 2u16;
         let footer_gap_h = u16::from(h >= 12);
+        let queue_budget = h.saturating_sub(2 + editor_box_h + status_h + footer_gap_h);
+        let queue_header_rows = u16::from(queue_budget >= 2 && !visible_queue.items.is_empty());
+        let queue_item_rows = visible_queue
+            .items
+            .len()
+            .min(4)
+            .min(usize::from(queue_budget - queue_header_rows));
+        let queue_rows = queue_header_rows + queue_item_rows as u16;
+        let dock_h = queue_rows + editor_box_h;
+        if let Some(selected) = visible_queue
+            .items
+            .iter()
+            .position(|item| Some(&item.id) == self.selected_queue_id.as_ref())
+        {
+            self.queue_view_start = self
+                .queue_view_start
+                .min(selected)
+                .max((selected + 1).saturating_sub(queue_item_rows));
+        } else {
+            self.queue_view_start = 0;
+        }
+        self.queue_view_start = self
+            .queue_view_start
+            .min(visible_queue.items.len().saturating_sub(queue_item_rows));
+        let queue_view_start = self.queue_view_start;
 
         let is_below_comp = matches!(
             self.popup,
@@ -2975,7 +3006,7 @@ impl TuiEngine {
                             h.action.clone(),
                         ));
                     }
-                    cl.line.clone()
+                    cl.line_for_spinner(spinner_frame, width_usize)
                 })
                 .collect();
             frame.render_widget(Paragraph::new(visible_lines), conv_rect);
@@ -3018,7 +3049,7 @@ impl TuiEngine {
                     let left_hdr = format!("  排队 · {q_count}");
                     let (right_hdr, right_color) = if selected_queue_ref.is_some() {
                         (
-                            "Alt+Q 覆盖编辑 · Alt+↑↓ 排序 · Ctrl+Enter 发送  ",
+                            "Alt+Q 取回 · Alt+↑↓ 排序 · Ctrl+Enter 发送  ",
                             palette.accent_ink,
                         )
                     } else {
@@ -3058,12 +3089,21 @@ impl TuiEngine {
                     row_cursor += 1;
                 }
 
-                let mut seq_num = 0usize;
-                for item in visible_queue.items.iter().take(queue_item_rows as usize) {
+                let mut seq_num = visible_queue.items[..queue_view_start]
+                    .iter()
+                    .filter(|item| item.status == "pending" && item.delivery == "queue")
+                    .count();
+                for item in visible_queue
+                    .items
+                    .iter()
+                    .skip(queue_view_start)
+                    .take(queue_item_rows)
+                {
                     let qy = row_cursor;
                     row_cursor += 1;
                     let is_sel = selected_queue_ref == Some(item.id.as_str());
-                    let is_steer = item.delivery == "steer";
+                    let is_failed = item.status == "failed";
+                    let is_steer = !is_failed && item.delivery == "steer";
                     let row_bg = if is_sel {
                         palette.bg_hover
                     } else {
@@ -3085,8 +3125,12 @@ impl TuiEngine {
                         vec![Span::styled("  ", Style::default().bg(row_bg.to_ratatui()))];
                     let mut used_w = 2usize;
 
-                    if is_steer {
-                        let tag = "[steering]";
+                    if is_steer || is_failed {
+                        let tag = if is_failed {
+                            "[投递失败]"
+                        } else {
+                            "[steering]"
+                        };
                         used_w += tag.width() + 2;
                         spans.push(Span::styled(
                             tag,
@@ -3145,15 +3189,10 @@ impl TuiEngine {
                         Style::default().bg(row_bg.to_ratatui()),
                     ));
                     q_lines.push(Line::from(spans));
-                    if let Some(sid) = active_sid_ref {
+                    if active_sid_ref.is_some() && qy < area.bottom() {
                         new_hits.push(HitRegion::new(
                             Rect::new(queue_rect.x, qy, queue_rect.width, 1),
-                            HitAction::QueueItem {
-                                session_id: sid.to_owned(),
-                                id: item.id.clone(),
-                                version: visible_queue.version,
-                                operation: QueueOperation::Edit,
-                            },
+                            HitAction::SelectQueueItem(item.id.clone()),
                         ));
                     }
                 }
@@ -3474,6 +3513,7 @@ fn style_composer_line(
 
 /// Renders `/` and `@` completion inside the auto-expanded blank area between the
 /// main composer and the 2-line footer status bar (`IoYJe` `Zqfif`, max 5 rows).
+#[allow(clippy::too_many_arguments)]
 fn render_below_composer_completion(
     frame: &mut ratatui::Frame<'_>,
     rect: Rect,
@@ -3724,6 +3764,7 @@ fn popup_fits(rect: Rect) -> bool {
     rect.height >= 4 && rect.width >= 16
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_popup_overlay(
     frame: &mut ratatui::Frame<'_>,
     conv_rect: Rect,
@@ -3932,8 +3973,7 @@ fn render_popup_overlay(
                     .enumerate()
                 {
                     let st = if idx == *selected { sel_st } else { normal_st };
-                    let is_active =
-                        m.provider == active_model.0 && m.id == active_model.1;
+                    let is_active = m.provider == active_model.0 && m.id == active_model.1;
                     let mark = if is_active {
                         "●"
                     } else if m.credential_ready {
@@ -4298,6 +4338,7 @@ fn fingerprint_outbox(items: &[OutboxItem]) -> u64 {
             cst_client::OutboxItemState::Uncertain { .. } => 3,
             cst_client::OutboxItemState::PausedStorageFull { .. } => 4,
             cst_client::OutboxItemState::Failed { .. } => 5,
+            cst_client::OutboxItemState::Recovered => 6,
         };
         h ^= tag;
         h = h.wrapping_mul(1099511628211);
@@ -4310,4 +4351,73 @@ fn rect_contains(r: Rect, col: u16, row: u16) -> bool {
         && col < r.x.saturating_add(r.width)
         && row >= r.y
         && row < r.y.saturating_add(r.height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dragging_across_a_soft_wrap_copies_the_hidden_spaces() {
+        let mut engine = TuiEngine::new(20, 8);
+        engine.last_conv_rect = Rect::new(0, 0, 4, 2);
+        engine.cached_conv_lines =
+            crate::markdown::wrap_mapped(&[Span::raw("abcd efgh")], 4, "", "")
+                .into_iter()
+                .enumerate()
+                .map(|(i, (line, copy))| {
+                    let mut conv = ConvLine::plain("message", i, line);
+                    conv.copy_slice = Some(copy);
+                    conv
+                })
+                .collect();
+        let mut selection = CellSelection::start(Position::new(0, 0));
+        selection.update(Position::new(3, 1));
+        assert_eq!(engine.copy_selection(selection), "abcd efgh");
+        selection.update(Position::new(3, 0));
+        assert_eq!(engine.copy_selection(selection), "abcd");
+    }
+
+    #[test]
+    fn spinner_paints_a_new_glyph_without_rebuilding_history() {
+        let mut engine = TuiEngine::new(80, 20);
+        let snap = ClientSnapshot::default();
+        let draft = ComposerDraft::default();
+        let session = SessionViewSnapshot::from_http_payload(
+            serde_json::json!({
+                "id": "s", "running": true, "compacting": true,
+                "messages": [{"role":"user", "content":"history"}], "entries": []
+            }),
+            1,
+        )
+        .unwrap();
+        let ctx = TuiRenderContext {
+            snapshot: &snap,
+            active_session: Some(&session),
+            active_session_id: Some("s"),
+            draft: &draft,
+            outbox_items: &[],
+            cwd: ".",
+            resolved_theme: ResolvedTuiTheme::Dark,
+            font_size: 16,
+            animations_frozen: false,
+            focused: true,
+            cursor_blink_on: true,
+        };
+        engine.resize_and_render(80, 20, &ctx);
+        let lines = engine.cached_conv_lines.as_ptr();
+        let find_spinner = |engine: &TuiEngine| {
+            engine.buffer().content().iter().find_map(|cell| {
+                let ch = cell.symbol().chars().next()?;
+                crate::conversation::BRAILLE_SPINNER
+                    .contains(&ch)
+                    .then_some(ch)
+            })
+        };
+        let first = find_spinner(&engine).unwrap();
+        engine.branding_started_at -= std::time::Duration::from_millis(240);
+        engine.resize_and_render(80, 20, &ctx);
+        assert_eq!(engine.cached_conv_lines.as_ptr(), lines);
+        assert_ne!(find_spinner(&engine).unwrap(), first);
+    }
 }

@@ -30,6 +30,7 @@ pub enum OutboxItemState {
         request_key: String,
     },
     Sending,
+    Recovered,
     PausedStorageFull {
         message: String,
     },
@@ -427,6 +428,14 @@ impl SessionOutbox {
         Ok((item.clone(), was_uncertain))
     }
 
+    pub(crate) fn retain_recovered(&mut self, session_id: &str, mut item: OutboxItem) {
+        item.state = OutboxItemState::Recovered;
+        self.by_session
+            .entry(session_id.to_owned())
+            .or_default()
+            .push(item);
+    }
+
     pub fn prepare_session_retry(
         &mut self,
         session_id: &str,
@@ -451,6 +460,12 @@ impl SessionOutbox {
             return Err(ClientError::Conflict {
                 code: "item_in_flight".into(),
                 message: "该消息正在发送中，请勿重复提交。".into(),
+            });
+        }
+        if item.state == OutboxItemState::Recovered {
+            return Err(ClientError::Conflict {
+                code: "outbox_recovered".into(),
+                message: "请先编辑已取回的消息，再发送。".into(),
             });
         }
         let was_uncertain = matches!(item.state, OutboxItemState::Uncertain { .. });

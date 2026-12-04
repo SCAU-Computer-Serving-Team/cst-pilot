@@ -344,11 +344,7 @@ pub fn verify_embedded_web_build_dir(web_dir: &Path, repo_root: &Path) -> Result
             web_dir.display()
         ));
     }
-    let fonts_dir = if repo_root.join("app/fonts").is_dir() {
-        repo_root.join("app/fonts")
-    } else {
-        repo_root.join("assets/fonts")
-    };
+    let fonts_dir = repo_root.join("assets/fonts");
     verify_html_css_references_with_fonts(web_dir, Some(&fonts_dir))
 }
 
@@ -4424,6 +4420,14 @@ mod tests {
             ),
             ("app/fonts/LICENSE.txt".into(), b"SIL OFL 1.1".to_vec()),
             (
+                "app/fonts/JetBrainsMono-Regular.ttf".into(),
+                mock_sfnt(&[0, 1, 0, 0]),
+            ),
+            (
+                "app/fonts/JetBrainsMono-Medium.ttf".into(),
+                mock_sfnt(&[0, 1, 0, 0]),
+            ),
+            (
                 "app/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf".into(),
                 mock_sfnt(&[0, 1, 0, 0]),
             ),
@@ -4736,7 +4740,7 @@ mod tests {
 
         // 1. With explicit `--dist-dir`
         let summary = sign_release(&SignReleaseArgs {
-            dist_dir: Some(dist_dir),
+            dist_dir: Some(dist_dir.clone()),
             zip_path: zip_path.clone(),
             attestation_path: attestation_path.clone(),
             expected_attestation_sha256: att_sha256.clone(),
@@ -4759,6 +4763,20 @@ mod tests {
         let (key, _, _) = parse_canonical_public_key(&pub_b64).unwrap();
         let verified = key.verify(&fs::read(&out_manifest).unwrap()).unwrap();
         assert_eq!(verified.info().archive.unpacked_size, expected_unpacked);
+        // The installed 431830d validator requires the original filenames in the signed sums.
+        for (rel, magic) in [
+            ("app/fonts/SourceHanSansCN-VF.otf", b"OTTO"),
+            ("app/fonts/JetBrainsMono-Regular.ttf", &[0, 1, 0, 0]),
+            ("app/fonts/JetBrainsMono-Medium.ttf", &[0, 1, 0, 0]),
+        ] {
+            assert!(cst_updater::layout::REQUIRED_FONT_FILES.contains(&rel));
+            let bytes = fs::read(dist_dir.join(rel)).unwrap();
+            assert_eq!(
+                verified.sums()[rel],
+                format!("{:x}", Sha256::digest(&bytes))
+            );
+            cst_updater::layout::validate_sfnt_font_bytes(&bytes, magic).unwrap();
+        }
 
         // 2. With `--dist-dir` omitted (ZIP-only extraction & verification)
         let out_manifest_zip_only = dir.join("manifest-zip-only.signed.json");

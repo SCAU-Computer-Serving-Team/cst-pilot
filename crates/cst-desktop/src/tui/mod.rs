@@ -505,6 +505,10 @@ impl TuiView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.cache.borrow().engine.is_secret_input_active() {
+            cx.stop_propagation();
+            return;
+        }
         if event.button != MouseButton::Left || !self.prepare_input() {
             return;
         }
@@ -569,6 +573,10 @@ impl TuiView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.cache.borrow().engine.is_secret_input_active() {
+            cx.stop_propagation();
+            return;
+        }
         if !self.can_interact() {
             return;
         }
@@ -862,13 +870,25 @@ impl TuiView {
         let Some(item) = queue
             .items
             .into_iter()
-            .find(|item| item.id == id && item.status == "pending")
+            .find(|item| {
+                item.id == id && (item.status == "pending" || operation != QueueOperation::Steer)
+            })
             .filter(|_| queue.version == version)
         else {
             cx.emit(TuiViewEvent::TopError("排队消息已更新，请重试。".into()));
             return;
         };
         let key = DraftKey::Session(sid.clone());
+        if operation == QueueOperation::Edit
+            && self
+                .client
+                .with_workspace(|ws| ws.has_non_empty_draft(&sid))
+        {
+            cx.emit(TuiViewEvent::TopError(
+                "请先处理当前草稿，再取回排队消息。".into(),
+            ));
+            return;
+        }
         let (revision, pool) = self
             .client
             .with_workspace(|ws| (ws.draft_edit_revision(&key), ws.image_pool().clone()));
@@ -910,9 +930,10 @@ impl TuiView {
                 }
             }
             .await;
+            let mut result = Some(result);
             let _ = weak.update(cx, |this, cx| {
                 this.queue_mutation_pending = false;
-                match result {
+                match result.take().expect("queue result consumed once") {
                     Ok(Some(draft)) => {
                         let may_install = this.can_interact()
                             && this.surface_epoch == epoch
@@ -921,6 +942,7 @@ impl TuiView {
                             && client.with_workspace_mut(|ws| {
                                 if ws.active_draft_key() != key
                                     || ws.draft_edit_revision(&key) != revision
+                                    || ws.has_non_empty_draft(&sid)
                                 {
                                     return false;
                                 }
@@ -943,6 +965,9 @@ impl TuiView {
                 }
                 cx.notify();
             });
+            if let Some(Ok(Some(draft))) = result {
+                let _ = client.retain_recovered_payload(&sid, &draft);
+            }
         })
         .detach();
     }
@@ -1237,7 +1262,7 @@ impl TuiView {
                     let (active_sid, draft_key) = self.current_draft_key();
                     if active_sid.is_none() {
                         self.client.with_workspace_mut(|ws| {
-                            let d = ws.draft_mut(draft_key);
+                            let d = ws.draft_model_mut(draft_key);
                             d.selected_provider = Some(provider.clone());
                             d.selected_model_id = Some(model_id.clone());
                         });
@@ -1272,7 +1297,8 @@ impl TuiView {
                     let (active_sid, draft_key) = self.current_draft_key();
                     if active_sid.is_none() {
                         self.client.with_workspace_mut(|ws| {
-                            ws.draft_mut(draft_key).selected_thinking_level = Some(level.clone())
+                            ws.draft_model_mut(draft_key).selected_thinking_level =
+                                Some(level.clone())
                         });
                     }
                     if let Some(sid) = active_sid {
@@ -1950,6 +1976,11 @@ impl Render for TuiView {
             .left_0()
             .right_0()
             .bottom_0()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .flex()
             .items_center()
             .justify_center()

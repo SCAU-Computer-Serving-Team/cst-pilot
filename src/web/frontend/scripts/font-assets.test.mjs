@@ -35,6 +35,8 @@ test("桌面与 Web 共用单文件原版可变字体、等宽字体与 OFL 许�
   }
 
   for (const [fileName, expectedBytes, expectedSha256] of [
+    ["JetBrainsMono-Regular.ttf", 273_900, "a0bf60ef0f83c5ed4d7a75d45838548b1f6873372dfac88f71804491898d138f"],
+    ["JetBrainsMono-Medium.ttf", 273_860, "31c92d01a8a08528b718a43addf0ad3df0af2ca4b7b3290a452f70f358e14d3d"],
     ["JetBrainsMonoNLNerdFontMono-Regular.ttf", EXPECTED_MONO_REGULAR_BYTES, EXPECTED_MONO_REGULAR_SHA256],
     ["JetBrainsMonoNLNerdFontMono-Medium.ttf", EXPECTED_MONO_MEDIUM_BYTES, EXPECTED_MONO_MEDIUM_SHA256],
   ]) {

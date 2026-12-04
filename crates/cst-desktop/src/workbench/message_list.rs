@@ -1595,8 +1595,9 @@ impl MessageListView {
             );
         }
 
-        let needs_local_intervention =
-            matches!(item.state, OutboxItemState::PausedStorageFull { .. });
+        let can_retry = matches!(item.state, OutboxItemState::PausedStorageFull { .. });
+        let recovered = item.state == OutboxItemState::Recovered;
+        let needs_local_intervention = can_retry || recovered;
 
         let bubble_row = if needs_local_intervention {
             div()
@@ -1624,7 +1625,9 @@ impl MessageListView {
             .gap(space::XS)
             .child(bubble_row);
 
-        // Per plan §3.3.4: settled local failure renders ONLY 3 icon-only buttons (`retry` / `edit` / `remove`) below bubble!
+        if recovered {
+            outer = outer.child("已取回，待恢复");
+        }
         if needs_local_intervention {
             let sid_retry = session_id.to_owned();
             let mid_retry = mid.clone();
@@ -1638,42 +1641,45 @@ impl MessageListView {
             let mid_rm = mid.clone();
             let ent_rm = entity.clone();
 
+            let actions = div()
+                .id(SharedString::from(format!("outbox-actions-{mid}")))
+                .test_support()
+                .h(height::INLINE)
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(space::XS);
+            let actions = if can_retry {
+                actions.child(icon_action_24(
+                    format!("outbox-retry-{mid}"),
+                    "重试发送",
+                    IconName::RotateCcw,
+                    palette.text_secondary,
+                    false,
+                    palette,
+                    window,
+                    cx,
+                    move |_, cx| {
+                        let s = sid_retry.clone();
+                        let m = mid_retry.clone();
+                        ent_retry.update(cx, |this, cx| {
+                            let c = this.client.clone();
+                            cx.spawn(async move |weak, cx| {
+                                if let Err(err) = c.retry_outbox_item(Some(s), m).await {
+                                    let _ = weak.update(cx, |_, cx| {
+                                        cx.emit(MessageListEvent::ErrorMessage(err.to_string()));
+                                    });
+                                }
+                            })
+                            .detach();
+                        });
+                    },
+                ))
+            } else {
+                actions
+            };
             outer = outer.child(
-                div()
-                    .id(SharedString::from(format!("outbox-actions-{mid}")))
-                    .test_support()
-                    .h(height::INLINE)
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(space::XS)
-                    .child(icon_action_24(
-                        format!("outbox-retry-{mid}"),
-                        "重试发送",
-                        IconName::RotateCcw,
-                        palette.text_secondary,
-                        false,
-                        palette,
-                        window,
-                        cx,
-                        move |_, cx| {
-                            let s = sid_retry.clone();
-                            let m = mid_retry.clone();
-                            ent_retry.update(cx, |this, cx| {
-                                let c = this.client.clone();
-                                cx.spawn(async move |weak, cx| {
-                                    if let Err(err) = c.retry_outbox_item(Some(s), m).await {
-                                        let _ = weak.update(cx, |_, cx| {
-                                            cx.emit(MessageListEvent::ErrorMessage(
-                                                err.to_string(),
-                                            ));
-                                        });
-                                    }
-                                })
-                                .detach();
-                            });
-                        },
-                    ))
+                actions
                     .child(icon_action_24(
                         format!("outbox-edit-{mid}"),
                         "修改消息",

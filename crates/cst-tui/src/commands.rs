@@ -282,7 +282,9 @@ pub enum TuiPopup {
 impl TuiPopup {
     pub fn title(&self) -> &'static str {
         match self {
-            Self::SlashCompletion { .. } => "命令与技能补全（↑↓ 选择 · Tab 补全 · Enter 执行 · Esc 关闭）",
+            Self::SlashCompletion { .. } => {
+                "命令与技能补全（↑↓ 选择 · Tab 补全 · Enter 执行 · Esc 关闭）"
+            }
             Self::FileCompletion { .. } => "文件补全（↑↓ 选择 · Tab/Enter 插入 · Esc 关闭）",
             Self::ResumeSession { .. } => {
                 "切换历史会话（输入过滤 · ↑↓ 选择 · Enter 打开 · Esc 关闭）"

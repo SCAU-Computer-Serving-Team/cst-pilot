@@ -13,6 +13,7 @@ pub struct CopySlice {
     pub text: String,
     pub start_col: usize,
     pub soft_continuation: bool,
+    pub hidden_trailing_spaces: String,
 }
 
 /// Output line from Markdown layout, carrying optional `[Copy]` hit bounds and visual row hints.
@@ -829,6 +830,7 @@ fn wrap_mapped_with_styled_prefix(
         text: String::new(),
         start_col: first_prefix_w,
         soft_continuation: false,
+        hidden_trailing_spaces: String::new(),
     };
 
     let flush = |lines: &mut Vec<(Line<'static>, CopySlice)>,
@@ -840,6 +842,7 @@ fn wrap_mapped_with_styled_prefix(
             text: String::new(),
             start_col: cont_prefix.width(),
             soft_continuation,
+            hidden_trailing_spaces: String::new(),
         };
         lines.push((
             Line::from(std::mem::take(cur)),
@@ -895,6 +898,8 @@ fn wrap_mapped_with_styled_prefix(
                 push_token(&mut cur, &tok, style);
                 copy.text.push_str(&tok);
                 cur_w += tw;
+            } else if let Some((_, previous_copy)) = lines.last_mut() {
+                previous_copy.hidden_trailing_spaces.push_str(&tok);
             }
             continue;
         }

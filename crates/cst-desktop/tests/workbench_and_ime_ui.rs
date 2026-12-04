@@ -1833,4 +1833,55 @@ async fn message_actions_direct_fork_queue_edit_backfill_scroll_anchor_and_ime_c
         ws.draft_mut(key).images.clear();
         assert_eq!(ws.image_pool().used_bytes(), 0);
     });
+
+    let sid = "sess-forked";
+    let recovered = cst_client::ComposerDraft {
+        text: "取回的排队消息".into(),
+        ..Default::default()
+    };
+    for edit in [true, false] {
+        handle.retain_recovered_payload(sid, &recovered).unwrap();
+        let id =
+            handle.with_outbox(|outbox| outbox.session_items(sid)[0].client_message_id.clone());
+        let edit_id = format!("outbox-edit-{id}");
+        let remove_id = format!("outbox-remove-{id}");
+        cx.update_window(win_handle, |_, window, cx| {
+            let list = shell.read(cx).workbench().read(cx).message_list().clone();
+            list.update(cx, |view, cx| view.scroll_to_bottom_and_follow(cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.wait_for(win_handle, Duration::from_secs(3), |window, _| {
+            window.try_find(edit_id.clone()).is_some()
+                && window.try_find(remove_id.clone()).is_some()
+        })
+        .await;
+        cx.update_window(win_handle, |_, window, cx| {
+            assert!(window.try_find(format!("outbox-retry-{id}")).is_none());
+            window.click(if edit { edit_id } else { remove_id }, cx);
+        })
+        .unwrap();
+        if edit {
+            cx.wait_for(win_handle, Duration::from_secs(2), |window, _| {
+                window.try_find("overwrite-draft-confirm-card").is_some()
+            })
+            .await;
+            cx.update_window(win_handle, |_, window, cx| {
+                window.click("overwrite-draft-confirm-btn", cx);
+            })
+            .unwrap();
+        }
+        cx.wait_for(win_handle, Duration::from_secs(2), |_, _| {
+            handle.with_outbox(|outbox| outbox.session_items(sid).is_empty())
+        })
+        .await;
+        if edit {
+            handle.with_workspace(|ws| {
+                assert_eq!(
+                    ws.draft(&DraftKey::Session(sid.into())).unwrap().text,
+                    recovered.text
+                )
+            });
+        }
+    }
 }

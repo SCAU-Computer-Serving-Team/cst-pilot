@@ -589,12 +589,8 @@ fn run_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
         &kit_dir.join("app/licenses/ntfs-ng-LICENSE.txt"),
     )?;
 
-    // Copy shared fonts (prefer repo `app/fonts`, fallback `assets/fonts`)
-    let fonts_src = if root.join("app/fonts").is_dir() {
-        root.join("app/fonts")
-    } else {
-        root.join("assets/fonts")
-    };
+    // The frontend build prepares the complete, hash-verified set in assets/fonts.
+    let fonts_src = root.join("assets/fonts");
     for rel in REQUIRED_FONT_FILES {
         let name = rel.strip_prefix("app/fonts/").expect("font prefix");
         copy_required_file(&fonts_src.join(name), &kit_dir.join(rel))?;

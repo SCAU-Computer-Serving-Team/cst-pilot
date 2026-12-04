@@ -19,6 +19,9 @@ pub use cst_os::REQUIRED_SKILL_NAMES;
 pub const REQUIRED_FONT_FILES: &[&str] = &[
     "app/fonts/SourceHanSansCN-VF.otf",
     "app/fonts/LICENSE.txt",
+    // The installed updater validates the new package before handing it off.
+    "app/fonts/JetBrainsMono-Regular.ttf",
+    "app/fonts/JetBrainsMono-Medium.ttf",
     "app/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf",
     "app/fonts/JetBrainsMonoNLNerdFontMono-Medium.ttf",
     "app/fonts/JetBrainsMono-OFL.txt",
@@ -498,17 +501,14 @@ pub fn validate_metadata(
         return Err("升级构建信息的版本不一致。".into());
     }
     let _fonts_pin = storage.pin_directory(Path::new("app/fonts"), false)?;
-    for (rel, magic) in [
-        ("app/fonts/SourceHanSansCN-VF.otf", b"OTTO"),
-        (
-            "app/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf",
-            &[0, 1, 0, 0],
-        ),
-        (
-            "app/fonts/JetBrainsMonoNLNerdFontMono-Medium.ttf",
-            &[0, 1, 0, 0],
-        ),
-    ] {
+    for &rel in REQUIRED_FONT_FILES {
+        let magic = if rel.ends_with(".ttf") {
+            &[0, 1, 0, 0]
+        } else if rel.ends_with(".otf") {
+            b"OTTO"
+        } else {
+            continue;
+        };
         let font_bytes = storage
             .read_limited(&root.join(rel), 32 * 1024 * 1024)?
             .ok_or("升级包缺少随包字体。")?;

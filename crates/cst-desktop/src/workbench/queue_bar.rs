@@ -95,6 +95,8 @@ pub fn queue_item_action_slots(
     }
     if item.status == "pending" {
         slots.push(QueueRowAction::Steer);
+    }
+    if matches!(item.status.as_str(), "pending" | "failed") {
         slots.push(QueueRowAction::Edit);
         slots.push(QueueRowAction::Delete);
     }
@@ -191,10 +193,15 @@ pub fn render_queue_bar(
     for (index, item) in queue.items.iter().enumerate() {
         let iid = item.id.clone();
 
-        let display_label = if item.text.trim().is_empty() {
-            SharedString::from("图片消息")
+        let preview = if item.text.trim().is_empty() {
+            "图片消息"
         } else {
-            SharedString::from(item.text.clone())
+            &item.text
+        };
+        let display_label = if item.status == "failed" {
+            SharedString::from(format!("投递失败 · {preview}"))
+        } else {
+            SharedString::from(preview.to_owned())
         };
 
         let can_reorder = item.status == "pending" && item.delivery == "queue";
@@ -304,7 +311,7 @@ pub fn render_queue_bar(
             }
         }
 
-        if item.status == "pending" {
+        if matches!(item.status.as_str(), "pending" | "failed") {
             let action_fn = Rc::clone(&cb.on_steer);
             let iid_act = iid.clone();
             let item_for_edit = item.clone();
@@ -323,8 +330,8 @@ pub fn render_queue_bar(
             let tr_del = kbd.tracker.clone();
             let key_del = SharedString::from(format!("act-{iid}-{:?}", QueueRowAction::Delete));
 
-            actions = actions
-                .child(
+            if item.status == "pending" {
+                actions = actions.child(
                     div()
                         .id(pri_id.clone())
                         .test_support()
@@ -353,7 +360,9 @@ pub fn render_queue_bar(
                                 .size(px(18.0))
                                 .text_color(palette.text_secondary),
                         ),
-                )
+                );
+            }
+            actions = actions
                 .child(
                     div()
                         .id(edit_id.clone())

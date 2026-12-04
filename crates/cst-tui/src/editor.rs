@@ -294,7 +294,7 @@ impl TuiEditor {
     }
 
     pub fn is_all_selected(&self) -> bool {
-        self.all_selected && !self.text.is_empty()
+        self.all_selected && self.preedit.is_none() && !self.text.is_empty()
     }
 
     pub fn clear_selection(&mut self) {
@@ -402,6 +402,8 @@ impl TuiEditor {
         if let Some(p) = &self.preedit {
             let start = self.text[..p.replacement.start].encode_utf16().count();
             start + p.selection_utf16.start..start + p.selection_utf16.end
+        } else if self.is_all_selected() {
+            0..self.text.encode_utf16().count()
         } else {
             let cursor = self.cursor_utf16_offset();
             cursor..cursor
@@ -419,12 +421,13 @@ impl TuiEditor {
 
     fn ime_replacement_range(&self, range: Option<Range<usize>>) -> Range<usize> {
         let Some(range) = range else {
-            return self
-                .preedit
-                .as_ref()
-                .map_or(self.cursor_byte..self.cursor_byte, |p| {
-                    p.replacement.clone()
-                });
+            return if let Some(p) = &self.preedit {
+                p.replacement.clone()
+            } else if self.is_all_selected() {
+                0..self.text.len()
+            } else {
+                self.cursor_byte..self.cursor_byte
+            };
         };
         let bytes = utf16_range_to_bytes(&self.virtual_text(), range);
         let Some(p) = &self.preedit else {
@@ -494,9 +497,7 @@ impl TuiEditor {
         let start = utf16_offset_to_byte(&self.text, range.start);
         let end = utf16_offset_to_byte(&self.text, range.end).max(start);
         let clean = replacement.replace("\r\n", "\n").replace('\r', "\n");
-        self.text.replace_range(start..end, &clean);
-        self.cursor_byte = start + clean.len();
-        self.preedit = None;
+        self.replace_byte_range(start, end, &clean);
     }
 
     pub fn replace_byte_range(&mut self, start: usize, end: usize, replacement: &str) {
@@ -504,6 +505,7 @@ impl TuiEditor {
         let e = clamp_char_boundary(&self.text, end).max(s);
         self.text.replace_range(s..e, replacement);
         self.cursor_byte = s + replacement.len();
+        self.clear_selection();
         self.preedit = None;
     }
 
@@ -698,6 +700,7 @@ impl TuiEditor {
     }
 
     pub fn move_visual_row(&mut self, width: usize, down: bool) -> bool {
+        self.clear_selection();
         let carets = self.visual_carets(width);
         let Some((_, col, row)) = carets
             .iter()
@@ -719,6 +722,7 @@ impl TuiEditor {
 
     pub fn click_visual_caret(&mut self, width: usize, row: usize, col: usize) -> bool {
         self.cancel_preedit();
+        self.clear_selection();
         self.move_to_visual_caret(&self.visual_carets(width), row, col)
     }
 
@@ -976,7 +980,20 @@ fn classify_word_char(ch: char) -> WordClass {
     } else if ch.is_ascii_punctuation()
         || matches!(
             ch,
-            '。' | '，' | '、' | '：' | '；' | '！' | '？' | '（' | '）' | '《' | '》' | '「' | '」' | '【' | '】'
+            '。' | '，'
+                | '、'
+                | '：'
+                | '；'
+                | '！'
+                | '？'
+                | '（'
+                | '）'
+                | '《'
+                | '》'
+                | '「'
+                | '」'
+                | '【'
+                | '】'
         )
     {
         WordClass::Punct

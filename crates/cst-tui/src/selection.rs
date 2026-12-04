@@ -40,12 +40,7 @@ pub enum HitAction {
         client_message_id: String,
         is_uncertain: bool,
     },
-    QueueItem {
-        session_id: String,
-        id: String,
-        version: u64,
-        operation: QueueOperation,
-    },
+    SelectQueueItem(String),
     SelectPopupItem(usize),
     ScrollToBottom,
     FocusEditor,

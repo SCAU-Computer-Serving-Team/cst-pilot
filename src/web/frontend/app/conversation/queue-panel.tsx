@@ -334,9 +334,12 @@ export function QueuePanel({
 							}}
 						>
 							{draggable && <GripVertical size={14} aria-hidden="true" className="queue-grip" />}
-							<span className="queue-item-text">{item.text || "图片消息"}</span>
-							{item.status === "pending" && (
-								<span className="queue-item-actions">
+							<span className="queue-item-text">
+								{item.status === "failed" && "投递失败 · "}
+								{item.text || "图片消息"}
+							</span>
+							<span className="queue-item-actions">
+								{item.status === "pending" && (
 									<Tooltip delay={80} closeDelay={0} isDisabled={!!shell?.appActive}>
 										<Button
 											ref={(node) => {
@@ -362,72 +365,72 @@ export function QueuePanel({
 											立即发送
 										</Tooltip.Content>
 									</Tooltip>
-									<Tooltip delay={80} closeDelay={0} isDisabled={!!shell?.appActive}>
-										<Button
-											ref={(node) => {
-												if (node) itemRefs.current.set(editKey, node);
-												else itemRefs.current.delete(editKey);
-											}}
-											variant="ghost"
-											isIconOnly
-											isDisabled={locked}
-											className="btn-icon xs-24"
-											aria-label="编辑排队消息"
-											onFocus={(event) => {
-												setActiveRowId(item.id);
-												setActiveTargetId(editKey);
-												setActiveTone("accent");
-												if (event.currentTarget.matches(":focus-visible")) setKbdActive(true);
-											}}
-											onPress={() => {
-												window.dispatchEvent(
-													new CustomEvent<EditQueueItemDetail>(EDIT_QUEUE_ITEM_EVENT, {
-														detail: {
-															sessionId: id,
-															itemId: item.id,
-															version: confirmedQueueRef.current.version,
-															text: item.text,
-															skill: item.skill,
-															images: item.images,
-															refresh,
-														},
-													}),
-												);
-											}}
-										>
-											<Pencil size={14} aria-hidden="true" />
-										</Button>
-										<Tooltip.Content className="app-tooltip" placement="top">
-											编辑
-										</Tooltip.Content>
-									</Tooltip>
-									<Tooltip delay={80} closeDelay={0} isDisabled={!!shell?.appActive}>
-										<Button
-											ref={(node) => {
-												if (node) itemRefs.current.set(deleteKey, node);
-												else itemRefs.current.delete(deleteKey);
-											}}
-											variant="ghost"
-											isIconOnly
-											isDisabled={locked}
-											className="btn-icon xs-24"
-											aria-label="删除排队消息"
-											onFocus={(event) => {
-												setActiveRowId(item.id);
-												setActiveTargetId(deleteKey);
-												setActiveTone("danger");
-												if (event.currentTarget.matches(":focus-visible")) setKbdActive(true);
-											}}
-											onPress={() => void change(`queue/${encodedId}`, "DELETE", {})}
-										>
-											<Trash2 size={14} aria-hidden="true" />
-										</Button>
-										<Tooltip.Content className="app-tooltip" placement="top">
-											删除
-										</Tooltip.Content>
-									</Tooltip>
-								</span>
-							)}
+								)}
+								<Tooltip delay={80} closeDelay={0} isDisabled={!!shell?.appActive}>
+									<Button
+										ref={(node) => {
+											if (node) itemRefs.current.set(editKey, node);
+											else itemRefs.current.delete(editKey);
+										}}
+										variant="ghost"
+										isIconOnly
+										isDisabled={locked}
+										className="btn-icon xs-24"
+										aria-label="编辑排队消息"
+										onFocus={(event) => {
+											setActiveRowId(item.id);
+											setActiveTargetId(editKey);
+											setActiveTone("accent");
+											if (event.currentTarget.matches(":focus-visible")) setKbdActive(true);
+										}}
+										onPress={() => {
+											window.dispatchEvent(
+												new CustomEvent<EditQueueItemDetail>(EDIT_QUEUE_ITEM_EVENT, {
+													detail: {
+														sessionId: id,
+														itemId: item.id,
+														version: confirmedQueueRef.current.version,
+														text: item.text,
+														skill: item.skill,
+														images: item.images,
+														refresh,
+													},
+												}),
+											);
+										}}
+									>
+										<Pencil size={14} aria-hidden="true" />
+									</Button>
+									<Tooltip.Content className="app-tooltip" placement="top">
+										编辑
+									</Tooltip.Content>
+								</Tooltip>
+								<Tooltip delay={80} closeDelay={0} isDisabled={!!shell?.appActive}>
+									<Button
+										ref={(node) => {
+											if (node) itemRefs.current.set(deleteKey, node);
+											else itemRefs.current.delete(deleteKey);
+										}}
+										variant="ghost"
+										isIconOnly
+										isDisabled={locked}
+										className="btn-icon xs-24"
+										aria-label="删除排队消息"
+										onFocus={(event) => {
+											setActiveRowId(item.id);
+											setActiveTargetId(deleteKey);
+											setActiveTone("danger");
+											if (event.currentTarget.matches(":focus-visible")) setKbdActive(true);
+										}}
+										onPress={() => void change(`queue/${encodedId}`, "DELETE", {})}
+									>
+										<Trash2 size={14} aria-hidden="true" />
+									</Button>
+									<Tooltip.Content className="app-tooltip" placement="top">
+										删除
+									</Tooltip.Content>
+								</Tooltip>
+							</span>
 						</div>
 					);
 				})}

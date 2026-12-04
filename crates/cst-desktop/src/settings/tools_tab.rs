@@ -77,6 +77,7 @@ pub struct ToolsTabView {
     settings: WebSearchSettingsDto,
     loaded: bool,
     loading: bool,
+    load_error: Option<SharedString>,
     saving: bool,
     testing: bool,
     observed_ws_rev: u64,
@@ -195,6 +196,7 @@ impl ToolsTabView {
             settings: WebSearchSettingsDto::default(),
             loaded: false,
             loading: false,
+            load_error: None,
             saving: false,
             testing: false,
             observed_ws_rev,
@@ -230,19 +232,24 @@ impl ToolsTabView {
             return;
         }
         self.loading = true;
+        self.load_error = None;
         let client = self.client.clone();
         cx.spawn(async move |weak, cx| {
             let res = client.get_web_search_settings().await;
             let _ = weak.update(cx, |this, cx| {
                 this.loading = false;
-                if let Ok(dto) = res {
-                    this.settings = normalize_dto(dto);
-                    this.loaded = true;
+                match res {
+                    Ok(dto) => {
+                        this.settings = normalize_dto(dto);
+                        this.loaded = true;
+                    }
+                    Err(error) => this.load_error = Some(error.to_string().into()),
                 }
                 cx.notify();
             });
         })
         .detach();
+        cx.notify();
     }
 
     pub fn is_main_kbd_active(&self) -> bool {
@@ -2602,15 +2609,13 @@ impl ToolsTabView {
 
 impl Render for ToolsTabView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.loaded && !self.loading {
+        let latest = self.client.snapshot().web_search_revision;
+        let settings_changed = latest != self.observed_ws_rev;
+        self.observed_ws_rev = latest;
+        if (!self.loaded && self.load_error.is_none())
+            || (settings_changed && self.subpage.is_none())
+        {
             self.reload_settings(cx);
-        }
-        let snap = self.client.snapshot();
-        if snap.web_search_revision != self.observed_ws_rev {
-            self.observed_ws_rev = snap.web_search_revision;
-            if self.subpage.is_none() {
-                self.reload_settings(cx);
-            }
         }
         let theme = DesktopThemeGlobal::current(cx);
         let palette = theme.palette;
@@ -2624,12 +2629,36 @@ impl Render for ToolsTabView {
                 .render_main_view(&palette, window, cx)
                 .into_any_element(),
         };
-        div()
+        let load_status = self.load_error.clone().map(|error| {
+            let id = "tools-settings-retry";
+            div()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .text_color(palette.status_danger)
+                .child(error)
+                .child(
+                    div()
+                        .id(id)
+                        .test_support()
+                        .a11y_button(id, "重新读取工具设置")
+                        .tab_index(0)
+                        .on_click(cx.listener(|this, _, _, cx| this.reload_settings(cx)))
+                        .child("重试"),
+                )
+        });
+        let mut root = div()
             .relative()
             .left(slide_dx)
             .opacity(slide_opacity)
-            .w_full()
-            .child(body)
+            .w_full();
+        if let Some(status) = load_status {
+            root = root.child(status);
+        }
+        if self.loaded || self.load_error.is_none() {
+            root = root.child(body);
+        }
+        root
     }
 }
 

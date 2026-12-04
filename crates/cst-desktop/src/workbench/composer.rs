@@ -943,7 +943,7 @@ impl ComposerView {
                         let selected =
                             serde_json::from_value::<cst_client::ModelChoiceDto>(model).ok();
                         this.client.with_workspace_mut(|ws| {
-                            let draft = ws.draft_mut(key.clone());
+                            let draft = ws.draft_model_mut(key.clone());
                             draft.selected_provider = Some(provider);
                             draft.selected_model_id = Some(model_id);
                             let previous = draft.selected_thinking_level.take();
@@ -977,7 +977,7 @@ impl ComposerView {
         let key = self.draft_key.clone();
         match key {
             DraftKey::NewSession => self.client.with_workspace_mut(|ws| {
-                ws.draft_mut(key).selected_thinking_level = Some(level);
+                ws.draft_model_mut(key).selected_thinking_level = Some(level);
             }),
             DraftKey::Session(ref sid) => {
                 let sid = sid.clone();
@@ -1905,9 +1905,10 @@ impl ComposerView {
                 Ok::<_, ClientError>((response, draft))
             }
             .await;
+            let mut result = Some(result);
             let _ = weak.update_in(cx, |this, window, cx| {
                 this.queue_pending = None;
-                match result {
+                match result.take().expect("queue result consumed once") {
                     Ok((response, mut draft)) => {
                         if let Some(raw) = response.get("queue") {
                             this.queue_receipt =
@@ -1916,7 +1917,10 @@ impl ComposerView {
                         let active = this.draft_key == key;
                         let composing = active && this.is_ime_composing(window, cx);
                         let installed = this.client.with_workspace_mut(|ws| {
-                            if composing || ws.draft_edit_revision(&key) != draft_revision {
+                            if !active
+                                || composing
+                                || ws.draft_edit_revision(&key) != draft_revision
+                            {
                                 return false;
                             }
                             let target = ws.draft_mut(key);
@@ -1929,7 +1933,7 @@ impl ComposerView {
                         if !installed {
                             match this.client.retain_recovered_payload(&sid, &draft) {
                                 Ok(()) => cx.emit(ComposerHostEvent::TopNotice(
-                                    "当前草稿有新内容，排队消息已保留在对话中。".into(),
+                                    "排队消息已移到本地发件箱，可在原会话重新编辑。".into(),
                                 )),
                                 Err(err) => {
                                     cx.emit(ComposerHostEvent::ErrorMessage(err.to_string()))
@@ -1944,6 +1948,9 @@ impl ComposerView {
                 }
                 cx.notify();
             });
+            if let Some(Ok((_, draft))) = result {
+                let _ = client.retain_recovered_payload(&sid, &draft);
+            }
         })
         .detach();
         cx.notify();

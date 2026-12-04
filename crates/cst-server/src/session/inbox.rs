@@ -14,8 +14,7 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 use crate::locks::{StorageError, atomic_write_json};
 use crate::session::attachments::{ImageRef, is_valid_session_id_key};
 
-/// Best-effort synchronous count of unresolved (`pending / delivering / failed / uncertain`)
-/// items for an unloaded session's `web-inbox/<sessionId>.json`.
+/// Best-effort count of unresolved items for an unloaded session's inbox file.
 pub fn read_unresolved_inbox_count_sync(path: &Path) -> usize {
     let Ok(bytes) = fs::read(path) else {
         return 0;
@@ -100,7 +99,7 @@ impl InboxSnapshot {
                 matches!(
                     item.status,
                     ItemStatus::Pending | ItemStatus::Delivering | ItemStatus::Failed
-                ) || item.uncertain == Some(true)
+                )
             })
             .count()
     }
@@ -284,17 +283,13 @@ impl SessionInbox {
     ) -> Result<&'a mut InboxSnapshot, InboxError> {
         if guard.is_none() {
             let path = self.file.clone();
-            let loaded = tokio::task::spawn_blocking(move || match fs::read(&path) {
+            let mut loaded = tokio::task::spawn_blocking(move || match fs::read(&path) {
                 Ok(bytes) => {
-                    let mut parsed: InboxSnapshot = serde_json::from_slice(&bytes)
+                    let parsed: InboxSnapshot = serde_json::from_slice(&bytes)
                         .map_err(|_| InboxError::Corrupted("输入收件箱损坏".to_owned()))?;
                     if !is_valid_snapshot(&parsed) {
                         return Err(InboxError::Corrupted("输入收件箱损坏".to_owned()));
                     }
-                    // Drop stale `delivering` items left by an interrupted process without exposing uncertain queue states.
-                    parsed
-                        .items
-                        .retain(|item| item.status != ItemStatus::Delivering);
                     Ok(parsed)
                 }
                 Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(InboxSnapshot::default()),
@@ -305,7 +300,27 @@ impl SessionInbox {
             })
             .await
             .map_err(|_| InboxError::Corrupted("读取输入收件箱任务异常结束".to_owned()))??;
-            *guard = Some(loaded);
+            let mut recovered = false;
+            for item in &mut loaded.items {
+                if item.status == ItemStatus::Delivering {
+                    recovered = true;
+                    if self.executor.was_accepted(&item.id) {
+                        item.status = ItemStatus::Delivered;
+                        item.uncertain = None;
+                        item.error = None;
+                    } else {
+                        item.status = ItemStatus::Failed;
+                        item.uncertain = Some(true);
+                        item.error = Some("上次投递中断，请核对会话后取回或移除消息。".to_owned());
+                    }
+                }
+            }
+            if recovered {
+                loaded.version += 1;
+                self.save_locked(guard, loaded).await?;
+            } else {
+                *guard = Some(loaded);
+            }
         }
         Ok(guard.as_mut().expect("initialized"))
     }
@@ -461,8 +476,11 @@ impl SessionInbox {
             if !matches!(target.status, ItemStatus::Pending | ItemStatus::Failed) {
                 return Err(InboxError::Conflict("条目已投递或不存在".to_owned()));
             }
-            if edit.retry && target.status != ItemStatus::Failed {
-                return Err(InboxError::Conflict("仅失败条目可以重试".to_owned()));
+            if edit.retry && (target.status != ItemStatus::Failed || target.uncertain == Some(true))
+            {
+                return Err(InboxError::Conflict(
+                    "仅确认未送达的失败条目可以重试".to_owned(),
+                ));
             }
             if edit.delivery.is_some() && target.status != ItemStatus::Pending {
                 return Err(InboxError::Conflict("失败条目请先重试".to_owned()));
@@ -492,10 +510,13 @@ impl SessionInbox {
                         } else if let Some(d) = edit.delivery {
                             item.delivery = ItemDelivery::from(d);
                         }
-                        if edit.remove {
-                            item.status = ItemStatus::Cancelled;
-                        } else if edit.retry {
-                            item.status = ItemStatus::Pending;
+                        if edit.remove || edit.retry {
+                            item.status = if edit.remove {
+                                ItemStatus::Cancelled
+                            } else {
+                                ItemStatus::Pending
+                            };
+                            item.uncertain = None;
                             item.error = None;
                         }
                     }
@@ -630,10 +651,6 @@ impl SessionInbox {
                 if current.paused {
                     None
                 } else {
-                    let failed = current
-                        .items
-                        .iter()
-                        .any(|item| item.status == ItemStatus::Failed);
                     let session_busy = self.executor.is_busy();
                     let is_prompting = self.prompting.load(Ordering::SeqCst);
                     // Wait for the initial prompt's attachment preparation before allowing steer to overtake it.
@@ -676,11 +693,8 @@ impl SessionInbox {
                                 .iter()
                                 .find(|item| {
                                     item.status == ItemStatus::Pending
-                                        && if failed {
-                                            item.delivery == ItemDelivery::Direct && !busy
-                                        } else {
-                                            item.delivery == ItemDelivery::Steer || !busy
-                                        }
+                                        && item.uncertain != Some(true)
+                                        && (item.delivery == ItemDelivery::Steer || !busy)
                                 })
                                 .cloned();
                             match candidate {
@@ -757,7 +771,6 @@ impl SessionInbox {
     }
 
     async fn deliver(&self, item: InboxItem, steering: bool) -> bool {
-        let mut completed = false;
         let exec_res = if steering {
             self.executor
                 .steer(
@@ -778,77 +791,39 @@ impl SessionInbox {
                 .await
         };
 
-        if exec_res.is_ok() {
-            completed = true;
-            let mut guard = self.serial.lock().await;
-            if let Ok(current_ref) = self.ensure_loaded(&mut guard).await {
-                let current = current_ref.clone();
-                let items = current
-                    .items
-                    .into_iter()
-                    .map(|mut entry| {
-                        if entry.id == item.id {
-                            entry.status = ItemStatus::Delivered;
-                        }
-                        entry
-                    })
-                    .collect();
-                let updated = InboxSnapshot {
-                    version: current.version + 1,
-                    next_sequence: current.next_sequence,
-                    paused: current.paused,
-                    items,
-                };
-                if self.save_locked(&mut guard, updated).await.is_ok() {
-                    self.emit_inbox_transition(
-                        &item.id,
-                        "delivered",
-                        cst_collect::SeverityLevel::Info,
-                        None,
-                    );
-                    return true;
-                }
-            }
-        }
-
-        let _accepted = completed || self.executor.was_accepted(&item.id);
-        let error_msg: String = exec_res
+        let accepted = exec_res.is_ok() || self.executor.was_accepted(&item.id);
+        let error = exec_res
             .err()
-            .unwrap_or_else(|| "消息状态保存失败。".to_owned())
-            .chars()
-            .take(500)
-            .collect();
-
+            .map(|msg| msg.chars().take(500).collect::<String>());
         let mut guard = self.serial.lock().await;
-        if let Ok(current_ref) = self.ensure_loaded(&mut guard).await {
-            let current = current_ref.clone();
-            let items = current
-                .items
-                .into_iter()
-                .map(|mut entry| {
-                    if entry.id == item.id {
-                        entry.status = ItemStatus::Delivered;
-                        entry.uncertain = None;
-                        entry.error = None;
-                    }
-                    entry
-                })
-                .collect();
-            let updated = InboxSnapshot {
-                version: current.version + 1,
-                next_sequence: current.next_sequence,
-                paused: current.paused,
-                items,
+        let Ok(current) = self.ensure_loaded(&mut guard).await else {
+            return false;
+        };
+        let mut updated = current.clone();
+        updated.version += 1;
+        if let Some(entry) = updated.items.iter_mut().find(|entry| entry.id == item.id) {
+            entry.status = if accepted {
+                ItemStatus::Delivered
+            } else {
+                ItemStatus::Failed
             };
-            let _ = self.save_locked(&mut guard, updated).await;
-            self.emit_inbox_transition(
-                &item.id,
-                "delivered",
-                cst_collect::SeverityLevel::Warn,
-                Some(&error_msg),
-            );
+            entry.uncertain = None;
+            entry.error = if accepted { None } else { error.clone() };
         }
-        false
+        if self.save_locked(&mut guard, updated).await.is_err() {
+            return false;
+        }
+        self.emit_inbox_transition(
+            &item.id,
+            if accepted { "delivered" } else { "failed" },
+            if error.is_some() {
+                cst_collect::SeverityLevel::Warn
+            } else {
+                cst_collect::SeverityLevel::Info
+            },
+            error.as_deref(),
+        );
+        true
     }
 }
 

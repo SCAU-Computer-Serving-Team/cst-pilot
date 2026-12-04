@@ -334,6 +334,7 @@ pub struct WorkspaceState {
     drafts: BTreeMap<DraftKey, ComposerDraft>,
     edit_revisions: BTreeMap<DraftKey, u64>,
     next_edit_rev: u64,
+    home_model_revision: u64,
     image_pool: Arc<ImageBudgetPool>,
 }
 
@@ -352,6 +353,7 @@ impl WorkspaceState {
             drafts: BTreeMap::new(),
             edit_revisions: BTreeMap::new(),
             next_edit_rev: 1,
+            home_model_revision: 0,
             image_pool,
         }
     }
@@ -406,6 +408,27 @@ impl WorkspaceState {
     pub fn draft_mut(&mut self, key: DraftKey) -> &mut ComposerDraft {
         self.bump_edit_rev(&key);
         self.drafts.entry(key).or_default()
+    }
+
+    /// Records a deliberate model/thinking selection, including selecting the same value again.
+    pub fn draft_model_mut(&mut self, key: DraftKey) -> &mut ComposerDraft {
+        if key == DraftKey::NewSession {
+            self.home_model_revision = self.home_model_revision.wrapping_add(1);
+        }
+        self.draft_mut(key)
+    }
+
+    pub(crate) fn home_model_selection(&self) -> (u64, [Option<String>; 3]) {
+        let fields = self
+            .draft(&DraftKey::NewSession)
+            .map_or([None, None, None], |draft| {
+                [
+                    draft.selected_provider.clone(),
+                    draft.selected_model_id.clone(),
+                    draft.selected_thinking_level.clone(),
+                ]
+            });
+        (self.home_model_revision, fields)
     }
 
     pub fn take_draft(&mut self, key: &DraftKey) -> ComposerDraft {

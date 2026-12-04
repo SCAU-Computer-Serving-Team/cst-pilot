@@ -181,6 +181,8 @@ struct Step6MockState {
     enabled_models: Option<Vec<String>>,
     rich_catalog: bool,
     settings_patches: Vec<Value>,
+    tools_settings_fail: bool,
+    tools_settings_reads: usize,
 }
 
 impl Default for Step6MockState {
@@ -208,6 +210,8 @@ impl Default for Step6MockState {
             enabled_models: None,
             rich_catalog: false,
             settings_patches: Vec::new(),
+            tools_settings_fail: false,
+            tools_settings_reads: 0,
         }
     }
 }
@@ -650,6 +654,10 @@ impl Step6MockBackend {
                                     "HTTP/1.1 200 OK",
                                     json!({ "theme": "light", "defaultView": "gui", "sidebarCollapsed": false, "windowMaximized": false }),
                                 ),
+                                ("GET", "/api/settings/web-search") if guard.tools_settings_fail => {
+                                    guard.tools_settings_reads += 1;
+                                    ("HTTP/1.1 500 Internal Server Error", json!({"error":{"code":"tools_settings_failed","message":"暂时无法读取工具设置"}}))
+                                }
                                 ("GET", "/api/settings/web-search") | ("PATCH", "/api/settings/web-search") => (
                                     "HTTP/1.1 200 OK",
                                     json!({
@@ -1997,6 +2005,62 @@ async fn headless_settings_optimistic_model_toggle_coalescing_and_rollback(
         window.try_find("workspace-top-error-bar").is_some()
     })
     .await;
+}
+
+#[gpui_kit::test]
+async fn tools_settings_read_failure_waits_for_explicit_retry(cx: &mut gpui_kit::TestAppContext) {
+    use cst_desktop::settings::SettingsCategory;
+    cx.executor().allow_parking();
+    let fixture = KitTempFixture::create();
+    let backend = Step6MockBackend::start();
+    backend.state.lock().unwrap().tools_settings_fail = true;
+    let identity = ProcessIdentity::current().unwrap();
+    let endpoint = VerifiedServerEndpoint {
+        kit_root: fixture.root.clone(),
+        pid: identity.pid,
+        process_created: identity.created,
+        port: backend.port,
+        version: "v0.1.0".into(),
+        http: AppHttpClient::new(backend.port, &backend.token).unwrap(),
+        spawned_by_client: false,
+    };
+    let handle = CstClient::from_verified_endpoint(backend.rt().handle(), endpoint, None).unwrap();
+    let (win, shell) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_shell_keys(cx);
+        open_desktop_shell_window_with_handle(handle.clone(), None, cx).unwrap()
+    });
+    cx.update_window(win, |_, window, cx| {
+        window.press("ctrl-,", cx);
+        shell
+            .read(cx)
+            .settings_view()
+            .clone()
+            .update(cx, |settings, cx| {
+                settings.set_category(SettingsCategory::Tools, cx);
+            });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.wait_for(win, Duration::from_secs(2), |window, _| {
+        window.try_find("tools-settings-retry").is_some()
+    })
+    .await;
+    for _ in 0..4 {
+        cx.update_window(win, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+    assert_eq!(backend.state.lock().unwrap().tools_settings_reads, 1);
+    backend.state.lock().unwrap().tools_settings_fail = false;
+    cx.update_window(win, |_, window, cx| {
+        window.click("tools-settings-retry", cx)
+    })
+    .unwrap();
+    cx.wait_for(win, Duration::from_secs(2), |window, _| {
+        window.try_find("tools-provider-row-exa").is_some()
+    })
+    .await;
+    handle.stop();
 }
 
 #[gpui_kit::test]

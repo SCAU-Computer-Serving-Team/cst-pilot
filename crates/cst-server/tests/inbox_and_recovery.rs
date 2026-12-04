@@ -6,7 +6,8 @@ use std::time::Duration;
 use base64::Engine;
 use cst_server::session::attachments::{AttachmentError, ImageRef, ImageStore};
 use cst_server::session::inbox::{
-    Delivery, InboxError, InboxExecutor, InboxSnapshot, ItemDelivery, QueueEdit, SessionInbox,
+    Delivery, InboxError, InboxExecutor, InboxSnapshot, ItemDelivery, ItemStatus, QueueEdit,
+    SessionInbox,
 };
 use cst_server::session::receipts::{
     MutationReceipts, ReceiptError, ReceiptStatus, compute_request_signature,
@@ -23,6 +24,7 @@ struct MockInboxExecutor {
     events: Mutex<Vec<String>>,
     accepted_ids: Mutex<Vec<String>>,
     fail_before_accept: AtomicBool,
+    fail_after_accept: AtomicBool,
 }
 
 impl Default for MockInboxExecutor {
@@ -34,6 +36,7 @@ impl Default for MockInboxExecutor {
             events: Mutex::new(Vec::new()),
             accepted_ids: Mutex::new(Vec::new()),
             fail_before_accept: AtomicBool::new(false),
+            fail_after_accept: AtomicBool::new(false),
         }
     }
 }
@@ -51,6 +54,7 @@ impl InboxExecutor for MockInboxExecutor {
         message_id: String,
     ) -> BoxFuture<'static, Result<(), String>> {
         let fail = self.fail_before_accept.load(Ordering::SeqCst);
+        let fail_after_accept = self.fail_after_accept.load(Ordering::SeqCst);
         let events_ptr = &self.events as *const Mutex<Vec<String>> as usize;
         let accepted_ptr = &self.accepted_ids as *const Mutex<Vec<String>> as usize;
         let busy_ptr = &self.busy as *const AtomicBool as usize;
@@ -78,7 +82,11 @@ impl InboxExecutor for MockInboxExecutor {
                 (*(hold_ptr as *const Notify)).notified().await;
                 (*(busy_ptr as *const AtomicBool)).store(false, Ordering::SeqCst);
             }
-            Ok(())
+            if fail_after_accept {
+                Err("模型回复失败".into())
+            } else {
+                Ok(())
+            }
         })
     }
 
@@ -256,16 +264,143 @@ async fn crashed_delivering_inbox_item_is_marked_uncertain_on_restart_and_never_
 
     let exec = Arc::new(MockInboxExecutor::default());
     let inbox = SessionInbox::new(&dir, "sess-crash", exec.clone(), None).unwrap();
-    let snap: InboxSnapshot = inbox.snapshot().await.unwrap();
-    assert!(snap.items.is_empty());
-
-    // Even if `wake()` is called, the dropped stale `delivering` item is never replayed
-    inbox.wake();
-    tokio::time::sleep(Duration::from_millis(30)).await;
-    assert!(exec.events.lock().unwrap().is_empty());
-
+    let snap = inbox.snapshot().await.unwrap();
+    assert_eq!(snap.version, 3);
+    assert_eq!(snap.items[0].status, ItemStatus::Failed);
+    assert_eq!(snap.items[0].uncertain, Some(true));
+    assert_eq!(snap.items[0].text, "did this run?");
+    assert_eq!(
+        inbox
+            .accept("msg-crash", "did this run?", Delivery::Queue, vec![], None)
+            .await
+            .unwrap(),
+        snap.items[0]
+    );
+    assert!(
+        inbox
+            .change(
+                "msg-crash",
+                snap.version,
+                QueueEdit {
+                    retry: true,
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_err()
+    );
     inbox.close().await;
+    assert!(exec.events.lock().unwrap().is_empty());
+    let persisted: InboxSnapshot =
+        serde_json::from_slice(&fs::read(inbox.file_path()).unwrap()).unwrap();
+    assert_eq!(persisted, snap);
+
+    let reopened = SessionInbox::new(&dir, "sess-crash", exec.clone(), None).unwrap();
+    let removed = reopened
+        .change(
+            "msg-crash",
+            snap.version,
+            QueueEdit {
+                remove: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(removed.unresolved_count(), 0);
+    reopened.close().await;
+
+    // The same crash after the user message was journaled resolves as delivered.
+    fs::write(inbox.file_path(), serde_json::to_vec(&crashed).unwrap()).unwrap();
+    exec.accepted_ids
+        .lock()
+        .unwrap()
+        .push("msg-crash".to_owned());
+    let reopened = SessionInbox::new(&dir, "sess-crash", exec.clone(), None).unwrap();
+    assert_eq!(
+        reopened.snapshot().await.unwrap().items[0].status,
+        ItemStatus::Delivered
+    );
+    reopened.wake();
+    reopened.close().await;
+    assert!(exec.events.lock().unwrap().is_empty());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn failed_delivery_keeps_input_without_blocking_queue_and_accepted_errors_are_delivered() {
+    let dir = std::env::temp_dir().join(format!("cst-server-failed-{}", Uuid::new_v4()));
+    let exec = Arc::new(MockInboxExecutor::default());
+    exec.fail_before_accept.store(true, Ordering::SeqCst);
+    let inbox = SessionInbox::new(&dir, "s1", exec.clone(), None).unwrap();
+    let image = ImageRef {
+        id: "unreadable-image".into(),
+        mime_type: "image/png".into(),
+        bytes: 64,
+    };
+    inbox
+        .accept(
+            "fail",
+            "keep this",
+            Delivery::Queue,
+            vec![image.clone()],
+            None,
+        )
+        .await
+        .unwrap();
+    let failed = wait_for_item_status(&inbox, "fail", ItemStatus::Failed).await;
+    assert_eq!(failed.items[0].text, "keep this");
+    assert_eq!(failed.items[0].images, [image]);
+    assert!(failed.items[0].error.is_some());
+
+    // Pause before accepting the next input so it is classified as Queue (not Direct).
+    inbox.pause().await.unwrap();
+    exec.fail_before_accept.store(false, Ordering::SeqCst);
+    exec.fail_after_accept.store(true, Ordering::SeqCst);
+    let queued = inbox
+        .accept("next", "still progresses", Delivery::Queue, vec![], None)
+        .await
+        .unwrap();
+    assert_eq!(queued.delivery, ItemDelivery::Queue);
+    tokio::time::timeout(Duration::from_secs(3), exec.prompt_started.notified())
+        .await
+        .unwrap();
+    exec.hold_prompt.notify_one();
+    let delivered = wait_for_item_status(&inbox, "next", ItemStatus::Delivered).await;
+    assert_eq!(delivered.items[0].status, ItemStatus::Failed);
+    assert_eq!(delivered.items[1].error, None);
+    let removed = inbox
+        .change(
+            "fail",
+            delivered.version,
+            QueueEdit {
+                remove: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(removed.unresolved_count(), 0);
+    inbox.close().await;
+    fs::remove_dir_all(dir).unwrap();
+}
+
+async fn wait_for_item_status(inbox: &SessionInbox, id: &str, status: ItemStatus) -> InboxSnapshot {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let snapshot = inbox.snapshot().await.unwrap();
+            if snapshot
+                .items
+                .iter()
+                .any(|item| item.id == id && item.status == status)
+            {
+                break snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap()
 }
 
 #[tokio::test]

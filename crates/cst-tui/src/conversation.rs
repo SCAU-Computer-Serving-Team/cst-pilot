@@ -65,6 +65,8 @@ pub struct ConvLine {
     pub guide_rail_col: Option<u16>,
     pub bottom_rule: Option<(u16, u16, Rgb)>,
     pub branding_art: Option<BrandingArtRow>,
+    spinner_span: Option<usize>,
+    active_elapsed: Option<(u64, String)>,
 }
 
 impl ConvLine {
@@ -81,8 +83,45 @@ impl ConvLine {
             guide_rail_col: None,
             bottom_rule: None,
             branding_art: None,
+            spinner_span: None,
+            active_elapsed: None,
         }
     }
+
+    pub(crate) fn line_for_spinner(&self, frame: usize, width: usize) -> Line<'static> {
+        let mut line = self.line.clone();
+        if let Some(index) = self.spinner_span {
+            line.spans[index].content =
+                format!("{} ", BRAILLE_SPINNER[frame % BRAILLE_SPINNER.len()]).into();
+        }
+        if let Some((start_ms, label)) = &self.active_elapsed
+            && let Some((last, prefix)) = line.spans.split_last_mut()
+        {
+            let available = width.saturating_sub(
+                prefix
+                    .iter()
+                    .map(|span| span.content.width())
+                    .sum::<usize>()
+                    + self.bottom_rule.map_or(0, |(left, _, _)| usize::from(left)),
+            );
+            last.content = truncate_to_width_ellipsis(
+                &format!(
+                    "工作中 {}s · {label}",
+                    elapsed_secs(*start_ms).round() as u64
+                ),
+                available,
+            )
+            .into();
+        }
+        line
+    }
+}
+
+fn elapsed_secs(start_ms: u64) -> f64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    (now.as_millis() as u64).saturating_sub(start_ms) as f64 / 1000.0
 }
 
 pub use cst_client::bitlocker::PendingBitLockerPrompt as PendingBitlockerInfo;
@@ -260,13 +299,8 @@ pub(crate) fn build_with_cache(
         let mut pending_process: Vec<ProcessEntry> = Vec::new();
         let mut user_turn_idx = 0usize;
         let mut turn_group_idx = 0usize;
-        let active_turn_elapsed_secs = snap.active_turn_started_ms.and_then(|start_ms| {
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?
-                .as_millis() as u64;
-            Some(now_ms.saturating_sub(start_ms) as f64 / 1000.0)
-        });
+        let tool_owners: BTreeMap<_, _> =
+            snap.entries.iter().flat_map(assistant_tool_calls).collect();
 
         let flush_process = |entries: &mut Vec<ProcessEntry>,
                              turn_ordinal: usize,
@@ -285,7 +319,7 @@ pub(crate) fn build_with_cache(
                 turn_ordinal,
                 *turn_idx,
                 is_turn_running,
-                active_turn_elapsed_secs,
+                snap.active_turn_started_ms,
                 width,
                 inset,
                 palette,
@@ -404,7 +438,7 @@ pub(crate) fn build_with_cache(
                                     pending_bitlocker = Some(request.clone());
                                 }
                                 let owner_entry =
-                                    tool_call_entry_id(&snap.entries, &call.id).map(str::to_owned);
+                                    tool_owners.get(call.id.as_str()).map(|&id| id.to_owned());
                                 let live = snap.active_tools.contains_key(&call.id)
                                     || (turn_live && res.is_none());
                                 pending_process.push(ProcessEntry::Tool {
@@ -673,7 +707,7 @@ fn render_process_group(
     user_turn_idx: usize,
     turn_group_idx: usize,
     turn_live: bool,
-    active_turn_elapsed_secs: Option<f64>,
+    active_turn_started_ms: Option<u64>,
     width: usize,
     inset: usize,
     palette: TuiPalette,
@@ -734,6 +768,7 @@ fn render_process_group(
     let spinner_ch = BRAILLE_SPINNER[input.spinner_frame % BRAILLE_SPINNER.len()];
     let total_elapsed_secs = compute_group_elapsed_secs(&batch);
 
+    let mut active_elapsed = None;
     let summary_label = if is_active {
         let spin_prefix = format!("{spinner_ch} ");
         let count_label = if total_tools > 0 && done_tools > 0 && done_tools < total_tools {
@@ -746,7 +781,9 @@ fn render_process_group(
             "思考过程".to_owned()
         };
         let elapsed_part = if is_first_in_turn {
-            active_turn_elapsed_secs
+            active_elapsed = active_turn_started_ms.map(|start| (start, count_label.clone()));
+            active_turn_started_ms
+                .map(elapsed_secs)
                 .or(total_elapsed_secs)
                 .map(|s| format!("工作中 {}s · ", s.round().max(0.0) as u64))
                 .unwrap_or_default()
@@ -808,6 +845,8 @@ fn render_process_group(
     head_spans.push(Span::styled(label_cut, label_style));
 
     let mut head_line = ConvLine::plain(first_id.clone(), 0, Line::from(head_spans));
+    head_line.spinner_span = is_active.then_some(1 + usize::from(inset > 0));
+    head_line.active_elapsed = active_elapsed;
     head_line.bottom_rule = Some((
         inset as u16,
         (inset + inner_w).min(width) as u16,
@@ -953,6 +992,7 @@ fn render_active_compacting_fold(
     ));
 
     let mut head = ConvLine::plain(fold_id, 0, Line::from(head_spans));
+    head.spinner_span = Some(1 + usize::from(inset > 0));
     head.bottom_rule = Some((
         inset as u16,
         (inset + inner_w).min(width) as u16,
@@ -992,6 +1032,7 @@ fn render_active_compacting_fold(
         ),
     ];
     let mut sig_line = ConvLine::plain(format!("{fold_id}-tool"), 0, Line::from(sig_spans));
+    sig_line.spinner_span = Some(1);
     sig_line.guide_rail_col = Some(inset as u16);
     lines.push(sig_line);
 
@@ -1260,6 +1301,7 @@ fn render_flat_tool_entry(
     let full_row_start = inset as u16;
     let full_row_end = (inset + inner_w).min(u16::MAX as usize) as u16;
     let mut head = ConvLine::plain(block_id.to_owned(), 0, Line::default());
+    head.spinner_span = status_glyph.is_empty().then_some(1);
     head.guide_rail_col = Some(inset as u16);
     if has_expandable_detail {
         head.hits.push(LineHit {
@@ -1829,20 +1871,25 @@ fn format_tool_call_sig(call: &ToolCallInput) -> String {
 
 /// Select the assistant entry that owns the call. Tool-result entries only refer to it.
 pub fn tool_call_entry_id<'a>(entries: &'a [Value], call_id: &str) -> Option<&'a str> {
-    entries.iter().rev().find_map(|entry| {
+    entries
+        .iter()
+        .rev()
+        .flat_map(assistant_tool_calls)
+        .find_map(|(call, owner)| (call == call_id).then_some(owner))
+}
+
+fn assistant_tool_calls(entry: &Value) -> impl Iterator<Item = (&str, &str)> {
+    let parts = (|| {
+        let owner = entry.get("id")?.as_str()?;
         let message = entry.get("message")?;
-        if message.get("role")?.as_str()? != "assistant" {
-            return None;
-        }
-        let parts = message.get("content")?.as_array()?;
-        if parts.iter().any(|part| {
-            part.get("type").and_then(Value::as_str) == Some("toolCall")
-                && part.get("id").and_then(Value::as_str) == Some(call_id)
-        }) {
-            entry.get("id")?.as_str()
-        } else {
-            None
-        }
+        (message.get("role")?.as_str()? == "assistant").then_some(())?;
+        Some((owner, message.get("content")?.as_array()?))
+    })();
+    parts.into_iter().flat_map(|(owner, parts)| {
+        parts.iter().filter_map(move |part| {
+            (part.get("type")?.as_str()? == "toolCall").then_some(())?;
+            Some((part.get("id")?.as_str()?, owner))
+        })
     })
 }
 
@@ -2023,7 +2070,7 @@ fn render_outbox_item(
     match &item.state {
         OutboxItemState::CreatingSession { .. } | OutboxItemState::Sending => {
             let spin_ch = BRAILLE_SPINNER[spinner_frame % BRAILLE_SPINNER.len()];
-            lines.push(ConvLine::plain(
+            let mut line = ConvLine::plain(
                 bid,
                 1,
                 Line::from(vec![
@@ -2036,13 +2083,15 @@ fn render_outbox_item(
                         Style::default().fg(palette.text_muted.to_ratatui()),
                     ),
                 ]),
-            ));
+            );
+            line.spinner_span = Some(0);
+            lines.push(line);
         }
-        OutboxItemState::PausedStorageFull { message } => {
-            let reason = if message.is_empty() {
-                "本机存储空间已满（507），请清理空间后重试"
-            } else {
-                message.as_str()
+        OutboxItemState::PausedStorageFull { .. } | OutboxItemState::Recovered => {
+            let reason = match &item.state {
+                OutboxItemState::Recovered => "已取回，待恢复",
+                OutboxItemState::PausedStorageFull { message } if !message.is_empty() => message,
+                _ => "本机存储空间已满（507），请清理空间后重试",
             };
             let warn = truncate_to_width_ellipsis(&format!("{ICON_COD_WARN} {reason}"), width);
             lines.push(ConvLine::plain(

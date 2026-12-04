@@ -460,10 +460,8 @@ impl SessionPool {
                 *last_fp = None;
                 return Err(SessionPoolError::ConfigurationUnavailable(err));
             }
-            *last_fp = Some(capture_services_config_fingerprint(
-                &self.config_dir,
-                runtime,
-            ));
+            let after_refresh = capture_services_config_fingerprint(&self.config_dir, runtime);
+            *last_fp = current_fp.confirm_after_refresh(&after_refresh);
         }
         Ok(settings)
     }
@@ -1527,6 +1525,32 @@ pub fn parse_timestamp_or_zero(iso: &str) -> u64 {
 struct ServicesConfigFingerprint {
     files: [Option<(u128, u64)>; 4],
     credentials_generation: u64,
+}
+
+impl ServicesConfigFingerprint {
+    fn confirm_after_refresh(self, after: &Self) -> Option<Self> {
+        (&self == after).then_some(self)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn refresh_cannot_claim_a_configuration_changed_during_async_work() {
+    use std::fs;
+
+    let path = std::env::temp_dir().join(format!("cst-models-{}.json", uuid::Uuid::new_v4()));
+    fs::write(&path, "{}").unwrap();
+    let mut before = ServicesConfigFingerprint {
+        files: [None; 4],
+        credentials_generation: 0,
+    };
+    before.files[1] = config_file_stamp(&path);
+    fs::write(&path, r#"{"providers":{}}"#).unwrap();
+    let mut after = before.clone();
+    after.files[1] = config_file_stamp(&path);
+    fs::remove_file(path).unwrap();
+    assert_eq!(before.confirm_after_refresh(&after), None);
+    assert_eq!(after.clone().confirm_after_refresh(&after), Some(after));
 }
 
 fn config_file_stamp(path: &Path) -> Option<(u128, u64)> {
