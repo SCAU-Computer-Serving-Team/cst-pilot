@@ -39,8 +39,11 @@ pub enum CodeLanguage {
         line_slash_comment: bool,
         backtick_strings: bool,
         rust_lifetimes: bool,
+        nested_block_comments: bool,
     },
-    HashScript,
+    HashScript {
+        triple_quotes: bool,
+    },
     HashConfig {
         semicolon_comment: bool,
     },
@@ -70,33 +73,48 @@ impl CodeLanguage {
                 line_slash_comment: true,
                 backtick_strings: false,
                 rust_lifetimes: true,
+                nested_block_comments: true,
             },
             "js" | "javascript" | "jsx" | "mjs" | "cjs" | "ts" | "typescript" | "tsx" | "go"
             | "golang" => Self::CLike {
                 line_slash_comment: true,
                 backtick_strings: true,
                 rust_lifetimes: false,
+                nested_block_comments: false,
             },
-            "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "java" | "cs" | "csharp"
-            | "swift" | "kt" | "kotlin" | "php" | "jsonc" | "glsl" | "hlsl" | "wgsl" => {
-                Self::CLike {
-                    line_slash_comment: true,
-                    backtick_strings: false,
-                    rust_lifetimes: false,
-                }
-            }
+            "swift" => Self::CLike {
+                line_slash_comment: true,
+                backtick_strings: false,
+                rust_lifetimes: false,
+                nested_block_comments: true,
+            },
+            "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "java" | "cs" | "csharp" | "kt"
+            | "kotlin" | "php" | "jsonc" | "glsl" | "hlsl" | "wgsl" => Self::CLike {
+                line_slash_comment: true,
+                backtick_strings: false,
+                rust_lifetimes: false,
+                nested_block_comments: false,
+            },
             "css" => Self::CLike {
                 line_slash_comment: false,
                 backtick_strings: false,
                 rust_lifetimes: false,
+                nested_block_comments: false,
             },
             "scss" | "less" => Self::CLike {
                 line_slash_comment: true,
                 backtick_strings: false,
                 rust_lifetimes: false,
+                nested_block_comments: false,
             },
-            "py" | "python" | "rb" | "ruby" | "perl" | "pl" | "r" | "dockerfile" | "docker"
-            | "makefile" | "make" => Self::HashScript,
+            "py" | "python" => Self::HashScript {
+                triple_quotes: true,
+            },
+            "rb" | "ruby" | "perl" | "pl" | "r" | "dockerfile" | "docker" | "makefile" | "make" => {
+                Self::HashScript {
+                    triple_quotes: false,
+                }
+            }
             "toml" | "yaml" | "yml" | "env" => Self::HashConfig {
                 semicolon_comment: false,
             },
@@ -443,47 +461,52 @@ fn is_keyword(word: &str, lang: CodeLanguage, at_cmd_pos: bool) -> bool {
                 | "extends"
                 | "implements"
         ),
-        CodeLanguage::HashScript => matches!(
-            lower.as_str(),
-            "def"
-                | "class"
-                | "if"
-                | "elif"
-                | "else"
-                | "for"
-                | "in"
-                | "while"
-                | "break"
-                | "continue"
-                | "return"
-                | "import"
-                | "from"
-                | "as"
-                | "with"
-                | "try"
-                | "except"
-                | "finally"
-                | "raise"
-                | "yield"
-                | "lambda"
-                | "pass"
-                | "and"
-                | "or"
-                | "not"
-                | "async"
-                | "await"
-                | "end"
-                | "do"
-                | "module"
-                | "run"
-                | "copy"
-                | "workdir"
-                | "cmd"
-                | "entrypoint"
-                | "env"
-                | "arg"
-                | "expose"
-        ),
+        CodeLanguage::HashScript { triple_quotes } => {
+            matches!(
+                lower.as_str(),
+                "def"
+                    | "class"
+                    | "if"
+                    | "elif"
+                    | "else"
+                    | "for"
+                    | "in"
+                    | "while"
+                    | "break"
+                    | "continue"
+                    | "return"
+                    | "import"
+                    | "from"
+                    | "as"
+                    | "with"
+                    | "try"
+                    | "except"
+                    | "finally"
+                    | "raise"
+                    | "yield"
+                    | "lambda"
+                    | "pass"
+                    | "and"
+                    | "or"
+                    | "not"
+                    | "async"
+                    | "await"
+            ) || (!triple_quotes
+                && matches!(
+                    lower.as_str(),
+                    "end"
+                        | "do"
+                        | "module"
+                        | "run"
+                        | "copy"
+                        | "workdir"
+                        | "cmd"
+                        | "entrypoint"
+                        | "env"
+                        | "arg"
+                        | "expose"
+                ))
+        }
         CodeLanguage::Sql => matches!(
             lower.as_str(),
             "select"
@@ -547,7 +570,7 @@ fn is_literal_value(word: &str, lang: CodeLanguage) -> bool {
             word,
             "true" | "false" | "null" | "nil" | "undefined" | "None" | "Some" | "Ok" | "Err"
         ),
-        CodeLanguage::HashScript => {
+        CodeLanguage::HashScript { .. } => {
             matches!(lower.as_str(), "true" | "false" | "none" | "nil" | "null")
         }
         CodeLanguage::Sql => matches!(lower.as_str(), "true" | "false" | "null"),
@@ -579,16 +602,54 @@ fn rust_char_literal_end(code: &str, quote_pos: usize) -> Option<usize> {
     (second == '\'').then_some(quote_pos + 1 + rel + 1)
 }
 
-fn scan_quoted_string(bytes: &[u8], start: usize, lang: CodeLanguage) -> usize {
+fn advance_escaped_char(code: &str, escape_pos: usize) -> usize {
+    let next = escape_pos + 1;
+    let char_len = code
+        .get(next..)
+        .and_then(|s| s.chars().next())
+        .map_or(0, char::len_utf8);
+    next + char_len
+}
+
+fn scan_quoted_string(code: &str, start: usize, lang: CodeLanguage) -> usize {
+    let bytes = code.as_bytes();
     let len = bytes.len();
     let quote = bytes[start];
+    if matches!(
+        lang,
+        CodeLanguage::HashScript {
+            triple_quotes: true
+        }
+    ) && start + 2 < len
+        && bytes[start + 1] == quote
+        && bytes[start + 2] == quote
+    {
+        let mut i = start + 3;
+        while i < len {
+            let c = bytes[i];
+            if c == b'\\' && i + 1 < len {
+                i = advance_escaped_char(code, i);
+                continue;
+            }
+            if c == quote && i + 2 < len && bytes[i + 1] == quote && bytes[i + 2] == quote {
+                return i + 3;
+            }
+            i += 1;
+        }
+        return len;
+    }
+
     let allow_multiline = quote == b'`';
+    let allow_backslash_in_single = matches!(
+        lang,
+        CodeLanguage::HashScript { .. } | CodeLanguage::CLike { .. }
+    );
     let mut i = start + 1;
     while i < len {
         let c = bytes[i];
         if lang == CodeLanguage::PowerShell {
             if quote == b'"' && c == b'`' && i + 1 < len {
-                i += 2;
+                i = advance_escaped_char(code, i);
                 continue;
             }
             if quote == b'\'' && c == b'\'' && i + 1 < len && bytes[i + 1] == b'\'' {
@@ -600,8 +661,8 @@ fn scan_quoted_string(bytes: &[u8], start: usize, lang: CodeLanguage) -> usize {
                 i += 2;
                 continue;
             }
-        } else if c == b'\\' && quote != b'\'' && i + 1 < len {
-            i += 2;
+        } else if c == b'\\' && (quote != b'\'' || allow_backslash_in_single) && i + 1 < len {
+            i = advance_escaped_char(code, i);
             continue;
         }
         i += 1;
@@ -708,7 +769,7 @@ pub fn tokenize_code_block(code: &str, lang: Option<&str>) -> Vec<CodeTokenSpan>
                 lang,
                 CodeLanguage::PowerShell
                     | CodeLanguage::PosixShell
-                    | CodeLanguage::HashScript
+                    | CodeLanguage::HashScript { .. }
                     | CodeLanguage::HashConfig { .. }
             )
             && is_hash_comment_boundary_before(bytes, i)
@@ -787,8 +848,31 @@ pub fn tokenize_code_block(code: &str, lang: Option<&str>) -> Vec<CodeTokenSpan>
             && bytes[i + 1] == b'*'
         {
             let start = i;
+            let nested = matches!(
+                lang,
+                CodeLanguage::CLike {
+                    nested_block_comments: true,
+                    ..
+                }
+            );
             i += 2;
-            if let Some(rel) = code[i..].find("*/") {
+            if nested {
+                let mut depth = 1usize;
+                while i + 1 < len && depth > 0 {
+                    if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                        depth += 1;
+                        i += 2;
+                    } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                        depth -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                }
+                if depth > 0 {
+                    i = len;
+                }
+            } else if let Some(rel) = code[i..].find("*/") {
                 i += rel + 2;
             } else {
                 i = len;
@@ -805,7 +889,7 @@ pub fn tokenize_code_block(code: &str, lang: Option<&str>) -> Vec<CodeTokenSpan>
             CodeLanguage::Json => b == b'"',
             CodeLanguage::Batch | CodeLanguage::Markup => b == b'"' || b == b'\'',
             CodeLanguage::PowerShell
-            | CodeLanguage::HashScript
+            | CodeLanguage::HashScript { .. }
             | CodeLanguage::HashConfig { .. }
             | CodeLanguage::Sql => b == b'"' || b == b'\'',
             CodeLanguage::PosixShell => b == b'"' || b == b'\'' || b == b'`',
@@ -841,7 +925,7 @@ pub fn tokenize_code_block(code: &str, lang: Option<&str>) -> Vec<CodeTokenSpan>
             }
 
             let start = i;
-            i = scan_quoted_string(bytes, start, lang);
+            i = scan_quoted_string(code, start, lang);
             out.push((start..i, CodeTokenKind::StringLiteral));
             at_line_start = false;
             at_cmd_pos = false;
@@ -885,8 +969,10 @@ pub fn tokenize_code_block(code: &str, lang: Option<&str>) -> Vec<CodeTokenSpan>
             prev_was_flag = false;
             continue;
         }
-        if matches!(lang, CodeLanguage::CLike { .. } | CodeLanguage::HashScript)
-            && (b == b'-' || b == b'=')
+        if matches!(
+            lang,
+            CodeLanguage::CLike { .. } | CodeLanguage::HashScript { .. }
+        ) && (b == b'-' || b == b'=')
             && i + 1 < len
             && bytes[i + 1] == b'>'
         {
@@ -1181,6 +1267,53 @@ mod tests {
         assert_eq!(
             by_kind(CodeTokenKind::Comment),
             vec!["/* multi\n       line */", "// tail"]
+        );
+    }
+
+    #[test]
+    fn rust_nested_block_comments_and_python_multiline_triple_quotes() {
+        let rust = "/* outer /* inner 注释 */ still comment */\nlet x = 1;";
+        let rust_tokens = tokenize_code_block(rust, Some("rust"));
+        let rust_comments: Vec<&str> = rust_tokens
+            .iter()
+            .filter(|(_, k)| *k == CodeTokenKind::Comment)
+            .map(|(r, _)| &rust[r.clone()])
+            .collect();
+        let rust_keywords: Vec<&str> = rust_tokens
+            .iter()
+            .filter(|(_, k)| *k == CodeTokenKind::Keyword)
+            .map(|(r, _)| &rust[r.clone()])
+            .collect();
+        assert_eq!(
+            rust_comments,
+            vec!["/* outer /* inner 注释 */ still comment */"]
+        );
+        assert_eq!(rust_keywords, vec!["let"]);
+
+        let py = "def run():\n    \"\"\"说明文档\n    def not_keyword(): return 99\n    含转义\\\"与\\中\n    \"\"\"\n    return 1\n";
+        let py_tokens = tokenize_code_block(py, Some("python"));
+        let py_keywords: Vec<&str> = py_tokens
+            .iter()
+            .filter(|(_, k)| *k == CodeTokenKind::Keyword)
+            .map(|(r, _)| &py[r.clone()])
+            .collect();
+        let py_strings: Vec<&str> = py_tokens
+            .iter()
+            .filter(|(_, k)| *k == CodeTokenKind::StringLiteral)
+            .map(|(r, _)| &py[r.clone()])
+            .collect();
+        assert_eq!(py_keywords, vec!["def", "return"]);
+        assert_eq!(py_strings.len(), 1);
+        assert!(py_strings[0].starts_with("\"\"\"说明文档"));
+        assert!(py_strings[0].ends_with("\"\"\""));
+        let py_lines = tokenize_code_lines(py, Some("python"));
+        assert_eq!(py_lines.len(), 6);
+        assert!(
+            py_lines[2]
+                .1
+                .iter()
+                .all(|(_, k)| *k == CodeTokenKind::StringLiteral),
+            "middle line of Python triple-quoted string must stay StringLiteral"
         );
     }
 }

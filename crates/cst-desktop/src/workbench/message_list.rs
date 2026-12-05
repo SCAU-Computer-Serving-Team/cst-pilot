@@ -30,7 +30,9 @@ use sha2::{Digest, Sha256};
 
 use crate::accessibility::A11yElementExt as _;
 use crate::theme::motion::{DesktopTooltipExt as _, IconPressExt as _};
-use crate::theme::smooth_scroll::{SmoothWheelController, SmoothWheelEvent, smooth_wheel_scroll};
+use crate::theme::smooth_scroll::{
+    SmoothWheelController, SmoothWheelEvent, SmoothWheelSettle, smooth_wheel_scroll,
+};
 use crate::theme::{
     DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, motion,
     radius, scale, space,
@@ -854,13 +856,11 @@ impl MessageListView {
         }
     }
 
-    fn handle_smooth_wheel_settle(
-        &mut self,
-        settled_top_px: f32,
-        max_scroll_px: f32,
-        cx: &mut Context<Self>,
-    ) {
-        if max_scroll_px > 0.5 && settled_top_px + 28.0 >= max_scroll_px && !self.auto_follow_bottom
+    fn handle_smooth_wheel_settle(&mut self, settle: SmoothWheelSettle, cx: &mut Context<Self>) {
+        if settle.last_delta_down_px > 1.0
+            && settle.max_scroll_px > 0.5
+            && settle.settled_top_px + 28.0 >= settle.max_scroll_px
+            && !self.auto_follow_bottom
         {
             self.auto_follow_bottom = true;
             cx.notify();
@@ -4045,9 +4045,9 @@ impl Render for MessageListView {
         .on_wheel(move |ev, _, cx| {
             ent_wheel.update(cx, |this, cx| this.handle_smooth_wheel_event(ev, cx));
         })
-        .on_settle(move |settled_top, max_scroll, _, cx| {
+        .on_settle(move |settle, _, cx| {
             ent_settle.update(cx, |this, cx| {
-                this.handle_smooth_wheel_settle(settled_top, max_scroll, cx);
+                this.handle_smooth_wheel_settle(settle, cx);
             });
         });
 

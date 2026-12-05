@@ -2889,3 +2889,400 @@ fn tui_markdown_plain_tree_code_block_has_no_false_syntax_coloring() {
         }
     }
 }
+
+#[test]
+fn tui_tree_short_viewport_out_of_order_load_and_key_fold_priority() {
+    let mut engine = TuiEngine::new(96, 26);
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+
+    let running_session = SessionViewSnapshot {
+        id: "s-tree-fix".to_owned(),
+        cwd: Some(r"E:\cst-pilot".to_owned()),
+        revision: 1,
+        event_cursor: None,
+        leaf_id: Some("a2".to_owned()),
+        running: true,
+        compacting: false,
+        messages: Arc::new(Vec::new()),
+        entries: Arc::new(vec![
+            serde_json::json!({
+                "id": "u1",
+                "type": "message",
+                "message": { "role": "user", "content": "排查蓝屏" }
+            }),
+            serde_json::json!({
+                "id": "a1",
+                "type": "message",
+                "message": { "role": "assistant", "content": "第一行\n第二行\n第三行\n第四行\n第五行\n第六行" }
+            }),
+        ]),
+        streaming_assistant: None,
+        active_tools: Arc::new(BTreeMap::new()),
+        queue: None,
+        ui: None,
+        bitlocker: None,
+        context_usage: None,
+        usage: None,
+        active_turn_started_ms: None,
+        estimated_bytes: 0,
+    };
+
+    engine.editor.insert_str("/tree");
+    let _ = engine.handle_key(
+        TuiKey::Enter,
+        &snap,
+        Some(&running_session),
+        Some("s-tree-fix"),
+        false,
+        16,
+    );
+    let seq1 = engine.current_tree_load_seq().expect("tree load seq");
+
+    let large_payload = serde_json::json!({
+        "leafId": "a3",
+        "entries": [
+            { "entry": { "id": "u1", "parentId": null, "type": "message", "message": { "role": "user", "content": "排查蓝屏" } } },
+            { "entry": { "id": "a1", "parentId": "u1", "type": "message", "message": { "role": "assistant", "content": "发现网卡驱动问题" } } },
+            { "entry": { "id": "u2", "parentId": "a1", "type": "message", "message": { "role": "user", "content": "分支A更新驱动" } } },
+            { "entry": { "id": "a2", "parentId": "u2", "type": "message", "message": { "role": "assistant", "content": "已完成驱动排查" } } },
+            { "entry": { "id": "u3", "parentId": "a1", "type": "message", "message": { "role": "user", "content": "分支B查内存" } } },
+            { "entry": { "id": "a3", "parentId": "u3", "type": "message", "message": { "role": "assistant", "content": "内存无异常" } } }
+        ]
+    });
+    assert!(engine.apply_session_tree_for_seq("s-tree-fix", seq1, &large_payload));
+    // P0-01: Rendering `/tree` at every short grid height `6..=16` must never panic.
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&running_session),
+        Some("s-tree-fix"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    for h in 6..=16u16 {
+        engine.resize_and_render(96, h, &ctx);
+        assert!(engine.conv_rect().bottom() <= h);
+        if let Some(tr) = engine.tree_rect() {
+            assert!(tr.bottom() <= h);
+        }
+    }
+
+    // P0-02: Applying a smaller payload onto a panel whose selected_index points to the old tail
+    // must not panic, and a stale load_seq after reopen must be rejected.
+    let small_payload = serde_json::json!({
+        "leafId": "u1",
+        "entries": [
+            { "entry": { "id": "u1", "parentId": null, "type": "message", "message": { "role": "user", "content": "排查蓝屏" } } }
+        ]
+    });
+    engine.apply_session_tree("s-tree-fix", &small_payload);
+    assert_eq!(engine.tree_panel.as_ref().unwrap().visible_count(), 1);
+    engine.close_tree_panel();
+    engine.editor.insert_str("/tree");
+    let _ = engine.handle_key(
+        TuiKey::Enter,
+        &snap,
+        Some(&running_session),
+        Some("s-tree-fix"),
+        false,
+        16,
+    );
+    let seq2 = engine.current_tree_load_seq().expect("new load seq");
+    assert_ne!(seq1, seq2);
+    assert!(engine.apply_session_tree_for_seq("s-tree-fix", seq2, &large_payload));
+    assert!(
+        !engine.apply_session_tree_for_seq("s-tree-fix", seq1, &small_payload),
+        "stale tree GET seq1 must be ignored"
+    );
+    assert_eq!(engine.tree_panel.as_ref().unwrap().visible_count(), 6);
+
+    // P1-02: Render at normal height so fold buttons and rows have valid hit regions.
+    engine.resize_and_render(96, 26, &ctx);
+
+    // P1-02a: PageDown/PageUp moves tree selection instead of scrolling conversation.
+    let _ = engine.handle_key(
+        TuiKey::Home,
+        &snap,
+        Some(&running_session),
+        Some("s-tree-fix"),
+        false,
+        16,
+    );
+    assert_eq!(engine.tree_panel.as_ref().unwrap().selected_index, 0);
+    let _ = engine.handle_key(
+        TuiKey::PageDown,
+        &snap,
+        Some(&running_session),
+        Some("s-tree-fix"),
+        false,
+        16,
+    );
+    let after_pgdn = engine.tree_panel.as_ref().unwrap().selected_index;
+    assert!(
+        after_pgdn > 0,
+        "PageDown must advance tree selection when /tree is open"
+    );
+    let _ = engine.handle_key(
+        TuiKey::PageUp,
+        &snap,
+        Some(&running_session),
+        Some("s-tree-fix"),
+        false,
+        16,
+    );
+    assert!(
+        engine.tree_panel.as_ref().unwrap().selected_index < after_pgdn,
+        "PageUp must page tree selection back up when /tree is open"
+    );
+
+    // P1-02b: Ctrl+C copies selected tree node and MUST NOT emit AbortSession even when running.
+    let copy_actions = engine.handle_key(
+        TuiKey::CtrlC,
+        &snap,
+        Some(&running_session),
+        Some("s-tree-fix"),
+        false,
+        16,
+    );
+    assert!(
+        copy_actions
+            .iter()
+            .any(|a| matches!(a, TuiAction::CopyToClipboard(t) if t.contains("排查蓝屏"))),
+        "Ctrl+C must copy selected tree node"
+    );
+    assert!(
+        !copy_actions
+            .iter()
+            .any(|a| matches!(a, TuiAction::AbortSession(_))),
+        "Ctrl+C in /tree must never abort a running session"
+    );
+
+    // P1-02c: Clicking the `⊟` fold glyph on `a1` toggles fold instead of only selecting the row.
+    engine.resize_and_render(96, 26, &ctx);
+    let buf = engine.buffer();
+    let tree_rect = engine.tree_rect().expect("tree_rect");
+    let mut fold_pos = None;
+    for y in tree_rect.y..tree_rect.bottom() {
+        for x in tree_rect.x..tree_rect.right() {
+            if buf[(x, y)].symbol() == "⊟" {
+                fold_pos = Some((x, y));
+                break;
+            }
+        }
+        if fold_pos.is_some() {
+            break;
+        }
+    }
+    let (fx, fy) = fold_pos.expect("expected foldable `⊟` glyph in rendered tree");
+    let visible_before_click = engine.tree_panel.as_ref().unwrap().visible_count();
+    let _ = engine.mouse_down(fx, fy);
+    assert!(
+        engine.tree_panel.as_ref().unwrap().visible_count() < visible_before_click,
+        "clicking `⊟` fold glyph must fold children instead of being eaten by TreeSelectRow"
+    );
+}
+
+#[test]
+fn tui_copy_conv_selection_preserves_trailing_space_before_soft_wrap() {
+    // Choose a width where `"alpha beta gamma"` wraps right after `"alpha "` so the ASCII space
+    // sits at the end of line 1 inside `copy.text` (not only `hidden_trailing_spaces`).
+    let session = SessionViewSnapshot {
+        id: "s-copy-space".to_owned(),
+        cwd: Some(r"E:\cst-pilot".to_owned()),
+        revision: 1,
+        event_cursor: None,
+        leaf_id: Some("a1".to_owned()),
+        running: false,
+        compacting: false,
+        messages: Arc::new(Vec::new()),
+        entries: Arc::new(vec![serde_json::json!({
+            "id": "a1",
+            "type": "message",
+            "message": {
+                "role": "assistant",
+                "content": [{ "type": "text", "text": "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk" }]
+            }
+        })]),
+        streaming_assistant: None,
+        active_tools: Arc::new(BTreeMap::new()),
+        queue: None,
+        ui: None,
+        bitlocker: None,
+        context_usage: None,
+        usage: None,
+        active_turn_started_ms: None,
+        estimated_bytes: 0,
+    };
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-copy-space"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    let mut engine = TuiEngine::new(40, 20);
+    engine.resize_and_render(40, 20, &ctx);
+
+    let first_idx = engine
+        .conv_visible_rows()
+        .iter()
+        .find(|r| r.buffer.content.iter().any(|c| c.symbol() == "a"))
+        .expect("first wrapped line")
+        .line_idx;
+    let last_idx = engine
+        .conv_visible_rows()
+        .iter()
+        .rev()
+        .find(|r| r.buffer.content.iter().any(|c| c.symbol() == "k"))
+        .expect("last wrapped line")
+        .line_idx;
+    assert!(
+        last_idx > first_idx,
+        "text must wrap across multiple lines at width 40"
+    );
+
+    let _ = engine.mouse_down_conv(0, first_idx);
+    engine.mouse_move_conv(39, last_idx);
+    let _ = engine.release_mouse_conv(Some((39, last_idx)));
+    let actions = engine.handle_key(
+        TuiKey::CtrlC,
+        &snap,
+        Some(&session),
+        Some("s-copy-space"),
+        false,
+        16,
+    );
+    let copied = actions
+        .iter()
+        .find_map(|a| match a {
+            TuiAction::CopyToClipboard(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .expect("Ctrl+C must copy dragged conversation selection");
+    assert_eq!(
+        copied, "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk",
+        "soft-wrapped drag copy must preserve all inter-word spaces"
+    );
+}
+
+#[test]
+fn tui_pinned_scroll_near_tall_runbook_stays_anchored_on_streaming_rebuild() {
+    let mut entries = Vec::new();
+    for i in 0..8 {
+        entries.push(serde_json::json!({
+            "id": format!("u-{i}"),
+            "type": "message",
+            "message": { "role": "user", "content": format!("第 {i} 轮排查问题") }
+        }));
+        entries.push(serde_json::json!({
+            "id": format!("a-{i}"),
+            "type": "message",
+            "message": { "role": "assistant", "content": format!("第 {i} 轮排查结论正文。") }
+        }));
+    }
+    entries.push(serde_json::json!({
+        "id": "a-rb",
+        "type": "message",
+        "message": {
+            "role": "assistant",
+            "content": [{
+                "type": "toolCall",
+                "id": "call-rb-tall",
+                "name": "runbook",
+                "arguments": { "action": "plan", "title": "系统诊断与清理", "level": "safe" }
+            }]
+        }
+    }));
+    entries.push(serde_json::json!({
+        "id": "tr-rb",
+        "type": "message",
+        "message": {
+            "role": "toolResult",
+            "toolCallId": "call-rb-tall",
+            "toolName": "runbook",
+            "details": {
+                "runbook": {
+                    "runbookId": "rb-tall",
+                    "version": 1,
+                    "title": "系统诊断与清理",
+                    "level": "safe",
+                    "levelLabel": "安全",
+                    "action": "planned",
+                    "commands": [
+                        { "shell": "powershell", "admin": false, "summary": "检查磁盘", "command": "Get-PSDrive C" },
+                        { "shell": "powershell", "admin": false, "summary": "检查网络", "command": "ipconfig /all" },
+                        { "shell": "powershell", "admin": false, "summary": "检查服务", "command": "Get-Service wuauserv" }
+                    ]
+                }
+            }
+        }
+    }));
+
+    let mut session = SessionViewSnapshot {
+        id: "s-tall-anchor".to_owned(),
+        cwd: Some(r"E:\cst-pilot".to_owned()),
+        revision: 1,
+        event_cursor: None,
+        leaf_id: Some("tr-rb".to_owned()),
+        running: true,
+        compacting: false,
+        messages: Arc::new(Vec::new()),
+        entries: Arc::new(entries),
+        streaming_assistant: Some(serde_json::json!({
+            "role": "assistant",
+            "content": [{ "type": "text", "text": "正在总结结果…" }]
+        })),
+        active_tools: Arc::new(BTreeMap::new()),
+        queue: None,
+        ui: None,
+        bitlocker: None,
+        context_usage: None,
+        usage: None,
+        active_turn_started_ms: None,
+        estimated_bytes: 0,
+    };
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let mut engine = TuiEngine::new(90, 22);
+    let ctx1 = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-tall-anchor"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    engine.resize_and_render(90, 22, &ctx1);
+
+    // Scroll up 2.3 rows from bottom so we are pinned near the tall runbook block with sub-row offset.
+    let target_pos = (engine.scroll_visual_pos_rows() - 2.3).max(0.0);
+    engine.set_scroll_visual_pos_rows(target_pos);
+    engine.resize_and_render(90, 22, &ctx1);
+    let pos_before = engine.scroll_visual_pos_rows();
+
+    // Streaming delta appends new text at bottom, triggering a full conversation rebuild.
+    session.revision = 2;
+    session.streaming_assistant = Some(serde_json::json!({
+        "role": "assistant",
+        "content": [{ "type": "text", "text": "正在总结结果…\n\n新增一条最终建议。" }]
+    }));
+    let ctx2 = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-tall-anchor"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    engine.resize_and_render(90, 22, &ctx2);
+    let pos_after = engine.scroll_visual_pos_rows();
+
+    assert!(
+        (pos_after - pos_before).abs() < 0.25,
+        "pinned visual scroll near tall runbook must stay anchored on rebuild: before={pos_before}, after={pos_after}"
+    );
+}

@@ -13,8 +13,8 @@ use crate::routes::{
     sse_response,
 };
 use crate::runbook::{
-    export_and_maybe_open_runbook, resolve_runbook_file_from_slot, resolve_runbook_plan_from_slot,
-    validate_and_open_runbook,
+    export_and_maybe_open_runbook, resolve_or_find_exported_runbook_file,
+    resolve_runbook_plan_from_slot, validate_and_open_runbook,
 };
 use crate::session::attachments::{is_valid_session_id_key, is_valid_sha256_hex};
 use crate::session::events::browser_json_value;
@@ -446,7 +446,13 @@ pub async fn handle_sessions_route(
                         .open_saved(&id_owned)
                         .await
                         .map_err(ApiError::from)?;
-                    let file = resolve_runbook_file_from_slot(&slot, &entry_id, &tool_call_id)?;
+                    let file = resolve_or_find_exported_runbook_file(
+                        &slot,
+                        state.kit_root(),
+                        &entry_id,
+                        &tool_call_id,
+                    )
+                    .await?;
                     validate_and_open_runbook(
                         &file,
                         state.kit_root(),

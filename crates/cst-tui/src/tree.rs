@@ -145,6 +145,7 @@ struct ToolCallMeta {
 #[derive(Debug, Clone)]
 pub struct TuiTreePanel {
     pub session_id: String,
+    pub load_seq: u64,
     pub loading: bool,
     pub error: Option<String>,
     entries: Vec<RawEntry>,
@@ -169,8 +170,13 @@ pub struct TuiTreePanel {
 
 impl TuiTreePanel {
     pub fn new_loading(session_id: String) -> Self {
+        Self::new_loading_with_seq(session_id, 0)
+    }
+
+    pub fn new_loading_with_seq(session_id: String, load_seq: u64) -> Self {
         Self {
             session_id,
+            load_seq,
             loading: true,
             error: None,
             entries: Vec::new(),
@@ -195,11 +201,21 @@ impl TuiTreePanel {
     }
 
     pub fn apply_payload(&mut self, payload: &Value) {
+        if let Some(id) = self.selected_entry_id() {
+            self.last_selected_id = Some(id.to_owned());
+        }
         self.loading = false;
         self.error = None;
         self.entries.clear();
         self.entry_idx_by_id.clear();
         self.tool_calls.clear();
+        self.active_path_ids.clear();
+        self.flat_nodes.clear();
+        self.filtered_nodes.clear();
+        self.visible_parent.clear();
+        self.visible_children.clear();
+        self.hidden_counts.clear();
+        self.selected_index = 0;
         self.leaf_id = payload
             .get("leafId")
             .and_then(Value::as_str)
@@ -293,7 +309,7 @@ impl TuiTreePanel {
 
     pub fn selected_entry_id(&self) -> Option<&str> {
         let node = self.filtered_nodes.get(self.selected_index)?;
-        Some(self.entries[node.entry_idx].id.as_str())
+        self.entries.get(node.entry_idx).map(|e| e.id.as_str())
     }
 
     pub fn visible_count(&self) -> usize {
@@ -1817,6 +1833,10 @@ impl TuiTreePanel {
                     rendered_lines.push(Line::from(line_spans));
 
                     if !has_modal {
+                        hits.push(HitRegion::new(
+                            Rect::new(list_rect.x, screen_y, list_rect.width, 1),
+                            HitAction::TreeSelectRow(idx),
+                        ));
                         if let Some(fc) = fold_col
                             && fc >= hscroll
                             && fc - hscroll < body_budget
@@ -1827,10 +1847,6 @@ impl TuiTreePanel {
                                 HitAction::TreeToggleFold(entry_id),
                             ));
                         }
-                        hits.push(HitRegion::new(
-                            Rect::new(list_rect.x, screen_y, list_rect.width, 1),
-                            HitAction::TreeSelectRow(idx),
-                        ));
                     }
                 }
                 frame.render_widget(Paragraph::new(rendered_lines), list_rect);

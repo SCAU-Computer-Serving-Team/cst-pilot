@@ -3,7 +3,7 @@ mod delivery;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -148,6 +148,7 @@ enum WorkerCommand {
     },
     RefreshModels {
         op_revision: u64,
+        activation_generation: u64,
         session_id: Option<String>,
         reply: oneshot::Sender<Result<OpReceipt<Arc<ModelsSnapshot>>, ClientError>>,
     },
@@ -163,11 +164,13 @@ enum WorkerCommand {
         activation_generation: u64,
         target: DraftKey,
         draft: ComposerDraft,
+        send_tail: Option<(watch::Sender<()>, Option<watch::Receiver<()>>)>,
         reply: oneshot::Sender<Result<SendSubmissionOutcome, ClientError>>,
     },
     SendDirect {
         session_id: String,
         draft: ComposerDraft,
+        send_tail: (watch::Sender<()>, Option<watch::Receiver<()>>),
         reply: oneshot::Sender<Result<SendSubmissionOutcome, ClientError>>,
     },
     RetryOutbox {
@@ -238,6 +241,7 @@ struct SharedClientCore {
     workspace: Mutex<WorkspaceState>,
     outbox: Mutex<SessionOutbox>,
     send_tails: Mutex<BTreeMap<String, watch::Receiver<()>>>,
+    pending_thinking: Mutex<BTreeMap<String, Arc<AtomicBool>>>,
     presenter_cache: Mutex<ToolPresenterCache>,
     revision_tx: watch::Sender<u64>,
     revision_rx: watch::Receiver<u64>,
@@ -256,6 +260,38 @@ impl SharedClientCore {
         let (tx, rx) = watch::channel(());
         let previous = tails.insert(session_id.to_owned(), rx);
         (tx, previous)
+    }
+
+    /// Registers a new pending thinking-level write for `session_id`, marking any immediately
+    /// preceding unbarriered thinking write as superseded so redundant intermediate levels skip HTTP.
+    pub(super) fn register_pending_thinking(&self, session_id: &str) -> Arc<AtomicBool> {
+        let superseded = Arc::new(AtomicBool::new(false));
+        let mut map = self.pending_thinking.lock().expect("pending_thinking lock");
+        if let Some(prev) = map.insert(session_id.to_owned(), Arc::clone(&superseded)) {
+            prev.store(true, Ordering::SeqCst);
+        }
+        superseded
+    }
+
+    /// Supersedes any immediately preceding unbarriered thinking-level write (used by `select_model`).
+    pub(super) fn cancel_pending_thinking(&self, session_id: &str) {
+        if let Some(prev) = self
+            .pending_thinking
+            .lock()
+            .expect("pending_thinking lock")
+            .remove(session_id)
+        {
+            prev.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Commits any pending thinking-level write prior to a message send so later model or thinking
+    /// changes cannot cancel the level intended for this queued message.
+    pub(super) fn commit_thinking_barrier(&self, session_id: &str) {
+        self.pending_thinking
+            .lock()
+            .expect("pending_thinking lock")
+            .remove(session_id);
     }
 
     fn alloc_op_revision(&self) -> u64 {
@@ -709,11 +745,13 @@ impl ClientHandle {
         session_id: Option<String>,
     ) -> Result<OpReceipt<Arc<ModelsSnapshot>>, ClientError> {
         let op_revision = self.core.alloc_op_revision();
+        let activation_generation = self.with_workspace(WorkspaceState::activation_generation);
         let (tx, rx) = oneshot::channel();
         self.core
             .cmd_tx
             .send(WorkerCommand::RefreshModels {
                 op_revision,
+                activation_generation,
                 session_id,
                 reply: tx,
             })
@@ -790,11 +828,14 @@ impl ClientHandle {
             });
         }
         let (tx, rx) = oneshot::channel();
+        self.core.commit_thinking_barrier(&session_id);
+        let send_tail = self.core.enqueue_send_tail(&session_id);
         self.core
             .cmd_tx
             .send(WorkerCommand::SendDirect {
                 session_id,
                 draft,
+                send_tail,
                 reply: tx,
             })
             .map_err(|_| ClientError::Disconnected("客户端后台线程已退出。".into()))?;
@@ -814,6 +855,13 @@ impl ClientHandle {
                 message: "请输入消息内容或添加图片。".into(),
             });
         }
+        let send_tail = match &target {
+            DraftKey::Session(sid) => {
+                self.core.commit_thinking_barrier(sid);
+                Some(self.core.enqueue_send_tail(sid))
+            }
+            DraftKey::NewSession => None,
+        };
         let (tx, rx) = oneshot::channel();
         if self
             .core
@@ -822,6 +870,7 @@ impl ClientHandle {
                 activation_generation,
                 target: target.clone(),
                 draft: draft.clone(),
+                send_tail,
                 reply: tx,
             })
             .is_err()
@@ -1182,18 +1231,85 @@ impl ClientHandle {
             .await
     }
 
+    /// Synchronously enqueues a session model switch behind any in-flight operations for that
+    /// session and invalidates older queued thinking-level writes that have not hit the wire yet.
+    pub fn begin_select_model(
+        &self,
+        session_id: Option<String>,
+        provider: String,
+        model_id: String,
+    ) -> impl Future<Output = Result<Value, ClientError>> + use<> {
+        let http = self.core.http.clone();
+        let queued = session_id.as_deref().map(|sid| {
+            self.core.cancel_pending_thinking(sid);
+            self.core.enqueue_send_tail(sid)
+        });
+        let join = self.core.rt_handle.spawn(async move {
+            let (_tail, previous) = match queued {
+                Some((tx, prev)) => (Some(tx), prev),
+                None => (None, None),
+            };
+            if let Some(mut prev) = previous {
+                let _ = prev.changed().await;
+            }
+            http.select_model(session_id.as_deref(), &provider, &model_id)
+                .await
+        });
+        async move {
+            join.await
+                .map_err(|err| ClientError::Disconnected(format!("后台任务异常退出：{err}")))?
+        }
+    }
+
     pub async fn select_model(
         &self,
         session_id: Option<String>,
         provider: String,
         model_id: String,
     ) -> Result<Value, ClientError> {
+        self.begin_select_model(session_id, provider, model_id)
+            .await
+    }
+
+    /// Synchronously enqueues a per-session thinking-level write on the same FIFO barrier as
+    /// `begin_select_model` and `begin_submit_draft`, coalescing superseded intermediate levels
+    /// before hitting the wire unless locked in by a subsequent message send.
+    pub fn begin_set_session_thinking_level(
+        &self,
+        session_id: String,
+        level: String,
+    ) -> impl Future<Output = Result<Value, ClientError>> + use<> {
         let http = self.core.http.clone();
-        self.spawn_tokio(async move {
-            http.select_model(session_id.as_deref(), &provider, &model_id)
-                .await
-        })
-        .await
+        let core = Arc::clone(&self.core);
+        let superseded = core.register_pending_thinking(&session_id);
+        let (tail, previous) = core.enqueue_send_tail(&session_id);
+        let join = self.core.rt_handle.spawn(async move {
+            let _tail = tail;
+            if let Some(mut prev) = previous {
+                let _ = prev.changed().await;
+            }
+            if superseded.load(Ordering::SeqCst) {
+                return Ok(serde_json::json!({
+                    "level": level,
+                    "superseded": true,
+                }));
+            }
+            // Clear our pending slot once we commit to sending on the wire.
+            {
+                let mut map = core.pending_thinking.lock().expect("pending_thinking lock");
+                if map
+                    .get(&session_id)
+                    .is_some_and(|cur| Arc::ptr_eq(cur, &superseded))
+                {
+                    map.remove(&session_id);
+                }
+            }
+            http.set_session_thinking_level(&session_id, &level).await
+        });
+        async move {
+            join.await
+                .map_err(|err| ClientError::Disconnected(format!("后台任务异常退出：{err}")))?
+        }
     }
 
     pub async fn set_session_thinking_level(
@@ -1201,8 +1317,7 @@ impl ClientHandle {
         session_id: String,
         level: String,
     ) -> Result<Value, ClientError> {
-        let http = self.core.http.clone();
-        self.spawn_tokio(async move { http.set_session_thinking_level(&session_id, &level).await })
+        self.begin_set_session_thinking_level(session_id, level)
             .await
     }
 
@@ -1831,6 +1946,7 @@ fn spawn_client_workers(
         workspace: Mutex::new(WorkspaceState::default()),
         outbox: Mutex::new(SessionOutbox::default()),
         send_tails: Mutex::new(BTreeMap::new()),
+        pending_thinking: Mutex::new(BTreeMap::new()),
         presenter_cache: Mutex::new(ToolPresenterCache::default()),
         revision_tx: revision_tx.clone(),
         revision_rx,
@@ -3065,6 +3181,7 @@ async fn run_state_reducer_loop(
                     }
                     WorkerCommand::RefreshModels {
                         op_revision,
+                        activation_generation,
                         session_id,
                         reply,
                     } => {
@@ -3075,10 +3192,31 @@ async fn run_state_reducer_loop(
                             match http.get_models(session_id.as_deref()).await {
                                 Ok(models) => {
                                     let arc = Arc::new(models);
+                                    let (cur_active_sid, cur_gen) = {
+                                        let ws = core_clone
+                                            .workspace
+                                            .lock()
+                                            .expect("workspace lock");
+                                        (
+                                            ws.active_session_id().map(str::to_owned),
+                                            ws.activation_generation(),
+                                        )
+                                    };
+                                    let session_still_valid = match session_id.as_deref() {
+                                        Some(req_sid) => {
+                                            let switched_to_other = cur_active_sid
+                                                .as_deref()
+                                                .is_some_and(|active| active != req_sid);
+                                            let left_session = cur_gen != activation_generation
+                                                && cur_active_sid.as_deref() != Some(req_sid);
+                                            !switched_to_other && !left_session
+                                        }
+                                        None => true,
+                                    };
                                     let (applied, snap_rev) = {
                                         let mut wm = core_clone.op_watermarks.lock().expect("op_watermarks lock");
                                         let mut guard = core_clone.snapshot.lock().expect("snapshot lock");
-                                        if op_revision >= wm.models_op_rev {
+                                        if session_still_valid && op_revision >= wm.models_op_rev {
                                             wm.models_op_rev = op_revision;
                                             let mut next = (**guard).clone();
                                             next.models = Some(Arc::clone(&arc));
@@ -3174,12 +3312,16 @@ async fn run_state_reducer_loop(
                             }));
                         });
                     }
-                    WorkerCommand::SendDraft { activation_generation, target, draft, reply } => {
-                        let (tail, previous) = if let DraftKey::Session(sid) = &target {
-                            let (tx, prev) = core.enqueue_send_tail(sid);
-                            (Some(tx), prev)
-                        } else {
-                            (None, None)
+                    WorkerCommand::SendDraft {
+                        activation_generation,
+                        target,
+                        draft,
+                        send_tail,
+                        reply,
+                    } => {
+                        let (tail, previous) = match send_tail {
+                            Some((tx, prev)) => (Some(tx), prev),
+                            None => (None, None),
                         };
                         let core_clone = Arc::clone(&core);
                         let rev_tx = revision_tx.clone();
@@ -3192,9 +3334,10 @@ async fn run_state_reducer_loop(
                     WorkerCommand::SendDirect {
                         session_id,
                         draft,
+                        send_tail,
                         reply,
                     } => {
-                        let (tx, previous) = core.enqueue_send_tail(&session_id);
+                        let (tx, previous) = send_tail;
                         let tail = Some(tx);
                         let core_clone = Arc::clone(&core);
                         let rev_tx = revision_tx.clone();

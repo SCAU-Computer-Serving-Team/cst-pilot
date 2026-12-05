@@ -35,7 +35,7 @@ use crate::editor::{MAX_BITLOCKER_PASSWORD_BYTES, TuiEditor, TuiSecretBuffer};
 use crate::layout_cache::BlockLayoutCache;
 use crate::markdown::wrap_plain_text;
 use crate::selection::{
-    CellSelection, HitAction, HitRegion, QueueOperation, strip_tui_chrome_prefixes,
+    CellSelection, HitAction, HitRegion, QueueOperation, strip_tui_chrome_glyphs_verbatim,
 };
 use crate::status_bar::{StatusBarData, render_status_bar};
 use crate::theme::{ResolvedTuiTheme, Rgb, TuiPalette};
@@ -407,6 +407,7 @@ pub struct TuiEngine {
     popup_input_kind: Option<PopupInputKind>,
     pub popup: Option<TuiPopup>,
     pub tree_panel: Option<TuiTreePanel>,
+    tree_load_seq: u64,
     last_tree_rect: Option<Rect>,
     pub secret_buffer: Option<TuiSecretBuffer>,
     pub secret_focused: bool,
@@ -489,6 +490,7 @@ impl TuiEngine {
             popup_input_kind: None,
             popup: None,
             tree_panel: None,
+            tree_load_seq: 0,
             last_tree_rect: None,
             secret_buffer: None,
             secret_focused: false,
@@ -984,6 +986,10 @@ impl TuiEngine {
         self.last_tree_rect
     }
 
+    pub fn current_tree_load_seq(&self) -> Option<u64> {
+        self.tree_panel.as_ref().map(|p| p.load_seq)
+    }
+
     pub fn apply_session_tree(&mut self, session_id: &str, payload: &serde_json::Value) {
         if let Some(panel) = self.tree_panel.as_mut()
             && panel.session_id == session_id
@@ -993,6 +999,23 @@ impl TuiEngine {
         }
     }
 
+    pub fn apply_session_tree_for_seq(
+        &mut self,
+        session_id: &str,
+        expected_seq: u64,
+        payload: &serde_json::Value,
+    ) -> bool {
+        if let Some(panel) = self.tree_panel.as_mut()
+            && panel.session_id == session_id
+            && panel.load_seq == expected_seq
+        {
+            panel.apply_payload(payload);
+            self.bump_local_rev();
+            return true;
+        }
+        false
+    }
+
     pub fn set_session_tree_error(&mut self, session_id: &str, error: String) {
         if let Some(panel) = self.tree_panel.as_mut()
             && panel.session_id == session_id
@@ -1000,6 +1023,35 @@ impl TuiEngine {
             panel.set_error(error);
             self.bump_local_rev();
         }
+    }
+
+    pub fn set_session_tree_error_for_seq(
+        &mut self,
+        session_id: &str,
+        expected_seq: u64,
+        error: String,
+    ) -> bool {
+        if let Some(panel) = self.tree_panel.as_mut()
+            && panel.session_id == session_id
+            && panel.load_seq == expected_seq
+        {
+            panel.set_error(error);
+            self.bump_local_rev();
+            return true;
+        }
+        false
+    }
+
+    pub fn close_tree_panel_for_session(&mut self, session_id: &str) -> bool {
+        if self
+            .tree_panel
+            .as_ref()
+            .is_some_and(|p| p.session_id == session_id)
+        {
+            self.close_tree_panel();
+            return true;
+        }
+        false
     }
 
     pub fn finish_tree_navigation(
@@ -1617,7 +1669,7 @@ impl TuiEngine {
             if text.is_empty() && !copy.text.is_empty() {
                 continue;
             }
-            let cleaned = strip_tui_chrome_prefixes(&text);
+            let cleaned = strip_tui_chrome_glyphs_verbatim(&text);
             if let Some((block, prev_line, trailing_spaces)) = previous {
                 if copy.soft_continuation && block == line.block_id && prev_line + 1 == line_idx {
                     out.push_str(trailing_spaces);
@@ -1759,7 +1811,7 @@ impl TuiEngine {
             if text.is_empty() && !copy.text.is_empty() {
                 continue;
             }
-            let cleaned = strip_tui_chrome_prefixes(&text);
+            let cleaned = strip_tui_chrome_glyphs_verbatim(&text);
             if let Some((block, prev_row, trailing_spaces)) = previous {
                 if copy.soft_continuation && block == line.block_id && prev_row + 1 == row {
                     out.push_str(trailing_spaces);
@@ -2096,13 +2148,13 @@ impl TuiEngine {
             TuiKey::FontReset => {
                 return vec![TuiAction::UpdateFontSize(DEFAULT_TUI_FONT_SIZE)];
             }
-            TuiKey::PageUp => {
+            TuiKey::PageUp if self.tree_panel.is_none() => {
                 let step = (self.last_conv_viewport_rows / 2).max(4) as f64;
                 let next = self.scroll_visual_pos_rows() - step;
                 self.set_scroll_visual_pos_rows(next);
                 return Vec::new();
             }
-            TuiKey::PageDown => {
+            TuiKey::PageDown if self.tree_panel.is_none() => {
                 let step = (self.last_conv_viewport_rows / 2).max(4) as f64;
                 let next = self.scroll_visual_pos_rows() + step;
                 self.set_scroll_visual_pos_rows(next);
@@ -2131,6 +2183,15 @@ impl TuiEngine {
                         ];
                     }
                     return Vec::new();
+                }
+                if self.tree_panel.is_some() {
+                    let outcome = self
+                        .tree_panel
+                        .as_mut()
+                        .map_or(TreeKeyOutcome::None, |panel| {
+                            panel.handle_key(TuiKey::CtrlC)
+                        });
+                    return self.apply_tree_outcome(outcome);
                 }
                 if self.editor.is_all_selected() {
                     let copied = self.editor.text().to_owned();
@@ -3140,7 +3201,9 @@ impl TuiEngine {
                 self.popup = None;
                 self.last_popup_rect = None;
                 self.selected_queue_id = None;
-                self.tree_panel = Some(TuiTreePanel::new_loading(sid.to_owned()));
+                self.tree_load_seq = self.tree_load_seq.wrapping_add(1);
+                let seq = self.tree_load_seq;
+                self.tree_panel = Some(TuiTreePanel::new_loading_with_seq(sid.to_owned(), seq));
                 vec![
                     TuiAction::DraftMutated,
                     TuiAction::LoadSessionTree {
@@ -3686,10 +3749,11 @@ impl TuiEngine {
         };
         let queue_rows = queue_header_rows + queue_item_rows as u16;
         let dock_h = if tree_active {
-            let max_tree = h.saturating_sub(footer_gap_h + status_h + 4).max(7);
-            (h / 2)
-                .clamp(9, max_tree)
-                .min(h.saturating_sub(status_h + 2).max(5))
+            let avail_for_tree = h.saturating_sub(footer_gap_h + status_h + 2);
+            let preferred_max = h.saturating_sub(footer_gap_h + status_h + 4);
+            let max_tree = preferred_max.max(avail_for_tree.min(7)).min(avail_for_tree);
+            let min_tree = 9u16.min(max_tree);
+            (h / 2).clamp(min_tree, max_tree)
         } else {
             queue_rows + editor_box_h
         };
@@ -3776,6 +3840,7 @@ impl TuiEngine {
         let active_sid_ref = ctx.active_session_id;
 
         let mut computed_top = self.scroll_top_line;
+        let mut anchor_top_line = self.scroll_top_line;
         let mut conv_view_rows = 1usize;
 
         let completed = self.terminal.draw(|frame| {
@@ -3813,14 +3878,15 @@ impl TuiEngine {
             comp_rect_out = comp_rect;
             conv_view_rows = conv_rect.height.max(1) as usize;
 
-            // Resolve scroll top: use direct row index when lines did not rebuild, and
-            // monotonic anchor lookup only when layout/content changed.
+            // Resolve scroll top: keep visual-unit anchor unclamped by logical line count so
+            // tall multi-unit rows near the bottom do not jump upward on streaming rebuilds.
             let max_top = total_conv_lines.saturating_sub(conv_view_rows);
-            let top = match &scroll_mode_snapshot {
+            let max_line_idx = total_conv_lines.saturating_sub(1);
+            let resolved_anchor = match &scroll_mode_snapshot {
                 TuiScrollMode::FollowBottom => max_top,
                 TuiScrollMode::Pinned(anchor) => {
                     if !conv_rebuilt {
-                        computed_top.min(max_top)
+                        computed_top.min(max_line_idx)
                     } else {
                         let found = cached_lines_ref
                             .iter()
@@ -3847,10 +3913,12 @@ impl TuiEngine {
                                     .position(|l| l.block_id == anchor.block_id)
                             })
                             .unwrap_or(computed_top);
-                        found.min(max_top)
+                        found.min(max_line_idx)
                     }
                 }
             };
+            anchor_top_line = resolved_anchor;
+            let top = resolved_anchor.min(max_top);
             computed_top = top;
 
             // Paint visible conversation slice & emit per-row visual hints
@@ -4314,11 +4382,6 @@ impl TuiEngine {
         self.tree_panel = tree_panel_opt;
         self.logical_frame.clone_from(frame.buffer);
         extend_wide_cell_backgrounds(&mut self.logical_frame, palette.bg_selection.to_ratatui());
-        let max_top_after = self.cached_conv_lines.len().saturating_sub(conv_view_rows);
-        if computed_top >= max_top_after || matches!(self.scroll_mode, TuiScrollMode::FollowBottom)
-        {
-            self.scroll_sub_row = 0.0;
-        }
         // Build continuous visual-unit conversation rows covering the entire `conv_rect`
         // from top to bottom (with compact half-height spacers and zero overlay badges baked in).
         let total_units = self.conv_total_units();
@@ -4327,22 +4390,48 @@ impl TuiEngine {
         let max_top_units_f = max_top_units as f64;
         let vis_top_units_f =
             if matches!(self.scroll_mode, TuiScrollMode::FollowBottom) || max_top_units == 0 {
+                self.scroll_sub_row = 0.0;
                 max_top_units_f
             } else if !conv_rebuilt && self.scroll_visual_explicit {
                 self.scroll_visual_units.clamp(0.0, max_top_units_f)
             } else {
                 let line_start = self
                     .conv_line_offsets
-                    .get(computed_top)
+                    .get(anchor_top_line)
                     .copied()
                     .unwrap_or(0) as f64;
                 let line_u = self
                     .cached_conv_lines
-                    .get(computed_top)
+                    .get(anchor_top_line)
                     .map_or(2.0, |l| f64::from(l.height_units.max(1)));
-                (line_start + f64::from(self.scroll_sub_row) * line_u).clamp(0.0, max_top_units_f)
+                let clamped = (line_start + f64::from(self.scroll_sub_row) * line_u)
+                    .clamp(0.0, max_top_units_f);
+                if self.scroll_visual_explicit {
+                    let top_u = clamped.floor() as usize;
+                    let resolved_line = self.line_index_at_unit(top_u);
+                    let resolved_start = self
+                        .conv_line_offsets
+                        .get(resolved_line)
+                        .copied()
+                        .unwrap_or(0) as f64;
+                    let resolved_u = self
+                        .cached_conv_lines
+                        .get(resolved_line)
+                        .map_or(2.0, |l| f64::from(l.height_units.max(1)));
+                    self.scroll_sub_row =
+                        ((clamped - resolved_start) / resolved_u).clamp(0.0, 0.9999) as f32;
+                }
+                clamped
             };
         self.scroll_visual_units = vis_top_units_f;
+        let resolved_top_line = if !self.scroll_visual_explicit
+            || matches!(self.scroll_mode, TuiScrollMode::FollowBottom)
+            || max_top_units == 0
+        {
+            computed_top
+        } else {
+            self.line_index_at_unit(vis_top_units_f.floor() as usize)
+        };
 
         if matches!(self.scroll_mode, TuiScrollMode::Pinned(_))
             && vis_top_units_f + 0.05 < max_top_units_f
@@ -4448,7 +4537,7 @@ impl TuiEngine {
         } else {
             self.conv_overflow_present = false;
         }
-        self.scroll_top_line = computed_top;
+        self.scroll_top_line = resolved_top_line;
         self.last_conv_viewport_rows = conv_view_rows;
         self.last_conv_rect = conv_rect_out;
         self.last_editor_rect = editor_rect_out;

@@ -169,11 +169,10 @@ impl CellSelection {
     }
 }
 
-/// Removes non-text TUI chrome icons (Nerd Font PUA / Braille spinner / tree connectors)
-/// when copying rendered lines (`10.tui.md` §2.3 & §5.3).
-pub fn strip_tui_chrome_prefixes(line: &str) -> String {
-    let mut s: String = line
-        .chars()
+/// Removes non-text TUI chrome icons (Nerd Font PUA / Braille spinner) without trimming whitespace,
+/// used for mapped `CopySlice` text where trailing spaces before a soft-wrap continuation are significant.
+pub fn strip_tui_chrome_glyphs_verbatim(line: &str) -> String {
+    line.chars()
         .filter(|&c| {
             !matches!(
                 c,
@@ -182,7 +181,13 @@ pub fn strip_tui_chrome_prefixes(line: &str) -> String {
                     | '⠋'..='⠏'
             )
         })
-        .collect();
+        .collect()
+}
+
+/// Removes non-text TUI chrome icons (Nerd Font PUA / Braille spinner / tree connectors)
+/// when copying rendered lines (`10.tui.md` §2.3 & §5.3).
+pub fn strip_tui_chrome_prefixes(line: &str) -> String {
+    let mut s = strip_tui_chrome_glyphs_verbatim(line);
     for prefix in ["  ├ ", "  │ ", "  └ ", "│ "] {
         if let Some(rest) = s.strip_prefix(prefix) {
             s = rest.to_owned();

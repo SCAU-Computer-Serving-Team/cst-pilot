@@ -231,11 +231,21 @@ pub struct SmoothWheelEvent {
     pub animating: bool,
 }
 
+/// Info delivered to [`SmoothWheelScroll::on_settle`] when spring inertia reaches rest.
+#[derive(Debug, Clone, Copy)]
+pub struct SmoothWheelSettle {
+    pub settled_top_px: f32,
+    pub max_scroll_px: f32,
+    /// Last discrete wheel direction (`> 0` = down toward bottom, `< 0` = up toward top).
+    pub last_delta_down_px: f32,
+}
+
 #[derive(Default)]
 struct SmoothWheelControllerState {
     physics: SmoothScrollPhysics,
     last_applied_y: Option<f32>,
     last_line_h: f32,
+    last_delta_down_px: f32,
 }
 
 /// Lightweight handle controlling smooth mouse-wheel inertia for a GPUI scrollable container.
@@ -254,6 +264,7 @@ impl SmoothWheelController {
         let mut st = self.0.borrow_mut();
         st.physics.cancel();
         st.last_applied_y = None;
+        st.last_delta_down_px = 0.0;
     }
 
     pub fn is_active(&self) -> bool {
@@ -262,7 +273,7 @@ impl SmoothWheelController {
 }
 
 type WheelCallback = Rc<dyn Fn(SmoothWheelEvent, &mut Window, &mut App)>;
-type SettleCallback = Rc<dyn Fn(f32, f32, &mut Window, &mut App)>;
+type SettleCallback = Rc<dyn Fn(SmoothWheelSettle, &mut Window, &mut App)>;
 
 /// Transparent layout wrapper that upgrades discrete vertical mouse-wheel scrolling
 /// (`ScrollDelta::Lines`) on an inner `overflow_y_scroll` element to a critically damped spring
@@ -303,7 +314,10 @@ impl<H: ScrollbarHandle + Clone> SmoothWheelScroll<H> {
         self
     }
 
-    pub fn on_settle(mut self, cb: impl Fn(f32, f32, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_settle(
+        mut self,
+        cb: impl Fn(SmoothWheelSettle, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_settle = Some(Rc::new(cb));
         self
     }
@@ -354,7 +368,7 @@ impl<H: ScrollbarHandle + Clone> Element for SmoothWheelScroll<H> {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let max_scroll = max_scroll_y(&self.handle);
-        let mut settled: Option<(f32, f32)> = None;
+        let mut settled: Option<SmoothWheelSettle> = None;
         {
             let mut st = self.controller.0.borrow_mut();
             if st.physics.active {
@@ -365,13 +379,20 @@ impl<H: ScrollbarHandle + Clone> Element for SmoothWheelScroll<H> {
                 if externally_moved {
                     st.physics.cancel();
                     st.last_applied_y = None;
+                    st.last_delta_down_px = 0.0;
                 } else if self.reduce_motion || max_scroll <= 0.5 {
                     let target = st.physics.target.clamp(0.0, f64::from(max_scroll)) as f32;
+                    let last_delta_down_px = st.last_delta_down_px;
                     st.physics.cancel();
                     st.last_applied_y = None;
+                    st.last_delta_down_px = 0.0;
                     let cur = self.handle.offset();
                     self.handle.set_offset(point(cur.x, px(-target)));
-                    settled = Some((target, max_scroll));
+                    settled = Some(SmoothWheelSettle {
+                        settled_top_px: target,
+                        max_scroll_px: max_scroll,
+                        last_delta_down_px,
+                    });
                 } else {
                     let line_h = f64::from(st.last_line_h.max(24.0));
                     let vel_eps = (0.35 * line_h).max(4.0);
@@ -386,17 +407,23 @@ impl<H: ScrollbarHandle + Clone> Element for SmoothWheelScroll<H> {
                             st.last_applied_y = Some(next_f32);
                             window.request_animation_frame();
                         } else {
+                            let last_delta_down_px = st.last_delta_down_px;
                             st.last_applied_y = None;
-                            settled = Some((next_f32, max_scroll));
+                            st.last_delta_down_px = 0.0;
+                            settled = Some(SmoothWheelSettle {
+                                settled_top_px: next_f32,
+                                max_scroll_px: max_scroll,
+                                last_delta_down_px,
+                            });
                         }
                     }
                 }
             }
         }
-        if let Some((settled_top, max_px)) = settled
+        if let Some(info) = settled
             && let Some(ref on_settle) = self.on_settle
         {
-            on_settle(settled_top, max_px, window, cx);
+            on_settle(info, window, cx);
         }
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
@@ -459,6 +486,7 @@ impl<H: ScrollbarHandle + Clone> Element for SmoothWheelScroll<H> {
                         let (next_top, target_top, animating) = {
                             let mut st = controller.0.borrow_mut();
                             st.last_line_h = line_h_px;
+                            st.last_delta_down_px = delta_down_px;
                             // If external code moved the scroll handle while a previous spring was
                             // active, reset the spring anchor before integrating this notch.
                             if st.physics.active
@@ -738,5 +766,22 @@ mod tests {
         vcx.simulate_event(wheel_event(ScrollDelta::Lines(point(0.0, -3.0))));
         assert!(!smooth.is_active());
         assert!(-f32::from(handle.offset().y) > before_rm + 40.0);
+
+        // 6. P2-02: Controller preserves last wheel direction so settling near bottom after an
+        // upward wheel notch reports `last_delta_down_px < 0.0` (preventing false auto-follow).
+        vcx.update_window(win_handle, |root, window, cx| {
+            let view = root.downcast::<ScrollFixture>().unwrap();
+            view.update(cx, |v, cx| {
+                v.reduce_motion = false;
+                cx.notify();
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        vcx.simulate_event(wheel_event(ScrollDelta::Lines(point(0.0, 1.0))));
+        assert!(
+            smooth.0.borrow().last_delta_down_px < -1.0,
+            "upward wheel notch must record negative delta_down_px"
+        );
     }
 }

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -237,8 +237,7 @@ pub struct ComposerView {
     submitting: Option<DraftKey>,
     model_change_pending: bool,
     thinking_sync_seq: u64,
-    pending_thinking_sync: BTreeMap<String, (String, u64)>,
-    thinking_sync_running: BTreeSet<String>,
+    latest_thinking_sync: BTreeMap<String, u64>,
     picker_open: bool,
     picker_open_epoch: u64,
     picker_presence: TransitionState<f32>,
@@ -359,8 +358,7 @@ impl ComposerView {
             submitting: None,
             model_change_pending: false,
             thinking_sync_seq: 0,
-            pending_thinking_sync: BTreeMap::new(),
-            thinking_sync_running: BTreeSet::new(),
+            latest_thinking_sync: BTreeMap::new(),
             picker_open: false,
             picker_open_epoch: 0,
             picker_presence: TransitionState::default(),
@@ -931,20 +929,27 @@ impl ComposerView {
             DraftKey::NewSession => None,
         };
         if let Some(ref session_id) = sid {
-            self.pending_thinking_sync.remove(session_id);
+            self.thinking_sync_seq = self.thinking_sync_seq.wrapping_add(1);
+            self.latest_thinking_sync
+                .insert(session_id.clone(), self.thinking_sync_seq);
         }
         let client = self.client.clone();
+        // Synchronously enqueue on the per-session barrier before spawning so model selection,
+        // thinking-level writes, and message sends execute in strict user order.
+        let select_fut = client.begin_select_model(sid.clone(), provider.clone(), model_id.clone());
         // Only the accepted selection becomes a draft override. On error the old choice stays intact.
         self.model_change_pending = true;
         cx.spawn(async move |weak, cx| {
-            let res = client
-                .select_model(sid.clone(), provider.clone(), model_id.clone())
-                .await;
+            let res = select_fut.await;
             if res.is_ok() {
                 if let Some(ref session_id) = sid {
                     client.refresh_session_usage(session_id.clone());
                 }
-                let _ = client.refresh_models(sid).await;
+                let still_active =
+                    client.with_workspace(|ws| ws.active_session_id() == sid.as_deref());
+                if still_active {
+                    let _ = client.refresh_models(sid).await;
+                }
             }
             let _ = weak.update(cx, |this, cx| {
                 this.model_change_pending = false;
@@ -999,89 +1004,79 @@ impl ComposerView {
     ) {
         self.thinking_sync_seq = self.thinking_sync_seq.wrapping_add(1);
         let seq = self.thinking_sync_seq;
-        self.pending_thinking_sync.insert(sid.clone(), (level, seq));
-        if self.thinking_sync_running.insert(sid.clone()) {
-            self.spawn_session_thinking_sync_worker(sid, cx);
-        }
-    }
-
-    fn spawn_session_thinking_sync_worker(&mut self, sid: String, cx: &mut Context<Self>) {
+        self.latest_thinking_sync.insert(sid.clone(), seq);
         let client = self.client.clone();
+        let sync_fut = client.begin_set_session_thinking_level(sid.clone(), level.clone());
         cx.spawn(async move |weak, cx| {
-            let mut synced_any = false;
-            loop {
-                let next = weak
-                    .update(cx, |this, _| this.pending_thinking_sync.get(&sid).cloned())
-                    .ok()
-                    .flatten();
-                let Some((level, seq)) = next else {
-                    break;
-                };
-                let res = client
-                    .set_session_thinking_level(sid.clone(), level.clone())
-                    .await;
-                let keep_going = weak
-                    .update(cx, |this, cx| {
-                        let latest = this.pending_thinking_sync.get(&sid).cloned();
-                        let is_latest = latest.as_ref().is_some_and(|(_, s)| *s == seq);
-                        match res {
-                            Ok(_) => {
-                                synced_any = true;
-                                if is_latest {
-                                    this.pending_thinking_sync.remove(&sid);
-                                    false
-                                } else {
-                                    latest.is_some()
-                                }
+            let res = sync_fut.await;
+            let should_refresh = weak
+                .update(cx, |this, cx| {
+                    let is_latest = this.latest_thinking_sync.get(&sid) == Some(&seq);
+                    match res {
+                        Ok(val) => {
+                            let superseded = val
+                                .get("superseded")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            if superseded || !is_latest {
+                                return false;
                             }
-                            Err(e) => {
-                                if is_latest {
-                                    this.pending_thinking_sync.remove(&sid);
-                                    let key = DraftKey::Session(sid.clone());
-                                    let synced_rev = this.last_synced_edit_rev;
-                                    let updated_rev = this.client.with_workspace_mut(|ws| {
-                                        let matches_failed = ws.draft(&key).is_some_and(|d| {
-                                            d.selected_thinking_level.as_deref()
-                                                == Some(level.as_str())
-                                        });
-                                        if !matches_failed {
-                                            return None;
-                                        }
-                                        let was_synced = ws.draft_edit_revision(&key) == synced_rev;
-                                        ws.draft_model_mut(key.clone()).selected_thinking_level =
-                                            None;
-                                        was_synced.then(|| ws.draft_edit_revision(&key))
-                                    });
-                                    if key == this.draft_key
-                                        && let Some(rev) = updated_rev
-                                    {
-                                        this.last_synced_edit_rev = rev;
-                                    }
-                                    cx.emit(ComposerHostEvent::ErrorMessage(e.to_string()));
-                                    cx.notify();
-                                    false
-                                } else {
-                                    latest.is_some()
+                            this.latest_thinking_sync.remove(&sid);
+                            if let Some(actual) =
+                                val.get("level").and_then(serde_json::Value::as_str)
+                                && actual != level
+                            {
+                                let key = DraftKey::Session(sid.clone());
+                                let synced_rev = this.last_synced_edit_rev;
+                                let updated_rev = this.client.with_workspace_mut(|ws| {
+                                    let was_synced = ws.draft_edit_revision(&key) == synced_rev;
+                                    ws.draft_model_mut(key.clone()).selected_thinking_level =
+                                        Some(actual.to_owned());
+                                    was_synced.then(|| ws.draft_edit_revision(&key))
+                                });
+                                if key == this.draft_key
+                                    && let Some(rev) = updated_rev
+                                {
+                                    this.last_synced_edit_rev = rev;
                                 }
+                                cx.notify();
                             }
+                            this.client
+                                .with_workspace(|ws| ws.active_session_id() == Some(sid.as_str()))
                         }
-                    })
-                    .unwrap_or(false);
-                if !keep_going {
-                    break;
-                }
+                        Err(e) => {
+                            if is_latest {
+                                this.latest_thinking_sync.remove(&sid);
+                                let key = DraftKey::Session(sid.clone());
+                                let synced_rev = this.last_synced_edit_rev;
+                                let updated_rev = this.client.with_workspace_mut(|ws| {
+                                    let matches_failed = ws.draft(&key).is_some_and(|d| {
+                                        d.selected_thinking_level.as_deref() == Some(level.as_str())
+                                    });
+                                    if !matches_failed {
+                                        return None;
+                                    }
+                                    let was_synced = ws.draft_edit_revision(&key) == synced_rev;
+                                    ws.draft_model_mut(key.clone()).selected_thinking_level = None;
+                                    was_synced.then(|| ws.draft_edit_revision(&key))
+                                });
+                                if key == this.draft_key
+                                    && let Some(rev) = updated_rev
+                                {
+                                    this.last_synced_edit_rev = rev;
+                                }
+                                cx.emit(ComposerHostEvent::ErrorMessage(e.to_string()));
+                                cx.notify();
+                            }
+                            false
+                        }
+                    }
+                })
+                .unwrap_or(false);
+            if should_refresh {
+                let _ = client.refresh_models(Some(sid)).await;
+                let _ = weak.update(cx, |_, cx| cx.notify());
             }
-            if synced_any {
-                let _ = client.refresh_models(Some(sid.clone())).await;
-            }
-            let _ = weak.update(cx, |this, cx| {
-                if this.pending_thinking_sync.contains_key(&sid) {
-                    this.spawn_session_thinking_sync_worker(sid, cx);
-                } else {
-                    this.thinking_sync_running.remove(&sid);
-                }
-                cx.notify();
-            });
         })
         .detach();
     }

@@ -153,6 +153,44 @@ pub fn resolve_runbook_plan_from_slot(
     })
 }
 
+/// Resolves the exported `.txt` path for a runbook tool call: first checks an explicit `file`
+/// recorded on the tool result, and for `planned` results resolves the already-exported file from
+/// `RunbookStore` by `(runbookId, version)` so user-edited files reopen cleanly without overwrite.
+pub async fn resolve_or_find_exported_runbook_file(
+    slot: &SessionSlot,
+    kit_root: &Path,
+    entry_id: &str,
+    tool_call_id: &str,
+) -> Result<String, ServiceError> {
+    if let Ok(file) = resolve_runbook_file_from_slot(slot, entry_id, tool_call_id) {
+        return Ok(file);
+    }
+    let (runbook_id, version) = resolve_runbook_plan_from_slot(slot, entry_id, tool_call_id)?;
+    let store = cst_kit::runbook::RunbookStore::new(kit_root).map_err(|msg| {
+        ServiceError::new(ServiceErrorKind::Unavailable, "runbook_unavailable", msg)
+    })?;
+    match store
+        .find_exported_file(
+            runbook_id,
+            version,
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+    {
+        Ok(Some(path)) => Ok(path.to_string_lossy().into_owned()),
+        Ok(None) => Err(ServiceError::new(
+            ServiceErrorKind::NotFound,
+            "runbook_not_exported",
+            "请求对应的命令清单尚未导出文本文件",
+        )),
+        Err(msg) => Err(ServiceError::new(
+            ServiceErrorKind::InvalidInput,
+            "runbook_open_failed",
+            msg,
+        )),
+    }
+}
+
 pub async fn export_and_maybe_open_runbook(
     kit_root: &Path,
     artifacts_root: &Path,
