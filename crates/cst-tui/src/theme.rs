@@ -52,11 +52,26 @@ impl ResolvedTuiTheme {
     }
 }
 
-/// Semantic color palette strictly aligned with `cst-pilot-desktop.pen` (`LKIQI` / `AyvAS`).
+/// Single-column Nerd Font Codicons bundled in `JetBrainsMonoNLNerdFontMono-{Regular,Medium}.ttf`
+/// (verified present in TTF `cmap`, `adv=600`, aligned with `cst-pilot-desktop.pen` `IoYJe`).
+pub mod icons {
+    pub const COD_FILE: &str = "\u{EA7B}";
+    pub const COD_COPY: &str = "\u{EBCC}";
+    pub const COD_CHECK: &str = "\u{EAB2}";
+    pub const COD_WARN: &str = "\u{EA6C}";
+    pub const COD_CLOSE: &str = "\u{EA76}";
+    pub const COD_DOWNLOAD: &str = "\u{EC74}";
+    pub const COD_EXTERNAL_LINK: &str = "\u{EB14}";
+    pub const COD_CHEVRON_DOWN: &str = "\u{EAB4}";
+    pub const COD_CHEVRON_RIGHT: &str = "\u{EAB6}";
+}
+
+/// Semantic color palette strictly aligned with `cst-pilot-desktop.pen` (`LKIQI` / `AyvAS` / `IoYJe`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TuiPalette {
     pub mode: ResolvedTuiTheme,
     pub bg_workspace: Rgb,
+    pub bg_special: Rgb,
     pub bg_surface: Rgb,
     pub bg_hover: Rgb,
     pub bg_selection: Rgb,
@@ -73,6 +88,10 @@ pub struct TuiPalette {
     pub status_success: Rgb,
     pub status_warning: Rgb,
     pub status_danger: Rgb,
+    pub runbook_border_safe: Rgb,
+    pub runbook_border_low: Rgb,
+    pub runbook_border_confirm: Rgb,
+    pub runbook_border_error: Rgb,
 }
 
 impl TuiPalette {
@@ -80,6 +99,7 @@ impl TuiPalette {
         Self {
             mode: ResolvedTuiTheme::Light,
             bg_workspace: Rgb::from_hex(0xFFFFFF),
+            bg_special: Rgb::from_hex(0xFCFCFC),
             bg_surface: Rgb::from_hex(0xF4F4F5),
             bg_hover: Rgb::from_hex(0xEAEAEB),
             bg_selection: Rgb::from_hex(0xDBEAFE),
@@ -96,6 +116,10 @@ impl TuiPalette {
             status_success: Rgb::from_hex(0x15803D),
             status_warning: Rgb::from_hex(0x8C5A00),
             status_danger: Rgb::from_hex(0xDC2626),
+            runbook_border_safe: Rgb::from_hex(0x65B582),
+            runbook_border_low: Rgb::from_hex(0x6E9FE0),
+            runbook_border_confirm: Rgb::from_hex(0xD4A159),
+            runbook_border_error: Rgb::from_hex(0xDC7572),
         }
     }
 
@@ -103,6 +127,7 @@ impl TuiPalette {
         Self {
             mode: ResolvedTuiTheme::Dark,
             bg_workspace: Rgb::from_hex(0x0D0D0F),
+            bg_special: Rgb::from_hex(0x121215),
             bg_surface: Rgb::from_hex(0x1C1C20),
             bg_hover: Rgb::from_hex(0x242429),
             bg_selection: Rgb::from_hex(0x1E3A5F),
@@ -119,6 +144,10 @@ impl TuiPalette {
             status_success: Rgb::from_hex(0x4CC38A),
             status_warning: Rgb::from_hex(0xE4A247),
             status_danger: Rgb::from_hex(0xE5484D),
+            runbook_border_safe: Rgb::from_hex(0x30623E),
+            runbook_border_low: Rgb::from_hex(0x2E5787),
+            runbook_border_confirm: Rgb::from_hex(0x6F4E1F),
+            runbook_border_error: Rgb::from_hex(0x8B3531),
         }
     }
 

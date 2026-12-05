@@ -23,6 +23,7 @@ use crate::theme::kbd_focus::{
     DialogActionNav, KbdRowTarget, KbdTone, pointer_moved_past_threshold,
     render_gliding_row_indicator, use_dialog_action_nav,
 };
+use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
     DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, motion,
     radius, render_subpage_header_xwjof, scale, space,
@@ -126,6 +127,7 @@ pub enum AllSessionsEvent {
 pub struct AllSessionsView {
     client: ClientHandle,
     scroll_handle: VirtualListScrollHandle,
+    smooth_scroll: SmoothWheelController,
     batch_mode: bool,
     selected_ids: BTreeSet<String>,
     optimistically_hidden_ids: BTreeSet<String>,
@@ -152,6 +154,7 @@ impl AllSessionsView {
         Self {
             client,
             scroll_handle: VirtualListScrollHandle::new(),
+            smooth_scroll: SmoothWheelController::new(),
             batch_mode: false,
             selected_ids: BTreeSet::new(),
             optimistically_hidden_ids: BTreeSet::new(),
@@ -1555,7 +1558,10 @@ impl Render for AllSessionsView {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .child(
+                .child(smooth_wheel_scroll(
+                    &self.scroll_handle,
+                    &self.smooth_scroll,
+                    cx.reduce_motion(),
                     v_virtual_list(
                         entity,
                         "all-sessions-virtual-list",
@@ -1564,7 +1570,7 @@ impl Render for AllSessionsView {
                     )
                     .track_scroll(&self.scroll_handle)
                     .size_full(),
-                )
+                ))
                 .children(kbd_overlay)
                 .into_any_element()
         };

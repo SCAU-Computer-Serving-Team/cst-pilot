@@ -17,7 +17,7 @@ use cst_desktop::workbench::turn_segments::{
     process_segment_label, segment_is_running, split_turn,
 };
 use cst_os::ProcessIdentity;
-use gpui::{AppContext as _, EntityInputHandler};
+use gpui::{AppContext as _, EntityInputHandler, Focusable as _};
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1046,6 +1046,49 @@ async fn headless_ime_composition_isolation_slash_tokens_draft_sharing_queue_and
             json!({ "sessionId": "sess-new", "level": "max" })
         );
     }
+
+    // 5. Rapid consecutive `Shift+Tab` presses in an active session must have zero cooldown,
+    // advance optimistically on every single press without losing textarea focus, and persist
+    // the final settled level to the backend.
+    cx.update_window(win_handle, |_, window, cx| {
+        let composer = shell
+            .read(cx)
+            .workbench()
+            .read(cx)
+            .session_composer()
+            .clone();
+        composer.update(cx, |c, cx| c.focus_input(window, cx));
+        window.render_frame(cx);
+
+        for expected in ["low", "medium", "high"] {
+            window.press("shift-tab", cx);
+            let actual = handle.with_workspace(|ws| {
+                ws.draft(&DraftKey::Session("sess-new".into()))
+                    .and_then(|d| d.selected_thinking_level.clone())
+            });
+            assert_eq!(
+                actual.as_deref(),
+                Some(expected),
+                "rapid Shift+Tab must advance immediately without cooldown"
+            );
+            assert!(
+                composer.read(cx).focus_handle(cx).is_focused(window),
+                "rapid Shift+Tab must keep focus on composer textarea"
+            );
+        }
+    })
+    .unwrap();
+
+    let st_wait_rapid = Arc::clone(&backend.state);
+    cx.wait_for(win_handle, Duration::from_secs(2), move |_, _| {
+        st_wait_rapid
+            .lock()
+            .unwrap()
+            .selected_thinking_bodies
+            .last()
+            .is_some_and(|v| v == &json!({ "sessionId": "sess-new", "level": "high" }))
+    })
+    .await;
 }
 
 #[derive(Default)]

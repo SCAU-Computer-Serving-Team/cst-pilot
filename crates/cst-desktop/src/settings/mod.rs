@@ -35,6 +35,7 @@ use crate::theme::kbd_focus::{
     DialogNavStep, KbdDynamicBoundsTracker, pointer_moved_past_threshold, resolve_dialog_nav_key,
     scroll_dynamic_target_into_view, scroll_step_y,
 };
+use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
     DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, motion,
     render_subpage_header_xwjof, scale, space,
@@ -207,6 +208,7 @@ pub struct SettingsView {
     category: SettingsCategory,
     page_slide: motion::PageSlide,
     body_scroll: ScrollHandle,
+    body_smooth_scroll: SmoothWheelController,
     tab_rects: Rc<[Cell<(f32, f32)>; 5]>,
     tab_bar_focus: FocusHandle,
     tab_kbd_active: bool,
@@ -357,6 +359,7 @@ impl SettingsView {
             category: SettingsCategory::General,
             page_slide: motion::PageSlide::default(),
             body_scroll,
+            body_smooth_scroll: SmoothWheelController::new(),
             tab_rects: Rc::new(Default::default()),
             tab_bar_focus,
             tab_kbd_active: false,
@@ -1523,7 +1526,10 @@ impl Render for SettingsView {
                 window,
                 cx,
             ))
-            .child(
+            .child(smooth_wheel_scroll(
+                &self.body_scroll,
+                &self.body_smooth_scroll,
+                cx.reduce_motion(),
                 div()
                     .id("settings-scroll-body")
                     .track_scroll(&self.body_scroll)
@@ -1549,6 +1555,6 @@ impl Render for SettingsView {
                             .child(tab_bar)
                             .child(content_wrap),
                     ),
-            )
+            ))
     }
 }

@@ -6,7 +6,8 @@ use unicode_segmentation::UnicodeSegmentation as _;
 use unicode_width::UnicodeWidthStr;
 
 use crate::branding::truncate_to_width_ellipsis;
-use crate::theme::{Rgb, TuiPalette};
+use crate::code_syntax::{CodeTokenKind, tokenize_code_lines};
+use crate::theme::{Rgb, TuiPalette, icons};
 
 #[derive(Debug, Clone)]
 pub struct CopySlice {
@@ -16,7 +17,7 @@ pub struct CopySlice {
     pub hidden_trailing_spaces: String,
 }
 
-/// Output line from Markdown layout, carrying optional `[Copy]` hit bounds and visual row hints.
+/// Output line from Markdown layout, carrying optional copy icon hit bounds and visual row hints.
 #[derive(Debug, Clone)]
 pub struct MarkdownRenderedLine {
     pub line: Line<'static>,
@@ -260,7 +261,7 @@ fn render_code_block(
         .filter(|s| !s.is_empty())
         .unwrap_or("text");
     let fence_head = format!("```{lang_label}");
-    let copy_label = "[Copy]";
+    let copy_label = icons::COD_COPY;
 
     let gap = avail
         .saturating_sub(fence_head.width() + copy_label.width())
@@ -283,13 +284,8 @@ fn render_code_block(
 
     let code_indent = format!("{prefix}  ");
     let code_avail = avail.saturating_sub(2).max(8);
-    let raw_lines: Vec<&str> = if code.is_empty() {
-        vec![""]
-    } else {
-        code.lines().collect()
-    };
-    for raw_line in raw_lines {
-        let highlighted = highlight_code_line(raw_line, lang, palette);
+    for (raw_line, line_tokens) in tokenize_code_lines(code, lang) {
+        let highlighted = style_tokenized_code_line(&raw_line, &line_tokens, palette);
         for (wl, copy) in wrap_mapped(&highlighted, code_avail, &code_indent, &code_indent) {
             out.push(MarkdownRenderedLine::mapped(wl, copy));
         }
@@ -301,194 +297,48 @@ fn render_code_block(
     ])));
 }
 
-fn highlight_code_line(line: &str, lang: Option<&str>, palette: TuiPalette) -> Vec<Span<'static>> {
+fn style_tokenized_code_line(
+    line: &str,
+    tokens: &[(std::ops::Range<usize>, CodeTokenKind)],
+    palette: TuiPalette,
+) -> Vec<Span<'static>> {
     let normal = Style::default().fg(palette.text_primary.to_ratatui());
+    if line.is_empty() {
+        return vec![Span::styled(String::new(), normal)];
+    }
+    if tokens.is_empty() {
+        return vec![Span::styled(line.to_owned(), normal)];
+    }
+
     let flag_st = Style::default().fg(palette.text_secondary.to_ratatui());
     let comment_st = Style::default().fg(palette.text_muted.to_ratatui());
     let kw_st = Style::default().fg(palette.accent_ink.to_ratatui());
     let pipe_st = Style::default().fg(palette.status_warning.to_ratatui());
     let val_st = Style::default().fg(palette.status_success.to_ratatui());
 
-    let trimmed = line.trim_start();
-    if trimmed.starts_with('#')
-        || trimmed.starts_with("//")
-        || trimmed.starts_with("-- ")
-        || trimmed.to_ascii_lowercase().starts_with("rem ")
-    {
-        return vec![Span::styled(line.to_owned(), comment_st)];
-    }
-
-    let is_shell = matches!(
-        lang.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
-        None | Some("")
-            | Some(
-                "sh" | "bash"
-                    | "zsh"
-                    | "shell"
-                    | "ps"
-                    | "ps1"
-                    | "pwsh"
-                    | "powershell"
-                    | "cmd"
-                    | "bat"
-            )
-    );
-
     let mut spans = Vec::new();
-    let bytes = line.as_bytes();
-    let mut i = 0usize;
-    let mut expect_command = is_shell;
-    let mut after_slash_switch = false;
-
-    while i < bytes.len() {
-        let ch = line[i..].chars().next().unwrap();
-        // Pipe & logical OR operators (`|`, `||`) highlighted in `$status-warning`
-        if ch == '|' {
-            let start = i;
-            i += 1;
-            if i < bytes.len() && bytes[i] == b'|' {
-                i += 1;
-            }
-            spans.push(Span::styled(line[start..i].to_owned(), pipe_st));
-            expect_command = is_shell;
-            after_slash_switch = false;
-            continue;
+    let mut cursor = 0usize;
+    for (range, kind) in tokens {
+        if range.start > cursor {
+            spans.push(Span::styled(line[cursor..range.start].to_owned(), normal));
         }
-        // String literals
-        if ch == '"' || ch == '\'' {
-            let quote = ch;
-            let start = i;
-            i += ch.len_utf8();
-            while i < bytes.len() {
-                let c = line[i..].chars().next().unwrap();
-                i += c.len_utf8();
-                if c == '\\' && i < bytes.len() {
-                    let next = line[i..].chars().next().unwrap();
-                    i += next.len_utf8();
-                    continue;
-                }
-                if c == quote {
-                    break;
-                }
-            }
-            spans.push(Span::styled(line[start..i].to_owned(), val_st));
-            expect_command = false;
-            after_slash_switch = false;
-            continue;
-        }
-        // Inline comment
-        if (ch == '#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()))
-            || (ch == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'/')
-        {
-            spans.push(Span::styled(line[i..].to_owned(), comment_st));
-            break;
-        }
-        // Whitespace
-        if ch.is_whitespace() {
-            let start = i;
-            while i < bytes.len() {
-                let c = line[i..].chars().next().unwrap();
-                if !c.is_whitespace() {
-                    break;
-                }
-                i += c.len_utf8();
-            }
-            spans.push(Span::styled(line[start..i].to_owned(), normal));
-            continue;
-        }
-        // Hyphen flag (`-Recurse`, `-Desc`, `--all-targets`) rendered in `$text-secondary`
-        if is_shell && !expect_command && ch == '-' {
-            let start = i;
-            while i < bytes.len() {
-                let c = line[i..].chars().next().unwrap();
-                if c.is_whitespace() || c == '|' {
-                    break;
-                }
-                i += c.len_utf8();
-            }
-            spans.push(Span::styled(line[start..i].to_owned(), flag_st));
-            after_slash_switch = false;
-            continue;
-        }
-        // Slash switch (`/h`, `/f`) rendered in `$status-success` (matches `tF0uV`)
-        if is_shell
-            && !expect_command
-            && ch == '/'
-            && i + 1 < bytes.len()
-            && bytes[i + 1].is_ascii_alphabetic()
-        {
-            let start = i;
-            while i < bytes.len() {
-                let c = line[i..].chars().next().unwrap();
-                if c.is_whitespace() || c == '|' {
-                    break;
-                }
-                i += c.len_utf8();
-            }
-            spans.push(Span::styled(line[start..i].to_owned(), val_st));
-            after_slash_switch = true;
-            continue;
-        }
-        // Word token
-        let start = i;
-        while i < bytes.len() {
-            let c = line[i..].chars().next().unwrap();
-            if c.is_whitespace() || matches!(c, '"' | '\'' | '|') {
-                break;
-            }
-            i += c.len_utf8();
-        }
-        let tok = &line[start..i];
-        let is_number = tok
-            .chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, '.' | '%' | '_'))
-            && tok.chars().any(|c| c.is_ascii_digit());
-        let is_path = is_shell
-            && !expect_command
-            && (tok.contains(":\\")
-                || tok.contains(":/")
-                || tok.starts_with("./")
-                || tok.starts_with("../")
-                || tok.starts_with(".\\")
-                || tok.starts_with("..\\"));
-        let is_keyword = matches!(
-            tok,
-            "fn" | "let"
-                | "mut"
-                | "pub"
-                | "struct"
-                | "enum"
-                | "impl"
-                | "match"
-                | "if"
-                | "else"
-                | "for"
-                | "while"
-                | "return"
-                | "async"
-                | "await"
-                | "const"
-                | "function"
-                | "import"
-                | "export"
-                | "true"
-                | "false"
-                | "null"
-                | "None"
-                | "Some"
-        );
-        let style = if expect_command || is_keyword {
-            kw_st
-        } else if is_number || is_path || (after_slash_switch && matches!(tok, "on" | "off")) {
-            val_st
-        } else {
-            normal
+        let style = match kind {
+            CodeTokenKind::Comment => comment_st,
+            CodeTokenKind::Keyword => kw_st,
+            CodeTokenKind::StringLiteral
+            | CodeTokenKind::NumberLiteral
+            | CodeTokenKind::LiteralValue
+            | CodeTokenKind::SlashSwitch
+            | CodeTokenKind::Path => val_st,
+            CodeTokenKind::HyphenFlag | CodeTokenKind::Operator => flag_st,
+            CodeTokenKind::Pipe => pipe_st,
         };
-        expect_command = matches!(tok, ";" | "&&" | "||");
-        after_slash_switch = false;
-        spans.push(Span::styled(tok.to_owned(), style));
+        spans.push(Span::styled(line[range.clone()].to_owned(), style));
+        cursor = range.end;
     }
-
+    if cursor < line.len() {
+        spans.push(Span::styled(line[cursor..].to_owned(), normal));
+    }
     if spans.is_empty() {
         spans.push(Span::styled(String::new(), normal));
     }
@@ -624,7 +474,6 @@ fn render_table(
         }
     }
     out.push(draw_rule("└", "┴", "┘"));
-    out.push(MarkdownRenderedLine::plain(Line::default()));
 }
 
 fn extract_plain_text(node: &Node) -> String {

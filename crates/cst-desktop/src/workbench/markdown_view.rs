@@ -36,6 +36,18 @@ struct FencedCodeData {
 struct CodeBodyCache {
     fenced_source: String,
     state: Entity<TextViewState>,
+    highlighter_lang: Option<SharedString>,
+    highlighter_mode: ResolvedTheme,
+    highlighter: SharedHighlighter,
+}
+
+fn build_lang_highlighter(
+    lang: Option<SharedString>,
+    palette: DesktopPalette,
+) -> SharedHighlighter {
+    Arc::new(move |block: &CodeBlock| {
+        highlight_code_block(block.code().as_ref(), lang.as_deref(), &palette)
+    })
 }
 
 /// Wraps raw code in a CommonMark fence strictly longer than any backtick run in `code`.
@@ -97,232 +109,9 @@ fn shared_markdown_code_highlighter(mode: ResolvedTheme) -> SharedHighlighter {
     }))
 }
 
-fn is_ident_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_'
-}
-
-fn is_ident_continue(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
-}
-
-fn is_shell_lang(lang: Option<&str>) -> bool {
-    matches!(
-        lang.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
-        None | Some("")
-            | Some("sh")
-            | Some("bash")
-            | Some("zsh")
-            | Some("shell")
-            | Some("ps")
-            | Some("ps1")
-            | Some("pwsh")
-            | Some("powershell")
-            | Some("cmd")
-            | Some("bat")
-            | Some("batch")
-            | Some("dos")
-            | Some("console")
-            | Some("text")
-    )
-}
-
-fn is_keyword_or_cmd(word: &str, shell_like: bool, at_line_cmd: bool) -> bool {
-    let lower = word.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "fn" | "let"
-            | "mut"
-            | "const"
-            | "static"
-            | "pub"
-            | "struct"
-            | "enum"
-            | "trait"
-            | "impl"
-            | "match"
-            | "if"
-            | "else"
-            | "for"
-            | "in"
-            | "while"
-            | "loop"
-            | "break"
-            | "continue"
-            | "return"
-            | "async"
-            | "await"
-            | "use"
-            | "mod"
-            | "where"
-            | "type"
-            | "as"
-            | "ref"
-            | "move"
-            | "unsafe"
-            | "function"
-            | "var"
-            | "class"
-            | "export"
-            | "import"
-            | "from"
-            | "default"
-            | "new"
-            | "try"
-            | "catch"
-            | "finally"
-            | "throw"
-            | "switch"
-            | "case"
-            | "def"
-            | "lambda"
-            | "with"
-            | "yield"
-            | "pass"
-            | "elif"
-            | "and"
-            | "or"
-            | "not"
-            | "select"
-            | "insert"
-            | "update"
-            | "delete"
-            | "create"
-            | "drop"
-            | "alter"
-            | "table"
-            | "join"
-            | "order"
-            | "group"
-            | "by"
-            | "limit"
-            | "param"
-            | "begin"
-            | "process"
-            | "end"
-            | "foreach"
-            | "echo"
-            | "set"
-    ) {
-        return true;
-    }
-
-    if !shell_like {
-        return false;
-    }
-
-    if let Some((verb, noun)) = word.split_once('-')
-        && !noun.is_empty()
-        && matches!(
-            verb.to_ascii_lowercase().as_str(),
-            "get"
-                | "set"
-                | "new"
-                | "remove"
-                | "clear"
-                | "select"
-                | "format"
-                | "where"
-                | "sort"
-                | "group"
-                | "measure"
-                | "write"
-                | "read"
-                | "out"
-                | "start"
-                | "stop"
-                | "restart"
-                | "test"
-                | "invoke"
-                | "enable"
-                | "disable"
-                | "repair"
-                | "update"
-                | "install"
-                | "uninstall"
-                | "export"
-                | "import"
-                | "convertto"
-                | "convertfrom"
-                | "add"
-                | "copy"
-                | "move"
-                | "rename"
-                | "resolve"
-                | "find"
-        )
-    {
-        return true;
-    }
-
-    if at_line_cmd
-        && matches!(
-            lower.as_str(),
-            "powercfg"
-                | "diskpart"
-                | "chkdsk"
-                | "sfc"
-                | "dism"
-                | "netsh"
-                | "ipconfig"
-                | "ping"
-                | "tracert"
-                | "nslookup"
-                | "route"
-                | "arp"
-                | "reg"
-                | "sc"
-                | "schtasks"
-                | "tasklist"
-                | "taskkill"
-                | "bcdedit"
-                | "manage-bde"
-                | "wmic"
-                | "wevtutil"
-                | "pnputil"
-                | "driverquery"
-                | "systeminfo"
-                | "whoami"
-                | "hostname"
-                | "pwsh"
-                | "powershell"
-                | "cmd"
-                | "git"
-                | "cargo"
-                | "rustc"
-                | "npm"
-                | "node"
-                | "python"
-                | "uv"
-                | "curl"
-                | "ssh"
-                | "scp"
-                | "cd"
-                | "dir"
-                | "ls"
-                | "mkdir"
-                | "del"
-                | "rm"
-                | "cp"
-                | "mv"
-                | "cat"
-                | "type"
-        )
-    {
-        return true;
-    }
-
-    false
-}
-
-fn is_literal_value(word: &str, shell_like: bool) -> bool {
-    let lower = word.to_ascii_lowercase();
-    if matches!(lower.as_str(), "true" | "false" | "null" | "none" | "nil") {
-        return true;
-    }
-    shell_like && matches!(lower.as_str(), "on" | "off" | "yes" | "no")
-}
-
-/// Three-tone restrained syntax highlighter matching `00H · Markdown 富文本` (`HmEJM`):
+/// Three-tone restrained syntax highlighter matching `00H · Markdown 富文本` (`HmEJM`), backed by
+/// the dedicated language-aware tokenizer in `cst_tui::code_syntax`:
+/// - Unlabeled / plain / `text` / `tree` / `markdown` blocks: zero highlights (strictly plain text)
 /// - Comments: `$text-muted`
 /// - Keywords / commands / PowerShell cmdlets: `$accent-ink`
 /// - Strings / CLI flags / literals / numbers: `$status-success`
@@ -332,10 +121,12 @@ pub fn highlight_code_block(
     lang: Option<&str>,
     palette: &DesktopPalette,
 ) -> Vec<(Range<usize>, HighlightStyle)> {
-    let mut out = Vec::new();
-    let bytes = code.as_bytes();
-    let len = bytes.len();
-    let shell_like = is_shell_lang(lang);
+    use cst_tui::code_syntax::{CodeTokenKind, tokenize_code_block};
+
+    let tokens = tokenize_code_block(code, lang);
+    if tokens.is_empty() {
+        return Vec::new();
+    }
 
     let comment_style = HighlightStyle {
         color: Some(palette.text_muted),
@@ -354,205 +145,23 @@ pub fn highlight_code_block(
         ..Default::default()
     };
 
-    let mut i = 0usize;
-    let mut at_cmd_pos = true;
-    let mut prev_was_flag = false;
-
-    while i < len {
-        let b = bytes[i];
-
-        if b == b'\n' || b == b'\r' {
-            i += 1;
-            at_cmd_pos = true;
-            prev_was_flag = false;
-            continue;
-        }
-
-        if b == b' ' || b == b'\t' {
-            i += 1;
-            continue;
-        }
-
-        // Line comments: `# ...`, `// ...`, `-- ...`
-        let is_hash_comment = b == b'#'
-            && (shell_like
-                || matches!(
-                    lang.map(|s| s.to_ascii_lowercase()).as_deref(),
-                    Some("py" | "python" | "toml" | "yaml" | "yml" | "ini" | "conf")
-                ));
-        let is_slash_comment = b == b'/' && i + 1 < len && bytes[i + 1] == b'/';
-        let is_sql_comment = b == b'-'
-            && i + 1 < len
-            && bytes[i + 1] == b'-'
-            && matches!(lang.map(|s| s.to_ascii_lowercase()).as_deref(), Some("sql"));
-
-        if is_hash_comment || is_slash_comment || is_sql_comment {
-            let start = i;
-            while i < len && bytes[i] != b'\n' {
-                i += 1;
-            }
-            out.push((start..i, comment_style));
-            at_cmd_pos = false;
-            prev_was_flag = false;
-            continue;
-        }
-
-        // Block comments: `/* ... */`
-        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
-            let start = i;
-            i += 2;
-            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                i += 1;
-            }
-            i = (i + 2).min(len);
-            out.push((start..i, comment_style));
-            at_cmd_pos = false;
-            prev_was_flag = false;
-            continue;
-        }
-
-        // Quoted strings: `"..."`, `'...'`, `` `...` ``
-        if b == b'"' || b == b'\'' || b == b'`' {
-            let quote = b;
-            let start = i;
-            i += 1;
-            while i < len {
-                let c = bytes[i];
-                if c == b'\\' && quote != b'\'' && i + 1 < len {
-                    i += 2;
-                    continue;
-                }
-                i += 1;
-                if c == quote {
-                    break;
-                }
-                if c == b'\n' && quote != b'`' {
-                    break;
-                }
-            }
-            out.push((start..i, value_style));
-            at_cmd_pos = false;
-            prev_was_flag = false;
-            continue;
-        }
-
-        // Pipes & logical / arrow operators
-        if b == b'|' {
-            let start = i;
-            i += if i + 1 < len && bytes[i + 1] == b'|' {
-                2
-            } else {
-                1
+    tokens
+        .into_iter()
+        .filter_map(|(range, kind)| {
+            let style = match kind {
+                CodeTokenKind::Comment => comment_style,
+                CodeTokenKind::Keyword => cmd_style,
+                CodeTokenKind::StringLiteral
+                | CodeTokenKind::NumberLiteral
+                | CodeTokenKind::LiteralValue
+                | CodeTokenKind::HyphenFlag
+                | CodeTokenKind::SlashSwitch => value_style,
+                CodeTokenKind::Pipe | CodeTokenKind::Operator => op_style,
+                CodeTokenKind::Path => return None,
             };
-            out.push((start..i, op_style));
-            at_cmd_pos = true;
-            prev_was_flag = false;
-            continue;
-        }
-        if b == b'&' && i + 1 < len && bytes[i + 1] == b'&' {
-            out.push((i..(i + 2), op_style));
-            i += 2;
-            at_cmd_pos = true;
-            prev_was_flag = false;
-            continue;
-        }
-        if b == b';' {
-            out.push((i..(i + 1), op_style));
-            i += 1;
-            at_cmd_pos = true;
-            prev_was_flag = false;
-            continue;
-        }
-        if (b == b'-' || b == b'=') && i + 1 < len && bytes[i + 1] == b'>' {
-            out.push((i..(i + 2), op_style));
-            i += 2;
-            at_cmd_pos = false;
-            prev_was_flag = false;
-            continue;
-        }
-
-        // Shell flags: `/h`, `-Name`, `--release`
-        if shell_like
-            && !at_cmd_pos
-            && ((b == b'/' && i + 1 < len && bytes[i + 1].is_ascii_alphanumeric())
-                || (b == b'-'
-                    && i + 1 < len
-                    && (bytes[i + 1].is_ascii_alphanumeric() || bytes[i + 1] == b'-')))
-        {
-            let start = i;
-            i += 1;
-            while i < len
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_')
-            {
-                i += 1;
-            }
-            out.push((start..i, value_style));
-            prev_was_flag = true;
-            continue;
-        }
-
-        // Numeric literals: `25.4`, `0x1F`, `100`
-        if b.is_ascii_digit() {
-            let start = i;
-            i += 1;
-            while i < len
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_')
-            {
-                i += 1;
-            }
-            out.push((start..i, value_style));
-            at_cmd_pos = false;
-            prev_was_flag = false;
-            continue;
-        }
-
-        // Identifiers, keywords, cmdlets, drive letters
-        if is_ident_start(b) {
-            let start = i;
-            i += 1;
-            while i < len && is_ident_continue(bytes[i]) {
-                i += 1;
-            }
-            let word = &code[start..i];
-
-            if shell_like && at_cmd_pos && word.eq_ignore_ascii_case("rem") {
-                while i < len && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                out.push((start..i, comment_style));
-                at_cmd_pos = false;
-                prev_was_flag = false;
-                continue;
-            }
-
-            if is_keyword_or_cmd(word, shell_like, at_cmd_pos) {
-                out.push((start..i, cmd_style));
-                at_cmd_pos = false;
-                prev_was_flag = false;
-            } else if is_literal_value(word, shell_like)
-                || (shell_like
-                    && !at_cmd_pos
-                    && (prev_was_flag
-                        || (word.len() == 1 && word.as_bytes()[0].is_ascii_uppercase())))
-            {
-                out.push((start..i, value_style));
-                at_cmd_pos = false;
-                prev_was_flag = false;
-            } else {
-                at_cmd_pos = false;
-                prev_was_flag = false;
-            }
-            continue;
-        }
-
-        // Advance safely by one UTF-8 scalar
-        let ch_len = code[i..].chars().next().map_or(1, char::len_utf8);
-        i += ch_len;
-        at_cmd_pos = false;
-        prev_was_flag = false;
-    }
-
-    out
+            Some((range, style))
+        })
+        .collect()
 }
 
 /// Maintains stable `Entity<TextViewState>` instances keyed by message/entry ID so streaming
@@ -858,21 +467,39 @@ pub fn render_assistant_markdown_with_copy_notice(
                     CodeBodyCache {
                         fenced_source: initial,
                         state: body_state,
+                        highlighter_lang: lang_label.clone(),
+                        highlighter_mode: palette_copy.mode,
+                        highlighter: build_lang_highlighter(lang_label.clone(), palette_copy),
                     }
                 },
             );
-            let body_state = {
-                let needs_update = body_cache.read(cx).fenced_source != fenced_source;
-                if needs_update {
+            let (body_state, body_highlighter) = {
+                let (needs_text, needs_hl) = {
+                    let c = body_cache.read(cx);
+                    (
+                        c.fenced_source != fenced_source,
+                        c.highlighter_lang != lang_label || c.highlighter_mode != palette_copy.mode,
+                    )
+                };
+                if needs_text || needs_hl {
                     let next_src = fenced_source.clone();
+                    let next_lang = lang_label.clone();
                     body_cache.update(cx, |cache, cx| {
-                        cache.fenced_source = next_src.clone();
-                        cache.state.update(cx, |st, cx| {
-                            st.set_text(&next_src, cx);
-                        });
+                        if needs_text {
+                            cache.fenced_source = next_src.clone();
+                            cache.state.update(cx, |st, cx| {
+                                st.set_text(&next_src, cx);
+                            });
+                        }
+                        if needs_hl {
+                            cache.highlighter_lang = next_lang.clone();
+                            cache.highlighter_mode = palette_copy.mode;
+                            cache.highlighter = build_lang_highlighter(next_lang, palette_copy);
+                        }
                     });
                 }
-                body_cache.read(cx).state.clone()
+                let c = body_cache.read(cx);
+                (c.state.clone(), Arc::clone(&c.highlighter))
             };
 
             let copied_state = window.use_keyed_state(
@@ -940,11 +567,6 @@ pub fn render_assistant_markdown_with_copy_notice(
                     window,
                     cx,
                 ));
-
-            let lang_for_hl = lang_label.clone();
-            let body_highlighter: SharedHighlighter = Arc::new(move |block: &CodeBlock| {
-                highlight_code_block(block.code().as_ref(), lang_for_hl.as_deref(), &palette_copy)
-            });
 
             let header = div()
                 .id(SharedString::from(format!("md-code-header-{span_start}")))
@@ -1094,14 +716,28 @@ pub fn render_assistant_markdown_inert(
                     CodeBodyCache {
                         fenced_source: initial,
                         state: body_state,
+                        highlighter_lang: lang_label.clone(),
+                        highlighter_mode: palette_copy.mode,
+                        highlighter: build_lang_highlighter(lang_label.clone(), palette_copy),
                     }
                 },
             );
-            let body_state = body_cache.read(cx).state.clone();
-            let lang_for_hl = lang_label.clone();
-            let body_highlighter: SharedHighlighter = Arc::new(move |block: &CodeBlock| {
-                highlight_code_block(block.code().as_ref(), lang_for_hl.as_deref(), &palette_copy)
-            });
+            let (body_state, body_highlighter) = {
+                let needs_hl = {
+                    let c = body_cache.read(cx);
+                    c.highlighter_lang != lang_label || c.highlighter_mode != palette_copy.mode
+                };
+                if needs_hl {
+                    let next_lang = lang_label.clone();
+                    body_cache.update(cx, |cache, _| {
+                        cache.highlighter_lang = next_lang.clone();
+                        cache.highlighter_mode = palette_copy.mode;
+                        cache.highlighter = build_lang_highlighter(next_lang, palette_copy);
+                    });
+                }
+                let c = body_cache.read(cx);
+                (c.state.clone(), Arc::clone(&c.highlighter))
+            };
 
             let header = div()
                 .w_full()
@@ -1383,6 +1019,50 @@ mod tests {
         assert_eq!(find_color("C"), Some(palette.status_success));
         assert_eq!(find_color("|"), Some(palette.text_secondary));
         assert_eq!(find_color("Select-Object"), Some(palette.accent_ink));
+    }
+
+    #[test]
+    fn highlight_code_block_keeps_plain_tree_unhighlighted_and_isolates_shell_globs() {
+        let palette = DesktopPalette::dark();
+        let tree = concat!(
+            "├── artifacts/              # 现场交付产物区\n",
+            "│   └── <日期>/runbook/*.txt   # UTF-8 BOM + CRLF 命令清单\n",
+            "├── design/                 # 109.9 MB\n",
+            "└── .git/                   # 72.4 MB\n",
+        );
+        for lang in [
+            None,
+            Some(""),
+            Some("text"),
+            Some("plain"),
+            Some("tree"),
+            Some("markdown"),
+        ] {
+            assert!(
+                highlight_code_block(tree, lang, &palette).is_empty(),
+                "unlabeled/plain code block ({lang:?}) must stay completely plain"
+            );
+        }
+
+        let ps_with_glob = concat!(
+            "Get-ChildItem <日期>/runbook/*.txt # UTF-8 BOM + CRLF 命令清单\n",
+            "Get-ChildItem design/cst-pilot-desktop.pen\n",
+        );
+        let spans = highlight_code_block(ps_with_glob, Some("powershell"), &palette);
+        let runbook_start = ps_with_glob.find("/runbook").unwrap();
+        assert!(
+            !spans
+                .iter()
+                .any(|(r, _)| r.start <= runbook_start && r.end > runbook_start),
+            "`/runbook` inside path must not be highlighted as a CLI flag"
+        );
+        let design_start = ps_with_glob.find("design/").unwrap();
+        assert!(
+            !spans.iter().any(|(r, s)| r.start <= design_start
+                && r.end > design_start
+                && s.color == Some(palette.text_muted)),
+            "`/*` glob in powershell must not start a C-style block comment covering later lines"
+        );
     }
 
     #[test]

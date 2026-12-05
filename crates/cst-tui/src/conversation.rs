@@ -18,15 +18,32 @@ use crate::branding::{
     truncate_to_width_ellipsis,
 };
 use crate::editor::TuiSecretBuffer;
+use crate::engine::CardBorderRow;
 use crate::layout_cache::BlockLayoutCache;
 use crate::markdown::{CopySlice, render_markdown_lines, wrap_mapped, wrap_plain_text};
 use crate::selection::HitAction;
-use crate::theme::{Rgb, TuiPalette};
+use crate::theme::{Rgb, TuiPalette, icons};
 
 pub const BRAILLE_SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
-const ICON_COD_CHECK: &str = "\u{EAB2}";
-const ICON_COD_WARN: &str = "\u{EA6C}";
-const ICON_COD_CLOSE: &str = "\u{EA76}";
+
+fn copy_icon_for(
+    active_copied_key: Option<&str>,
+    key: &str,
+    idle_fg: Rgb,
+    palette: TuiPalette,
+) -> (&'static str, Rgb) {
+    if active_copied_key == Some(key) {
+        (icons::COD_CHECK, palette.text_primary)
+    } else {
+        (icons::COD_COPY, idle_fg)
+    }
+}
+
+fn icon_hit_cols(col: usize, min_col: usize, max_col: usize) -> (u16, u16) {
+    let start = col.saturating_sub(1).max(min_col);
+    let end = (col + 2).min(max_col).max(start + 1);
+    (start as u16, end as u16)
+}
 
 fn content_inset(width: usize) -> usize {
     if width >= 36 { 2 } else { 0 }
@@ -65,9 +82,11 @@ pub struct ConvLine {
     pub logical_offset: usize,
     pub heading_level: Option<u8>,
     pub compact_spacer: bool,
+    pub height_units: u8,
     pub quote_rail_col: Option<u16>,
     pub guide_rail_col: Option<u16>,
     pub bottom_rule: Option<(u16, u16, Rgb)>,
+    pub card_border: Option<CardBorderRow>,
     pub branding_art: Option<BrandingArtRow>,
     spinner_span: Option<usize>,
     active_elapsed: Option<(u64, String)>,
@@ -84,9 +103,11 @@ impl ConvLine {
             logical_offset: block_line_idx,
             heading_level: None,
             compact_spacer: false,
+            height_units: 2,
             quote_rail_col: None,
             guide_rail_col: None,
             bottom_rule: None,
+            card_border: None,
             branding_art: None,
             spinner_span: None,
             active_elapsed: None,
@@ -96,6 +117,7 @@ impl ConvLine {
     pub fn spacer(block_id: impl Into<String>, block_line_idx: usize) -> Self {
         let mut cl = Self::plain(block_id, block_line_idx, Line::default());
         cl.compact_spacer = true;
+        cl.height_units = 1;
         cl
     }
 
@@ -151,6 +173,7 @@ pub struct ConversationBuildInput<'a> {
     pub outbox_items: &'a [OutboxItem],
     pub pending_echo: Option<&'a PendingUserEcho>,
     pub exported_runbooks: &'a BTreeMap<String, RunbookDeliveryView>,
+    pub active_copied_key: Option<&'a str>,
     pub expanded_folds: &'a BTreeSet<String>,
     pub collapsed_active_folds: &'a BTreeSet<String>,
     pub local_notices: &'a [String],
@@ -374,6 +397,7 @@ pub(crate) fn build_with_cache(
                         width,
                         inset,
                         palette,
+                        input.active_copied_key,
                         &mut lines,
                     );
                 }
@@ -408,6 +432,7 @@ pub(crate) fn build_with_cache(
                         width,
                         inset,
                         palette,
+                        input.active_copied_key,
                         input.expanded_folds,
                         cache.as_deref_mut(),
                         &mut lines,
@@ -462,6 +487,7 @@ pub(crate) fn build_with_cache(
                                         owner_entry.as_deref().or(entry_id),
                                         live,
                                         input.exported_runbooks.get(&call.id),
+                                        input.active_copied_key,
                                         width,
                                         inset,
                                         palette,
@@ -538,6 +564,7 @@ pub(crate) fn build_with_cache(
                                         );
                                         cl.heading_level = mdl.heading_level;
                                         cl.compact_spacer = is_blank_separator;
+                                        cl.height_units = if is_blank_separator { 1 } else { 2 };
                                         cl.quote_rail_col =
                                             mdl.quote_rail_col.map(|c| c + inset as u16);
                                         cl.logical_offset = logical_offset;
@@ -549,11 +576,27 @@ pub(crate) fn build_with_cache(
                                         } else {
                                             logical_offset += 1;
                                         }
-                                        if let Some((cs, ce, code_body)) = mdl.copy_tag {
+                                        if let Some((cs, _ce, code_body)) = mdl.copy_tag {
+                                            let copy_key = format!("md-code-{bid}-{li}");
+                                            if input.active_copied_key == Some(copy_key.as_str())
+                                                && let Some(last) = cl.line.spans.last_mut()
+                                            {
+                                                last.content = icons::COD_CHECK.into();
+                                                last.style = Style::default()
+                                                    .fg(palette.text_primary.to_ratatui());
+                                            }
+                                            let (col_start, col_end) = icon_hit_cols(
+                                                usize::from(cs) + inset,
+                                                inset,
+                                                width,
+                                            );
                                             cl.hits.push(LineHit {
-                                                col_start: cs + inset as u16,
-                                                col_end: ce + inset as u16,
-                                                action: HitAction::CopyText(code_body),
+                                                col_start,
+                                                col_end,
+                                                action: HitAction::CopyText {
+                                                    key: copy_key,
+                                                    text: code_body,
+                                                },
                                             });
                                         }
                                         lines.push(cl);
@@ -595,7 +638,11 @@ pub(crate) fn build_with_cache(
                         }
                         if let Some(detail) = error.raw_detail {
                             let expanded = input.expanded_folds.contains(&bid);
-                            let glyph = if expanded { "v" } else { ">" };
+                            let glyph = if expanded {
+                                icons::COD_CHEVRON_DOWN
+                            } else {
+                                icons::COD_CHEVRON_RIGHT
+                            };
                             let label = format!("{glyph} 详情");
                             let mut row = ConvLine::plain(
                                 bid.clone(),
@@ -654,27 +701,28 @@ pub(crate) fn build_with_cache(
                             inner_w,
                             inset,
                             palette,
+                            input.active_copied_key,
                             &assistant_plain_text,
                         ) {
-                            // Remove duplicate blank gap right before the hairline rule if present
+                            // Replace trailing blank spacer with a crisp 1px `$border-subtle`
+                            // hairline separator (`l92MsD` / `UtE9n`), avoiding a chunky 24px text row.
                             if lines
                                 .last()
                                 .is_some_and(|l| l.line.spans.is_empty() && l.hits.is_empty())
                             {
                                 lines.pop();
                             }
-                            lines.push(ConvLine::plain(
-                                format!("turn-rule-{block_message_id}"),
-                                0,
-                                prepend_indent(
-                                    Line::from(Span::styled(
-                                        "─".repeat(inner_w),
-                                        Style::default().fg(palette.border_subtle.to_ratatui()),
-                                    )),
-                                    inset,
-                                ),
+                            let mut rule_spacer =
+                                ConvLine::spacer(format!("turn-rule-{block_message_id}"), 0);
+                            rule_spacer.bottom_rule = Some((
+                                inset as u16,
+                                (inset + inner_w).min(width) as u16,
+                                palette.border_subtle,
                             ));
-                            lines.push(summary_line);
+                            lines.push(rule_spacer);
+                            let mut sl = summary_line;
+                            sl.height_units = 3;
+                            lines.push(sl);
                         }
                         lines.push(ConvLine::spacer(format!("turn-gap-{block_message_id}"), 0));
                     }
@@ -725,12 +773,28 @@ pub(crate) fn build_with_cache(
 
     // 3. Optimistic SessionOutbox items (`Sending` / `PausedStorageFull` / `Recovered`; `ADR-041`)
     for item in input.outbox_items {
-        render_outbox_item(item, width, inset, palette, input.spinner_frame, &mut lines);
+        render_outbox_item(
+            item,
+            width,
+            inset,
+            palette,
+            input.active_copied_key,
+            input.spinner_frame,
+            &mut lines,
+        );
     }
     if input.outbox_items.is_empty()
         && let Some(echo) = input.pending_echo
     {
-        render_pending_echo(echo, width, inset, palette, input.spinner_frame, &mut lines);
+        render_pending_echo(
+            echo,
+            width,
+            inset,
+            palette,
+            input.active_copied_key,
+            input.spinner_frame,
+            &mut lines,
+        );
     }
 
     // 4. Local ephemeral notices (e.g. `/help` quick reference, never written to JSONL)
@@ -812,7 +876,11 @@ fn render_process_group(
     // Default collapsed during both AI output and completion to keep the TUI viewport stable;
     // manual expansion uses the same fold ID across the running -> completed transition.
     let expanded = input.expanded_folds.contains(&first_id);
-    let toggle_glyph = if expanded { "v" } else { ">" };
+    let toggle_glyph = if expanded {
+        icons::COD_CHEVRON_DOWN
+    } else {
+        icons::COD_CHEVRON_RIGHT
+    };
     let glyph_color = if is_active && expanded {
         palette.accent_ink
     } else {
@@ -1010,7 +1078,11 @@ fn render_active_compacting_fold(
     let fold_id = "compact-active";
     let inner_w = width.saturating_sub(inset * 2).max(12);
     let expanded = !collapsed_active_folds.contains(fold_id);
-    let toggle_glyph = if expanded { "v" } else { ">" };
+    let toggle_glyph = if expanded {
+        icons::COD_CHEVRON_DOWN
+    } else {
+        icons::COD_CHEVRON_RIGHT
+    };
     let spin_ch = BRAILLE_SPINNER[spinner_frame % BRAILLE_SPINNER.len()];
 
     let mut head_spans = Vec::new();
@@ -1047,19 +1119,11 @@ fn render_active_compacting_fold(
     lines.push(head);
 
     if !expanded {
-        lines.push(ConvLine::plain(
-            format!("{fold_id}-gap"),
-            0,
-            Line::default(),
-        ));
+        lines.push(ConvLine::spacer(format!("{fold_id}-gap"), 0));
         return;
     }
 
-    lines.push(ConvLine::plain(
-        format!("{fold_id}-head-gap"),
-        0,
-        Line::default(),
-    ));
+    lines.push(ConvLine::spacer(format!("{fold_id}-head-gap"), 0));
 
     let sig_spans = vec![
         Span::raw(format!("{}  ", " ".repeat(inset))),
@@ -1090,11 +1154,7 @@ fn render_active_compacting_fold(
         lines,
     );
 
-    lines.push(ConvLine::plain(
-        format!("{fold_id}-end-gap"),
-        0,
-        Line::default(),
-    ));
+    lines.push(ConvLine::spacer(format!("{fold_id}-end-gap"), 0));
 }
 
 /// Renders a completed `compactionSummary` entry directly as a single-layer collapsible tool fold (`Ld6j9`).
@@ -1107,13 +1167,18 @@ fn render_compaction_summary_fold(
     width: usize,
     inset: usize,
     palette: TuiPalette,
+    active_copied_key: Option<&str>,
     expanded_folds: &BTreeSet<String>,
     cache: Option<&mut BlockLayoutCache>,
     lines: &mut Vec<ConvLine>,
 ) {
     let inner_w = width.saturating_sub(inset * 2).max(12);
     let expanded = expanded_folds.contains(fold_id);
-    let toggle_glyph = if expanded { "v" } else { ">" };
+    let toggle_glyph = if expanded {
+        icons::COD_CHEVRON_DOWN
+    } else {
+        icons::COD_CHEVRON_RIGHT
+    };
     let tok_label = (tokens_before > 0).then(|| format_summary_tokens(tokens_before));
     let header_title = match &tok_label {
         Some(tok) => format!("已完成上下文压缩 · 压缩前 {tok}"),
@@ -1147,45 +1212,41 @@ fn render_compaction_summary_fold(
     lines.push(head);
 
     if !expanded {
-        lines.push(ConvLine::plain(
-            format!("{fold_id}-gap"),
-            0,
-            Line::default(),
-        ));
+        lines.push(ConvLine::spacer(format!("{fold_id}-gap"), 0));
         return;
     }
 
-    lines.push(ConvLine::plain(
-        format!("{fold_id}-head-gap"),
-        0,
-        Line::default(),
-    ));
+    lines.push(ConvLine::spacer(format!("{fold_id}-head-gap"), 0));
 
     let tool_bid = format!("{fold_id}-tool");
     let sig_raw = match &tok_label {
         Some(tok) => format!("compact(tokensBefore: \"{tok}\")"),
         None => "compact()".to_owned(),
     };
-    let copy_lbl = "[Copy]";
-    let tag_reserve = copy_lbl.width() + 2;
+    let copy_key = format!("compact-copy-{fold_id}");
+    let (copy_glyph, copy_fg) =
+        copy_icon_for(active_copied_key, &copy_key, palette.text_muted, palette);
+    let tag_reserve = copy_glyph.width() + 2;
     let sig_avail = inner_w.saturating_sub(4 + tag_reserve).max(8);
     let sig = truncate_to_width_ellipsis(&sig_raw, sig_avail);
     let used_inner = 4 + sig.width();
-    let pad = inner_w.saturating_sub(used_inner + copy_lbl.width()).max(1);
-    let copy_col_start = (inset + used_inner + pad) as u16;
-    let copy_col_end = (copy_col_start + copy_lbl.width() as u16).min((inset + inner_w) as u16);
+    let pad = inner_w
+        .saturating_sub(used_inner + copy_glyph.width())
+        .max(1);
+    let copy_col = inset + used_inner + pad;
+    let (copy_col_start, copy_col_end) = icon_hit_cols(copy_col, inset, inset + inner_w);
 
     let sig_spans = vec![
         Span::raw(format!("{}  ", " ".repeat(inset))),
         Span::styled(
-            format!("{ICON_COD_CHECK} "),
+            format!("{} ", icons::COD_CHECK),
             Style::default().fg(palette.status_success.to_ratatui()),
         ),
         Span::styled(sig, Style::default().fg(palette.accent_ink.to_ratatui())),
         Span::raw(" ".repeat(pad)),
         Span::styled(
-            copy_lbl.to_owned(),
-            Style::default().fg(palette.text_muted.to_ratatui()),
+            copy_glyph.to_owned(),
+            Style::default().fg(copy_fg.to_ratatui()),
         ),
     ];
     let mut sig_line = ConvLine::plain(tool_bid.clone(), 0, Line::from(sig_spans));
@@ -1193,7 +1254,10 @@ fn render_compaction_summary_fold(
     sig_line.hits.push(LineHit {
         col_start: copy_col_start,
         col_end: copy_col_end,
-        action: HitAction::CopyText(summary_text.to_owned()),
+        action: HitAction::CopyText {
+            key: copy_key,
+            text: summary_text.to_owned(),
+        },
     });
     lines.push(sig_line);
 
@@ -1232,21 +1296,29 @@ fn render_compaction_summary_fold(
         } else {
             logical_offset += 1;
         }
-        if let Some((cs, ce, code_body)) = mdl.copy_tag {
+        if let Some((cs, _ce, code_body)) = mdl.copy_tag {
+            let copy_key = format!("md-code-{body_bid}-{li}");
+            if active_copied_key == Some(copy_key.as_str())
+                && let Some(last) = cl.line.spans.last_mut()
+            {
+                last.content = icons::COD_CHECK.into();
+                last.style = Style::default().fg(palette.text_primary.to_ratatui());
+            }
+            let (col_start, col_end) =
+                icon_hit_cols(usize::from(cs) + body_indent, body_indent, width);
             cl.hits.push(LineHit {
-                col_start: cs + body_indent as u16,
-                col_end: ce + body_indent as u16,
-                action: HitAction::CopyText(code_body),
+                col_start,
+                col_end,
+                action: HitAction::CopyText {
+                    key: copy_key,
+                    text: code_body,
+                },
             });
         }
         lines.push(cl);
     }
 
-    lines.push(ConvLine::plain(
-        format!("{fold_id}-end-gap"),
-        0,
-        Line::default(),
-    ));
+    lines.push(ConvLine::spacer(format!("{fold_id}-end-gap"), 0));
 }
 
 /// Renders one flat tool item under a `Process` header with `1px` left guide rail,
@@ -1278,12 +1350,12 @@ fn render_flat_tool_entry(
     } else {
         match (&card, result) {
             (Some(c), _) => match c.status {
-                CardStatus::Success => (ICON_COD_CHECK, palette.status_success, "Done"),
-                CardStatus::Degraded => (ICON_COD_WARN, palette.status_warning, "Degraded"),
-                CardStatus::Error => (ICON_COD_CLOSE, palette.status_danger, "Error"),
+                CardStatus::Success => (icons::COD_CHECK, palette.status_success, "Done"),
+                CardStatus::Degraded => (icons::COD_WARN, palette.status_warning, "Degraded"),
+                CardStatus::Error => (icons::COD_CLOSE, palette.status_danger, "Error"),
             },
-            (None, Some(r)) if r.is_error => (ICON_COD_CLOSE, palette.status_danger, "Error"),
-            (None, Some(_)) => (ICON_COD_CHECK, palette.status_success, "Done"),
+            (None, Some(r)) if r.is_error => (icons::COD_CLOSE, palette.status_danger, "Error"),
+            (None, Some(_)) => (icons::COD_CHECK, palette.status_success, "Done"),
             (None, None) => ("", palette.accent_ink, "Running"),
         }
     };
@@ -1296,33 +1368,15 @@ fn render_flat_tool_entry(
         format!("{status_glyph} ")
     };
 
+    let _ = entry_id;
     let detail_expanded = expanded_folds.contains(block_id);
     let has_expandable_detail = result.is_some() || !call.arguments.is_empty();
-    let right_tag: Option<(&str, Rgb, HitAction)> = if call.name == "runbook"
-        && let Some(eid) = entry_id
-    {
+    let right_tag: Option<(&str, Rgb, HitAction)> = if has_expandable_detail && detail_expanded {
         Some((
-            "[导出 .txt]",
-            palette.accent_ink,
-            HitAction::ExportRunbook {
-                entry_id: eid.to_owned(),
-                runbook_id: call.id.clone(),
-            },
+            "收起",
+            palette.text_secondary,
+            HitAction::ToggleFold(block_id.to_owned()),
         ))
-    } else if has_expandable_detail {
-        if detail_expanded {
-            Some((
-                "[收起]",
-                palette.accent_ink,
-                HitAction::ToggleFold(block_id.to_owned()),
-            ))
-        } else {
-            Some((
-                "[展开]",
-                palette.text_muted,
-                HitAction::ToggleFold(block_id.to_owned()),
-            ))
-        }
     } else {
         None
     };
@@ -1774,6 +1828,7 @@ fn render_user_message(
     width: usize,
     inset: usize,
     palette: TuiPalette,
+    active_copied_key: Option<&str>,
     lines: &mut Vec<ConvLine>,
 ) {
     let mut text_parts = Vec::new();
@@ -1808,7 +1863,13 @@ fn render_user_message(
 
     let bg = palette.user_msg_bg.to_ratatui();
     let fg = palette.user_msg_fg.to_ratatui();
-    let copy_label = "[Copy]";
+    let copy_key = format!("user-copy-{block_id}");
+    let (copy_label, copy_fg) = copy_icon_for(
+        active_copied_key,
+        &copy_key,
+        palette.text_secondary,
+        palette,
+    );
     let inner_w = width.saturating_sub(inset * 2).max(12);
     let content_budget = inner_w.saturating_sub(copy_label.width() + 2).max(8);
     let wrapped = wrap_mapped(
@@ -1836,25 +1897,27 @@ fn render_user_message(
         if li == 0 {
             let right_pad = inner_w.saturating_sub(used + copy_label.width());
             spans.push(Span::styled(" ".repeat(right_pad), Style::default().bg(bg)));
-            let cs = (inset + used + right_pad) as u16;
+            let cs = inset + used + right_pad;
             spans.push(Span::styled(
                 copy_label.to_owned(),
-                Style::default()
-                    .fg(palette.text_secondary.to_ratatui())
-                    .bg(bg),
+                Style::default().fg(copy_fg.to_ratatui()).bg(bg),
             ));
             if inset > 0 {
                 spans.push(Span::styled(" ".repeat(inset), Style::default().bg(bg)));
             } else {
-                let tail = width.saturating_sub(usize::from(cs) + copy_label.width());
+                let tail = width.saturating_sub(cs + copy_label.width());
                 if tail > 0 {
                     spans.push(Span::styled(" ".repeat(tail), Style::default().bg(bg)));
                 }
             }
+            let (col_start, col_end) = icon_hit_cols(cs, inset, width);
             cl.hits.push(LineHit {
-                col_start: cs,
-                col_end: (cs + copy_label.width() as u16).min(width as u16),
-                action: HitAction::CopyText(body.clone()),
+                col_start,
+                col_end,
+                action: HitAction::CopyText {
+                    key: copy_key.clone(),
+                    text: body.clone(),
+                },
             });
         } else {
             let right_pad = width.saturating_sub(inset + used);
@@ -2078,11 +2141,18 @@ fn render_optimistic_user_body(
     width: usize,
     inset: usize,
     palette: TuiPalette,
+    active_copied_key: Option<&str>,
     lines: &mut Vec<ConvLine>,
 ) -> usize {
     let bg = palette.user_msg_bg.to_ratatui();
     let fg = palette.user_msg_fg.to_ratatui();
-    let copy_label = "[Copy]";
+    let copy_key = format!("user-copy-{block_id}");
+    let (copy_label, copy_fg) = copy_icon_for(
+        active_copied_key,
+        &copy_key,
+        palette.text_secondary,
+        palette,
+    );
     let inner_w = width.saturating_sub(inset * 2).max(12);
     let content_budget = inner_w.saturating_sub(copy_label.width() + 2).max(8);
     let wrapped = wrap_mapped(
@@ -2111,25 +2181,27 @@ fn render_optimistic_user_body(
         if li == 0 {
             let right_pad = inner_w.saturating_sub(used + copy_label.width());
             spans.push(Span::styled(" ".repeat(right_pad), Style::default().bg(bg)));
-            let cs = (inset + used + right_pad) as u16;
+            let cs = inset + used + right_pad;
             spans.push(Span::styled(
                 copy_label.to_owned(),
-                Style::default()
-                    .fg(palette.text_secondary.to_ratatui())
-                    .bg(bg),
+                Style::default().fg(copy_fg.to_ratatui()).bg(bg),
             ));
             if inset > 0 {
                 spans.push(Span::styled(" ".repeat(inset), Style::default().bg(bg)));
             } else {
-                let tail = width.saturating_sub(usize::from(cs) + copy_label.width());
+                let tail = width.saturating_sub(cs + copy_label.width());
                 if tail > 0 {
                     spans.push(Span::styled(" ".repeat(tail), Style::default().bg(bg)));
                 }
             }
+            let (col_start, col_end) = icon_hit_cols(cs, inset, width);
             cl.hits.push(LineHit {
-                col_start: cs,
-                col_end: (cs + copy_label.width() as u16).min(width as u16),
-                action: HitAction::CopyText(body.to_owned()),
+                col_start,
+                col_end,
+                action: HitAction::CopyText {
+                    key: copy_key.clone(),
+                    text: body.to_owned(),
+                },
             });
         } else {
             let right_pad = width.saturating_sub(inset + used);
@@ -2146,11 +2218,20 @@ fn render_pending_echo(
     width: usize,
     inset: usize,
     palette: TuiPalette,
+    active_copied_key: Option<&str>,
     spinner_frame: usize,
     lines: &mut Vec<ConvLine>,
 ) {
     let bid = "outbox-echo";
-    let body_lines = render_optimistic_user_body(bid, &echo.text, width, inset, palette, lines);
+    let body_lines = render_optimistic_user_body(
+        bid,
+        &echo.text,
+        width,
+        inset,
+        palette,
+        active_copied_key,
+        lines,
+    );
     lines.push(ConvLine::spacer(format!("{bid}-gap"), 0));
     let spin_ch = BRAILLE_SPINNER[spinner_frame % BRAILLE_SPINNER.len()];
     let status_text = if echo.accepted {
@@ -2181,6 +2262,7 @@ fn render_outbox_item(
     width: usize,
     inset: usize,
     palette: TuiPalette,
+    active_copied_key: Option<&str>,
     spinner_frame: usize,
     lines: &mut Vec<ConvLine>,
 ) {
@@ -2194,7 +2276,15 @@ fn render_outbox_item(
     } else {
         item.text.clone()
     };
-    let body_lines = render_optimistic_user_body(&bid, &preview, width, inset, palette, lines);
+    let body_lines = render_optimistic_user_body(
+        &bid,
+        &preview,
+        width,
+        inset,
+        palette,
+        active_copied_key,
+        lines,
+    );
 
     match &item.state {
         OutboxItemState::CreatingSession { .. } | OutboxItemState::Sending => {
@@ -2223,7 +2313,7 @@ fn render_outbox_item(
                 OutboxItemState::PausedStorageFull { message } if !message.is_empty() => message,
                 _ => "本机存储空间已满（507），请清理空间后重试",
             };
-            let warn = truncate_to_width_ellipsis(&format!("{ICON_COD_WARN} {reason}"), width);
+            let warn = truncate_to_width_ellipsis(&format!("{} {reason}", icons::COD_WARN), width);
             lines.push(ConvLine::plain(
                 bid.clone(),
                 1,
@@ -2295,7 +2385,8 @@ fn push_action_rows<const N: usize>(
     lines.push(line);
 }
 
-/// Renders real backend turn summary (`> 耗时 · Token · 缓存命中率`) with a `[Copy]` tag (`UtE9n`).
+/// Renders real backend turn summary (`cod-chevron-right 耗时 · Token · 缓存命中率`) with a copy icon (`UtE9n` / `l92MsD`).
+#[allow(clippy::too_many_arguments)]
 fn build_real_turn_summary(
     block_message_id: &str,
     msg: &Value,
@@ -2303,6 +2394,7 @@ fn build_real_turn_summary(
     inner_w: usize,
     inset: usize,
     palette: TuiPalette,
+    active_copied_key: Option<&str>,
     assistant_plain_text: &str,
 ) -> Option<ConvLine> {
     let aborted = msg.get("stopReason").and_then(Value::as_str) == Some("aborted");
@@ -2342,7 +2434,9 @@ fn build_real_turn_summary(
         return None;
     }
 
-    let copy_lbl = "[Copy]";
+    let copy_key = format!("turn-summary-copy-{block_message_id}");
+    let (copy_lbl, copy_fg) =
+        copy_icon_for(active_copied_key, &copy_key, palette.text_muted, palette);
     let budget = inner_w.saturating_sub(copy_lbl.width() + 2);
     let muted_st = Style::default().fg(palette.text_muted.to_ratatui());
     let mut spans = Vec::new();
@@ -2353,8 +2447,8 @@ fn build_real_turn_summary(
 
     if aborted {
         let ab = match elapsed {
-            Some(el) => format!("{ICON_COD_CLOSE} aborted {el}"),
-            None => format!("{ICON_COD_CLOSE} aborted"),
+            Some(el) => format!("{} aborted {el}", icons::COD_CLOSE),
+            None => format!("{} aborted", icons::COD_CLOSE),
         };
         let ab_cut = truncate_to_width_ellipsis(&ab, budget);
         used_w += ab_cut.width();
@@ -2372,9 +2466,9 @@ fn build_real_turn_summary(
         }
     } else {
         let left = if rest_parts.is_empty() {
-            "> 完成".to_owned()
+            format!("{} 完成", icons::COD_CHEVRON_RIGHT)
         } else {
-            format!("> {}", rest_parts.join(" · "))
+            format!("{} {}", icons::COD_CHEVRON_RIGHT, rest_parts.join(" · "))
         };
         let left_cut = truncate_to_width_ellipsis(&left, budget);
         used_w += left_cut.width();
@@ -2388,13 +2482,20 @@ fn build_real_turn_summary(
     );
     if !assistant_plain_text.is_empty() {
         let pad = inner_w.saturating_sub(used_w + copy_lbl.width()).max(1);
-        let cs = (inset + used_w + pad) as u16;
+        let cs = inset + used_w + pad;
         spans.push(Span::raw(" ".repeat(pad)));
-        spans.push(Span::styled(copy_lbl.to_owned(), muted_st));
+        spans.push(Span::styled(
+            copy_lbl.to_owned(),
+            Style::default().fg(copy_fg.to_ratatui()),
+        ));
+        let (col_start, col_end) = icon_hit_cols(cs, inset, inset + inner_w);
         cl.hits.push(LineHit {
-            col_start: cs,
-            col_end: (cs + copy_lbl.width() as u16).min((inset + inner_w) as u16),
-            action: HitAction::CopyText(assistant_plain_text.to_owned()),
+            col_start,
+            col_end,
+            action: HitAction::CopyText {
+                key: copy_key,
+                text: assistant_plain_text.to_owned(),
+            },
         });
     }
     cl.line = Line::from(spans);
@@ -2408,36 +2509,227 @@ fn is_runbook_tool_name(name: &str) -> bool {
     )
 }
 
-fn runbook_risk_label(level: &str) -> &'static str {
-    match level.trim().to_ascii_lowercase().as_str() {
-        "safe" => "安全",
-        "low" => "低风险",
-        "confirm" => "需人工确认",
-        _ => "执行建议",
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RunbookSafetyTier {
+    Safe,
+    Low,
+    Confirm,
+    Unknown,
 }
 
-fn format_runbook_shell_meta(shell: &str, admin: bool) -> String {
-    let base = match shell.trim().to_ascii_lowercase().as_str() {
-        "" | "powershell" | "pwsh" => "PowerShell",
-        "cmd" => "cmd",
-        other => {
-            return if admin {
-                format!("{other} · 管理员")
-            } else {
-                other.to_owned()
-            };
+impl RunbookSafetyTier {
+    fn from_inputs(level: &str, arg_level: Option<&str>) -> Self {
+        let parse = |raw: &str| match raw.trim().to_ascii_lowercase().as_str() {
+            "safe" | "安全" => Some(Self::Safe),
+            "low" | "较安全" | "低风险" => Some(Self::Low),
+            "confirm" | "需确认" | "需人工确认" => Some(Self::Confirm),
+            _ => None,
+        };
+        parse(level)
+            .or_else(|| arg_level.and_then(parse))
+            .unwrap_or(Self::Unknown)
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Safe => "安全",
+            Self::Low => "较安全",
+            Self::Confirm => "需确认",
+            Self::Unknown => "待核对",
         }
-    };
-    if admin {
-        format!("{base} · 管理员")
-    } else {
-        base.to_owned()
+    }
+
+    fn text_color(self, palette: TuiPalette) -> Rgb {
+        match self {
+            Self::Safe => palette.status_success,
+            Self::Low => palette.accent_ink,
+            Self::Confirm => palette.status_warning,
+            Self::Unknown => palette.text_secondary,
+        }
+    }
+
+    fn border_color(self, palette: TuiPalette) -> Rgb {
+        match self {
+            Self::Safe => palette.runbook_border_safe,
+            Self::Low => palette.runbook_border_low,
+            Self::Confirm => palette.runbook_border_confirm,
+            Self::Unknown => palette.border_strong,
+        }
     }
 }
 
-/// Renders `runbook` / `command_plan` / `runbook_deliver` as a standalone native TUI block
-/// (aligned with `cst-pilot-desktop.pen` `IoYJe` -> `cEFx9`) instead of hiding it inside Process.
+fn format_runbook_shell_name(shell: &str) -> String {
+    match shell.trim().to_ascii_lowercase().as_str() {
+        "" | "powershell" | "pwsh" => "PowerShell".to_owned(),
+        "cmd" => "cmd".to_owned(),
+        _ => shell.trim().to_owned(),
+    }
+}
+
+/// Highlights a runbook command in restrained 2-tone monochrome (`$text-primary` main text +
+/// `$text-secondary` flags, slash switches, and shell operators on `$bg-surface`), matching `EWBG7`.
+fn highlight_runbook_command_monochrome(cmd: &str, palette: TuiPalette) -> Vec<Span<'static>> {
+    let bg = palette.bg_surface.to_ratatui();
+    let main_st = Style::default()
+        .fg(palette.text_primary.to_ratatui())
+        .bg(bg);
+    let dim_st = Style::default()
+        .fg(palette.text_secondary.to_ratatui())
+        .bg(bg);
+
+    let mut spans = Vec::new();
+    let bytes = cmd.as_bytes();
+    let mut i = 0usize;
+    let mut expect_command = true;
+    let mut after_slash_switch = false;
+
+    while i < bytes.len() {
+        let ch = cmd[i..].chars().next().unwrap();
+        if ch == '"' || ch == '\'' {
+            let quote = ch;
+            let start = i;
+            i += ch.len_utf8();
+            while i < bytes.len() {
+                let c = cmd[i..].chars().next().unwrap();
+                i += c.len_utf8();
+                if c == '\\' && i < bytes.len() {
+                    let next = cmd[i..].chars().next().unwrap();
+                    i += next.len_utf8();
+                    continue;
+                }
+                if c == quote {
+                    break;
+                }
+            }
+            spans.push(Span::styled(cmd[start..i].to_owned(), main_st));
+            expect_command = false;
+            after_slash_switch = false;
+            continue;
+        }
+        if ch.is_whitespace() {
+            let start = i;
+            while i < bytes.len() {
+                let c = cmd[i..].chars().next().unwrap();
+                if !c.is_whitespace() {
+                    break;
+                }
+                i += c.len_utf8();
+            }
+            spans.push(Span::styled(cmd[start..i].to_owned(), main_st));
+            continue;
+        }
+        if ch == ';' {
+            spans.push(Span::styled(";".to_owned(), dim_st));
+            i += 1;
+            expect_command = true;
+            after_slash_switch = false;
+            continue;
+        }
+        if ch == '&' && i + 1 < bytes.len() && bytes[i + 1] == b'&' {
+            spans.push(Span::styled("&&".to_owned(), dim_st));
+            i += 2;
+            expect_command = true;
+            after_slash_switch = false;
+            continue;
+        }
+        if ch == '|' {
+            let start = i;
+            i += 1;
+            if i < bytes.len() && bytes[i] == b'|' {
+                i += 1;
+            }
+            spans.push(Span::styled(cmd[start..i].to_owned(), dim_st));
+            expect_command = true;
+            after_slash_switch = false;
+            continue;
+        }
+        // Hyphen flag (`-Recurse`, `-Force`, `-ErrorAction`)
+        if !expect_command && ch == '-' {
+            let start = i;
+            while i < bytes.len() {
+                let c = cmd[i..].chars().next().unwrap();
+                if c.is_whitespace() || matches!(c, ';' | '|' | '&') {
+                    break;
+                }
+                i += c.len_utf8();
+            }
+            spans.push(Span::styled(cmd[start..i].to_owned(), dim_st));
+            after_slash_switch = false;
+            continue;
+        }
+        // Slash switch (`/hibernate`, `/h`, `/f`)
+        if !expect_command && ch == '/' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphabetic()
+        {
+            let start = i;
+            while i < bytes.len() {
+                let c = cmd[i..].chars().next().unwrap();
+                if c.is_whitespace() || matches!(c, ';' | '|' | '&') {
+                    break;
+                }
+                i += c.len_utf8();
+            }
+            spans.push(Span::styled(cmd[start..i].to_owned(), dim_st));
+            after_slash_switch = true;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() {
+            let c = cmd[i..].chars().next().unwrap();
+            if c.is_whitespace() || matches!(c, '"' | '\'' | ';' | '|' | '&') {
+                break;
+            }
+            i += c.len_utf8();
+        }
+        let tok = &cmd[start..i];
+        let style =
+            if after_slash_switch && matches!(tok.to_ascii_lowercase().as_str(), "on" | "off") {
+                dim_st
+            } else {
+                main_st
+            };
+        expect_command = false;
+        after_slash_switch = false;
+        spans.push(Span::styled(tok.to_owned(), style));
+    }
+
+    if spans.is_empty() {
+        spans.push(Span::styled(String::new(), main_st));
+    }
+    spans
+}
+
+fn split_exported_runbook_path(file_path: &str, fallback_name: &str) -> (String, Option<String>) {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() {
+        return (
+            if fallback_name.trim().is_empty() {
+                "命令清单.txt".to_owned()
+            } else {
+                fallback_name.trim().to_owned()
+            },
+            None,
+        );
+    }
+    if let Some(pos) = trimmed.rfind(['\\', '/']) {
+        let dir = &trimmed[..=pos];
+        let name = &trimmed[pos + 1..];
+        let display_name = if !name.is_empty() {
+            name.to_owned()
+        } else if !fallback_name.trim().is_empty() {
+            fallback_name.trim().to_owned()
+        } else {
+            trimmed.to_owned()
+        };
+        let display_dir = (!dir.is_empty()).then(|| dir.to_owned());
+        (display_name, display_dir)
+    } else {
+        (trimmed.to_owned(), None)
+    }
+}
+
+/// Renders `runbook` / `command_plan` / `runbook_deliver` as a standalone native TUI card
+/// strictly aligned with `cst-pilot-desktop.pen` `IoYJe` -> `EWBG7` (`oas44` / `rA6ln` /
+/// `hayR9` / `L0rz3` / `i9rmP9` / `k29Ik1` / `JN24s` / `hLKu8`).
 #[allow(clippy::too_many_arguments)]
 fn render_standalone_runbook_block(
     call: &ToolCallInput,
@@ -2445,8 +2737,9 @@ fn render_standalone_runbook_block(
     entry_id: Option<&str>,
     live: bool,
     local_delivery: Option<&RunbookDeliveryView>,
+    active_copied_key: Option<&str>,
     width: usize,
-    inset: usize,
+    _inset: usize,
     palette: TuiPalette,
     spinner_frame: usize,
     lines: &mut Vec<ConvLine>,
@@ -2459,7 +2752,7 @@ fn render_standalone_runbook_block(
         commands,
         level,
         version,
-        planned,
+        planned: _,
         delivery,
         errors,
         ..
@@ -2472,309 +2765,683 @@ fn render_standalone_runbook_block(
     let is_exported = effective_delivery.is_some();
     let is_running =
         matches!(status, SpecialStatus::Running | SpecialStatus::Pending) && result.is_none();
-    let is_error = status == SpecialStatus::Error;
+    let is_interrupted = status == SpecialStatus::Interrupted && result.is_none();
+    let is_error = status == SpecialStatus::Error || is_interrupted;
+    let tier =
+        RunbookSafetyTier::from_inputs(&level, call.arguments.get("level").and_then(Value::as_str));
+
+    let border_color = if is_running {
+        palette.border_strong
+    } else if is_error {
+        palette.runbook_border_error
+    } else {
+        tier.border_color(palette)
+    };
 
     let block_id = if call.id.is_empty() {
         "runbook-standalone".to_owned()
     } else {
         format!("runbook-{}", call.id)
     };
-    let inner_w = width.saturating_sub(inset * 2).max(16);
-    let content_w = inner_w.saturating_sub(2).max(12);
-    let pad_inset = " ".repeat(inset);
-    let rail_col = Some(inset as u16);
+    let card_pad = if width >= 36 { 2 } else { 1 };
+    let inner_w = width.saturating_sub(card_pad * 2).max(12);
+    let pad_str = " ".repeat(card_pad);
+    let card_bg = palette.bg_special.to_ratatui();
+    let card_bg_st = Style::default().bg(card_bg);
 
-    // 1. Header row: status glyph + title + risk/version/count + [全部复制] + [导出 .txt]/[打开文件]
-    let (icon_str, icon_color, spinner_idx_flag) = if is_running {
-        (
-            format!(
-                "{} ",
-                BRAILLE_SPINNER[spinner_frame % BRAILLE_SPINNER.len()]
-            ),
-            palette.accent_ink,
-            true,
-        )
-    } else if is_error {
-        (format!("{ICON_COD_CLOSE} "), palette.status_danger, false)
-    } else if is_exported {
-        (format!("{ICON_COD_CHECK} "), palette.status_success, false)
-    } else {
-        ("● ".to_owned(), palette.accent_ink, false)
+    let make_border = |top: bool, bottom: bool| {
+        Some(CardBorderRow {
+            left_col: 0,
+            right_col: width as u16,
+            color: border_color,
+            top,
+            bottom,
+        })
     };
 
-    let risk = runbook_risk_label(&level);
-    let meta_str = if is_exported {
-        format!(" {risk} · 已导出")
-    } else {
-        let ver = version.map(|v| format!(" · v{v}")).unwrap_or_default();
-        if commands.is_empty() {
-            format!(" {risk}{ver}")
-        } else {
-            format!(" {risk}{ver} · {} 条", commands.len())
+    let make_card_spacer = |line_idx: usize, bottom: bool, divider: bool| {
+        let mut cl = ConvLine::spacer(block_id.clone(), line_idx);
+        cl.line = Line::from(Span::styled(" ".repeat(width), card_bg_st));
+        cl.card_border = make_border(false, bottom);
+        if divider {
+            cl.bottom_rule = Some((0, width as u16, palette.border_subtle));
         }
-    };
-    let meta_color = if is_exported {
-        palette.status_success
-    } else {
-        palette.text_muted
+        cl
     };
 
-    let mut right_actions: Vec<(&str, Rgb, bool, HitAction)> = Vec::new();
-    if !commands.is_empty() {
-        let all_cmds = commands
-            .iter()
-            .map(|c| c.command.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        right_actions.push((
-            "[全部复制]",
-            palette.text_secondary,
-            false,
-            HitAction::CopyText(all_cmds),
-        ));
-    }
-    if let Some(eid) = entry_id {
-        if is_exported {
-            right_actions.push((
-                "[打开文件]",
-                palette.accent_ink,
-                true,
-                HitAction::OpenRunbook {
-                    entry_id: eid.to_owned(),
-                    runbook_id: call.id.clone(),
-                },
-            ));
-        } else if !is_running && !is_error && (planned || !commands.is_empty()) {
-            right_actions.push((
-                "[导出 .txt]",
-                palette.accent_ink,
-                true,
-                HitAction::ExportRunbook {
-                    entry_id: eid.to_owned(),
-                    runbook_id: call.id.clone(),
-                },
-            ));
-        }
-    }
+    let has_running_only_body = is_running && commands.is_empty();
+    let has_footer = !has_running_only_body
+        && (is_error
+            || is_exported
+            || is_running
+            || (!commands.is_empty()
+                && (tier == RunbookSafetyTier::Confirm || entry_id.is_some())));
+    let has_body_below_header = has_running_only_body || !commands.is_empty() || has_footer;
 
-    let right_w: usize = right_actions
-        .iter()
-        .map(|(l, _, _, _)| l.width())
-        .sum::<usize>()
-        + right_actions.len().saturating_sub(1);
-    let left_budget = content_w.saturating_sub(right_w + usize::from(right_w > 0) * 2);
-    let title_budget = left_budget
-        .saturating_sub(icon_str.width() + meta_str.width())
-        .max(6);
+    // 1. Header row (`清单头区`, 48px = 4 half-row units): cod-file + title | status/risk
     let display_title = if title.trim().is_empty() {
         "命令清单"
     } else {
         title.trim()
     };
-    let title_cut = truncate_to_width_ellipsis(display_title, title_budget);
-    let meta_cut = truncate_to_width_ellipsis(
-        &meta_str,
-        left_budget.saturating_sub(icon_str.width() + title_cut.width()),
-    );
 
-    let mut head_spans = vec![Span::raw(format!("{pad_inset}  "))];
-    let spin_span_idx = head_spans.len();
-    head_spans.push(Span::styled(
-        icon_str.clone(),
-        Style::default().fg(icon_color.to_ratatui()),
-    ));
-    head_spans.push(Span::styled(
-        title_cut.clone(),
-        Style::default()
-            .fg(palette.text_primary.to_ratatui())
-            .add_modifier(Modifier::BOLD),
-    ));
-    if !meta_cut.is_empty() {
-        head_spans.push(Span::styled(
-            meta_cut.clone(),
-            Style::default().fg(meta_color.to_ratatui()),
+    let mut right_spans: Vec<Span<'static>> = Vec::new();
+    let mut right_spinner_offset: Option<usize> = None;
+    if is_running {
+        let spin = format!(
+            "{} ",
+            BRAILLE_SPINNER[spinner_frame % BRAILLE_SPINNER.len()]
+        );
+        right_spinner_offset = Some(0);
+        right_spans.push(Span::styled(
+            spin,
+            Style::default()
+                .fg(palette.text_secondary.to_ratatui())
+                .bg(card_bg),
         ));
-    }
-    let used_left = 2 + icon_str.width() + title_cut.width() + meta_cut.width();
-    let mut head_line = ConvLine::plain(block_id.clone(), 0, Line::default());
-    head_line.guide_rail_col = rail_col;
-    head_line.spinner_span = spinner_idx_flag.then_some(spin_span_idx);
-    head_line.bottom_rule = Some((
-        (inset + 2).min(width) as u16,
-        (inset + inner_w).min(width) as u16,
-        palette.border_subtle,
-    ));
-
-    if !right_actions.is_empty() {
-        let gap = inner_w.saturating_sub(used_left + right_w).max(1);
-        head_spans.push(Span::raw(" ".repeat(gap)));
-        let mut cursor_col = inset + used_left + gap;
-        for (idx, (lbl, color, bold, action)) in right_actions.into_iter().enumerate() {
-            if idx > 0 {
-                head_spans.push(Span::raw(" "));
-                cursor_col += 1;
-            }
-            let mut st = Style::default().fg(color.to_ratatui());
-            if bold {
-                st = st.add_modifier(Modifier::BOLD);
-            }
-            head_spans.push(Span::styled(lbl.to_owned(), st));
-            let w_lbl = lbl.width();
-            head_line.hits.push(LineHit {
-                col_start: cursor_col as u16,
-                col_end: (cursor_col + w_lbl).min(width) as u16,
-                action,
-            });
-            cursor_col += w_lbl;
+        right_spans.push(Span::styled(
+            "生成中".to_owned(),
+            Style::default()
+                .fg(palette.text_secondary.to_ratatui())
+                .bg(card_bg),
+        ));
+    } else if is_error {
+        let err_status = if is_interrupted {
+            "已中断"
+        } else if !commands.is_empty() || errors.iter().any(|e| e.contains("写入")) {
+            "写入失败"
+        } else {
+            "生成失败"
+        };
+        right_spans.push(Span::styled(
+            err_status.to_owned(),
+            Style::default()
+                .fg(palette.status_danger.to_ratatui())
+                .bg(card_bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+    } else if is_exported {
+        right_spans.push(Span::styled(
+            tier.label().to_owned(),
+            Style::default()
+                .fg(tier.text_color(palette).to_ratatui())
+                .bg(card_bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+        right_spans.push(Span::styled(
+            " · 已导出".to_owned(),
+            Style::default()
+                .fg(palette.text_muted.to_ratatui())
+                .bg(card_bg),
+        ));
+    } else {
+        right_spans.push(Span::styled(
+            tier.label().to_owned(),
+            Style::default()
+                .fg(tier.text_color(palette).to_ratatui())
+                .bg(card_bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+        if let Some(v) = version.filter(|&v| v >= 2) {
+            right_spans.push(Span::styled(
+                format!(" · v{v}"),
+                Style::default()
+                    .fg(palette.text_muted.to_ratatui())
+                    .bg(card_bg),
+            ));
         }
     }
-    head_line.line = Line::from(head_spans);
+
+    let right_w: usize = right_spans.iter().map(|s| s.content.width()).sum();
+    let title_budget = inner_w.saturating_sub(2 + right_w + 2).max(6);
+    let title_cut = truncate_to_width_ellipsis(display_title, title_budget);
+    let left_used = 2 + title_cut.width();
+    let head_gap = inner_w.saturating_sub(left_used + right_w).max(1);
+
+    let mut head_spans = vec![
+        Span::styled(pad_str.clone(), card_bg_st),
+        Span::styled(
+            format!("{} ", icons::COD_FILE),
+            Style::default()
+                .fg(palette.text_secondary.to_ratatui())
+                .bg(card_bg),
+        ),
+        Span::styled(
+            title_cut,
+            Style::default()
+                .fg(palette.text_primary.to_ratatui())
+                .bg(card_bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" ".repeat(head_gap), card_bg_st),
+    ];
+    let right_base_idx = head_spans.len();
+    head_spans.extend(right_spans);
+    let total_head_w: usize = head_spans.iter().map(|s| s.content.width()).sum();
+    if width > total_head_w {
+        head_spans.push(Span::styled(" ".repeat(width - total_head_w), card_bg_st));
+    }
+
+    let mut head_line = ConvLine::plain(block_id.clone(), 0, Line::from(head_spans));
+    head_line.height_units = 4;
+    head_line.card_border = make_border(true, !has_body_below_header);
+    if has_body_below_header {
+        head_line.bottom_rule = Some((0, width as u16, palette.border_subtle));
+    }
+    head_line.spinner_span = right_spinner_offset.map(|off| right_base_idx + off);
     lines.push(head_line);
 
     let mut line_idx = 1usize;
 
-    // 2. Command rows
-    let cmd_inner_w = content_w.saturating_sub(2).max(10);
-    let surface_bg = palette.bg_surface.to_ratatui();
-    for (ci, cmd) in commands.iter().enumerate() {
-        let num_summary = if cmd.summary.trim().is_empty() {
-            format!("{}. 命令 {}", ci + 1, ci + 1)
-        } else {
-            format!("{}. {}", ci + 1, cmd.summary.trim())
-        };
-        let shell_meta = format_runbook_shell_meta(&cmd.shell, cmd.admin);
-        let copy_lbl = "[复制]";
-        let desc_budget = content_w
-            .saturating_sub(copy_lbl.width() + shell_meta.width() + 4)
-            .max(8);
-        let desc_cut = truncate_to_width_ellipsis(&num_summary, desc_budget);
-        let meta_show = format!("  {shell_meta}");
-        let left_used = 2 + desc_cut.width() + meta_show.width();
-        let pad = inner_w.saturating_sub(left_used + copy_lbl.width()).max(1);
-        let copy_col = (inset + left_used + pad) as u16;
-
-        let mut desc_line = ConvLine::plain(
+    // 2A. Running skeleton body (`oas44`, 48px = 4 half-row units)
+    if has_running_only_body {
+        let hint = truncate_to_width_ellipsis("正在整理修复步骤与命令…", inner_w);
+        let right_pad = width.saturating_sub(card_pad + hint.width());
+        let mut body_line = ConvLine::plain(
             block_id.clone(),
             line_idx,
             Line::from(vec![
-                Span::raw(format!("{pad_inset}  ")),
+                Span::styled(pad_str, card_bg_st),
                 Span::styled(
-                    desc_cut,
-                    Style::default().fg(palette.text_primary.to_ratatui()),
+                    hint,
+                    Style::default()
+                        .fg(palette.text_muted.to_ratatui())
+                        .bg(card_bg),
                 ),
-                Span::styled(
-                    meta_show,
-                    Style::default().fg(palette.text_muted.to_ratatui()),
-                ),
-                Span::raw(" ".repeat(pad)),
-                Span::styled(
-                    copy_lbl.to_owned(),
-                    Style::default().fg(palette.text_muted.to_ratatui()),
-                ),
+                Span::styled(" ".repeat(right_pad), card_bg_st),
             ]),
         );
-        desc_line.guide_rail_col = rail_col;
-        desc_line.hits.push(LineHit {
-            col_start: copy_col,
-            col_end: (usize::from(copy_col) + copy_lbl.width()).min(width) as u16,
-            action: HitAction::CopyText(cmd.command.clone()),
-        });
-        lines.push(desc_line);
-        line_idx += 1;
-
-        let cmd_style = Style::default()
-            .fg(palette.text_primary.to_ratatui())
-            .bg(surface_bg);
-        for (wl, mut copy) in wrap_mapped(
-            &[Span::styled(cmd.command.clone(), cmd_style)],
-            cmd_inner_w,
-            "",
-            "",
-        ) {
-            let used: usize = wl.spans.iter().map(|s| s.content.width()).sum();
-            let right_pad = cmd_inner_w.saturating_sub(used);
-            let mut spans = vec![
-                Span::raw(format!("{pad_inset}  ")),
-                Span::styled(" ".to_owned(), Style::default().bg(surface_bg)),
-            ];
-            spans.extend(wl.spans);
-            spans.push(Span::styled(
-                format!("{} ", " ".repeat(right_pad)),
-                Style::default().bg(surface_bg),
-            ));
-            let mut cl = ConvLine::plain(block_id.clone(), line_idx, Line::from(spans));
-            cl.guide_rail_col = rail_col;
-            copy.start_col += inset + 3;
-            cl.copy_slice = Some(copy);
-            lines.push(cl);
-            line_idx += 1;
-        }
+        body_line.height_units = 4;
+        body_line.card_border = make_border(false, true);
+        lines.push(body_line);
+        lines.push(ConvLine::spacer(format!("{block_id}-gap"), 0));
+        return;
     }
 
-    // 3. Errors or footer status note
-    if !errors.is_empty() {
-        for err in &errors {
-            for wl in wrap_plain_text(
-                err,
-                content_w,
-                Style::default().fg(palette.status_danger.to_ratatui()),
-            ) {
-                let mut spans = vec![Span::raw(format!("{pad_inset}  "))];
-                spans.extend(wl.spans);
-                let mut cl = ConvLine::plain(block_id.clone(), line_idx, Line::from(spans));
-                cl.guide_rail_col = rail_col;
+    // 2B. Steps list (`步骤列表区`)
+    if !commands.is_empty() {
+        lines.push(make_card_spacer(line_idx, false, false));
+        line_idx += 1;
+
+        let num_w = if commands.len() >= 10 { 4 } else { 3 };
+        let body_indent_cols = card_pad + num_w;
+        let body_indent_str = " ".repeat(body_indent_cols);
+        let body_avail = inner_w.saturating_sub(num_w).max(8);
+        let cmd_inner_w = body_avail.saturating_sub(2).max(6);
+        let surface_bg = palette.bg_surface.to_ratatui();
+        let surface_bg_st = Style::default().bg(surface_bg);
+
+        for (ci, cmd) in commands.iter().enumerate() {
+            // Step number + full wrapped description
+            let num_label = format!("{:>w$}. ", ci + 1, w = num_w - 2);
+            let summary_text = if cmd.summary.trim().is_empty() {
+                format!("步骤 {}", ci + 1)
+            } else {
+                cmd.summary.trim().to_owned()
+            };
+            let desc_spans = [Span::styled(
+                summary_text,
+                Style::default()
+                    .fg(palette.text_primary.to_ratatui())
+                    .bg(card_bg),
+            )];
+            for (wi, (wl, mut copy)) in wrap_mapped(&desc_spans, body_avail, "", "")
+                .into_iter()
+                .enumerate()
+            {
+                let used: usize = wl.spans.iter().map(|s| s.content.width()).sum();
+                let mut row_spans = Vec::new();
+                if wi == 0 {
+                    row_spans.push(Span::styled(pad_str.clone(), card_bg_st));
+                    row_spans.push(Span::styled(
+                        num_label.clone(),
+                        Style::default()
+                            .fg(palette.text_muted.to_ratatui())
+                            .bg(card_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                } else {
+                    row_spans.push(Span::styled(body_indent_str.clone(), card_bg_st));
+                }
+                row_spans.extend(wl.spans);
+                let tail = width.saturating_sub(body_indent_cols + used);
+                if tail > 0 {
+                    row_spans.push(Span::styled(" ".repeat(tail), card_bg_st));
+                }
+                let mut dl = ConvLine::plain(block_id.clone(), line_idx, Line::from(row_spans));
+                dl.card_border = make_border(false, false);
+                copy.start_col += body_indent_cols;
+                dl.copy_slice = Some(copy);
+                lines.push(dl);
+                line_idx += 1;
+            }
+
+            // Environment + per-step icon-only copy action (`环境与动作行`)
+            let shell_name = format_runbook_shell_name(&cmd.shell);
+            let copy_key = format!("{block_id}-cmd-{ci}");
+            let (copy_glyph, copy_fg) = copy_icon_for(
+                active_copied_key,
+                &copy_key,
+                palette.text_secondary,
+                palette,
+            );
+            let mut env_spans = vec![Span::styled(body_indent_str.clone(), card_bg_st)];
+            let mut env_w = 0usize;
+            let env_budget = body_avail.saturating_sub(copy_glyph.width() + 2).max(4);
+            if cmd.admin && shell_name.width() + 3 + "管理员".width() <= env_budget {
+                env_w += shell_name.width() + 3 + "管理员".width();
+                env_spans.push(Span::styled(
+                    shell_name,
+                    Style::default()
+                        .fg(palette.text_secondary.to_ratatui())
+                        .bg(card_bg),
+                ));
+                env_spans.push(Span::styled(
+                    " · ".to_owned(),
+                    Style::default()
+                        .fg(palette.text_muted.to_ratatui())
+                        .bg(card_bg),
+                ));
+                env_spans.push(Span::styled(
+                    "管理员".to_owned(),
+                    Style::default()
+                        .fg(palette.text_secondary.to_ratatui())
+                        .bg(card_bg),
+                ));
+            } else {
+                let raw_env = if cmd.admin {
+                    format!("{shell_name} · 管理员")
+                } else {
+                    shell_name
+                };
+                let env_cut = truncate_to_width_ellipsis(&raw_env, env_budget);
+                env_w += env_cut.width();
+                env_spans.push(Span::styled(
+                    env_cut,
+                    Style::default()
+                        .fg(palette.text_secondary.to_ratatui())
+                        .bg(card_bg),
+                ));
+            }
+            let env_gap = body_avail.saturating_sub(env_w + copy_glyph.width()).max(1);
+            let copy_col = body_indent_cols + env_w + env_gap;
+            env_spans.push(Span::styled(" ".repeat(env_gap), card_bg_st));
+            env_spans.push(Span::styled(
+                copy_glyph.to_owned(),
+                Style::default().fg(copy_fg.to_ratatui()).bg(card_bg),
+            ));
+            let env_tail = width.saturating_sub(copy_col + copy_glyph.width());
+            if env_tail > 0 {
+                env_spans.push(Span::styled(" ".repeat(env_tail), card_bg_st));
+            }
+            let mut env_line = ConvLine::plain(block_id.clone(), line_idx, Line::from(env_spans));
+            env_line.card_border = make_border(false, false);
+            let (hit_start, hit_end) = icon_hit_cols(copy_col, body_indent_cols, width);
+            env_line.hits.push(LineHit {
+                col_start: hit_start,
+                col_end: hit_end,
+                action: HitAction::CopyText {
+                    key: copy_key,
+                    text: cmd.command.clone(),
+                },
+            });
+            lines.push(env_line);
+            line_idx += 1;
+
+            // Monochrome 2-tone command slot (`命令槽`, fill `$bg-surface`)
+            let cmd_spans = highlight_runbook_command_monochrome(&cmd.command, palette);
+            for (wi, (wl, mut copy)) in wrap_mapped(&cmd_spans, cmd_inner_w, "", "")
+                .into_iter()
+                .enumerate()
+            {
+                let used: usize = wl.spans.iter().map(|s| s.content.width()).sum();
+                let right_pad = cmd_inner_w.saturating_sub(used);
+                let mut row_spans = vec![
+                    Span::styled(body_indent_str.clone(), card_bg_st),
+                    Span::styled(" ".to_owned(), surface_bg_st),
+                ];
+                row_spans.extend(wl.spans);
+                row_spans.push(Span::styled(
+                    format!("{} ", " ".repeat(right_pad)),
+                    surface_bg_st,
+                ));
+                let trailing_bg = width.saturating_sub(body_indent_cols + 2 + cmd_inner_w);
+                if trailing_bg > 0 {
+                    row_spans.push(Span::styled(" ".repeat(trailing_bg), card_bg_st));
+                }
+                let mut cl = ConvLine::plain(block_id.clone(), line_idx, Line::from(row_spans));
+                if wi == 0 {
+                    cl.height_units = 3;
+                }
+                cl.card_border = make_border(false, false);
+                copy.start_col += body_indent_cols + 1;
+                cl.copy_slice = Some(copy);
                 lines.push(cl);
                 line_idx += 1;
             }
+
+            if ci + 1 < commands.len() {
+                lines.push(make_card_spacer(line_idx, false, false));
+                line_idx += 1;
+            }
         }
-    } else if let Some(deliv) = effective_delivery {
-        let count_suffix = deliv
-            .count
-            .or_else(|| (!commands.is_empty()).then_some(commands.len() as i64))
-            .map(|n| format!("（共 {n} 条命令）"))
-            .unwrap_or_default();
-        let note = format!("已导出：{}{count_suffix}", deliv.file);
-        for wl in wrap_plain_text(
-            &note,
-            content_w,
-            Style::default().fg(palette.text_secondary.to_ratatui()),
-        ) {
-            let mut spans = vec![Span::raw(format!("{pad_inset}  "))];
-            spans.extend(wl.spans);
-            let mut cl = ConvLine::plain(block_id.clone(), line_idx, Line::from(spans));
-            cl.guide_rail_col = rail_col;
-            lines.push(cl);
-            line_idx += 1;
+
+        // Bottom padding of steps section (+ `$border-subtle` divider if footer follows)
+        lines.push(make_card_spacer(line_idx, !has_footer, has_footer));
+        line_idx += 1;
+    }
+
+    // 3. Delivery / status footer (`交付底栏`)
+    if has_footer {
+        if is_error {
+            let err_msg = if errors.is_empty() {
+                if is_interrupted {
+                    "命令清单未生成完成，本次调用已中断。".to_owned()
+                } else {
+                    "清单写入失败，可直接复制上方命令。".to_owned()
+                }
+            } else {
+                errors.join("；")
+            };
+            let err_avail = inner_w.saturating_sub(2).max(8);
+            let wrapped = wrap_plain_text(
+                &err_msg,
+                err_avail,
+                Style::default()
+                    .fg(palette.text_secondary.to_ratatui())
+                    .bg(card_bg),
+            );
+            let single = wrapped.len() <= 1;
+            if !single {
+                lines.push(make_card_spacer(line_idx, false, false));
+                line_idx += 1;
+            }
+            for (wi, wl) in wrapped.into_iter().enumerate() {
+                let used: usize = wl.spans.iter().map(|s| s.content.width()).sum();
+                let mut spans = vec![Span::styled(pad_str.clone(), card_bg_st)];
+                if wi == 0 {
+                    spans.push(Span::styled(
+                        format!("{} ", icons::COD_WARN),
+                        Style::default()
+                            .fg(palette.status_danger.to_ratatui())
+                            .bg(card_bg),
+                    ));
+                } else {
+                    spans.push(Span::styled("  ".to_owned(), card_bg_st));
+                }
+                spans.extend(wl.spans);
+                let tail = width.saturating_sub(card_pad + 2 + used);
+                if tail > 0 {
+                    spans.push(Span::styled(" ".repeat(tail), card_bg_st));
+                }
+                let mut fl = ConvLine::plain(block_id.clone(), line_idx, Line::from(spans));
+                if single {
+                    fl.height_units = 4;
+                    fl.card_border = make_border(false, true);
+                } else {
+                    fl.card_border = make_border(false, false);
+                }
+                lines.push(fl);
+                line_idx += 1;
+            }
+            if !single {
+                lines.push(make_card_spacer(line_idx, true, false));
+            }
+        } else if let Some(deliv) = effective_delivery {
+            let (file_name, dir_opt) = split_exported_runbook_path(&deliv.file, &deliv.name);
+            let open_action = entry_id.map(|eid| HitAction::OpenRunbook {
+                entry_id: eid.to_owned(),
+                runbook_id: call.id.clone(),
+            });
+            let action_reserve = if open_action.is_some() { 3 } else { 0 };
+            let name_budget = inner_w.saturating_sub(2 + action_reserve).max(8);
+            let name_cut = truncate_to_width_ellipsis(&file_name, name_budget);
+
+            if let Some(dir_str) = dir_opt {
+                lines.push(make_card_spacer(line_idx, false, false));
+                line_idx += 1;
+
+                let mut row1_spans = vec![
+                    Span::styled(pad_str.clone(), card_bg_st),
+                    Span::styled(
+                        format!("{} ", icons::COD_FILE),
+                        Style::default()
+                            .fg(palette.text_muted.to_ratatui())
+                            .bg(card_bg),
+                    ),
+                    Span::styled(
+                        name_cut.clone(),
+                        Style::default()
+                            .fg(palette.text_primary.to_ratatui())
+                            .bg(card_bg),
+                    ),
+                ];
+                let used1 = 2 + name_cut.width();
+                let mut open_hit_range = None;
+                if open_action.is_some() {
+                    let icon_w = icons::COD_EXTERNAL_LINK.width();
+                    let gap = inner_w.saturating_sub(used1 + icon_w).max(1);
+                    let icon_col = card_pad + used1 + gap;
+                    row1_spans.push(Span::styled(" ".repeat(gap), card_bg_st));
+                    row1_spans.push(Span::styled(
+                        icons::COD_EXTERNAL_LINK.to_owned(),
+                        Style::default()
+                            .fg(palette.text_secondary.to_ratatui())
+                            .bg(card_bg),
+                    ));
+                    let tail = width.saturating_sub(icon_col + icon_w);
+                    if tail > 0 {
+                        row1_spans.push(Span::styled(" ".repeat(tail), card_bg_st));
+                    }
+                    open_hit_range = Some(icon_hit_cols(icon_col, card_pad, width));
+                } else {
+                    let tail = width.saturating_sub(card_pad + used1);
+                    if tail > 0 {
+                        row1_spans.push(Span::styled(" ".repeat(tail), card_bg_st));
+                    }
+                }
+                let mut l1 = ConvLine::plain(block_id.clone(), line_idx, Line::from(row1_spans));
+                l1.card_border = make_border(false, false);
+                if let (Some((hs, he)), Some(act)) = (open_hit_range, open_action.clone()) {
+                    l1.hits.push(LineHit {
+                        col_start: hs,
+                        col_end: he,
+                        action: act,
+                    });
+                }
+                lines.push(l1);
+                line_idx += 1;
+
+                let dir_cut = truncate_to_width_ellipsis(&dir_str, name_budget);
+                let tail2 = width.saturating_sub(card_pad + 2 + dir_cut.width());
+                let mut l2 = ConvLine::plain(
+                    block_id.clone(),
+                    line_idx,
+                    Line::from(vec![
+                        Span::styled(format!("{pad_str}  "), card_bg_st),
+                        Span::styled(
+                            dir_cut,
+                            Style::default()
+                                .fg(palette.text_muted.to_ratatui())
+                                .bg(card_bg),
+                        ),
+                        Span::styled(" ".repeat(tail2), card_bg_st),
+                    ]),
+                );
+                l2.card_border = make_border(false, false);
+                if let (Some((hs, he)), Some(act)) = (open_hit_range, open_action) {
+                    l2.hits.push(LineHit {
+                        col_start: hs,
+                        col_end: he,
+                        action: act,
+                    });
+                }
+                lines.push(l2);
+                line_idx += 1;
+
+                lines.push(make_card_spacer(line_idx, true, false));
+            } else {
+                let mut spans = vec![
+                    Span::styled(pad_str.clone(), card_bg_st),
+                    Span::styled(
+                        format!("{} ", icons::COD_FILE),
+                        Style::default()
+                            .fg(palette.text_muted.to_ratatui())
+                            .bg(card_bg),
+                    ),
+                    Span::styled(
+                        name_cut.clone(),
+                        Style::default()
+                            .fg(palette.text_primary.to_ratatui())
+                            .bg(card_bg),
+                    ),
+                ];
+                let used = 2 + name_cut.width();
+                let mut open_hit_range = None;
+                if open_action.is_some() {
+                    let icon_w = icons::COD_EXTERNAL_LINK.width();
+                    let gap = inner_w.saturating_sub(used + icon_w).max(1);
+                    let icon_col = card_pad + used + gap;
+                    spans.push(Span::styled(" ".repeat(gap), card_bg_st));
+                    spans.push(Span::styled(
+                        icons::COD_EXTERNAL_LINK.to_owned(),
+                        Style::default()
+                            .fg(palette.text_secondary.to_ratatui())
+                            .bg(card_bg),
+                    ));
+                    let tail = width.saturating_sub(icon_col + icon_w);
+                    if tail > 0 {
+                        spans.push(Span::styled(" ".repeat(tail), card_bg_st));
+                    }
+                    open_hit_range = Some(icon_hit_cols(icon_col, card_pad, width));
+                } else {
+                    let tail = width.saturating_sub(card_pad + used);
+                    if tail > 0 {
+                        spans.push(Span::styled(" ".repeat(tail), card_bg_st));
+                    }
+                }
+                let mut fl = ConvLine::plain(block_id.clone(), line_idx, Line::from(spans));
+                fl.height_units = 4;
+                fl.card_border = make_border(false, true);
+                if let (Some((hs, he)), Some(act)) = (open_hit_range, open_action) {
+                    fl.hits.push(LineHit {
+                        col_start: hs,
+                        col_end: he,
+                        action: act,
+                    });
+                }
+                lines.push(fl);
+            }
+        } else if is_running {
+            let hint = truncate_to_width_ellipsis("正在整理修复步骤与命令…", inner_w);
+            let tail = width.saturating_sub(card_pad + hint.width());
+            let mut fl = ConvLine::plain(
+                block_id.clone(),
+                line_idx,
+                Line::from(vec![
+                    Span::styled(pad_str, card_bg_st),
+                    Span::styled(
+                        hint,
+                        Style::default()
+                            .fg(palette.text_muted.to_ratatui())
+                            .bg(card_bg),
+                    ),
+                    Span::styled(" ".repeat(tail), card_bg_st),
+                ]),
+            );
+            fl.height_units = 4;
+            fl.card_border = make_border(false, true);
+            lines.push(fl);
+        } else if tier == RunbookSafetyTier::Confirm {
+            let export_action = entry_id.map(|eid| HitAction::ExportRunbook {
+                entry_id: eid.to_owned(),
+                runbook_id: call.id.clone(),
+            });
+            let icon_w = icons::COD_DOWNLOAD.width();
+            let notice_budget = inner_w
+                .saturating_sub(if export_action.is_some() {
+                    icon_w + 2
+                } else {
+                    0
+                })
+                .max(6);
+            let notice = truncate_to_width_ellipsis(
+                &format!("{} 执行前须经机主知情同意", icons::COD_WARN),
+                notice_budget,
+            );
+            let mut spans = vec![
+                Span::styled(pad_str.clone(), card_bg_st),
+                Span::styled(
+                    notice.clone(),
+                    Style::default()
+                        .fg(palette.text_muted.to_ratatui())
+                        .bg(card_bg),
+                ),
+            ];
+            let mut hit_range = None;
+            if export_action.is_some() {
+                let gap = inner_w.saturating_sub(notice.width() + icon_w).max(1);
+                let icon_col = card_pad + notice.width() + gap;
+                spans.push(Span::styled(" ".repeat(gap), card_bg_st));
+                spans.push(Span::styled(
+                    icons::COD_DOWNLOAD.to_owned(),
+                    Style::default()
+                        .fg(palette.text_secondary.to_ratatui())
+                        .bg(card_bg),
+                ));
+                let tail = width.saturating_sub(icon_col + icon_w);
+                if tail > 0 {
+                    spans.push(Span::styled(" ".repeat(tail), card_bg_st));
+                }
+                hit_range = Some(icon_hit_cols(icon_col, card_pad, width));
+            } else {
+                let tail = width.saturating_sub(card_pad + notice.width());
+                if tail > 0 {
+                    spans.push(Span::styled(" ".repeat(tail), card_bg_st));
+                }
+            }
+            let mut fl = ConvLine::plain(block_id.clone(), line_idx, Line::from(spans));
+            fl.height_units = 4;
+            fl.card_border = make_border(false, true);
+            if let (Some((hs, he)), Some(act)) = (hit_range, export_action) {
+                fl.hits.push(LineHit {
+                    col_start: hs,
+                    col_end: he,
+                    action: act,
+                });
+            }
+            lines.push(fl);
+        } else if let Some(eid) = entry_id {
+            // Safe / Low pending footer: right-aligned download icon only (36px = 3 half-row units, Pen = 35px)
+            let icon_w = icons::COD_DOWNLOAD.width();
+            let left_pad = card_pad + inner_w.saturating_sub(icon_w);
+            let tail = width.saturating_sub(left_pad + icon_w);
+            let mut spans = vec![
+                Span::styled(" ".repeat(left_pad), card_bg_st),
+                Span::styled(
+                    icons::COD_DOWNLOAD.to_owned(),
+                    Style::default()
+                        .fg(palette.text_secondary.to_ratatui())
+                        .bg(card_bg),
+                ),
+            ];
+            if tail > 0 {
+                spans.push(Span::styled(" ".repeat(tail), card_bg_st));
+            }
+            let mut fl = ConvLine::plain(block_id.clone(), line_idx, Line::from(spans));
+            fl.height_units = 3;
+            fl.card_border = make_border(false, true);
+            let (hs, he) = icon_hit_cols(left_pad, card_pad, width);
+            fl.hits.push(LineHit {
+                col_start: hs,
+                col_end: he,
+                action: HitAction::ExportRunbook {
+                    entry_id: eid.to_owned(),
+                    runbook_id: call.id.clone(),
+                },
+            });
+            lines.push(fl);
         }
-    } else if is_running {
-        let mut cl = ConvLine::plain(
-            block_id.clone(),
-            line_idx,
-            Line::from(vec![
-                Span::raw(format!("{pad_inset}  ")),
-                Span::styled(
-                    "正在整理命令清单…".to_owned(),
-                    Style::default().fg(palette.text_muted.to_ratatui()),
-                ),
-            ]),
-        );
-        cl.guide_rail_col = rail_col;
-        lines.push(cl);
-    } else if planned {
-        let note = "待核对 · 尚未导出文本，确认无误后点击 [导出 .txt]";
-        let mut cl = ConvLine::plain(
-            block_id.clone(),
-            line_idx,
-            Line::from(vec![
-                Span::raw(format!("{pad_inset}  ")),
-                Span::styled(
-                    truncate_to_width_ellipsis(note, content_w),
-                    Style::default().fg(palette.text_muted.to_ratatui()),
-                ),
-            ]),
-        );
-        cl.guide_rail_col = rail_col;
-        lines.push(cl);
     }
 
     lines.push(ConvLine::spacer(format!("{block_id}-gap"), 0));
