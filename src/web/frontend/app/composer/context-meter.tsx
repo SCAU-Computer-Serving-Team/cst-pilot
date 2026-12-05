@@ -149,23 +149,30 @@ export function ContextMeter({
 			>
 				<svg className="context-ring" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
 					<circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--border-strong)" strokeWidth="2" />
-					{percent > 0 && (
-						<circle
-							cx="7"
-							cy="7"
-							r="5.5"
-							fill="none"
-							stroke="var(--accent-solid)"
-							strokeWidth="2"
-							strokeDasharray={RING_CIRCUMFERENCE}
-							strokeDashoffset={ringOffset}
-							strokeLinecap="round"
-							transform="rotate(-90 7 7)"
-						/>
-					)}
+					<circle
+						className="context-ring-value"
+						cx="7"
+						cy="7"
+						r="5.5"
+						fill="none"
+						stroke="var(--accent-solid)"
+						strokeWidth="2"
+						strokeDasharray={RING_CIRCUMFERENCE}
+						strokeDashoffset={ringOffset}
+						strokeLinecap="round"
+						transform="rotate(-90 7 7)"
+						style={{ opacity: percent > 0 ? 1 : 0 }}
+					/>
 				</svg>
 			</button>
-			<section className="tier-2-glass context-panel" ref={panel} id={panelId} aria-label="上下文信息">
+			<section
+				className="tier-2-glass context-panel"
+				ref={panel}
+				id={panelId}
+				aria-label="上下文信息"
+				aria-hidden={!open || undefined}
+				inert={!open || undefined}
+			>
 				<span className="context-row">
 					<span className="context-label">上下文容量</span>
 					<span className="context-value">
@@ -175,7 +182,7 @@ export function ContextMeter({
 					</span>
 				</span>
 				<span className="context-progress" aria-hidden="true">
-					<span style={{ width: `${percent}%` }} />
+					<span style={{ transform: `scaleX(${percent / 100})` }} />
 				</span>
 				<span className="context-row context-row--sub">
 					<span className="context-label">平均缓存命中率</span>

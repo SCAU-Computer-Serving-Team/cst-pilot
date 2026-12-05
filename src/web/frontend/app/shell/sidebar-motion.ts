@@ -40,7 +40,6 @@ export function useSidebarMotion(collapsed: boolean) {
 					delta: backdrop
 						? before.left - after.left
 						: before.left + before.width / 2 - after.left - after.width / 2,
-					scale: backdrop && after.width > 0 ? before.width / after.width : 1,
 					transform: getComputedStyle(element).transform,
 				};
 			});
@@ -51,17 +50,14 @@ export function useSidebarMotion(collapsed: boolean) {
 		) {
 			root.current?.setAttribute("data-sidebar-reveal", "true");
 		}
-		for (const { element, delta, scale, transform } of measurements) {
-			if ((Math.abs(delta) < 0.5 && Math.abs(scale - 1) < 0.001) || typeof element.animate !== "function") continue;
+		for (const { element, delta, transform } of measurements) {
+			if (Math.abs(delta) < 0.5 || typeof element.animate !== "function") continue;
 			const base = transform === "none" ? "" : transform;
 			animations.current.push(
-				element.animate(
-					[{ transform: `translate3d(${delta}px, 0, 0) scaleX(${scale}) ${base}` }, { transform: base || "none" }],
-					{
-						duration,
-						easing,
-					},
-				),
+				element.animate([{ transform: `translate3d(${delta}px, 0, 0) ${base}` }, { transform: base || "none" }], {
+					duration,
+					easing,
+				}),
 			);
 		}
 		const batch = animations.current;

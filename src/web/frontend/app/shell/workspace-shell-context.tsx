@@ -1,5 +1,5 @@
 import { PanelLeft } from "lucide-react";
-import { createContext, type ReactNode, type RefObject, useContext } from "react";
+import { createContext, type ReactNode, type RefObject, useContext, useMemo } from "react";
 
 export type WorkspaceShellState = {
 	collapsed: boolean;
@@ -10,13 +10,30 @@ export type WorkspaceShellState = {
 	expandButtonRef: RefObject<HTMLButtonElement | null>;
 };
 
-const WorkspaceShellContext = createContext<WorkspaceShellState | null>(null);
+export type WorkspaceShellMeta = Omit<WorkspaceShellState, "collapsed">;
+
+const WorkspaceShellContext = createContext<WorkspaceShellMeta | null>(null);
+const SidebarCollapsedContext = createContext(false);
 
 export function WorkspaceShellProvider({ value, children }: { value: WorkspaceShellState; children: ReactNode }) {
-	return <WorkspaceShellContext value={value}>{children}</WorkspaceShellContext>;
+	const meta = useMemo<WorkspaceShellMeta>(
+		() => ({
+			overlay: value.overlay,
+			appActive: value.appActive,
+			lastWorkspacePath: value.lastWorkspacePath,
+			expandSidebar: value.expandSidebar,
+			expandButtonRef: value.expandButtonRef,
+		}),
+		[value.overlay, value.appActive, value.lastWorkspacePath, value.expandSidebar, value.expandButtonRef],
+	);
+	return (
+		<WorkspaceShellContext value={meta}>
+			<SidebarCollapsedContext value={value.collapsed}>{children}</SidebarCollapsedContext>
+		</WorkspaceShellContext>
+	);
 }
 
-export function useWorkspaceShell(): WorkspaceShellState | null {
+export function useWorkspaceShell(): WorkspaceShellMeta | null {
 	return useContext(WorkspaceShellContext);
 }
 
@@ -26,7 +43,8 @@ export function useWorkspaceShell(): WorkspaceShellState | null {
  */
 export function SidebarHeaderToggle() {
 	const shell = useWorkspaceShell();
-	if (!shell?.collapsed) return null;
+	const collapsed = useContext(SidebarCollapsedContext);
+	if (!shell || !collapsed) return null;
 	return (
 		<span className="header-sidebar-toggle">
 			<button

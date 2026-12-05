@@ -21,10 +21,13 @@ import { type Model, useGlobalEvents } from "../data/web-state";
 import { PreviewableImage } from "../images/image-preview";
 import { ConfirmDialog } from "../shell/app-dialogs";
 import { ErrorNotice } from "../shell/error-notice";
+import { IconSwap } from "../shell/icon-swap";
 import { handleContentEditableVerticalArrow } from "../shell/input-shortcuts";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { resolveToolbarNavKey } from "../shell/keyboard-navigation";
 import { hasOpenDismissiblePanel, usePanelDismiss } from "../shell/panel-dismiss";
+import { useFlipList } from "../shell/use-flip-list";
+import { usePresenceExit } from "../shell/use-presence-exit";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 import { chipCaretSpace, editorHtml, extractPayload, parseEditor, replaceTrailingFileQuery } from "./composer-editor";
 import { ContextMeter } from "./context-meter";
@@ -108,6 +111,15 @@ export function Composer({
 		typeof window !== "undefined" ? (sessionStorage.getItem(`${draftKey}:id`) ?? crypto.randomUUID()) : "",
 	);
 	const [images, setImages] = useState<DraftImage[]>([]);
+	const draftImageKeys = (() => {
+		const seen = new Map<string, number>();
+		return images.map((image) => {
+			const count = seen.get(image.hash) ?? 0;
+			seen.set(image.hash, count + 1);
+			return `${image.hash}#${count}`;
+		});
+	})();
+	const draftImageFlip = useFlipList(draftImageKeys.join("|"));
 	const [imagesLoading, setImagesLoading] = useState(true);
 	const [attaching, setAttaching] = useState(false);
 	const [dragging, setDragging] = useState(false);
@@ -371,6 +383,7 @@ export function Composer({
 			}
 			const next = [...imagesRef.current, ...added];
 			sessionStorage.setItem(`${draftKey}:images`, JSON.stringify(next.map((image) => image.hash)));
+			draftImageFlip.capture();
 			imagesRef.current = next;
 			setImages(next);
 			setMessageId(crypto.randomUUID());
@@ -393,6 +406,7 @@ export function Composer({
 		URL.revokeObjectURL(removed.url);
 		const next = imagesRef.current.filter((_, at) => at !== index);
 		sessionStorage.setItem(`${draftKey}:images`, JSON.stringify(next.map((image) => image.hash)));
+		draftImageFlip.capture();
 		imagesRef.current = next;
 		setImages(next);
 		void collectDraftImages().catch(() => {});
@@ -935,6 +949,10 @@ export function Composer({
 		return () => window.removeEventListener("pointerdown", onPointerDown, true);
 	}, [suggestionsOpen]);
 	const nothingToSend = !text.trim() && !images.length && chipCount === 0;
+	const slashPresence = usePresenceExit(suggestions.length > 0 ? suggestions : null);
+	const filePresence = usePresenceExit(fileSuggestions.length > 0 ? fileSuggestions : null);
+	const renderedSlashSuggestions = slashPresence.value ?? [];
+	const renderedFileSuggestions = filePresence.value ?? [];
 
 	return (
 		<div className={`composer-shell ${home ? "composer-shell--home" : "composer-shell--chat"}`}>
@@ -985,24 +1003,27 @@ export function Composer({
 			)}
 			{!!images.length && (
 				<ul className="composer-attachments" aria-label="待发送图片">
-					{images.map((image, index) => (
-						<li className="draft-image" key={`${image.hash}-${index}`}>
-							<PreviewableImage
-								buttonClassName="draft-image-open"
-								label={`查看图片 ${index + 1}`}
-								src={image.url}
-								alt={`待发送图片 ${index + 1}`}
-							/>
-							<button
-								className="draft-image-remove"
-								type="button"
-								aria-label={`移除图片 ${index + 1}`}
-								onClick={() => removeImage(index)}
-							>
-								<X size={12} aria-hidden="true" />
-							</button>
-						</li>
-					))}
+					{images.map((image, index) => {
+						const itemKey = draftImageKeys[index] ?? `${image.hash}-${index}`;
+						return (
+							<li className="draft-image" key={itemKey} ref={draftImageFlip.register(itemKey)}>
+								<PreviewableImage
+									buttonClassName="draft-image-open"
+									label={`查看图片 ${index + 1}`}
+									src={image.url}
+									alt={`待发送图片 ${index + 1}`}
+								/>
+								<button
+									className="draft-image-remove"
+									type="button"
+									aria-label={`移除图片 ${index + 1}`}
+									onClick={() => removeImage(index)}
+								>
+									<X size={12} aria-hidden="true" />
+								</button>
+							</li>
+						);
+					})}
 				</ul>
 			)}
 			<section
@@ -1059,15 +1080,21 @@ export function Composer({
 						if (button) removeChip(button);
 					}}
 				/>
-				{!!suggestions.length && (
+				{slashPresence.mounted && renderedSlashSuggestions.length > 0 && (
 					<fieldset
-						ref={slashListRef}
+						ref={(node) => {
+							slashListRef.current = node;
+							slashPresence.surfaceRef(node);
+						}}
 						className="tier-2-glass command-suggestions"
-						data-kbd-active={compKbdActive ? "true" : undefined}
+						data-state={slashPresence.state}
+						data-kbd-active={compKbdActive && !slashPresence.exiting ? "true" : undefined}
+						inert={slashPresence.exiting || undefined}
+						aria-hidden={slashPresence.exiting || undefined}
 						aria-label="命令补全"
 					>
 						{([false, true] as const).map((skill) => {
-							const group = suggestions.filter((item) => item.startsWith("/skill:") === skill);
+							const group = renderedSlashSuggestions.filter((item) => item.startsWith("/skill:") === skill);
 							return group.length ? (
 								<div key={String(skill)} className="command-group">
 									<span className="command-group-title">{skill ? "技能" : "命令"}</span>
@@ -1078,7 +1105,7 @@ export function Composer({
 												if (node) slashItemRefs.current.set(item, node);
 												else slashItemRefs.current.delete(item);
 											}}
-											className={`command-option ${suggestions.indexOf(item) === commandIndex ? "command-active" : ""}`}
+											className={`command-option ${renderedSlashSuggestions.indexOf(item) === commandIndex ? "command-active" : ""}`}
 											variant="ghost"
 											onPress={() => selectCommand(item)}
 										>
@@ -1097,22 +1124,32 @@ export function Composer({
 						<KbdFocusOverlay
 							containerRef={slashListRef}
 							itemRefs={slashItemRefs}
-							targetId={compKbdActive ? (suggestions[commandIndex] ?? suggestions[0] ?? null) : null}
+							targetId={
+								compKbdActive && !slashPresence.exiting
+									? (renderedSlashSuggestions[commandIndex] ?? renderedSlashSuggestions[0] ?? null)
+									: null
+							}
 							style={kbdStyle}
 							railPlacement="inside"
 						/>
 					</fieldset>
 				)}
-				{!!fileSuggestions.length && (
+				{filePresence.mounted && renderedFileSuggestions.length > 0 && (
 					<fieldset
-						ref={fileListRef}
+						ref={(node) => {
+							fileListRef.current = node;
+							filePresence.surfaceRef(node);
+						}}
 						className="tier-2-glass command-suggestions file-suggestions"
-						data-kbd-active={compKbdActive ? "true" : undefined}
+						data-state={filePresence.state}
+						data-kbd-active={compKbdActive && !filePresence.exiting ? "true" : undefined}
+						inert={filePresence.exiting || undefined}
+						aria-hidden={filePresence.exiting || undefined}
 						aria-label="文件引用补全"
 					>
 						<div className="command-group">
 							<span className="command-group-title">最近文件</span>
-							{fileSuggestions.map((file, index) => (
+							{renderedFileSuggestions.map((file, index) => (
 								<Button
 									key={file.path}
 									ref={(node) => {
@@ -1133,7 +1170,9 @@ export function Composer({
 							containerRef={fileListRef}
 							itemRefs={fileItemRefs}
 							targetId={
-								compKbdActive ? (fileSuggestions[fileIndex]?.path ?? fileSuggestions[0]?.path ?? null) : null
+								compKbdActive && !filePresence.exiting
+									? (renderedFileSuggestions[fileIndex]?.path ?? renderedFileSuggestions[0]?.path ?? null)
+									: null
 							}
 							style={kbdStyle}
 							railPlacement="inside"
@@ -1221,11 +1260,12 @@ export function Composer({
 						aria-label={summaryTag ? "开始分支总结" : running && nothingToSend ? "停止生成" : "发送消息"}
 						onPress={() => void submit()}
 					>
-						{running && nothingToSend ? (
-							<Square size={12} fill="currentColor" aria-hidden="true" />
-						) : (
-							<ArrowUp size={14} aria-hidden="true" />
-						)}
+						<IconSwap
+							active={running && nothingToSend}
+							size={14}
+							idle={<ArrowUp size={14} aria-hidden="true" />}
+							swapped={<Square size={12} fill="currentColor" aria-hidden="true" />}
+						/>
 					</Button>
 					<KbdFocusOverlay
 						containerRef={footerRef}

@@ -40,9 +40,17 @@ export default function App() {
 		void collectDraftImages().catch(() => {
 			/* 引用无法核实时暂停回收。 */
 		});
+		const syncVisibility = () => {
+			if (document.hidden) document.documentElement.dataset.pageHidden = "true";
+			else delete document.documentElement.dataset.pageHidden;
+		};
+		syncVisibility();
+		document.addEventListener("visibilitychange", syncVisibility);
 		const detachFocus = installFocusInputShortcut();
 		const detachWebLogs = attachWebLogReporter(window);
 		return () => {
+			document.removeEventListener("visibilitychange", syncVisibility);
+			delete document.documentElement.dataset.pageHidden;
 			detachFocus();
 			detachWebLogs();
 		};

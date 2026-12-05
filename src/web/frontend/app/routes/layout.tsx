@@ -21,6 +21,7 @@ import { Notification, NotificationRegion } from "../shell/notification";
 import { SessionsProvider, useWorkspaceSessions } from "../shell/sessions-context";
 import { Sidebar } from "../shell/shell";
 import { useSidebarMotion } from "../shell/sidebar-motion";
+import { useDrawerGesture } from "../shell/use-drawer-gesture";
 import { type PresenceState, usePresenceExit } from "../shell/use-presence-exit";
 import { WorkspaceShellProvider } from "../shell/workspace-shell-context";
 
@@ -332,6 +333,7 @@ function WorkspaceShell({
 	}
 	const lastWorkspacePath = lastWorkspacePathRef.current;
 	const sidebarRef = useRef<HTMLElement | null>(null);
+	const backdropRef = useRef<HTMLDivElement | null>(null);
 	const collapseButtonRef = useRef<HTMLButtonElement | null>(null);
 	const expandButtonRef = useRef<HTMLButtonElement | null>(null);
 	const restoreExpandFocusRef = useRef(false);
@@ -354,6 +356,13 @@ function WorkspaceShell({
 
 	// 全局双快捷面板（Ctrl+P / Ctrl+O）与全局快捷键状态。
 	const [paletteMode, setPaletteMode] = useState<PaletteMode | null>(null);
+	const dismissOverlayDrawer = useCallback(() => closeSidebar(true), [closeSidebar]);
+	useDrawerGesture({
+		active: overlay && !appActive && paletteMode === null,
+		drawerRef: sidebarRef,
+		backdropRef,
+		onDismiss: dismissOverlayDrawer,
+	});
 	const [recentExports, setRecentExports] = useState<RecentExportSummary[]>([]);
 	const [shellToast, setShellToast] = useState<ShellToast | null>(null);
 	const compactBusyRef = useRef(false);
@@ -705,6 +714,7 @@ function WorkspaceShell({
 	}, [collapsed]);
 
 	const standbyPresence = usePresenceExit(appActive ? true : null);
+	const memoizedOutlet = useMemo(() => <Outlet />, []);
 
 	return (
 		<AccountProvider enabled={activeChannel}>
@@ -772,6 +782,7 @@ function WorkspaceShell({
 						className={`app-layout ${home ? "home-layout" : "chat-layout"} ${settings ? "settings-layout" : ""} ${collapsed ? "sidebar-collapsed" : ""}`}
 					>
 						<div
+							ref={backdropRef}
 							className="sidebar-backdrop tier-3-scrim"
 							data-open={overlay ? "true" : "false"}
 							aria-hidden="true"
@@ -807,7 +818,7 @@ function WorkspaceShell({
 							)}
 							<ConnectionStatus enabled={activeChannel} />
 							{activeChannel && <MessageOutboxRecovery />}
-							<Outlet />
+							{memoizedOutlet}
 						</div>
 					</div>
 					{paletteMode !== null && !appActive && (

@@ -13,6 +13,7 @@ import {
 	SquarePen,
 } from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type PointerPosition, pointerMoved } from "../shell/keyboard-navigation";
 import {
 	buildCommandEntries,
 	buildQuickOpenEntries,
@@ -69,6 +70,8 @@ export function CommandPalette({
 	const listRef = useRef<HTMLDivElement>(null);
 	const rowRefs = useRef(new Map<string, HTMLButtonElement>());
 	const scrollByKeyboardRef = useRef(false);
+	const pointerOriginRef = useRef<PointerPosition | null>(null);
+	const keyboardLockedPointerRef = useRef(false);
 	const prevModeRef = useRef(mode);
 
 	// 切换模式时在绘制前清空查询、重置滚动并保持搜索框聚焦，避免闪烁 1 帧旧过滤结果。
@@ -166,6 +169,8 @@ export function CommandPalette({
 				const entry = next >= 0 ? entries[next] : undefined;
 				if (entry) {
 					scrollByKeyboardRef.current = true;
+					keyboardLockedPointerRef.current = true;
+					pointerOriginRef.current = null;
 					setSelectedId(entry.id);
 				}
 				break;
@@ -176,6 +181,8 @@ export function CommandPalette({
 				const entry = next >= 0 ? entries[next] : undefined;
 				if (entry) {
 					scrollByKeyboardRef.current = true;
+					keyboardLockedPointerRef.current = true;
+					pointerOriginRef.current = null;
 					setSelectedId(entry.id);
 				}
 				break;
@@ -186,6 +193,8 @@ export function CommandPalette({
 				const entry = first >= 0 ? entries[first] : undefined;
 				if (entry) {
 					scrollByKeyboardRef.current = true;
+					keyboardLockedPointerRef.current = true;
+					pointerOriginRef.current = null;
 					setSelectedId(entry.id);
 				}
 				break;
@@ -196,6 +205,8 @@ export function CommandPalette({
 				const entry = last >= 0 ? entries[last] : undefined;
 				if (entry) {
 					scrollByKeyboardRef.current = true;
+					keyboardLockedPointerRef.current = true;
+					pointerOriginRef.current = null;
 					setSelectedId(entry.id);
 				}
 				break;
@@ -296,8 +307,15 @@ export function CommandPalette({
 													aria-disabled={entry.disabled || undefined}
 													data-selected={isSelected ? "true" : undefined}
 													onMouseDown={(event) => event.preventDefault()}
-													onMouseMove={() => {
-														if (!entry.disabled && selectedId !== entry.id) setSelectedId(entry.id);
+													onMouseMove={(event) => {
+														if (entry.disabled) return;
+														const point = { x: event.clientX, y: event.clientY };
+														if (keyboardLockedPointerRef.current) {
+															pointerOriginRef.current ??= point;
+															if (!pointerMoved(pointerOriginRef.current, point)) return;
+															keyboardLockedPointerRef.current = false;
+														}
+														if (selectedId !== entry.id) setSelectedId(entry.id);
 													}}
 													onClick={() => {
 														if (!entry.disabled) runEntry(entry.target);

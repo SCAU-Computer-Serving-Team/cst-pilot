@@ -16,7 +16,7 @@
 .export-kbd-hint { font-size: 11px; line-height: 16px; color: var(--text-muted); }
 .export-select .export-select-trigger { display: flex; align-items: center; justify-content: space-between; gap: var(--space-component); width: 100%; height: var(--h-control); min-height: var(--h-control); padding: 0 var(--space-component); border: 1px solid var(--border-strong); border-radius: var(--radius-control); color: var(--text-primary); background: var(--bg-workspace); box-shadow: none; font: 400 var(--font-ui)/var(--line-ui) var(--font-sans); cursor: default; transition: border-color var(--fast) var(--ease-out), background-color var(--fast) var(--ease-out), box-shadow var(--fast) var(--ease-out); }
 .export-select-trigger > .select__value { min-width: 0; text-align: left; }
-.export-select-trigger > svg { display: block; flex: 0 0 14px; width: 14px; height: 14px; margin: 0; color: var(--text-secondary); transition: transform var(--fast) var(--ease-out); }
+.export-select-trigger > svg { display: block; flex: 0 0 14px; width: 14px; height: 14px; margin: 0; color: var(--text-secondary); transition: transform var(--normal) var(--ease-out); }
 .export-select-trigger[aria-expanded="true"] > svg { transform: rotate(180deg); }
 .export-select .export-select-trigger:is(:hover, [data-hovered="true"]):not(:disabled) { background: var(--bg-surface); }
 .export-select .export-select-trigger:is(:focus-visible, [data-focus-visible="true"], [aria-expanded="true"]) { outline: none; border-color: var(--border-focus); box-shadow: var(--focus-shadow); }
@@ -27,8 +27,9 @@
 .export-select-check { flex: 0 0 14px; width: 14px; height: 14px; color: var(--accent-ink); }
 .export-checks { display: flex; flex-direction: column; gap: var(--space-component); }
 .export-controls label.export-check { display: flex; align-items: center; gap: var(--space-inline); min-height: var(--h-inline); padding: 2px 6px 2px 10px; margin-left: -10px; border-radius: var(--radius-control); cursor: default; }
-.export-controls input[type="checkbox"] { appearance: none; flex: none; width: 16px; height: 16px; margin: 0; border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--bg-workspace); cursor: default; transition: background-color var(--check-box) var(--ease-out), border-color var(--check-box) var(--ease-out), box-shadow var(--fast) var(--ease-out); }
+.export-controls input[type="checkbox"] { appearance: none; flex: none; width: 16px; height: 16px; margin: 0; border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--bg-workspace); cursor: default; transition: background-color var(--check-box) var(--ease-out), border-color var(--check-box) var(--ease-out), box-shadow var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out); }
 .export-controls input[type="checkbox"]:hover:not(:disabled) { border-color: var(--border-focus); }
+.export-controls input[type="checkbox"]:active:not(:disabled) { transform: scale(0.92); }
 .export-controls input[type="checkbox"]:checked { border-color: var(--accent-solid); background: var(--accent-solid) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 6.2 5 8.7 9.5 3.5'/%3E%3C/svg%3E") center/11px 11px no-repeat; }
 .export-controls input[type="checkbox"]:focus-visible { outline: none; border-color: var(--border-focus); box-shadow: var(--focus-shadow); }
 .export-controls input[type="checkbox"]:disabled { opacity: 0.45; cursor: not-allowed; }
@@ -39,7 +40,7 @@
 .export-preview-viewport { position: relative; overflow: hidden; width: 100%; border: 1px solid var(--border-hairline); border-radius: var(--radius-row); background: var(--bg-workspace); box-shadow: inset 0 1px 0 var(--highlight-top), var(--craft-stack); }
 .export-preview-viewport iframe { position: absolute; inset: 0; display: block; width: 1240px; max-width: none; border: 0; transform-origin: top left; }
 .export-preview-viewport iframe[data-ready="false"] { visibility: hidden; opacity: 0; pointer-events: none; }
-.export-preview-reveal { animation: export-preview-reveal 250ms var(--ease-in-out) both; }
+.export-preview-reveal { animation: export-preview-reveal var(--normal) var(--ease-out) both; }
 @keyframes export-preview-reveal { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .export-preview-reveal { animation: none; } }
 .export-result { display: grid; gap: var(--space-component); padding-top: var(--space-section); border-top: 1px solid var(--border-subtle); }
@@ -47,6 +48,7 @@
 .export-open-directory { justify-self: start; cursor: pointer; }
 .export-result-path { margin: 0; color: var(--text-secondary); font-family: var(--font-mono); font-size: var(--font-caption); line-height: var(--line-caption); overflow-wrap: anywhere; }
 .export-page { height: auto; min-height: 100vh; margin: 0; overflow: visible; color: var(--text-primary); background: var(--bg-workspace); }
+@supports (min-height: 100dvh) { .export-page { min-height: 100dvh; } }
 .export-document { box-sizing: border-box; width: 100%; max-width: 1240px; margin: 0 auto; padding: 48px; color: var(--text-primary); background: var(--bg-workspace); }
 .export-heading { margin-bottom: 48px; padding-bottom: var(--space-group); border-bottom: 1px solid var(--border-subtle); }
 .export-heading > span { color: var(--text-secondary); font-size: var(--font-caption); font-weight: 600; line-height: var(--line-caption); }
@@ -74,7 +76,7 @@
 @supports (interpolate-size: allow-keywords) {
   .export-disclosure { interpolate-size: allow-keywords; }
   .export-disclosure::details-content { block-size: 0; opacity: 0; overflow: clip; content-visibility: hidden; transition: block-size var(--fast) var(--ease-out), opacity var(--fast) var(--ease-out), content-visibility var(--fast) allow-discrete; }
-  .export-disclosure[open]::details-content { block-size: auto; opacity: 1; content-visibility: visible; }
+  .export-disclosure[open]::details-content { block-size: auto; opacity: 1; content-visibility: visible; transition: block-size var(--normal) var(--ease-out), opacity var(--normal) var(--ease-out), content-visibility var(--normal) allow-discrete; }
 }
 .export-document[data-format="png"]:not([data-preview="true"]) *, .export-document[data-format="png"]:not([data-preview="true"]) *::before, .export-document[data-format="png"]:not([data-preview="true"]) *::after, .export-document[data-format="png"]:not([data-preview="true"]) *::details-content { animation: none !important; transition: none !important; }
 @media (prefers-reduced-motion: reduce) { .export-disclosure::details-content { transition: none !important; } }

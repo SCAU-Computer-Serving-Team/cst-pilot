@@ -7,6 +7,7 @@ import { commonOutputLimit, DEFAULT_CONTEXT_WINDOW, FALLBACK_MAX_TOKENS } from "
 import { SettingsHeading, SettingsSection, useSettingsFeedback } from "../settings/settings-frame";
 import { SettingsSearch } from "../settings/settings-search";
 import { useAnimatedHeight } from "../settings/use-animated-height";
+import { IconSwap } from "../shell/icon-swap";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { usePanelDismiss } from "../shell/panel-dismiss";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
@@ -428,11 +429,12 @@ export default function CustomModelService() {
 												aria-label={showKey ? "隐藏密钥" : "显示密钥"}
 												onClick={() => setShowKey(!showKey)}
 											>
-												{showKey ? (
-													<EyeOff size={15} aria-hidden="true" />
-												) : (
-													<Eye size={15} aria-hidden="true" />
-												)}
+												<IconSwap
+													active={showKey}
+													size={15}
+													idle={<Eye size={15} aria-hidden="true" />}
+													swapped={<EyeOff size={15} aria-hidden="true" />}
+												/>
 											</button>
 										</span>
 									)}
@@ -494,7 +496,11 @@ export default function CustomModelService() {
 									disabled={refreshingCatalog || working}
 									onClick={() => void refreshCatalog()}
 								>
-									<RefreshCw size={14} aria-hidden="true" />
+									<RefreshCw
+										size={14}
+										className={refreshingCatalog ? "icon-spin" : undefined}
+										aria-hidden="true"
+									/>
 								</button>
 								<button
 									type="button"

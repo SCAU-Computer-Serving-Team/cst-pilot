@@ -1,13 +1,16 @@
-import { Button, Tooltip } from "@heroui/react";
+import { Button } from "@heroui/react";
 import { ArrowDown, Check, Copy, GitBranch, GitFork, RotateCcw, X } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { matchToolResults } from "../cards/match-results";
 import type { PendingBitLocker } from "../data/bitlocker-state";
 import type { OutgoingMessage } from "../data/message-outbox";
 import type { Message } from "../data/web-state";
+import { IconSwap } from "../shell/icon-swap";
 import { readDurationMs } from "../shell/motion-tokens";
 import { setHardwareSamplingActive } from "../shell/shader-gate";
+import { ActionTooltip } from "../shell/tooltip-group";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
+import { usePresenceExit } from "../shell/use-presence-exit";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 import { AssistantContent } from "./assistant-content";
 import {
@@ -109,7 +112,7 @@ function AssistantTurnImpl({
 		>
 			{last?.id && last.message.stopReason != null && last.message.stopReason !== "toolUse" && (
 				<div className="answer-actions">
-					<Tooltip delay={80} closeDelay={0} isDisabled={tooltipsDisabled}>
+					<ActionTooltip label={copied ? "已复制" : "复制"} isDisabled={tooltipsDisabled}>
 						<Button
 							variant="ghost"
 							isIconOnly
@@ -118,13 +121,15 @@ function AssistantTurnImpl({
 							aria-label={copied ? "已复制回答" : "复制回答"}
 							onPress={() => void copy(textOf(last.message))}
 						>
-							{copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+							<IconSwap
+								active={copied}
+								size={14}
+								idle={<Copy size={14} aria-hidden="true" />}
+								swapped={<Check size={14} aria-hidden="true" />}
+							/>
 						</Button>
-						<Tooltip.Content className="app-tooltip" placement="top">
-							{copied ? "已复制" : "复制"}
-						</Tooltip.Content>
-					</Tooltip>
-					<Tooltip delay={80} closeDelay={0} isDisabled={tooltipsDisabled}>
+					</ActionTooltip>
+					<ActionTooltip label="从此处分支新会话" isDisabled={tooltipsDisabled}>
 						<Button
 							variant="ghost"
 							isIconOnly
@@ -137,11 +142,8 @@ function AssistantTurnImpl({
 						>
 							<GitFork size={14} aria-hidden="true" />
 						</Button>
-						<Tooltip.Content className="app-tooltip" placement="top">
-							从此处分支新会话
-						</Tooltip.Content>
-					</Tooltip>
-					<Tooltip delay={80} closeDelay={0} isDisabled={tooltipsDisabled}>
+					</ActionTooltip>
+					<ActionTooltip label="重新生成" isDisabled={tooltipsDisabled}>
 						<Button
 							variant="ghost"
 							isIconOnly
@@ -154,10 +156,7 @@ function AssistantTurnImpl({
 						>
 							<RotateCcw size={14} aria-hidden="true" />
 						</Button>
-						<Tooltip.Content className="app-tooltip" placement="top">
-							重新生成
-						</Tooltip.Content>
-					</Tooltip>
+					</ActionTooltip>
 					<span className="answer-timestamp">
 						{new Date(last.message.timestamp).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
 					</span>
@@ -233,7 +232,7 @@ export function Conversation({
 		followingRef.current = next;
 		setFollowing(next);
 	}, []);
-	const [showBottom, setShowBottom] = useState(false);
+	const backToBottomPresence = usePresenceExit(!following);
 	const [error, setError] = useState("");
 	const [visibleCount, setVisibleCount] = useState(80);
 	const prependAnchor = useRef<{ key: string; top: number } | null>(null);
@@ -391,7 +390,7 @@ export function Conversation({
 		}
 		const start = el.scrollTop;
 		const started = performance.now();
-		const duration = readDurationMs(el, "--normal", 240);
+		const duration = Math.max(1, readDurationMs(el, "--normal", 240));
 		const step = (now: number) => {
 			const progress = Math.min((now - started) / duration, 1);
 			const eased = 1 - (1 - progress) ** 3;
@@ -441,24 +440,6 @@ export function Conversation({
 			el?.removeEventListener("keydown", onKeyDown);
 		};
 	}, [cancelScroll, updateFollowing]);
-	useEffect(() => {
-		if (!following) {
-			setShowBottom(true);
-			return;
-		}
-		if (!showBottom) return;
-		const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-		const duration = readDurationMs(document.documentElement, "--fast", 150);
-		const timer = window.setTimeout(() => setShowBottom(false), motion.matches ? 0 : duration);
-		const finish = () => {
-			if (motion.matches) setShowBottom(false);
-		};
-		motion.addEventListener("change", finish);
-		return () => {
-			window.clearTimeout(timer);
-			motion.removeEventListener("change", finish);
-		};
-	}, [following, showBottom]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: visibleCount 增载后同步补偿滚动位置
 	useLayoutEffect(() => {
 		const anchor = prependAnchor.current;
@@ -623,12 +604,14 @@ export function Conversation({
 					</p>
 				)}
 			</div>
-			{(!following || showBottom) && (
+			{backToBottomPresence.mounted && (
 				<Button
+					ref={backToBottomPresence.surfaceRef}
 					className="back-to-bottom"
-					data-hiding={following || undefined}
-					aria-hidden={following || undefined}
-					isDisabled={following}
+					data-state={backToBottomPresence.state}
+					data-hiding={backToBottomPresence.exiting || undefined}
+					aria-hidden={backToBottomPresence.exiting || undefined}
+					inert={backToBottomPresence.exiting || undefined}
 					onPress={goToBottom}
 				>
 					<ArrowDown size={16} aria-hidden="true" />

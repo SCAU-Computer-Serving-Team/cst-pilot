@@ -31,11 +31,18 @@ function spawnInertDialogExitGhost(modal: HTMLDialogElement): void {
 	if (rect.width <= 0 || rect.height <= 0) return;
 
 	const style = getComputedStyle(modal);
-	const startOpacity = style.opacity || "1";
+	const parsedOpacity = Number.parseFloat(style.opacity);
+	const startOpacity = Number.isFinite(parsedOpacity) ? Math.min(1, Math.max(0, parsedOpacity)) : 1;
 	const startTransform = style.transform === "none" ? "scale(1)" : style.transform;
 	const scale = style.getPropertyValue("--scale-modal").trim() || "0.96";
 	const easing = readEasing(modal);
 	const duration = readDurationMs(modal, "--duration-quick", 150);
+
+	// 退场副本使用未缩放布局尺寸并以原中心点对齐，避免入场中途取消时叠加二次 scale 产生跳变。
+	const unscaledWidth = modal.offsetWidth || rect.width;
+	const unscaledHeight = modal.offsetHeight || rect.height;
+	const left = rect.left + (rect.width - unscaledWidth) / 2;
+	const top = rect.top + (rect.height - unscaledHeight) / 2;
 
 	const layer = document.createElement("div");
 	layer.className = "dialog-exit-layer";
@@ -48,10 +55,10 @@ function spawnInertDialogExitGhost(modal: HTMLDialogElement): void {
 
 	const ghostCard = document.createElement("div");
 	ghostCard.className = `${modal.className} dialog-exit-card`;
-	ghostCard.style.left = `${rect.left}px`;
-	ghostCard.style.top = `${rect.top}px`;
-	ghostCard.style.width = `${rect.width}px`;
-	ghostCard.style.height = `${rect.height}px`;
+	ghostCard.style.left = `${left}px`;
+	ghostCard.style.top = `${top}px`;
+	ghostCard.style.width = `${unscaledWidth}px`;
+	ghostCard.style.height = `${unscaledHeight}px`;
 
 	const sourceInputs = modal.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
 	for (const child of Array.from(modal.childNodes)) {
@@ -88,7 +95,7 @@ function spawnInertDialogExitGhost(modal: HTMLDialogElement): void {
 		],
 		{ duration, easing, fill: "forwards" },
 	);
-	const backdropAnim = backdrop.animate([{ opacity: 1 }, { opacity: 0 }], {
+	const backdropAnim = backdrop.animate([{ opacity: startOpacity }, { opacity: 0 }], {
 		duration,
 		easing,
 		fill: "forwards",

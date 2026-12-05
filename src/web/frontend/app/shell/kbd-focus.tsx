@@ -77,27 +77,50 @@ export function useKeyboardFocusStyle(): KeyboardFocusStyle {
 	return style;
 }
 
-/** 键盘接管时记录鼠标位置。后续移动以该点为基准，累计判定 4px 阈值。 */
+type PointerListener = (point: PointerPosition) => void;
+const pointerListeners = new Set<PointerListener>();
+let lastGlobalPointer: PointerPosition | null = null;
+let pointerWindowBound = false;
+
+function onGlobalPointerMove(event: MouseEvent) {
+	const point = { x: event.clientX, y: event.clientY };
+	lastGlobalPointer = point;
+	for (const listener of pointerListeners) listener(point);
+}
+
+function subscribeGlobalPointer(listener: PointerListener): () => void {
+	pointerListeners.add(listener);
+	if (!pointerWindowBound && typeof window !== "undefined") {
+		pointerWindowBound = true;
+		window.addEventListener("mousemove", onGlobalPointerMove, { passive: true });
+	}
+	return () => {
+		pointerListeners.delete(listener);
+		if (pointerListeners.size === 0 && pointerWindowBound && typeof window !== "undefined") {
+			pointerWindowBound = false;
+			window.removeEventListener("mousemove", onGlobalPointerMove);
+		}
+	};
+}
+
+/** 键盘接管时记录鼠标位置。后续移动以该点为基准，累计判定 4px 阈值；多实例复用单监听并在全空闲时卸载。 */
 export function usePointerMutex(active: boolean, onClear: () => void) {
-	const last = useRef<PointerPosition | null>(null);
 	const origin = useRef<PointerPosition | null>(null);
+	const clearRef = useRef(onClear);
+	clearRef.current = onClear;
 	useLayoutEffect(() => {
-		origin.current = active ? last.current : null;
+		origin.current = active ? lastGlobalPointer : null;
 	}, [active]);
 	useEffect(() => {
-		const onMove = (event: MouseEvent) => {
-			const point = { x: event.clientX, y: event.clientY };
-			last.current = point;
-			if (!active) return;
+		if (!active) return;
+		return subscribeGlobalPointer((point) => {
 			origin.current ??= point;
 			if (pointerMoved(origin.current, point)) {
 				origin.current = point;
-				onClear();
+				clearRef.current();
 			}
-		};
-		window.addEventListener("mousemove", onMove, { passive: true });
-		return () => window.removeEventListener("mousemove", onMove);
-	}, [active, onClear]);
+		});
+	}, [active]);
 }
 
 export type KeyboardFocusTone = "neutral" | "accent" | "danger";
@@ -195,8 +218,9 @@ export function KbdFocusOverlay({
 		[containerRef, itemRefs, targetId, style, railPlacement, bracketOutset, insetX, insetY],
 	);
 
-	// 插入、筛选和排序会移动行，即使它们的尺寸没有变化。
+	// 插入、筛选和排序会移动行，即使它们的尺寸没有变化；空闲隐藏时直接跳过测量避免多余重排。
 	useLayoutEffect(() => {
+		if (targetId === null && !wasVisible.current) return;
 		measure(!wasVisible.current);
 		wasVisible.current = targetId !== null;
 	});

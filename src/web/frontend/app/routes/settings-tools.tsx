@@ -11,8 +11,10 @@ import {
 import { cacheSetting } from "../settings/settings-resource-cache";
 import { SettingsSegment } from "../settings/settings-segment";
 import { useSettingsResource } from "../settings/use-settings-resource";
+import { IconSwap } from "../shell/icon-swap";
 import { hasActiveBlockingModal, hasActiveBlockingPopover } from "../shell/input-shortcuts";
 import { hasOpenDismissiblePanel } from "../shell/panel-dismiss";
+import { useFlipList } from "../shell/use-flip-list";
 
 type WebSearchProviderId = "exa" | "deepseek";
 
@@ -216,14 +218,18 @@ export default function ToolsSettings() {
 		}
 	}
 
+	const order = state.data ? normalizedOrder(state.data) : [];
+	const providerFlip = useFlipList(order.join("|"));
+
 	async function moveProvider(idx: number, delta: number) {
 		if (!state.data) return;
-		const order = [...normalizedOrder(state.data)];
+		const nextOrder = [...normalizedOrder(state.data)];
 		const target = idx + delta;
-		if (target < 0 || target >= order.length) return;
-		const [item] = order.splice(idx, 1);
-		order.splice(target, 0, item);
-		await patchImmediate({ providerOrder: order });
+		if (target < 0 || target >= nextOrder.length) return;
+		providerFlip.capture();
+		const [item] = nextOrder.splice(idx, 1);
+		nextOrder.splice(target, 0, item);
+		await patchImmediate({ providerOrder: nextOrder });
 	}
 
 	async function runProbe() {
@@ -299,7 +305,6 @@ export default function ToolsSettings() {
 
 	const data = state.data;
 	const allowTun = (data.ssrf?.allowRanges?.length ?? 0) > 0;
-	const order = normalizedOrder(data);
 
 	if (subpage) {
 		const isExa = subpage === "exa";
@@ -326,7 +331,7 @@ export default function ToolsSettings() {
 					: "未配置";
 
 		return (
-			<>
+			<div key={`subpage-${subpage}`} className="settings-subpage-enter">
 				<div className="settings-subpage-head">
 					<button ref={backButtonRef} type="button" className="settings-back" onClick={closeSubpage}>
 						<ArrowLeft size={14} aria-hidden="true" />
@@ -416,7 +421,12 @@ export default function ToolsSettings() {
 											aria-label={showKey ? "隐藏密钥" : "显示密钥"}
 											onClick={() => setShowKey((prev) => !prev)}
 										>
-											{showKey ? <EyeOff size={15} /> : <Eye size={15} />}
+											<IconSwap
+												active={showKey}
+												size={15}
+												idle={<Eye size={15} aria-hidden="true" />}
+												swapped={<EyeOff size={15} aria-hidden="true" />}
+											/>
 										</button>
 									</div>
 								) : (
@@ -548,12 +558,12 @@ export default function ToolsSettings() {
 						</Button>
 					</div>
 				</div>
-			</>
+			</div>
 		);
 	}
 
 	return (
-		<>
+		<div key="tools-main" className="settings-subpage-enter">
 			<section className="settings-section" aria-label="联网检索">
 				<header>
 					<div className="settings-section-title-row">
@@ -623,6 +633,7 @@ export default function ToolsSettings() {
 						return (
 							<div
 								key={pid}
+								ref={providerFlip.register(pid)}
 								className="settings-flat-row settings-service-row"
 								style={{ gap: "var(--space-component)" }}
 							>
@@ -679,6 +690,6 @@ export default function ToolsSettings() {
 					})}
 				</div>
 			</section>
-		</>
+		</div>
 	);
 }

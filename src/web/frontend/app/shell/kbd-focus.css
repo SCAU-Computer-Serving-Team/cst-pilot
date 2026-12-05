@@ -39,7 +39,6 @@
   pointer-events: none;
   box-sizing: border-box;
   opacity: 0;
-  will-change: transform, width, height, opacity;
   transition:
     transform var(--kbd-glide) var(--ease-out),
     width var(--kbd-glide) var(--ease-out),
@@ -54,6 +53,7 @@
 
 .kbd-focus-halo[data-visible="true"] {
   opacity: 1;
+  will-change: transform, width, height, opacity;
 }
 
 .kbd-focus-halo[data-style="brackets"] {

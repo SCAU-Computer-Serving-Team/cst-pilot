@@ -1,8 +1,17 @@
 import { Input, Label, TextField } from "@heroui/react";
 import { ArrowRight, Eye, EyeOff, KeyRound, QrCode, ShieldCheck, SlidersHorizontal } from "lucide-react";
-import { type FormEvent, type MutableRefObject, useCallback, useEffect, useRef, useState } from "react";
+import {
+	type FormEvent,
+	type MutableRefObject,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { type ApiKeyStartBody, apiJson, type ProviderEndpointMode, type ProviderStatus } from "../data/api";
+import { IconSwap } from "../shell/icon-swap";
 import { OAuthPanel } from "./oauth-panel";
 import { ProviderPicker } from "./provider-picker";
 import {
@@ -82,9 +91,27 @@ export function ProviderLoginForm({
 	const [apiFlow, setApiFlow] = useState<{ id: string; body: ApiKeyStartBody } | null>(null);
 	const [error, setError] = useState("");
 	const stackRef = useRef<HTMLDivElement>(null);
+	const switchRef = useRef<HTMLElement>(null);
+	const switchTabRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+	const [switchPill, setSwitchPill] = useState<{ left: number; width: number; instant: boolean } | null>(null);
+	const switchMountedRef = useRef(false);
 	const prevStepRef = useRef<LoginStep>(step);
 	const destination = returnPath(params.get("returnTo") ?? (standalone ? "/settings#accounts" : null));
 	const exited = useRef(false);
+	useLayoutEffect(() => {
+		if (!standalone) return;
+		const btn = switchTabRefs.current.get(mode);
+		if (!btn || btn.offsetWidth <= 0) return;
+		const left = btn.offsetLeft;
+		const width = btn.offsetWidth;
+		const instant = !switchMountedRef.current;
+		switchMountedRef.current = true;
+		setSwitchPill((prev) =>
+			prev && prev.left === left && prev.width === width && prev.instant === instant
+				? prev
+				: { left, width, instant },
+		);
+	}, [standalone, mode]);
 	useEffect(() => {
 		exited.current = false;
 		return () => {
@@ -403,10 +430,30 @@ export function ProviderLoginForm({
 				{picker}
 				<div className="provider-method-row">
 					<span className="provider-field-label">登录方式</span>
-					<section className="login-switch" aria-label="登录方式">
+					<section
+						ref={switchRef}
+						className="login-switch"
+						data-pill-ready={switchPill ? "true" : undefined}
+						aria-label="登录方式"
+					>
+						{switchPill && (
+							<span
+								className="login-switch-pill"
+								aria-hidden="true"
+								data-instant={switchPill.instant ? "true" : undefined}
+								style={{
+									transform: `translate3d(${switchPill.left}px, 0, 0)`,
+									width: `${switchPill.width}px`,
+								}}
+							/>
+						)}
 						{loginTabs.map((tab) => (
 							<button
 								key={tab.id}
+								ref={(node) => {
+									if (node) switchTabRefs.current.set(tab.id, node);
+									else switchTabRefs.current.delete(tab.id);
+								}}
 								type="button"
 								className={mode === tab.id ? "login-switch-active" : "login-switch-inactive"}
 								aria-pressed={mode === tab.id}
@@ -474,7 +521,12 @@ export function ProviderLoginForm({
 										onClick={() => setShowKey((visible) => !visible)}
 										aria-label={showKey ? "隐藏 APIKEY" : "显示 APIKEY"}
 									>
-										{showKey ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+										<IconSwap
+											active={showKey}
+											size={16}
+											idle={<Eye size={16} aria-hidden="true" />}
+											swapped={<EyeOff size={16} aria-hidden="true" />}
+										/>
 									</button>
 								</div>
 							</TextField>
@@ -496,7 +548,7 @@ export function ProviderLoginForm({
 	/* 视图 1：tM7YQ 登录 · 选择方式（300px 栈列） */
 	if (step === "choice") {
 		return (
-			<div ref={stackRef} tabIndex={-1} className="login-stack" data-step="choice">
+			<div key="choice" ref={stackRef} tabIndex={-1} className="login-stack login-step-enter" data-step="choice">
 				<header className="login-stack-head">
 					<h1>登录 CST Pilot</h1>
 					<p>选择登录方式</p>
@@ -567,7 +619,13 @@ export function ProviderLoginForm({
 	/* 视图 2：q6DJ3u CSTOA 登录 · 手机扫码（268px 居中主体列） */
 	if (step === "cstoa") {
 		return (
-			<div ref={stackRef} tabIndex={-1} className="login-stack login-stack--qr" data-step="cstoa">
+			<div
+				key="cstoa"
+				ref={stackRef}
+				tabIndex={-1}
+				className="login-stack login-stack--qr login-step-enter"
+				data-step="cstoa"
+			>
 				<header className="login-stack-head login-stack-head--center">
 					<h1>扫码登录 CSTOA</h1>
 				</header>
@@ -612,7 +670,13 @@ export function ProviderLoginForm({
 	/* 视图 3：KpugI CSTOA 登录 · APIKEY（300px 密钥登录栈） */
 	if (step === "cstoa_key") {
 		return (
-			<div ref={stackRef} tabIndex={-1} className="login-stack" data-step="cstoa_key">
+			<div
+				key="cstoa_key"
+				ref={stackRef}
+				tabIndex={-1}
+				className="login-stack login-step-enter"
+				data-step="cstoa_key"
+			>
 				<header className="login-stack-head">
 					<h1>使用 CSTOA APIKEY 登录</h1>
 					<p>填写在 CSTOA AI Console 创建的个人密钥，登录后自动同步团队模型与可用额度。</p>
@@ -701,7 +765,7 @@ export function ProviderLoginForm({
 	/* 视图 4：通用 OAuth 登录（300px 表单栈） */
 	if (step === "oauth") {
 		return (
-			<div ref={stackRef} tabIndex={-1} className="login-stack" data-step="oauth">
+			<div key="oauth" ref={stackRef} tabIndex={-1} className="login-stack login-step-enter" data-step="oauth">
 				<header className="login-stack-head">
 					<h1>OAuth 登录</h1>
 					<p>选择支持 OAuth 的模型服务完成授权</p>
@@ -735,7 +799,7 @@ export function ProviderLoginForm({
 
 	/* 视图 5：通用 APIKEY 登录（300px 表单栈） */
 	return (
-		<div ref={stackRef} tabIndex={-1} className="login-stack" data-step="api_key">
+		<div key="api_key" ref={stackRef} tabIndex={-1} className="login-stack login-step-enter" data-step="api_key">
 			<header className="login-stack-head">
 				<h1>APIKEY 登录</h1>
 				<p>选择模型服务并填写 APIKEY</p>

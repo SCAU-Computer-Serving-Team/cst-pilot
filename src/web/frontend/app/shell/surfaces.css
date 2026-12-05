@@ -495,7 +495,11 @@ a.menu-row[target="_blank"] {
   }
 }
 
-/* --- 反色短提示（对齐 storybook.html sb-tip-bubble，强制主题变量规避 system 暗色白底白字） --- */
+/* --- 反色短提示（对齐 storybook.html sb-tip-bubble 与 tooltipGroup：150ms 快出 / 相邻 0ms） --- */
+.tooltip-group-slot {
+  display: inline-flex;
+  align-items: center;
+}
 .app-tooltip {
   padding: var(--space-tight) var(--space-inline);
   border: 0;
@@ -509,5 +513,118 @@ a.menu-row[target="_blank"] {
   white-space: nowrap;
   word-break: normal;
   box-shadow: var(--craft-lift);
+  transform-origin: var(--trigger-anchor-point, center);
+}
+.app-tooltip[data-entering="true"]:not([data-instant="true"]) {
+  animation: app-tooltip-in var(--fast) var(--ease-out) both;
+}
+.app-tooltip[data-exiting="true"]:not([data-instant="true"]) {
+  animation: app-tooltip-out var(--fast) var(--ease-out) both;
+  pointer-events: none;
+}
+.app-tooltip[data-instant="true"] {
+  animation: none !important;
+  transition-duration: 0ms !important;
+}
+@keyframes app-tooltip-in {
+  from { opacity: 0; transform: translateY(4px) scale(var(--scale-small)); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes app-tooltip-out {
+  from { opacity: 1; transform: translateY(0) scale(1); }
+  to { opacity: 0; transform: translateY(2px) scale(var(--scale-small)); }
+}
+.app-tooltip[data-placement^="bottom"][data-entering="true"]:not([data-instant="true"]) {
+  animation-name: app-tooltip-in-bottom;
+}
+@keyframes app-tooltip-in-bottom {
+  from { opacity: 0; transform: translateY(-4px) scale(var(--scale-small)); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* --- 微确认图标双层弹性切换（对齐 storybook.html iconSwap：进 240ms spring / 退 150ms ease-out，零模糊） --- */
+.icon-swap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.icon-swap-layer {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.icon-swap-layer > svg {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+.icon-swap-idle {
+  opacity: 1;
+  transform: scale(1);
+  transition: opacity var(--fast) var(--ease-out), transform var(--fast) var(--ease-out);
+}
+.icon-swap-active {
+  opacity: 0;
+  transform: scale(0.65);
+  transition: opacity var(--fast) var(--ease-out), transform var(--fast) var(--ease-out);
+}
+.icon-swap[data-swapped="true"] .icon-swap-idle {
+  opacity: 0;
+  transform: scale(0.65);
+  transition: opacity var(--fast) var(--ease-out), transform var(--fast) var(--ease-out);
+}
+.icon-swap[data-swapped="true"] .icon-swap-active {
+  opacity: 1;
+  transform: scale(1);
+  transition: opacity var(--normal) var(--ease-out), transform var(--normal) var(--ease-spring);
+}
+
+/* --- 统一加载旋转图标（随页面隐藏与减少动态自动停帧） --- */
+.icon-spin {
+  animation: surface-spin var(--spinner-dur) var(--ease-linear) infinite;
+}
+@keyframes surface-spin {
+  to { transform: rotate(360deg); }
+}
+:root[data-page-hidden="true"] :is(.icon-spin, .tool-status-icon--running, .special-tool-state--running, .t-shimmer::before, .login-qr-dot) {
+  animation-play-state: paused !important;
+}
+
+/* --- 触控设备防止粘性 hover（仅精细指针设备启用纯悬停高亮，已打开/激活态不受影响） --- */
+@media (hover: none) {
+  .tier-1-btn-primary:hover:not(:active) {
+    background: var(--accent-solid);
+  }
+  .tier-1-btn-outline:hover:not(:active, [data-open="true"]) {
+    background: var(--bg-workspace);
+  }
+  .tier-1-btn-danger:not(.solid-danger):hover:not(:active) {
+    background: var(--bg-workspace);
+    border-color: var(--border-strong);
+  }
+  .tier-1-btn-danger.solid-danger:hover:not(:active) {
+    background: var(--solid-danger-bg);
+  }
+  .btn-ghost:hover:not(:active, [data-open="true"], [aria-expanded="true"], [aria-pressed="true"]) {
+    background: transparent;
+    color: var(--text-secondary);
+  }
+  .btn-icon:hover:not(:active, [data-open="true"], [aria-expanded="true"]) {
+    background: transparent;
+    color: var(--text-secondary);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .app-tooltip,
+  .icon-swap-layer,
+  .icon-spin {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 

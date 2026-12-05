@@ -76,7 +76,10 @@ export function usePresenceExit<T>(value: T | null | undefined, durationMs = EXI
 		const el = surfaceElRef.current;
 		const computedMs = el ? readDurationMs(el, "--fast", durationMs) : durationMs;
 		const onTransitionEnd = (event: TransitionEvent) => {
-			if (event.propertyName === "opacity" && (event.target === el || el?.contains(event.target as Node))) {
+			if (
+				event.propertyName === "opacity" &&
+				(event.target === el || (event.target instanceof HTMLElement && event.target.parentElement === el))
+			) {
 				finish();
 			}
 		};

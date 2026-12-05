@@ -1,10 +1,12 @@
-import { Button, Tooltip } from "@heroui/react";
+import { Button } from "@heroui/react";
 import { ArrowUp, GripVertical, Pause, Pencil, Trash2 } from "lucide-react";
 import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useRef, useState } from "react";
 import { apiJson, sessionPath } from "../data/api";
 import type { InboxSnapshot } from "../data/web-state";
 import { KbdFocusOverlay, type KeyboardFocusTone, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { resolveListNavKey, resolveToolbarNavKey } from "../shell/keyboard-navigation";
+import { ActionTooltip } from "../shell/tooltip-group";
+import { useFlipList } from "../shell/use-flip-list";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 import { visibleQueueItems } from "./conversation-parts";
 import { acceptNewerQueue, reconcilePendingOrder } from "./queue-reorder";
@@ -59,6 +61,8 @@ export function QueuePanel({
 	const [activeRowId, setActiveRowId] = useState<string | null>(null);
 	const [activeTargetId, setActiveTargetId] = useState<string | null>(null);
 	const [activeTone, setActiveTone] = useState<KeyboardFocusTone>("accent");
+	const [draggingId, setDraggingId] = useState<string | null>(null);
+	const [dragOverId, setDragOverId] = useState<string | null>(null);
 	const clearKbd = useCallback(() => setKbdActive(false), []);
 	usePointerMutex(kbdActive, clearKbd);
 	const shell = useWorkspaceShell();
@@ -81,9 +85,11 @@ export function QueuePanel({
 	const queuedIds = pending
 		.filter((item) => item.status === "pending" && item.delivery === "queue")
 		.map((item) => item.id);
+	const queueFlip = useFlipList(pending.map((item) => item.id).join("|"));
 	if (!pending.length) return null;
 	async function flushReorder(initialIds: string[]) {
 		if (disabled) return;
+		queueFlip.capture();
 		if (busyRef.current) {
 			pendingOrderRef.current = initialIds;
 			setOptimisticOrder(initialIds);
@@ -132,6 +138,7 @@ export function QueuePanel({
 	}
 	async function change(path: string, method: "PATCH" | "DELETE" | "POST" | "PUT", body: object) {
 		if (busyRef.current || disabled) return;
+		queueFlip.capture();
 		busyRef.current = true;
 		setBusy(true);
 		try {
@@ -297,6 +304,7 @@ export function QueuePanel({
 							ref={(node) => {
 								if (node) itemRefs.current.set(rowKey, node);
 								else itemRefs.current.delete(rowKey);
+								queueFlip.register(item.id)(node);
 							}}
 							className="queue-item"
 							key={item.id}
@@ -304,6 +312,8 @@ export function QueuePanel({
 							aria-selected={activeRowId === item.id}
 							tabIndex={0}
 							data-status={item.status}
+							data-dragging={draggingId === item.id ? "true" : undefined}
+							data-drag-over={dragOverId === item.id && draggingId !== item.id ? "true" : undefined}
 							draggable={draggable && !locked}
 							onFocus={(event) => {
 								if (event.target !== event.currentTarget) return;
@@ -314,14 +324,27 @@ export function QueuePanel({
 							}}
 							onKeyDown={(event) => handleRowKeyDown(event, itemIndex, item.id, draggable)}
 							onDragStart={(event) => {
+								setDraggingId(item.id);
 								event.dataTransfer.setData("text/plain", item.id);
 								event.dataTransfer.effectAllowed = "move";
 							}}
+							onDragEnd={() => {
+								setDraggingId(null);
+								setDragOverId(null);
+							}}
 							onDragOver={(event) => {
-								if (draggable && !locked) event.preventDefault();
+								if (draggable && !locked) {
+									event.preventDefault();
+									if (dragOverId !== item.id) setDragOverId(item.id);
+								}
+							}}
+							onDragLeave={() => {
+								if (dragOverId === item.id) setDragOverId(null);
 							}}
 							onDrop={(event) => {
 								event.preventDefault();
+								setDraggingId(null);
+								setDragOverId(null);
 								if (!draggable || disabled) return;
 								const source = event.dataTransfer.getData("text/plain");
 								const ids = [...queuedIds];
@@ -340,7 +363,7 @@ export function QueuePanel({
 							</span>
 							<span className="queue-item-actions">
 								{item.status === "pending" && (
-									<Tooltip delay={80} closeDelay={0} isDisabled={!!shell?.appActive}>
+									<ActionTooltip label="立即发送" isDisabled={!!shell?.appActive}>
 										<Button
 											ref={(node) => {
 												if (node) itemRefs.current.set(steerKey, node);
@@ -361,12 +384,9 @@ export function QueuePanel({
 										>
 											<ArrowUp size={16} aria-hidden="true" />
 										</Button>
-										<Tooltip.Content className="app-tooltip" placement="top">
-											立即发送
-										</Tooltip.Content>
-									</Tooltip>
+									</ActionTooltip>
 								)}
-								<Tooltip delay={80} closeDelay={0} isDisabled={!!shell?.appActive}>
+								<ActionTooltip label="编辑" isDisabled={!!shell?.appActive}>
 									<Button
 										ref={(node) => {
 											if (node) itemRefs.current.set(editKey, node);
@@ -401,11 +421,8 @@ export function QueuePanel({
 									>
 										<Pencil size={14} aria-hidden="true" />
 									</Button>
-									<Tooltip.Content className="app-tooltip" placement="top">
-										编辑
-									</Tooltip.Content>
-								</Tooltip>
-								<Tooltip delay={80} closeDelay={0} isDisabled={!!shell?.appActive}>
+								</ActionTooltip>
+								<ActionTooltip label="删除" isDisabled={!!shell?.appActive}>
 									<Button
 										ref={(node) => {
 											if (node) itemRefs.current.set(deleteKey, node);
@@ -426,10 +443,7 @@ export function QueuePanel({
 									>
 										<Trash2 size={14} aria-hidden="true" />
 									</Button>
-									<Tooltip.Content className="app-tooltip" placement="top">
-										删除
-									</Tooltip.Content>
-								</Tooltip>
+								</ActionTooltip>
 							</span>
 						</div>
 					);

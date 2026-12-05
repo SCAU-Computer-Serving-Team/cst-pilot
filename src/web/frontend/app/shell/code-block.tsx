@@ -1,5 +1,6 @@
 import { Check, Copy } from "lucide-react";
 import { Children, isValidElement, type ReactNode, useRef } from "react";
+import { IconSwap } from "./icon-swap";
 import { useCopyFeedback } from "./use-copy-feedback";
 
 function detectLanguage(children: ReactNode): string {
@@ -37,7 +38,12 @@ export function CodeBlock({
 			data-copied={status === "copied" || undefined}
 			onClick={() => void copy(content.current?.textContent ?? "")}
 		>
-			{status === "copied" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+			<IconSwap
+				active={status === "copied"}
+				size={14}
+				idle={<Copy size={14} aria-hidden="true" />}
+				swapped={<Check size={14} aria-hidden="true" />}
+			/>
 		</button>
 	);
 	return (

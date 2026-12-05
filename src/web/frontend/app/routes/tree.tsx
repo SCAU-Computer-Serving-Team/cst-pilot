@@ -3,6 +3,7 @@ import {
 	Bot,
 	Check,
 	ChevronDown,
+	ChevronRight,
 	ChevronsDownUp,
 	ChevronsUpDown,
 	CornerUpLeft,
@@ -608,21 +609,23 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 									<button
 										type="button"
 										className="tree-fold"
+										aria-expanded={!isFolded}
 										aria-label={isFolded ? "展开分支" : "折叠分支"}
 										onClick={(event) => {
 											event.stopPropagation();
 											toggleFold(row);
 										}}
 									>
-										{isFolded ? (
-											<>
-												▸
-												<span className="tree-fold-count">
-													已隐藏 {foldResult.hiddenCounts.get(id) ?? 0} 条
-												</span>
-											</>
-										) : (
-											"▾"
+										<ChevronRight
+											size={13}
+											className="tree-fold-chevron"
+											data-expanded={!isFolded ? "true" : "false"}
+											aria-hidden="true"
+										/>
+										{isFolded && (
+											<span className="tree-fold-count">
+												已隐藏 {foldResult.hiddenCounts.get(id) ?? 0} 条
+											</span>
 										)}
 									</button>
 								)}

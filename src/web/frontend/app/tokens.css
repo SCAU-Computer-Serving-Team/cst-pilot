@@ -201,6 +201,7 @@
   --shimmer-highlight: var(--text-primary);
   --shimmer-band: 400%;
   --running-light-duration: 2000ms;
+  --spinner-dur: 850ms;
 }
 
 /* ============================================================================

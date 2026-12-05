@@ -1,11 +1,13 @@
-import { Button, Tooltip } from "@heroui/react";
+import { Button } from "@heroui/react";
 import { Check, Copy, Pencil, RotateCcw } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import type { OutgoingMessage } from "../data/message-outbox";
 import { messageOutbox } from "../data/use-message-outbox";
 import type { ContentPart, Message } from "../data/web-state";
+import { IconSwap } from "../shell/icon-swap";
 import { handleTextFieldVerticalArrow } from "../shell/input-shortcuts";
 import { matchQuery } from "../shell/search-matcher";
+import { ActionTooltip } from "../shell/tooltip-group";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 import { textOf } from "./conversation-parts";
@@ -41,9 +43,11 @@ export function UserMessage({
 	onNotice?: (message: string) => void;
 	onError?: (message: string) => void;
 }) {
-	const [entering, setEntering] = useState(() =>
-		format ? false : message.clientMessageId ? messageOutbox().claimEntrance(message.clientMessageId) : fresh,
-	);
+	const [entering, setEntering] = useState(() => {
+		if (format) return false;
+		if (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
+		return message.clientMessageId ? messageOutbox().claimEntrance(message.clientMessageId) : fresh;
+	});
 	const { copied, copy } = useCopyFeedback({
 		onCopied: () => onNotice?.("已复制消息内容"),
 		onError: () => onError?.("无法复制，请检查浏览器权限。"),
@@ -124,7 +128,9 @@ export function UserMessage({
 			className="user-line"
 			data-fresh={entering || undefined}
 			data-message-id={message.clientMessageId}
-			onAnimationEnd={() => setEntering(false)}
+			onAnimationEnd={(event) => {
+				if (event.target === event.currentTarget) setEntering(false);
+			}}
 		>
 			<div className="user-message-content">
 				{editing ? (
@@ -185,7 +191,7 @@ export function UserMessage({
 				)}
 				{!format && !outgoing && !editing && (
 					<div className="user-bubble-actions">
-						<Tooltip delay={80} closeDelay={0} isDisabled={tooltipsDisabled}>
+						<ActionTooltip label={copied ? "已复制" : "复制"} isDisabled={tooltipsDisabled}>
 							<Button
 								variant="ghost"
 								isIconOnly
@@ -194,13 +200,15 @@ export function UserMessage({
 								aria-label={copied ? "已复制消息" : "复制消息"}
 								onPress={() => void copy(originalText)}
 							>
-								{copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+								<IconSwap
+									active={copied}
+									size={14}
+									idle={<Copy size={14} aria-hidden="true" />}
+									swapped={<Check size={14} aria-hidden="true" />}
+								/>
 							</Button>
-							<Tooltip.Content className="app-tooltip" placement="top">
-								{copied ? "已复制" : "复制"}
-							</Tooltip.Content>
-						</Tooltip>
-						<Tooltip delay={80} closeDelay={0} isDisabled={tooltipsDisabled}>
+						</ActionTooltip>
+						<ActionTooltip label="修改消息" isDisabled={tooltipsDisabled}>
 							<Button
 								ref={editButtonRef}
 								variant="ghost"
@@ -215,11 +223,8 @@ export function UserMessage({
 							>
 								<Pencil size={14} aria-hidden="true" />
 							</Button>
-							<Tooltip.Content className="app-tooltip" placement="top">
-								修改消息
-							</Tooltip.Content>
-						</Tooltip>
-						<Tooltip delay={80} closeDelay={0} isDisabled={tooltipsDisabled}>
+						</ActionTooltip>
+						<ActionTooltip label="重新生成" isDisabled={tooltipsDisabled}>
 							<Button
 								variant="ghost"
 								isIconOnly
@@ -232,10 +237,7 @@ export function UserMessage({
 							>
 								<RotateCcw size={14} aria-hidden="true" />
 							</Button>
-							<Tooltip.Content className="app-tooltip" placement="top">
-								重新生成
-							</Tooltip.Content>
-						</Tooltip>
+						</ActionTooltip>
 					</div>
 				)}
 				{outgoing && <OutgoingStatus item={outgoing} />}
