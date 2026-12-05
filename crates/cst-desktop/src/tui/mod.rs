@@ -4,6 +4,7 @@ pub mod metrics;
 mod shape_cache;
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -56,6 +57,10 @@ pub struct TuiView {
     surface_epoch: u64,
     pending_font_size: Option<u16>,
     font_write_seq: u64,
+    thinking_sync_seq: u64,
+    latest_thinking_sync: BTreeMap<String, u64>,
+    tree_nav_seq: u64,
+    pending_tree_nav: BTreeMap<String, (u64, u64)>,
     queue_mutation_pending: bool,
     blink_task: Option<Task<()>>,
     branding_task: Option<Task<()>>,
@@ -105,6 +110,10 @@ impl TuiView {
             surface_epoch: 0,
             pending_font_size: None,
             font_write_seq: 0,
+            thinking_sync_seq: 0,
+            latest_thinking_sync: BTreeMap::new(),
+            tree_nav_seq: 0,
+            pending_tree_nav: BTreeMap::new(),
             queue_mutation_pending: false,
             blink_task: None,
             branding_task: None,
@@ -213,6 +222,103 @@ impl TuiView {
         let session = snapshot.loaded_sessions.get(sid)?;
         cst_client::bitlocker::pending_bitlocker_requests(session.bitlocker.as_ref())
             .find(|request| request.request_id == request_id && !request.is_expired())
+    }
+
+    fn enqueue_session_thinking_sync(
+        &mut self,
+        sid: String,
+        level: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.thinking_sync_seq = self.thinking_sync_seq.wrapping_add(1);
+        let seq = self.thinking_sync_seq;
+        self.latest_thinking_sync.insert(sid.clone(), seq);
+        let client = self.client.clone();
+        let sync_fut = client.begin_set_session_thinking_level(sid.clone(), level.clone());
+        cx.spawn(async move |weak, cx| {
+            let res = sync_fut.await;
+            let should_refresh = weak
+                .update(cx, |this, cx| {
+                    let is_latest = this.latest_thinking_sync.get(&sid) == Some(&seq);
+                    match res {
+                        Ok(val) => {
+                            let superseded = val
+                                .get("superseded")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            if superseded || !is_latest {
+                                return false;
+                            }
+                            this.latest_thinking_sync.remove(&sid);
+                            if let Some(actual) =
+                                val.get("level").and_then(serde_json::Value::as_str)
+                                && actual != level
+                            {
+                                let key = DraftKey::Session(sid.clone());
+                                let synced_rev = {
+                                    let cache = this.cache.borrow();
+                                    (cache.draft_key.as_ref() == Some(&key))
+                                        .then_some(cache.engine.editor.last_synced_edit_rev)
+                                };
+                                let updated_rev = this.client.with_workspace_mut(|ws| {
+                                    let was_synced = synced_rev
+                                        .is_some_and(|r| ws.draft_edit_revision(&key) == r);
+                                    ws.draft_model_mut(key.clone()).selected_thinking_level =
+                                        Some(actual.to_owned());
+                                    was_synced.then(|| ws.draft_edit_revision(&key))
+                                });
+                                if let Some(rev) = updated_rev {
+                                    let mut cache = this.cache.borrow_mut();
+                                    if cache.draft_key.as_ref() == Some(&key) {
+                                        cache.engine.editor.last_synced_edit_rev = rev;
+                                    }
+                                }
+                                cx.notify();
+                            }
+                            this.client
+                                .with_workspace(|ws| ws.active_session_id() == Some(sid.as_str()))
+                        }
+                        Err(err) => {
+                            if is_latest {
+                                this.latest_thinking_sync.remove(&sid);
+                                let key = DraftKey::Session(sid.clone());
+                                let synced_rev = {
+                                    let cache = this.cache.borrow();
+                                    (cache.draft_key.as_ref() == Some(&key))
+                                        .then_some(cache.engine.editor.last_synced_edit_rev)
+                                };
+                                let updated_rev = this.client.with_workspace_mut(|ws| {
+                                    let matches_failed = ws.draft(&key).is_some_and(|d| {
+                                        d.selected_thinking_level.as_deref() == Some(level.as_str())
+                                    });
+                                    if !matches_failed {
+                                        return None;
+                                    }
+                                    let was_synced = synced_rev
+                                        .is_some_and(|r| ws.draft_edit_revision(&key) == r);
+                                    ws.draft_model_mut(key.clone()).selected_thinking_level = None;
+                                    was_synced.then(|| ws.draft_edit_revision(&key))
+                                });
+                                if let Some(rev) = updated_rev {
+                                    let mut cache = this.cache.borrow_mut();
+                                    if cache.draft_key.as_ref() == Some(&key) {
+                                        cache.engine.editor.last_synced_edit_rev = rev;
+                                    }
+                                }
+                                cx.emit(TuiViewEvent::TopError(err.to_string()));
+                                cx.notify();
+                            }
+                            false
+                        }
+                    }
+                })
+                .unwrap_or(false);
+            if should_refresh {
+                let _ = client.refresh_models(Some(sid)).await;
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
     }
 
     fn current_draft_key(&self) -> (Option<String>, DraftKey) {
@@ -339,10 +445,13 @@ impl TuiView {
             .borrow()
             .engine
             .is_branding_animating(has_messages, false);
+        let has_copied_feedback = self.cache.borrow().engine.has_active_copied_feedback();
         let tick_ms = if is_running {
             Some(80)
         } else if schedule_brand {
             Some(100)
+        } else if has_copied_feedback {
+            Some(150)
         } else {
             None
         };
@@ -1393,22 +1502,53 @@ impl TuiView {
                         });
                     }
                     if let Some(sid) = active_sid {
+                        self.thinking_sync_seq = self.thinking_sync_seq.wrapping_add(1);
+                        let select_seq = self.thinking_sync_seq;
+                        self.latest_thinking_sync.insert(sid.clone(), select_seq);
                         let client = self.client.clone();
+                        let select_fut = client.begin_select_model(
+                            Some(sid.clone()),
+                            provider.clone(),
+                            model_id.clone(),
+                        );
                         let label = format!("{provider}/{model_id}");
-                        cx.spawn(async move |weak, cx| {
-                            match client.select_model(Some(sid), provider, model_id).await {
-                                Ok(_) => {
-                                    let _ = weak.update(cx, |_, cx| {
-                                        cx.emit(TuiViewEvent::TopNotice(format!(
-                                            "已切换模型：{label}"
-                                        )));
-                                    });
+                        cx.spawn(async move |weak, cx| match select_fut.await {
+                            Ok(model) => {
+                                let selected =
+                                    serde_json::from_value::<cst_client::ModelChoiceDto>(model)
+                                        .ok();
+                                let still_active = client.with_workspace(|ws| {
+                                    ws.active_session_id() == Some(sid.as_str())
+                                });
+                                if still_active {
+                                    let _ = client.refresh_models(Some(sid.clone())).await;
                                 }
-                                Err(err) => {
-                                    let _ = weak.update(cx, |_, cx| {
-                                        cx.emit(TuiViewEvent::TopError(err.to_string()));
+                                let _ = weak.update(cx, |this, cx| {
+                                    let keep_thinking =
+                                        this.latest_thinking_sync.get(&sid) == Some(&select_seq);
+                                    if keep_thinking {
+                                        this.latest_thinking_sync.remove(&sid);
+                                    }
+                                    let key = DraftKey::Session(sid);
+                                    this.client.with_workspace_mut(|ws| {
+                                        let d = ws.draft_model_mut(key);
+                                        d.selected_provider = Some(provider);
+                                        d.selected_model_id = Some(model_id);
+                                        if keep_thinking {
+                                            d.selected_thinking_level =
+                                                selected.and_then(|s| s.thinking_level);
+                                        }
                                     });
-                                }
+                                    cx.emit(TuiViewEvent::TopNotice(format!(
+                                        "已切换模型：{label}"
+                                    )));
+                                    cx.notify();
+                                });
+                            }
+                            Err(err) => {
+                                let _ = weak.update(cx, |_, cx| {
+                                    cx.emit(TuiViewEvent::TopError(err.to_string()));
+                                });
                             }
                         })
                         .detach();
@@ -1420,32 +1560,27 @@ impl TuiView {
                 }
                 TuiAction::SetThinkingLevel(level) => {
                     let (active_sid, draft_key) = self.current_draft_key();
-                    if active_sid.is_none() {
-                        self.client.with_workspace_mut(|ws| {
-                            ws.draft_model_mut(draft_key).selected_thinking_level =
-                                Some(level.clone())
-                        });
+                    let synced_rev = {
+                        let cache = self.cache.borrow();
+                        (cache.draft_key.as_ref() == Some(&draft_key))
+                            .then_some(cache.engine.editor.last_synced_edit_rev)
+                    };
+                    let updated_rev = self.client.with_workspace_mut(|ws| {
+                        let was_synced =
+                            synced_rev.is_some_and(|r| ws.draft_edit_revision(&draft_key) == r);
+                        ws.draft_model_mut(draft_key.clone())
+                            .selected_thinking_level = Some(level.clone());
+                        was_synced.then(|| ws.draft_edit_revision(&draft_key))
+                    });
+                    if let Some(rev) = updated_rev {
+                        let mut cache = self.cache.borrow_mut();
+                        if cache.draft_key.as_ref() == Some(&draft_key) {
+                            cache.engine.editor.last_synced_edit_rev = rev;
+                        }
                     }
                     if let Some(sid) = active_sid {
-                        let client = self.client.clone();
-                        let lv = level.clone();
-                        cx.spawn(async move |weak, cx| {
-                            match client.set_session_thinking_level(sid, lv.clone()).await {
-                                Ok(_) => {
-                                    let _ = weak.update(cx, |_, cx| {
-                                        cx.emit(TuiViewEvent::TopNotice(format!(
-                                            "思考强度已设为：{lv}"
-                                        )));
-                                    });
-                                }
-                                Err(err) => {
-                                    let _ = weak.update(cx, |_, cx| {
-                                        cx.emit(TuiViewEvent::TopError(err.to_string()));
-                                    });
-                                }
-                            }
-                        })
-                        .detach();
+                        cx.emit(TuiViewEvent::TopNotice(format!("思考强度已设为：{level}")));
+                        self.enqueue_session_thinking_sync(sid, level, cx);
                     } else {
                         cx.emit(TuiViewEvent::TopNotice(format!(
                             "新会话思考强度已设为：{level}"
@@ -1473,25 +1608,40 @@ impl TuiView {
                     .detach();
                 }
                 TuiAction::LoadSessionTree { session_id } => {
+                    let req_seq = self
+                        .cache
+                        .borrow()
+                        .engine
+                        .current_tree_load_seq()
+                        .unwrap_or(0);
                     let client = self.client.clone();
                     cx.spawn(async move |weak, cx| {
                         match client.get_session_tree(session_id.clone()).await {
                             Ok(payload) => {
                                 let _ = weak.update(cx, |this, cx| {
-                                    this.cache
-                                        .borrow_mut()
-                                        .engine
-                                        .apply_session_tree(&session_id, &payload);
-                                    cx.notify();
+                                    if this.cache.borrow_mut().engine.apply_session_tree_for_seq(
+                                        &session_id,
+                                        req_seq,
+                                        &payload,
+                                    ) {
+                                        cx.notify();
+                                    }
                                 });
                             }
                             Err(err) => {
                                 let _ = weak.update(cx, |this, cx| {
-                                    this.cache
+                                    if this
+                                        .cache
                                         .borrow_mut()
                                         .engine
-                                        .set_session_tree_error(&session_id, err.to_string());
-                                    cx.notify();
+                                        .set_session_tree_error_for_seq(
+                                            &session_id,
+                                            req_seq,
+                                            err.to_string(),
+                                        )
+                                    {
+                                        cx.notify();
+                                    }
                                 });
                             }
                         }
@@ -1504,6 +1654,14 @@ impl TuiView {
                     summarize,
                     custom_instructions,
                 } => {
+                    self.tree_nav_seq = self.tree_nav_seq.wrapping_add(1);
+                    let nav_seq = self.tree_nav_seq;
+                    let draft_key = DraftKey::Session(session_id.clone());
+                    let draft_rev_at_start = self
+                        .client
+                        .with_workspace(|ws| ws.draft_edit_revision(&draft_key));
+                    self.pending_tree_nav
+                        .insert(session_id.clone(), (nav_seq, draft_rev_at_start));
                     let client = self.client.clone();
                     cx.spawn(async move |weak, cx| {
                         match client
@@ -1525,23 +1683,94 @@ impl TuiView {
                                     .and_then(serde_json::Value::as_str)
                                     .map(str::to_owned);
                                 if !cancelled {
-                                    let _ = client.activate_session(Some(session_id.clone())).await;
+                                    let _ = client.reload_session(session_id.clone()).await;
+                                    let still_active = client.with_workspace(|ws| {
+                                        ws.active_session_id() == Some(session_id.as_str())
+                                    });
+                                    if still_active {
+                                        let _ =
+                                            client.refresh_models(Some(session_id.clone())).await;
+                                    }
                                 }
                                 let _ = weak.update(cx, |this, cx| {
-                                    let closed =
+                                    let Some(&(cur_seq, start_rev)) =
+                                        this.pending_tree_nav.get(&session_id)
+                                    else {
+                                        return;
+                                    };
+                                    if cur_seq != nav_seq {
+                                        return;
+                                    }
+                                    this.pending_tree_nav.remove(&session_id);
+                                    let is_active = this.client.with_workspace(|ws| {
+                                        ws.active_session_id() == Some(session_id.as_str())
+                                    });
+                                    if cancelled {
                                         this.cache.borrow_mut().engine.finish_tree_navigation(
                                             &session_id,
-                                            cancelled,
-                                            editor_text.as_deref(),
+                                            true,
+                                            None,
                                         );
-                                    if closed {
-                                        this.flush_draft_to_workspace();
+                                        if is_active {
+                                            cx.emit(TuiViewEvent::TopNotice(
+                                                "已中止分支总结".to_owned(),
+                                            ));
+                                        }
+                                        cx.notify();
+                                        return;
+                                    }
+
+                                    this.cache
+                                        .borrow_mut()
+                                        .engine
+                                        .close_tree_panel_for_session(&session_id);
+                                    if let Some(text) =
+                                        editor_text.as_deref().filter(|t| !t.trim().is_empty())
+                                    {
+                                        if is_active {
+                                            let can_restore = this.client.with_workspace(|ws| {
+                                                ws.draft_edit_revision(&draft_key) == start_rev
+                                            });
+                                            let mut restored = false;
+                                            if can_restore {
+                                                let mut cache = this.cache.borrow_mut();
+                                                if cache.engine.editor.text().trim().is_empty() {
+                                                    let owned = text.to_owned();
+                                                    let len = owned.chars().count();
+                                                    cache
+                                                        .engine
+                                                        .editor
+                                                        .set_text_and_cursor_char(owned, len);
+                                                    cache.engine.bump_local_rev();
+                                                    restored = true;
+                                                }
+                                            }
+                                            if restored {
+                                                this.flush_draft_to_workspace();
+                                            }
+                                        } else {
+                                            this.client.with_workspace_mut(|ws| {
+                                                if ws.draft_edit_revision(&draft_key) == start_rev
+                                                    && ws
+                                                        .draft(&draft_key)
+                                                        .is_none_or(|d| d.text.trim().is_empty())
+                                                {
+                                                    let owned = text.to_owned();
+                                                    let cursor_chars = owned.chars().count();
+                                                    let draft = ws.draft_mut(draft_key.clone());
+                                                    draft.text = owned;
+                                                    draft.cursor_char_offset = cursor_chars;
+                                                }
+                                            });
+                                        }
+                                    }
+                                    if is_active {
                                         cx.emit(TuiViewEvent::TopNotice(
                                             "已切换到目标分支节点".to_owned(),
                                         ));
-                                    } else if cancelled {
+                                    } else {
                                         cx.emit(TuiViewEvent::TopNotice(
-                                            "已中止分支总结".to_owned(),
+                                            "后台会话已完成分支切换".to_owned(),
                                         ));
                                     }
                                     cx.notify();
@@ -1549,11 +1778,24 @@ impl TuiView {
                             }
                             Err(err) => {
                                 let _ = weak.update(cx, |this, cx| {
+                                    let is_current = this
+                                        .pending_tree_nav
+                                        .get(&session_id)
+                                        .is_some_and(|&(cur_seq, _)| cur_seq == nav_seq);
+                                    if !is_current {
+                                        return;
+                                    }
+                                    this.pending_tree_nav.remove(&session_id);
                                     this.cache
                                         .borrow_mut()
                                         .engine
                                         .set_session_tree_error(&session_id, err.to_string());
-                                    cx.emit(TuiViewEvent::TopError(err.to_string()));
+                                    let is_active = this.client.with_workspace(|ws| {
+                                        ws.active_session_id() == Some(session_id.as_str())
+                                    });
+                                    if is_active {
+                                        cx.emit(TuiViewEvent::TopError(err.to_string()));
+                                    }
                                     cx.notify();
                                 });
                             }
@@ -1780,11 +2022,14 @@ impl TuiView {
                             .await;
                         let res = match res {
                             Ok(val) => Ok(val),
-                            Err(_) => {
+                            Err(ClientError::NotFound { ref code, .. })
+                                if code == "runbook_not_exported" =>
+                            {
                                 client
                                     .export_session_runbook(sid, entry_id, runbook_id, true)
                                     .await
                             }
+                            Err(err) => Err(err),
                         };
                         match res {
                             Ok(receipt) => {

@@ -189,6 +189,67 @@ impl RunbookStore {
         self.export_plan(runbook_id, version, false, cancel).await
     }
 
+    /// Resolves the already-exported `.txt` path for `(runbook_id, version)` without modifying or
+    /// comparing file contents, so user-edited exported files can still be reopened safely.
+    pub async fn find_exported_file(
+        &self,
+        runbook_id: String,
+        version: u64,
+        cancel: CancellationToken,
+    ) -> Result<Option<PathBuf>, String> {
+        valid_id(&runbook_id)?;
+        if version == 0 || version > MAX_VERSION {
+            return Err("version 必须是正整数。".into());
+        }
+        self.locked_plans(
+            cancel,
+            move |plan_storage, plans_rel, root_storage, cancel| {
+                let plan = load_version(plan_storage, plans_rel, &runbook_id, version)?;
+                let relative = PathBuf::from("artifacts").join(&plan.day).join("runbook");
+                let Ok(_lease) = root_storage.pin_directory(&relative, false) else {
+                    return Ok(None);
+                };
+                let Ok(dir) = root_storage.directory(&relative, false) else {
+                    return Ok(None);
+                };
+                if let Some(seq) = plan.sequence {
+                    let seq = seq.max(1);
+                    let name = format!(
+                        "{seq:02}-{}-{}-v{}.txt",
+                        plan.level_label, plan.title, plan.version
+                    );
+                    let file = dir.join(&name);
+                    return Ok(root_storage.read(&file)?.map(|_| file));
+                }
+                let suffix = format!("-{}-{}-v{}.txt", plan.level_label, plan.title, plan.version);
+                let mut matched = Vec::new();
+                if let Ok(entries) = fs::read_dir(&dir) {
+                    for entry in entries.flatten() {
+                        cancelled(cancel)?;
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        if let Some(num) = name.strip_suffix(&suffix)
+                            && (2..=3).contains(&num.len())
+                            && num.bytes().all(|b| b.is_ascii_digit())
+                            && let Ok(seq) = num.parse::<u16>()
+                            && seq >= 1
+                        {
+                            let candidate = dir.join(&name);
+                            if root_storage.read(&candidate)?.is_some() {
+                                matched.push(candidate);
+                            }
+                        }
+                    }
+                }
+                if matched.len() == 1 {
+                    Ok(matched.into_iter().next())
+                } else {
+                    Ok(None)
+                }
+            },
+        )
+        .await
+    }
+
     async fn export_plan(
         &self,
         runbook_id: String,
@@ -590,6 +651,82 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(export_stale, "方案已有新版本 2，请核对后导出最新版本。");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn find_exported_file_reopens_user_edited_txt_and_schema_matches_level_enum() {
+        let root = std::env::temp_dir().join(format!("cst-runbook-reopen-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = RunbookStore::new(&root).unwrap();
+        let cancel = CancellationToken::new();
+
+        let created = store
+            .plan(
+                PlanInput {
+                    title: "现场维护".into(),
+                    level: Level::Low,
+                    items: vec![RunbookItem {
+                        shell: Shell::Powershell,
+                        admin: false,
+                        summary: "查看磁盘".into(),
+                        command: "Get-PSDrive C".into(),
+                    }],
+                    runbook_id: None,
+                    base_version: None,
+                    date: Some("2026-12-05".into()),
+                    export_txt: false,
+                },
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        let id = created["runbook"]["runbookId"].as_str().unwrap().to_owned();
+
+        // Not exported yet -> find_exported_file returns None.
+        assert!(
+            store
+                .find_exported_file(id.clone(), 1, cancel.clone())
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        let exported = store
+            .export_version(id.clone(), 1, cancel.clone())
+            .await
+            .unwrap();
+        let file = PathBuf::from(exported["runbook"]["file"].as_str().unwrap());
+        assert!(file.exists());
+
+        // Simulate user editing the exported TXT in Notepad.
+        let mut content = std::fs::read_to_string(&file).unwrap();
+        content.push_str("\r\n# 现场补充备注\r\n");
+        std::fs::write(&file, &content).unwrap();
+
+        // Export still protects against overwriting user edits, while find_exported_file resolves it.
+        assert!(
+            store
+                .export_version(id.clone(), 1, cancel.clone())
+                .await
+                .is_err()
+        );
+        let found = store
+            .find_exported_file(id, 1, cancel)
+            .await
+            .unwrap()
+            .expect("must resolve existing user-edited txt file");
+        assert_eq!(found.file_name(), file.file_name());
+
+        // P2-05: Schema descriptions must match Level enum (`safe`/`low`/`confirm`) and not claim `"high"` or Notepad opening.
+        let schema_json = serde_json::to_string(&schemars::schema_for!(
+            crate::runbook::model::RunbookToolInput
+        ))
+        .unwrap();
+        assert!(schema_json.contains("\\\"low\\\""));
+        assert!(!schema_json.contains("\\\"high\\\""));
+        assert!(!schema_json.contains("记事本"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

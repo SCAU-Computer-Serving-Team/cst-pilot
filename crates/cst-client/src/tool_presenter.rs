@@ -2318,6 +2318,21 @@ pub fn map_special_tool(
                 })
                 .unwrap_or_default();
 
+            let raw_level = source
+                .and_then(|s| s.get("levelLabel"))
+                .and_then(Value::as_str)
+                .or_else(|| source.and_then(|s| s.get("level")).and_then(Value::as_str))
+                .or_else(|| call.arguments.get("level").and_then(Value::as_str));
+            let resolved_level =
+                match raw_level.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+                    Some("safe") => "安全",
+                    Some("low") => "较安全",
+                    Some("confirm") => "需确认",
+                    Some(_) => raw_level.unwrap().trim(),
+                    None => "风险档未知",
+                }
+                .to_owned();
+
             Some(SpecialToolView::Runbook {
                 status,
                 title,
@@ -2326,11 +2341,7 @@ pub fn map_special_tool(
                 fields,
                 errors,
                 commands,
-                level: source
-                    .and_then(|s| s.get("levelLabel"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("风险档未知")
-                    .to_owned(),
+                level: resolved_level,
                 count,
                 version: source
                     .and_then(|s| s.get("version"))

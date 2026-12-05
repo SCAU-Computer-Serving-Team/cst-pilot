@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use cst_client::{ContentSearchMatchDto, SessionSummary, TitleSearchMatchDto};
 use cst_search::{MatchSpan, match_query};
-use gpui::{HighlightStyle, StyledText};
+use gpui::{HighlightStyle, ScrollHandle, StyledText};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::Icon;
@@ -17,6 +17,7 @@ use gpui_kit::{
 use crate::accessibility::A11yElementExt as _;
 use crate::shell::search_state::SidebarSearchState;
 use crate::theme::motion::{DesktopTooltipExt as _, IconPressExt as _};
+use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
     DesktopPalette, apply_scale, cjk_inline_label, height, layout, motion, radius, scale, space,
 };
@@ -115,6 +116,13 @@ pub fn render_sidebar(
     let recent = filter_recent_sidebar_sessions(sessions, "");
     let has_search_query = !search_query.trim().is_empty();
     let row_height = px(36.0);
+    let reduce_motion = cx.reduce_motion();
+    let recent_scroll_state = window.use_keyed_state(
+        SharedString::from("sidebar-recent-smooth-scroll"),
+        cx,
+        |_, _| (ScrollHandle::new(), SmoothWheelController::new()),
+    );
+    let (recent_scroll_handle, recent_smooth_ctrl) = recent_scroll_state.read(cx).clone();
 
     let mut recent_list = div()
         .id("sidebar-recent-scroll")
@@ -122,6 +130,7 @@ pub fn render_sidebar(
         .min_h_0()
         .min_w_0()
         .overflow_y_scroll()
+        .track_scroll(&recent_scroll_handle)
         .flex()
         .flex_col()
         .gap(space::TIGHT);
@@ -449,6 +458,8 @@ pub fn render_sidebar(
             active_session_id,
             search_state,
             palette,
+            window,
+            cx,
             on_clear_empty,
             on_sel_title,
             on_sel_content,
@@ -759,7 +770,12 @@ pub fn render_sidebar(
                                                 )
                                             }),
                                     )
-                                    .child(recent_list),
+                                    .child(smooth_wheel_scroll(
+                                        &recent_scroll_handle,
+                                        &recent_smooth_ctrl,
+                                        reduce_motion,
+                                        recent_list,
+                                    )),
                             );
                     }
                     body
@@ -1304,6 +1320,8 @@ fn render_sidebar_search_body(
     active_session_id: Option<&str>,
     search_state: &SidebarSearchState,
     palette: &DesktopPalette,
+    window: &mut Window,
+    cx: &mut App,
     on_clear: SidebarActionFn,
     on_select_title: SidebarSessionFn,
     on_select_content: SidebarSearchContentFn,
@@ -1403,6 +1421,14 @@ fn render_sidebar_search_body(
             .into_any_element();
     }
 
+    let search_scroll_state = window.use_keyed_state(
+        SharedString::from("sidebar-search-smooth-scroll"),
+        cx,
+        |_, _| (ScrollHandle::new(), SmoothWheelController::new()),
+    );
+    let (search_scroll_handle, search_smooth_ctrl) = search_scroll_state.read(cx).clone();
+    let reduce_motion = cx.reduce_motion();
+
     let mut scroll = div()
         .id("sidebar-search-results-scroll")
         .test_support()
@@ -1410,6 +1436,7 @@ fn render_sidebar_search_body(
         .min_h_0()
         .min_w_0()
         .overflow_y_scroll()
+        .track_scroll(&search_scroll_handle)
         .flex()
         .flex_col()
         .gap(space::MD);
@@ -1514,7 +1541,13 @@ fn render_sidebar_search_body(
         scroll = scroll.child(group);
     }
 
-    scroll.into_any_element()
+    smooth_wheel_scroll(
+        &search_scroll_handle,
+        &search_smooth_ctrl,
+        reduce_motion,
+        scroll,
+    )
+    .into_any_element()
 }
 
 fn format_search_short_date(updated_at: Option<&str>) -> Option<SharedString> {

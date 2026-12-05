@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -235,6 +236,8 @@ pub struct ComposerView {
     file_search_task: Option<Task<()>>,
     submitting: Option<DraftKey>,
     model_change_pending: bool,
+    thinking_sync_seq: u64,
+    latest_thinking_sync: BTreeMap<String, u64>,
     picker_open: bool,
     picker_open_epoch: u64,
     picker_presence: TransitionState<f32>,
@@ -354,6 +357,8 @@ impl ComposerView {
             file_search_task: None,
             submitting: None,
             model_change_pending: false,
+            thinking_sync_seq: 0,
+            latest_thinking_sync: BTreeMap::new(),
             picker_open: false,
             picker_open_epoch: 0,
             picker_presence: TransitionState::default(),
@@ -923,18 +928,28 @@ impl ComposerView {
             DraftKey::Session(id) => Some(id.clone()),
             DraftKey::NewSession => None,
         };
+        if let Some(ref session_id) = sid {
+            self.thinking_sync_seq = self.thinking_sync_seq.wrapping_add(1);
+            self.latest_thinking_sync
+                .insert(session_id.clone(), self.thinking_sync_seq);
+        }
         let client = self.client.clone();
+        // Synchronously enqueue on the per-session barrier before spawning so model selection,
+        // thinking-level writes, and message sends execute in strict user order.
+        let select_fut = client.begin_select_model(sid.clone(), provider.clone(), model_id.clone());
         // Only the accepted selection becomes a draft override. On error the old choice stays intact.
         self.model_change_pending = true;
         cx.spawn(async move |weak, cx| {
-            let res = client
-                .select_model(sid.clone(), provider.clone(), model_id.clone())
-                .await;
+            let res = select_fut.await;
             if res.is_ok() {
                 if let Some(ref session_id) = sid {
                     client.refresh_session_usage(session_id.clone());
                 }
-                let _ = client.refresh_models(sid).await;
+                let still_active =
+                    client.with_workspace(|ws| ws.active_session_id() == sid.as_deref());
+                if still_active {
+                    let _ = client.refresh_models(sid).await;
+                }
             }
             let _ = weak.update(cx, |this, cx| {
                 this.model_change_pending = false;
@@ -959,14 +974,123 @@ impl ComposerView {
         cx.notify();
     }
 
+    fn apply_thinking_level_selection(
+        &mut self,
+        key: DraftKey,
+        level: String,
+        cx: &mut Context<Self>,
+    ) {
+        let synced_rev = self.last_synced_edit_rev;
+        let updated_rev = self.client.with_workspace_mut(|ws| {
+            let was_synced = ws.draft_edit_revision(&key) == synced_rev;
+            ws.draft_model_mut(key.clone()).selected_thinking_level = Some(level.clone());
+            was_synced.then(|| ws.draft_edit_revision(&key))
+        });
+        if key == self.draft_key
+            && let Some(rev) = updated_rev
+        {
+            self.last_synced_edit_rev = rev;
+        }
+        if let DraftKey::Session(sid) = key {
+            self.enqueue_session_thinking_sync(sid, level, cx);
+        }
+    }
+
+    fn enqueue_session_thinking_sync(
+        &mut self,
+        sid: String,
+        level: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.thinking_sync_seq = self.thinking_sync_seq.wrapping_add(1);
+        let seq = self.thinking_sync_seq;
+        self.latest_thinking_sync.insert(sid.clone(), seq);
+        let client = self.client.clone();
+        let sync_fut = client.begin_set_session_thinking_level(sid.clone(), level.clone());
+        cx.spawn(async move |weak, cx| {
+            let res = sync_fut.await;
+            let should_refresh = weak
+                .update(cx, |this, cx| {
+                    let is_latest = this.latest_thinking_sync.get(&sid) == Some(&seq);
+                    match res {
+                        Ok(val) => {
+                            let superseded = val
+                                .get("superseded")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            if superseded || !is_latest {
+                                return false;
+                            }
+                            this.latest_thinking_sync.remove(&sid);
+                            if let Some(actual) =
+                                val.get("level").and_then(serde_json::Value::as_str)
+                                && actual != level
+                            {
+                                let key = DraftKey::Session(sid.clone());
+                                let synced_rev = this.last_synced_edit_rev;
+                                let updated_rev = this.client.with_workspace_mut(|ws| {
+                                    let was_synced = ws.draft_edit_revision(&key) == synced_rev;
+                                    ws.draft_model_mut(key.clone()).selected_thinking_level =
+                                        Some(actual.to_owned());
+                                    was_synced.then(|| ws.draft_edit_revision(&key))
+                                });
+                                if key == this.draft_key
+                                    && let Some(rev) = updated_rev
+                                {
+                                    this.last_synced_edit_rev = rev;
+                                }
+                                cx.notify();
+                            }
+                            this.client
+                                .with_workspace(|ws| ws.active_session_id() == Some(sid.as_str()))
+                        }
+                        Err(e) => {
+                            if is_latest {
+                                this.latest_thinking_sync.remove(&sid);
+                                let key = DraftKey::Session(sid.clone());
+                                let synced_rev = this.last_synced_edit_rev;
+                                let updated_rev = this.client.with_workspace_mut(|ws| {
+                                    let matches_failed = ws.draft(&key).is_some_and(|d| {
+                                        d.selected_thinking_level.as_deref() == Some(level.as_str())
+                                    });
+                                    if !matches_failed {
+                                        return None;
+                                    }
+                                    let was_synced = ws.draft_edit_revision(&key) == synced_rev;
+                                    ws.draft_model_mut(key.clone()).selected_thinking_level = None;
+                                    was_synced.then(|| ws.draft_edit_revision(&key))
+                                });
+                                if key == this.draft_key
+                                    && let Some(rev) = updated_rev
+                                {
+                                    this.last_synced_edit_rev = rev;
+                                }
+                                cx.emit(ComposerHostEvent::ErrorMessage(e.to_string()));
+                                cx.notify();
+                            }
+                            false
+                        }
+                    }
+                })
+                .unwrap_or(false);
+            if should_refresh {
+                let _ = client.refresh_models(Some(sid)).await;
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            }
+        })
+        .detach();
+    }
+
     pub fn cycle_thinking_level(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.picker_open
             || self.context_popover_open
             || self.completion.is_some()
-            || self.model_change_pending
             || !self.textarea.read(cx).focus_handle(cx).is_focused(window)
         {
             return false;
+        }
+        if self.model_change_pending {
+            return true;
         }
         let marked = self
             .textarea
@@ -993,35 +1117,7 @@ impl ComposerView {
             .map_or(0, |i| (i + 1) % levels.len());
         let next_level = levels[next_idx].clone();
         let key = self.draft_key.clone();
-        match key {
-            DraftKey::NewSession => self.client.with_workspace_mut(|ws| {
-                ws.draft_model_mut(key).selected_thinking_level = Some(next_level);
-            }),
-            DraftKey::Session(ref sid) => {
-                let sid = sid.clone();
-                let client = self.client.clone();
-                self.model_change_pending = true;
-                cx.spawn(async move |weak, cx| {
-                    let res = client
-                        .set_session_thinking_level(sid.clone(), next_level.clone())
-                        .await;
-                    if res.is_ok() {
-                        let _ = client.refresh_models(Some(sid)).await;
-                    }
-                    let _ = weak.update(cx, |this, cx| {
-                        this.model_change_pending = false;
-                        match res {
-                            Ok(_) => this.client.with_workspace_mut(|ws| {
-                                ws.draft_mut(key).selected_thinking_level = Some(next_level);
-                            }),
-                            Err(e) => cx.emit(ComposerHostEvent::ErrorMessage(e.to_string())),
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
-            }
-        }
+        self.apply_thinking_level_selection(key, next_level, cx);
         cx.notify();
         true
     }
@@ -1034,35 +1130,7 @@ impl ComposerView {
             return;
         }
         let key = self.draft_key.clone();
-        match key {
-            DraftKey::NewSession => self.client.with_workspace_mut(|ws| {
-                ws.draft_model_mut(key).selected_thinking_level = Some(level);
-            }),
-            DraftKey::Session(ref sid) => {
-                let sid = sid.clone();
-                let client = self.client.clone();
-                self.model_change_pending = true;
-                cx.spawn(async move |weak, cx| {
-                    let res = client
-                        .set_session_thinking_level(sid.clone(), level.clone())
-                        .await;
-                    if res.is_ok() {
-                        let _ = client.refresh_models(Some(sid)).await;
-                    }
-                    let _ = weak.update(cx, |this, cx| {
-                        this.model_change_pending = false;
-                        match res {
-                            Ok(_) => this.client.with_workspace_mut(|ws| {
-                                ws.draft_mut(key).selected_thinking_level = Some(level);
-                            }),
-                            Err(e) => cx.emit(ComposerHostEvent::ErrorMessage(e.to_string())),
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
-            }
-        }
+        self.apply_thinking_level_selection(key, level, cx);
         self.set_picker_page(ModelPickerPage::Main);
         self.picker_hi_idx = 1;
         self.model_btn_focus.focus(window, cx);

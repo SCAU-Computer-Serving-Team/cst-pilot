@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use cst_client::ClientHandle;
-use gpui::{KeyDownEvent, MouseMoveEvent};
+use gpui::{KeyDownEvent, MouseMoveEvent, ScrollHandle};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{ElementExt as _, FocusTrapElement as _};
 use gpui_kit::component::Icon;
@@ -15,6 +15,7 @@ use crate::accessibility::A11yElementExt as _;
 use crate::auth::login_view::LoginMethodTab;
 use crate::background::{FrostedGlassSpec, render_frosted_scrim, render_frosted_surface};
 use crate::theme::kbd_focus::{KbdTone, use_dialog_action_nav};
+use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
     DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, motion, radius,
     render_subpage_header_xwjof, scale, space,
@@ -46,6 +47,8 @@ pub struct AccountView {
     _revision_task: gpui::Task<()>,
     quota_task: Option<gpui::Task<()>>,
     profile_error: Option<SharedString>,
+    body_scroll: ScrollHandle,
+    body_smooth_scroll: SmoothWheelController,
 }
 
 impl EventEmitter<AccountViewEvent> for AccountView {}
@@ -85,6 +88,8 @@ impl AccountView {
             _revision_task: revision_task,
             quota_task: None,
             profile_error: None,
+            body_scroll: ScrollHandle::new(),
+            body_smooth_scroll: SmoothWheelController::new(),
         }
     }
 
@@ -688,13 +693,17 @@ impl Render for AccountView {
                 window,
                 cx,
             ))
-            .child(
+            .child(smooth_wheel_scroll(
+                &self.body_scroll,
+                &self.body_smooth_scroll,
+                cx.reduce_motion(),
                 div()
                     .id("account-scroll-body")
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .overflow_y_scroll()
+                    .track_scroll(&self.body_scroll)
                     .px(layout::SUBPAGE_HORIZONTAL_INSET)
                     .py(space::GROUP)
                     .flex()
@@ -829,7 +838,7 @@ impl Render for AccountView {
                                     ),
                             ),
                     ),
-            )
+            ))
             .children(confirm_modal_opt)
     }
 }
