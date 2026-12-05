@@ -25,17 +25,29 @@ export function PreviewableImage({
 	const [opened, setOpened] = useState(false);
 	const shell = useWorkspaceShell();
 	const appActiveRef = useRef(Boolean(shell?.appActive));
+	const focusFrame = useRef(0);
 	appActiveRef.current = Boolean(shell?.appActive);
-	const close = useCallback(() => {
-		setOpened(false);
-		if (!appActiveRef.current) {
-			requestAnimationFrame(() => {
-				if (trigger.current?.isConnected && !trigger.current.closest("[inert]")) {
-					trigger.current.focus({ preventScroll: true });
-				}
-			});
+	useEffect(() => () => cancelAnimationFrame(focusFrame.current), []);
+	const restoreFocus = useCallback(() => {
+		if (appActiveRef.current) return;
+		cancelAnimationFrame(focusFrame.current);
+		if (trigger.current?.isConnected && !trigger.current.closest("[inert]")) {
+			trigger.current.focus({ preventScroll: true });
+			return;
 		}
+		focusFrame.current = requestAnimationFrame(() => {
+			if (!appActiveRef.current && trigger.current?.isConnected && !trigger.current.closest("[inert]")) {
+				trigger.current.focus({ preventScroll: true });
+			}
+		});
 	}, []);
+	const close = useCallback(
+		(alreadyFocused = false) => {
+			setOpened(false);
+			if (!alreadyFocused) restoreFocus();
+		},
+		[restoreFocus],
+	);
 	return (
 		<>
 			<button
@@ -51,19 +63,36 @@ export function PreviewableImage({
 			</button>
 			{opened &&
 				image.current &&
-				createPortal(<ImagePreview image={image.current} onClose={close} />, document.body)}
+				createPortal(
+					<ImagePreview image={image.current} onBeginClose={restoreFocus} onClose={close} />,
+					document.body,
+				)}
 		</>
 	);
 }
 
-function ImagePreview({ image, onClose }: { image: HTMLImageElement; onClose: () => void }) {
+function ImagePreview({
+	image,
+	onBeginClose,
+	onClose,
+}: {
+	image: HTMLImageElement;
+	onBeginClose: () => void;
+	onClose: (alreadyFocused?: boolean) => void;
+}) {
 	const dialog = useRef<HTMLDialogElement>(null);
 	const zoom = useRef<HTMLButtonElement>(null);
 	const scrim = useRef<HTMLDivElement>(null);
 	const closeBtn = useRef<HTMLButtonElement>(null);
 	const requestClose = useRef<(immediate?: boolean) => void>(() => {});
+	const onBeginCloseRef = useRef(onBeginClose);
+	const onCloseRef = useRef(onClose);
+	const exitingLayerRef = useRef(false);
+	const closedRef = useRef(false);
 	const suppressClick = useRef(false);
 	const shell = useWorkspaceShell();
+	onBeginCloseRef.current = onBeginClose;
+	onCloseRef.current = onClose;
 	useDialogFocusTrap(dialog);
 	useEffect(() => {
 		if (shell?.appActive) requestClose.current(true);
@@ -119,30 +148,52 @@ function ImagePreview({ image, onClose }: { image: HTMLImageElement; onClose: ()
 			);
 		}
 		image.style.visibility = "hidden";
+		closedRef.current = false;
+		let focusRestored = false;
+		const finishExit = () => {
+			if (closedRef.current) return;
+			closedRef.current = true;
+			exitingLayerRef.current = false;
+			modal.removeAttribute("data-exiting");
+			modal.inert = false;
+			if (modal.open) modal.close();
+			onCloseRef.current(focusRestored);
+		};
 		const close = (immediate = false) => {
 			if (closing && !immediate) return;
 			closing = true;
 			const current = getComputedStyle(content).transform;
 			const opacity = getComputedStyle(background).opacity;
-			const closeOpacity = getComputedStyle(closeControl).opacity;
+			const closeStyle = getComputedStyle(closeControl);
+			const closeOpacity = closeStyle.opacity;
+			const closeTransform = closeStyle.transform;
 			cancelAnimations();
 			clearInline();
+			document.documentElement.style.overflow = overflow;
 			if (immediate || motion.matches) {
-				if (modal.open) modal.close();
+				finishExit();
 				return;
 			}
 			// 必须在清掉拖拽位移后重测目标回到源图的变换，避免原位置叠加旧 transform。
 			const targetTransform = transform();
+			// 首帧释放原生模态顶层并立即归焦（DESIGN.md），退场动画在无交互视觉层完成。
+			exitingLayerRef.current = true;
+			if (modal.open) modal.close();
+			modal.setAttribute("data-exiting", "true");
+			modal.inert = true;
+			modal.show();
+			focusRestored = true;
+			onBeginCloseRef.current();
 			animation = content.animate([{ transform: current }, { transform: targetTransform }], options("--fast", 150));
 			fade = background.animate([{ opacity }, { opacity: 0 }], options("--fast", 150));
 			closeFade = closeControl.animate(
 				[
-					{ opacity: closeOpacity, transform: "scale(1)" },
+					{ opacity: closeOpacity, transform: closeTransform },
 					{ opacity: 0, transform: "scale(0.92)" },
 				],
 				options("--fast", 150),
 			);
-			void animation.finished.then(() => modal.close()).catch(() => {});
+			void animation.finished.then(finishExit, () => {});
 		};
 		requestClose.current = close;
 
@@ -151,13 +202,15 @@ function ImagePreview({ image, onClose }: { image: HTMLImageElement; onClose: ()
 		let startX = 0;
 		let startY = 0;
 		let dragging = false;
-		let lastDx = 0;
 		let lastDy = 0;
+		let startTransform = new DOMMatrixReadOnly();
+		let startOpacity = 1;
+		let startCloseOpacity = 1;
 		let samples: Array<{ y: number; t: number }> = [];
 
 		const computeVelocityY = (now: number) => {
 			const cutoff = now - 90;
-			while (samples.length > 2 && samples[0]!.t < cutoff) samples.shift();
+			while (samples.length && samples[0]!.t < cutoff) samples.shift();
 			if (samples.length < 2) return 0;
 			const first = samples[0]!;
 			const last = samples[samples.length - 1]!;
@@ -168,12 +221,11 @@ function ImagePreview({ image, onClose }: { image: HTMLImageElement; onClose: ()
 		const onPointerDown = (event: PointerEvent) => {
 			if (closing || pointerId !== null) return;
 			if (event.pointerType === "mouse" && event.button !== 0) return;
-			cancelAnimations();
+			suppressClick.current = false;
 			pointerId = event.pointerId;
 			startX = event.clientX;
 			startY = event.clientY;
 			dragging = false;
-			lastDx = 0;
 			lastDy = 0;
 			samples = [{ y: event.clientY, t: event.timeStamp }];
 		};
@@ -183,6 +235,11 @@ function ImagePreview({ image, onClose }: { image: HTMLImageElement; onClose: ()
 			const dy = event.clientY - startY;
 			if (!dragging) {
 				if (Math.hypot(dx, dy) < 8) return;
+				const transform = getComputedStyle(content).transform;
+				startTransform = transform === "none" ? new DOMMatrixReadOnly() : new DOMMatrixReadOnly(transform);
+				startOpacity = Number(getComputedStyle(background).opacity);
+				startCloseOpacity = Number(getComputedStyle(closeControl).opacity);
+				cancelAnimations();
 				dragging = true;
 				suppressClick.current = true;
 				try {
@@ -191,14 +248,13 @@ function ImagePreview({ image, onClose }: { image: HTMLImageElement; onClose: ()
 					/* 合成事件不支持捕获时静默降级 */
 				}
 			}
-			lastDx = dx * 0.25;
 			lastDy = dy;
 			const absY = Math.abs(dy);
 			const dragScale = Math.max(0.84, 1 - absY / 1400);
 			const dragOpacity = Math.max(0.15, 1 - absY / 420);
-			content.style.transform = `translate3d(${lastDx}px, ${lastDy}px, 0) scale(${dragScale})`;
-			background.style.opacity = String(dragOpacity);
-			closeControl.style.opacity = String(Math.max(0, 1 - absY / 160));
+			content.style.transform = `translate3d(${startTransform.m41 + dx * 0.25}px, ${startTransform.m42 + dy}px, 0) scale(${startTransform.m11 * dragScale}, ${startTransform.m22 * dragScale})`;
+			background.style.opacity = String(startOpacity * dragOpacity);
+			closeControl.style.opacity = String(startCloseOpacity * Math.max(0, 1 - absY / 160));
 			samples.push({ y: event.clientY, t: event.timeStamp });
 			if (samples.length > 8) samples.shift();
 		};
@@ -214,9 +270,6 @@ function ImagePreview({ image, onClose }: { image: HTMLImageElement; onClose: ()
 				/* 忽略释放失败 */
 			}
 			if (!wasDragging) return;
-			window.setTimeout(() => {
-				suppressClick.current = false;
-			}, 0);
 			const vy = cancelled ? 0 : computeVelocityY(event.timeStamp);
 			const projected = dy + projectMomentum(vy, 0.99);
 			if (!cancelled && (Math.abs(dy) >= 96 || Math.abs(vy) >= 520 || Math.abs(projected) >= 180)) {
@@ -237,17 +290,21 @@ function ImagePreview({ image, onClose }: { image: HTMLImageElement; onClose: ()
 		};
 		const onPointerUp = (event: PointerEvent) => finishDrag(event, false);
 		const onPointerCancel = (event: PointerEvent) => finishDrag(event, true);
+		const onLostCapture = (event: PointerEvent) => {
+			if (event.target === content) finishDrag(event, true);
+		};
 
 		content.addEventListener("pointerdown", onPointerDown);
 		content.addEventListener("pointermove", onPointerMove);
-		content.addEventListener("pointerup", onPointerUp);
-		content.addEventListener("pointercancel", onPointerCancel);
+		content.addEventListener("lostpointercapture", onLostCapture);
+		window.addEventListener("pointerup", onPointerUp);
+		window.addEventListener("pointercancel", onPointerCancel);
 
 		const reduceMotion = () => {
 			if (!motion.matches) return;
 			cancelAnimations();
-			clearInline();
-			if (closing && modal.open) modal.close();
+			if (!dragging) clearInline();
+			if (closing) finishExit();
 		};
 		// 仅水平宽度变化时收回预览，避免移动端地址栏显隐引发高度抖动误关。
 		const onResize = () => {
@@ -258,10 +315,15 @@ function ImagePreview({ image, onClose }: { image: HTMLImageElement; onClose: ()
 		return () => {
 			cancelAnimations();
 			clearInline();
+			exitingLayerRef.current = false;
+			modal.removeAttribute("data-exiting");
+			modal.inert = false;
 			content.removeEventListener("pointerdown", onPointerDown);
 			content.removeEventListener("pointermove", onPointerMove);
-			content.removeEventListener("pointerup", onPointerUp);
-			content.removeEventListener("pointercancel", onPointerCancel);
+			content.removeEventListener("lostpointercapture", onLostCapture);
+			window.removeEventListener("pointerup", onPointerUp);
+			window.removeEventListener("pointercancel", onPointerCancel);
+			if (pointerId !== null && content.hasPointerCapture(pointerId)) content.releasePointerCapture(pointerId);
 			window.removeEventListener("resize", onResize);
 			motion.removeEventListener("change", reduceMotion);
 			image.style.visibility = visibility;
@@ -275,7 +337,12 @@ function ImagePreview({ image, onClose }: { image: HTMLImageElement; onClose: ()
 			ref={dialog}
 			className="image-preview"
 			aria-label="图片预览"
-			onClose={onClose}
+			onClose={() => {
+				if (!exitingLayerRef.current && !closedRef.current) {
+					closedRef.current = true;
+					onClose(false);
+				}
+			}}
 			onCancel={(event) => {
 				event.preventDefault();
 				requestClose.current(false);
@@ -300,8 +367,8 @@ function ImagePreview({ image, onClose }: { image: HTMLImageElement; onClose: ()
 				type="button"
 				className="image-preview-zoom"
 				aria-label="收起图片"
-				onClick={() => {
-					if (suppressClick.current) {
+				onClick={(event) => {
+					if (event.detail > 0 && suppressClick.current) {
 						suppressClick.current = false;
 						return;
 					}

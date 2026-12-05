@@ -81,9 +81,8 @@ export function CredentialDialog({
 					onClick={() => {
 						const result = onConfirm();
 						if (result && typeof result.then === "function") {
-							void result.finally(() => {
-								requestClose(onClose ?? onCancel);
-							});
+							const close = () => requestClose(onClose ?? onCancel);
+							void result.then(close, close);
 						}
 					}}
 				>

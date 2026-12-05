@@ -1125,7 +1125,7 @@ impl Render for PreferencesTabView {
                 let list_h = px((row_count as f32 * 34.0).min(280.0));
                 let current_def_pair =
                     effective_default.map(|d| (d.provider.clone(), d.id.clone()));
-                uniform_list(
+                let list = uniform_list(
                     if default_open {
                         "pref-default-model-scroll"
                     } else {
@@ -1219,8 +1219,12 @@ impl Render for PreferencesTabView {
                 )
                 .track_scroll(&self.default_picker_scroll)
                 .w_full()
-                .h(list_h)
-                .into_any_element()
+                .h(list_h);
+                if default_open {
+                    list.into_any_element()
+                } else {
+                    list.overflow_hidden().into_any_element()
+                }
             };
             let mut pop_card = div()
                 .id(if default_open {
@@ -1532,7 +1536,7 @@ impl Render for PreferencesTabView {
             items = if filter_open {
                 items.track_scroll(&self.picker_scroll).overflow_y_scroll()
             } else {
-                items.overflow_hidden()
+                items.track_scroll(&self.picker_scroll).overflow_hidden()
             };
             items = items.child(if filter_open {
                 all_row

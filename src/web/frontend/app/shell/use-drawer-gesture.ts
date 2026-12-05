@@ -1,4 +1,4 @@
-import { type RefObject, useEffect } from "react";
+import { type RefObject, useLayoutEffect } from "react";
 import { readDurationMs, readEasing } from "./motion-tokens";
 
 const DRAG_INTENT_PX = 8;
@@ -34,7 +34,7 @@ export function useDrawerGesture({
 	backdropRef: RefObject<HTMLDivElement | null>;
 	onDismiss: () => void;
 }) {
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (!active) return;
 		const drawer = drawerRef.current;
 		if (!drawer) return;
@@ -48,6 +48,9 @@ export function useDrawerGesture({
 		let currentDx = 0;
 		let samples: Array<{ x: number; t: number }> = [];
 		let activeAnims: Animation[] = [];
+		let originDx = 0;
+		let suppressClick = false;
+		const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 		const cancelAnims = () => {
 			for (const anim of activeAnims) anim.cancel();
@@ -66,7 +69,7 @@ export function useDrawerGesture({
 
 		const computeVelocity = (now: number): number => {
 			const cutoff = now - VELOCITY_WINDOW_MS;
-			while (samples.length > 2 && samples[0]!.t < cutoff) samples.shift();
+			while (samples.length && samples[0]!.t < cutoff) samples.shift();
 			if (samples.length < 2) return 0;
 			const first = samples[0]!;
 			const last = samples[samples.length - 1]!;
@@ -78,9 +81,9 @@ export function useDrawerGesture({
 		const onPointerDown = (event: PointerEvent) => {
 			if (pointerId !== null) return;
 			if (event.pointerType === "mouse" && event.button !== 0) return;
+			suppressClick = false;
 			const target = event.target as HTMLElement | null;
 			if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
-			cancelAnims();
 			pointerId = event.pointerId;
 			startX = event.clientX;
 			startY = event.clientY;
@@ -104,7 +107,11 @@ export function useDrawerGesture({
 					pointerId = null;
 					return;
 				}
+				const transform = getComputedStyle(drawer).transform;
+				originDx = transform === "none" ? 0 : new DOMMatrixReadOnly(transform).m41;
+				cancelAnims();
 				dragging = true;
+				suppressClick = true;
 				drawer.style.transition = "none";
 				if (backdropRef.current) backdropRef.current.style.transition = "none";
 				try {
@@ -113,7 +120,10 @@ export function useDrawerGesture({
 					/* 合成事件不支持捕获时静默降级 */
 				}
 			}
-			const dx = rawDx <= 0 ? Math.max(-width, rawDx) : rubberband(rawDx, width, 0.25);
+			const proposed = rawDx + originDx;
+			const anchor = Math.max(0, originDx);
+			const dx =
+				proposed <= anchor ? Math.max(-width, proposed) : anchor + rubberband(proposed - anchor, width, 0.25);
 			currentDx = dx;
 			drawer.style.transform = `translate3d(${dx}px, 0, 0)`;
 			const backdrop = backdropRef.current;
@@ -139,7 +149,6 @@ export function useDrawerGesture({
 			}
 			if (!wasDragging) return;
 
-			const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 			const velocity = cancelled ? 0 : computeVelocity(event.timeStamp);
 			const projected = dx + projectMomentum(velocity, 0.992);
 			const shouldDismiss =
@@ -151,68 +160,63 @@ export function useDrawerGesture({
 			const backdrop = backdropRef.current;
 			const currentOpacity = backdrop ? Number.parseFloat(backdrop.style.opacity || "1") : 1;
 
-			if (reduced || typeof drawer.animate !== "function") {
-				clearInline();
-				if (shouldDismiss) onDismiss();
+			if (shouldDismiss) {
+				// Keep the dragged pose until the closed state commits. Cleanup hands it to the CSS exit transition.
+				void getComputedStyle(drawer).transform;
+				onDismiss();
 				return;
 			}
+			clearInline();
+			if (motion.matches || typeof drawer.animate !== "function") return;
 
+			const duration = readDurationMs(drawer, "--normal", 240);
 			const easing = readEasing(drawer);
-			if (shouldDismiss) {
-				const duration = readDurationMs(drawer, "--fast", 150);
-				const dAnim = drawer.animate(
-					[{ transform: `translate3d(${dx}px, 0, 0)` }, { transform: "translate3d(-100%, 0, 0)" }],
-					{ duration, easing, fill: "forwards" },
-				);
-				activeAnims.push(dAnim);
-				if (backdrop) {
-					const bAnim = backdrop.animate([{ opacity: currentOpacity }, { opacity: 0 }], {
-						duration,
-						easing,
-						fill: "forwards",
-					});
-					activeAnims.push(bAnim);
-				}
-				void dAnim.finished.then(
-					() => {
-						clearInline();
-						cancelAnims();
-						onDismiss();
-					},
-					() => clearInline(),
-				);
-			} else {
-				const duration = readDurationMs(drawer, "--normal", 240);
-				const dAnim = drawer.animate(
-					[{ transform: `translate3d(${dx}px, 0, 0)` }, { transform: "translate3d(0, 0, 0)" }],
-					{ duration, easing },
-				);
-				activeAnims.push(dAnim);
-				if (backdrop) {
-					const bAnim = backdrop.animate([{ opacity: currentOpacity }, { opacity: 1 }], { duration, easing });
-					activeAnims.push(bAnim);
-				}
-				void dAnim.finished.finally(() => {
-					clearInline();
-					activeAnims = [];
-				});
-			}
+			const dAnim = drawer.animate(
+				[{ transform: `translate3d(${dx}px, 0, 0)` }, { transform: "translate3d(0, 0, 0)" }],
+				{ duration, easing },
+			);
+			const batch = [dAnim];
+			if (backdrop)
+				batch.push(backdrop.animate([{ opacity: currentOpacity }, { opacity: 1 }], { duration, easing }));
+			activeAnims = batch;
+			void Promise.allSettled(batch.map((anim) => anim.finished)).then(() => {
+				if (activeAnims === batch) activeAnims = [];
+			});
 		};
 
 		const onPointerUp = (event: PointerEvent) => finishDrag(event, false);
 		const onPointerCancel = (event: PointerEvent) => finishDrag(event, true);
+		const onLostCapture = (event: PointerEvent) => {
+			if (event.target === drawer) finishDrag(event, true);
+		};
+		const onClick = (event: MouseEvent) => {
+			if (!suppressClick || event.detail === 0) return;
+			suppressClick = false;
+			event.preventDefault();
+			event.stopPropagation();
+		};
+		const onMotionChange = () => {
+			if (motion.matches) cancelAnims();
+		};
 
 		drawer.addEventListener("pointerdown", onPointerDown);
 		drawer.addEventListener("pointermove", onPointerMove);
-		drawer.addEventListener("pointerup", onPointerUp);
-		drawer.addEventListener("pointercancel", onPointerCancel);
+		drawer.addEventListener("lostpointercapture", onLostCapture);
+		drawer.addEventListener("click", onClick, true);
+		window.addEventListener("pointerup", onPointerUp);
+		window.addEventListener("pointercancel", onPointerCancel);
+		motion.addEventListener("change", onMotionChange);
 		return () => {
 			cancelAnims();
 			clearInline();
 			drawer.removeEventListener("pointerdown", onPointerDown);
 			drawer.removeEventListener("pointermove", onPointerMove);
-			drawer.removeEventListener("pointerup", onPointerUp);
-			drawer.removeEventListener("pointercancel", onPointerCancel);
+			drawer.removeEventListener("lostpointercapture", onLostCapture);
+			drawer.removeEventListener("click", onClick, true);
+			window.removeEventListener("pointerup", onPointerUp);
+			window.removeEventListener("pointercancel", onPointerCancel);
+			motion.removeEventListener("change", onMotionChange);
+			if (pointerId !== null && drawer.hasPointerCapture(pointerId)) drawer.releasePointerCapture(pointerId);
 		};
 	}, [active, drawerRef, backdropRef, onDismiss]);
 }

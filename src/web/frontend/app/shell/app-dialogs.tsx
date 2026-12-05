@@ -95,7 +95,9 @@ function spawnInertDialogExitGhost(modal: HTMLDialogElement): void {
 		],
 		{ duration, easing, fill: "forwards" },
 	);
-	const backdropAnim = backdrop.animate([{ opacity: startOpacity }, { opacity: 0 }], {
+	const rawBackdropOpacity = Number.parseFloat(getComputedStyle(modal, "::backdrop").opacity);
+	const backdropOpacity = Number.isFinite(rawBackdropOpacity) ? rawBackdropOpacity : startOpacity;
+	const backdropAnim = backdrop.animate([{ opacity: backdropOpacity }, { opacity: 0 }], {
 		duration,
 		easing,
 		fill: "forwards",

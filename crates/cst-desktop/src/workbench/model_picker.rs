@@ -1251,7 +1251,7 @@ pub fn render_model_picker_popover(
             if interactive {
                 scroll = scroll.track_scroll(scroll_handle).overflow_y_scroll();
             } else {
-                scroll = scroll.overflow_hidden();
+                scroll = scroll.track_scroll(scroll_handle).overflow_hidden();
             }
 
             if scoped_models.is_empty() {
@@ -1384,7 +1384,7 @@ pub fn render_model_picker_popover(
                     .track_scroll(thinking_scroll_handle)
                     .overflow_y_scroll();
             } else {
-                list = list.overflow_hidden();
+                list = list.track_scroll(thinking_scroll_handle).overflow_hidden();
             }
 
             for (idx, lv) in levels.iter().enumerate() {

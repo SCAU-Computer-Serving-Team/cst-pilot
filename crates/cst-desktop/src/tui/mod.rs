@@ -675,10 +675,13 @@ impl TuiView {
                         .max(1.0);
                     let cur_visual = cache.engine.scroll_visual_pos_rows();
                     let max_visual = cache.engine.conv_max_visual_top_rows();
-                    if let Some(next) = cache
-                        .smooth_scroll
-                        .animate_to_rows(cur_visual, max_visual, max_visual, ch)
-                    {
+                    if let Some(next) = cache.smooth_scroll.animate_to_rows(
+                        cx.background_executor().now(),
+                        cur_visual,
+                        max_visual,
+                        max_visual,
+                        ch,
+                    ) {
                         cache.engine.set_scroll_visual_pos_rows(next);
                         window.request_animation_frame();
                     } else {
@@ -826,6 +829,7 @@ impl TuiView {
                     let max_visual = cache.engine.conv_max_visual_top_rows();
                     let viewport_rows = cache.engine.conv_viewport_rows();
                     let next = cache.smooth_scroll.on_wheel_lines(
+                        cx.background_executor().now(),
                         delta_rows,
                         cur_visual,
                         max_visual,
@@ -2395,14 +2399,15 @@ impl Render for TuiView {
         if let Some(ref data) = bitlocker_modal {
             self.last_bitlocker_modal = Some(data.clone());
         }
-        let bl_p = motion::surface_presence(
+        let bl_p = motion::surface_presence_with_motion(
             "tui-bitlocker-modal-presence",
             bitlocker_open,
             motion::MODAL_OPEN,
+            !animations_frozen,
             window,
             cx,
         );
-        let show_bitlocker = bitlocker_open || bl_p > 0.005;
+        let show_bitlocker = bitlocker_open || (tree_modal.is_none() && bl_p > 0.005);
         if !show_bitlocker {
             self.last_bitlocker_modal = None;
         }
@@ -2411,14 +2416,15 @@ impl Render for TuiView {
         if let Some(ref data) = tree_modal {
             self.last_tree_modal = Some(data.clone());
         }
-        let tree_p = motion::surface_presence(
+        let tree_p = motion::surface_presence_with_motion(
             "tui-tree-modal-presence",
             tree_open,
             motion::MODAL_OPEN,
+            !animations_frozen,
             window,
             cx,
         );
-        let show_tree = !show_bitlocker && (tree_open || tree_p > 0.005);
+        let show_tree = !bitlocker_open && (tree_open || (!show_bitlocker && tree_p > 0.005));
         if !tree_open && tree_p <= 0.005 {
             self.last_tree_modal = None;
         }

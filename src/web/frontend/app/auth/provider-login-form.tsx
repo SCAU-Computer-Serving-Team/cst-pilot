@@ -94,24 +94,28 @@ export function ProviderLoginForm({
 	const switchRef = useRef<HTMLElement>(null);
 	const switchTabRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 	const [switchPill, setSwitchPill] = useState<{ left: number; width: number; instant: boolean } | null>(null);
-	const switchMountedRef = useRef(false);
+	const switchMode = useRef(mode);
 	const prevStepRef = useRef<LoginStep>(step);
 	const destination = returnPath(params.get("returnTo") ?? (standalone ? "/settings#accounts" : null));
 	const exited = useRef(false);
-	useLayoutEffect(() => {
-		if (!standalone) return;
-		const btn = switchTabRefs.current.get(mode);
+	const measureSwitch = useCallback((instant: boolean) => {
+		const btn = switchTabRefs.current.get(switchMode.current);
 		if (!btn || btn.offsetWidth <= 0) return;
 		const left = btn.offsetLeft;
 		const width = btn.offsetWidth;
-		const instant = !switchMountedRef.current;
-		switchMountedRef.current = true;
-		setSwitchPill((prev) =>
-			prev && prev.left === left && prev.width === width && prev.instant === instant
-				? prev
-				: { left, width, instant },
-		);
-	}, [standalone, mode]);
+		setSwitchPill((prev) => (prev?.left === left && prev.width === width ? prev : { left, width, instant }));
+	}, []);
+	useLayoutEffect(() => {
+		switchMode.current = mode;
+		if (standalone) measureSwitch(false);
+	}, [standalone, mode, measureSwitch]);
+	useEffect(() => {
+		const group = switchRef.current;
+		if (!group || typeof ResizeObserver !== "function") return;
+		const observer = new ResizeObserver(() => measureSwitch(true));
+		observer.observe(group);
+		return () => observer.disconnect();
+	}, [measureSwitch]);
 	useEffect(() => {
 		exited.current = false;
 		return () => {
@@ -121,13 +125,14 @@ export function ProviderLoginForm({
 	useEffect(() => {
 		if (prevStepRef.current === step) return;
 		prevStepRef.current = step;
-		requestAnimationFrame(() => {
+		const frame = requestAnimationFrame(() => {
 			const container = stackRef.current;
 			if (!container) return;
 			const target =
 				container.querySelector<HTMLElement>("input:not([disabled]), button:not([disabled])") ?? container;
 			target.focus({ preventScroll: true });
 		});
+		return () => cancelAnimationFrame(frame);
 	}, [step]);
 	const close = useCallback(() => {
 		exited.current = true;

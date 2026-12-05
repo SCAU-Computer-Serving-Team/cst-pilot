@@ -116,6 +116,7 @@ export function Notification({
 function NotificationSurface({ notice, registry }: { notice: Notice; registry: Registry }) {
 	const { id, props, exiting } = notice;
 	const { children, className, label, kind, duration = 0, lifetimeKey = 0, onDismiss } = props;
+	const dismissible = Boolean(onDismiss);
 	const element = useRef<HTMLOutputElement>(null);
 	const [entered, setEntered] = useState(false);
 	const lifetime = useRef<NotificationLifetime | null>(null);
@@ -162,10 +163,12 @@ function NotificationSurface({ notice, registry }: { notice: Notice; registry: R
 	}, [duration, entered, exiting, lifetimeKey]);
 	useEffect(() => {
 		const node = element.current;
-		if (!node || exiting || !onDismiss) return;
+		if (!node || exiting || !dismissible) return;
 		let pointerId: number | null = null;
 		let startX = 0;
 		let startY = 0;
+		let startDy = 0;
+		let startOpacity = 1;
 		let dragging = false;
 		let currentDy = 0;
 		let samples: Array<{ y: number; t: number }> = [];
@@ -173,7 +176,7 @@ function NotificationSurface({ notice, registry }: { notice: Notice; registry: R
 
 		const computeVelocityY = (now: number) => {
 			const cutoff = now - 90;
-			while (samples.length > 2 && samples[0]!.t < cutoff) samples.shift();
+			while (samples.length && samples[0]!.t < cutoff) samples.shift();
 			if (samples.length < 2) return 0;
 			const first = samples[0]!;
 			const last = samples[samples.length - 1]!;
@@ -186,11 +189,11 @@ function NotificationSurface({ notice, registry }: { notice: Notice; registry: R
 			if (event.pointerType === "mouse" && event.button !== 0) return;
 			const target = event.target as HTMLElement | null;
 			if (target?.closest("button, a, input, textarea, select, summary, .notification-disclosure")) return;
-			rebound?.cancel();
-			rebound = undefined;
 			pointerId = event.pointerId;
 			startX = event.clientX;
 			startY = event.clientY;
+			startDy = 0;
+			startOpacity = 1;
 			dragging = false;
 			currentDy = 0;
 			samples = [{ y: event.clientY, t: event.timeStamp }];
@@ -205,6 +208,11 @@ function NotificationSurface({ notice, registry }: { notice: Notice; registry: R
 					pointerId = null;
 					return;
 				}
+				const computed = getComputedStyle(node);
+				startDy = computed.transform === "none" ? 0 : new DOMMatrixReadOnly(computed.transform).m42;
+				startOpacity = Number(computed.opacity) || 1;
+				rebound?.cancel();
+				rebound = undefined;
 				dragging = true;
 				lifetime.current?.pause("drag");
 				try {
@@ -213,10 +221,11 @@ function NotificationSurface({ notice, registry }: { notice: Notice; registry: R
 					/* 合成事件不支持捕获时静默降级 */
 				}
 			}
-			const offset = dy <= 0 ? dy : rubberband(dy, 72, 0.3);
+			const rawDy = startDy + dy;
+			const offset = rawDy <= 0 ? rawDy : rubberband(rawDy, 72, 0.3);
 			currentDy = offset;
 			node.style.transform = `translate3d(0, ${offset}px, 0)`;
-			node.style.opacity = String(Math.max(0.35, 1 - Math.max(0, -offset) / 140));
+			node.style.opacity = String(Math.max(0.35, Math.min(startOpacity, 1 - Math.max(0, -offset) / 140)));
 			samples.push({ y: event.clientY, t: event.timeStamp });
 			if (samples.length > 8) samples.shift();
 		};
@@ -257,21 +266,28 @@ function NotificationSurface({ notice, registry }: { notice: Notice; registry: R
 		};
 		const onPointerUp = (event: PointerEvent) => finishDrag(event, false);
 		const onPointerCancel = (event: PointerEvent) => finishDrag(event, true);
+		const onLostCapture = (event: PointerEvent) => {
+			if (event.target === node) finishDrag(event, true);
+		};
 
 		node.addEventListener("pointerdown", onPointerDown);
 		node.addEventListener("pointermove", onPointerMove);
-		node.addEventListener("pointerup", onPointerUp);
-		node.addEventListener("pointercancel", onPointerCancel);
+		node.addEventListener("lostpointercapture", onLostCapture);
+		window.addEventListener("pointerup", onPointerUp);
+		window.addEventListener("pointercancel", onPointerCancel);
 		return () => {
 			rebound?.cancel();
 			node.style.removeProperty("transform");
 			node.style.removeProperty("opacity");
 			node.removeEventListener("pointerdown", onPointerDown);
 			node.removeEventListener("pointermove", onPointerMove);
-			node.removeEventListener("pointerup", onPointerUp);
-			node.removeEventListener("pointercancel", onPointerCancel);
+			node.removeEventListener("lostpointercapture", onLostCapture);
+			window.removeEventListener("pointerup", onPointerUp);
+			window.removeEventListener("pointercancel", onPointerCancel);
+			if (pointerId !== null && node.hasPointerCapture(pointerId)) node.releasePointerCapture(pointerId);
+			lifetime.current?.resume("drag");
 		};
-	}, [exiting, onDismiss]);
+	}, [exiting, dismissible]);
 	return (
 		<output
 			id={id}

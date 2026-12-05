@@ -150,17 +150,6 @@ impl SmoothScrollPhysics {
         }
     }
 
-    pub fn on_wheel_delta(
-        &mut self,
-        delta: f64,
-        current_pos: f64,
-        max_pos: f64,
-        max_lead: f64,
-        eps: f64,
-    ) -> f64 {
-        self.on_wheel_delta_at(Instant::now(), delta, current_pos, max_pos, max_lead, eps)
-    }
-
     /// Advances the critically damped spring by one display vsync interval.
     /// Returns `Some((next_pos, request_another_frame))` when active.
     pub fn advance_frame_at(
@@ -207,10 +196,6 @@ impl SmoothScrollPhysics {
             self.velocity = next_v;
             Some((next, true))
         }
-    }
-
-    pub fn advance_frame(&mut self, max_pos: f64, eps: f64, vel_eps: f64) -> Option<(f64, bool)> {
-        self.advance_frame_at(Instant::now(), max_pos, eps, vel_eps)
     }
 
     /// Launches a critically damped spring directly toward `target_pos` (e.g. click "scroll to bottom")
@@ -320,15 +305,15 @@ impl SmoothWheelController {
         &self,
         handle: &H,
         target_top_px: f32,
-        reduce_motion: bool,
         window: &mut Window,
+        cx: &App,
     ) -> bool {
         let max_scroll = max_scroll_y(handle);
         let target = target_top_px.clamp(0.0, max_scroll);
         let cur_offset = handle.offset();
         let actual_top = (-f32::from(cur_offset.y)).clamp(0.0, max_scroll);
         let dist = target - actual_top;
-        if reduce_motion || max_scroll <= 0.5 || dist.abs() <= 1.0 {
+        if cx.reduce_motion() || max_scroll <= 0.5 || dist.abs() <= 1.0 {
             self.cancel();
             handle.set_offset(point(cur_offset.x, px(-target)));
             return false;
@@ -337,7 +322,7 @@ impl SmoothWheelController {
         st.last_line_h = f32::from(window.line_height()).max(24.0);
         st.last_delta_down_px = dist;
         if let Some(next) = st.physics.animate_to_at(
-            Instant::now(),
+            cx.background_executor().now(),
             f64::from(actual_top),
             f64::from(target),
             f64::from(max_scroll),
@@ -481,10 +466,12 @@ impl<H: ScrollbarHandle + Clone> Element for SmoothWheelScroll<H> {
                 } else {
                     let line_h = f64::from(st.last_line_h.max(24.0));
                     let vel_eps = (0.35 * line_h).max(4.0);
-                    if let Some((next, request_next)) =
-                        st.physics
-                            .advance_frame(f64::from(max_scroll), 0.35, vel_eps)
-                    {
+                    if let Some((next, request_next)) = st.physics.advance_frame_at(
+                        cx.background_executor().now(),
+                        f64::from(max_scroll),
+                        0.35,
+                        vel_eps,
+                    ) {
                         let next_f32 = next as f32;
                         let cur = self.handle.offset();
                         self.handle.set_offset(point(cur.x, px(-next_f32)));
@@ -581,7 +568,8 @@ impl<H: ScrollbarHandle + Clone> Element for SmoothWheelScroll<H> {
                             {
                                 st.physics.cancel();
                             }
-                            let next = st.physics.on_wheel_delta(
+                            let next = st.physics.on_wheel_delta_at(
+                                cx.background_executor().now(),
                                 f64::from(delta_down_px),
                                 f64::from(cur_top),
                                 f64::from(max_scroll),

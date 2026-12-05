@@ -9,6 +9,7 @@
 @property --fast { syntax: "<time>"; inherits: true; initial-value: 150ms; }
 @property --kbd-glide { syntax: "<time>"; inherits: true; initial-value: 180ms; }
 @property --normal { syntax: "<time>"; inherits: true; initial-value: 240ms; }
+@property --flip-move { syntax: "<time>"; inherits: true; initial-value: 250ms; }
 @property --slow { syntax: "<time>"; inherits: true; initial-value: 340ms; }
 @property --duration-press { syntax: "<time>"; inherits: true; initial-value: 120ms; }
 @property --duration-quick { syntax: "<time>"; inherits: true; initial-value: 150ms; }
@@ -68,6 +69,7 @@
   --fast: calc(150ms * var(--motion-scale));
   --kbd-glide: calc(180ms * var(--motion-scale));
   --normal: calc(240ms * var(--motion-scale));
+  --flip-move: calc(250ms * var(--motion-scale));
   --slow: calc(340ms * var(--motion-scale));
   --duration-press: calc(120ms * var(--motion-scale));
   --duration-quick: var(--fast);

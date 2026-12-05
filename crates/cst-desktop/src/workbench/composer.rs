@@ -2283,10 +2283,9 @@ impl ComposerView {
                     .flex()
                     .flex_col()
                     .gap(space::MICRO);
+                scroll = scroll.track_scroll(&self.completion_scroll);
                 scroll = if interactive {
-                    scroll
-                        .track_scroll(&self.completion_scroll)
-                        .overflow_y_scroll()
+                    scroll.overflow_y_scroll()
                 } else {
                     scroll.overflow_hidden()
                 };
@@ -2421,10 +2420,9 @@ impl ComposerView {
                     .flex()
                     .flex_col()
                     .gap(space::MICRO);
+                scroll = scroll.track_scroll(&self.completion_scroll);
                 scroll = if interactive {
-                    scroll
-                        .track_scroll(&self.completion_scroll)
-                        .overflow_y_scroll()
+                    scroll.overflow_y_scroll()
                 } else {
                     scroll.overflow_hidden()
                 };

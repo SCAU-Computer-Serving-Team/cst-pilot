@@ -839,7 +839,7 @@ impl MessageListView {
         }
         let animating = self
             .smooth_scroll
-            .animate_to_y(&self.scroll_handle, max_y, false, window);
+            .animate_to_y(&self.scroll_handle, max_y, window, cx);
         if !animating {
             self.scroll_to_bottom_and_follow(cx);
             return;

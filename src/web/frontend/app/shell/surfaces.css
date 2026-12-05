@@ -590,7 +590,8 @@ a.menu-row[target="_blank"] {
 @keyframes surface-spin {
   to { transform: rotate(360deg); }
 }
-:root[data-page-hidden="true"] :is(.icon-spin, .tool-status-icon--running, .special-tool-state--running, .t-shimmer::before, .login-qr-dot) {
+:root[data-page-hidden="true"] :is(.icon-spin, .tool-status-icon--running, .special-tool-state--running, .login-qr-dot),
+:root[data-page-hidden="true"] .t-shimmer::before {
   animation-play-state: paused !important;
 }
 

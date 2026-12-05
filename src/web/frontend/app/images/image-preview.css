@@ -3,6 +3,7 @@
 .image-open:focus-visible, .draft-image-open:focus-visible { outline: none; box-shadow: var(--focus-shadow); }
 .image-preview { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: var(--space-group); border: 0; background: transparent; color: var(--text-primary); overflow: hidden; cursor: zoom-out; touch-action: none; }
 .image-preview[open] { display: grid; place-items: center; }
+.image-preview[data-exiting="true"] { z-index: 60; pointer-events: none; }
 .image-preview::backdrop { background: transparent; }
 .image-preview-scrim { position: absolute; inset: 0; pointer-events: none; }
 .image-preview .image-preview-zoom { position: relative; display: block; width: auto; height: auto; min-width: 0; padding: 0; border: 0; border-radius: var(--radius-row); background: transparent; cursor: zoom-out; touch-action: none; }

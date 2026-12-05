@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { readDurationMs } from "./motion-tokens";
 
 const EXIT_DURATION_MS = 150;
@@ -17,20 +17,23 @@ export type PresenceState = "entering" | "open" | "exiting";
  */
 export function usePresenceExit<T>(value: T | null | undefined, durationMs = EXIT_DURATION_MS) {
 	const open = value !== null && value !== undefined && value !== false;
-	const [snapshot, setSnapshot] = useState<T | null>(open ? (value as T) : null);
+	const snapshot = useRef<T | null>(null);
+	const [exited, setExited] = useState(false);
 	const [entered, setEntered] = useState(() => open && prefersReducedMotion());
 	const surfaceElRef = useRef<HTMLElement | null>(null);
 	const surfaceRef = useCallback((node: HTMLElement | null) => {
 		surfaceElRef.current = node;
 	}, []);
 
-	if (open && value !== snapshot) {
-		setSnapshot(value as T);
-	}
+	useLayoutEffect(() => {
+		if (!open) return;
+		snapshot.current = value as T;
+		if (exited) setExited(false);
+	}, [open, value, exited]);
 
 	const reducedNow = prefersReducedMotion();
 	const canAnimateExit = durationMs > 0 && !reducedNow;
-	const exiting = !open && snapshot !== null && canAnimateExit;
+	const exiting = !open && !exited && snapshot.current !== null && canAnimateExit;
 	const mounted = open || exiting;
 
 	useLayoutEffect(() => {
@@ -50,18 +53,18 @@ export function usePresenceExit<T>(value: T | null | undefined, durationMs = EXI
 		return () => window.cancelAnimationFrame(frame);
 	}, [mounted, open, entered]);
 
-	useEffect(() => {
-		if (open || snapshot === null) return;
-		if (!canAnimateExit) {
-			setSnapshot(null);
-			setEntered(false);
+	useLayoutEffect(() => {
+		if (open || snapshot.current === null) return;
+		if (!exiting) {
+			snapshot.current = null;
 			return;
 		}
 		let finished = false;
 		const finish = () => {
 			if (finished) return;
 			finished = true;
-			setSnapshot(null);
+			snapshot.current = null;
+			setExited(true);
 			setEntered(false);
 		};
 		const media = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -76,10 +79,7 @@ export function usePresenceExit<T>(value: T | null | undefined, durationMs = EXI
 		const el = surfaceElRef.current;
 		const computedMs = el ? readDurationMs(el, "--fast", durationMs) : durationMs;
 		const onTransitionEnd = (event: TransitionEvent) => {
-			if (
-				event.propertyName === "opacity" &&
-				(event.target === el || (event.target instanceof HTMLElement && event.target.parentElement === el))
-			) {
+			if (event.propertyName === "opacity" && event.target === el && !event.pseudoElement) {
 				finish();
 			}
 		};
@@ -90,7 +90,7 @@ export function usePresenceExit<T>(value: T | null | undefined, durationMs = EXI
 			el?.removeEventListener("transitionend", onTransitionEnd);
 			media.removeEventListener("change", onMotionChange);
 		};
-	}, [open, snapshot, durationMs, canAnimateExit]);
+	}, [open, exiting, durationMs]);
 
 	const state: PresenceState = exiting ? "exiting" : entered || reducedNow ? "open" : "entering";
 
@@ -100,6 +100,6 @@ export function usePresenceExit<T>(value: T | null | undefined, durationMs = EXI
 		mounted,
 		state,
 		surfaceRef,
-		value: open ? (value as T) : snapshot,
+		value: open ? (value as T) : exiting ? snapshot.current : null,
 	};
 }

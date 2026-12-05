@@ -653,10 +653,26 @@ pub mod motion {
         window: &mut Window,
         cx: &mut App,
     ) -> f32 {
+        surface_presence_with_motion(id, open, open_dur, true, window, cx)
+    }
+
+    pub fn surface_presence_with_motion(
+        id: impl Into<TransitionId>,
+        open: bool,
+        open_dur: Duration,
+        animate: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> f32 {
+        let duration = match (animate, open) {
+            (false, _) => Duration::ZERO,
+            (true, true) => open_dur,
+            (true, false) => SURFACE_CLOSE,
+        };
         transition(
             id,
             if open { 1.0_f32 } else { 0.0 },
-            Transition::new(if open { open_dur } else { SURFACE_CLOSE }).ease(ease_out()),
+            Transition::new(duration).ease(ease_out()),
             window,
             cx,
         )
@@ -1720,22 +1736,22 @@ pub mod motion {
                 return;
             }
             let now = cx.background_executor().now();
-            let start_opacity = match self.0 {
-                Some((prev_start, _, prev_floor))
+            let (start_x, start_opacity) = match self.0 {
+                Some((prev_start, prev_x, prev_floor))
                     if now.saturating_duration_since(prev_start) < NORMAL =>
                 {
                     let elapsed = now.saturating_duration_since(prev_start);
                     let t =
                         ease_out()((elapsed.as_secs_f32() / NORMAL.as_secs_f32()).clamp(0.0, 1.0));
-                    (prev_floor + (1.0 - prev_floor) * t).clamp(0.25, 0.72)
+                    (prev_x * (1.0 - t), prev_floor + (1.0 - prev_floor) * t)
                 }
-                _ => 0.01,
+                _ => (8.0 * direction, 0.01),
             };
-            self.0 = Some((now, direction, start_opacity));
+            self.0 = Some((now, start_x, start_opacity));
         }
 
         pub(crate) fn sample(&mut self, window: &Window, cx: &App) -> (f32, Pixels) {
-            if let Some((start, direction, floor)) = self.0
+            if let Some((start, start_x, floor)) = self.0
                 && !cx.reduce_motion()
             {
                 let elapsed = cx
@@ -1746,7 +1762,7 @@ pub mod motion {
                     window.request_animation_frame();
                     let t =
                         ease_out()((elapsed.as_secs_f32() / NORMAL.as_secs_f32()).clamp(0.0, 1.0));
-                    let dx = snap_device_px(8.0 * direction * (1.0 - t), window.scale_factor());
+                    let dx = snap_device_px(start_x * (1.0 - t), window.scale_factor());
                     return (floor + (1.0 - floor) * t, px(dx));
                 }
             }
@@ -1767,7 +1783,7 @@ pub mod motion {
             }
             let now = cx.background_executor().now();
             let base_floor = floor.clamp(0.01, 0.99);
-            let ceiling = base_floor.max(0.72).min(0.99);
+            let ceiling = base_floor.max(0.72);
             let next_floor = match self.0 {
                 Some((prev_start, prev_dur, _, prev_floor))
                     if now.saturating_duration_since(prev_start) < prev_dur =>

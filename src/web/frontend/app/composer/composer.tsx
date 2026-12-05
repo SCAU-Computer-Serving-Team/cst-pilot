@@ -111,15 +111,7 @@ export function Composer({
 		typeof window !== "undefined" ? (sessionStorage.getItem(`${draftKey}:id`) ?? crypto.randomUUID()) : "",
 	);
 	const [images, setImages] = useState<DraftImage[]>([]);
-	const draftImageKeys = (() => {
-		const seen = new Map<string, number>();
-		return images.map((image) => {
-			const count = seen.get(image.hash) ?? 0;
-			seen.set(image.hash, count + 1);
-			return `${image.hash}#${count}`;
-		});
-	})();
-	const draftImageFlip = useFlipList(draftImageKeys.join("|"));
+	const draftImageFlip = useFlipList(images.map((image) => image.url).join("|"));
 	const [imagesLoading, setImagesLoading] = useState(true);
 	const [attaching, setAttaching] = useState(false);
 	const [dragging, setDragging] = useState(false);
@@ -1004,9 +996,8 @@ export function Composer({
 			{!!images.length && (
 				<ul className="composer-attachments" aria-label="待发送图片">
 					{images.map((image, index) => {
-						const itemKey = draftImageKeys[index] ?? `${image.hash}-${index}`;
 						return (
-							<li className="draft-image" key={itemKey} ref={draftImageFlip.register(itemKey)}>
+							<li className="draft-image" key={image.url} ref={draftImageFlip.register(image.url)}>
 								<PreviewableImage
 									buttonClassName="draft-image-open"
 									label={`查看图片 ${index + 1}`}

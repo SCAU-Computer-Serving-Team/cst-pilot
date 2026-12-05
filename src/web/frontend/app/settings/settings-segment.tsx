@@ -34,29 +34,26 @@ export function SettingsSegment({
 	const [kbdActive, setKbdActive] = useState(false);
 	const [pill, setPill] = useState<{ left: number; width: number; instant: boolean } | null>(null);
 	const pillMountedRef = useRef(false);
+	const selectedRef = useRef(value);
+	const keyboardSelection = useRef(false);
 	const clearKbd = useCallback(() => setKbdActive(false), []);
 	usePointerMutex(kbdActive, clearKbd);
 
-	const measurePill = useCallback(
-		(instant: boolean) => {
-			const el = itemRefs.current.get(value);
-			if (!el) return;
-			const left = el.offsetLeft;
-			const width = el.offsetWidth;
-			if (width <= 0) return;
-			setPill((prev) =>
-				prev && prev.left === left && prev.width === width && prev.instant === instant
-					? prev
-					: { left, width, instant },
-			);
-		},
-		[value],
-	);
+	const measurePill = useCallback((instant: boolean) => {
+		const el = itemRefs.current.get(selectedRef.current);
+		if (!el) return;
+		const left = el.offsetLeft;
+		const width = el.offsetWidth;
+		if (width <= 0) return;
+		setPill((prev) => (prev?.left === left && prev.width === width ? prev : { left, width, instant }));
+	}, []);
 
 	useLayoutEffect(() => {
-		measurePill(!pillMountedRef.current);
+		selectedRef.current = value;
+		measurePill(!pillMountedRef.current || keyboardSelection.current);
+		keyboardSelection.current = false;
 		pillMountedRef.current = true;
-	}, [measurePill]);
+	}, [measurePill, value]);
 
 	useEffect(() => {
 		const group = groupRef.current;
@@ -106,7 +103,10 @@ export function SettingsSegment({
 			if (item) {
 				setFocusedId(item.id);
 				buttons[nextIdx]?.focus();
-				if (item.id !== value) onChange(item.id);
+				if (item.id !== value) {
+					keyboardSelection.current = true;
+					onChange(item.id);
+				}
 			}
 		}
 	}
@@ -163,6 +163,7 @@ export function SettingsSegment({
 						onClick={() => {
 							if (disabled || busy) return;
 							setKbdActive(false);
+							keyboardSelection.current = false;
 							if (!selected) onChange(item.id);
 						}}
 					>

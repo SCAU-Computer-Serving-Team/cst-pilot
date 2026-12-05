@@ -259,7 +259,8 @@ a.context-more[target="_blank"] { cursor: pointer; }
 .sidebar-backdrop { display: none; }
 /* 半屏（≤960px）：侧栏改为浮层，收起时不占布局位；展开时盖在内容上，点遮罩或按 Esc 收起。 */
 @media (max-width: 960px) {
-  .sidebar { position: fixed; top: 0; bottom: 0; left: 0; z-index: 40; flex-basis: auto; box-shadow: var(--craft-stack); }
+  .sidebar { position: fixed; top: 0; bottom: 0; left: 0; z-index: 40; flex-basis: auto; box-shadow: var(--craft-stack); touch-action: pan-y pinch-zoom; }
+  .sidebar :is(.sidebar-top, .sidebar-recent-panel, .sidebar-recent-list, .sidebar-search-results) { touch-action: pan-y pinch-zoom; }
   .workspace-content { margin-left: 0; }
   .app-layout.sidebar-collapsed > .sidebar { transform: translate3d(-100%, 0, 0); }
   .sidebar-backdrop { display: block; position: fixed; inset: 0; z-index: 39; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity var(--fast) var(--ease-out), visibility 0s linear var(--fast); }
@@ -637,7 +638,7 @@ a.context-more[target="_blank"] { cursor: pointer; }
 .back-to-bottom[data-state="exiting"] { opacity: 0; transform: translate3d(-50%, 6px, 0) scale(0.96); pointer-events: none; transition: opacity var(--fast) var(--ease-out), transform var(--fast) var(--ease-out); }
 .back-to-bottom > svg { width: 16px; height: 16px; margin: 0; flex-shrink: 0; }
 .back-to-bottom:is(:hover, [data-hovered="true"]):not([data-hiding]) { opacity: 0.9; }
-.back-to-bottom:is(:active, [data-pressed="true"]):not([data-hiding]) { transform: translate3d(-50%, 0, 0) scale(var(--scale-press)); transition: transform var(--duration-press) var(--ease-out), opacity var(--fast) var(--ease-out); }
+.back-to-bottom[data-state="open"]:is(:active, [data-pressed="true"]) { transform: translate3d(-50%, 0, 0) scale(var(--scale-press)); transition: transform var(--duration-press) var(--ease-out), opacity var(--fast) var(--ease-out); }
 .back-to-bottom[data-hiding] { opacity: 0; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .back-to-bottom, .back-to-bottom[data-state] { transition: none; scroll-behavior: auto; } }
 /* 分支总结 · 确认：Tier 3 遮罩 + 424px 卡片（对齐 bliwY `c1wymw` / Tier 3 模态材质；兄弟分层独立淡入淡出） */

@@ -10,6 +10,7 @@ export function useSidebarMotion(collapsed: boolean) {
 	const positions = useRef(new Map<HTMLElement, DOMRect>());
 	const animations = useRef<Animation[]>([]);
 	const capture = useCallback(() => {
+		if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 		positions.current = new Map(
 			[...(root.current?.querySelectorAll<HTMLElement>(targets) ?? [])].map((element) => [
 				element,
@@ -66,12 +67,23 @@ export function useSidebarMotion(collapsed: boolean) {
 			if (animations.current === batch) owner?.removeAttribute("data-sidebar-reveal");
 		});
 	}, [collapsed]);
-	useLayoutEffect(
-		() => () => {
+	useLayoutEffect(() => {
+		const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+		const owner = root.current;
+		const cancel = () => {
 			for (const animation of animations.current) animation.cancel();
-			root.current?.removeAttribute("data-sidebar-reveal");
-		},
-		[],
-	);
+			animations.current = [];
+			positions.current.clear();
+			owner?.removeAttribute("data-sidebar-reveal");
+		};
+		const changed = () => {
+			if (motion.matches) cancel();
+		};
+		motion.addEventListener("change", changed);
+		return () => {
+			motion.removeEventListener("change", changed);
+			cancel();
+		};
+	}, []);
 	return { root, capture };
 }
