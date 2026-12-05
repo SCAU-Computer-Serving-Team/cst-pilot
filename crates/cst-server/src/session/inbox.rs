@@ -174,7 +174,7 @@ struct DispatchCoord {
 
 type InboxChangeCallback = Arc<dyn Fn(InboxSnapshot) + Send + Sync>;
 
-/// Per-session durable input inbox (`agent/home/web-inbox/<sessionId>.json`).
+/// Per-session durable input inbox (`data/inbox/<sessionId>.json`).
 /// Handles `direct / queue / steer` scheduling, `prompting` attachment preparation ordering,
 /// versioned queue edits/reordering, and crash recovery (`delivering -> uncertain: true` without replay).
 #[derive(Clone)]

@@ -101,7 +101,7 @@ impl Drop for ReceiptCompletion {
     }
 }
 
-/// Durable idempotency receipt store (`agent/home/web-inbox/receipts/<sha256(key)>.json`).
+/// Durable idempotency receipt store (`data/inbox/receipts/<sha256(key)>.json`).
 /// Persists `status: "started"` before executing side effects and updates to `status: "done"` on completion.
 /// Never replays a crashed `started` receipt.
 #[derive(Clone)]

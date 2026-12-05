@@ -2,32 +2,6 @@
 
 CST Pilot 发行版包含以下第三方组件。各组件以其原有许可证分发；本文件仅为汇总说明，许可证原文以各组件随包文件或上游仓库为准。本项目自身代码以 [MIT](LICENSE) 分发。
 
-## 运行时与核心
-
-| 组件 | 版本 | 许可证 | 来源 | 用途 |
-|---|---|---|---|---|
-| pi (pi.exe) | 0.85.1 | MIT | https://github.com/earendil-works/pi | Agent 运行时（官方 Windows 独立发行，内含 Bun 1.3.14） |
-| puppeteer-core | 25.16.0 | Apache-2.0 | https://github.com/puppeteer/puppeteer | 会话导出浏览器控制；依赖树随包分发，保留各包许可证，主许可证见 `licenses/puppeteer-LICENSE.txt`；不附带或下载浏览器 |
-| PowerShell | 7.6.5 | MIT | https://github.com/PowerShell/PowerShell | 诊断工具执行环境（随包 `pwsh/LICENSE.txt`） |
-| fd | 10.5.0 | MIT / Apache-2.0（双许可） | https://github.com/sharkdp/fd | 文件查找（bin\fd.exe） |
-| ripgrep | 15.2.0 | MIT / Unlicense（双许可） | https://github.com/BurntSushi/ripgrep | 内容搜索（bin\rg.exe） |
-
-## pi 扩展（预打包或随包分发）
-
-| 组件 | 版本 | 许可证 | 来源 | 用途 |
-|---|---|---|---|---|
-| pi-web-access | 0.18.0 | MIT (c) 2025 Nico Bailon | npm `pi-web-access` | 网页检索/抓取扩展（预打包） |
-| pi-open-tui | 0.2.10 | MIT | npm `pi-open-tui` | TUI 文件选择器扩展（随包分发，含其 LICENSE） |
-| @ff-labs/pi-fff | 0.10.6 | MIT | npm `@ff-labs/pi-fff` | 文件快速检索扩展（预打包） |
-| @ff-labs/fff-bin-win32-x64 | 同 fff | MIT | npm | fff 检索引擎二进制 |
-| @ff-labs/fff-node / fff-bun | 同 fff | MIT | npm | fff 运行时适配 |
-| ffi-rs | 1.3.7 | MIT | npm `ffi-rs` | FFI 绑定（fff 原生调用） |
-| @yuuang/ffi-rs-win32-x64-msvc | — | MIT | npm | ffi-rs 的 Windows 原生库 |
-| @mariozechner/clipboard | 0.3.9 | MIT | npm | 剪贴板访问（pi 随带运行资源） |
-| photon_rs_bg.wasm (@silvia-odwyer/photon) | — | MIT | https://github.com/silvia-odwyer/photon | 图像缩放/EXIF 处理（向模型发送图片前） |
-| @sinclair/typebox | — | MIT | https://github.com/sinclairzx81/typebox | 校验 schema（由 pi 内置别名提供，不随包分发） |
-| esbuild | 0.25.10 | MIT | https://github.com/evanw/esbuild | 仅构建时使用（扩展预打包），不出现在发行包 |
-
 ## Rust 主线核心组件
 
 以下为 Rust 桌面端、终端、后台服务与原生诊断核心引入的主要第三方依赖（完整依赖版本以 `Cargo.lock` 与 `src/web/frontend/package-lock.json` 为准）：
@@ -72,6 +46,5 @@ CST Pilot 发行版包含以下第三方组件。各组件以其原有许可证�
 
 ## 说明
 
-1. 本项目自身代码（diagnostics 工具、启动器、打包脚本、文档）以 MIT 分发，原文见仓库与发行包根目录的 `LICENSE`。
+1. 本项目自身代码以 MIT 分发，原文见仓库与发行包根目录的 `LICENSE`。
 2. 发行包内 `VERSION` 与 `SHA256SUMS` 用于完整性校验；`SHA256SUMS` 覆盖装配完成时的发行树。
-3. 上游 npm 包未随附许可证文本时，本文件只登记许可证类型与来源链接。当前属此情况的有 `@ff-labs/pi-fff` 系列（含 fff-bin-win32-x64、fff-node、fff-bun）与 `@yuuang/ffi-rs-win32-x64-msvc`，均为 MIT。

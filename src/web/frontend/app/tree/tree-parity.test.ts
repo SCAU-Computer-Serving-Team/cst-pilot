@@ -1,59 +1,10 @@
-// 与 pi TUI 的排版对照。同一棵树分别交给 TUI 的 TreeList 与本文件的 layoutTree，比较可见行、
-// 缩进、连接符列与竖线列。TUI 是唯一真源，这里失败就说明移植走样。
-// 使用项目锁定的 Pi 公共导出；内部排版字段仅用于测试对照。
+// 分支树可见性、排序、缩进、连接符列与竖线列的纯前端单元测试。
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-	initTheme,
-	TreeSelectorComponent,
-} from "../../../../../agent/node_modules/@earendil-works/pi-coding-agent/dist/index.js";
 import { buildVisibleTree, layoutTree, type TreeEntry, type TreeNode, type ViewFilter } from "./branch-tree.ts";
 
 type Layout = { id: string; indent: number; square: number | null; lines: number[]; blanks: number[] };
 
-/** 交给 TUI 渲染，读回它算出的排版字段。 */
-async function tuiLayout(tree: TreeNode[], leafId: string | null, filter: ViewFilter = "default") {
-	initTheme("dark");
-	const component = new TreeSelectorComponent(
-		tree as unknown as ConstructorParameters<typeof TreeSelectorComponent>[0],
-		leafId,
-		80,
-		() => {},
-		() => {},
-		async () => {},
-	);
-	const list = (component as unknown as { treeList: unknown }).treeList as {
-		filterMode: ViewFilter;
-		applyFilter(): void;
-		multipleRoots: boolean;
-		filteredNodes: {
-			node: { entry: { id: string } };
-			indent: number;
-			showConnector: boolean;
-			isVirtualRootChild: boolean;
-			gutters: { position: number; show: boolean }[];
-		}[];
-	};
-	if (filter !== "default") {
-		list.filterMode = filter;
-		list.applyFilter();
-	}
-	const rows: Layout[] = list.filteredNodes.map((flat) => {
-		const displayIndent = list.multipleRoots ? Math.max(0, flat.indent - 1) : flat.indent;
-		const shown = flat.showConnector && !flat.isVirtualRootChild;
-		return {
-			id: flat.node.entry.id,
-			indent: displayIndent,
-			square: shown ? Math.max(0, displayIndent - 1) : null,
-			lines: flat.gutters.filter((gutter) => gutter.show).map((gutter) => gutter.position),
-			blanks: flat.gutters.filter((gutter) => !gutter.show).map((gutter) => gutter.position),
-		};
-	});
-	const text = component.render(150).map((line: string) => line.replace(/\u001b\[[0-9;]*m/g, ""));
-	return { rows, text };
-}
-
-/** 本项目前端算出的排版。 */
 function webLayout(tree: TreeNode[], leafId: string | null, filter: ViewFilter = "default"): Layout[] {
 	return layoutTree(buildVisibleTree(tree, leafId, filter), leafId).map((row) => ({
 		id: row.node.entry.id,
@@ -62,16 +13,6 @@ function webLayout(tree: TreeNode[], leafId: string | null, filter: ViewFilter =
 		lines: row.gutters.filter((gutter) => gutter.show).map((gutter) => gutter.column),
 		blanks: row.gutters.filter((gutter) => !gutter.show).map((gutter) => gutter.column),
 	}));
-}
-
-async function assertSameLayout(tree: TreeNode[], leafId: string | null, name: string, filter: ViewFilter = "default") {
-	const tui = await tuiLayout(tree, leafId, filter);
-	const web = webLayout(tree, leafId, filter);
-	assert.deepEqual(
-		{ rows: web },
-		{ rows: tui.rows },
-		`${name} 与 TUI 排版不一致。TUI 渲染：\n${tui.text.join("\n")}\n\nTUI 排版：\n${JSON.stringify(tui.rows, null, 1)}\n\n前端排版：\n${JSON.stringify(web, null, 1)}`,
-	);
 }
 
 let clock = 0;
@@ -100,19 +41,23 @@ const link = (parent: TreeNode, ...children: TreeNode[]) => {
 	return parent;
 };
 
-test("单子链不缩进、不画标记", async () => {
+test("单子链不缩进、不画标记", () => {
 	const a2 = assistant("a2", "u2", "第二段回答");
 	const tree = [
 		link(user("u1", null, "开场"), link(assistant("a1", "u1", "收到"), link(user("u2", "a1", "继续"), a2))),
 	];
-	await assertSameLayout(tree, "a2", "单子链");
 	assert.deepEqual(
-		webLayout(tree, "a2").map((row) => row.indent),
-		[0, 0, 0, 0],
+		webLayout(tree, "a2").map((row) => [row.id, row.indent, row.square, row.lines, row.blanks]),
+		[
+			["u1", 0, null, [], []],
+			["a1", 0, null, [], []],
+			["u2", 0, null, [], []],
+			["a2", 0, null, [], []],
+		],
 	);
 });
 
-test("分支点的子条目进一级，第一代的下一代再进一级", async () => {
+test("分支点的子条目进一级，第一代的下一代再进一级", () => {
 	const a1 = assistant("a1", "u1", "收到");
 	const u2 = user("u2", "a1", "分支 A");
 	const u3 = user("u3", "a1", "分支 B");
@@ -122,7 +67,6 @@ test("分支点的子条目进一级，第一代的下一代再进一级", async
 			link(a1, link(u2, assistant("a2", "u2", "A 的回答")), link(u3, assistant("a3", "u3", "B 的回答"))),
 		),
 	];
-	await assertSameLayout(tree, "a2", "一段分支");
 	assert.deepEqual(
 		webLayout(tree, "a2").map((row) => [row.id, row.indent, row.square, row.lines, row.blanks]),
 		[
@@ -136,7 +80,7 @@ test("分支点的子条目进一级，第一代的下一代再进一级", async
 	);
 });
 
-test("两层分支：竖线按段首的末位关系延续", async () => {
+test("两层分支：竖线按段首的末位关系延续", () => {
 	const inside = link(assistant("a2", "u2", "A1"), user("u4", "a2", "A1a"), user("u5", "a2", "A1b"));
 	const tree = [
 		link(
@@ -148,7 +92,6 @@ test("两层分支：竖线按段首的末位关系延续", async () => {
 			),
 		),
 	];
-	await assertSameLayout(tree, "u4", "嵌套分支");
 	assert.deepEqual(
 		webLayout(tree, "u4").map((row) => [row.id, row.indent, row.square, row.lines, row.blanks]),
 		[
@@ -164,7 +107,7 @@ test("两层分支：竖线按段首的末位关系延续", async () => {
 	);
 });
 
-test("隐藏条目重挂到最近的可见祖先", async () => {
+test("隐藏条目重挂到最近的可见祖先", () => {
 	const mc = modelChange("m1", "a1");
 	const tree = [
 		link(
@@ -176,27 +119,41 @@ test("隐藏条目重挂到最近的可见祖先", async () => {
 			),
 		),
 	];
-	await assertSameLayout(tree, "a2", "隐藏设置条目后");
+	assert.deepEqual(
+		webLayout(tree, "a2").map((row) => [row.id, row.indent, row.square, row.lines, row.blanks]),
+		[
+			["u1", 0, null, [], []],
+			["a1", 0, null, [], []],
+			["u2", 1, 0, [], []],
+			["a2", 2, null, [0], []],
+			["u3", 1, 0, [], []],
+		],
+	);
 });
 
-test("无正文的 assistant 与工具结果", async () => {
+test("无正文的 assistant 与工具结果", () => {
 	const tree = [
 		link(
 			user("u1", null, "开场"),
 			link(assistant("a1", "u1", "收到"), link(toolResult("t1", "a1", "读取结果"), assistant("a2", "t1", ""))),
 		),
 	];
-	await assertSameLayout(tree, "a2", "工具结果链");
-	await assertSameLayout(tree, "t1", "工具结果链（叶在工具行）");
+	// 当前叶为无正文 assistant 时保留可见；当叶位于工具行时隐藏无正文 assistant。
+	assert.deepEqual(
+		webLayout(tree, "a2").map((row) => row.id),
+		["u1", "a1", "t1", "a2"],
+	);
+	assert.deepEqual(
+		webLayout(tree, "t1").map((row) => row.id),
+		["u1", "a1", "t1"],
+	);
 });
 
-test("多根按虚拟根处理", async () => {
+test("多根按虚拟根处理", () => {
 	const tree = [
 		link(user("u1", null, "第一条链"), assistant("a1", "u1", "回答")),
 		link(user("u2", null, "第二条链"), assistant("a2", "u2", "回答")),
 	];
-	await assertSameLayout(tree, "a2", "多根");
-	// 虚拟根不注册竖线；各真实根内的分叉仍按通常规则绘制。
 	assert.deepEqual(
 		webLayout(tree, "a2").map((row) => [row.id, row.indent, row.square, row.lines, row.blanks]),
 		[
@@ -208,7 +165,7 @@ test("多根按虚拟根处理", async () => {
 	);
 });
 
-test("隐藏当前叶仍按其原始祖先路径排序", async () => {
+test("隐藏当前叶仍按其原始祖先路径排序", () => {
 	const tree = [
 		link(
 			user("root", null, "开场"),
@@ -216,28 +173,33 @@ test("隐藏当前叶仍按其原始祖先路径排序", async () => {
 			link(user("active", "root", "当前分支"), modelChange("hidden-leaf", "active")),
 		),
 	];
-	await assertSameLayout(tree, "hidden-leaf", "隐藏当前叶");
+	assert.deepEqual(
+		webLayout(tree, "hidden-leaf").map((row) => row.id),
+		["root", "active", "older", "old-answer"],
+	);
 });
 
-test("隐藏祖先后保持原树遍历次序，不按可见后代的时间重新排兄弟", async () => {
+test("隐藏祖先后保持原树遍历次序，不按可见后代的时间重新排兄弟", () => {
 	const root = user("root", null, "根");
 	const hidden = modelChange("hidden", "root");
 	const sibling = user("sibling", "root", "另一分支");
 	const laterChild = user("later-child", "hidden", "隐藏祖先的后代");
 	const tree = [link(root, link(hidden, laterChild), sibling)];
-	await assertSameLayout(tree, "root", "隐藏祖先的排序");
+	assert.deepEqual(
+		webLayout(tree, "root").map((row) => row.id),
+		["root", "later-child", "sibling"],
+	);
 });
 
-test("多根内部仍绘制真实分叉，连接符列可被不同分支点复用", async () => {
+test("多根内部仍绘制真实分叉，连接符列可被不同分支点复用", () => {
 	const tree = [
 		link(user("r1", null, "第一根"), user("r1a", "r1", "A"), user("r1b", "r1", "B")),
 		link(user("r2", null, "第二根"), user("r2a", "r2", "C"), user("r2b", "r2", "D")),
 	];
-	await assertSameLayout(tree, "r2b", "多根内分叉");
 	assert.equal(webLayout(tree, "r2b").filter((row) => row.square !== null).length, 4);
 });
 
-test("五档过滤均保持 Pi 的原始排序与可见结构", async () => {
+test("五档过滤均保持原始排序与可见结构", () => {
 	const root = user("root", null, "开场");
 	const hidden = modelChange("settings", "root");
 	const other = link(user("other", "root", "另一分支"), toolResult("result", "other", "读取完成"));
@@ -245,6 +207,24 @@ test("五档过滤均保持 Pi 的原始排序与可见结构", async () => {
 	active.label = "重点";
 	other.children[0].label = "检查";
 	const tree = [link(root, link(hidden, active), other)];
-	for (const filter of ["default", "no-tools", "user-only", "labeled-only", "all"] as const)
-		await assertSameLayout(tree, "leaf", filter, filter);
+	assert.deepEqual(
+		webLayout(tree, "leaf", "default").map((row) => row.id),
+		["root", "active", "leaf", "other", "result"],
+	);
+	assert.deepEqual(
+		webLayout(tree, "leaf", "no-tools").map((row) => row.id),
+		["root", "active", "leaf", "other"],
+	);
+	assert.deepEqual(
+		webLayout(tree, "leaf", "user-only").map((row) => row.id),
+		["root", "active", "other"],
+	);
+	assert.deepEqual(
+		webLayout(tree, "leaf", "labeled-only").map((row) => row.id),
+		["active", "result"],
+	);
+	assert.deepEqual(
+		webLayout(tree, "leaf", "all").map((row) => row.id),
+		["root", "settings", "active", "leaf", "other", "result"],
+	);
 });

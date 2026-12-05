@@ -31,7 +31,7 @@ npm test --prefix src/web/frontend
 node --test src/test/*.test.mjs
 ```
 
-如需运行完整线上验收流水线（含共享字体校验、打包与双端浏览器 E2E），通过 `gh workflow run ci.yml -f full=true` 触发。
+如需运行完整线上验收流水线（含前端构建、共享字体校验与服务端回归），通过 `gh workflow run ci.yml -f full=true` 触发。
 
 ---
 

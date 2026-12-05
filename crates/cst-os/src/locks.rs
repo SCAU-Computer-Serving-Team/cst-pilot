@@ -63,8 +63,7 @@ impl ServerInstanceLock {
 }
 
 /// Cross-process session single-writer lock.
-/// Windows uses `\\.\pipe\cst-pilot-session-<hash>`, matching
-/// `agent/home/extensions/runtime/owner.ts`; other targets use an OS file lock under `.state`.
+/// Windows uses `\\.\pipe\cst-pilot-session-<hash>`; other targets use an OS file lock under `.state`.
 pub struct SessionOwnerLock {
     address: String,
     #[cfg(windows)]
