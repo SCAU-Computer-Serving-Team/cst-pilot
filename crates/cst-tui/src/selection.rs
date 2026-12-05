@@ -11,7 +11,10 @@ pub enum QueueOperation {
 /// Clickable interactive target tracked per rendered frame for mouse hit-testing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HitAction {
-    CopyText(String),
+    CopyText {
+        key: String,
+        text: String,
+    },
     ToggleFold(String),
     ExportRunbook {
         entry_id: String,

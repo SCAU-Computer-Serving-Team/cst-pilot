@@ -1162,7 +1162,10 @@ fn single_tool_folds_into_process_group_and_font_reset_uses_16px() {
     engine.resize_and_render(100, 24, &ctx);
     let screen = buffer_to_text(&engine);
     assert!(
-        screen.contains("> 已工作 1.4s · 已完成 1 次工具调用"),
+        screen.contains(&format!(
+            "{} 已工作 1.4s · 已完成 1 次工具调用",
+            cst_tui::icons::COD_CHEVRON_RIGHT
+        )),
         "even single completed tool must collapse under Process header:\n{screen}"
     );
     assert!(
@@ -1180,7 +1183,7 @@ fn single_tool_folds_into_process_group_and_font_reset_uses_16px() {
         TuiPalette::dark().user_msg_bg.to_ratatui()
     );
     let proc_y = (0..24)
-        .find(|&y| buf[(2, y)].symbol() == ">")
+        .find(|&y| buf[(2, y)].symbol() == cst_tui::icons::COD_CHEVRON_RIGHT)
         .expect("collapsed process header aligns at col 2");
     assert!(
         engine.row_meta(proc_y).bottom_rule.is_some(),
@@ -1356,7 +1359,10 @@ fn compaction_running_and_summary_render_as_tool_fold_with_braille_spinner() {
         "TUI must preserve pre-compaction history from entries:\n{screen}"
     );
     assert!(
-        screen.contains("> 已完成上下文压缩 · 压缩前 148k"),
+        screen.contains(&format!(
+            "{} 已完成上下文压缩 · 压缩前 148k",
+            cst_tui::icons::COD_CHEVRON_RIGHT
+        )),
         "completed compaction summary defaults to collapsed tool fold:\n{screen}"
     );
     assert!(
@@ -1384,11 +1390,13 @@ fn compaction_running_and_summary_render_as_tool_fold_with_braille_spinner() {
     engine.resize_and_render(100, 34, &ctx);
     let expanded = buffer_to_text(&engine);
     assert!(
-        expanded.contains("v 已完成上下文压缩 · 压缩前 148k")
-            && expanded.contains("compact(tokensBefore: \"148k\")")
+        expanded.contains(&format!(
+            "{} 已完成上下文压缩 · 压缩前 148k",
+            cst_tui::icons::COD_CHEVRON_DOWN
+        )) && expanded.contains("compact(tokensBefore: \"148k\")")
             && expanded.contains("已完成 C 盘空间与休眠排查")
-            && expanded.contains("[Copy]"),
-        "expanded compaction tool fold must show tool signature, copy tag, and summary:\n{expanded}"
+            && expanded.contains(cst_tui::icons::COD_COPY),
+        "expanded compaction tool fold must show tool signature, copy icon, and summary:\n{expanded}"
     );
 }
 
@@ -1485,7 +1493,8 @@ fn running_process_group_defaults_collapsed_survives_custom_leaf_and_tool_row_cl
     let collapsed_lines_count = engine.conv_total_lines();
     let screen1 = buffer_to_text(&engine);
     assert!(
-        screen1.contains("> ") && screen1.contains("正在调用 1 个工具"),
+        screen1.contains(&format!("{} ", cst_tui::icons::COD_CHEVRON_RIGHT))
+            && screen1.contains("正在调用 1 个工具"),
         "running process group must default to collapsed:\n{screen1}"
     );
     assert!(
@@ -1547,8 +1556,8 @@ fn running_process_group_defaults_collapsed_survives_custom_leaf_and_tool_row_cl
     engine.resize_and_render(110, 34, &ctx);
     let screen_expanded = buffer_to_text(&engine);
     assert!(
-        screen_expanded.contains("sys(scope: \"overview\")") && screen_expanded.contains("[展开]"),
-        "expanded process group must render tool row with expand cue:\n{screen_expanded}"
+        screen_expanded.contains("sys(scope: \"overview\")") && !screen_expanded.contains("[展开]"),
+        "expanded process group must render clean tool row without bracketed expand cue:\n{screen_expanded}"
     );
 
     // Click on the far right of the tool's summary row (`└ Done · ...`) to expand its return details
@@ -1568,8 +1577,10 @@ fn running_process_group_defaults_collapsed_survives_custom_leaf_and_tool_row_cl
     engine.resize_and_render(110, 34, &ctx);
     let tool_expanded = buffer_to_text(&engine);
     assert!(
-        tool_expanded.contains("[收起]") && tool_expanded.contains("Windows 11 Pro"),
-        "clicking tool summary row must expand tool return details:\n{tool_expanded}"
+        tool_expanded.contains("收起")
+            && !tool_expanded.contains("[收起]")
+            && tool_expanded.contains("Windows 11 Pro"),
+        "clicking tool summary row must expand tool return details with bracketless 收起:\n{tool_expanded}"
     );
 
     // 4. Tool #2 starts with a brand new custom `leaf_id` not in `entries` -> neither process fold nor tool #1 detail may reset!
@@ -1620,7 +1631,7 @@ fn running_process_group_defaults_collapsed_survives_custom_leaf_and_tool_row_cl
     engine.resize_and_render(110, 34, &ctx);
     let screen_done = buffer_to_text(&engine);
     assert!(
-        screen_done.contains("v ")
+        screen_done.contains(&format!("{} ", cst_tui::icons::COD_CHEVRON_DOWN))
             && screen_done.contains("已完成 2 次工具调用")
             && screen_done.contains("Windows 11 Pro"),
         "manually expanded process group and tool detail must stay open after turn completion:\n{screen_done}"
@@ -2423,11 +2434,18 @@ fn tui_optimistic_echo_compact_spacers_completion_gap_and_standalone_runbook() {
 
     let screen = buffer_to_text(&engine);
     assert!(
-        screen.contains("C 盘临时缓存清理"),
-        "standalone runbook title:\n{screen}"
+        screen.contains("C 盘临时缓存清理") && screen.contains(cst_tui::icons::COD_FILE),
+        "standalone runbook title + file icon:\n{screen}"
     );
-    assert!(screen.contains("[全部复制]"), "copy all action:\n{screen}");
-    assert!(screen.contains("[导出 .txt]"), "export action:\n{screen}");
+    assert!(screen.contains("安全"), "safety tier label:\n{screen}");
+    assert!(
+        !screen.contains("复制全部") && !screen.contains("全部复制"),
+        "copy-all button must never appear on runbook:\n{screen}"
+    );
+    assert!(
+        screen.contains(cst_tui::icons::COD_COPY) && screen.contains(cst_tui::icons::COD_DOWNLOAD),
+        "icon-only per-step copy and footer download actions:\n{screen}"
+    );
     assert!(
         screen.contains("Remove-Item $env:TEMP\\*"),
         "command body visible without expanding Process:\n{screen}"
@@ -2435,6 +2453,38 @@ fn tui_optimistic_echo_compact_spacers_completion_gap_and_standalone_runbook() {
     assert!(
         !screen.contains("次工具调用"),
         "runbook must not be hidden inside Process fold:\n{screen}"
+    );
+    assert!(
+        engine.conv_visible_rows().iter().any(|r| {
+            r.meta
+                .card_border
+                .is_some_and(|cb| cb.color == TuiPalette::dark().runbook_border_safe)
+        }),
+        "safe runbook card must emit #30623E safety outer border"
+    );
+
+    // Clicking per-step copy flips that step's icon in-place to COD_CHECK without changing width
+    let copy_hit = engine
+        .hit_regions()
+        .iter()
+        .find(|h| {
+            matches!(
+                &h.action,
+                cst_tui::HitAction::CopyText { key, .. } if key == "runbook-rb-1-cmd-0"
+            )
+        })
+        .expect("step 0 copy hit region")
+        .rect;
+    let copy_actions = engine.mouse_down(copy_hit.x, copy_hit.y);
+    assert!(matches!(
+        copy_actions.first(),
+        Some(TuiAction::CopyToClipboard(cmd)) if cmd.contains("Remove-Item")
+    ));
+    engine.resize_and_render(96, 30, &live_ctx);
+    let copied_screen = buffer_to_text(&engine);
+    assert!(
+        copied_screen.contains(cst_tui::icons::COD_CHECK),
+        "clicking runbook step copy must flip icon in-place to check:\n{copied_screen}"
     );
 
     // Markdown paragraph gap carries compact_spacer flag
@@ -2444,7 +2494,7 @@ fn tui_optimistic_echo_compact_spacers_completion_gap_and_standalone_runbook() {
         "expected compact_spacer row between paragraphs"
     );
 
-    // Recording export switches runbook action in place to `[打开文件]`
+    // Recording export switches runbook action in place to COD_EXTERNAL_LINK + filename/dir
     engine.record_exported_runbook(
         "rb-1".to_owned(),
         cst_client::tool_presenter::RunbookDeliveryView {
@@ -2457,12 +2507,14 @@ fn tui_optimistic_echo_compact_spacers_completion_gap_and_standalone_runbook() {
     engine.resize_and_render(96, 30, &live_ctx);
     let exported_screen = buffer_to_text(&engine);
     assert!(
-        exported_screen.contains("[打开文件]"),
-        "exported state:\n{exported_screen}"
+        exported_screen.contains(cst_tui::icons::COD_EXTERNAL_LINK)
+            && exported_screen.contains("安全 · 已导出"),
+        "exported state must show header status and external-link icon:\n{exported_screen}"
     );
     assert!(
-        exported_screen.contains("已导出：C:\\Users\\Tim\\Desktop\\C盘临时缓存清理.txt"),
-        "exported path:\n{exported_screen}"
+        exported_screen.contains("C盘临时缓存清理.txt")
+            && exported_screen.contains(r"C:\Users\Tim\Desktop\"),
+        "exported footer must split filename and directory cleanly:\n{exported_screen}"
     );
 
     // 3. `/` completion sits directly beneath composer without a full blank grid row
@@ -2600,4 +2652,240 @@ fn tui_visual_scroll_fills_full_viewport_at_top_and_keeps_badge_outside_rows() {
     engine.resize_and_render(96, 30, &ctx);
     assert_eq!(engine.scroll_mode, TuiScrollMode::FollowBottom);
     assert!(engine.scroll_to_bottom_badge().is_none());
+}
+
+#[test]
+fn runbook_all_safety_tiers_and_monochrome_slots_match_pen_contract() {
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let palette = TuiPalette::dark();
+
+    let render_case = |running: bool,
+                       is_error: bool,
+                       level_label: Option<&str>,
+                       version: Option<u64>,
+                       delivery_file: Option<&str>,
+                       error_text: Option<&str>,
+                       commands: Vec<serde_json::Value>| {
+        let mut entries = vec![json!({
+            "id": "e1",
+            "message": {
+                "role": "assistant",
+                "content": [{
+                    "type": "toolCall",
+                    "id": "rb-case",
+                    "name": "runbook",
+                    "arguments": { "title": "系统休眠与网络修复" }
+                }]
+            }
+        })];
+        if !running {
+            let mut rb = json!({
+                "action": if delivery_file.is_some() { "delivered" } else { "planned" },
+                "title": "系统休眠与网络修复",
+                "commands": commands,
+            });
+            if let Some(lbl) = level_label {
+                rb["levelLabel"] = json!(lbl);
+            }
+            if let Some(v) = version {
+                rb["version"] = json!(v);
+            }
+            if let Some(file) = delivery_file {
+                rb["file"] = json!(file);
+            }
+            if let Some(err) = error_text {
+                rb["error"] = json!(err);
+            }
+            entries.push(json!({
+                "id": "e2",
+                "message": {
+                    "role": "toolResult",
+                    "toolCallId": "rb-case",
+                    "toolName": "runbook",
+                    "isError": is_error,
+                    "content": [{"type": "text", "text": error_text.unwrap_or("ok")}],
+                    "details": { "runbook": rb }
+                }
+            }));
+        }
+        let session = SessionViewSnapshot {
+            id: "s-rb-matrix".to_owned(),
+            cwd: Some(r"E:\cst-pilot".to_owned()),
+            revision: 1,
+            event_cursor: None,
+            leaf_id: Some("e2".to_owned()),
+            running,
+            compacting: false,
+            messages: Arc::new(vec![]),
+            entries: Arc::new(entries),
+            context_usage: None,
+            usage: None,
+            queue: None,
+            ui: None,
+            bitlocker: None,
+            streaming_assistant: None,
+            active_tools: Arc::new(BTreeMap::new()),
+            active_turn_started_ms: None,
+            estimated_bytes: 0,
+        };
+        let mut engine = TuiEngine::new(92, 34);
+        let ctx = make_render_ctx(
+            &snap,
+            Some(&session),
+            Some("s-rb-matrix"),
+            &draft,
+            &[],
+            ResolvedTuiTheme::Dark,
+        );
+        engine.resize_and_render(92, 34, &ctx);
+        let screen = buffer_to_text(&engine);
+        let border = engine
+            .conv_visible_rows()
+            .iter()
+            .find_map(|r| r.meta.card_border.map(|cb| cb.color))
+            .expect("runbook card must emit outer card_border");
+        (engine, screen, border)
+    };
+
+    // 1. Running (`oas44`): neutral `$border-strong`, `生成中`, skeleton body
+    let (_, s_run, b_run) = render_case(true, false, None, None, None, None, vec![]);
+    assert_eq!(b_run, palette.border_strong);
+    assert!(s_run.contains("生成中") && s_run.contains("正在整理修复步骤与命令…"));
+
+    // 2. Low risk (`hayR9`): `#2E5787` border, localized `较安全`, monochrome command slot
+    let (e_low, s_low, b_low) = render_case(
+        false,
+        false,
+        Some("较安全"),
+        Some(1),
+        None,
+        None,
+        vec![json!({
+            "shell": "cmd",
+            "admin": true,
+            "summary": "关闭系统休眠并删除休眠文件，释放约 31.8 GB，快速启动同步停用。",
+            "command": "powercfg /hibernate off"
+        })],
+    );
+    assert_eq!(b_low, palette.runbook_border_low);
+    assert!(s_low.contains("较安全") && !s_low.contains("· v1"));
+    assert!(!s_low.contains("核对后可导出"));
+    // Verify command slot cells use strictly monochrome `$text-primary` / `$text-secondary`
+    let surface_bg = palette.bg_surface.to_ratatui();
+    let allowed_fgs = [
+        palette.text_primary.to_ratatui(),
+        palette.text_secondary.to_ratatui(),
+    ];
+    for row in e_low.conv_visible_rows() {
+        for x in 0..row.buffer.area.width {
+            let cell = &row.buffer[(x, 0)];
+            if cell.bg == surface_bg && !cell.symbol().trim().is_empty() {
+                assert!(
+                    allowed_fgs.contains(&cell.fg),
+                    "command slot must remain monochrome (got {:?} for {:?})",
+                    cell.fg,
+                    cell.symbol()
+                );
+            }
+        }
+    }
+
+    // 3. Confirm v2 (`L0rz3`): `#6F4E1F` border, `需确认 · v2`, consent footer, download icon
+    let (_, s_cfg, b_cfg) = render_case(
+        false,
+        false,
+        Some("需确认"),
+        Some(2),
+        None,
+        None,
+        vec![json!({
+            "shell": "cmd",
+            "admin": true,
+            "summary": "重置 Winsock 与 TCP/IP 协议栈修复断网；执行后需重启，静态 IP 须重填。",
+            "command": "netsh winsock reset && netsh int ip reset"
+        })],
+    );
+    assert_eq!(b_cfg, palette.runbook_border_confirm);
+    assert!(s_cfg.contains("需确认 · v2"));
+    assert!(s_cfg.contains("执行前须经机主知情同意"));
+    assert!(s_cfg.contains(cst_tui::icons::COD_DOWNLOAD));
+
+    // 4. Write error (`i9rmP9`): `#8B3531` border, `写入失败`, error footer, no download icon
+    let (_, s_err, b_err) = render_case(
+        false,
+        true,
+        Some("较安全"),
+        Some(1),
+        None,
+        Some("清单写入失败：artifacts 目录无写入权限，可直接复制上方命令。"),
+        vec![json!({
+            "shell": "cmd",
+            "admin": true,
+            "summary": "关闭系统休眠并删除 C:\\hiberfil.sys。",
+            "command": "powercfg /hibernate off"
+        })],
+    );
+    assert_eq!(b_err, palette.runbook_border_error);
+    assert!(s_err.contains("写入失败"));
+    assert!(s_err.contains("artifacts 目录无写入权限"));
+    assert!(!s_err.contains(cst_tui::icons::COD_DOWNLOAD));
+
+    // 5. Exported confirm (`JN24s`): keeps `#6F4E1F` border, `需确认 · 已导出`, 2-line file/dir + external-link
+    let (_, s_exp, b_exp) = render_case(
+        false,
+        false,
+        Some("需确认"),
+        Some(2),
+        Some("artifacts/2026-12-05/runbook/02-需确认-系统休眠与网络修复-v2.txt"),
+        None,
+        vec![json!({
+            "shell": "powershell",
+            "admin": true,
+            "summary": "暂停更新服务并清空下载缓存。",
+            "command": "Stop-Service wuauserv; Start-Service wuauserv"
+        })],
+    );
+    assert_eq!(b_exp, palette.runbook_border_confirm);
+    assert!(s_exp.contains("需确认 · 已导出"));
+    assert!(s_exp.contains("02-需确认-系统休眠与网络修复-v2.txt"));
+    assert!(s_exp.contains("artifacts/2026-12-05/runbook/"));
+    assert!(s_exp.contains(cst_tui::icons::COD_EXTERNAL_LINK));
+}
+
+#[test]
+fn tui_markdown_plain_tree_code_block_has_no_false_syntax_coloring() {
+    let palette = TuiPalette::dark();
+    let md = concat!(
+        "```text\n",
+        "├── artifacts/              # 现场交付产物区\n",
+        "│   └── <日期>/runbook/*.txt   # UTF-8 BOM + CRLF 命令清单\n",
+        "├── design/                 # 109.9 MB\n",
+        "└── .git/                   # 72.4 MB\n",
+        "```\n",
+    );
+    let rendered = cst_tui::render_markdown_lines(md, 96, palette);
+    let body_lines: Vec<_> = rendered
+        .iter()
+        .filter(|l| {
+            let text: String = l.line.spans.iter().map(|s| s.content.as_ref()).collect();
+            text.contains("artifacts/")
+                || text.contains("/runbook/*.txt")
+                || text.contains("design/")
+                || text.contains(".git/")
+        })
+        .collect();
+    assert_eq!(body_lines.len(), 4);
+    let expected_fg = Some(palette.text_primary.to_ratatui());
+    for line in body_lines {
+        for span in &line.line.spans {
+            if !span.content.trim().is_empty() {
+                assert_eq!(
+                    span.style.fg, expected_fg,
+                    "plain text code block span {:?} must use $text-primary, got {:?}",
+                    span.content, span.style.fg
+                );
+            }
+        }
+    }
 }

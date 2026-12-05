@@ -43,6 +43,7 @@ use crate::tree::{TreeKeyOutcome, TreeModalState, TuiTreeFilter, TuiTreePanel};
 
 pub const MIN_TUI_COLS: u16 = 20;
 pub const MIN_TUI_ROWS: u16 = 8;
+const COPIED_FEEDBACK_DURATION: std::time::Duration = std::time::Duration::from_millis(1600);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TuiScrollMode {
@@ -86,6 +87,16 @@ pub enum TuiKey {
     FontReset,
 }
 
+/// Per-row outer box border metadata for scrolling conversation cards (e.g. `runbook`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CardBorderRow {
+    pub left_col: u16,
+    pub right_col: u16,
+    pub color: Rgb,
+    pub top: bool,
+    pub bottom: bool,
+}
+
 /// Per-row visual metadata emitted alongside the Ratatui cell grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RowRenderMeta {
@@ -95,6 +106,7 @@ pub struct RowRenderMeta {
     pub quote_rail_col: Option<u16>,
     pub guide_rail_col: Option<u16>,
     pub bottom_rule: Option<(u16, u16, Rgb)>,
+    pub card_border: Option<CardBorderRow>,
     pub branding_art: Option<BrandingArtRow>,
 }
 
@@ -119,7 +131,8 @@ pub struct ConvVisibleRow {
     /// Offset from `conv_rect.y` in half-row units (`2.0 == 1 * cell_h`). May be `< 0.0` for top
     /// partially clipped row.
     pub y_units_rel: f32,
-    /// `1` for `compact_spacer` (`0.5 * cell_h`), `2` for normal line (`1.0 * cell_h`).
+    /// `1` for `compact_spacer` (`0.5 * cell_h`), `2` for normal line (`1.0 * cell_h`),
+    /// `3` or `4` for vertically padded card rows (`1.5 * cell_h` / `2.0 * cell_h`).
     pub height_units: u8,
     pub meta: RowRenderMeta,
     pub buffer: Buffer,
@@ -356,6 +369,7 @@ struct ConvCacheKey {
     exported_runbook_rev: u64,
     fold_rev: u64,
     local_rev: u64,
+    active_copied_key: Option<String>,
     secret_len: usize,
     secret_focused: bool,
     branding_animated: bool,
@@ -431,6 +445,7 @@ pub struct TuiEngine {
     collapsed_active_folds: BTreeSet<String>,
     exported_runbooks: BTreeMap<String, RunbookDeliveryView>,
     exported_runbook_rev: u64,
+    copied_feedback: Option<(String, Instant)>,
     fold_rev: u64,
     local_notices: Vec<String>,
     local_rev: u64,
@@ -512,6 +527,7 @@ impl TuiEngine {
             collapsed_active_folds: BTreeSet::new(),
             exported_runbooks: BTreeMap::new(),
             exported_runbook_rev: 0,
+            copied_feedback: None,
             fold_rev: 0,
             local_notices: Vec::new(),
             local_rev: 0,
@@ -643,7 +659,7 @@ impl TuiEngine {
         let mut acc = 0usize;
         self.conv_line_offsets.push(0);
         for cl in &self.cached_conv_lines {
-            acc += if cl.compact_spacer { 1 } else { 2 };
+            acc += usize::from(cl.height_units.max(1));
             self.conv_line_offsets.push(acc);
         }
     }
@@ -686,15 +702,10 @@ impl TuiEngine {
             let top_u = clamped_u.floor() as usize;
             let line_idx = self.line_index_at_unit(top_u);
             let line_start = self.conv_line_offsets.get(line_idx).copied().unwrap_or(0) as f64;
-            let line_u = if self
+            let line_u = self
                 .cached_conv_lines
                 .get(line_idx)
-                .is_some_and(|l| l.compact_spacer)
-            {
-                1.0
-            } else {
-                2.0
-            };
+                .map_or(2.0, |l| f64::from(l.height_units.max(1)));
             self.scroll_top_line = line_idx;
             self.scroll_sub_row = ((clamped_u - line_start) / line_u).clamp(0.0, 0.9999) as f32;
             if let Some(cl) = self.cached_conv_lines.get(line_idx) {
@@ -863,6 +874,7 @@ impl TuiEngine {
         self.pending_conv_fold_click = None;
         self.focused_action = None;
         self.selected_queue_id = None;
+        self.copied_feedback = None;
         self.hit_regions.clear();
         self.bump_local_rev();
     }
@@ -892,6 +904,7 @@ impl TuiEngine {
         self.collapsed_active_folds.clear();
         self.exported_runbooks.clear();
         self.exported_runbook_rev = self.exported_runbook_rev.wrapping_add(1);
+        self.copied_feedback = None;
         self.selected_queue_id = None;
         self.cached_conv_key = None;
         self.local_notices.clear();
@@ -1319,6 +1332,16 @@ impl TuiEngine {
         self.bump_local_rev();
     }
 
+    pub fn has_active_copied_feedback(&self) -> bool {
+        self.copied_feedback.is_some()
+    }
+
+    pub fn active_copied_key(&self) -> Option<&str> {
+        self.copied_feedback
+            .as_ref()
+            .and_then(|(key, at)| (at.elapsed() < COPIED_FEEDBACK_DURATION).then_some(key.as_str()))
+    }
+
     pub fn branding_frame_key(
         &self,
         has_messages: bool,
@@ -1330,6 +1353,13 @@ impl TuiEngine {
             .as_ref()
             .is_some_and(|p| p.loading || p.is_navigating());
         if !frozen && (running || tree_spinning) {
+            return Some(self.branding_started_at.elapsed().as_millis() / 80);
+        }
+        if self
+            .copied_feedback
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= COPIED_FEEDBACK_DURATION)
+        {
             return Some(self.branding_started_at.elapsed().as_millis() / 80);
         }
         self.is_branding_animating(has_messages, frozen)
@@ -1785,10 +1815,13 @@ impl TuiEngine {
         self.conv_selection = None;
         self.bump_local_rev();
         match action {
-            HitAction::CopyText(text) => vec![
-                TuiAction::CopyToClipboard(text),
-                TuiAction::ShowNotice("已复制到剪贴板。".to_owned()),
-            ],
+            HitAction::CopyText { key, text } => {
+                self.copied_feedback = Some((key, Instant::now()));
+                vec![
+                    TuiAction::CopyToClipboard(text),
+                    TuiAction::ShowNotice("已复制到剪贴板。".to_owned()),
+                ]
+            }
             HitAction::ToggleFold(id) => {
                 if let Some(active_id) = id.strip_prefix("active:") {
                     if !self.collapsed_active_folds.remove(active_id) {
@@ -3529,6 +3562,14 @@ impl TuiEngine {
         } else {
             0
         };
+        if self
+            .copied_feedback
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= COPIED_FEEDBACK_DURATION)
+        {
+            self.copied_feedback = None;
+        }
+        let active_copied_key = self.active_copied_key().map(str::to_owned);
         let outbox_fp = fingerprint_outbox(ctx.outbox_items);
         let secret_len = self.secret_buffer.as_ref().map(|s| s.len()).unwrap_or(0);
         let next_key = ConvCacheKey {
@@ -3542,6 +3583,7 @@ impl TuiEngine {
             exported_runbook_rev: self.exported_runbook_rev,
             fold_rev: self.fold_rev,
             local_rev: self.local_rev,
+            active_copied_key: active_copied_key.clone(),
             secret_len,
             secret_focused: self.secret_focused,
             branding_animated: branding_anim,
@@ -3574,6 +3616,7 @@ impl TuiEngine {
                     outbox_items: ctx.outbox_items,
                     pending_echo: active_pending_echo.as_ref(),
                     exported_runbooks: &self.exported_runbooks,
+                    active_copied_key: active_copied_key.as_deref(),
                     expanded_folds: &self.expanded_folds,
                     collapsed_active_folds: &self.collapsed_active_folds,
                     local_notices: &self.local_notices,
@@ -3823,6 +3866,7 @@ impl TuiEngine {
                         meta.quote_rail_col = cl.quote_rail_col;
                         meta.guide_rail_col = cl.guide_rail_col;
                         meta.bottom_rule = cl.bottom_rule;
+                        meta.card_border = cl.card_border;
                         meta.branding_art = cl.branding_art;
                     }
                     for h in &cl.hits {
@@ -4292,15 +4336,10 @@ impl TuiEngine {
                     .get(computed_top)
                     .copied()
                     .unwrap_or(0) as f64;
-                let line_u = if self
+                let line_u = self
                     .cached_conv_lines
                     .get(computed_top)
-                    .is_some_and(|l| l.compact_spacer)
-                {
-                    1.0
-                } else {
-                    2.0
-                };
+                    .map_or(2.0, |l| f64::from(l.height_units.max(1)));
                 (line_start + f64::from(self.scroll_sub_row) * line_u).clamp(0.0, max_top_units_f)
             };
         self.scroll_visual_units = vis_top_units_f;
@@ -4365,7 +4404,7 @@ impl TuiEngine {
                 self.conv_visible_rows.push(ConvVisibleRow {
                     line_idx: idx,
                     y_units_rel: (line_start_u - vis_top_units_f) as f32,
-                    height_units: if cl.compact_spacer { 1 } else { 2 },
+                    height_units: cl.height_units.max(1),
                     meta: RowRenderMeta {
                         heading_level: cl.heading_level,
                         compact_text: false,
@@ -4373,6 +4412,7 @@ impl TuiEngine {
                         quote_rail_col: cl.quote_rail_col,
                         guide_rail_col: cl.guide_rail_col,
                         bottom_rule: cl.bottom_rule,
+                        card_border: cl.card_border,
                         branding_art: cl.branding_art,
                     },
                     buffer: rbuf,
@@ -4401,6 +4441,7 @@ impl TuiEngine {
                 quote_rail_col: cl.quote_rail_col,
                 guide_rail_col: cl.guide_rail_col,
                 bottom_rule: cl.bottom_rule,
+                card_border: cl.card_border,
                 branding_art: cl.branding_art,
             };
             self.conv_overflow_present = true;

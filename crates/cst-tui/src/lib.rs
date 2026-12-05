@@ -6,6 +6,7 @@
 
 pub mod backend;
 pub mod branding;
+pub mod code_syntax;
 pub mod commands;
 pub mod conversation;
 pub mod editor;
@@ -22,6 +23,7 @@ pub use branding::{
     BRANDING_FREEZE_AT_SECS, BrandingArtRow, BrandingArtSpan, BrandingHeaderInput,
     branding_art_span, render_branding_header,
 };
+pub use code_syntax::{CodeLanguage, CodeTokenKind, tokenize_code_block, tokenize_code_lines};
 pub use commands::{
     ALL_THINKING_LEVELS, FontCommandArg, ParsedSlashCommand, SlashCategory, SlashCommandSpec,
     TUI_SLASH_CATALOG, TuiPopup, filter_slash_commands, parse_slash_command,
@@ -34,14 +36,14 @@ pub use editor::{
     ImePreedit, MAX_BITLOCKER_PASSWORD_BYTES, TuiEditor, TuiSecretBuffer, WrappedEditorLine,
 };
 pub use engine::{
-    ConvVisibleRow, CursorVisualHint, MIN_TUI_COLS, MIN_TUI_ROWS, OverlayBoxRect, RowRenderMeta,
-    ScrollToBottomBadge, TuiAction, TuiEngine, TuiKey, TuiRenderContext, TuiScrollMode,
-    default_thinking_level_for_levels,
+    CardBorderRow, ConvVisibleRow, CursorVisualHint, MIN_TUI_COLS, MIN_TUI_ROWS, OverlayBoxRect,
+    RowRenderMeta, ScrollToBottomBadge, TuiAction, TuiEngine, TuiKey, TuiRenderContext,
+    TuiScrollMode, default_thinking_level_for_levels,
 };
 pub use markdown::{MarkdownRenderedLine, render_markdown_lines, wrap_plain_text, wrap_spans};
 pub use ratatui::buffer::Buffer as CellBuffer;
 pub use ratatui::style::{Color as CellColor, Modifier as CellModifier};
 pub use selection::{CellSelection, HitAction, HitRegion, QueueOperation};
 pub use status_bar::{StatusBarData, render_status_bar};
-pub use theme::{ResolvedTuiTheme, Rgb, TuiPalette};
+pub use theme::{ResolvedTuiTheme, Rgb, TuiPalette, icons};
 pub use tree::{TreeKeyOutcome, TreeModalState, TuiTreeFilter, TuiTreePanel};
