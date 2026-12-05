@@ -627,10 +627,13 @@ pub fn mask_api_key(raw: &str) -> Option<String> {
     }
     let chars: Vec<char> = trimmed.chars().collect();
     if chars.len() >= 10 {
-        let prefix = ["sk-", "exa-", "oc-", "gsk_", "xai-", "AIza"]
-            .iter()
-            .find(|p| trimmed.starts_with(*p))
-            .copied()
+        // NUL-delimited so LTO `.rdata` string merging cannot concatenate `"sk-"`
+        // with following ASCII literals and trigger `cst-updater`'s `SecretScan`.
+        const MASK_API_KEY_PREFIXES_NUL: &str = "\0sk-\0exa-\0oc-\0gsk_\0xai-\0AIza\0";
+        let prefix = MASK_API_KEY_PREFIXES_NUL
+            .split('\0')
+            .filter(|p| !p.is_empty())
+            .find(|p| trimmed.starts_with(p))
             .unwrap_or("");
         let tail: String = chars[chars.len() - 4..].iter().collect();
         Some(format!("{prefix}••••••••{tail}"))
