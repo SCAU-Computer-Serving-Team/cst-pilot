@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use cst_client::ClientHandle;
 use cst_client::tool_presenter::{ToolCallInput, ToolResultInput, map_special_tool, map_tool};
-use gpui::{KeyDownEvent, MouseMoveEvent, Pixels, Point};
+use gpui::{KeyDownEvent, MouseMoveEvent, Pixels, Point, ScrollHandle};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ElementExt, Icon};
 use gpui_kit::{
@@ -17,6 +17,7 @@ use crate::theme::kbd_focus::{
     KbdBoundsTracker, KbdControlSpec, KbdRailPlacement, KbdTone, pointer_moved_past_threshold,
     render_gliding_control_indicator,
 };
+use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
     DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
     scale, space,
@@ -105,6 +106,8 @@ pub struct ExportView {
     last_completed_export_id: Option<String>,
     last_completed_dir: Option<String>,
     preview_reveal: motion::SurfaceReveal,
+    preview_scroll: ScrollHandle,
+    preview_smooth_scroll: SmoothWheelController,
     focus_handle: FocusHandle,
     keyboard_active: bool,
     focus_idx: usize,
@@ -136,6 +139,8 @@ impl ExportView {
             last_completed_export_id: None,
             last_completed_dir: None,
             preview_reveal: motion::SurfaceReveal::default(),
+            preview_scroll: ScrollHandle::new(),
+            preview_smooth_scroll: SmoothWheelController::new(),
             focus_handle: cx.focus_handle(),
             keyboard_active: false,
             focus_idx: 0,
@@ -781,20 +786,26 @@ impl ExportView {
                 doc_col = doc_col.child(turn_box);
             }
 
-            div()
-                .id("export-preview-pane-egkn1")
-                .test_support()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .p(space::GROUP)
-                .rounded(radius::ROW)
-                .border_1()
-                .border_color(ui_palette.border_subtle)
-                .overflow_y_scroll()
-                .bg(doc_palette.bg_workspace)
-                .child(doc_col)
-                .into_any_element()
+            smooth_wheel_scroll(
+                &self.preview_scroll,
+                &self.preview_smooth_scroll,
+                cx.reduce_motion(),
+                div()
+                    .id("export-preview-pane-egkn1")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .p(space::GROUP)
+                    .rounded(radius::ROW)
+                    .border_1()
+                    .border_color(ui_palette.border_subtle)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.preview_scroll)
+                    .bg(doc_palette.bg_workspace)
+                    .child(doc_col),
+            )
+            .into_any_element()
         } else {
             div()
                 .id("export-preview-pane-egkn1")

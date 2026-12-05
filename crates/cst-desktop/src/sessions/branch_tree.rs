@@ -21,6 +21,7 @@ use crate::background::{FrostedGlassSpec, render_frosted_scrim, render_frosted_s
 use crate::theme::kbd_focus::{
     KbdRowTarget, pointer_moved_past_threshold, render_gliding_row_indicator,
 };
+use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
     DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
     scale, space,
@@ -1055,6 +1056,7 @@ pub struct BranchTreeView {
     last_keyboard_row: Option<(String, usize)>,
     last_pointer_pos: Option<Point<Pixels>>,
     scroll_handle: ScrollHandle,
+    smooth_scroll: SmoothWheelController,
     pending_target_id: Option<String>,
     summary_selected_idx: usize,
     custom_prompt_mode: bool,
@@ -1107,6 +1109,7 @@ impl BranchTreeView {
             last_keyboard_row: None,
             last_pointer_pos: None,
             scroll_handle: ScrollHandle::new(),
+            smooth_scroll: SmoothWheelController::new(),
             pending_target_id: None,
             summary_selected_idx: 0,
             custom_prompt_mode: false,
@@ -3209,7 +3212,12 @@ impl Render for BranchTreeView {
                     .min_h_0()
                     .w_full()
                     .overflow_hidden()
-                    .child(tree_col)
+                    .child(smooth_wheel_scroll(
+                        &self.scroll_handle,
+                        &self.smooth_scroll,
+                        cx.reduce_motion(),
+                        tree_col,
+                    ))
                     .children(kbd_overlay),
             )
             .children(filter_popover)

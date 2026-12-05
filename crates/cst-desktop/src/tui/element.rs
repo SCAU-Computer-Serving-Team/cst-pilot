@@ -1,7 +1,6 @@
 use std::cell::RefCell;
 use std::panic::Location;
 use std::rc::Rc;
-use std::time::Instant;
 
 use cst_client::{ClientHandle, DraftKey, OutboxItem, OutboxItemState};
 use cst_tui::{CellBuffer, CellColor as Color, CellModifier as Modifier, RowRenderMeta, TuiPopup};
@@ -16,6 +15,7 @@ use gpui::{
 };
 use unicode_width::UnicodeWidthStr;
 
+use crate::theme::smooth_scroll::SmoothScrollPhysics;
 use crate::tui::TuiView;
 use crate::tui::metrics::{
     CellDrawClass, CellMetrics, build_cjk_font, build_mono_font, classify_cell_symbol,
@@ -35,49 +35,43 @@ struct FrameKey {
     focused: bool,
     blink: bool,
     animations_frozen: bool,
+    copied_feedback_active: bool,
     brand_frame: Option<u128>,
 }
 
-/// Interruptible vsync-driven smooth scroll state using a critically damped spring
+/// Interruptible vsync-driven smooth scroll state using the shared critically damped spring
 /// with instant direction reversal and bounded rapid-flick wheel acceleration.
 pub struct SmoothScrollState {
     pub active: bool,
     pub current_rows: f64,
     pub target_rows: f64,
     pub velocity_rows: f64,
-    pub last_tick: Instant,
-    pub last_wheel_at: Option<Instant>,
-    pub last_wheel_dir: i8,
-    pub wheel_streak: f64,
-    pub just_stepped: bool,
     pub popup_accum: f32,
+    physics: SmoothScrollPhysics,
 }
 
 impl SmoothScrollState {
-    const SPRING_OMEGA: f64 = 22.0;
-
     pub fn new() -> Self {
         Self {
             active: false,
             current_rows: 0.0,
             target_rows: 0.0,
             velocity_rows: 0.0,
-            last_tick: Instant::now(),
-            last_wheel_at: None,
-            last_wheel_dir: 0,
-            wheel_streak: 0.0,
-            just_stepped: false,
             popup_accum: 0.0,
+            physics: SmoothScrollPhysics::new(),
         }
     }
 
+    fn sync_from_physics(&mut self) {
+        self.active = self.physics.active;
+        self.current_rows = self.physics.current;
+        self.target_rows = self.physics.target;
+        self.velocity_rows = self.physics.velocity;
+    }
+
     pub fn cancel(&mut self) {
-        self.active = false;
-        self.velocity_rows = 0.0;
-        self.wheel_streak = 0.0;
-        self.last_wheel_dir = 0;
-        self.last_wheel_at = None;
-        self.just_stepped = false;
+        self.physics.cancel();
+        self.sync_from_physics();
     }
 
     /// Integrates one discrete mouse-wheel notch into the critically damped spring target.
@@ -91,140 +85,26 @@ impl SmoothScrollState {
         viewport_rows: usize,
         cell_h: f32,
     ) -> f64 {
-        let now = Instant::now();
-        let dir = if delta_rows > 0.0 { 1i8 } else { -1i8 };
-        let cur = if self.active {
-            self.current_rows.clamp(0.0, max_visual_rows)
-        } else {
-            engine_visual_rows.clamp(0.0, max_visual_rows)
-        };
-        let reversing = (self.active && (self.target_rows - cur) * delta_rows < -1e-6)
-            || (self.last_wheel_dir != 0 && self.last_wheel_dir != dir);
-        let was_active = self.active && !reversing;
-        if reversing {
-            self.velocity_rows = 0.0;
-            self.wheel_streak = 0.0;
-        }
-
-        let wheel_dt = self
-            .last_wheel_at
-            .map_or(1.0, |t| now.duration_since(t).as_secs_f64());
-        if !reversing && self.last_wheel_dir == dir && wheel_dt < 0.22 {
-            self.wheel_streak = (self.wheel_streak * (-wheel_dt / 0.14).exp() + 1.0).min(7.0);
-        } else {
-            self.wheel_streak = 1.0;
-        }
-        self.last_wheel_at = Some(now);
-        self.last_wheel_dir = dir;
-
-        let accel = if self.wheel_streak <= 1.05 {
-            1.0
-        } else {
-            (1.0 + 0.26 * (self.wheel_streak - 1.0).powf(1.1)).min(2.6)
-        };
-
-        let base_target = if was_active {
-            self.target_rows.clamp(0.0, max_visual_rows)
-        } else {
-            cur
-        };
         let max_lead = (viewport_rows as f64 * 1.8).max(24.0);
-        let target = (base_target + delta_rows * accel)
-            .clamp(
-                (cur - max_lead).max(0.0),
-                (cur + max_lead).min(max_visual_rows),
-            )
-            .clamp(0.0, max_visual_rows);
-
         let eps = (0.35 / f64::from(cell_h.max(1.0))).max(0.008);
-        let dist = target - cur;
-        if dist.abs() <= eps {
-            self.active = false;
-            self.current_rows = target;
-            self.target_rows = target;
-            self.velocity_rows = 0.0;
-            self.just_stepped = false;
-            return target;
-        }
-
-        // Clamp velocity to `[0, OMEGA * |dist|]` in the travel direction so the critically
-        // damped spring is mathematically guaranteed to settle with zero overshoot.
-        let max_v = Self::SPRING_OMEGA * dist.abs();
-        if !was_active {
-            self.velocity_rows = dist * Self::SPRING_OMEGA * 0.38;
-        } else if dist > 0.0 {
-            self.velocity_rows = self
-                .velocity_rows
-                .clamp(dist * Self::SPRING_OMEGA * 0.25, max_v);
-        } else {
-            self.velocity_rows = self
-                .velocity_rows
-                .clamp(-max_v, dist * Self::SPRING_OMEGA * 0.25);
-        }
-
-        self.active = true;
-        self.target_rows = target;
-        if !was_active {
-            self.last_tick = now;
-            // Crisp immediate frame-0 displacement; `just_stepped` prevents double-stepping in prepaint.
-            let dt0 = 0.008_f64;
-            let x0 = cur - target;
-            let e = (-Self::SPRING_OMEGA * dt0).exp();
-            let a = self.velocity_rows + Self::SPRING_OMEGA * x0;
-            let next = (target + (x0 + a * dt0) * e).clamp(0.0, max_visual_rows);
-            let next_v = (self.velocity_rows - a * Self::SPRING_OMEGA * dt0) * e;
-            self.current_rows = next;
-            self.velocity_rows = next_v;
-            self.just_stepped = true;
-            next
-        } else {
-            self.current_rows = cur;
-            self.just_stepped = false;
-            cur
-        }
+        let next = self.physics.on_wheel_delta(
+            delta_rows,
+            engine_visual_rows,
+            max_visual_rows,
+            max_lead,
+            eps,
+        );
+        self.sync_from_physics();
+        next
     }
 
     /// Advances the spring by one display vsync interval.
     /// Returns `Some((next_visual_rows, request_another_frame))` when active.
     pub fn advance_frame(&mut self, max_visual_rows: f64, cell_h: f32) -> Option<(f64, bool)> {
-        if !self.active {
-            return None;
-        }
-        self.target_rows = self.target_rows.clamp(0.0, max_visual_rows);
-        self.current_rows = self.current_rows.clamp(0.0, max_visual_rows);
-        let now = Instant::now();
-        if self.just_stepped {
-            self.just_stepped = false;
-            self.last_tick = now;
-            return Some((self.current_rows, true));
-        }
-        let dt = now
-            .duration_since(self.last_tick)
-            .as_secs_f64()
-            .clamp(0.001, 0.05);
-        self.last_tick = now;
-
-        let x0 = self.current_rows - self.target_rows;
-        let e = (-Self::SPRING_OMEGA * dt).exp();
-        let a = self.velocity_rows + Self::SPRING_OMEGA * x0;
-        let raw_next = self.target_rows + (x0 + a * dt) * e;
-        let next = raw_next.clamp(0.0, max_visual_rows);
-        let next_v = (self.velocity_rows - a * Self::SPRING_OMEGA * dt) * e;
         let eps = (0.35 / f64::from(cell_h.max(1.0))).max(0.008);
-        let hit_edge = (next <= 0.0 && self.target_rows <= 0.0)
-            || (next >= max_visual_rows && self.target_rows >= max_visual_rows);
-
-        if hit_edge || ((self.target_rows - next).abs() <= eps && next_v.abs() <= 0.35) {
-            let target = self.target_rows;
-            self.current_rows = target;
-            self.velocity_rows = 0.0;
-            self.active = false;
-            Some((target, false))
-        } else {
-            self.current_rows = next;
-            self.velocity_rows = next_v;
-            Some((next, true))
-        }
+        let res = self.physics.advance_frame(max_visual_rows, eps, 0.35);
+        self.sync_from_physics();
+        res
     }
 }
 
@@ -691,6 +571,7 @@ impl Element for TuiViewportElement {
             focused,
             blink: self.cursor_blink_on,
             animations_frozen: self.animations_frozen,
+            copied_feedback_active: cache.engine.active_copied_key().is_some(),
             brand_frame: cache.engine.branding_frame_key(
                 has_messages,
                 is_running,
@@ -849,7 +730,9 @@ impl Element for TuiViewportElement {
                         row_y,
                         cw,
                         ch,
+                        ch,
                         pad_v,
+                        false,
                         element_bounds,
                         palette,
                         &prev_row_bg,
@@ -859,6 +742,7 @@ impl Element for TuiViewportElement {
                 }
                 for y in conv_start_y..conv_end_y {
                     let row_y = origin.y + px(f32::from(y) * ch);
+                    let meta = cache.engine.row_meta(y);
                     paint_row_content(
                         buf,
                         y,
@@ -868,7 +752,7 @@ impl Element for TuiViewportElement {
                         cw,
                         ch,
                         m,
-                        cache.engine.row_meta(y),
+                        meta,
                         palette,
                         &self.mono_family,
                         &self.ui_family,
@@ -876,6 +760,7 @@ impl Element for TuiViewportElement {
                         window,
                         cx,
                     );
+                    paint_row_decorations(origin.x, row_y, cw, ch, cols, m, meta, window);
                 }
             } else {
                 let vis_rows = cache.engine.conv_visible_rows();
@@ -908,11 +793,31 @@ impl Element for TuiViewportElement {
                     ),
                 );
                 window.with_content_mask(Some(ContentMask { bounds: conv_clip }), |window| {
-                    // 2a. Conversation background quads
+                    // 2a-1. Card interior fills (`$bg-special`) painted first so vertical padding
+                    //       of nested command slots (`$bg-surface`) is never overwritten by neighbors.
+                    for (i, row) in vis_rows.iter().enumerate() {
+                        if let Some(cb) = row.meta.card_border {
+                            let (_, top_rel, bot_rel) = conv_spans[i];
+                            let row_y = origin.y + px(top_rel);
+                            let rh = (bot_rel - top_rel).max(1.0);
+                            let lx = origin.x + px(f32::from(cb.left_col.min(cols)) * cw);
+                            let rx = origin.x + px(f32::from(cb.right_col.min(cols)) * cw);
+                            let rw = rx - lx;
+                            if f32::from(rw) > 0.0 {
+                                window.paint_quad(fill(
+                                    bounds(point(lx, row_y), size(rw, px(rh))),
+                                    rgb_to_hsla(palette.bg_special),
+                                ));
+                            }
+                        }
+                    }
+
+                    // 2a-2. Conversation cell background quads (user bands, command slots, selection)
                     for (i, row) in vis_rows.iter().enumerate() {
                         let (_, top_rel, bot_rel) = conv_spans[i];
                         let row_y = origin.y + px(top_rel);
                         let rh = (bot_rel - top_rel).max(1.0);
+                        let in_card = row.meta.card_border.is_some();
                         let prev_row_bg = |col: u16| -> Option<Rgb> {
                             (i > 0 && col < vis_rows[i - 1].buffer.area.width).then(|| {
                                 resolve_bg_color(vis_rows[i - 1].buffer[(col, 0)].bg, palette)
@@ -932,7 +837,9 @@ impl Element for TuiViewportElement {
                             row_y,
                             cw,
                             rh,
+                            ch,
                             pad_v,
+                            in_card,
                             element_bounds,
                             palette,
                             &prev_row_bg,
@@ -941,30 +848,58 @@ impl Element for TuiViewportElement {
                         );
                     }
 
-                    // 2b. Conversation glyphs, headings, unstretched logo art & rails
-                    for (i, row) in vis_rows.iter().enumerate() {
-                        if row.meta.compact_spacer {
-                            continue;
+                    // 2b. Conversation glyphs, headings, unstretched logo art, rails & card borders
+                    let cmd_top_inset = snap(3.0);
+                    let row_is_card_cmd = |idx: usize| -> bool {
+                        let r = &vis_rows[idx];
+                        if r.meta.card_border.is_none() || r.meta.compact_spacer {
+                            return false;
                         }
-                        let (_, top_rel, _) = conv_spans[i];
+                        let w = r.buffer.area.width.min(cols);
+                        (0..w).any(|c| {
+                            resolve_bg_color(r.buffer[(c, 0)].bg, palette) == palette.bg_surface
+                        })
+                    };
+                    for (i, row) in vis_rows.iter().enumerate() {
+                        let (_, top_rel, bot_rel) = conv_spans[i];
                         let row_y = origin.y + px(top_rel);
-                        paint_row_content(
-                            &row.buffer,
-                            0,
-                            row.buffer.area.width.min(cols),
-                            row_y,
-                            origin.x,
-                            cw,
-                            ch,
-                            m,
-                            row.meta,
-                            palette,
-                            &self.mono_family,
-                            &self.ui_family,
-                            &mut shapes,
-                            window,
-                            cx,
-                        );
+                        let rh = (bot_rel - top_rel).max(1.0);
+                        if !row.meta.compact_spacer {
+                            let text_y = if rh > ch + 2.0 && row_is_card_cmd(i) {
+                                if i + 1 < vis_rows.len() && row_is_card_cmd(i + 1) {
+                                    // Multi-line command first row: bottom-aligned so line-to-line
+                                    // spacing matches `ch` while preserving ~8px top padding inside slot.
+                                    row_y + px(snap(rh - ch))
+                                } else {
+                                    // Single-line command slot: vertically centered inside inset box.
+                                    row_y
+                                        + px(snap(
+                                            cmd_top_inset
+                                                + ((rh - cmd_top_inset) - ch).max(0.0) * 0.5,
+                                        ))
+                                }
+                            } else {
+                                row_y + px(snap((rh - ch).max(0.0) * 0.5))
+                            };
+                            paint_row_content(
+                                &row.buffer,
+                                0,
+                                row.buffer.area.width.min(cols),
+                                text_y,
+                                origin.x,
+                                cw,
+                                ch,
+                                m,
+                                row.meta,
+                                palette,
+                                &self.mono_family,
+                                &self.ui_family,
+                                &mut shapes,
+                                window,
+                                cx,
+                            );
+                        }
+                        paint_row_decorations(origin.x, row_y, cw, rh, cols, m, row.meta, window);
                     }
                 });
 
@@ -1059,7 +994,9 @@ impl Element for TuiViewportElement {
                 row_y,
                 cw,
                 ch,
+                ch,
                 pad_v,
+                false,
                 element_bounds,
                 palette,
                 &prev_row_bg,
@@ -1082,6 +1019,7 @@ impl Element for TuiViewportElement {
                 0.0
             };
             let row_y = origin.y + px(f32::from(y) * ch + y_shift);
+            let meta = cache.engine.row_meta(y);
             paint_row_content(
                 buf,
                 y,
@@ -1091,7 +1029,7 @@ impl Element for TuiViewportElement {
                 cw,
                 ch,
                 m,
-                cache.engine.row_meta(y),
+                meta,
                 palette,
                 &self.mono_family,
                 &self.ui_family,
@@ -1099,6 +1037,7 @@ impl Element for TuiViewportElement {
                 window,
                 cx,
             );
+            paint_row_decorations(origin.x, row_y, cw, ch, cols, m, meta, window);
         }
 
         // 4. Outer composite borders & interior dividers (0px corners, 1px physical stroke)
@@ -1346,8 +1285,10 @@ fn paint_row_bg(
     origin_x: Pixels,
     row_y: Pixels,
     cw: f32,
-    ch: f32,
+    row_h: f32,
+    base_ch: f32,
     pad_v: f32,
+    in_card: bool,
     element_bounds: Bounds<Pixels>,
     palette: TuiPalette,
     prev_row_bg: &dyn Fn(u16) -> Option<Rgb>,
@@ -1357,7 +1298,7 @@ fn paint_row_bg(
     let mut x = 0u16;
     while x < cols {
         let bg = resolve_bg_color(buf[(x, y)].bg, palette);
-        if bg == palette.bg_workspace {
+        if bg == palette.bg_workspace || (in_card && bg == palette.bg_special) {
             x += 1;
             continue;
         }
@@ -1374,10 +1315,29 @@ fn paint_row_bg(
             let bot_ext = if !next_same { pad_v } else { 0.0 };
             let top_clamped = (f32::from(row_y) - top_ext).max(f32::from(element_bounds.origin.y));
             let bot_clamped =
-                (f32::from(row_y) + ch + bot_ext).min(f32::from(element_bounds.bottom()));
-            (px(top_clamped), px((bot_clamped - top_clamped).max(ch)))
+                (f32::from(row_y) + row_h + bot_ext).min(f32::from(element_bounds.bottom()));
+            (px(top_clamped), px((bot_clamped - top_clamped).max(row_h)))
+        } else if in_card && bg == palette.bg_surface {
+            let prev_same = prev_row_bg(start_x) == Some(bg);
+            let next_same = next_row_bg(start_x) == Some(bg);
+            if !prev_same && row_h > base_ch + 2.0 {
+                // First row of command slot (`height_units = 3`): inset top by 3px for crisp
+                // breathing gap below `PowerShell` / `cmd · 管理员`, keeping symmetric ~8px padding.
+                let top_inset = 3.0f32;
+                let top_clamped =
+                    (f32::from(row_y) + top_inset).max(f32::from(element_bounds.origin.y));
+                let bot_clamped =
+                    (f32::from(row_y) + row_h).min(f32::from(element_bounds.bottom()));
+                (px(top_clamped), px((bot_clamped - top_clamped).max(1.0)))
+            } else {
+                let bot_ext = if !next_same { pad_v } else { 0.0 };
+                let top_clamped = f32::from(row_y).max(f32::from(element_bounds.origin.y));
+                let bot_clamped =
+                    (f32::from(row_y) + row_h + bot_ext).min(f32::from(element_bounds.bottom()));
+                (px(top_clamped), px((bot_clamped - top_clamped).max(1.0)))
+            }
         } else {
-            (row_y, px(ch))
+            (row_y, px(row_h))
         };
         window.paint_quad(fill(bounds(point(rx, qy), size(rw, qh)), rgb_to_hsla(bg)));
     }
@@ -1635,21 +1595,77 @@ fn paint_row_content(
             rgb_to_hsla(palette.border_subtle),
         ));
     }
+}
 
-    // Crisp 1px bottom hairline for Process headers, queue rows, and completion footers
+/// Paints full-row physical `1px` decorations (section hairlines and card outer borders)
+/// anchored strictly to the row's exact vertical span `(row_y, rh)` across scrolling and spacers.
+#[allow(clippy::too_many_arguments)]
+fn paint_row_decorations(
+    origin_x: Pixels,
+    row_y: Pixels,
+    cw: f32,
+    rh: f32,
+    cols: u16,
+    m: CellMetrics,
+    row_meta: RowRenderMeta,
+    window: &mut Window,
+) {
+    let stroke = m.pixel_stroke();
+    let stroke_f = f32::from(stroke);
+
+    // Crisp 1px bottom hairline for Process headers, queue rows, completion footers, and card dividers
     if let Some((start_col, end_col, rule_color)) = row_meta.bottom_rule
         && start_col < end_col
         && start_col < cols
     {
         let clamped_end = end_col.min(cols);
-        let rx = origin_x + px(f32::from(start_col) * cw);
-        let rw = px(f32::from(clamped_end - start_col) * cw);
-        let stroke = m.pixel_stroke();
-        let ry = row_y + m.cell_h - stroke;
-        window.paint_quad(fill(
-            bounds(point(rx, ry), size(rw, stroke)),
-            rgb_to_hsla(rule_color),
-        ));
+        let inset_stroke = if row_meta.card_border.is_some() {
+            stroke_f
+        } else {
+            0.0
+        };
+        let rx = f32::from(origin_x) + f32::from(start_col) * cw + inset_stroke;
+        let rw = (f32::from(clamped_end - start_col) * cw - inset_stroke * 2.0).max(0.0);
+        let ry = row_y + px(rh) - stroke;
+        if rw > 0.0 {
+            window.paint_quad(fill(
+                bounds(point(px(rx), ry), size(px(rw), stroke)),
+                rgb_to_hsla(rule_color),
+            ));
+        }
+    }
+
+    // Crisp 1px outer card border (left, right, optional top/bottom) aligned to exact row bounds
+    if let Some(cb) = row_meta.card_border
+        && cb.left_col < cb.right_col
+        && cb.left_col < cols
+    {
+        let clamped_right = cb.right_col.min(cols);
+        let lx = f32::from(origin_x) + f32::from(cb.left_col) * cw;
+        let rw = f32::from(clamped_right - cb.left_col) * cw;
+        let bcolor = rgb_to_hsla(cb.color);
+        if rw > 0.0 && rh > 0.0 {
+            window.paint_quad(fill(
+                bounds(point(px(lx), row_y), size(stroke, px(rh))),
+                bcolor,
+            ));
+            window.paint_quad(fill(
+                bounds(point(px(lx + rw - stroke_f), row_y), size(stroke, px(rh))),
+                bcolor,
+            ));
+            if cb.top {
+                window.paint_quad(fill(
+                    bounds(point(px(lx), row_y), size(px(rw), stroke)),
+                    bcolor,
+                ));
+            }
+            if cb.bottom {
+                window.paint_quad(fill(
+                    bounds(point(px(lx), row_y + px(rh) - stroke), size(px(rw), stroke)),
+                    bcolor,
+                ));
+            }
+        }
     }
 }
 
@@ -2021,7 +2037,7 @@ mod tests {
             if !s.active {
                 break;
             }
-            s.last_tick = Instant::now() - Duration::from_millis(16);
+            s.physics.last_tick = Instant::now() - Duration::from_millis(16);
             if let Some((next, _)) = s.advance_frame(200.0, 24.0) {
                 assert!(next <= prev + 1e-9, "must be monotonic: {next} > {prev}");
                 assert!(next >= 97.0 - 1e-9, "must never overshoot target: {next}");

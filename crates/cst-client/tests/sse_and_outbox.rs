@@ -1743,3 +1743,311 @@ async fn slow_account_does_not_block_local_globals_and_background_preload_is_ser
 
     handle.stop();
 }
+
+#[tokio::test]
+async fn session_thinking_select_send_serialize_and_stale_refresh_models_rejected() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let wire_events = Arc::new(Mutex::new(Vec::<String>::new()));
+    let first_thinking_started = Arc::new(tokio::sync::Notify::new());
+    let release_first_thinking = Arc::new(tokio::sync::Notify::new());
+    let slow_models_a_started = Arc::new(tokio::sync::Notify::new());
+    let release_slow_models_a = Arc::new(tokio::sync::Notify::new());
+    let held_first_thinking = Arc::new(AtomicUsize::new(0));
+    let hold_models_a = Arc::new(AtomicUsize::new(0));
+
+    let wire_bg = Arc::clone(&wire_events);
+    let fts_bg = Arc::clone(&first_thinking_started);
+    let rft_bg = Arc::clone(&release_first_thinking);
+    let sma_bg = Arc::clone(&slow_models_a_started);
+    let rsma_bg = Arc::clone(&release_slow_models_a);
+    let hft_bg = Arc::clone(&held_first_thinking);
+    let hma_bg = Arc::clone(&hold_models_a);
+
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let wire = Arc::clone(&wire_bg);
+            let fts = Arc::clone(&fts_bg);
+            let rft = Arc::clone(&rft_bg);
+            let sma = Arc::clone(&sma_bg);
+            let rsma = Arc::clone(&rsma_bg);
+            let hft = Arc::clone(&hft_bg);
+            let hma = Arc::clone(&hma_bg);
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 16384];
+                let Ok(n) = stream.read(&mut buf).await else {
+                    return;
+                };
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let mut parts = req.lines().next().unwrap_or("").split_whitespace();
+                let method = parts.next().unwrap_or("GET");
+                let path = parts.next().unwrap_or("/");
+                let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
+                let req_json: serde_json::Value =
+                    serde_json::from_str(body_str).unwrap_or_else(|_| json!({}));
+
+                if method == "GET"
+                    && (path.starts_with("/api/app/events")
+                        || path.starts_with("/api/events/stream"))
+                {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: keep-alive\r\n\r\n: ok\n\n")
+                        .await;
+                    if path.starts_with("/api/events/stream") {
+                        let _ = stream
+                            .write_all(b"id: global:g0:1\nevent: state\ndata: {\"type\":\"stream_ready\",\"subscribedSessions\":[]}\n\n")
+                            .await;
+                    }
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    return;
+                }
+
+                if method == "POST" && path == "/api/models/thinking" {
+                    let level = req_json
+                        .get("level")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_owned();
+                    wire.lock().unwrap().push(format!("thinking:{level}"));
+                    if hft.fetch_add(1, Ordering::SeqCst) == 0 {
+                        fts.notify_one();
+                        rft.notified().await;
+                    }
+                    let body = serde_json::to_vec(&json!({ "level": level })).unwrap();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                    return;
+                }
+
+                if method == "POST" && path == "/api/models/select" {
+                    let mid = req_json
+                        .get("modelId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_owned();
+                    wire.lock().unwrap().push(format!("select:{mid}"));
+                    let body = serde_json::to_vec(&json!({
+                        "provider": "cstoa",
+                        "id": mid,
+                        "name": mid,
+                        "providerName": "CSTOA",
+                        "credentialReady": true,
+                        "thinkingLevel": "high",
+                        "reasoning": true,
+                        "thinkingLevels": ["low", "medium", "high"]
+                    }))
+                    .unwrap();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                    return;
+                }
+
+                if method == "POST" && path.contains("/messages") {
+                    wire.lock().unwrap().push("send_message".to_owned());
+                    let body = serde_json::to_vec(&json!({
+                        "accepted": true,
+                        "itemId": "q-1"
+                    }))
+                    .unwrap();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                    return;
+                }
+
+                if method == "GET" && path.starts_with("/api/models") {
+                    if path.contains("sessionId=s-a") && hma.load(Ordering::SeqCst) > 0 {
+                        sma.notify_one();
+                        rsma.notified().await;
+                    }
+                    let selected_id = if path.contains("sessionId=s-b") {
+                        "model-b"
+                    } else {
+                        "model-a"
+                    };
+                    let body = serde_json::to_vec(&json!({
+                        "models": [{ "id": selected_id, "provider": "cstoa", "name": selected_id, "providerName": "CSTOA", "credentialReady": true }],
+                        "available": [],
+                        "thinkingLevels": ["low", "medium", "high"],
+                        "selected": {
+                            "id": selected_id,
+                            "provider": "cstoa",
+                            "name": selected_id,
+                            "providerName": "CSTOA",
+                            "credentialReady": true,
+                            "thinkingLevel": "high"
+                        }
+                    }))
+                    .unwrap();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                    return;
+                }
+
+                if method == "GET"
+                    && let Some(sid) = path.strip_prefix("/api/sessions/")
+                {
+                    let sid = sid.split('?').next().unwrap_or(sid).to_owned();
+                    let body = serde_json::to_vec(&json!({
+                        "id": sid,
+                        "title": sid,
+                        "running": false,
+                        "messages": [],
+                        "eventCursor": "ep1:1"
+                    }))
+                    .unwrap();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                    return;
+                }
+
+                let body_val = match (method, path) {
+                    ("GET", "/api/state") => json!({
+                        "version": "v0.1.0",
+                        "channelMode": "app_active",
+                        "commands": ["/new"],
+                        "sessions": [
+                            { "id": "s-a", "title": "A", "running": false },
+                            { "id": "s-b", "title": "B", "running": false }
+                        ]
+                    }),
+                    ("GET", "/api/auth") => json!({ "providers": [] }),
+                    ("GET", "/api/account") => json!({ "providerId": "cstoa", "signedIn": false }),
+                    ("GET", "/api/app/settings") => {
+                        json!({ "theme": "dark", "sidebarCollapsed": false })
+                    }
+                    ("GET", "/api/app/tui-settings") => json!({ "theme": "dark", "fontSize": 16 }),
+                    ("GET", "/api/app/update/status") => json!({ "status": { "phase": "idle" } }),
+                    ("PUT", p) if p.starts_with("/api/events/subscriptions") => {
+                        json!({ "subscribedSessions": [] })
+                    }
+                    _ => json!({}),
+                };
+                let body = serde_json::to_vec(&body_val).unwrap();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+
+    let endpoint = VerifiedServerEndpoint {
+        kit_root: std::env::temp_dir(),
+        pid: std::process::id(),
+        process_created: ProcessIdentity::current().unwrap().created,
+        port,
+        version: "v0.1.0".into(),
+        http: AppHttpClient::new(port, "test-token").unwrap(),
+        spawned_by_client: false,
+    };
+    let handle =
+        CstClient::from_verified_endpoint(&tokio::runtime::Handle::current(), endpoint, None)
+            .unwrap();
+    let _ = handle.activate_session(Some("s-a".into())).await.unwrap();
+
+    // P1-03: Rapid thinking switches + immediate send + model switch on the same session must
+    // execute in strict FIFO order and coalesce intermediate thinking writes before wire.
+    let f1 = handle.begin_set_session_thinking_level("s-a".into(), "low".into());
+    tokio::time::timeout(Duration::from_secs(2), first_thinking_started.notified())
+        .await
+        .expect("first thinking request should hit server");
+    let f2 = handle.begin_set_session_thinking_level("s-a".into(), "medium".into());
+    let f3 = handle.begin_set_session_thinking_level("s-a".into(), "high".into());
+    handle.with_workspace_mut(|ws| {
+        ws.draft_mut(DraftKey::Session("s-a".into())).text = "立即发送".into();
+    });
+    let f_send = handle.begin_submit_draft(DraftKey::Session("s-a".into()));
+    let f_sel = handle.begin_select_model(Some("s-a".into()), "cstoa".into(), "model-next".into());
+
+    release_first_thinking.notify_one();
+    let r1 = f1.await.unwrap();
+    let r2 = f2.await.unwrap();
+    let r3 = f3.await.unwrap();
+    let _ = f_send.await.unwrap();
+    let _ = f_sel.await.unwrap();
+
+    assert_eq!(r1["level"], "low");
+    assert_eq!(r2["superseded"], true);
+    assert_eq!(r3["level"], "high");
+    assert_eq!(
+        *wire_events.lock().unwrap(),
+        vec![
+            "thinking:low",
+            "thinking:high",
+            "send_message",
+            "select:model-next"
+        ],
+        "thinking write must finish before message send and intermediate level must coalesce"
+    );
+
+    // P1-04: A slow `refresh_models(Some("s-a"))` completing after switching to `s-b` must NOT
+    // overwrite `snapshot.models` with `s-a`'s model.
+    hold_models_a.store(1, Ordering::SeqCst);
+    let h_a = handle.clone();
+    let slow_a = tokio::spawn(async move { h_a.refresh_models(Some("s-a".into())).await });
+    tokio::time::timeout(Duration::from_secs(2), slow_models_a_started.notified())
+        .await
+        .expect("slow models GET for s-a should start");
+
+    let _ = handle.activate_session(Some("s-b".into())).await.unwrap();
+    let b_receipt = handle.refresh_models(Some("s-b".into())).await.unwrap();
+    assert!(b_receipt.applied_to_snapshot);
+    assert_eq!(
+        handle
+            .snapshot()
+            .models
+            .as_ref()
+            .and_then(|m| m.selected.as_ref())
+            .map(|s| s.id.as_str()),
+        Some("model-b")
+    );
+
+    release_slow_models_a.notify_one();
+    let a_receipt = slow_a.await.unwrap().unwrap();
+    assert!(
+        !a_receipt.applied_to_snapshot,
+        "stale session A models refresh must not overwrite active session B"
+    );
+    assert_eq!(
+        handle
+            .snapshot()
+            .models
+            .as_ref()
+            .and_then(|m| m.selected.as_ref())
+            .map(|s| s.id.as_str()),
+        Some("model-b")
+    );
+
+    handle.stop();
+}

@@ -1,4 +1,5 @@
 pub mod kbd_focus;
+pub mod smooth_scroll;
 pub mod typography;
 
 use cst_client::ThemeModeDto;

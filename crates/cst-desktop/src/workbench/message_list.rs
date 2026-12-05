@@ -14,7 +14,7 @@ use cst_client::{
 };
 use gpui::{
     EntityInputHandler as _, FontWeight, HighlightStyle, Hsla, Image, ImageSource, KeyDownEvent,
-    ObjectFit, ScrollEvent, ScrollHandle, StyledImage as _, StyledText, TextRun,
+    ObjectFit, ScrollHandle, StyledImage as _, StyledText, TextRun,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::text::TextViewStyle;
@@ -30,6 +30,9 @@ use sha2::{Digest, Sha256};
 
 use crate::accessibility::A11yElementExt as _;
 use crate::theme::motion::{DesktopTooltipExt as _, IconPressExt as _};
+use crate::theme::smooth_scroll::{
+    SmoothWheelController, SmoothWheelEvent, SmoothWheelSettle, smooth_wheel_scroll,
+};
 use crate::theme::{
     DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, motion,
     radius, scale, space,
@@ -500,6 +503,7 @@ pub struct MessageListView {
     session_id: Option<String>,
     last_observed_revision: u64,
     scroll_handle: ScrollHandle,
+    smooth_scroll: SmoothWheelController,
     auto_follow_bottom: bool,
     action_in_flight: bool,
     visible_turn_limit: usize,
@@ -542,6 +546,7 @@ impl MessageListView {
             session_id: None,
             last_observed_revision: 0,
             scroll_handle: ScrollHandle::new(),
+            smooth_scroll: SmoothWheelController::new(),
             auto_follow_bottom: true,
             action_in_flight: false,
             visible_turn_limit: DEFAULT_VISIBLE_TURN_WINDOW,
@@ -584,6 +589,7 @@ impl MessageListView {
         query: String,
         cx: &mut Context<Self>,
     ) {
+        self.smooth_scroll.cancel();
         self.auto_follow_bottom = false;
         self.locate_clear_task = None;
         self.locate_highlight = Some(LocateHighlightState {
@@ -649,6 +655,7 @@ impl MessageListView {
             self.locate_highlight = None;
             self.locate_clear_task = None;
         }
+        self.smooth_scroll.cancel();
         self.auto_follow_bottom = !keep_locate;
         self.visible_turn_limit = DEFAULT_VISIBLE_TURN_WINDOW;
         self.segment_expansion_overrides.clear();
@@ -818,42 +825,45 @@ impl MessageListView {
     }
 
     pub fn scroll_to_bottom_and_follow(&mut self, cx: &mut Context<Self>) {
+        self.smooth_scroll.cancel();
         self.auto_follow_bottom = true;
         self.scroll_handle.scroll_to_bottom();
         cx.notify();
     }
 
     pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
+        self.smooth_scroll.cancel();
         self.auto_follow_bottom = false;
         self.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
         cx.notify();
     }
 
-    fn on_scroll_wheel(
-        &mut self,
-        event: &ScrollEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn handle_smooth_wheel_event(&mut self, event: SmoothWheelEvent, cx: &mut Context<Self>) {
         #[cfg(feature = "test-support")]
         crate::ux_probe::mark_input("scroll_wheel");
-        let pixel_delta = event.delta.pixel_delta(window.rem_size());
-        let offset = self.scroll_handle.offset();
-        let max_offset = self.scroll_handle.max_offset();
-
-        // In GPUI, positive `pixel_delta.y` scrolls content downward (moving viewport UP toward older messages),
-        // while `offset.y` becomes more negative as viewport moves toward the bottom (`-max_offset.y`).
-        if pixel_delta.y > px(1.0) {
+        if event.delta_down_px < -1.0 {
             if self.auto_follow_bottom {
                 self.auto_follow_bottom = false;
                 cx.notify();
             }
-        } else if pixel_delta.y < px(-1.0) {
-            let scrolled_down = -offset.y - pixel_delta.y;
-            if scrolled_down + px(28.0) >= max_offset.y && !self.auto_follow_bottom {
-                self.auto_follow_bottom = true;
-                cx.notify();
-            }
+        } else if event.delta_down_px > 1.0
+            && !event.animating
+            && event.current_top_px + 28.0 >= event.max_scroll_px
+            && !self.auto_follow_bottom
+        {
+            self.auto_follow_bottom = true;
+            cx.notify();
+        }
+    }
+
+    fn handle_smooth_wheel_settle(&mut self, settle: SmoothWheelSettle, cx: &mut Context<Self>) {
+        if settle.last_delta_down_px > 1.0
+            && settle.max_scroll_px > 0.5
+            && settle.settled_top_px + 28.0 >= settle.max_scroll_px
+            && !self.auto_follow_bottom
+        {
+            self.auto_follow_bottom = true;
+            cx.notify();
         }
     }
 
@@ -3863,7 +3873,6 @@ impl Render for MessageListView {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll_handle)
-            .on_scroll(cx.listener(Self::on_scroll_wheel))
             .py(space::GROUP)
             .flex()
             .flex_col()
@@ -4025,6 +4034,23 @@ impl Render for MessageListView {
             }
         }
 
+        let ent_wheel = entity.clone();
+        let ent_settle = entity.clone();
+        let smooth_scroll_area = smooth_wheel_scroll(
+            &self.scroll_handle,
+            &self.smooth_scroll,
+            reduce_motion,
+            scroll_area,
+        )
+        .on_wheel(move |ev, _, cx| {
+            ent_wheel.update(cx, |this, cx| this.handle_smooth_wheel_event(ev, cx));
+        })
+        .on_settle(move |settle, _, cx| {
+            ent_settle.update(cx, |this, cx| {
+                this.handle_smooth_wheel_settle(settle, cx);
+            });
+        });
+
         let mut outer = div()
             .id("session-message-list-viewport")
             .test_support()
@@ -4033,7 +4059,7 @@ impl Render for MessageListView {
             .min_h_0()
             .min_w_0()
             .w_full()
-            .child(scroll_area);
+            .child(smooth_scroll_area);
         #[cfg(feature = "test-support")]
         if let Some(layer) = crate::ux_probe::bounds_probe_layer("scroll_area", None) {
             outer = outer.child(layer);

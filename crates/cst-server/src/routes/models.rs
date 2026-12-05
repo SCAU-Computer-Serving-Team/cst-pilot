@@ -241,12 +241,18 @@ pub async fn handle_models_route(
             .map(|m| describe_model(m, runtime, &ready_providers))
             .collect();
 
+        let mut default_desc = describe_model(&default_model, runtime, &ready_providers);
+        let default_thinking = home_thinking_level(&default_model, &settings);
+        if let Some(obj) = default_desc.as_object_mut() {
+            obj.insert("thinkingLevel".to_owned(), json!(default_thinking.as_str()));
+        }
+
         return Ok(Some(json_response(
             StatusCode::OK,
             &json!({
                 "models": models_json,
                 "catalog": catalog_json,
-                "defaultModel": describe_model(&default_model, runtime, &ready_providers),
+                "defaultModel": default_desc,
                 "enabled": enabled,
                 "unavailableEnabled": unavailable_enabled,
                 "scopeRules": enabled.as_ref().map(|_| &scope_rules),
@@ -333,11 +339,10 @@ pub async fn handle_models_route(
 
         let lock_key = if save_default {
             "model-default".to_owned()
+        } else if let Some(ref sid) = session_id {
+            format!("session:{sid}")
         } else {
-            format!(
-                "model-selection:{}",
-                session_id.as_deref().unwrap_or("home")
-            )
+            "model-selection:home".to_owned()
         };
 
         let result = state
@@ -472,20 +477,6 @@ pub async fn handle_models_route(
             ));
         };
 
-        let slot = state
-            .pool
-            .open_saved(&session_id)
-            .await
-            .map_err(ApiError::from)?;
-        let supported = get_supported_thinking_levels(Some(&slot.session().model()));
-        if !supported.contains(&parsed_level) {
-            return Err(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "invalid_request",
-                "请求的思考强度无效",
-            ));
-        }
-
         let sid_for_action = session_id.clone();
         let result = state
             .write_once_for_session(
@@ -496,6 +487,19 @@ pub async fn handle_models_route(
                 headers,
                 &session_id,
                 || async move {
+                    let slot = state
+                        .pool
+                        .open_saved(&sid_for_action)
+                        .await
+                        .map_err(ApiError::from)?;
+                    let supported = get_supported_thinking_levels(Some(&slot.session().model()));
+                    if !supported.contains(&parsed_level) {
+                        return Err(ApiError::new(
+                            StatusCode::BAD_REQUEST,
+                            "invalid_request",
+                            "请求的思考强度无效",
+                        ));
+                    }
                     let level = state
                         .pool
                         .set_session_thinking_level(&sid_for_action, parsed_level)

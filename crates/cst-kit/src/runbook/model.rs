@@ -2,6 +2,7 @@ use chrono::{Local, NaiveDate};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// 风险等级："safe" 只读安全、"low" 低风险、"confirm" 修改系统状态需确认（高风险或不可逆操作禁止写入清单）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
@@ -56,13 +57,13 @@ pub struct RunbookItem {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunbookToolInput {
-    /// 操作类型："plan" 创建或修订命令清单（默认）；"export" 将既有版本导出为 .txt 并用记事本打开。
+    /// 操作类型："plan" 创建或修订命令清单（默认）；"export" 将既有版本导出为 .txt 文本文件。
     #[serde(default)]
     pub action: RunbookAction,
     /// 清单标题（1–48 字符），plan 模式必填。
     #[schemars(length(min = 1, max = 48))]
     pub title: Option<String>,
-    /// 风险等级："safe" 只读或低风险、"confirm" 修改系统状态需确认、"high" 高风险或不可逆操作，plan 模式必填。
+    /// 风险等级："safe" 只读安全、"low" 低风险、"confirm" 修改系统状态需确认（高风险或不可逆操作禁止写入清单），plan 模式必填。
     pub level: Option<Level>,
     /// 命令步骤列表（1–20 项），plan 模式必填。
     #[schemars(length(min = 1, max = 20))]
@@ -77,7 +78,7 @@ pub struct RunbookToolInput {
     /// 目标导出版本号，仅 export 模式与 runbookId 成对传入。
     #[schemars(range(min = 1, max = 9_007_199_254_740_991_u64))]
     pub version: Option<u64>,
-    /// 置 true 时在 plan 保存后顺带导出 .txt 并打开记事本，默认 false。
+    /// 置 true 时在 plan 保存后顺带导出 .txt 文本文件，默认 false。
     #[serde(default)]
     pub export_txt: bool,
 }
