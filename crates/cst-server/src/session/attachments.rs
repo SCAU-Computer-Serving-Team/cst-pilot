@@ -89,7 +89,7 @@ pub fn matches_image_magic(bytes: &[u8], mime_type: &str) -> bool {
     }
 }
 
-/// Content-addressed session image store (`agent/home/web-inbox/attachments/<sessionId>/<sha256>`).
+/// Content-addressed session image store (`data/inbox/attachments/<sessionId>/<sha256>`).
 /// Enforces PNG/JPEG/GIF/WebP magic signatures and a 12 MiB per-request raw byte cap.
 #[derive(Clone)]
 pub struct ImageStore {

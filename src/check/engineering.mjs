@@ -14,7 +14,7 @@ const files = [...new Set(inventory.split('\0').filter(file =>
   existsSync(join(root, file))
 ))];
 const biome = spawnSync(process.execPath, [
-  join(root, 'agent/node_modules/@biomejs/biome/bin/biome'),
+  join(root, 'src/web/frontend/node_modules/@biomejs/biome/bin/biome'),
   'lint', '--error-on-warnings', '--max-diagnostics=100', ...files,
 ], { cwd: root, stdio: 'inherit' });
 if (biome.error) throw biome.error;

@@ -25,7 +25,7 @@
 		"lineWidth": 120
 	},
 	"files": {
-		"includes": ["agent/home/extensions/**/*.ts", "src/web/frontend/**/*.{ts,tsx}", "**/*.mjs", "**/*.json", "**/*.css", "!!**/node_modules", "!!src/web/frontend/build", "!!src/web/frontend/.react-router", "!!agent/home/extensions/web/static", "!!src/web/frontend/public", "!!agent/home/sessions", "!!agent/home/npm", "!!agent/home/web-inbox", "!!agent/home/telemetry", "!!agent/home/auth.json", "!!agent/home/settings.json", "!!agent/home/models.json", "!!agent/home/models-store.json", "!!agent/home/telemetry.json", "!!agent/home/web-settings.json", "!!pack/work", "!!.state", "!!dist" ]
+		"includes": ["src/web/frontend/**/*.{ts,tsx}", "**/*.mjs", "**/*.json", "**/*.css", "!!**/node_modules", "!!src/web/frontend/build", "!!src/web/frontend/.react-router", "!!src/web/frontend/public", "!!.state", "!!dist", "!!data", "!!target", "!!artifacts"]
 	},
 	"css": { "parser": { "tailwindDirectives": true } },
 	"overrides": [{

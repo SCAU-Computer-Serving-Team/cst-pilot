@@ -1,50 +1,25 @@
-# ---- 运行环境与第三方产物（随 zip 分发，可重建，不进 git）----
-node/
-agent/node_modules/
+# ---- 前端构建与依赖产物（可重建，不进 git）----
 src/web/frontend/node_modules/
 src/web/frontend/build/
 src/web/frontend/public/fonts/
 src/web/frontend/.react-router/
-agent/home/extensions/web/static/
+src/web/frontend/.dev-server.log
+
+# ---- 字体资产（由 prepare-fonts.mjs 从上游 OFL 字体包重建）----
 assets/fonts/
-agent/home/bin/
-agent/home/npm/
-agent/home/fff/
-pwsh/
-
-# ---- 运行时状态与密钥 ----
-agent/home/auth.json
-agent/home/telemetry.json
-agent/home/device.json
-agent/home/telemetry/
-agent/home/models.json
-agent/home/models-store.json
-agent/home/web-settings.json
-agent/home/desktop.json
-agent/home/*.lock
-agent/home/web-search.json
-agent/home/pi-web-session-index.json
-agent/home/open-tui.json
-agent/home/sessions/
-agent/home/web-inbox/
-agent/home/web-access.log
-outbox/
-artifacts/
-agent/home/command-plans/
-agent/home/session-exports/
-
-# ---- 设计资产（发行版需要，开发仓库不存；可由上游 OFL 字体包重建）----
 design/fonts/
-
-# ---- Rust 构建产物与阶段 9.2 隔离运行区 ----
-/target/
-/data/
 app/fonts/
 app/tools/
 
-# ---- 杂项 ----
+# ---- Rust 构建产物与四区隔离运行区 ----
+/target/
+/data/
+artifacts/
+.state/
+
+# ---- 可选随包运行时与本机杂项 ----
+pwsh/
+outbox/
+.audit/
 Thumbs.db
 desktop.ini
-.state/
-.audit/
-src/web/frontend/.dev-server.log

@@ -111,12 +111,7 @@ impl ServerState {
         } else if crate::routes::static_files::has_embedded_web_index() {
             None
         } else if host.kit().layout().is_dev_workspace() {
-            let vite_out = kit_root.join("src/web/frontend/build/client");
-            if vite_out.join("index.html").is_file() {
-                Some(vite_out)
-            } else {
-                Some(kit_root.join("agent/home/extensions/web/static"))
-            }
+            Some(kit_root.join("src/web/frontend/build/client"))
         } else {
             None
         };

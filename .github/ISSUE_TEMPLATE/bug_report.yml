@@ -20,8 +20,8 @@ body:
       label: 复现步骤
       description: 按顺序列出操作，包含会话地址或命令。
       placeholder: |
-        1. 执行 pi.cmd
-        2. 输入 /web
+        1. 启动 cst-pilot.exe
+        2. 切换 TUI 或打开网页端
         3. …
     validations:
       required: true

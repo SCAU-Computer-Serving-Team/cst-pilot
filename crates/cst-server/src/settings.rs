@@ -334,8 +334,8 @@ impl WebSettingsStore {
     }
 }
 
-/// Manages `agent/home/desktop.json` (`theme`, `defaultView`, sidebar state, and window geometry),
-/// isolated from Web (`web-settings.json`) and TUI (`settings.json`).
+/// Manages `data/config/desktop.json` (`theme`, `defaultView`, sidebar state, and window geometry),
+/// isolated from Web (`web-settings.json`) and TUI (`tui.json`).
 /// Preserves unknown top-level keys and unmodified unrecognized enum values on disk.
 #[derive(Clone)]
 pub struct DesktopSettingsStore {

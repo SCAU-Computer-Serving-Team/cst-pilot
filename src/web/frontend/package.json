@@ -12,7 +12,7 @@
     "prebuild": "node scripts/prepare-fonts.mjs",
     "build": "react-router build && node scripts/publish.mjs",
     "typecheck": "react-router typegen && tsc --noEmit",
-    "lint": "node ../../../agent/node_modules/@biomejs/biome/bin/biome check app",
+    "lint": "biome check app",
     "test": "node --test \"app/**/*.test.ts\"",
     "test:fonts": "node --test scripts/*.test.mjs"
   },
@@ -34,6 +34,7 @@
     "remark-gfm": "4.0.1"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.3.5",
     "@react-router/dev": "7.18.4",
     "@tailwindcss/vite": "4.3.3",
     "@types/node": "24.13.6",
