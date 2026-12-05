@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::theme::{DesktopThemeGlobal, apply_scale, height, radius, scale, space};
+use crate::theme::{DesktopThemeGlobal, apply_scale, height, motion, radius, scale, space};
 
 pub use cst_client::bitlocker::RECOVERY_PASSWORD_BYTES as MAX_RECOVERY_PASSWORD_BYTES;
 use cst_client::bitlocker::{
@@ -439,13 +439,12 @@ impl Render for SecretInput {
         let has_error = self.error_message.is_some();
         let masked = self.masked_display_string();
 
-        let border_col = if has_error {
-            palette.status_danger
-        } else if is_focused {
-            palette.border_focus
-        } else {
-            palette.border_strong
-        };
+        let focus_t =
+            motion::animated_state_progress("bitlocker-secret-focus", is_focused, window, cx);
+        let error_t =
+            motion::animated_state_progress("bitlocker-secret-error", has_error, window, cx);
+        let base_border = motion::lerp_hsla(palette.border_strong, palette.border_focus, focus_t);
+        let border_col = motion::lerp_hsla(base_border, palette.status_danger, error_t);
 
         let entity_for_paint = cx.entity();
         let fh_for_paint = self.focus_handle.clone();

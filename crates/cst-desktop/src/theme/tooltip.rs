@@ -12,7 +12,7 @@ use gpui::{
 use gpui_kit::base::{TooltipOverlay, TooltipRequest, TooltipTransition};
 use gpui_kit::{TestSupportExt as _, component::ElementExt};
 
-use super::motion::{FAST, PointerFlag, ease_out};
+use super::motion::{FAST, PointerFlag, ease_out, snap_device_px};
 use super::{DesktopThemeGlobal, apply_scale, radius, scale, space};
 
 struct DesktopTooltipRegistry {
@@ -175,19 +175,21 @@ pub fn window_tooltip_overlay(window: &Window, cx: &App) -> Option<Entity<Deskto
 /// Builds the shared [`TooltipOverlay`] with `storybook.html` enter/switch motion (`150ms` enter / `0ms` adjacent switch).
 fn create_desktop_tooltip_overlay(cx: &mut App) -> Entity<TooltipOverlay> {
     cx.new(|_| {
-        TooltipOverlay::new().render_with(|content_view, transition, _window, cx| {
+        TooltipOverlay::new().render_with(|content_view, transition, window, cx| {
             if cx.reduce_motion() {
                 return div().child(content_view).into_any_element();
             }
+            let scale_factor = window.scale_factor();
             match transition {
                 TooltipTransition::Enter { epoch } => div()
                     .child(content_view)
                     .with_animation(
                         ElementId::NamedInteger("desktop-tooltip-enter".into(), epoch as u64),
                         Animation::new(FAST).with_easing(ease_out()),
-                        |el, d| {
+                        move |el, d| {
                             let t = d.clamp(0.0, 1.0);
-                            el.opacity(0.01 + 0.99 * t).mt(px(4.0 * (1.0 - t)))
+                            let dy = snap_device_px(4.0 * (1.0 - t), scale_factor);
+                            el.opacity(0.01 + 0.99 * t).relative().top(px(dy))
                         },
                     )
                     .into_any_element(),

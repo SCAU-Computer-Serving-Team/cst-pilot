@@ -805,6 +805,7 @@ pub fn render_running_light_label(
     started_at: Instant,
     palette: &DesktopPalette,
     window: &mut Window,
+    cx: &gpui_kit::App,
 ) -> impl IntoElement {
     render_running_light_label_with_scale(
         text,
@@ -814,10 +815,12 @@ pub fn render_running_light_label(
         palette.text_primary,
         scale::BODY,
         window,
+        cx,
     )
 }
 
 /// Renders a `RunningLight` per-grapheme sweep label with explicit typography scale and base/highlight colors.
+#[allow(clippy::too_many_arguments)]
 pub fn render_running_light_label_with_scale(
     text: &str,
     sweep_allowed: bool,
@@ -826,6 +829,7 @@ pub fn render_running_light_label_with_scale(
     hi: Hsla,
     typography: TypographyScale,
     window: &mut Window,
+    cx: &gpui_kit::App,
 ) -> impl IntoElement {
     let vp = window.viewport_size();
     let minimized = f32::from(vp.width) <= 1.0 || f32::from(vp.height) <= 1.0;
@@ -843,7 +847,12 @@ pub fn render_running_light_label_with_scale(
     }
 
     let cycle_ms = crate::theme::motion::RUNNING_LIGHT_CYCLE.as_millis();
-    let phase = (started_at.elapsed().as_millis() % cycle_ms) as f32 / cycle_ms as f32;
+    let elapsed_ms = cx
+        .background_executor()
+        .now()
+        .saturating_duration_since(started_at)
+        .as_millis();
+    let phase = (elapsed_ms % cycle_ms) as f32 / cycle_ms as f32;
     let glyphs = light_glyphs(text);
     let count = glyphs.len();
 

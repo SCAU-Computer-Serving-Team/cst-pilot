@@ -1373,6 +1373,26 @@ impl ToolsTabView {
                 window,
                 cx,
             );
+            let (chk_bg, chk_border) = motion::animated_checkbox_colors(
+                format!("tools-prov-chk-box-{pid}"),
+                enabled,
+                false,
+                palette,
+                window,
+                cx,
+            );
+            let flip_scope = SharedString::from("main");
+            let flip_y = px(motion::snap_device_px(
+                f32::from(motion::flip_row_offset_y(
+                    "tools-provider-order",
+                    pid,
+                    &flip_scope,
+                    px(64.0) * idx as f32,
+                    window,
+                    cx,
+                )),
+                window.scale_factor(),
+            ));
             let (hovered, hover_flag) =
                 motion::hairline_hover_state(format!("tools-prov-row-{pid}"), window, cx);
             let hover_t = motion::hairline_hover_progress(
@@ -1408,6 +1428,8 @@ impl ToolsTabView {
                         format!("{title}（{status}）"),
                         enabled,
                     )
+                    .relative()
+                    .top(flip_y)
                     .w_full()
                     .h(px(64.0))
                     .border_b_1()
@@ -1436,16 +1458,8 @@ impl ToolsTabView {
                             .h(px(16.0))
                             .rounded(radius::CONTROL)
                             .border_1()
-                            .border_color(if enabled {
-                                palette.accent_solid
-                            } else {
-                                palette.border_strong
-                            })
-                            .bg(if enabled {
-                                palette.accent_solid
-                            } else {
-                                palette.bg_workspace
-                            })
+                            .border_color(chk_border)
+                            .bg(chk_bg)
                             .flex()
                             .items_center()
                             .justify_center()
@@ -1930,6 +1944,14 @@ impl ToolsTabView {
                 window,
                 cx,
             );
+            let (chk_bg, chk_border) = motion::animated_checkbox_colors(
+                "tools-ds-reuse-chk-box",
+                ds_reuse_active,
+                false,
+                palette,
+                window,
+                cx,
+            );
             cred_rows = cred_rows.child(
                 div()
                     .id("tools-ds-reuse-row")
@@ -1976,16 +1998,8 @@ impl ToolsTabView {
                                     .h(px(16.0))
                                     .rounded(radius::CONTROL)
                                     .border_1()
-                                    .border_color(if ds_reuse_active {
-                                        palette.accent_solid
-                                    } else {
-                                        palette.border_strong
-                                    })
-                                    .bg(if ds_reuse_active {
-                                        palette.accent_solid
-                                    } else {
-                                        palette.bg_workspace
-                                    })
+                                    .border_color(chk_border)
+                                    .bg(chk_bg)
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -2195,6 +2209,14 @@ impl ToolsTabView {
                 window,
                 cx,
             );
+            let (chk_bg, chk_border) = motion::animated_checkbox_colors(
+                "tools-exa-deep-chk-box",
+                exa_deep_checked,
+                false,
+                palette,
+                window,
+                cx,
+            );
             let e_deep_std = entity.clone();
             let e_deep_lite = entity.clone();
             let mut deep_rows = div().w_full().flex().flex_col().child(
@@ -2243,16 +2265,8 @@ impl ToolsTabView {
                                     .h(px(16.0))
                                     .rounded(radius::CONTROL)
                                     .border_1()
-                                    .border_color(if exa_deep_checked {
-                                        palette.accent_solid
-                                    } else {
-                                        palette.border_strong
-                                    })
-                                    .bg(if exa_deep_checked {
-                                        palette.accent_solid
-                                    } else {
-                                        palette.bg_workspace
-                                    })
+                                    .border_color(chk_border)
+                                    .bg(chk_bg)
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -2643,7 +2657,6 @@ impl Render for ToolsTabView {
                         .test_support()
                         .a11y_button(id, "重新读取工具设置")
                         .tab_index(0)
-                        .cursor_pointer()
                         .text_color(palette.text_primary)
                         .on_click(cx.listener(|this, _, _, cx| this.reload_settings(cx)))
                         .child("重试"),
@@ -2678,13 +2691,24 @@ fn render_light_chip(
     tracker: KbdDynamicBoundsTracker,
     on_click: ClickCallback,
 ) -> impl IntoElement {
-    let mut chip = apply_scale(div(), if active { scale::UI_MEDIUM } else { scale::UI })
+    apply_scale(div(), scale::UI_MEDIUM)
         .id(id.clone())
         .test_support()
         .a11y_button(id, label)
         .h(px(28.0))
         .px(px(10.0))
         .rounded(radius::CONTROL)
+        .border_1()
+        .border_color(if active {
+            palette.border_subtle
+        } else {
+            gpui_kit::transparent_black()
+        })
+        .bg(if active {
+            palette.bg_surface
+        } else {
+            gpui_kit::transparent_black()
+        })
         .flex()
         .items_center()
         .text_color(if active {
@@ -2696,19 +2720,12 @@ fn render_light_chip(
             if active || kbd_active {
                 s
             } else {
-                s.text_color(palette.text_primary)
+                s.bg(palette.bg_item_hover).text_color(palette.text_primary)
             }
         })
         .on_click(move |_, w, cx| (on_click)(w, cx))
         .on_prepaint(move |bounds, _, _| tracker.set(track_key.clone(), bounds))
-        .child(cjk_inline_label(label));
-    if active {
-        chip = chip
-            .bg(palette.bg_surface)
-            .border_1()
-            .border_color(palette.border_subtle);
-    }
-    chip
+        .child(cjk_inline_label(label))
 }
 
 fn normalize_dto(mut dto: WebSearchSettingsDto) -> WebSearchSettingsDto {

@@ -298,7 +298,7 @@ pub fn render_web_active_lock_overlay(
                 card,
                 scrim_progress,
                 scale_factor,
-                palette.craft_stack_shadows(),
+                Vec::new(),
             ))
             .focus_trap("web-active-focus-trap", trap_focus),
     )
@@ -408,7 +408,7 @@ pub fn render_web_active_lock_overlay_inert(
         card,
         scrim_progress,
         scale_factor,
-        palette.craft_stack_shadows(),
+        Vec::new(),
     ))
 }
 
@@ -442,10 +442,6 @@ pub fn render_workspace_error_bar(
         -8.0 * (1.0 - progress),
         scale_factor,
     )))
-    .shadow(motion::scale_shadows(
-        palette.craft_stack_shadows(),
-        progress * progress,
-    ))
     .h(height::FIELD)
     .max_w(px(640.0))
     .px(space::LG)
@@ -486,7 +482,7 @@ pub fn render_workspace_error_bar(
     });
     div()
         .absolute()
-        .top(space::LG)
+        .top(px(20.0))
         .left_0()
         .right_0()
         .flex()
@@ -529,7 +525,20 @@ pub fn render_top_notice_banner(
                     (cb)(w, cx);
                     cx.stop_propagation();
                 })
-                .child(cjk_inline_label(act_text)),
+                .child(cjk_inline_label(act_text))
+                .into_any_element(),
+        ),
+        (false, Some(act_text), _) => Some(
+            apply_scale(div(), scale::UI_MEDIUM)
+                .h(height::INLINE)
+                .px(space::SM)
+                .rounded(radius::CONTROL)
+                .text_color(palette.accent_ink)
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .child(cjk_inline_label(act_text))
+                .into_any_element(),
         ),
         _ => None,
     };
@@ -550,10 +559,6 @@ pub fn render_top_notice_banner(
         -8.0 * (1.0 - progress),
         scale_factor,
     )))
-    .shadow(motion::scale_shadows(
-        palette.craft_stack_shadows(),
-        progress * progress,
-    ))
     .h(height::FIELD)
     .max_w(px(520.0))
     .px(space::LG)
@@ -595,7 +600,7 @@ pub fn render_top_notice_banner(
     });
     div()
         .absolute()
-        .top(space::LG)
+        .top(px(20.0))
         .left_0()
         .right_0()
         .flex()

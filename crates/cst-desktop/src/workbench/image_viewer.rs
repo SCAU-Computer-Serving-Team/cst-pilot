@@ -155,3 +155,91 @@ pub fn render_image_lightbox_modal(
             .focus_trap("image-lightbox-focus-trap", trap_focus),
     )
 }
+
+/// Visual-only inert exit snapshot for [`render_image_lightbox_modal`] during `150ms` close fade-out.
+pub fn render_image_lightbox_modal_inert(
+    scrim_progress: f32,
+    target: &LightboxImageTarget,
+    palette: &DesktopPalette,
+    transparency_enabled: bool,
+    scale_factor: f32,
+    viewport_size: Size<Pixels>,
+) -> impl IntoElement {
+    let max_image_w = (f32::from(viewport_size.width) - 58.0).clamp(160.0, 960.0);
+    let max_image_h = (f32::from(viewport_size.height) - 98.0).clamp(160.0, 680.0);
+
+    let close_circle_btn = div()
+        .absolute()
+        .top(space::GROUP)
+        .right(space::GROUP)
+        .w(height::FIELD)
+        .h(height::FIELD)
+        .rounded(radius::FULL)
+        .bg(palette.bg_elevated)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .shadow(motion::scale_shadows(
+            palette.craft_lift_shadows(),
+            scrim_progress * scrim_progress,
+        ))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            Icon::new(IconName::X)
+                .size(px(22.0))
+                .text_color(palette.text_secondary),
+        );
+
+    let image_frame = div()
+        .max_w_full()
+        .max_h_full()
+        .min_w_0()
+        .min_h_0()
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .bg(palette.bg_surface)
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            img(ImageSource::Image(Arc::clone(&target.image)))
+                .max_w(px(max_image_w))
+                .max_h(px(max_image_h))
+                .object_fit(ObjectFit::Contain),
+        );
+
+    render_frosted_scrim(
+        "image-lightbox-scrim-exit",
+        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
+        palette.bg_scrim,
+        transparency_enabled,
+        scale_factor,
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .right_0()
+    .bottom_0()
+    .flex()
+    .items_center()
+    .justify_center()
+    .child(
+        div()
+            .relative()
+            .size_full()
+            .p(space::GROUP)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(motion::apply_modal_motion(
+                image_frame,
+                scrim_progress,
+                scale_factor,
+                Vec::new(),
+            ))
+            .child(close_circle_btn.opacity(0.01 + 0.99 * scrim_progress.clamp(0.0, 1.0))),
+    )
+}

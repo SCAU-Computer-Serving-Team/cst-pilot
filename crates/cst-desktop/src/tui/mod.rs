@@ -19,6 +19,7 @@ use gpui::{
     ClipboardEntry, ClipboardItem, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ScrollDelta, ScrollEvent, StatefulInteractiveElement, WindowAppearance,
 };
+use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Render, Styled, Task, TestSupportExt, Window, div,
@@ -28,9 +29,9 @@ use zeroize::Zeroizing;
 use crate::accessibility::A11yElementExt as _;
 use crate::background::{
     FrostedGlassSpec, d3d_is_software_adapter, d3d_sm50_supported, has_active_hardware_diagnostic,
-    is_remote_desktop_session, render_frosted_scrim,
+    is_remote_desktop_session_cached, render_frosted_scrim,
 };
-use crate::theme::{DesktopPalette, DesktopThemeGlobal, ResolvedTheme};
+use crate::theme::{DesktopPalette, DesktopThemeGlobal, ResolvedTheme, motion};
 use crate::tui::element::{TuiRenderCache, TuiViewportElement};
 
 #[derive(Debug, Clone)]
@@ -64,6 +65,8 @@ pub struct TuiView {
     queue_mutation_pending: bool,
     blink_task: Option<Task<()>>,
     branding_task: Option<Task<()>>,
+    last_bitlocker_modal: Option<(String, String, Option<String>)>,
+    last_tree_modal: Option<TreeModalState>,
     _window_subscriptions: [gpui::Subscription; 4],
 }
 
@@ -117,6 +120,8 @@ impl TuiView {
             queue_mutation_pending: false,
             blink_task: None,
             branding_task: None,
+            last_bitlocker_modal: None,
+            last_tree_modal: None,
             _window_subscriptions: [focus_in, focus_out, activation, visibility],
         };
         view.sync_draft_from_workspace();
@@ -387,7 +392,7 @@ impl TuiView {
             || snap.channel_mode.is_web_active()
             || cx.reduce_motion()
             || has_active_hardware_diagnostic(&snap)
-            || is_remote_desktop_session()
+            || is_remote_desktop_session_cached()
             || d3d_is_software_adapter()
             || !d3d_sm50_supported()
     }
@@ -581,6 +586,7 @@ impl TuiView {
 
     fn dispatch_key(&mut self, tui_key: TuiKey, window: &mut Window, cx: &mut Context<Self>) {
         self.cursor_blink_on = true;
+        self.blink_task = None;
         let snap = self.client.snapshot();
         let (active_sid, draft_key) = self.current_draft_key();
         let draft_has_images = self
@@ -653,11 +659,32 @@ impl TuiView {
         }
         self.focus_handle.focus(window, cx);
         self.cursor_blink_on = true;
+        self.blink_task = None;
+        let frozen = self.animations_frozen(window, cx);
         let actions = {
             let mut cache = self.cache.borrow_mut();
             cache.smooth_scroll.cancel();
             if cache.hit_scroll_badge(event.position) {
-                cache.engine.scroll_to_bottom();
+                if frozen {
+                    cache.engine.scroll_to_bottom();
+                } else {
+                    let ch = cache
+                        .metrics
+                        .map(|m| f32::from(m.cell_h))
+                        .unwrap_or(24.0)
+                        .max(1.0);
+                    let cur_visual = cache.engine.scroll_visual_pos_rows();
+                    let max_visual = cache.engine.conv_max_visual_top_rows();
+                    if let Some(next) = cache
+                        .smooth_scroll
+                        .animate_to_rows(cur_visual, max_visual, max_visual, ch)
+                    {
+                        cache.engine.set_scroll_visual_pos_rows(next);
+                        window.request_animation_frame();
+                    } else {
+                        cache.engine.scroll_to_bottom();
+                    }
+                }
                 Vec::new()
             } else if let Some((col, line_idx)) = cache.point_to_conv_line(event.position) {
                 cache.engine.mouse_down_conv(col, line_idx)
@@ -2364,6 +2391,38 @@ impl Render for TuiView {
         };
         let tree_modal = self.cache.borrow().engine.active_tree_modal_view();
 
+        let bitlocker_open = bitlocker_modal.is_some();
+        if let Some(ref data) = bitlocker_modal {
+            self.last_bitlocker_modal = Some(data.clone());
+        }
+        let bl_p = motion::surface_presence(
+            "tui-bitlocker-modal-presence",
+            bitlocker_open,
+            motion::MODAL_OPEN,
+            window,
+            cx,
+        );
+        let show_bitlocker = bitlocker_open || bl_p > 0.005;
+        if !show_bitlocker {
+            self.last_bitlocker_modal = None;
+        }
+
+        let tree_open = !bitlocker_open && tree_modal.is_some();
+        if let Some(ref data) = tree_modal {
+            self.last_tree_modal = Some(data.clone());
+        }
+        let tree_p = motion::surface_presence(
+            "tui-tree-modal-presence",
+            tree_open,
+            motion::MODAL_OPEN,
+            window,
+            cx,
+        );
+        let show_tree = !show_bitlocker && (tree_open || tree_p > 0.005);
+        if !tree_open && tree_p <= 0.005 {
+            self.last_tree_modal = None;
+        }
+
         let mut root = div()
             .id("tui-viewport")
             .test_support()
@@ -2386,7 +2445,11 @@ impl Render for TuiView {
                     .child(viewport),
             );
 
-        if let Some((drive, mask, err)) = bitlocker_modal {
+        if show_bitlocker
+            && let Some((drive, mask, err)) =
+                bitlocker_modal.or_else(|| self.last_bitlocker_modal.clone())
+        {
+            let interactive = bitlocker_open;
             let dark_palette = DesktopPalette::for_mode(ResolvedTheme::Dark);
             let scale_factor = window.scale_factor().max(1.0);
             let transparency_enabled = theme_global.transparency_enabled;
@@ -2413,7 +2476,7 @@ impl Render for TuiView {
                         .child(mask),
                 );
             }
-            slot = slot.child(if self.cursor_blink_on {
+            slot = slot.child(if interactive && self.cursor_blink_on {
                 div()
                     .w(gpui::px(2.0))
                     .h(gpui::px(20.0))
@@ -2423,7 +2486,11 @@ impl Render for TuiView {
             });
 
             let mut card = div()
-                .id("tui-bitlocker-modal")
+                .id(if interactive {
+                    "tui-bitlocker-modal"
+                } else {
+                    "tui-bitlocker-modal-exit"
+                })
                 .w(gpui::px(480.0))
                 .p(gpui::px(24.0))
                 .bg(dark_palette.bg_workspace)
@@ -2496,6 +2563,12 @@ impl Render for TuiView {
                     )
                     .child(div().font_family(ui).child("支持粘贴")),
             );
+            let animated_card = motion::apply_modal_motion(
+                card,
+                bl_p,
+                scale_factor,
+                dark_palette.craft_stack_shadows(),
+            );
             let scrim_spec = FrostedGlassSpec {
                 blur_px: 14.0,
                 refract_px: 0.0,
@@ -2505,10 +2578,14 @@ impl Render for TuiView {
                 tint_opacity: 0.36,
                 specular: 0.0,
                 corner_radius_px: 0.0,
-                opacity: 1.0,
+                opacity: bl_p,
             };
-            let scrim = render_frosted_scrim(
-                "tui-bitlocker-scrim",
+            let mut scrim = render_frosted_scrim(
+                if interactive {
+                    "tui-bitlocker-scrim"
+                } else {
+                    "tui-bitlocker-scrim-exit"
+                },
                 scrim_spec,
                 dark_palette.bg_scrim,
                 transparency_enabled,
@@ -2519,17 +2596,22 @@ impl Render for TuiView {
             .left_0()
             .right_0()
             .bottom_0()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
             .flex()
             .items_center()
             .justify_center()
-            .child(card);
+            .child(animated_card);
+            if interactive {
+                scrim = scrim
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation());
+            }
             root = root.child(scrim);
-        } else if let Some(modal) = tree_modal {
+        } else if show_tree && let Some(modal) = tree_modal.or_else(|| self.last_tree_modal.clone())
+        {
+            let interactive = tree_open;
             let dark_palette = DesktopPalette::for_mode(ResolvedTheme::Dark);
             let scale_factor = window.scale_factor().max(1.0);
             let transparency_enabled = theme_global.transparency_enabled;
@@ -2539,13 +2621,25 @@ impl Render for TuiView {
             let card = match modal {
                 TreeModalState::ConfirmNavigate { selected, .. } => {
                     const OPTIONS: [&str; 3] = ["直接回退", "总结后回退", "自定义提示词总结"];
-                    let mut list = div().w_full().flex().flex_col().gap(gpui::px(2.0));
+                    let rail_y = motion::snap_device_px(
+                        transition(
+                            "tui-tree-modal-rail-y",
+                            (selected.min(2) as f32) * 32.0,
+                            Transition::new(motion::FAST).ease(motion::ease_in_out()),
+                            window,
+                            cx,
+                        ),
+                        scale_factor,
+                    );
+                    let mut list = div()
+                        .relative()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(gpui::px(2.0));
                     for (opt_idx, label) in OPTIONS.iter().enumerate() {
                         let is_sel = opt_idx == selected;
-                        let mut rail = div().w(gpui::px(3.0)).h(gpui::px(30.0));
-                        if is_sel {
-                            rail = rail.bg(dark_palette.accent_ink);
-                        }
+                        let rail_spacer = div().w(gpui::px(3.0)).h(gpui::px(30.0));
                         let mut marker = div()
                             .w(gpui::px(22.0))
                             .h(gpui::px(30.0))
@@ -2563,37 +2657,20 @@ impl Render for TuiView {
                             );
                         }
                         let mut item_row = div()
-                            .id(("tui-tree-modal-opt", opt_idx))
+                            .id((
+                                if interactive {
+                                    "tui-tree-modal-opt"
+                                } else {
+                                    "tui-tree-modal-opt-exit"
+                                },
+                                opt_idx,
+                            ))
                             .w_full()
                             .h(gpui::px(30.0))
                             .pr(gpui::px(14.0))
                             .flex()
                             .items_center()
-                            .on_hover(cx.listener(move |this, hovered, _, cx| {
-                                if *hovered
-                                    && this
-                                        .cache
-                                        .borrow_mut()
-                                        .engine
-                                        .hover_tree_modal_option(opt_idx)
-                                {
-                                    cx.notify();
-                                }
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    let actions = this
-                                        .cache
-                                        .borrow_mut()
-                                        .engine
-                                        .select_tree_modal_option(opt_idx);
-                                    this.execute_actions(actions, window, cx);
-                                    cx.notify();
-                                }),
-                            )
-                            .child(rail)
+                            .child(rail_spacer)
                             .child(marker)
                             .child(
                                 div()
@@ -2611,15 +2688,55 @@ impl Render for TuiView {
                                     })
                                     .child(*label),
                             );
+                        if interactive {
+                            item_row = item_row
+                                .on_hover(cx.listener(move |this, hovered, _, cx| {
+                                    if *hovered
+                                        && this
+                                            .cache
+                                            .borrow_mut()
+                                            .engine
+                                            .hover_tree_modal_option(opt_idx)
+                                    {
+                                        cx.notify();
+                                    }
+                                }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        let actions = this
+                                            .cache
+                                            .borrow_mut()
+                                            .engine
+                                            .select_tree_modal_option(opt_idx);
+                                        this.execute_actions(actions, window, cx);
+                                        cx.notify();
+                                    }),
+                                );
+                        }
                         if is_sel {
                             item_row = item_row.bg(dark_palette.bg_item_active);
                         }
                         list = list.child(item_row);
                     }
+                    list = list.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(gpui::px(rail_y))
+                            .w(gpui::px(3.0))
+                            .h(gpui::px(30.0))
+                            .bg(dark_palette.accent_ink),
+                    );
 
                     // Strict `cst-pilot-desktop.pen` `SdLZG` layout
-                    div()
-                        .id("tui-tree-confirm-modal")
+                    let mut modal_card = div()
+                        .id(if interactive {
+                            "tui-tree-confirm-modal"
+                        } else {
+                            "tui-tree-confirm-modal-exit"
+                        })
                         .w(gpui::px(360.0))
                         .pt(gpui::px(12.0))
                         .pb(gpui::px(10.0))
@@ -2628,8 +2745,12 @@ impl Render for TuiView {
                         .border_color(dark_palette.border_strong)
                         .flex()
                         .flex_col()
-                        .gap(gpui::px(8.0))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .gap(gpui::px(8.0));
+                    if interactive {
+                        modal_card = modal_card
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                    }
+                    modal_card
                         .child(
                             div()
                                 .w_full()
@@ -2690,7 +2811,7 @@ impl Render for TuiView {
                         .gap(gpui::px(2.0));
                     if instructions.is_empty() {
                         input_slot = input_slot
-                            .child(if self.cursor_blink_on {
+                            .child(if interactive && self.cursor_blink_on {
                                 div()
                                     .w(gpui::px(2.0))
                                     .h(gpui::px(16.0))
@@ -2714,7 +2835,7 @@ impl Render for TuiView {
                                     .text_color(dark_palette.text_primary)
                                     .child(instructions),
                             )
-                            .child(if self.cursor_blink_on {
+                            .child(if interactive && self.cursor_blink_on {
                                 div()
                                     .w(gpui::px(2.0))
                                     .h(gpui::px(16.0))
@@ -2724,8 +2845,12 @@ impl Render for TuiView {
                             });
                     }
 
-                    div()
-                        .id("tui-tree-custom-summary-modal")
+                    let mut modal_card = div()
+                        .id(if interactive {
+                            "tui-tree-custom-summary-modal"
+                        } else {
+                            "tui-tree-custom-summary-modal-exit"
+                        })
                         .w(gpui::px(420.0))
                         .pt(gpui::px(12.0))
                         .pb(gpui::px(10.0))
@@ -2734,8 +2859,12 @@ impl Render for TuiView {
                         .border_color(dark_palette.border_strong)
                         .flex()
                         .flex_col()
-                        .gap(gpui::px(10.0))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .gap(gpui::px(10.0));
+                    if interactive {
+                        modal_card = modal_card
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+                    }
+                    modal_card
                         .child(
                             div()
                                 .w_full()
@@ -2783,6 +2912,12 @@ impl Render for TuiView {
                 TreeModalState::None | TreeModalState::Navigating { .. } => unreachable!(),
             };
 
+            let animated_card = motion::apply_modal_motion(
+                card,
+                tree_p,
+                scale_factor,
+                dark_palette.craft_stack_shadows(),
+            );
             let scrim_spec = FrostedGlassSpec {
                 blur_px: 14.0,
                 refract_px: 0.0,
@@ -2792,10 +2927,14 @@ impl Render for TuiView {
                 tint_opacity: 0.42,
                 specular: 0.0,
                 corner_radius_px: 0.0,
-                opacity: 1.0,
+                opacity: tree_p,
             };
-            let scrim = render_frosted_scrim(
-                "tui-tree-modal-scrim",
+            let mut scrim = render_frosted_scrim(
+                if interactive {
+                    "tui-tree-modal-scrim"
+                } else {
+                    "tui-tree-modal-scrim-exit"
+                },
                 scrim_spec,
                 dark_palette.bg_scrim,
                 transparency_enabled,
@@ -2806,23 +2945,26 @@ impl Render for TuiView {
             .left_0()
             .right_0()
             .bottom_0()
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    if this.cache.borrow_mut().engine.dismiss_tree_modal() {
-                        cx.notify();
-                    }
-                }),
-            )
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_move(|_, _, cx| cx.stop_propagation())
-            .on_scroll(|_, _, cx| cx.stop_propagation())
             .flex()
             .items_center()
             .justify_center()
-            .child(card);
+            .child(animated_card);
+            if interactive {
+                scrim = scrim
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            if this.cache.borrow_mut().engine.dismiss_tree_modal() {
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation());
+            }
             root = root.child(scrim);
         }
 

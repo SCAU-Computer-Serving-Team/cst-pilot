@@ -24,6 +24,7 @@ use crate::theme::kbd_focus::{
     pointer_moved_past_threshold, render_gliding_dynamic_indicator, resolve_menu_nav_key,
     scroll_dynamic_target_into_view,
 };
+use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
     DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
 };
@@ -99,6 +100,7 @@ pub struct PreferencesTabView {
     picker_last_pointer: Option<Point<Pixels>>,
     picker_tracker: KbdDynamicBoundsTracker,
     picker_scroll: gpui::ScrollHandle,
+    picker_smooth_scroll: SmoothWheelController,
     default_picker_scroll: UniformListScrollHandle,
     list_scroll: UniformListScrollHandle,
     list_kbd_active: bool,
@@ -218,6 +220,7 @@ impl PreferencesTabView {
             picker_last_pointer: None,
             picker_tracker: KbdDynamicBoundsTracker::new(),
             picker_scroll: gpui::ScrollHandle::new(),
+            picker_smooth_scroll: SmoothWheelController::new(),
             default_picker_scroll: UniformListScrollHandle::new(),
             list_scroll: UniformListScrollHandle::new(),
             list_kbd_active: false,
@@ -1071,15 +1074,27 @@ impl Render for PreferencesTabView {
                     .position(|(p, m)| p == &d.provider && m == &d.id)
             })
             .unwrap_or(0);
+        let default_open = self.default_dropdown_open;
+        let default_p = motion::surface_presence(
+            "pref-default-model-pop-p",
+            default_open,
+            motion::POPOVER_OPEN,
+            window,
+            cx,
+        );
         let mut dropdown_menu_opt = None;
-        if self.default_dropdown_open {
-            let picker_kbd = self.picker_keyboard_nav;
+        if default_open || default_p > 0.001 {
+            let picker_kbd = default_open && self.picker_keyboard_nav;
             let active_pop_spec = (picker_kbd && !choices.is_empty()).then(|| {
                 KbdDynamicSpec::row(format!("def-{}", self.picker_index.min(choices.len() - 1)))
             });
             let items = if enabled_ready_models.is_empty() {
                 div()
-                    .id("pref-default-model-scroll")
+                    .id(if default_open {
+                        "pref-default-model-scroll"
+                    } else {
+                        "pref-default-model-scroll-exit"
+                    })
                     .w_full()
                     .child(
                         apply_scale(div(), scale::CAPTION)
@@ -1111,7 +1126,11 @@ impl Render for PreferencesTabView {
                 let current_def_pair =
                     effective_default.map(|d| (d.provider.clone(), d.id.clone()));
                 uniform_list(
-                    "pref-default-model-scroll",
+                    if default_open {
+                        "pref-default-model-scroll"
+                    } else {
+                        "pref-default-model-scroll-exit"
+                    },
                     row_count,
                     cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                         range
@@ -1124,68 +1143,76 @@ impl Render for PreferencesTabView {
                                 let mid_c = mid.clone();
                                 let tr = this.picker_tracker.clone();
                                 let key = SharedString::from(format!("def-{idx}"));
-                                let kbd_nav = this.picker_keyboard_nav;
-                                let opt_id =
-                                    SharedString::from(format!("pref-default-model-{prov}-{mid}"));
+                                let kbd_nav = default_open && this.picker_keyboard_nav;
+                                let opt_id = SharedString::from(if default_open {
+                                    format!("pref-default-model-{prov}-{mid}")
+                                } else {
+                                    format!("pref-default-model-{prov}-{mid}-exit")
+                                });
                                 let mname_label = SharedString::from(mname.clone());
                                 let prov_label = SharedString::from(prov.clone());
                                 let opt_aria = SharedString::from(format!("{prov} · {mname}"));
-                                div().w_full().h(px(34.0)).py(px(1.0)).child(
-                                    apply_scale(div(), scale::UI)
-                                        .id(opt_id.clone())
-                                        .test_support()
-                                        .a11y_listitem(opt_id, opt_aria, is_selected)
-                                        .flex_shrink_0()
-                                        .w_full()
-                                        .h(height::CONTROL)
-                                        .px(px(10.0))
-                                        .rounded(radius::CONTROL)
-                                        .text_color(palette.text_primary)
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(space::SM)
-                                        .hover(move |s| {
-                                            if kbd_nav {
-                                                s
-                                            } else {
-                                                s.bg(palette.bg_item_hover)
-                                            }
-                                        })
-                                        .active(|s| s.bg(palette.bg_active_press))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.set_default_model(
-                                                prov_c.clone(),
-                                                mid_c.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                            cx.stop_propagation();
-                                        }))
-                                        .on_prepaint(move |bounds, _, _| {
-                                            tr.set(key.clone(), bounds)
-                                        })
-                                        .child(
-                                            div().flex_1().min_w_0().truncate().child(mname_label),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(space::TIGHT)
-                                                .flex_shrink_0()
-                                                .child(
-                                                    apply_scale(div(), scale::CAPTION)
-                                                        .text_color(palette.text_muted)
-                                                        .child(prov_label),
-                                                )
-                                                .children(is_selected.then(|| {
-                                                    Icon::new(IconName::Check)
-                                                        .size(px(13.0))
-                                                        .text_color(palette.accent_ink)
-                                                })),
-                                        ),
-                                )
+                                let row = apply_scale(div(), scale::UI)
+                                    .id(opt_id.clone())
+                                    .flex_shrink_0()
+                                    .w_full()
+                                    .h(height::CONTROL)
+                                    .px(px(10.0))
+                                    .rounded(radius::CONTROL)
+                                    .text_color(palette.text_primary)
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(space::SM)
+                                    .child(div().flex_1().min_w_0().truncate().child(mname_label))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(space::TIGHT)
+                                            .flex_shrink_0()
+                                            .child(
+                                                apply_scale(div(), scale::CAPTION)
+                                                    .text_color(palette.text_muted)
+                                                    .child(prov_label),
+                                            )
+                                            .children(is_selected.then(|| {
+                                                Icon::new(IconName::Check)
+                                                    .size(px(13.0))
+                                                    .text_color(palette.accent_ink)
+                                            })),
+                                    );
+                                div()
+                                    .w_full()
+                                    .h(px(34.0))
+                                    .py(px(1.0))
+                                    .child(if default_open {
+                                        row.test_support()
+                                            .a11y_listitem(opt_id, opt_aria, is_selected)
+                                            .hover(move |s| {
+                                                if kbd_nav {
+                                                    s
+                                                } else {
+                                                    s.bg(palette.bg_item_hover)
+                                                }
+                                            })
+                                            .active(|s| s.bg(palette.bg_active_press))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.set_default_model(
+                                                    prov_c.clone(),
+                                                    mid_c.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                                cx.stop_propagation();
+                                            }))
+                                            .on_prepaint(move |bounds, _, _| {
+                                                tr.set(key.clone(), bounds)
+                                            })
+                                            .into_any_element()
+                                    } else {
+                                        row.into_any_element()
+                                    })
                             })
                             .collect()
                     }),
@@ -1195,19 +1222,22 @@ impl Render for PreferencesTabView {
                 .h(list_h)
                 .into_any_element()
             };
-            let menu = motion::animate_popover_enter(
-                "pref-default-model-pop-anim",
-                div()
-                    .id("pref-default-model-popover")
-                    .test_support()
+            let mut pop_card = div()
+                .id(if default_open {
+                    "pref-default-model-popover"
+                } else {
+                    "pref-default-model-popover-exit"
+                })
+                .relative()
+                .w(px(320.0))
+                .p(space::XS)
+                .rounded(radius::ROW)
+                .bg(palette.bg_glass)
+                .border_1()
+                .border_color(palette.border_subtle);
+            if default_open {
+                pop_card = pop_card
                     .a11y_dialog("pref-default-model-popover", "选择默认模型")
-                    .relative()
-                    .w(px(320.0))
-                    .p(space::XS)
-                    .rounded(radius::ROW)
-                    .bg(palette.bg_glass)
-                    .border_1()
-                    .border_color(palette.border_subtle)
                     .occlude()
                     .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1292,13 +1322,31 @@ impl Render for PreferencesTabView {
                         &palette,
                         window,
                         cx,
-                    )),
-                palette.flat_popover_shadows(),
+                    ));
+            } else {
+                pop_card = pop_card.child(items);
+            }
+            let menu = motion::apply_popover_motion(
+                pop_card,
+                default_p,
                 -6.0,
+                window.scale_factor(),
+                palette.flat_popover_shadows(),
             );
+            let menu_el = if default_open {
+                menu.test_support().into_any_element()
+            } else {
+                menu.into_any_element()
+            };
             dropdown_menu_opt = Some(
-                gpui::deferred(div().absolute().top(px(46.0)).right(px(-10.0)).child(menu))
-                    .with_priority(20),
+                gpui::deferred(
+                    div()
+                        .absolute()
+                        .top(px(46.0))
+                        .right(px(-10.0))
+                        .child(menu_el),
+                )
+                .with_priority(20),
             );
         }
 
@@ -1434,82 +1482,121 @@ impl Render for PreferencesTabView {
             .iter()
             .position(|p| Some(p.as_str()) == active_provider_filter)
             .map_or(0, |index| index + 1);
-        let filter_menu_opt = self.filter_dropdown_open.then(|| {
+        let filter_open = self.filter_dropdown_open;
+        let filter_p = motion::surface_presence(
+            "pref-filter-pop-p",
+            filter_open,
+            motion::POPOVER_OPEN,
+            window,
+            cx,
+        );
+        let filter_menu_opt = (filter_open || filter_p > 0.001).then(|| {
             let choices = providers_seen.clone();
-            let kbd_nav = self.picker_keyboard_nav;
+            let kbd_nav = filter_open && self.picker_keyboard_nav;
             let active_filter_spec = kbd_nav.then(|| {
                 KbdDynamicSpec::row(format!("flt-{}", self.picker_index.min(choices.len())))
             });
             let tr_all = self.picker_tracker.clone();
+            let all_row = apply_scale(div(), scale::UI)
+                .id(if filter_open {
+                    "pref-filter-all"
+                } else {
+                    "pref-filter-all-exit"
+                })
+                .flex_shrink_0()
+                .h(height::CONTROL)
+                .px(px(10.0))
+                .rounded(radius::CONTROL)
+                .text_color(palette.text_primary)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(space::SM)
+                .child(cjk_inline_label("全部提供商"))
+                .children(active_provider_filter.is_none().then(|| {
+                    Icon::new(IconName::Check)
+                        .size(px(13.0))
+                        .text_color(palette.accent_ink)
+                }));
             let mut items = div()
-                .id("pref-filter-scroll")
-                .track_scroll(&self.picker_scroll)
+                .id(if filter_open {
+                    "pref-filter-scroll"
+                } else {
+                    "pref-filter-scroll-exit"
+                })
                 .w_full()
                 .max_h(px(260.0))
-                .overflow_y_scroll()
                 .flex()
                 .flex_col()
-                .gap(space::MICRO)
-                .child(
-                    apply_scale(div(), scale::UI)
-                        .id("pref-filter-all")
-                        .test_support()
-                        .a11y_listitem(
-                            "pref-filter-all",
-                            "全部提供商",
-                            active_provider_filter.is_none(),
-                        )
-                        .flex_shrink_0()
-                        .h(height::CONTROL)
-                        .px(px(10.0))
-                        .rounded(radius::CONTROL)
-                        .text_color(palette.text_primary)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(space::SM)
-                        .hover(move |s| {
-                            if kbd_nav {
-                                s
-                            } else {
-                                s.bg(palette.bg_item_hover)
-                            }
-                        })
-                        .active(|s| s.bg(palette.bg_active_press))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.provider_filter = None;
-                            this.dismiss_dropdowns(window, cx);
-                        }))
-                        .on_prepaint(move |bounds, _, _| tr_all.set("flt-0", bounds))
-                        .child(cjk_inline_label("全部提供商"))
-                        .children(active_provider_filter.is_none().then(|| {
-                            Icon::new(IconName::Check)
-                                .size(px(13.0))
-                                .text_color(palette.accent_ink)
-                        })),
-                );
+                .gap(space::MICRO);
+            items = if filter_open {
+                items.track_scroll(&self.picker_scroll).overflow_y_scroll()
+            } else {
+                items.overflow_hidden()
+            };
+            items = items.child(if filter_open {
+                all_row
+                    .test_support()
+                    .a11y_listitem(
+                        "pref-filter-all",
+                        "全部提供商",
+                        active_provider_filter.is_none(),
+                    )
+                    .hover(move |s| {
+                        if kbd_nav {
+                            s
+                        } else {
+                            s.bg(palette.bg_item_hover)
+                        }
+                    })
+                    .active(|s| s.bg(palette.bg_active_press))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.provider_filter = None;
+                        this.dismiss_dropdowns(window, cx);
+                    }))
+                    .on_prepaint(move |bounds, _, _| tr_all.set("flt-0", bounds))
+                    .into_any_element()
+            } else {
+                all_row.into_any_element()
+            });
 
             for (index, prov) in providers_seen.iter().enumerate() {
                 let is_selected = active_provider_filter == Some(prov.as_str());
                 let p_click = prov.clone();
                 let tr = self.picker_tracker.clone();
                 let key = SharedString::from(format!("flt-{}", index + 1));
-                let filter_id = SharedString::from(format!("pref-filter-{prov}"));
+                let filter_id = SharedString::from(if filter_open {
+                    format!("pref-filter-{prov}")
+                } else {
+                    format!("pref-filter-{prov}-exit")
+                });
                 let prov_label = SharedString::from(prov.clone());
-                items = items.child(
-                    apply_scale(div(), scale::UI)
-                        .id(filter_id.clone())
-                        .test_support()
-                        .a11y_listitem(filter_id, prov_label.clone(), is_selected)
-                        .flex_shrink_0()
-                        .h(height::CONTROL)
-                        .px(px(10.0))
-                        .rounded(radius::CONTROL)
-                        .text_color(palette.text_primary)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(space::SM)
+                let row = apply_scale(div(), scale::UI)
+                    .id(filter_id.clone())
+                    .flex_shrink_0()
+                    .h(height::CONTROL)
+                    .px(px(10.0))
+                    .rounded(radius::CONTROL)
+                    .text_color(palette.text_primary)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::SM)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(prov_label.clone()),
+                    )
+                    .children(is_selected.then(|| {
+                        Icon::new(IconName::Check)
+                            .size(px(13.0))
+                            .text_color(palette.accent_ink)
+                    }));
+                items = items.child(if filter_open {
+                    row.test_support()
+                        .a11y_listitem(filter_id, prov_label, is_selected)
                         .hover(move |s| {
                             if kbd_nav {
                                 s
@@ -1523,90 +1610,115 @@ impl Render for PreferencesTabView {
                             this.dismiss_dropdowns(window, cx);
                         }))
                         .on_prepaint(move |bounds, _, _| tr.set(key.clone(), bounds))
-                        .child(div().flex_1().min_w_0().truncate().child(prov_label))
-                        .children(is_selected.then(|| {
-                            Icon::new(IconName::Check)
-                                .size(px(13.0))
-                                .text_color(palette.accent_ink)
-                        })),
-                );
+                        .into_any_element()
+                } else {
+                    row.into_any_element()
+                });
             }
 
-            gpui::deferred(
-                div().absolute().top(px(42.0)).right(px(-10.0)).child(
-                    motion::animate_popover_enter(
-                        "pref-filter-pop-anim",
-                        div()
-                            .id("pref-filter-popover")
-                            .test_support()
-                            .a11y_dialog("pref-filter-popover", "按提供商筛选")
-                            .relative()
-                            .w(px(220.0))
-                            .p(space::XS)
-                            .rounded(radius::ROW)
-                            .bg(palette.bg_glass)
-                            .border_1()
-                            .border_color(palette.border_subtle)
-                            .occlude()
-                            .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation()
-                            })
-                            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
-                                if this.picker_keyboard_nav
-                                    && pointer_moved_past_threshold(
-                                        &mut this.picker_last_pointer,
-                                        ev.position,
-                                    )
-                                {
-                                    this.picker_keyboard_nav = false;
-                                    cx.notify();
-                                }
-                            }))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .focus_trap("pref-filter-focus", &self.picker_focus)
-                                    .on_key_down(cx.listener(
-                                        move |this, event: &KeyDownEvent, window, cx| {
-                                            if super::move_picker_cursor(
-                                                event,
-                                                &mut this.picker_index,
-                                                choices.len() + 1,
-                                                &this.picker_scroll,
-                                            ) {
-                                                this.picker_keyboard_nav = true;
-                                                this.picker_last_pointer =
-                                                    Some(window.mouse_position());
-                                                cx.notify();
-                                                cx.stop_propagation();
-                                            } else if super::activates_button(event) {
-                                                let clamped = this.picker_index.min(choices.len());
-                                                this.picker_index = clamped;
-                                                this.provider_filter = clamped
-                                                    .checked_sub(1)
-                                                    .and_then(|ix| choices.get(ix))
-                                                    .cloned();
-                                                this.dismiss_dropdowns(window, cx);
-                                                cx.stop_propagation();
-                                            }
-                                        },
-                                    ))
-                                    .child(items),
+            let items_el = if filter_open {
+                smooth_wheel_scroll(
+                    &self.picker_scroll,
+                    &self.picker_smooth_scroll,
+                    cx.reduce_motion(),
+                    items,
+                )
+                .into_any_element()
+            } else {
+                items.into_any_element()
+            };
+            let mut pop_card = div()
+                .id(if filter_open {
+                    "pref-filter-popover"
+                } else {
+                    "pref-filter-popover-exit"
+                })
+                .relative()
+                .w(px(220.0))
+                .p(space::XS)
+                .rounded(radius::ROW)
+                .bg(palette.bg_glass)
+                .border_1()
+                .border_color(palette.border_subtle);
+            if filter_open {
+                pop_card = pop_card
+                    .a11y_dialog("pref-filter-popover", "按提供商筛选")
+                    .occlude()
+                    .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
+                        if this.picker_keyboard_nav
+                            && pointer_moved_past_threshold(
+                                &mut this.picker_last_pointer,
+                                ev.position,
                             )
-                            .child(render_gliding_dynamic_indicator(
-                                "pref-filter-pop",
-                                kbd_style,
-                                active_filter_spec,
-                                self.picker_tracker.clone(),
-                                &palette,
-                                window,
-                                cx,
-                            )),
-                        palette.flat_popover_shadows(),
-                        -6.0,
-                    ),
-                ),
+                        {
+                            this.picker_keyboard_nav = false;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .w_full()
+                            .focus_trap("pref-filter-focus", &self.picker_focus)
+                            .on_key_down(cx.listener(
+                                move |this, event: &KeyDownEvent, window, cx| {
+                                    if super::move_picker_cursor(
+                                        event,
+                                        &mut this.picker_index,
+                                        choices.len() + 1,
+                                        &this.picker_scroll,
+                                    ) {
+                                        this.picker_keyboard_nav = true;
+                                        this.picker_last_pointer = Some(window.mouse_position());
+                                        cx.notify();
+                                        cx.stop_propagation();
+                                    } else if super::activates_button(event) {
+                                        let clamped = this.picker_index.min(choices.len());
+                                        this.picker_index = clamped;
+                                        this.provider_filter = clamped
+                                            .checked_sub(1)
+                                            .and_then(|ix| choices.get(ix))
+                                            .cloned();
+                                        this.dismiss_dropdowns(window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            ))
+                            .child(items_el),
+                    )
+                    .child(render_gliding_dynamic_indicator(
+                        "pref-filter-pop",
+                        kbd_style,
+                        active_filter_spec,
+                        self.picker_tracker.clone(),
+                        &palette,
+                        window,
+                        cx,
+                    ));
+            } else {
+                pop_card = pop_card.child(items_el);
+            }
+
+            let animated_pop = motion::apply_popover_motion(
+                pop_card,
+                filter_p,
+                -6.0,
+                window.scale_factor(),
+                palette.flat_popover_shadows(),
+            );
+            let pop_el = if filter_open {
+                animated_pop.test_support().into_any_element()
+            } else {
+                animated_pop.into_any_element()
+            };
+
+            gpui::deferred(
+                div()
+                    .absolute()
+                    .top(px(42.0))
+                    .right(px(-10.0))
+                    .child(pop_el),
             )
             .with_priority(20)
         });
@@ -2332,6 +2444,15 @@ impl Render for PreferencesTabView {
                                                     window,
                                                     cx,
                                                 );
+                                                let (chk_bg, chk_border) =
+                                                    motion::animated_checkbox_colors(
+                                                        format!("pref-chk-box-{full_id}"),
+                                                        true,
+                                                        false,
+                                                        &palette,
+                                                        window,
+                                                        cx,
+                                                    );
                                                 div()
                                                     .id(chk_id.clone())
                                                     .test_support()
@@ -2344,8 +2465,8 @@ impl Render for PreferencesTabView {
                                                     .h(px(16.0))
                                                     .rounded(radius::CONTROL)
                                                     .border_1()
-                                                    .border_color(palette.accent_solid)
-                                                    .bg(palette.accent_solid)
+                                                    .border_color(chk_border)
+                                                    .bg(chk_bg)
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
@@ -2562,13 +2683,22 @@ impl Render for PreferencesTabView {
                                                     window,
                                                     cx,
                                                 );
+                                                let (chk_bg, chk_border) =
+                                                    motion::animated_checkbox_colors(
+                                                        format!("pref-chk-box-{full_id}"),
+                                                        false,
+                                                        false,
+                                                        &palette,
+                                                        window,
+                                                        cx,
+                                                    );
                                                 div()
                                                     .w(px(16.0))
                                                     .h(px(16.0))
                                                     .rounded(radius::CONTROL)
                                                     .border_1()
-                                                    .border_color(palette.border_strong)
-                                                    .bg(palette.bg_workspace)
+                                                    .border_color(chk_border)
+                                                    .bg(chk_bg)
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
@@ -2691,15 +2821,15 @@ impl Render for PreferencesTabView {
                         }))
                         .on_prepaint(move |bounds, _, _| tr_expand.set("pref-expand-btn", bounds))
                         .child(cjk_inline_label(toggle_label))
-                        .child(
-                            Icon::new(if expanded {
-                                IconName::ChevronUp
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .size(px(14.0))
-                            .text_color(expand_fg),
-                        ),
+                        .child(motion::animated_chevron(
+                            "pref-expand-models-chevron",
+                            expanded,
+                            false,
+                            px(14.0),
+                            expand_fg,
+                            window,
+                            cx,
+                        )),
                 );
             }
         }

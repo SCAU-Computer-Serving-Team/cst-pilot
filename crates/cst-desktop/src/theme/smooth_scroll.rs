@@ -212,6 +212,49 @@ impl SmoothScrollPhysics {
     pub fn advance_frame(&mut self, max_pos: f64, eps: f64, vel_eps: f64) -> Option<(f64, bool)> {
         self.advance_frame_at(Instant::now(), max_pos, eps, vel_eps)
     }
+
+    /// Launches a critically damped spring directly toward `target_pos` (e.g. click "scroll to bottom")
+    /// with zero overshoot and instant cancellation if the user scrolls mid-flight.
+    pub fn animate_to_at(
+        &mut self,
+        now: Instant,
+        current_pos: f64,
+        target_pos: f64,
+        max_pos: f64,
+        eps: f64,
+    ) -> Option<f64> {
+        let max_pos = max_pos.max(0.0);
+        let cur = if self.active {
+            self.current.clamp(0.0, max_pos)
+        } else {
+            current_pos.clamp(0.0, max_pos)
+        };
+        let target = target_pos.clamp(0.0, max_pos);
+        let dist = target - cur;
+        if dist.abs() <= eps {
+            self.cancel();
+            self.current = target;
+            self.target = target;
+            return None;
+        }
+        self.active = true;
+        self.target = target;
+        self.velocity = dist * Self::SPRING_OMEGA * 0.45;
+        self.wheel_streak = 0.0;
+        self.last_wheel_dir = if dist > 0.0 { 1 } else { -1 };
+        self.last_wheel_at = None;
+        self.last_tick = now;
+        let dt0 = 0.008_f64;
+        let x0 = cur - target;
+        let e = (-Self::SPRING_OMEGA * dt0).exp();
+        let a = self.velocity + Self::SPRING_OMEGA * x0;
+        let next = (target + (x0 + a * dt0) * e).clamp(0.0, max_pos);
+        let next_v = (self.velocity - a * Self::SPRING_OMEGA * dt0) * e;
+        self.current = next;
+        self.velocity = next_v;
+        self.just_stepped = true;
+        Some(next)
+    }
 }
 
 impl Default for SmoothScrollPhysics {
@@ -269,6 +312,48 @@ impl SmoothWheelController {
 
     pub fn is_active(&self) -> bool {
         self.0.borrow().physics.active
+    }
+
+    /// Launches an interruptible critically damped spring scroll toward `target_top_px`.
+    /// Returns `true` when animating, or `false` when snapped immediately (e.g. `reduce_motion`).
+    pub fn animate_to_y<H: ScrollbarHandle>(
+        &self,
+        handle: &H,
+        target_top_px: f32,
+        reduce_motion: bool,
+        window: &mut Window,
+    ) -> bool {
+        let max_scroll = max_scroll_y(handle);
+        let target = target_top_px.clamp(0.0, max_scroll);
+        let cur_offset = handle.offset();
+        let actual_top = (-f32::from(cur_offset.y)).clamp(0.0, max_scroll);
+        let dist = target - actual_top;
+        if reduce_motion || max_scroll <= 0.5 || dist.abs() <= 1.0 {
+            self.cancel();
+            handle.set_offset(point(cur_offset.x, px(-target)));
+            return false;
+        }
+        let mut st = self.0.borrow_mut();
+        st.last_line_h = f32::from(window.line_height()).max(24.0);
+        st.last_delta_down_px = dist;
+        if let Some(next) = st.physics.animate_to_at(
+            Instant::now(),
+            f64::from(actual_top),
+            f64::from(target),
+            f64::from(max_scroll),
+            0.5,
+        ) {
+            let next_f32 = next as f32;
+            handle.set_offset(point(cur_offset.x, px(-next_f32)));
+            st.last_applied_y = Some(next_f32);
+            window.request_animation_frame();
+            true
+        } else {
+            st.last_applied_y = None;
+            st.last_delta_down_px = 0.0;
+            handle.set_offset(point(cur_offset.x, px(-target)));
+            false
+        }
     }
 }
 

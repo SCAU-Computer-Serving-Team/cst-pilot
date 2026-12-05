@@ -114,6 +114,10 @@ mod imp {
             ID3D11Texture2D,
             ID3D11ShaderResourceView,
         )>,
+        /// Consecutive oversized backdrop draws before shrinking VRAM allocation.
+        /// Prevents per-frame texture destroy/recreate thrashing when a fullscreen scrim
+        /// and a compact frosted modal render in the same frame.
+        backdrop_small_streak: u32,
     }
 
     // SAFETY: D3D11 resource handles in `DevicePipelines` are only mutated under `PIPELINE_CACHE` Mutex
@@ -226,6 +230,7 @@ mod imp {
                     palette_light_srv,
                     palette_dark_srv,
                     backdrop_tex: None,
+                    backdrop_small_streak: 0,
                 })
             }
         }
@@ -242,10 +247,18 @@ mod imp {
                 let alloc_area = u64::from(aw) * u64::from(ah);
                 let oversized =
                     alloc_area > 1024 * 1024 && alloc_area > need_area.saturating_mul(4);
-                if aw >= min_w && ah >= min_h && afmt == format && !oversized {
-                    return Ok((aw, ah, tex.clone(), srv.clone()));
+                if aw >= min_w && ah >= min_h && afmt == format {
+                    if !oversized {
+                        self.backdrop_small_streak = 0;
+                        return Ok((aw, ah, tex.clone(), srv.clone()));
+                    }
+                    self.backdrop_small_streak = self.backdrop_small_streak.saturating_add(1);
+                    if self.backdrop_small_streak < 120 {
+                        return Ok((aw, ah, tex.clone(), srv.clone()));
+                    }
                 }
             }
+            self.backdrop_small_streak = 0;
             let alloc_w = min_w.max(64).div_ceil(256) * 256;
             let alloc_h = min_h.max(64).div_ceil(256) * 256;
             let desc = D3D11_TEXTURE2D_DESC {

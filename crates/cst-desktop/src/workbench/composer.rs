@@ -35,6 +35,7 @@ use crate::theme::kbd_focus::{
     resolve_menu_nav_key,
 };
 use crate::theme::motion::{DesktopTooltipExt as _, IconPressExt as _};
+use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
     DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
     scale, space,
@@ -231,8 +232,10 @@ pub struct ComposerView {
     had_active_ime_mark: bool,
     textarea: Entity<TextareaState>,
     completion: Option<CompletionPopupState>,
+    last_completion: Option<CompletionPopupState>,
     completion_source: Option<(InputContent, usize)>,
     completion_scroll: ScrollHandle,
+    completion_smooth_scroll: SmoothWheelController,
     file_search_task: Option<Task<()>>,
     submitting: Option<DraftKey>,
     model_change_pending: bool,
@@ -247,6 +250,9 @@ pub struct ComposerView {
     picker_last_pointer: Option<Point<Pixels>>,
     picker_tracker: KbdDynamicBoundsTracker,
     picker_scroll: ScrollHandle,
+    picker_smooth_scroll: SmoothWheelController,
+    thinking_scroll: ScrollHandle,
+    thinking_smooth_scroll: SmoothWheelController,
     picker_prior_focus: Option<FocusHandle>,
     comp_kbd_active: bool,
     comp_last_pointer: Option<Point<Pixels>>,
@@ -352,8 +358,10 @@ impl ComposerView {
             had_active_ime_mark: false,
             textarea,
             completion: None,
+            last_completion: None,
             completion_source: None,
             completion_scroll: ScrollHandle::new(),
+            completion_smooth_scroll: SmoothWheelController::new(),
             file_search_task: None,
             submitting: None,
             model_change_pending: false,
@@ -368,6 +376,9 @@ impl ComposerView {
             picker_last_pointer: None,
             picker_tracker: KbdDynamicBoundsTracker::new(),
             picker_scroll: ScrollHandle::new(),
+            picker_smooth_scroll: SmoothWheelController::new(),
+            thinking_scroll: ScrollHandle::new(),
+            thinking_smooth_scroll: SmoothWheelController::new(),
             picker_prior_focus: None,
             comp_kbd_active: false,
             comp_last_pointer: None,
@@ -2179,37 +2190,45 @@ impl ComposerView {
 
     #[allow(clippy::too_many_arguments)]
     fn render_completion_popover(
-        &self,
+        &mut self,
         _mono_family: SharedString,
         palette: &DesktopPalette,
         kbd_style: KeyboardFocusStyleDto,
         _transparency_enabled: bool,
-        _scale_factor: f32,
+        scale_factor: f32,
         entity: &Entity<Self>,
         window: &mut Window,
         cx: &mut App,
     ) -> Option<gpui_kit::AnyElement> {
-        let comp = self.completion.as_ref()?;
-        self.comp_tracker.clear();
-        let kbd_active = self.comp_kbd_active;
+        let comp_open = self.completion.is_some();
+        if let Some(ref active) = self.completion {
+            self.last_completion = Some(active.clone());
+        }
+        let comp_p = motion::surface_presence(
+            "composer-comp-presence",
+            comp_open,
+            motion::POPOVER_OPEN,
+            window,
+            cx,
+        );
+        if !comp_open && comp_p <= 0.001 {
+            self.last_completion = None;
+            return None;
+        }
+        let comp = self.completion.as_ref().or(self.last_completion.as_ref())?;
+        let interactive = comp_open;
+        if interactive {
+            self.comp_tracker.clear();
+        }
+        let kbd_active = interactive && self.comp_kbd_active;
         let ent_move = entity.clone();
         let mut pop = div()
-            .id("composer-completion-popover-p2bit")
-            .test_support()
-            .occlude()
-            .relative()
-            .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_move(move |ev: &MouseMoveEvent, _w, cx| {
-                ent_move.update(cx, |this, cx| {
-                    if this.comp_kbd_active
-                        && pointer_moved_past_threshold(&mut this.comp_last_pointer, ev.position)
-                    {
-                        this.comp_kbd_active = false;
-                        cx.notify();
-                    }
-                });
+            .id(if interactive {
+                "composer-completion-popover-p2bit"
+            } else {
+                "composer-completion-popover-p2bit-exit"
             })
+            .relative()
             .w_full()
             .p(space::XS)
             .rounded(radius::ROW)
@@ -2219,6 +2238,25 @@ impl ComposerView {
             .flex()
             .flex_col()
             .gap(space::MICRO);
+        if interactive {
+            pop = pop
+                .occlude()
+                .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_move(move |ev: &MouseMoveEvent, _w, cx| {
+                    ent_move.update(cx, |this, cx| {
+                        if this.comp_kbd_active
+                            && pointer_moved_past_threshold(
+                                &mut this.comp_last_pointer,
+                                ev.position,
+                            )
+                        {
+                            this.comp_kbd_active = false;
+                            cx.notify();
+                        }
+                    });
+                });
+        }
 
         let mut active_spec: Option<KbdDynamicSpec> = None;
 
@@ -2235,14 +2273,23 @@ impl ComposerView {
                     )));
                 }
                 let mut scroll = div()
-                    .id("composer-slash-list")
-                    .track_scroll(&self.completion_scroll)
+                    .id(if interactive {
+                        "composer-slash-list"
+                    } else {
+                        "composer-slash-list-exit"
+                    })
                     .relative()
                     .max_h(px(264.0))
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap(space::MICRO);
+                scroll = if interactive {
+                    scroll
+                        .track_scroll(&self.completion_scroll)
+                        .overflow_y_scroll()
+                } else {
+                    scroll.overflow_hidden()
+                };
                 let mut saw_skill = false;
                 let mut inserted_sep = false;
                 for (idx, item) in items.iter().enumerate() {
@@ -2266,23 +2313,55 @@ impl ComposerView {
                     let slash_id = SharedString::from(format!("slash-item-{}", item.short_label));
                     let slash_label =
                         SharedString::from(format!("{} {}", item.short_label, item.description));
-                    scroll = scroll.child(
-                        apply_scale(div(), scale::UI)
-                            .id(slash_id.clone())
-                            .test_support()
+                    let row = apply_scale(div(), scale::UI)
+                        .id(if interactive {
+                            slash_id.clone()
+                        } else {
+                            SharedString::from(format!("slash-item-{}-exit", item.short_label))
+                        })
+                        .h(height::COMPACT)
+                        .px(space::SM)
+                        .rounded(radius::CONTROL)
+                        .bg(if is_sel && !kbd_active {
+                            palette.bg_track_recess
+                        } else {
+                            gpui_kit::transparent_black()
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(space::MD)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(space::SM)
+                                .child(Icon::new(icon).size(px(14.0)).text_color(if is_sel {
+                                    palette.accent_ink
+                                } else {
+                                    palette.text_secondary
+                                }))
+                                .child(
+                                    apply_scale(div(), scale::CAPTION_MEDIUM)
+                                        .text_color(palette.text_primary)
+                                        .child(item.short_label),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .line_height(px(16.0))
+                                .text_color(if is_sel {
+                                    palette.text_primary
+                                } else {
+                                    palette.text_secondary
+                                })
+                                .truncate()
+                                .child(cjk_inline_label(item.description)),
+                        );
+                    scroll = scroll.child(if interactive {
+                        row.test_support()
                             .a11y_listitem(slash_id, slash_label, is_sel)
-                            .h(height::COMPACT)
-                            .px(space::SM)
-                            .rounded(radius::CONTROL)
-                            .bg(if is_sel && !kbd_active {
-                                palette.bg_track_recess
-                            } else {
-                                gpui_kit::transparent_black()
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(space::MD)
                             .hover(move |s| {
                                 if kbd_active {
                                     s
@@ -2303,37 +2382,22 @@ impl ComposerView {
                                 });
                             })
                             .on_prepaint(move |bounds, _, _| tr.set(row_key.clone(), bounds))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(space::SM)
-                                    .child(Icon::new(icon).size(px(14.0)).text_color(if is_sel {
-                                        palette.accent_ink
-                                    } else {
-                                        palette.text_secondary
-                                    }))
-                                    .child(
-                                        apply_scale(div(), scale::CAPTION_MEDIUM)
-                                            .text_color(palette.text_primary)
-                                            .child(item.short_label),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .line_height(px(16.0))
-                                    .text_color(if is_sel {
-                                        palette.text_primary
-                                    } else {
-                                        palette.text_secondary
-                                    })
-                                    .truncate()
-                                    .child(cjk_inline_label(item.description)),
-                            ),
-                    );
+                            .into_any_element()
+                    } else {
+                        row.into_any_element()
+                    });
                 }
-                pop = pop.child(scroll);
+                pop = pop.child(if interactive {
+                    smooth_wheel_scroll(
+                        &self.completion_scroll,
+                        &self.completion_smooth_scroll,
+                        cx.reduce_motion(),
+                        scroll,
+                    )
+                    .into_any_element()
+                } else {
+                    scroll.into_any_element()
+                });
             }
             CompletionPopupState::Files {
                 paths,
@@ -2347,37 +2411,56 @@ impl ComposerView {
                     )));
                 }
                 let mut scroll = div()
-                    .id("composer-files-list")
-                    .track_scroll(&self.completion_scroll)
+                    .id(if interactive {
+                        "composer-files-list"
+                    } else {
+                        "composer-files-list-exit"
+                    })
                     .relative()
                     .max_h(px(240.0))
-                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap(space::MICRO);
+                scroll = if interactive {
+                    scroll
+                        .track_scroll(&self.completion_scroll)
+                        .overflow_y_scroll()
+                } else {
+                    scroll.overflow_hidden()
+                };
                 for (idx, path) in paths.iter().enumerate() {
                     let is_sel = idx == *selected_idx;
                     let ent = entity.clone();
                     let tr = self.comp_tracker.clone();
                     let row_key = SharedString::from(format!("comp-{idx}"));
                     let file_id = SharedString::from(format!("file-completion-item-{idx}"));
-                    scroll = scroll.child(
-                        apply_scale(div(), scale::CAPTION_MEDIUM)
-                            .id(file_id.clone())
-                            .test_support()
+                    let row = apply_scale(div(), scale::CAPTION_MEDIUM)
+                        .id(if interactive {
+                            file_id.clone()
+                        } else {
+                            SharedString::from(format!("file-completion-item-{idx}-exit"))
+                        })
+                        .h(height::COMPACT)
+                        .px(space::SM)
+                        .rounded(radius::CONTROL)
+                        .bg(if is_sel && !kbd_active {
+                            palette.bg_item_active
+                        } else {
+                            gpui_kit::transparent_black()
+                        })
+                        .text_color(palette.text_primary)
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(
+                            Icon::new(IconName::FileText)
+                                .size(px(13.0))
+                                .text_color(palette.text_secondary),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(path.clone()));
+                    scroll = scroll.child(if interactive {
+                        row.test_support()
                             .a11y_listitem(file_id, path.clone(), is_sel)
-                            .h(height::COMPACT)
-                            .px(space::SM)
-                            .rounded(radius::CONTROL)
-                            .bg(if is_sel && !kbd_active {
-                                palette.bg_item_active
-                            } else {
-                                gpui_kit::transparent_black()
-                            })
-                            .text_color(palette.text_primary)
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
                             .hover(move |s| {
                                 if kbd_active {
                                     s
@@ -2398,27 +2481,49 @@ impl ComposerView {
                                 });
                             })
                             .on_prepaint(move |bounds, _, _| tr.set(row_key.clone(), bounds))
-                            .child(
-                                Icon::new(IconName::FileText)
-                                    .size(px(13.0))
-                                    .text_color(palette.text_secondary),
-                            )
-                            .child(div().flex_1().min_w_0().truncate().child(path.clone())),
-                    );
+                            .into_any_element()
+                    } else {
+                        row.into_any_element()
+                    });
                 }
-                pop = pop.child(scroll);
+                pop = pop.child(if interactive {
+                    smooth_wheel_scroll(
+                        &self.completion_scroll,
+                        &self.completion_smooth_scroll,
+                        cx.reduce_motion(),
+                        scroll,
+                    )
+                    .into_any_element()
+                } else {
+                    scroll.into_any_element()
+                });
             }
         }
 
-        pop = pop.child(render_gliding_dynamic_indicator(
-            "composer-comp",
-            kbd_style,
-            active_spec,
-            self.comp_tracker.clone(),
-            palette,
-            window,
-            cx,
-        ));
+        if interactive {
+            pop = pop.child(render_gliding_dynamic_indicator(
+                "composer-comp",
+                kbd_style,
+                active_spec,
+                self.comp_tracker.clone(),
+                palette,
+                window,
+                cx,
+            ));
+        }
+
+        let animated_pop = motion::apply_popover_motion(
+            pop,
+            comp_p,
+            6.0,
+            scale_factor,
+            palette.flat_popover_shadows(),
+        );
+        let pop_el = if interactive {
+            animated_pop.test_support().into_any_element()
+        } else {
+            animated_pop.into_any_element()
+        };
 
         Some(
             div()
@@ -2427,12 +2532,7 @@ impl ComposerView {
                 .right_0()
                 .bottom_full()
                 .pb(px(2.0))
-                .child(motion::animate_popover_enter(
-                    "composer-comp-pop-anim",
-                    pop,
-                    palette.flat_popover_shadows(),
-                    6.0,
-                ))
+                .child(pop_el)
                 .into_any_element(),
         )
     }
@@ -2887,6 +2987,8 @@ impl Render for ComposerView {
                 percent_opt,
                 &self.context_btn_focus,
                 &palette,
+                window,
+                cx,
                 move |w, cx| {
                     let p = prov_for_ctx.clone();
                     ent_ctx_btn.update(cx, |this, cx| {
@@ -2972,6 +3074,9 @@ impl Render for ComposerView {
         let ent_send = entity.clone();
         let (send_pressed, send_press) =
             motion::icon_press_state("composer-send-btn-b0mrik", window, cx);
+        let send_press_t =
+            motion::animated_press_progress("composer-send-btn-b0mrik", send_pressed, window, cx);
+        let send_bg = motion::lerp_hsla(palette.accent_solid, palette.accent_hover, send_press_t);
         let send_label = if is_abort_mode {
             "停止生成"
         } else {
@@ -2987,7 +3092,7 @@ impl Render for ComposerView {
             .w(height::COMPACT)
             .h(height::COMPACT)
             .rounded(radius::CONTROL)
-            .bg(palette.accent_solid)
+            .bg(send_bg)
             .flex()
             .items_center()
             .justify_center()
@@ -3012,18 +3117,14 @@ impl Render for ComposerView {
                 }
             })
             .on_prepaint(move |bounds, _, _| tr_send.set("footer-3", bounds))
-            .child(motion::animated_icon_press(
-                "composer-send-btn-b0mrik",
-                send_pressed,
-                if is_abort_mode {
-                    Icon::new(IconName::Square)
-                        .size(px(12.0))
-                        .text_color(palette.text_on_accent)
-                } else {
-                    Icon::new(IconName::ArrowUp)
-                        .size(px(14.0))
-                        .text_color(palette.text_on_accent)
-                },
+            .child(motion::animated_icon_swap(
+                "composer-send-mode",
+                is_abort_mode,
+                IconName::ArrowUp,
+                IconName::Square,
+                px(if is_abort_mode { 12.0 } else { 14.0 }),
+                palette.text_on_accent,
+                palette.text_on_accent,
                 window,
                 cx,
             ));
@@ -3083,6 +3184,8 @@ impl Render for ComposerView {
                                 cx.notify();
                             });
                         }),
+                        window,
+                        cx,
                     )),
             )
             .with_priority(20)
@@ -3130,6 +3233,9 @@ impl Render for ComposerView {
                         self.picker_kbd_active,
                         self.picker_tracker.clone(),
                         &self.picker_scroll,
+                        &self.picker_smooth_scroll,
+                        &self.thinking_scroll,
+                        &self.thinking_smooth_scroll,
                         &scoped_models,
                         &cur_provider,
                         &cur_model_id,

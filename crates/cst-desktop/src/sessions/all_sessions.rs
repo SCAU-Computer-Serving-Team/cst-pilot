@@ -625,43 +625,65 @@ impl AllSessionsView {
                     let sid_more = sid.clone();
                     let title_more = title_str.clone();
 
-                    let mut left_row = div()
-                        .flex()
-                        .items_center()
-                        .gap(space::MD)
-                        .min_w_0()
-                        .flex_1();
+                    let scale_factor = window.scale_factor();
+                    let slot_w = motion::snap_device_px(
+                        gpui_kit::base::motion::transition(
+                            SharedString::from(format!("all-sess-shift-{sid}")),
+                            if batch_mode { 28.0_f32 } else { 0.0 },
+                            gpui_kit::base::motion::Transition::new(if batch_mode {
+                                motion::NORMAL
+                            } else {
+                                motion::SURFACE_CLOSE
+                            })
+                            .ease(motion::ease_out()),
+                            window,
+                            cx,
+                        ),
+                        scale_factor,
+                    );
+                    let slot_ratio = (slot_w / 28.0).clamp(0.0, 1.0);
+                    let mut left_row = div().flex().items_center().min_w_0().flex_1();
 
-                    if batch_mode {
+                    if batch_mode || slot_w > 0.5 {
                         let chk_mark = motion::animated_checkbox_mark(
                             format!("all-sessions-chk-{sid}"),
-                            is_checked,
+                            batch_mode && is_checked,
                             px(12.0),
                             palette.text_on_accent,
                             window,
                             cx,
                         );
+                        let (chk_bg, chk_border) = motion::animated_checkbox_colors(
+                            format!("all-sessions-chk-box-{sid}"),
+                            batch_mode && is_checked,
+                            false,
+                            &palette,
+                            window,
+                            cx,
+                        );
                         left_row = left_row.child(
                             div()
-                                .w(px(16.0))
+                                .w(px(slot_w))
                                 .h(px(16.0))
-                                .rounded(radius::CONTROL)
-                                .border_1()
-                                .border_color(if is_checked {
-                                    palette.accent_solid
-                                } else {
-                                    palette.border_strong
-                                })
-                                .bg(if is_checked {
-                                    palette.accent_solid
-                                } else {
-                                    palette.bg_workspace
-                                })
+                                .overflow_hidden()
                                 .flex()
                                 .items_center()
-                                .justify_center()
                                 .flex_shrink_0()
-                                .children(chk_mark),
+                                .opacity(slot_ratio)
+                                .child(
+                                    div()
+                                        .w(px(16.0))
+                                        .h(px(16.0))
+                                        .rounded(radius::CONTROL)
+                                        .border_1()
+                                        .border_color(chk_border)
+                                        .bg(chk_bg)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .flex_shrink_0()
+                                        .children(chk_mark),
+                                ),
                         );
                     }
 
@@ -730,9 +752,23 @@ impl AllSessionsView {
                     }
 
                     let row_id = SharedString::from(format!("all-sessions-row-{sid}"));
+                    let flip_scope = SharedString::from("list");
+                    let flip_y = px(motion::snap_device_px(
+                        f32::from(motion::flip_row_offset_y(
+                            "all-sessions-list",
+                            &sid,
+                            &flip_scope,
+                            height::HEADER * idx as f32,
+                            window,
+                            cx,
+                        )),
+                        scale_factor,
+                    ));
                     let mut row_el = div()
                         .id(row_id.clone())
                         .test_support()
+                        .relative()
+                        .top(flip_y)
                         .w_full()
                         .h(height::HEADER)
                         .pl(space::MD)
@@ -975,7 +1011,7 @@ impl AllSessionsView {
                             progress,
                             -6.0,
                             scale_factor,
-                            palette.flat_popover_shadows(),
+                            Vec::new(),
                         ),
                     )),
             );
@@ -1213,7 +1249,7 @@ impl AllSessionsView {
                 modal_card,
                 scrim_progress,
                 scale_factor,
-                palette.craft_stack_shadows(),
+                Vec::new(),
             ));
 
         render_frosted_scrim(
@@ -1255,19 +1291,19 @@ impl AllSessionsView {
             transparency_enabled,
             scale_factor,
         )
-        .w(layout::MODAL_STANDARD_WIDTH)
+        .w(px(400.0))
         .p(px(20.0))
         .rounded(radius::ROW)
         .border_1()
         .border_color(palette.border_subtle)
         .flex()
         .flex_col()
-        .gap(space::MD)
+        .gap(space::LG)
         .child(
             apply_scale(div(), scale::BODY_SEMIBOLD)
                 .relative()
                 .text_color(palette.text_primary)
-                .child(cjk_inline_label("重命名对话")),
+                .child(cjk_inline_label("重命名会话")),
         )
         .child(
             apply_scale(div(), scale::UI)
@@ -1302,7 +1338,7 @@ impl AllSessionsView {
                         .rounded(radius::CONTROL)
                         .border_1()
                         .border_color(palette.border_strong)
-                        .bg(palette.bg_elevated)
+                        .bg(palette.bg_workspace)
                         .text_color(palette.text_primary)
                         .flex()
                         .items_center()
@@ -1341,7 +1377,7 @@ impl AllSessionsView {
             modal_card,
             scrim_progress,
             scale_factor,
-            palette.craft_stack_shadows(),
+            Vec::new(),
         ))
         .into_any_element()
     }

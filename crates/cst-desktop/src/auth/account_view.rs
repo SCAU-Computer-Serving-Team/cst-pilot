@@ -341,11 +341,15 @@ impl Render for AccountView {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.refresh_cstoa_quota(cx);
                                     }))
-                                    .child(
-                                        Icon::new(IconName::RefreshCw)
-                                            .size(px(14.0))
-                                            .text_color(palette.text_secondary),
-                                    ),
+                                    .child(motion::animated_spin_icon(
+                                        "account-quota-refresh",
+                                        IconName::RefreshCw,
+                                        px(14.0),
+                                        palette.text_secondary,
+                                        self.quota_loading,
+                                        window,
+                                        cx,
+                                    )),
                             ),
                     ),
             );
@@ -565,7 +569,7 @@ impl Render for AccountView {
                             card,
                             logout_scrim_p,
                             scale_factor,
-                            palette.craft_stack_shadows(),
+                            Vec::new(),
                         )),
                 )
             })
@@ -665,7 +669,7 @@ impl Render for AccountView {
                         card,
                         logout_scrim_p,
                         scale_factor,
-                        palette.craft_stack_shadows(),
+                        Vec::new(),
                     ))
                 })
             });

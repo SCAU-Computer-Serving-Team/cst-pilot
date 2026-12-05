@@ -12,11 +12,62 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
-use crate::background::{FrostedGlassSpec, render_frosted_surface};
+use crate::background::{FrostedGlassSpec, render_frosted_scrim, render_frosted_surface};
 use crate::theme::kbd_focus::{DialogActionNav, KbdTone};
 use crate::theme::{
     DesktopPalette, apply_scale, cjk_inline_label, height, layout, motion, radius, scale, space,
 };
+
+#[derive(Debug, Clone)]
+pub struct UpdateDialogInertSnapshot {
+    pub handoff_locked: bool,
+    pub phase: UpdatePhaseDto,
+    pub target_version: String,
+    pub archive_bytes: Option<u64>,
+    pub downloaded_bytes: Option<u64>,
+    pub progress_ratio: f32,
+    pub release_notes: String,
+    pub busy_error: Option<SharedString>,
+}
+
+impl UpdateDialogInertSnapshot {
+    pub fn capture(dialog: &UpdateDialogState, update_state: Option<&UpdateStateDto>) -> Self {
+        let phase = update_state
+            .map(|u| u.status.phase)
+            .unwrap_or(UpdatePhaseDto::Available);
+        let target_version = update_state
+            .and_then(|u| u.status.version.as_deref())
+            .unwrap_or("新版本")
+            .to_owned();
+        let archive_bytes = update_state.and_then(|u| u.status.archive_bytes);
+        let downloaded_bytes = update_state.and_then(|u| u.status.downloaded_bytes);
+        let progress_ratio = if phase == UpdatePhaseDto::Checking {
+            0.35
+        } else {
+            compute_update_progress_ratio(update_state).unwrap_or(0.5)
+        };
+        let release_notes = update_state
+            .and_then(|u| u.status.release_notes.as_deref())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("包含稳定性改进与诊断能力更新。")
+            .to_owned();
+        Self {
+            handoff_locked: dialog.handoff_locked
+                || dialog.launch_pending
+                || matches!(
+                    phase,
+                    UpdatePhaseDto::Launching | UpdatePhaseDto::ExitRequired
+                ),
+            phase,
+            target_version,
+            archive_bytes,
+            downloaded_bytes,
+            progress_ratio,
+            release_notes,
+            busy_error: dialog.busy_error.clone(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct UpdateDialogState {
@@ -98,14 +149,54 @@ pub fn render_update_dialog(
             UpdatePhaseDto::Launching | UpdatePhaseDto::ExitRequired
         )
     {
-        return render_frosted_surface(
+        let card = render_frosted_surface(
+            "update-handoff-lock-card",
+            FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
+            palette.bg_modal,
+            transparency_enabled,
+            scale_factor,
+        )
+        .test_support()
+        .a11y_dialog("update-handoff-lock-card", "正在重启完成更新")
+        .w(layout::MODAL_STANDARD_WIDTH)
+        .p(px(20.0))
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .flex()
+        .flex_col()
+        .gap(space::MD)
+        .child(
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .child(
+                    Icon::new(IconName::CircleArrowUp)
+                        .size(px(16.0))
+                        .text_color(palette.accent_ink),
+                )
+                .child(
+                    apply_scale(div(), scale::BODY_SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child(cjk_inline_label("正在重启完成更新…")),
+                ),
+        )
+        .child(
+            apply_scale(div(), scale::UI)
+                .relative()
+                .text_color(palette.text_secondary)
+                .child("正在交接独立升级程序校验并替换组件，窗口即将自动重启。"),
+        );
+
+        return render_frosted_scrim(
             "update-handoff-lock-scrim",
             FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
             palette.bg_scrim,
             transparency_enabled,
             scale_factor,
         )
-        .opacity(0.01 + 0.99 * scrim_progress)
         .test_support()
         .absolute()
         .top_0()
@@ -120,49 +211,11 @@ pub fn render_update_dialog(
             div()
                 .tab_stop(false)
                 .focus_trap("update-handoff-focus-trap", trap_focus)
-                .child(motion::animate_modal_enter(
-                    "update-handoff-lock-anim",
-                    render_frosted_surface(
-                        "update-handoff-lock-card",
-                        FrostedGlassSpec::modal(palette, 8.0),
-                        palette.bg_modal,
-                        transparency_enabled,
-                        scale_factor,
-                    )
-                    .test_support()
-                    .a11y_dialog("update-handoff-lock-card", "正在重启完成更新")
-                    .w(layout::MODAL_STANDARD_WIDTH)
-                    .p(px(20.0))
-                    .rounded(radius::ROW)
-                    .border_1()
-                    .border_color(palette.border_subtle)
-                    .flex()
-                    .flex_col()
-                    .gap(space::MD)
-                    .child(
-                        div()
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .child(
-                                Icon::new(IconName::CircleArrowUp)
-                                    .size(px(16.0))
-                                    .text_color(palette.accent_ink),
-                            )
-                            .child(
-                                apply_scale(div(), scale::BODY_SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .child(cjk_inline_label("正在重启完成更新…")),
-                            ),
-                    )
-                    .child(
-                        apply_scale(div(), scale::UI)
-                            .relative()
-                            .text_color(palette.text_secondary)
-                            .child("正在交接独立升级程序校验并替换组件，窗口即将自动重启。"),
-                    ),
-                    palette.craft_stack_shadows(),
+                .child(motion::apply_modal_motion(
+                    card,
+                    scrim_progress,
+                    scale_factor,
+                    Vec::new(),
                 )),
         )
         .into_any_element();
@@ -196,7 +249,7 @@ pub fn render_update_dialog(
 
     let mut card = render_frosted_surface(
         card_id,
-        FrostedGlassSpec::modal(palette, 8.0),
+        FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
         palette.bg_modal,
         transparency_enabled,
         scale_factor,
@@ -246,11 +299,12 @@ pub fn render_update_dialog(
     );
 
     if is_busy_progress {
-        let ratio = if is_checking {
+        let target_ratio = if is_checking {
             0.35
         } else {
             compute_update_progress_ratio(update_state).unwrap_or(0.5)
         };
+        let ratio = motion::animated_progress_ratio("update-dialog", target_ratio, window, cx);
         let dl_label = if is_checking {
             "正在检查官方更新清单…".to_owned()
         } else {
@@ -563,14 +617,13 @@ pub fn render_update_dialog(
             .child(kbd_overlay)
     };
 
-    render_frosted_surface(
+    render_frosted_scrim(
         scrim_id,
         FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
         palette.bg_scrim,
         transparency_enabled,
         scale_factor,
     )
-    .opacity(0.01 + 0.99 * scrim_progress)
     .test_support()
     .absolute()
     .top_0()
@@ -601,11 +654,283 @@ pub fn render_update_dialog(
                 }
             })
             .focus_trap("update-dialog-focus-trap", trap_focus)
-            .child(motion::animate_modal_enter(
-                "update-dialog-card-anim",
+            .child(motion::apply_modal_motion(
                 card.child(footer),
-                palette.craft_stack_shadows(),
+                scrim_progress,
+                scale_factor,
+                Vec::new(),
             )),
     )
+    .into_any_element()
+}
+
+/// Visual-only inert exit snapshot for [`render_update_dialog`] during `150ms` close fade-out.
+pub fn render_update_dialog_inert(
+    snapshot: &UpdateDialogInertSnapshot,
+    scrim_progress: f32,
+    palette: &DesktopPalette,
+    transparency_enabled: bool,
+    scale_factor: f32,
+) -> impl IntoElement {
+    if snapshot.handoff_locked {
+        let card = render_frosted_surface(
+            "update-handoff-lock-card-exit",
+            FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
+            palette.bg_modal,
+            transparency_enabled,
+            scale_factor,
+        )
+        .w(layout::MODAL_STANDARD_WIDTH)
+        .p(px(20.0))
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .flex()
+        .flex_col()
+        .gap(space::MD)
+        .child(
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .child(
+                    Icon::new(IconName::CircleArrowUp)
+                        .size(px(16.0))
+                        .text_color(palette.accent_ink),
+                )
+                .child(
+                    apply_scale(div(), scale::BODY_SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child(cjk_inline_label("正在重启完成更新…")),
+                ),
+        )
+        .child(
+            apply_scale(div(), scale::UI)
+                .relative()
+                .text_color(palette.text_secondary)
+                .child("正在交接独立升级程序校验并替换组件，窗口即将自动重启。"),
+        );
+
+        return render_frosted_scrim(
+            "update-handoff-lock-scrim-exit",
+            FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
+            palette.bg_scrim,
+            transparency_enabled,
+            scale_factor,
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(motion::apply_modal_motion(
+            card,
+            scrim_progress,
+            scale_factor,
+            Vec::new(),
+        ))
+        .into_any_element();
+    }
+
+    let is_checking = snapshot.phase == UpdatePhaseDto::Checking;
+    let is_preparing = snapshot.phase == UpdatePhaseDto::Preparing;
+    let is_busy_progress = is_checking || is_preparing;
+    let is_ready = snapshot.phase == UpdatePhaseDto::Ready;
+    let target_ver = snapshot.target_version.as_str();
+    let header_title = if is_checking {
+        "正在检查更新…".to_owned()
+    } else if is_preparing {
+        format!("正在下载更新 {target_ver}")
+    } else if is_ready {
+        format!("更新包 {target_ver} 已就绪")
+    } else {
+        format!("发现新版本 {target_ver}")
+    };
+    let right_size_badge = snapshot.archive_bytes.map(format_megabytes);
+
+    let mut card = render_frosted_surface(
+        "update-dialog-card-exit",
+        FrostedGlassSpec::modal(palette, 8.0).with_opacity(scrim_progress),
+        palette.bg_modal,
+        transparency_enabled,
+        scale_factor,
+    )
+    .w(layout::MODAL_STANDARD_WIDTH)
+    .p(px(20.0))
+    .rounded(radius::ROW)
+    .border_1()
+    .border_color(palette.border_subtle)
+    .flex()
+    .flex_col()
+    .gap(space::MD)
+    .child(
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::SM)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .min_w_0()
+                    .child(
+                        Icon::new(IconName::CircleArrowUp)
+                            .size(px(16.0))
+                            .text_color(palette.accent_ink),
+                    )
+                    .child(
+                        apply_scale(div(), scale::BODY_SEMIBOLD)
+                            .min_w_0()
+                            .truncate()
+                            .text_color(palette.text_primary)
+                            .child(cjk_inline_label(header_title)),
+                    ),
+            )
+            .children(right_size_badge.map(|sz| {
+                apply_scale(div(), scale::CAPTION)
+                    .text_color(palette.text_secondary)
+                    .flex_shrink_0()
+                    .child(SharedString::from(sz))
+            })),
+    );
+
+    if is_busy_progress {
+        let dl_label = if is_checking {
+            "正在检查官方更新清单…".to_owned()
+        } else {
+            match (snapshot.downloaded_bytes, snapshot.archive_bytes) {
+                (Some(dl), Some(tot)) => {
+                    format!(
+                        "已下载 {} / {}",
+                        format_megabytes(dl),
+                        format_megabytes(tot)
+                    )
+                }
+                (None, Some(tot)) => format!("正在下载签名在线包（共 {}）…", format_megabytes(tot)),
+                _ => "正在下载并校验签名清单…".to_owned(),
+            }
+        };
+        card = card.child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap(space::XS)
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(6.0))
+                        .rounded(radius::FULL)
+                        .bg(palette.bg_surface)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(snapshot.progress_ratio.clamp(0.0, 1.0)))
+                                .rounded(radius::FULL)
+                                .bg(palette.accent_solid),
+                        ),
+                )
+                .child(
+                    apply_scale(div(), scale::CAPTION)
+                        .text_color(palette.text_secondary)
+                        .child(SharedString::from(dl_label)),
+                ),
+        );
+    } else {
+        card = card.child(
+            apply_scale(div(), scale::UI)
+                .relative()
+                .max_h(px(160.0))
+                .overflow_hidden()
+                .text_color(palette.text_secondary)
+                .child(SharedString::from(snapshot.release_notes.clone())),
+        );
+    }
+
+    if let Some(ref busy_err) = snapshot.busy_error {
+        card = card.child(
+            apply_scale(div(), scale::CAPTION)
+                .relative()
+                .text_color(palette.status_danger)
+                .child(busy_err.clone()),
+        );
+    }
+
+    let primary_label = if is_checking {
+        None
+    } else if is_preparing {
+        Some(("取消", false))
+    } else if is_ready {
+        Some(("立即重启更新", true))
+    } else {
+        Some(("更新并重启", true))
+    };
+    let footer = div()
+        .relative()
+        .flex()
+        .justify_end()
+        .gap(space::SM)
+        .child(
+            apply_scale(div(), scale::UI_MEDIUM)
+                .h(height::CONTROL)
+                .px(space::MD)
+                .rounded(radius::CONTROL)
+                .border_1()
+                .border_color(palette.border_strong)
+                .bg(palette.bg_workspace)
+                .text_color(palette.text_primary)
+                .flex()
+                .items_center()
+                .child(cjk_inline_label("稍后")),
+        )
+        .children(primary_label.map(|(text, accent)| {
+            let btn = apply_scale(div(), scale::UI_MEDIUM)
+                .h(height::CONTROL)
+                .rounded(radius::CONTROL)
+                .flex()
+                .items_center()
+                .child(cjk_inline_label(text));
+            if accent {
+                btn.px(space::LG)
+                    .bg(palette.accent_solid)
+                    .text_color(palette.text_on_accent)
+            } else {
+                btn.px(space::MD)
+                    .border_1()
+                    .border_color(palette.border_strong)
+                    .bg(palette.bg_workspace)
+                    .text_color(palette.text_primary)
+            }
+        }));
+
+    render_frosted_scrim(
+        "update-dialog-scrim-exit",
+        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
+        palette.bg_scrim,
+        transparency_enabled,
+        scale_factor,
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .right_0()
+    .bottom_0()
+    .flex()
+    .items_center()
+    .justify_center()
+    .child(motion::apply_modal_motion(
+        card.child(footer),
+        scrim_progress,
+        scale_factor,
+        Vec::new(),
+    ))
     .into_any_element()
 }

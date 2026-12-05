@@ -2,6 +2,7 @@ pub mod d3d11_surface;
 pub mod presets;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use cst_client::ClientSnapshot;
@@ -111,7 +112,7 @@ impl ShaderFrameScheduler {
         collection_hub: Option<&Arc<cst_collect::CollectionHub>>,
         window: &mut Window,
     ) -> f32 {
-        self.remote_session = is_remote_desktop_session();
+        self.remote_session = is_remote_desktop_session_cached();
         let vp = window.viewport_size();
         let minimized = !window.is_visible() || vp.width <= px(1.0) || vp.height <= px(1.0);
         let inputs = AnimationGateInputs {
@@ -156,6 +157,25 @@ impl ShaderFrameScheduler {
         }
         t
     }
+}
+
+static CACHED_REMOTE_SESSION: AtomicBool = AtomicBool::new(false);
+static REMOTE_SESSION_INITIALIZED: AtomicBool = AtomicBool::new(false);
+
+/// Queries Win32 `GetSystemMetrics(SM_REMOTESESSION)` (`0x1000`) and updates the cached value.
+pub fn refresh_remote_desktop_session() -> bool {
+    let val = is_remote_desktop_session();
+    CACHED_REMOTE_SESSION.store(val, Ordering::Relaxed);
+    REMOTE_SESSION_INITIALIZED.store(true, Ordering::Relaxed);
+    val
+}
+
+/// Returns the cached remote-desktop session flag without invoking Win32 every vsync frame.
+pub fn is_remote_desktop_session_cached() -> bool {
+    if !REMOTE_SESSION_INITIALIZED.load(Ordering::Relaxed) {
+        return refresh_remote_desktop_session();
+    }
+    CACHED_REMOTE_SESSION.load(Ordering::Relaxed)
 }
 
 /// Checks Win32 `GetSystemMetrics(SM_REMOTESESSION)` (`0x1000`).
@@ -402,12 +422,13 @@ fn render_frosted_surface_inner(
     })
     .into();
     shadow_lg.a *= shadow_factor;
-    let mut highlight_top: Hsla = gpui_kit::rgba(if is_light_tint {
+    let highlight_top_base: Hsla = gpui_kit::rgba(if is_light_tint {
         0xFFFF_FFF2
     } else {
         0xFFFF_FF1F
     })
     .into();
+    let mut highlight_top = highlight_top_base;
     highlight_top.a *= opacity;
 
     let mut container = div().id(id).relative();
@@ -465,7 +486,7 @@ fn render_frosted_surface_inner(
                     .left(px(spec.corner_radius_px * 0.5))
                     .right(px(spec.corner_radius_px * 0.5))
                     .h(px(1.0))
-                    .bg(highlight_top),
+                    .bg(highlight_top_base),
             );
         }
         return out;

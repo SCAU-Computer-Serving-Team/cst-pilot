@@ -106,6 +106,27 @@ impl SmoothScrollState {
         self.sync_from_physics();
         res
     }
+
+    /// Launches a critically damped spring directly toward `target_rows` (e.g. clicking the
+    /// scroll-to-bottom badge), interruptible immediately by user wheel/key/drag input.
+    pub fn animate_to_rows(
+        &mut self,
+        current_rows: f64,
+        target_rows: f64,
+        max_visual_rows: f64,
+        cell_h: f32,
+    ) -> Option<f64> {
+        let eps = (0.35 / f64::from(cell_h.max(1.0))).max(0.008);
+        let next = self.physics.animate_to_at(
+            std::time::Instant::now(),
+            current_rows,
+            target_rows,
+            max_visual_rows,
+            eps,
+        );
+        self.sync_from_physics();
+        next
+    }
 }
 
 impl Default for SmoothScrollState {
