@@ -242,7 +242,7 @@
 ## ADR-035：Pen 画布 Web 实时调试桥接、桌面端 `Shift+网页` 移交与 `cst-pilot-dev://` 常驻协议
 
 - **日期 / 状态**：`2026-12-01` · 已拍板
-- **结论**：在 [cst-pilot-web.pen](../design/cst-pilot-web.pen) 新增第 3 页 `Web 实时调试`（`kVO2a`，不改动前两页），放置桌面（`Zsm9j`，`1280×800`）与手机（`CDETl`，`390×844`）双 `browser` 节点，均固定指向离线宿主页 [pen-web-host.html](../design/pen-web-host.html)。通过仅在开发态激活的 Vite 桥接层（固定 `127.0.0.1:18431`）动态反向代理 `/api/*` 与 `/?ticket=*` 至真后端，并自动重写 `Host` 与 `Origin` 以保持 `cst-server` 生产安全策略不变。支持三条统一入口：桌面端开发仓库内按 `Shift+点击` 顶栏「网页」按钮（移交真实随机端口与 30s 单次票据，不弹系统浏览器）、命令行 [pi-web-dev.cmd](../pi-web-dev.cmd)（默认连仓库根，与 `pi-web-rust.cmd` 一致）以及画布未连接页点击按钮经当前用户级常驻注册协议 `cst-pilot-dev://start-web` 拉起。
+- **结论**：在 [cst-pilot-web.pen](../design/cst-pilot-web.pen) 新增第 3 页 `Web 实时调试`（`kVO2a`，不改动前两页），放置桌面（`Zsm9j`，`1280×800`）与手机（`CDETl`，`390×844`）双 `browser` 节点，均固定指向离线宿主页 [pen-web-host.html](../design/pen-web-host.html)。通过仅在开发态激活的 Vite 桥接层（固定 `127.0.0.1:18431`）动态反向代理 `/api/*` 与 `/?ticket=*` 至真后端，并自动重写 `Host` 与 `Origin` 以保持 `cst-server` 生产安全策略不变。支持三条统一入口：桌面端开发仓库内按 `Shift+点击` 顶栏「网页」按钮（移交真实随机端口与 30s 单次票据，不弹系统浏览器）、命令行 [pi-web-dev.cmd](../pi-web-dev.cmd)（默认连仓库根，与 `pi-web.cmd` 一致）以及画布未连接页点击按钮经当前用户级常驻注册协议 `cst-pilot-dev://start-web` 拉起。
 - **依据**：画布内 `browser` 节点共享 Chromium 会话，主视口经 `/__pen_dev_enter` 原子兑换单次票据种下 `HttpOnly; SameSite=Strict` Cookie 后，副视口可直接复用登录态；开发门控校验仓库源码文件存在性，确保发行包零行为变更；Vite 桥接层仅在 `CST_PEN_DEV_BRIDGE=1` 时加载，生产构建零增重。
 - **放弃**：放宽 `cst-server` 的 `Host`/`Origin` 校验；将 React 源码或后端逻辑塞入 `.pen`；为每个路由各自常驻独立 `browser` 实例；常驻后台守护进程。
 
@@ -315,3 +315,10 @@
 - **结论**：删除已完工阶段计划、优化归档与内部模块文档，合并面向开发者的 [OVERVIEW.md](OVERVIEW.md) 与 [TESTING.md](TESTING.md)；压缩 [AGENTS.md](../AGENTS.md) 与 [DESIGN.md](../DESIGN.md) 并取消启动必读清单；将依赖边界、设计令牌、工具契约与 CPU 亲和性转为 `src/test/` 测试、Rust `schemars` 注释与 `scripts/dev/cargo-safe.ps1`。
 - **依据**：历史 434 场会话与预实验表明，过时与复述代码的散文长期零查阅且降低前端任务准确度；可机检约束由代码与脚本执行可消除漂移。
 - **放弃**：继续手写维护百份静态模块/计划散文，或在 `AGENTS.md` 中用文字强制复制样板命令。
+
+## ADR-045：清退旧版 Node/Pi 过渡资产并统一开发启动入口
+
+- **日期 / 状态**：`2026-12-05` · 已拍板（阶段 11 实施）
+- **结论**：删除 `agent/`、`pack/`、`pi.cmd`、`launcher.ps1` 与旧扩展测试；`@biomejs/biome` 迁入 `src/web/frontend`，`pi-{desktop,web}-rust.cmd` 改名为 `pi-{desktop,web}.cmd`，移除 `full` CI 浏览器 E2E。
+- **依据**：Rust 三端、纯 Rust `xtask` 与隔离四区已全面接管，继续保留旧资产增加维护与 CI 噪音。
+- **放弃**：继续双轨保留旧 Node 扩展、旧打包脚本与 `-rust` 后缀启动器。

@@ -4,7 +4,7 @@ import { access, readFile } from "node:fs/promises";
 import { test } from "node:test";
 
 const sharedFonts = new URL("../../../../assets/fonts/", import.meta.url);
-const webStaticFonts = new URL("../../../../agent/home/extensions/web/static/fonts/", import.meta.url);
+const webStaticFonts = new URL("../build/client/fonts/", import.meta.url);
 
 const EXPECTED_VF_SHA256 = "ad10f878ea1af97d66ec8bd10eb39798784f3a1ee3d5987a570ef6083f941ef3";
 const EXPECTED_VF_BYTES = 15_636_088;

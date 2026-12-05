@@ -2,7 +2,7 @@
 .SYNOPSIS
     CST Pilot Pen 画布 Web 开发调试统一启动与桥接控制器。
     支持三种入口：
-      1. 单独启动 Web 端调试（-Mode standalone，默认连接仓库根目录，行为与 pi-web-rust.cmd 一致）
+      1. 单独启动 Web 端调试（-Mode standalone，默认连接仓库根目录，行为与 pi-web.cmd 一致）
       2. 桌面端 Shift+网页 移交（-Mode desktop-handoff -BackendPort <port> -Ticket <ticket>）
       3. Pen 画布未连接页点击按钮经 cst-pilot-dev://start-web 协议拉起（-ProtocolUri <uri>）
 #>
@@ -147,8 +147,6 @@ function Resolve-CstServerExe {
 }
 
 function Resolve-NodeExe {
-    $bundled = Join-Path $repoRoot 'node\node.exe'
-    if (Test-Path $bundled) { return $bundled }
     $cmd = Get-Command 'node.exe' -ErrorAction SilentlyContinue
     if ($cmd -and $cmd.Source) { return $cmd.Source }
     throw '未找到 node.exe。'

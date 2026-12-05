@@ -374,7 +374,7 @@ impl SessionPool {
         self.index.remove_unflushed_sync(id);
     }
 
-    /// Scans `agent/home/sessions/*.jsonl` and all `agent/home/sessions/--*--/*.jsonl` workspace subdirectories.
+    /// Scans `data/sessions/*.jsonl` and all `data/sessions/--*--/*.jsonl` workspace subdirectories.
     pub async fn list_all_project_sessions(&self) -> Vec<SessionInfo> {
         self.index.list_all_project_sessions().await
     }

@@ -59,8 +59,6 @@ flowchart TB
 | 本机 Web 端 | [src/web/frontend](../src/web/frontend) | React 19 单页应用、`SharedWorker` 多会话聚合流、工具卡片、分支树与会话导出预览 |
 | 独立更新器与装配 | [crates/cst-updater](../crates/cst-updater)、[crates/xtask](../crates/xtask) | 原位升级预写事务、健康检查与自动回滚；纯 Rust 发行包构建与验签工具 |
 
-阶段 11 清理旧版入口前，仓库仍保留 [agent/home](../agent/home) 与 [pack](../pack) 作为过渡期对照资产。
-
 ---
 
 ## 核心链路与运行边界

@@ -82,7 +82,7 @@ export function ExitDialog({ onClose }: { onClose: () => void }) {
 				<h2 id="exit-title">{exited ? "CST Pilot 已退出" : "退出 CST Pilot？"}</h2>
 			</div>
 			{exited ? (
-				<p className="exit-description">会话已保存。重开请运行 pi.cmd。</p>
+				<p className="exit-description">会话已保存。需要时可重新打开 CST Pilot。</p>
 			) : (
 				<>
 					{(!error || state) && (

@@ -40,12 +40,12 @@
 支持 Windows 10/11 x64。本机运行 Cargo 命令请通过 [cargo-safe.ps1](scripts/dev/cargo-safe.ps1)（自动预留 2 个逻辑核）：
 
 ```powershell
-# 启动 Rust 桌面端（顶栏可随时切换图形 / 终端视图，--release 启动优化版）
-.\pi-desktop-rust.cmd
+# 启动桌面端（顶栏可随时切换图形 / 终端视图，--release 启动优化版）
+.\pi-desktop.cmd
 
-# 构建前端并启动 Rust 独立 Web 调试服务
+# 构建前端并启动独立 Web 调试服务
 npm run build --prefix src/web/frontend
-.\pi-web-rust.cmd
+.\pi-web.cmd
 
 # 运行契约与文档链接检查
 node --test src/test/*.test.mjs
@@ -64,7 +64,6 @@ node --test src/test/*.test.mjs
 | `design/` | `.pen` 设计画布、[storybook.html](design/storybook.html) 与着色器资源 |
 | `doc/` | 精简项目文档（总览、待办、架构决策、测试手册与外部协议） |
 | `scripts/dev/` | 本地开发、无回显填密、录屏与 `cargo-safe.ps1` 辅助脚本 |
-| `agent/`、`pack/` | 过渡期旧版便携入口与打包资产（阶段 11 清理） |
 
 ## 许可与隐私
 

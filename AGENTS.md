@@ -37,12 +37,12 @@ pwsh -NoProfile -File scripts/dev/cargo-safe.ps1 test --workspace --locked
 常用本地启动与隔离调试入口（桌面 `winapp` 自动化与真机验收见 [TESTING.md](doc/TESTING.md)）：
 
 ```powershell
-# 启动 Rust 桌面端（--build 增量重编，--release 启动优化版）
-.\pi-desktop-rust.cmd
+# 启动桌面端（--build 增量重编，--release 启动优化版）
+.\pi-desktop.cmd
 
-# 构建前端并启动 Rust 独立 Web 服务
+# 构建前端并启动独立 Web 服务
 npm run build --prefix src/web/frontend
-.\pi-web-rust.cmd
+.\pi-web.cmd
 
 # 隔离数据目录调试
 $env:CST_PILOT_ROOT = 'E:\tmp\<YYYY-MM-DD>\kit'
