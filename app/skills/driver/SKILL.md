@@ -27,7 +27,7 @@ description: driver 设备与驱动诊断：异常设备、核心硬件与签名
 | `class` | `find` | 设备类子串（常用英文类名如 `Net`、`MEDIA`、`Bluetooth`、`Display`），上限 512 字节 |
 | `id` | `find` | 同时匹配 `deviceId` 与 `hardwareIds` 子串（如 `VID_045E`），上限 512 字节 |
 
-`find` 须至少提供一个去空白后非空的条件，多个条件按 AND 组合。匹配使用传入原串，不用的键直接省略，传参前去除首尾空白。
+`find` 须至少提供一个去空白后非空的条件，多个条件按 AND 组合并自动去除首尾空白；不用的键直接省略。
 
 ## 各 scope 返回字段与判读
 

@@ -80,9 +80,9 @@ pub struct FffindInput {
     /// 可选。条目类型过滤："file" 仅文件（默认），"dir" 仅目录（如查找 WeChat Files、Minidump），"any" 同时返回文件与目录。
     #[serde(default)]
     pub kind: Option<FffindKind>,
-    /// 可选。最后一段扩展名白名单，不区分大小写，单个前导点号可选（如 ["dmp", "log", "mp4"]），不支持复合后缀与通配符。不可与 kind="dir" 同传。
+    /// 可选。最后一段扩展名白名单，最多 32 项，不区分大小写，单个前导点号可选（如 ["dmp", "log", "mp4"]），不支持复合后缀与通配符。不可与 kind="dir" 同传。
     #[serde(default)]
-    #[schemars(length(max = 64))]
+    #[schemars(length(max = 32))]
     pub ext: Option<Vec<String>>,
     /// 可选。排除通配符列表（如 ["*.tmp", "node_modules/"]）。无分隔符匹配任意层级名称，尾 "/" 剪枝匹配目录。
     #[serde(default)]
@@ -92,9 +92,9 @@ pub struct FffindInput {
     #[serde(default)]
     #[schemars(range(min = 1, max = 1024))]
     pub max_depth: Option<usize>,
-    /// 可选。仅保留最近 N 小时内修改的条目，按调用时刻 UTC 闭区间 [now-N, now] 过滤，未来与未知时间不命中。
+    /// 可选。仅保留最近 N 小时内修改的条目，须大于 0 且不超过 87600，按调用时刻 UTC 闭区间 [now-N, now] 过滤，未来与未知时间不命中。
     #[serde(default)]
-    #[schemars(range(min = 0.0, max = 87600.0))]
+    #[schemars(range(max = 87600.0), extend("exclusiveMinimum" = 0.0))]
     pub modified_within_hours: Option<f64>,
     /// 可选。最小文件逻辑体积，单位二进制 MiB（1 MiB = 1048576 字节），含端点向上取整字节。不可与 kind="dir" 同传。
     #[serde(default, rename = "minSizeMiB")]
@@ -140,9 +140,9 @@ pub struct FfgrepInput {
     #[serde(default)]
     #[schemars(length(max = 64))]
     pub exclude: Option<Vec<String>>,
-    /// 可选。仅检索最近 N 小时内修改的文件，按调用时刻 UTC 闭区间 [now-N, now] 过滤并在打开句柄上复核。
+    /// 可选。仅检索最近 N 小时内修改的文件，须大于 0 且不超过 87600，按调用时刻 UTC 闭区间 [now-N, now] 过滤并在打开句柄上复核。
     #[serde(default)]
-    #[schemars(range(min = 0.0, max = 87600.0))]
+    #[schemars(range(max = 87600.0), extend("exclusiveMinimum" = 0.0))]
     pub modified_within_hours: Option<f64>,
     /// 可选。置 true 时按字面子串匹配，不解析正则元字符；默认 false。
     #[serde(default)]

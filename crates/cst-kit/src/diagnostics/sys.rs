@@ -21,8 +21,10 @@ pub enum SysScope {
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SysInput {
+    /// 查询范围："overview" 整机概览（默认）、"proc" CPU/内存进程排行、"io" 磁盘 I/O 进程与物理盘队列、"gpu" 显卡与显存、"sensor" 温度/风扇/功耗传感器。
     #[serde(default)]
     pub scope: SysScope,
+    /// 返回进程或设备排行条数上限（1–50）。
     #[schemars(range(min = 1, max = 50))]
     pub top: Option<usize>,
 }

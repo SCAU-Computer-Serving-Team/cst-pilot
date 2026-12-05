@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { scalarSpansToUtf16 } from "../shell/search-matcher";
 import type { TreeNode } from "../tree/branch-tree";
 import { apiJson } from "./api";
 import { type BitLockerSnapshot, newestBitLocker } from "./bitlocker-state";
@@ -16,6 +15,7 @@ import { recentSessionIds, SessionDetailCache, StaleSessionDetailError } from ".
 import { commitMessage, containsAssistant } from "./session-stream";
 import { StreamHealth } from "./stream-health";
 import { StreamPacer } from "./stream-player";
+import { scalarSpansToUtf16 } from "./text-spans";
 import type { Message } from "./types";
 
 export type { ContentPart, Message } from "./types";

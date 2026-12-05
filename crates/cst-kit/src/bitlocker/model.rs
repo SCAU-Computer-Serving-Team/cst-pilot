@@ -23,9 +23,12 @@ impl Scope {
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Input {
+    /// 操作范围："status" 只读查询全部卷状态（默认）；"unlock" 使用恢复密码解锁锁定卷；"decrypt" 对已解锁卷发起不可撤回解密。
     #[serde(default)]
     pub scope: Scope,
+    /// 目标卷盘符（如 "D:"），仅 unlock 与 decrypt 必填；status 模式无需传入。
     pub drive: Option<String>,
+    /// 48 位数字恢复密码，仅 unlock 模式使用；优先引导用户通过界面加密输入框提交。
     pub recovery_password: Option<String>,
 }
 #[derive(Clone, Default, Debug, Deserialize, Serialize)]

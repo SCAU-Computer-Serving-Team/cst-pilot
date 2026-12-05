@@ -28,6 +28,20 @@ CST Pilot 发行版包含以下第三方组件。各组件以其原有许可证�
 | @sinclair/typebox | — | MIT | https://github.com/sinclairzx81/typebox | 校验 schema（由 pi 内置别名提供，不随包分发） |
 | esbuild | 0.25.10 | MIT | https://github.com/evanw/esbuild | 仅构建时使用（扩展预打包），不出现在发行包 |
 
+## Rust 主线核心组件
+
+以下为 Rust 桌面端、终端、后台服务与原生诊断核心引入的主要第三方依赖（完整依赖版本以 `Cargo.lock` 与 `src/web/frontend/package-lock.json` 为准）：
+
+| 组件 | 许可证 | 来源 | 用途 |
+|---|---|---|---|
+| gpui / gpui-kit | Apache-2.0 | https://github.com/zed-industries/zed | 桌面端 GPU 加速图形界面框架 |
+| ratatui | MIT | https://github.com/ratatui/ratatui | 同窗内置终端字符网格排版引擎 |
+| tokio / hyper / reqwest | MIT / Apache-2.0 | https://github.com/tokio-rs | 异步运行时、本机 HTTP/SSE 服务与客户端 |
+| chromiumoxide | MIT / Apache-2.0 | https://github.com/mattsse/chromiumoxide | 本机 Edge / Chrome 会话导出驱动（不附带浏览器） |
+| serde / serde_json / schemars | MIT / Apache-2.0 | https://github.com/serde-rs | JSON 序列化与工具 Schema 生成 |
+| markdown / regex / regress / unicode-width | MIT / Apache-2.0 | https://crates.io | Markdown 解析、多编码正则检索与宽字符度量 |
+| React / Tailwind CSS / HeroUI | MIT | https://www.npmjs.com | 本机 Web 端单页应用框架与组件样式 |
+
 ## 专用工具
 
 | 组件 | 版本 | 许可证 | 来源 | 用途与条款 |
@@ -48,13 +62,13 @@ CST Pilot 发行版包含以下第三方组件。各组件以其原有许可证�
 | JetBrainsMonoNL Nerd Font Mono | v3.5.1（随包 `JetBrainsMonoNLNerdFontMono-Regular.ttf` / `JetBrainsMonoNLNerdFontMono-Medium.ttf`） | OFL-1.1 | https://github.com/ryanoasis/nerd-fonts | 桌面端、内置 TUI 与 Web 端统一无连字等宽字体及终端状态栏图标（许可证见 `assets/fonts/JetBrainsMono-OFL.txt`） |
 | Noto Sans SC | 以随包文件为准 | OFL-1.1 | https://github.com/notofonts/noto-cjk | 仅设计画布说明文字，不进界面 |
 
-字体用法与分发边界见 [DESIGN.md · 令牌、用色与字体约束](DESIGN.md#令牌用色与字体约束)。
+字体用法与分发边界见 [DESIGN.md · 视觉定调、字体与着色器边界](DESIGN.md#2-视觉定调字体与着色器边界)。
 
 ## 设计资源
 
 | 资源 | 版本 | 许可证 | 来源 | 用途与条款 |
 |---|---|---|---|---|
-| transitions.dev 动效片段与开发工具 | 条款更新于 2026-10-10 | 动效片段：站点使用条款；CLI：MIT | https://transitions.dev/terms.html | 已取得访问权限的动效允许修改并随个人或商业产品分发，禁止将动效库本身重新打包分发；开发工具不进入发行包。用法见 [storybook.html](design/storybook.html) 与 [DESIGN.md · 动效与跨端交互契约](DESIGN.md#动效与跨端交互契约) |
+| transitions.dev 动效片段与开发工具 | 条款更新于 2026-10-10 | 动效片段：站点使用条款；CLI：MIT | https://transitions.dev/terms.html | 已取得访问权限的动效允许修改并随个人或商业产品分发，禁止将动效库本身重新打包分发；开发工具不进入发行包。用法见 [storybook.html](design/storybook.html) 与 [DESIGN.md · 动效与跨端交互契约](DESIGN.md#3-动效与跨端交互契约) |
 
 ## 说明
 

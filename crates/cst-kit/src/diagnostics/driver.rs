@@ -18,10 +18,14 @@ pub enum DriverScope {
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DriverInput {
+    /// 查询范围："problem" 异常设备（默认）、"core" 核心网卡/蓝牙/音频/显卡与签名驱动、"external" 外设与可移动磁盘、"find" 按条件检索 PnP 设备。
     #[serde(default)]
     pub scope: DriverScope,
+    /// find 模式按设备名称子串过滤（忽略大小写，自动去除首尾空白）。
     pub name: Option<String>,
+    /// find 模式按 PNPClass 分类子串过滤（忽略大小写，自动去除首尾空白）。
     pub class: Option<String>,
+    /// find 模式按 DeviceID 或 HardwareID 子串过滤（忽略大小写，自动去除首尾空白）。
     pub id: Option<String>,
 }
 
@@ -263,9 +267,11 @@ pub fn run(
 }
 fn contains(value: &Value, needle: Option<&str>) -> bool {
     needle.is_none_or(|n| {
-        value
-            .as_str()
-            .is_some_and(|s| s.to_lowercase().contains(&n.to_lowercase()))
+        let trimmed = n.trim();
+        trimmed.is_empty()
+            || value
+                .as_str()
+                .is_some_and(|s| s.to_lowercase().contains(&trimmed.to_lowercase()))
     })
 }
 fn device(row: &Value) -> Value {

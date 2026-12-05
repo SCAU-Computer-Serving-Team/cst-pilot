@@ -14,13 +14,10 @@
 
 <p align="center">
   <img alt="platform" src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078d6?logo=windows11&logoColor=white&labelColor=2b2d31">
-  <img alt="node" src="https://img.shields.io/badge/Node.js-22.19%2B-339933?logo=nodedotjs&logoColor=white&labelColor=2b2d31">
+  <img alt="rust" src="https://img.shields.io/badge/Rust-2024-dea584?logo=rust&logoColor=white&labelColor=2b2d31">
+  <img alt="react" src="https://img.shields.io/badge/React-19-61dafb?logo=react&logoColor=black&labelColor=2b2d31">
+  <img alt="tailwind" src="https://img.shields.io/badge/Tailwind%20CSS-4-06b6d4?logo=tailwindcss&logoColor=white&labelColor=2b2d31">
   <img alt="typescript" src="https://img.shields.io/badge/TypeScript-5.9-3178c6?logo=typescript&logoColor=white&labelColor=2b2d31">
-  <img alt="react" src="https://img.shields.io/badge/React-19.3-61dafb?logo=react&logoColor=black&labelColor=2b2d31">
-  <img alt="tailwind" src="https://img.shields.io/badge/Tailwind%20CSS-4.3-06b6d4?logo=tailwindcss&logoColor=white&labelColor=2b2d31">
-  <img alt="heroui" src="https://img.shields.io/badge/HeroUI-3.2-8b5cf6?labelColor=2b2d31">
-  <img alt="pi" src="https://img.shields.io/badge/pi-0.85.1-8257e5?labelColor=2b2d31">
-  <img alt="powershell" src="https://img.shields.io/badge/PowerShell-7.6-5391fe?logo=powershell&logoColor=white&labelColor=2b2d31">
   <img alt="biome" src="https://img.shields.io/badge/Biome-2.3-60a5fa?logo=biome&logoColor=white&labelColor=2b2d31">
 </p>
 
@@ -28,105 +25,51 @@
   <b>下载</b>：<a href="https://github.com/SCAU-Computer-Serving-Team/cst-pilot/releases/latest">最新发行版</a> · <a href="https://github.com/SCAU-Computer-Serving-Team/cst-pilot/releases">全部版本</a>
 </p>
 
-**CST Pilot** 是计算机维护队（Computer Service Team，**CST**）的便携式专用 Agent，为队员提供现场维修时的 AI 技术支持。
+**CST Pilot** 是计算机维护队（Computer Service Team，**CST**）的便携式 Windows 现场诊断工具，基于自研 Rust Pi 核心构建，在机主电脑上即插即用，不向系统安装运行环境或驱动。
 
-特点：
+## 核心能力
 
-1. **基于开源项目 Pi**。在 [Pi](https://github.com/earendil-works/pi) 的基础上，针对计算机诊断定制。
-2. **专门的诊断能力**。配有诊断提示词、技能说明和工具，可以查看磁盘状态、进程占用、设备与驱动等信息。
-3. **操作可控**。诊断查询只读，常规修复由队员手动执行。BitLocker 解锁与解密需在 TUI 或 Web 本地输入或确认。
-4. **扫描高效**。使用纯 Rust `$MFT` 直读与并行 Win32 遍历加速磁盘扫描，零临时文件落盘。
-5. **即插即用**。发行版可存放在 U 盘，内置所需运行环境，无需在机主电脑上安装 Node、Python 或 npm。
+1. **只读软硬件诊断**：覆盖整机负载、进程与 GPU 占用、硬件传感、开机自启、Windows 事件日志、设备与驱动，以及纯 Rust `$MFT` / Win32 并行磁盘扫描与全电脑文件检索。
+2. **受控修复交付**：常规修复由队员手动执行，工具按风险分档生成 `.txt` 命令清单至 `artifacts/<日期>/runbook/`，并支持一键在记事本打开。
+3. **BitLocker 受控操作**：支持只读状态查询，以及经本地隐藏输入或显式确认的恢复密码解锁与解密。
+4. **三端工作台**：公用后台服务同时支撑 GPUI 原生桌面端、同窗内置终端（TUI）与本机浏览器 Web 界面，支持会话长图 PNG 与离线 HTML 导出。
+5. **原位验签升级**：经双重 Ed25519 验签检查并原位升级只读程序区，保留全部配置与会话历史，异常时自动回滚。
 
-## 功能
+## 开发与启动
 
-1. 扫描磁盘状态与文件占用，分析 C 盘等磁盘的空间使用情况，给出清理建议。
-2. 查看进程的 CPU、内存和 GPU 占用，帮助定位资源占用异常。
-3. 获取硬件参数，以及可读取的温度、风扇和电压数据。
-4. 查看整机负载：内存、CPU 总占用率、页面文件、开机时长。
-5. 盘点开机自启：注册表启动项、启动文件夹、自启服务，识别已禁用的项目。
-6. 查询 Windows 事件日志：错误与警告、开关机与蓝屏历史、应用崩溃、服务故障、登录记录。
-7. 检查设备与驱动：异常设备、网卡、蓝牙、音频、显示设备及外接设备。
-8. 把需要手动执行的修复命令整理成 txt 清单，保存在工具包的 `artifacts/<日期>/runbook/` 下，按风险分档，供队员逐条复制执行。
-9. 在 TUI 或 Web 查询 BitLocker 状态，使用恢复密码解锁卷，或经本地确认发起完整解密。
-10. 在 Web 导出日间／夜间样式的会话 PNG 或离线 HTML，保存在 `artifacts/<日期>/sessions/`；支持指定日期与选取轮次。
+支持 Windows 10/11 x64。本机运行 Cargo 命令请通过 [cargo-safe.ps1](scripts/dev/cargo-safe.ps1)（自动预留 2 个逻辑核）：
 
-支持终端和本机 Web 界面。启动后执行 `/web`，即可在浏览器中聊天、查看历史会话、切换模型和管理授权。后续迭代与发行验证见[待办与议题](doc/TASKS.md)。
+```powershell
+# 启动 Rust 桌面端（顶栏可随时切换图形 / 终端视图，--release 启动优化版）
+.\pi-desktop-rust.cmd
 
-具体用法与权限、硬件限制见 [工具规格](doc/tools/SPEC.md) 与 [工具接口](doc/tools/API.md)。
+# 构建前端并启动 Rust 独立 Web 调试服务
+npm run build --prefix src/web/frontend
+.\pi-web-rust.cmd
 
-## 开发轨道与目录结构
-
-当前仓库并行维护两条轨道，阶段 11 完成发行打包切换后移除旧 TypeScript 扩展目录：
-
-| 轨道 | 代码与入口 | 对齐基线 | 用途 |
-|---|---|---|---|
-| Rust 主线 | `crates/`、`pi-web-rust.cmd`、`src/web/frontend/` | 上游 Pi `1.5.0` | 核心服务、原生诊断工具链、Web/桌面/TUI 新架构，子包分工见 [CRATES.md](doc/rust/CRATES.md) |
-| `v0.6.2` 过渡轨 | `agent/home/extensions/`、`pi.cmd`、`pi-web.cmd`、`pack/` | 上游 Pi `0.85.1` | 现行便携发行版维护与跨端回归对照 |
-
-### 开发版（本仓库）
-
-在 Windows 运行 `pi-desktop-rust.cmd` 打开 Rust 桌面端。顶栏「图形 / 终端」切换工作台，两种视图保留当前会话和草稿。默认启动视图在「设置 · 常规」中选择。
-
-```text
-cst-pilot/
-|-- pi-desktop-rust.cmd        Rust 同窗图形与终端入口
-|-- pi-web-rust.cmd            Rust 独立 Web 服务调试入口（主线）
-|-- pi.cmd                     TUI 启动入口（v0.6.2 过渡轨）
-|-- pi-web.cmd                 启动 TUI 宿主并打开 Web（v0.6.2 过渡轨）
-|-- launcher.ps1               管理员授权与便携运行环境
-|-- crates/                    Rust 工作区（pi-* 核心、业务库、cst-server）
-|-- assets/                    品牌资源
-|-- design/                    设计核心文件（storybook.html、.pen 画布）与着色器资源
-|-- agent/home/
-|   |-- extensions/            v0.6.2 过渡期 TypeScript 扩展
-|   `-- skills/                诊断工具的使用说明
-|-- src/web/frontend/          Web 前端源码
-|-- doc/                       产品、设计、工具与测试文档
-`-- pack/                      v0.6.2 发行版构建脚本
+# 运行契约与文档链接检查
+node --test src/test/*.test.mjs
 ```
 
-### 发行版
+完整架构、模块源码入口与安全隔离边界见 [项目总览](doc/OVERVIEW.md)，测试与真机验收见 [测试与兼容手册](doc/TESTING.md)。
 
-```text
-cst-pilot/
-|-- pi.cmd
-|-- pi-web.cmd
-|-- launcher.ps1
-|-- agent/
-|   |-- .runtime/              Pi 运行时，由 pi.cmd 调用
-|   `-- home/                  扩展、技能、配置与预构建 Web 界面
-|-- pwsh/                      便携诊断程序
-|-- assets/, doc/, licenses/   品牌资源、文档与第三方许可
-|-- README.md, LICENSE, THIRD-PARTY-NOTICES.md
-`-- VERSION, SHA256SUMS, BUILD-INFO.json
-```
+## 顶层目录
 
-发行包不含密钥和会话记录。使用后，配置、凭据与会话保存在工具包的 `agent/home/` 下。
+| 目录 | 用途 |
+|---|---|
+| `crates/` | Rust 工作区：通用核心 `pi-*`、原生诊断与业务核 `cst-kit`、后台服务 `cst-server`、桌面/终端 `cst-{client,desktop,tui}`、更新器 `cst-updater` 与构建工具 `xtask` |
+| `src/web/frontend/` | React 19 本机 Web 工作台前端源码 |
+| `src/test/` | 架构边界、设计令牌、工具契约与文档链接自动化测试 |
+| `app/` | 随发行包只读分发的运行期提示词、诊断技能、默认模板与遥测配置 |
+| `design/` | `.pen` 设计画布、[storybook.html](design/storybook.html) 与着色器资源 |
+| `doc/` | 精简项目文档（总览、待办、架构决策、测试手册与外部协议） |
+| `scripts/dev/` | 本地开发、无回显填密、录屏与 `cargo-safe.ps1` 辅助脚本 |
+| `agent/`、`pack/` | 过渡期旧版便携入口与打包资产（阶段 11 清理） |
 
-## 注意事项
+## 许可与隐私
 
-1. 支持 Windows 10/11 x64。启动统一请求 Windows 管理员授权；取消授权或没有管理员凭据时不启动。传感器数据能否读取取决于硬件与驱动。
-2. 本仓库用于代码开发，不包含完整便携运行环境。开发准备见 [贡献规范](CONTRIBUTING.md)。
-3. 发行包默认使用 DeepSeek 官方 `deepseek-flash`，不包含密钥。队员也可连接 CSTOA 团队服务；所需资源请联系队内委员。联网检索默认使用无需密钥的 Exa MCP。
-4. 项目遥测默认启用，未登录时使用工具包安装签名上传，会话统计同时发送到 CSTOA 服务器和 Tim 的 `timserver_1`。CSTOA 登录仅提供经验证的上传账号。收集范围见 [信息收集契约](doc/contract.md)。
-5. 本项目采用 [MIT 许可证](LICENSE)，第三方条款见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+- 遥测默认启用，未登录时采用匿名安装签名，不采集对话正文、凭据与机主文件名，字段边界见 [信息收集契约](doc/contract.md)。
+- 本项目采用 [MIT 许可证](LICENSE)，第三方声明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+- 名称中的 **pilot** 致敬本项目所基于的开源项目 [pi](https://github.com/earendil-works/pi)。
 
-其他运行限制见 [后台服务与运行协调规格](doc/server/SPEC.md)。
-
-## 使用方式
-
-从 [Releases](https://github.com/SCAU-Computer-Serving-Team/cst-pilot/releases/latest) 下载发行版 ZIP，完整解压到电脑或 U 盘，然后双击 `pi.cmd` 启动终端界面，或双击 `pi-web.cmd` 启动终端宿主并自动打开 Web。在 Windows 用户账户控制（UAC）窗口中确认授权；普通账户需要输入管理员凭据。
-
-交互界面优先在已安装的 Windows Terminal（`wt`）中打开；未安装或启动请求失败时使用系统控制台，不安装终端软件。
-
-1. 首次运行时执行 `/login`，为默认 DeepSeek 服务填写 API key，或登录CSTOA使用社团统一提供的模型。Web 缺少密钥时会提示配置；新会话默认模型在“设置 → 模型偏好”中选择。
-2. 描述机主遇到的问题，让 Agent 调用工具协助排查。
-3. 使用 `pi.cmd` 启动后，执行 `/web` 可切换到浏览器；也可以双击`pi-web.cmd` 自动完成此步骤。终端会进入待机，请保持终端窗口打开。
-
-
-## 致谢
-
-名称中的 **pilot** 致敬本项目所基于的 [pi coding agent](https://github.com/earendil-works/pi)。感谢这个伟大的开源项目。
-
-[更新记录](CHANGELOG.md) · [产品规格](doc/SPEC.md) · [文档索引](doc/README.md)
+[更新记录](CHANGELOG.md) · [项目总览](doc/OVERVIEW.md) · [待办议题](doc/TASKS.md) · [测试手册](doc/TESTING.md)

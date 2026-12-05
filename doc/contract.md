@@ -1,6 +1,6 @@
 # 信息收集契约
 
-本文定义 CST Pilot 会话遥测的字段含义、身份算法与隐私收集边界。统计口径见 [telemetry/SPEC.md](telemetry/SPEC.md)，传输协议与接口见 [telemetry/API.md](telemetry/API.md)。
+本文定义 CST Pilot 会话遥测的字段含义、身份算法与隐私收集边界。传输协议与接口见 [telemetry/API.md](telemetry/API.md)。
 
 ## 记录类型与提交边界
 
@@ -124,8 +124,8 @@ environmentId = HMAC-SHA256(identityKey, message)
 | `degraded` / `truncated` | 结果标记 `degraded`（含 `disk`/`ls` 附 `degradedFrom` 通道回退）次数 / 输出裁剪次数 |
 | `totalMs` / `maxMs` | 执行耗时总和 / 单次最大耗时（毫秒） |
 | `resultBytes` | 结果文本 UTF-8 字节数累计 |
-| `entriesTotal` | `runbook` 与 `runbook_deliver` 成功交付的命令条目总数。`command_plan` 仅计工具调用次数 |
-| `providers` / `modes` | `web_search` 服务分布对象 / `fetch_content` 模式分布对象 |
+| `entriesTotal` | `runbook` 成功交付的命令条目总数 |
+| `providers` / `modes` | `web_search` 服务分布对象 / `web_fetch` 模式分布对象 |
 
 ## 不采集清单
 
@@ -134,7 +134,7 @@ environmentId = HMAC-SHA256(identityKey, message)
 - 用户输入正文、系统提示词、模型回复正文与思考内容
 - 工具调用的业务参数（文件路径、搜索词、URL、命令正文、BitLocker 恢复密码）与工具返回正文
 - 会话标题、机主计算机名、Windows 用户名、账户 SID 与原始 `MachineGuid`
-- 模型 APIKEY、OAuth 令牌与网关请求 ID（在遥测系统内 `x-oneapi-request-id` 仅存本地草稿用于查账，禁止进入上传信封或记录；本地排障日志见 [log/API.md](log/API.md)）
+- 模型 APIKEY、OAuth 令牌与网关请求 ID（在遥测系统内 `x-oneapi-request-id` 仅存本地草稿用于查账，禁止进入上传信封或记录；本地排障日志结构见 `crates/cst-log`）
 - 硬件序列号、U 盘序列号、MAC 地址、具体 CPU／内存／显卡型号与磁盘文件列表
 
 **唯一正文例外**：会话记录的 `errors[].message` 保留最多 10 组高频模型请求错误原文（不截断、不上传前脱敏），服务端在接收满 180 天后自动清除错误原文。

@@ -2105,30 +2105,43 @@ struct FetchedPage {
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SearchInput {
+    /// 单条检索词（与 queries 至少传其一）。
     #[serde(default)]
     pub query: Option<String>,
+    /// 多条并发检索词列表（单次并发执行，允许局部降级）。
     #[serde(default)]
     pub queries: Vec<String>,
+    /// 检索模式："fast"、"auto"（默认）、"deep"。
     #[serde(default)]
     pub mode: Option<SearchMode>,
+    /// 每条检索返回的结果条数上限。
     #[serde(default)]
     pub num_results: Option<usize>,
+    /// 仅检索指定域名白名单。
     #[serde(default)]
     pub include_domains: Vec<String>,
+    /// 排除指定域名黑名单。
     #[serde(default)]
     pub exclude_domains: Vec<String>,
+    /// 起始发布日期过滤（YYYY-MM-DD）。
     #[serde(default)]
     pub after_date: Option<String>,
+    /// 截止发布日期过滤（YYYY-MM-DD）。
     #[serde(default)]
     pub before_date: Option<String>,
+    /// 目标语言代码列表（如 ["zh", "en"]）。
     #[serde(default)]
     pub languages: Vec<String>,
+    /// 摘要提取模式："highlights"（默认）、"summary"、"text"。
     #[serde(default)]
     pub content_mode: Option<ContentMode>,
+    /// 显式指定检索提供方（"exa" 或 "deepseek"）；省略时按配置顺序执行。
     #[serde(default)]
     pub provider: Option<WebSearchProvider>,
+    /// Exa deep 模式的补充检索词列表。
     #[serde(default)]
     pub additional_queries: Vec<String>,
+    /// 原始用户问题上下文（供检索端优化相关性）。
     #[serde(default)]
     pub ori_question: Option<String>,
 }
@@ -2136,14 +2149,19 @@ pub struct SearchInput {
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FetchInput {
+    /// 单个目标网页 URL（与 urls 至少传其一，受 SSRF 安全策略限制）。
     #[serde(default)]
     pub url: Option<String>,
+    /// 多个并发抓取目标 URL 列表。
     #[serde(default)]
     pub urls: Vec<String>,
+    /// 返回正文字符数上限。
     #[serde(default)]
     pub max_characters: Option<usize>,
+    /// 抓取策略："auto"（默认）、"provider"、"direct"。
     #[serde(default)]
     pub mode: Option<FetchStrategy>,
+    /// 显式指定抓取提供方（"exa" 或 "deepseek"）。
     #[serde(default)]
     pub provider: Option<WebSearchProvider>,
 }
@@ -2151,11 +2169,15 @@ pub struct FetchInput {
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContentInput {
+    /// 必填。此前 web_search 或 web_fetch 返回的缓存响应 ID。
     pub response_id: String,
+    /// 起始字符偏移量（从 0 开始）。
     #[serde(default)]
     pub offset: Option<usize>,
+    /// 本次读取的最大字符数。
     #[serde(default)]
     pub limit: Option<usize>,
+    /// 按关键字在缓存正文中定位片段。
     #[serde(default)]
     pub find_text: Option<String>,
 }

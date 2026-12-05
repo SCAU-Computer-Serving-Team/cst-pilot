@@ -22,9 +22,7 @@ OA_SERVICE_TOKEN=<仅保存在服务器的内省服务凭据>
 | 数据库与备份 | `/var/lib/cst-telemetry/telemetry.db`，备份目录 `/var/lib/cst-telemetry/backups/` | `/srv/cst-pilot-server/data/telemetry.db`，备份目录 `/srv/cst-pilot-server/backups/` |
 | OA 内省地址 | 本机回环 `http://127.0.0.1:8080/api/oauth/introspect` | 公网 HTTPS `https://www.cstoa.top/api/oauth/introspect` |
 
-两端独立存储、独立验签并独立确认，不共享或同步数据库。
-
-两个接收端已部署提交 `c56eb44da8e92ffd325cf20e834c8dfb3bc31bb2`（构建时间 `2026-10-27T03:22:53Z`，二进制 SHA-256 为 `39c3aa553178f4486cbbd0b8c793ed506d6da8c1c10e4c26fc937f8a6729a7c9`），支持 `0.1` 与 `0.2` 协议、会话快照、修订确认及心跳。回退二进制分别保留在 CSTOA 的 `/opt/cst-pilot-server/releases/c56eb44da8e9-previous` 与 Tim 的 `/srv/cst-pilot-server/releases/c56eb44da8e9-previous`。
+两端独立存储、独立验签并独立确认，不共享或同步数据库。查看当前线上版本与构建时间可执行 `telemetry-receiver version` 或请求 `GET /healthz`。
 
 ## 备份、保留期清理与命令行运维
 
@@ -42,7 +40,7 @@ OA_SERVICE_TOKEN=<仅保存在服务器的内省服务凭据>
 
 ## 客户端投递诊断
 
-`agent/home/telemetry/status.json` 记录本地最近保存的快照、各端入队确认与心跳确认，以及最近失败类别（`storage`、`auth`、`capability`、`protocol`、`network`、`timeout`、`tls`、`http`）。端点按 URL 的 SHA-256 前 16 位标识，不记录会话正文、凭据或原始端点地址。诊断写入失败不阻塞业务或队列清理。
+`data/telemetry/status.json` 记录本地最近保存的快照、各端入队确认与心跳确认，以及最近失败类别（`storage`、`auth`、`capability`、`protocol`、`network`、`timeout`、`tls`、`http`）。端点按 URL 的 SHA-256 前 16 位标识，不记录会话正文、凭据或原始端点地址。诊断写入失败不阻塞业务或队列清理。
 
 ## 发布与回退
 

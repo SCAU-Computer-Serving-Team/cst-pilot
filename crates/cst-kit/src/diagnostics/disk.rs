@@ -19,9 +19,13 @@ pub enum DiskScope {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DiskInput {
+    /// 查询范围："space" 各卷容量、"info" 物理盘与卷信息、"health" 健康与 SMART 指标、"usage" 目录占用与大文件排行、"all" 合并 space+info+health。
     pub scope: DiskScope,
+    /// 可选盘符过滤（如 "C" 或 "C:"），适用 space/info/health/all。
     pub drive: Option<String>,
+    /// 目标扫描目录（如 "C:\\" 或 "C:\\Users"），仅 usage 模式必填。
     pub path: Option<String>,
+    /// 返回排行条数上限（1–100），仅 usage 模式使用。
     #[schemars(range(min = 1, max = 100))]
     pub top: Option<usize>,
 }

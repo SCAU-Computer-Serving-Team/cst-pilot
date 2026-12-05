@@ -1,4 +1,7 @@
 import PinyinMatch from "pinyin-match";
+import { type MatchSpan, scalarOffsets, scalarSpansToUtf16 } from "../data/text-spans.ts";
+
+export { type MatchSpan, scalarSpansToUtf16 };
 
 export const SCORE_EXACT = 1050;
 export const SCORE_PREFIX = 1000;
@@ -10,8 +13,6 @@ export const SCORE_FUZZY_EDIT2 = 220;
 export const SCORE_FUZZY_SUBSEQ = 200;
 
 const MAX_FUZZY_SCAN_CHARS = 1500;
-
-export type MatchSpan = { start: number; end: number };
 
 export type QueryMatch = {
 	score: number;
@@ -29,26 +30,6 @@ export function normalizeText(input: string): string {
 		out += String.fromCodePoint(lower.codePointAt(0)!);
 	}
 	return out;
-}
-
-function scalarOffsets(text: string): number[] {
-	const offsets = [0];
-	let offset = 0;
-	for (const char of text) {
-		offset += char.length;
-		offsets.push(offset);
-	}
-	return offsets;
-}
-
-/** Search API spans count Unicode scalar values; DOM string slices count UTF-16 units. */
-export function scalarSpansToUtf16(text: string, spans: readonly MatchSpan[]): MatchSpan[] {
-	const offsets = scalarOffsets(text);
-	return spans.flatMap((span) => {
-		const start = offsets[span.start];
-		const end = offsets[span.end];
-		return start !== undefined && end !== undefined && start < end ? [{ start, end }] : [];
-	});
 }
 
 export function splitQueryTerms(query: string): string[] {

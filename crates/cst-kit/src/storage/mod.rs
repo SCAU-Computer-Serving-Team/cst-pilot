@@ -4,7 +4,8 @@
 //! 1. Single-pass streaming immutable snapshots (`Arc<VolumeSnapshot>`), zero in-place mutation.
 //! 2. Adaptive dual-tier cutoff: `R <= 6M` -> `FullFileSnapshot`, `6M < R <= 20M` -> `DirSummarySnapshot`.
 //! 3. Triple orthogonal freshness gate: `GetDiskFreeSpaceExW` (`ΔUsed >= 64 MiB`), read-only USN probe
-//!    (`>= 5,000` events or journal rollover), and `120s` TTL; 2-volume LRU cache with `180s` idle eviction.
+//!    (`> 5,000` events or journal rollover), and `300s` freshness TTL; 6-volume / 512 MiB LRU cache
+//!    with `180s` idle eviction (see [`STORAGE_CACHE_LIMITS`]).
 //! 4. Per-entry fault tolerance & per-subdirectory ACL isolation.
 //! 5. Standard Win32 `CreateFileW` + `FileIdBothDirectoryInfo` parallel walk fallback.
 
@@ -18,6 +19,24 @@ pub mod volume;
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
+use std::time::Duration;
+
+/// Single typed source of truth for storage snapshot freshness and LRU cache limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StorageCacheLimits {
+    pub snapshot_ttl: Duration,
+    pub idle_evict_ttl: Duration,
+    pub max_cached_volumes: usize,
+    pub max_cached_bytes: usize,
+}
+
+/// Canonical storage cache limits shared by `freshness` and `cache`.
+pub const STORAGE_CACHE_LIMITS: StorageCacheLimits = StorageCacheLimits {
+    snapshot_ttl: freshness::SNAPSHOT_TTL,
+    idle_evict_ttl: cache::IDLE_EVICT_TTL,
+    max_cached_volumes: cache::MAX_CACHED_VOLUMES,
+    max_cached_bytes: cache::MAX_CACHED_BYTES,
+};
 
 fn env_truthy(name: &str) -> bool {
     std::env::var(name)

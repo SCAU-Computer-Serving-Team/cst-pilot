@@ -21,7 +21,9 @@ use std::time::{Duration, Instant};
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LsInput {
+    /// 必填。要统计直接子项体积的目标目录路径（如 "C:\\" 或 "C:\\Users"）。
     pub path: String,
+    /// 可选。按占用降序返回的直接子项上限（1–50）。
     #[schemars(range(min = 1, max = 50))]
     pub top: Option<usize>,
 }

@@ -318,9 +318,12 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   }
 
   :root {
-    /* --- A. 静态字体栈、圆角、间距与固定盒高（严格对应 cst-pilot-desktop.pen） --- */
-    --font-sans: "Source Han Sans CN", -apple-system, BlinkMacSystemFont, "Noto Sans SC", system-ui, sans-serif;
-    --font-mono: "JetBrainsMonoNL Nerd Font Mono", "JetBrainsMonoNL Nerd Font Mono", "Cascadia Mono", Consolas, monospace;
+    /* --- A. 静态字号、圆角、间距与固定盒高（严格对应 cst-pilot-desktop.pen） --- */
+    --font-caption: 12px;
+    --font-ui: 14px;
+    --font-body: 16px;
+    --font-title: 20px;
+    --font-hero: 40px;
 
     --radius-control: 4px;
     --radius-row: 8px;
@@ -341,7 +344,9 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     --h-field: 40px;
     --h-header: 44px;
 
-    /* --- B. 交互侧动效时长、曲线与缩放变量（交互侧专属，不属于 .pen 静态范围） --- */
+    /* --- B. 交互侧动效时长、曲线、字体栈与缩放变量（交互侧与 CSS 渲染适配，不属于 .pen 静态范围） --- */
+    --font-sans: "Source Han Sans CN", -apple-system, BlinkMacSystemFont, "Noto Sans SC", system-ui, sans-serif;
+    --font-mono: "JetBrainsMonoNL Nerd Font Mono", "JetBrainsMonoNL Nerd Font Mono", "Cascadia Mono", Consolas, monospace;
     --motion-scale: 1;
     --instant: 0ms;
     --fast: calc(150ms * var(--motion-scale));

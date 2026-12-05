@@ -23,22 +23,36 @@ pub enum EventScope {
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EventInput {
+    /// 查询主题："recent"（默认）、"boot"、"crash"、"service"、"disk"、"security"、"query" 自定义条件查询、"detail" 单条事件详情。
     #[serde(default)]
     pub scope: EventScope,
+    /// 回溯时间窗口（小时，1–720）。
     #[schemars(range(min = 1, max = 720))]
     pub hours: Option<u32>,
+    /// 返回事件条数上限（1–100）。
     #[schemars(range(min = 1, max = 100))]
     pub top: Option<usize>,
+    /// 级别过滤（如 "critical"、"error"、"warning"）。
     pub level: Option<String>,
+    /// 主题子分类过滤（适用 boot/crash 等主题）。
     pub kind: Option<String>,
+    /// 事件类型过滤（如 security 主题筛选登录/审计类型）。
     pub r#type: Option<String>,
+    /// 应用程序名过滤（适用 crash 主题）。
     pub app: Option<String>,
+    /// 服务名过滤（适用 service 主题）。
     pub name: Option<String>,
+    /// 事件正文关键字过滤。
     pub msg: Option<String>,
+    /// 事件日志频道名（如 "System"、"Application"、"Security"），query 与 detail 模式使用。
     pub log_name: Option<String>,
+    /// 事件 ID 列表过滤（query 模式最多 16 个）。
     pub ids: Option<Vec<u16>>,
+    /// 事件提供方（ProviderName）过滤。
     pub provider: Option<String>,
+    /// 单条事件记录号，detail 模式使用。
     pub record_id: Option<u64>,
+    /// 单个事件 ID 过滤。
     pub id: Option<u16>,
 }
 // Reserve expressions for the time window and optional level filter in EvtQuery.

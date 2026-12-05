@@ -524,11 +524,16 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                         let next_offset = start_line_display + 1;
                         if next_offset <= scanned.total_lines {
                             obj.insert("nextOffset".into(), json!(next_offset));
+                            notice_parts.push(format!(
+                                "第 {start_line_display} 行长度 {} 超过单次读取预算，未返回该行正文；可使用 ffgrep 按关键字检索该文件，或传 offset={next_offset} 跳过该行继续读取。",
+                                format_size(scanned.first_line_bytes)
+                            ));
+                        } else {
+                            notice_parts.push(format!(
+                                "第 {start_line_display} 行长度 {} 超过单次读取预算，未返回该行正文；该行已是文件末行，可使用 ffgrep 按关键字检索该文件。",
+                                format_size(scanned.first_line_bytes)
+                            ));
                         }
-                        notice_parts.push(format!(
-                            "第 {start_line_display} 行长度 {} 超过单次读取预算，未返回该行正文；可使用 ffgrep 按关键字检索该文件，或传 offset={next_offset} 跳过该行继续读取。",
-                            format_size(scanned.first_line_bytes)
-                        ));
                     } else if truncated {
                         let next_offset = start_line_display + output_lines;
                         obj.insert("nextOffset".into(), json!(next_offset));

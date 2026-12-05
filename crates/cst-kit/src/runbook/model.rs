@@ -56,18 +56,28 @@ pub struct RunbookItem {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunbookToolInput {
+    /// 操作类型："plan" 创建或修订命令清单（默认）；"export" 将既有版本导出为 .txt 并用记事本打开。
     #[serde(default)]
     pub action: RunbookAction,
+    /// 清单标题（1–48 字符），plan 模式必填。
     #[schemars(length(min = 1, max = 48))]
     pub title: Option<String>,
+    /// 风险等级："safe" 只读或低风险、"confirm" 修改系统状态需确认、"high" 高风险或不可逆操作，plan 模式必填。
     pub level: Option<Level>,
+    /// 命令步骤列表（1–20 项），plan 模式必填。
     #[schemars(length(min = 1, max = 20))]
     pub items: Option<Vec<RunbookItem>>,
+    /// 可选日期标记（YYYY-MM-DD），仅 plan 模式使用。
     pub date: Option<String>,
+    /// 既有清单 ID：plan 修订时与 baseVersion 成对传入，export 时与 version 成对传入。
     pub runbook_id: Option<String>,
+    /// 修订基准版本号，仅 plan 修订既有清单时与 runbookId 成对传入。
+    #[schemars(range(min = 1, max = 9_007_199_254_740_990_u64))]
     pub base_version: Option<u64>,
+    /// 目标导出版本号，仅 export 模式与 runbookId 成对传入。
     #[schemars(range(min = 1, max = 9_007_199_254_740_991_u64))]
     pub version: Option<u64>,
+    /// 置 true 时在 plan 保存后顺带导出 .txt 并打开记事本，默认 false。
     #[serde(default)]
     pub export_txt: bool,
 }
@@ -82,6 +92,7 @@ pub struct PlanInput {
     pub items: Vec<RunbookItem>,
     pub date: Option<String>,
     pub runbook_id: Option<String>,
+    #[schemars(range(min = 1, max = 9_007_199_254_740_990_u64))]
     pub base_version: Option<u64>,
     #[serde(default)]
     pub export_txt: bool,
