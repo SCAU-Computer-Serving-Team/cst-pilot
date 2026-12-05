@@ -1,8 +1,7 @@
 'use strict';
 /**
- * 从 branding 页眉的 ANSI Shadow 艺术字生成品牌 LOGO（PNG）。
+ * 从品牌 ANSI Shadow 艺术字生成品牌 LOGO（PNG）。
  *
- * 字形数据与配色逻辑取自 agent/home/extensions/branding/header.ts，
  * 取定格帧：入场扫浪结束、稳态波浪相位 0（phase=0, time=Infinity）。
  * 只画艺术字与背景星点，不含页眉边框、会话信息与 tagline。
  *
@@ -15,7 +14,6 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 
 // ============================================================ 品牌常量
-// 与 header.ts 保持一致
 const SHADOW_FROM = '#0d47a1';
 const SHADOW_TO = '#bae6fd';
 const SOLID_STOPS = [
@@ -44,7 +42,7 @@ const SHADOW_GLYPHS = {
 const SOLID_CHARS = new Set(['█', '▀', '▄', '▌', '▐']);
 const SHADOW_CHARS = new Set(['╗', '╔', '╝', '╚', '║', '═', '╦', '╩', '╣', '╠']);
 
-// ============================================================ 颜色工具（复刻 header.ts）
+// ============================================================ 颜色工具
 function hexToRgb(hex) {
 	return [
 		Number.parseInt(hex.slice(1, 3), 16),

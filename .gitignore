@@ -17,8 +17,7 @@ app/tools/
 artifacts/
 .state/
 
-# ---- 本机历史遗留目录与杂项 ----
-node/
+# ---- 可选随包运行时与本机杂项 ----
 pwsh/
 outbox/
 .audit/

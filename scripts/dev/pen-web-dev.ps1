@@ -147,8 +147,6 @@ function Resolve-CstServerExe {
 }
 
 function Resolve-NodeExe {
-    $bundled = Join-Path $repoRoot 'node\node.exe'
-    if (Test-Path $bundled) { return $bundled }
     $cmd = Get-Command 'node.exe' -ErrorAction SilentlyContinue
     if ($cmd -and $cmd.Source) { return $cmd.Source }
     throw '未找到 node.exe。'
