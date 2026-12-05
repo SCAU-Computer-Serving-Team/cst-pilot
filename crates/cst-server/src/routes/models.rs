@@ -45,18 +45,8 @@ pub fn home_thinking_level(model: &Model, settings: &SettingsManager) -> ModelTh
     let requested = settings
         .get_model_thinking_level(&model.provider, &model.id)
         .or_else(|| settings.get_default_thinking_level())
-        .unwrap_or(ModelThinkingLevel::Medium);
-    let levels = get_supported_thinking_levels(Some(model));
-    let req_idx = THINKING_ORDER
-        .iter()
-        .position(|&l| l == requested)
-        .unwrap_or(3);
-    levels
-        .iter()
-        .copied()
-        .find(|&lvl| THINKING_ORDER.iter().position(|&l| l == lvl).unwrap_or(0) >= req_idx)
-        .or_else(|| levels.last().copied())
-        .unwrap_or(ModelThinkingLevel::Off)
+        .unwrap_or(ModelThinkingLevel::High);
+    pi_ai::clamp_thinking_level(model, requested)
 }
 
 fn describe_model(
@@ -421,7 +411,13 @@ pub async fn handle_models_route(
                     let thinking_level = slot
                         .as_ref()
                         .map(|s| s.session().thinking_level())
-                        .unwrap_or_else(|| home_thinking_level(&model, &settings));
+                        .unwrap_or_else(|| {
+                            if save_default {
+                                home_thinking_level(&model, &settings)
+                            } else {
+                                pi_ai::clamp_thinking_level(&model, ModelThinkingLevel::High)
+                            }
+                        });
 
                     Ok(json!({
                         "provider": model.provider,

@@ -1,7 +1,8 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use cst_client::queue::ParsedQueueSnapshot;
+use cst_client::tool_presenter::RunbookDeliveryView;
 use cst_client::{
     ClientSnapshot, ComposerDraft, DEFAULT_TUI_FONT_SIZE, InlineToken, MAX_TUI_FONT_SIZE,
     MIN_TUI_FONT_SIZE, OutboxItem, OutboxItemState, SessionViewSnapshot, ThemeModeDto,
@@ -25,7 +26,8 @@ use crate::commands::{
     filter_slash_commands, parse_slash_command,
 };
 use crate::conversation::{
-    ConvLine, ConversationBuildInput, PendingBitlockerInfo, ScrollAnchor, build_with_cache,
+    ConvLine, ConversationBuildInput, PendingBitlockerInfo, PendingUserEcho, ScrollAnchor,
+    build_with_cache,
 };
 use cst_client::bitlocker::{BitLockerRequestKind, pending_bitlocker_requests};
 
@@ -37,6 +39,7 @@ use crate::selection::{
 };
 use crate::status_bar::{StatusBarData, render_status_bar};
 use crate::theme::{ResolvedTuiTheme, Rgb, TuiPalette};
+use crate::tree::{TreeKeyOutcome, TreeModalState, TuiTreeFilter, TuiTreePanel};
 
 pub const MIN_TUI_COLS: u16 = 20;
 pub const MIN_TUI_ROWS: u16 = 8;
@@ -59,6 +62,7 @@ pub enum TuiKey {
     AltUp,
     AltDown,
     Tab,
+    ShiftTab,
     Backspace,
     Delete,
     Escape,
@@ -86,6 +90,8 @@ pub enum TuiKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RowRenderMeta {
     pub heading_level: Option<u8>,
+    pub compact_text: bool,
+    pub compact_spacer: bool,
     pub quote_rail_col: Option<u16>,
     pub guide_rail_col: Option<u16>,
     pub bottom_rule: Option<(u16, u16, Rgb)>,
@@ -102,6 +108,95 @@ pub struct OverlayBoxRect {
     pub border_color: Rgb,
     pub divider_y: Option<u16>,
     pub divider_color: Option<Rgb>,
+}
+
+/// One conversation line positioned in continuous visual half-row units (`1` = compact spacer,
+/// `2` = normal line) relative to `conv_rect.y`, rendered cleanly without any overlay badge
+/// baked into its cells.
+#[derive(Debug, Clone)]
+pub struct ConvVisibleRow {
+    pub line_idx: usize,
+    /// Offset from `conv_rect.y` in half-row units (`2.0 == 1 * cell_h`). May be `< 0.0` for top
+    /// partially clipped row.
+    pub y_units_rel: f32,
+    /// `1` for `compact_spacer` (`0.5 * cell_h`), `2` for normal line (`1.0 * cell_h`).
+    pub height_units: u8,
+    pub meta: RowRenderMeta,
+    pub buffer: Buffer,
+}
+
+/// Fixed-position scroll-to-bottom badge rendered outside the scrolling conversation grid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScrollToBottomBadge {
+    pub below_lines: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ConvLineSelection {
+    anchor_line: usize,
+    anchor_col: u16,
+    focus_line: usize,
+    focus_col: u16,
+    dragging: bool,
+}
+
+impl ConvLineSelection {
+    fn start(col: u16, line: usize) -> Self {
+        Self {
+            anchor_line: line,
+            anchor_col: col,
+            focus_line: line,
+            focus_col: col,
+            dragging: true,
+        }
+    }
+
+    fn update(&mut self, col: u16, line: usize) {
+        self.focus_col = col;
+        self.focus_line = line;
+    }
+
+    fn finish(&mut self) {
+        self.dragging = false;
+    }
+
+    fn is_empty(&self) -> bool {
+        self.anchor_line == self.focus_line && self.anchor_col == self.focus_col
+    }
+
+    fn ordered(&self) -> ((usize, u16), (usize, u16)) {
+        if (self.anchor_line, self.anchor_col) <= (self.focus_line, self.focus_col) {
+            (
+                (self.anchor_line, self.anchor_col),
+                (self.focus_line, self.focus_col),
+            )
+        } else {
+            (
+                (self.focus_line, self.focus_col),
+                (self.anchor_line, self.anchor_col),
+            )
+        }
+    }
+
+    fn contains(&self, col: u16, line: usize) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let ((start_line, start_col), (end_line, end_col)) = self.ordered();
+        if line < start_line || line > end_line {
+            return false;
+        }
+        if start_line == end_line {
+            return col >= start_col && col <= end_col;
+        }
+        if line == start_line {
+            col >= start_col
+        } else if line == end_line {
+            col <= end_col
+        } else {
+            true
+        }
+    }
 }
 
 /// Cursor drawing style hint (`thin_bar = true` on empty placeholder; `false` on active text).
@@ -136,6 +231,18 @@ pub enum TuiAction {
     },
     SetThinkingLevel(String),
     LogoutProvider(String),
+    LoadSessionTree {
+        session_id: String,
+    },
+    NavigateTreeEntry {
+        session_id: String,
+        entry_id: String,
+        summarize: bool,
+        custom_instructions: Option<String>,
+    },
+    AbortTreeNavigate {
+        session_id: String,
+    },
     NavigateTree,
     NavigateExport,
     NavigateScopedModels,
@@ -152,6 +259,10 @@ pub enum TuiAction {
     },
     CopyToClipboard(String),
     ExportRunbook {
+        entry_id: String,
+        runbook_id: String,
+    },
+    OpenRunbook {
         entry_id: String,
         runbook_id: String,
     },
@@ -241,6 +352,8 @@ struct ConvCacheKey {
     session_rev: u64,
     outbox_len: usize,
     outbox_fingerprint: u64,
+    pending_echo: Option<PendingUserEcho>,
+    exported_runbook_rev: u64,
     fold_rev: u64,
     local_rev: u64,
     secret_len: usize,
@@ -252,11 +365,22 @@ struct ConvCacheKey {
     cwd: String,
 }
 
+#[derive(Debug, Clone)]
+struct PendingSentEcho {
+    session_id: Option<String>,
+    text: String,
+    base_user_count: usize,
+    accepted: bool,
+    started_at: Instant,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PopupInputKind {
     Rename,
     Resume,
     Model,
+    TreeSearch,
+    TreeCustomSummary,
 }
 
 /// Pure Rust TUI engine owning the Ratatui `MemoryBackend`, editor, popups, scroll anchor,
@@ -268,6 +392,8 @@ pub struct TuiEngine {
     popup_input: TuiEditor,
     popup_input_kind: Option<PopupInputKind>,
     pub popup: Option<TuiPopup>,
+    pub tree_panel: Option<TuiTreePanel>,
+    last_tree_rect: Option<Rect>,
     pub secret_buffer: Option<TuiSecretBuffer>,
     pub secret_focused: bool,
     pub pending_bitlocker: Option<PendingBitlockerInfo>,
@@ -275,9 +401,15 @@ pub struct TuiEngine {
     secret_target: Option<SecretTarget>,
     password_submissions: BTreeSet<SecretTarget>,
     rendered_session_id: Option<String>,
+    pending_sent_echo: Option<PendingSentEcho>,
     pub scroll_mode: TuiScrollMode,
     scroll_top_line: usize,
     scroll_sub_row: f32,
+    scroll_visual_units: f64,
+    scroll_visual_explicit: bool,
+    conv_line_offsets: Vec<usize>,
+    conv_visible_rows: Vec<ConvVisibleRow>,
+    scroll_to_bottom_badge: Option<ScrollToBottomBadge>,
     conv_overflow_buf: Buffer,
     conv_overflow_meta: RowRenderMeta,
     conv_overflow_present: bool,
@@ -294,8 +426,11 @@ pub struct TuiEngine {
     last_editor_wrap_width: usize,
     last_branch_tip: Option<String>,
     pub selection: Option<CellSelection>,
+    conv_selection: Option<ConvLineSelection>,
     expanded_folds: BTreeSet<String>,
     collapsed_active_folds: BTreeSet<String>,
+    exported_runbooks: BTreeMap<String, RunbookDeliveryView>,
+    exported_runbook_rev: u64,
     fold_rev: u64,
     local_notices: Vec<String>,
     local_rev: u64,
@@ -314,6 +449,7 @@ pub struct TuiEngine {
     cursor_pos: Position,
     pressed_popup_item: Option<(usize, String)>,
     pending_fold_click: Option<(Position, HitAction)>,
+    pending_conv_fold_click: Option<(u16, usize, HitAction)>,
     last_active_model: (String, String),
     last_active_thinking: String,
     focused_action: Option<HitAction>,
@@ -337,6 +473,8 @@ impl TuiEngine {
             popup_input: TuiEditor::new(),
             popup_input_kind: None,
             popup: None,
+            tree_panel: None,
+            last_tree_rect: None,
             secret_buffer: None,
             secret_focused: false,
             pending_bitlocker: None,
@@ -344,9 +482,15 @@ impl TuiEngine {
             secret_target: None,
             password_submissions: BTreeSet::new(),
             rendered_session_id: None,
+            pending_sent_echo: None,
             scroll_mode: TuiScrollMode::FollowBottom,
             scroll_top_line: 0,
             scroll_sub_row: 0.0,
+            scroll_visual_units: 0.0,
+            scroll_visual_explicit: false,
+            conv_line_offsets: vec![0],
+            conv_visible_rows: Vec::new(),
+            scroll_to_bottom_badge: None,
             conv_overflow_buf: Buffer::empty(Rect::new(0, 0, cols.max(MIN_TUI_COLS), 1)),
             conv_overflow_meta: RowRenderMeta::default(),
             conv_overflow_present: false,
@@ -363,8 +507,11 @@ impl TuiEngine {
             last_editor_wrap_width: 80,
             last_branch_tip: None,
             selection: None,
+            conv_selection: None,
             expanded_folds: BTreeSet::new(),
             collapsed_active_folds: BTreeSet::new(),
+            exported_runbooks: BTreeMap::new(),
+            exported_runbook_rev: 0,
             fold_rev: 0,
             local_notices: Vec::new(),
             local_rev: 0,
@@ -383,6 +530,7 @@ impl TuiEngine {
             cursor_pos: Position::new(0, 0),
             pressed_popup_item: None,
             pending_fold_click: None,
+            pending_conv_fold_click: None,
             last_active_model: (String::new(), String::new()),
             last_active_thinking: String::new(),
             focused_action: None,
@@ -441,6 +589,122 @@ impl TuiEngine {
 
     pub fn editor_inner_rect(&self) -> Rect {
         self.last_editor_inner
+    }
+
+    pub fn completion_rect(&self) -> Rect {
+        self.last_completion_rect
+    }
+
+    pub fn conv_visible_rows(&self) -> &[ConvVisibleRow] {
+        &self.conv_visible_rows
+    }
+
+    pub fn scroll_to_bottom_badge(&self) -> Option<&ScrollToBottomBadge> {
+        self.scroll_to_bottom_badge.as_ref()
+    }
+
+    pub fn scroll_to_bottom(&mut self) {
+        self.scroll_mode = TuiScrollMode::FollowBottom;
+        self.scroll_sub_row = 0.0;
+        self.scroll_top_line = self.conv_max_top();
+        self.scroll_visual_units = self.conv_max_top_units() as f64;
+        self.scroll_visual_explicit = true;
+        self.selection = None;
+        self.conv_selection = None;
+        self.bump_local_rev();
+    }
+
+    fn conv_total_units(&self) -> usize {
+        self.conv_line_offsets.last().copied().unwrap_or(0)
+    }
+
+    fn conv_viewport_units(&self) -> usize {
+        self.last_conv_viewport_rows.max(1) * 2
+    }
+
+    fn conv_max_top_units(&self) -> usize {
+        self.conv_total_units()
+            .saturating_sub(self.conv_viewport_units())
+    }
+
+    fn line_index_at_unit(&self, unit: usize) -> usize {
+        if self.cached_conv_lines.is_empty() {
+            return 0;
+        }
+        let pos = self.conv_line_offsets.partition_point(|&off| off <= unit);
+        pos.saturating_sub(1)
+            .min(self.cached_conv_lines.len().saturating_sub(1))
+    }
+
+    fn rebuild_conv_line_offsets(&mut self) {
+        self.conv_line_offsets.clear();
+        self.conv_line_offsets
+            .reserve(self.cached_conv_lines.len() + 1);
+        let mut acc = 0usize;
+        self.conv_line_offsets.push(0);
+        for cl in &self.cached_conv_lines {
+            acc += if cl.compact_spacer { 1 } else { 2 };
+            self.conv_line_offsets.push(acc);
+        }
+    }
+
+    pub fn conv_max_visual_top_rows(&self) -> f64 {
+        (self.conv_max_top_units() as f64) * 0.5
+    }
+
+    pub fn scroll_visual_pos_rows(&self) -> f64 {
+        let max_u = self.conv_max_top_units() as f64;
+        match self.scroll_mode {
+            TuiScrollMode::FollowBottom => max_u * 0.5,
+            TuiScrollMode::Pinned(_) => self.scroll_visual_units.clamp(0.0, max_u) * 0.5,
+        }
+    }
+
+    /// Sets the continuous visual scroll position in full-row units (`1.0 == 1 * cell_h`,
+    /// where `compact_spacer` rows occupy `0.5` rows), guaranteeing uniform velocity and zero
+    /// vertical jumps across compact spacer boundaries.
+    pub fn set_scroll_visual_pos_rows(&mut self, target_rows: f64) {
+        let max_u = self.conv_max_top_units();
+        let max_uf = max_u as f64;
+        let clamped_u = (target_rows * 2.0).clamp(0.0, max_uf);
+        if (clamped_u - self.scroll_visual_units).abs() > 1e-3 {
+            self.selection = None;
+            self.conv_selection = None;
+        }
+        if clamped_u + 1e-4 < max_uf {
+            self.branding_scroll_frozen = true;
+        }
+        if max_u == 0 || clamped_u >= max_uf - 1e-4 {
+            self.scroll_visual_units = max_uf;
+            self.scroll_visual_explicit = true;
+            self.scroll_top_line = self.conv_max_top();
+            self.scroll_sub_row = 0.0;
+            self.scroll_mode = TuiScrollMode::FollowBottom;
+        } else {
+            self.scroll_visual_units = clamped_u;
+            self.scroll_visual_explicit = true;
+            let top_u = clamped_u.floor() as usize;
+            let line_idx = self.line_index_at_unit(top_u);
+            let line_start = self.conv_line_offsets.get(line_idx).copied().unwrap_or(0) as f64;
+            let line_u = if self
+                .cached_conv_lines
+                .get(line_idx)
+                .is_some_and(|l| l.compact_spacer)
+            {
+                1.0
+            } else {
+                2.0
+            };
+            self.scroll_top_line = line_idx;
+            self.scroll_sub_row = ((clamped_u - line_start) / line_u).clamp(0.0, 0.9999) as f32;
+            if let Some(cl) = self.cached_conv_lines.get(line_idx) {
+                self.scroll_mode = TuiScrollMode::Pinned(ScrollAnchor {
+                    block_id: cl.block_id.clone(),
+                    line_offset: cl.logical_offset,
+                });
+            }
+        }
+        self.bump_local_rev();
     }
 
     pub fn scroll_top_line(&self) -> usize {
@@ -589,10 +853,14 @@ impl TuiEngine {
         self.popup_input_kind = None;
         self.zeroize_secret_input();
         self.popup = None;
+        self.tree_panel = None;
+        self.last_tree_rect = None;
         self.last_popup_rect = None;
         self.selection = None;
+        self.conv_selection = None;
         self.pressed_popup_item = None;
         self.pending_fold_click = None;
+        self.pending_conv_fold_click = None;
         self.focused_action = None;
         self.selected_queue_id = None;
         self.hit_regions.clear();
@@ -607,40 +875,295 @@ impl TuiEngine {
         self.pending_bitlocker = None;
         self.bitlocker_requests.clear();
         self.rendered_session_id = None;
+        self.pending_sent_echo = None;
         self.last_branch_tip = None;
         self.popup = None;
+        self.tree_panel = None;
+        self.last_tree_rect = None;
         self.last_popup_rect = None;
         self.selection = None;
+        self.conv_selection = None;
         self.pressed_popup_item = None;
         self.pending_fold_click = None;
+        self.pending_conv_fold_click = None;
         self.focused_action = None;
         self.hit_regions.clear();
         self.expanded_folds.clear();
         self.collapsed_active_folds.clear();
+        self.exported_runbooks.clear();
+        self.exported_runbook_rev = self.exported_runbook_rev.wrapping_add(1);
         self.selected_queue_id = None;
         self.cached_conv_key = None;
         self.local_notices.clear();
         self.local_rev = self.local_rev.wrapping_add(1);
         self.scroll_mode = TuiScrollMode::FollowBottom;
         self.scroll_sub_row = 0.0;
+        self.scroll_visual_units = 0.0;
+        self.scroll_visual_explicit = false;
+        self.scroll_to_bottom_badge = None;
         self.bump_local_rev();
     }
 
+    pub fn has_tree_panel(&self) -> bool {
+        self.tree_panel.is_some()
+    }
+
+    pub fn begin_optimistic_send(
+        &mut self,
+        session_id: Option<String>,
+        text: String,
+        base_user_count: usize,
+    ) {
+        if text.trim().is_empty() {
+            return;
+        }
+        self.pending_sent_echo = Some(PendingSentEcho {
+            session_id,
+            text,
+            base_user_count,
+            accepted: false,
+            started_at: Instant::now(),
+        });
+        self.scroll_mode = TuiScrollMode::FollowBottom;
+        self.scroll_sub_row = 0.0;
+        self.scroll_visual_explicit = false;
+        self.cached_conv_key = None;
+        self.bump_local_rev();
+    }
+
+    pub fn mark_optimistic_send_accepted(&mut self, session_id: String) {
+        if let Some(ref mut echo) = self.pending_sent_echo
+            && (echo.session_id.is_none()
+                || echo.session_id.as_deref() == Some(session_id.as_str()))
+        {
+            echo.session_id = Some(session_id);
+            echo.accepted = true;
+            self.cached_conv_key = None;
+            self.bump_local_rev();
+        }
+    }
+
+    pub fn clear_optimistic_send(&mut self) {
+        if self.pending_sent_echo.take().is_some() {
+            self.cached_conv_key = None;
+            self.bump_local_rev();
+        }
+    }
+
+    pub fn has_pending_optimistic_send(&self) -> bool {
+        self.pending_sent_echo.is_some()
+    }
+
+    pub fn record_exported_runbook(&mut self, call_id: String, delivery: RunbookDeliveryView) {
+        self.exported_runbooks.insert(call_id, delivery);
+        self.exported_runbook_rev = self.exported_runbook_rev.wrapping_add(1);
+        self.cached_conv_key = None;
+        self.bump_local_rev();
+    }
+
+    pub fn is_tree_navigating(&self) -> bool {
+        self.tree_panel
+            .as_ref()
+            .is_some_and(TuiTreePanel::is_navigating)
+    }
+
+    pub fn tree_rect(&self) -> Option<Rect> {
+        self.last_tree_rect
+    }
+
+    pub fn apply_session_tree(&mut self, session_id: &str, payload: &serde_json::Value) {
+        if let Some(panel) = self.tree_panel.as_mut()
+            && panel.session_id == session_id
+        {
+            panel.apply_payload(payload);
+            self.bump_local_rev();
+        }
+    }
+
+    pub fn set_session_tree_error(&mut self, session_id: &str, error: String) {
+        if let Some(panel) = self.tree_panel.as_mut()
+            && panel.session_id == session_id
+        {
+            panel.set_error(error);
+            self.bump_local_rev();
+        }
+    }
+
+    pub fn finish_tree_navigation(
+        &mut self,
+        session_id: &str,
+        cancelled: bool,
+        editor_text: Option<&str>,
+    ) -> bool {
+        let matches_panel = self
+            .tree_panel
+            .as_ref()
+            .is_some_and(|p| p.session_id == session_id);
+        if !matches_panel {
+            return false;
+        }
+        if cancelled {
+            if let Some(panel) = self.tree_panel.as_mut() {
+                panel.modal = TreeModalState::None;
+            }
+            self.bump_local_rev();
+            return false;
+        }
+        self.tree_panel = None;
+        self.last_tree_rect = None;
+        self.cancel_ime();
+        self.popup_input.clear();
+        self.popup_input_kind = None;
+        if let Some(text) = editor_text
+            && !text.trim().is_empty()
+            && self.editor.text().trim().is_empty()
+        {
+            let owned = text.to_owned();
+            let len = owned.chars().count();
+            self.editor.set_text_and_cursor_char(owned, len);
+        }
+        self.bump_local_rev();
+        true
+    }
+
+    pub fn close_tree_panel(&mut self) {
+        if self.tree_panel.take().is_some() {
+            self.last_tree_rect = None;
+            self.cancel_ime();
+            self.popup_input.clear();
+            self.popup_input_kind = None;
+            self.bump_local_rev();
+        }
+    }
+
+    pub fn scroll_tree(&mut self, delta: isize) -> bool {
+        let Some(panel) = self.tree_panel.as_mut() else {
+            return false;
+        };
+        if panel.has_modal() {
+            return true;
+        }
+        panel.scroll_by(delta);
+        self.bump_local_rev();
+        true
+    }
+
+    pub fn select_tree_modal_option(&mut self, opt: usize) -> Vec<TuiAction> {
+        let Some(panel) = self.tree_panel.as_mut() else {
+            return Vec::new();
+        };
+        let outcome = panel.select_modal_option_click(opt);
+        self.sync_ime_target();
+        self.bump_local_rev();
+        self.apply_tree_outcome(outcome)
+    }
+
+    pub fn hover_tree_modal_option(&mut self, opt: usize) -> bool {
+        let Some(panel) = self.tree_panel.as_mut() else {
+            return false;
+        };
+        if panel.hover_modal_option(opt) {
+            self.bump_local_rev();
+            return true;
+        }
+        false
+    }
+
+    pub fn dismiss_tree_modal(&mut self) -> bool {
+        let Some(panel) = self.tree_panel.as_mut() else {
+            return false;
+        };
+        if panel.dismiss_modal() {
+            self.sync_ime_target();
+            self.bump_local_rev();
+            return true;
+        }
+        false
+    }
+
+    pub fn active_tree_modal_view(&self) -> Option<TreeModalState> {
+        let panel = self.tree_panel.as_ref()?;
+        match &panel.modal {
+            TreeModalState::ConfirmNavigate { .. } => Some(panel.modal.clone()),
+            TreeModalState::CustomSummaryInput {
+                target_id,
+                instructions,
+            } => {
+                let shown = if self.popup_input_kind == Some(PopupInputKind::TreeCustomSummary)
+                    && self.popup_input.is_composing()
+                {
+                    self.popup_input.virtual_text()
+                } else {
+                    instructions.clone()
+                };
+                Some(TreeModalState::CustomSummaryInput {
+                    target_id: target_id.clone(),
+                    instructions: shown,
+                })
+            }
+            TreeModalState::None | TreeModalState::Navigating { .. } => None,
+        }
+    }
+
+    fn apply_tree_outcome(&mut self, outcome: TreeKeyOutcome) -> Vec<TuiAction> {
+        match outcome {
+            TreeKeyOutcome::None => Vec::new(),
+            TreeKeyOutcome::Close => {
+                self.close_tree_panel();
+                Vec::new()
+            }
+            TreeKeyOutcome::Notify(msg) => vec![TuiAction::ShowNotice(msg)],
+            TreeKeyOutcome::Error(msg) => vec![TuiAction::ShowError(msg)],
+            TreeKeyOutcome::CopyText(text) => vec![
+                TuiAction::CopyToClipboard(text),
+                TuiAction::ShowNotice("已复制所选分支节点内容".to_owned()),
+            ],
+            TreeKeyOutcome::Navigate {
+                session_id,
+                entry_id,
+                summarize,
+                custom_instructions,
+            } => vec![TuiAction::NavigateTreeEntry {
+                session_id,
+                entry_id,
+                summarize,
+                custom_instructions,
+            }],
+            TreeKeyOutcome::AbortNavigate { session_id } => {
+                vec![TuiAction::AbortTreeNavigate { session_id }]
+            }
+        }
+    }
+
     pub fn accepts_ime(&self) -> bool {
-        !self.is_secret_input_active()
-            && matches!(
-                &self.popup,
-                None | Some(
-                    TuiPopup::SlashCompletion { .. }
-                        | TuiPopup::FileCompletion { .. }
-                        | TuiPopup::RenameSession { .. }
-                        | TuiPopup::ResumeSession { .. }
-                        | TuiPopup::SelectModel { .. }
-                )
+        if self.is_secret_input_active() {
+            return false;
+        }
+        if let Some(ref panel) = self.tree_panel {
+            return panel.active_text_input().is_some();
+        }
+        matches!(
+            &self.popup,
+            None | Some(
+                TuiPopup::SlashCompletion { .. }
+                    | TuiPopup::FileCompletion { .. }
+                    | TuiPopup::RenameSession { .. }
+                    | TuiPopup::ResumeSession { .. }
+                    | TuiPopup::SelectModel { .. }
             )
+        )
     }
 
     fn popup_text_field(&self) -> Option<(PopupInputKind, &str)> {
+        if let Some(ref panel) = self.tree_panel {
+            return match &panel.modal {
+                TreeModalState::None => Some((PopupInputKind::TreeSearch, &panel.search_query)),
+                TreeModalState::CustomSummaryInput { instructions, .. } => {
+                    Some((PopupInputKind::TreeCustomSummary, instructions))
+                }
+                TreeModalState::ConfirmNavigate { .. } | TreeModalState::Navigating { .. } => None,
+            };
+        }
         match self.popup.as_ref()? {
             TuiPopup::RenameSession { draft_title } => Some((PopupInputKind::Rename, draft_title)),
             TuiPopup::ResumeSession { query, .. } => Some((PopupInputKind::Resume, query)),
@@ -689,10 +1212,20 @@ impl TuiEngine {
 
     /// Copy only committed text from the popup editor and refresh its own result list.
     pub fn commit_popup_input(&mut self, snapshot: &ClientSnapshot) -> bool {
-        if self.popup_input_kind.is_none() {
+        let Some(kind) = self.popup_input_kind else {
+            return false;
+        };
+        let text = self.popup_input.text().to_owned();
+        if matches!(
+            kind,
+            PopupInputKind::TreeSearch | PopupInputKind::TreeCustomSummary
+        ) {
+            if let Some(panel) = self.tree_panel.as_mut() {
+                panel.apply_text_input(text);
+                return true;
+            }
             return false;
         }
-        let text = self.popup_input.text().to_owned();
         match &mut self.popup {
             Some(TuiPopup::RenameSession { draft_title }) => *draft_title = text,
             Some(TuiPopup::ResumeSession {
@@ -728,6 +1261,9 @@ impl TuiEngine {
     }
 
     pub fn wants_tab(&self) -> bool {
+        if self.tree_panel.is_some() {
+            return true;
+        }
         match &self.popup {
             Some(TuiPopup::SlashCompletion { items, .. }) => !items.is_empty(),
             Some(TuiPopup::FileCompletion { items, .. }) => !items.is_empty(),
@@ -739,6 +1275,16 @@ impl TuiEngine {
                     || self.is_secret_input_active()
             }
         }
+    }
+
+    pub fn wants_shift_tab(&self) -> bool {
+        if self.is_secret_input_active() {
+            return false;
+        }
+        if self.tree_panel.is_some() {
+            return true;
+        }
+        self.popup.is_none()
     }
 
     fn popup_item_identity(&self, index: usize) -> Option<String> {
@@ -779,7 +1325,11 @@ impl TuiEngine {
         running: bool,
         frozen: bool,
     ) -> Option<u128> {
-        if !frozen && running {
+        let tree_spinning = self
+            .tree_panel
+            .as_ref()
+            .is_some_and(|p| p.loading || p.is_navigating());
+        if !frozen && (running || tree_spinning) {
             return Some(self.branding_started_at.elapsed().as_millis() / 80);
         }
         self.is_branding_animating(has_messages, frozen)
@@ -835,9 +1385,11 @@ impl TuiEngine {
         };
         if next != self.scroll_top_line || self.scroll_sub_row != 0.0 {
             self.selection = None;
+            self.conv_selection = None;
         }
         self.scroll_top_line = next;
         self.scroll_sub_row = 0.0;
+        self.scroll_visual_explicit = false;
         if next >= max_top {
             self.scroll_mode = TuiScrollMode::FollowBottom;
         } else if let Some(cl) = self.cached_conv_lines.get(next) {
@@ -858,7 +1410,9 @@ impl TuiEngine {
         let prev_pos = self.scroll_top_line as f64 + f64::from(self.scroll_sub_row);
         if (clamped - prev_pos).abs() > 1e-3 {
             self.selection = None;
+            self.conv_selection = None;
         }
+        self.scroll_visual_explicit = false;
         if clamped + 1e-4 < max_f {
             self.branding_scroll_frozen = true;
         }
@@ -921,12 +1475,140 @@ impl TuiEngine {
         true
     }
 
+    pub fn is_conv_selection_dragging(&self) -> bool {
+        self.conv_selection.as_ref().is_some_and(|s| s.dragging)
+    }
+
+    pub fn has_pending_conv_pointer(&self) -> bool {
+        self.pending_conv_fold_click.is_some() || self.is_conv_selection_dragging()
+    }
+
+    pub fn mouse_down_conv(&mut self, col: u16, line_idx: usize) -> Vec<TuiAction> {
+        if self.is_secret_input_active() {
+            return Vec::new();
+        }
+        self.pressed_popup_item = None;
+        self.pending_fold_click = None;
+        self.pending_conv_fold_click = None;
+        self.focused_action = None;
+        self.selection = None;
+        let rel_col = col.saturating_sub(self.last_conv_rect.x);
+        if let Some(cl) = self.cached_conv_lines.get(line_idx) {
+            for h in cl.hits.iter().rev() {
+                if rel_col >= h.col_start && rel_col < h.col_end {
+                    if matches!(h.action, HitAction::ToggleFold(_)) {
+                        self.pending_conv_fold_click = Some((col, line_idx, h.action.clone()));
+                        self.conv_selection = Some(ConvLineSelection::start(col, line_idx));
+                        self.bump_local_rev();
+                        return Vec::new();
+                    }
+                    let action = h.action.clone();
+                    return self.dispatch_hit_action(action);
+                }
+            }
+        }
+        self.selected_queue_id = None;
+        self.conv_selection = Some(ConvLineSelection::start(col, line_idx));
+        self.bump_local_rev();
+        Vec::new()
+    }
+
+    pub fn mouse_move_conv(&mut self, col: u16, line_idx: usize) {
+        if self.is_secret_input_active() {
+            return;
+        }
+        if let Some((start_col, start_line, _)) = &self.pending_conv_fold_click
+            && (col != *start_col || line_idx != *start_line)
+        {
+            self.pending_conv_fold_click = None;
+        }
+        if let Some(ref mut sel) = self.conv_selection
+            && sel.dragging
+        {
+            sel.update(col, line_idx);
+            self.bump_local_rev();
+        }
+    }
+
+    pub fn release_mouse_conv(&mut self, target: Option<(u16, usize)>) -> Vec<TuiAction> {
+        if self.is_secret_input_active() {
+            return Vec::new();
+        }
+        if let Some((start_col, start_line, action)) = self.pending_conv_fold_click.take()
+            && target == Some((start_col, start_line))
+        {
+            self.conv_selection = None;
+            return self.dispatch_hit_action(action);
+        }
+        if let Some((col, line_idx)) = target {
+            if let Some(ref mut sel) = self.conv_selection
+                && sel.dragging
+            {
+                sel.update(col, line_idx);
+                sel.finish();
+                if sel.is_empty() {
+                    self.conv_selection = None;
+                }
+                self.bump_local_rev();
+            }
+        } else if let Some(ref mut sel) = self.conv_selection {
+            sel.finish();
+            if sel.is_empty() {
+                self.conv_selection = None;
+            }
+            self.bump_local_rev();
+        }
+        Vec::new()
+    }
+
+    fn copy_conv_selection(&self, selection: ConvLineSelection) -> String {
+        if selection.is_empty() {
+            return String::new();
+        }
+        let ((start_line, _), (end_line, _)) = selection.ordered();
+        let mut out = String::new();
+        let mut previous: Option<(&str, usize, &str)> = None;
+        for line_idx in start_line..=end_line.min(self.cached_conv_lines.len().saturating_sub(1)) {
+            let Some(line) = self.cached_conv_lines.get(line_idx) else {
+                break;
+            };
+            let Some(copy) = &line.copy_slice else {
+                continue;
+            };
+            let mut x = usize::from(self.last_conv_rect.x) + copy.start_col;
+            let mut text = String::new();
+            for glyph in copy.text.graphemes(true) {
+                let next = x + glyph.width().max(1);
+                if (x..next).any(|col| selection.contains(col as u16, line_idx)) {
+                    text.push_str(glyph);
+                }
+                x = next;
+            }
+            if text.is_empty() && !copy.text.is_empty() {
+                continue;
+            }
+            let cleaned = strip_tui_chrome_prefixes(&text);
+            if let Some((block, prev_line, trailing_spaces)) = previous {
+                if copy.soft_continuation && block == line.block_id && prev_line + 1 == line_idx {
+                    out.push_str(trailing_spaces);
+                } else {
+                    out.push('\n');
+                }
+            }
+            out.push_str(&cleaned);
+            previous = Some((&line.block_id, line_idx, &copy.hidden_trailing_spaces));
+        }
+        out
+    }
+
     pub fn mouse_down(&mut self, col: u16, row: u16) -> Vec<TuiAction> {
         if self.is_secret_input_active() {
             return Vec::new();
         }
         self.pressed_popup_item = None;
         self.pending_fold_click = None;
+        self.pending_conv_fold_click = None;
+        self.conv_selection = None;
         self.focused_action = None;
         if self.popup.is_some() {
             if let Some(index) = self.popup_item_at(col, row)
@@ -1100,6 +1782,7 @@ impl TuiEngine {
 
     fn dispatch_hit_action(&mut self, action: HitAction) -> Vec<TuiAction> {
         self.selection = None;
+        self.conv_selection = None;
         self.bump_local_rev();
         match action {
             HitAction::CopyText(text) => vec![
@@ -1122,6 +1805,15 @@ impl TuiEngine {
                 runbook_id,
             } => {
                 vec![TuiAction::ExportRunbook {
+                    entry_id,
+                    runbook_id,
+                }]
+            }
+            HitAction::OpenRunbook {
+                entry_id,
+                runbook_id,
+            } => {
+                vec![TuiAction::OpenRunbook {
                     entry_id,
                     runbook_id,
                 }]
@@ -1228,10 +1920,34 @@ impl TuiEngine {
                 }
                 Vec::new()
             }
+            HitAction::TreeSelectRow(idx) => {
+                let outcome = self
+                    .tree_panel
+                    .as_mut()
+                    .map_or(TreeKeyOutcome::None, |p| p.select_row_click(idx));
+                self.apply_tree_outcome(outcome)
+            }
+            HitAction::TreeToggleFold(entry_id) => {
+                if let Some(panel) = self.tree_panel.as_mut() {
+                    panel.toggle_fold_by_id(&entry_id);
+                }
+                Vec::new()
+            }
+            HitAction::TreeSelectFilter(idx) => {
+                if let Some(panel) = self.tree_panel.as_mut() {
+                    panel.select_filter(TuiTreeFilter::from_index(idx));
+                }
+                Vec::new()
+            }
+            HitAction::TreeSelectModalOption(opt) => {
+                let outcome = self
+                    .tree_panel
+                    .as_mut()
+                    .map_or(TreeKeyOutcome::None, |p| p.select_modal_option_click(opt));
+                self.apply_tree_outcome(outcome)
+            }
             HitAction::ScrollToBottom => {
-                self.scroll_mode = TuiScrollMode::FollowBottom;
-                self.scroll_sub_row = 0.0;
-                self.scroll_top_line = self.conv_max_top();
+                self.scroll_to_bottom();
                 Vec::new()
             }
             HitAction::FocusEditor => {
@@ -1348,17 +2064,29 @@ impl TuiEngine {
                 return vec![TuiAction::UpdateFontSize(DEFAULT_TUI_FONT_SIZE)];
             }
             TuiKey::PageUp => {
-                let step = (self.last_conv_viewport_rows / 2).max(4) as isize;
-                self.scroll_lines(-step);
+                let step = (self.last_conv_viewport_rows / 2).max(4) as f64;
+                let next = self.scroll_visual_pos_rows() - step;
+                self.set_scroll_visual_pos_rows(next);
                 return Vec::new();
             }
             TuiKey::PageDown => {
-                let step = (self.last_conv_viewport_rows / 2).max(4) as isize;
-                self.scroll_lines(step);
+                let step = (self.last_conv_viewport_rows / 2).max(4) as f64;
+                let next = self.scroll_visual_pos_rows() + step;
+                self.set_scroll_visual_pos_rows(next);
                 return Vec::new();
             }
             TuiKey::CtrlC => {
                 if self.is_secret_input_active() {
+                    return Vec::new();
+                }
+                if let Some(csel) = self.conv_selection.take() {
+                    let copied = self.copy_conv_selection(csel);
+                    if !copied.is_empty() {
+                        return vec![
+                            TuiAction::CopyToClipboard(copied),
+                            TuiAction::ShowNotice("已复制选中文本。".to_owned()),
+                        ];
+                    }
                     return Vec::new();
                 }
                 if let Some(sel) = self.selection.take() {
@@ -1395,6 +2123,18 @@ impl TuiEngine {
             _ => {}
         }
 
+        // Active bottom-half `/tree` panel owns all keyboard input until dismissed
+        if self.tree_panel.is_some() {
+            if matches!(key, TuiKey::Escape) && self.cancel_ime() {
+                return Vec::new();
+            }
+            let outcome = self
+                .tree_panel
+                .as_mut()
+                .map_or(TreeKeyOutcome::None, |panel| panel.handle_key(key));
+            return self.apply_tree_outcome(outcome);
+        }
+
         // Priority Escape chain: 1. IME preedit -> 2. Popup -> 3. BitLocker password -> 4. Selection -> 5. Abort running
         if matches!(key, TuiKey::Escape) {
             if self.cancel_ime() {
@@ -1419,7 +2159,10 @@ impl TuiEngine {
             if self.selected_queue_id.take().is_some() {
                 return Vec::new();
             }
-            if self.selection.take().is_some() || self.focused_action.take().is_some() {
+            if self.selection.take().is_some()
+                || self.conv_selection.take().is_some()
+                || self.focused_action.take().is_some()
+            {
                 return Vec::new();
             }
             if active_session.is_some_and(|s| s.running)
@@ -1669,9 +2412,10 @@ impl TuiEngine {
         if !matches!(
             key,
             TuiKey::CtrlC | TuiKey::Escape | TuiKey::PageUp | TuiKey::PageDown
-        ) && self.selection.is_some()
+        ) && (self.selection.is_some() || self.conv_selection.is_some())
         {
             self.selection = None;
+            self.conv_selection = None;
         }
         let mut actions = Vec::new();
         let cursor_before = self.editor.cursor_byte();
@@ -1679,6 +2423,27 @@ impl TuiEngine {
             TuiKey::ShiftEnter => {
                 self.editor.insert_str("\n");
                 actions.push(TuiAction::DraftMutated);
+            }
+            TuiKey::ShiftTab => {
+                let draft_model = self
+                    .editor
+                    .draft_model()
+                    .map(|(p, m)| (p.to_owned(), m.to_owned()));
+                let supported =
+                    resolve_supported_thinking_levels(snapshot, active_sid, draft_model.as_ref());
+                if supported.len() <= 1 {
+                    return vec![TuiAction::ShowNotice(
+                        "当前模型不支持切换思考强度".to_owned(),
+                    )];
+                }
+                let current = self.last_active_thinking.as_str();
+                let next_idx = supported
+                    .iter()
+                    .position(|lv| lv == current)
+                    .map_or(0, |i| (i + 1) % supported.len());
+                let next_level = supported[next_idx].clone();
+                self.last_active_thinking = next_level.clone();
+                return vec![TuiAction::SetThinkingLevel(next_level)];
             }
             TuiKey::Enter | TuiKey::CtrlEnter => {
                 let steer = matches!(key, TuiKey::CtrlEnter);
@@ -2333,13 +3098,22 @@ impl TuiEngine {
                 ]
             }
             ParsedSlashCommand::Tree => {
-                if active_sid.is_none() {
+                let Some(sid) = active_sid else {
                     return vec![TuiAction::ShowError(
                         "当前没有可查看分支树的会话。".to_owned(),
                     )];
-                }
+                };
                 self.editor.clear();
-                vec![TuiAction::DraftMutated, TuiAction::NavigateTree]
+                self.popup = None;
+                self.last_popup_rect = None;
+                self.selected_queue_id = None;
+                self.tree_panel = Some(TuiTreePanel::new_loading(sid.to_owned()));
+                vec![
+                    TuiAction::DraftMutated,
+                    TuiAction::LoadSessionTree {
+                        session_id: sid.to_owned(),
+                    },
+                ]
             }
             ParsedSlashCommand::Export => {
                 if active_sid.is_none() {
@@ -2638,6 +3412,7 @@ impl TuiEngine {
             || self.popup.is_some()
         {
             self.selection = None;
+            self.conv_selection = None;
         }
         self.last_rendered_grid = (w, h);
         self.last_rendered_font_size = ctx.font_size;
@@ -2696,6 +3471,28 @@ impl TuiEngine {
             format!("{model_provider}/{model_id}")
         };
 
+        // Reconcile optimistic sent echo so the first message never flickers between
+        // synchronous draft clear, outbox accept, and SSE entry arrival.
+        if let Some(ref mut echo) = self.pending_sent_echo {
+            if echo.session_id.is_none()
+                && let Some(sid) = ctx.active_session_id
+            {
+                echo.session_id = Some(sid.to_owned());
+            }
+            let cur_user_count = count_session_user_messages(ctx.active_session);
+            let wrong_session = echo.session_id.is_some()
+                && ctx.active_session_id.is_some()
+                && echo.session_id.as_deref() != ctx.active_session_id;
+            let expired = echo.started_at.elapsed() > std::time::Duration::from_secs(12);
+            if cur_user_count > echo.base_user_count || wrong_session || expired {
+                self.pending_sent_echo = None;
+            }
+        }
+        let active_pending_echo = self.pending_sent_echo.as_ref().map(|e| PendingUserEcho {
+            text: e.text.clone(),
+            accepted: e.accepted,
+        });
+
         // 1. Rebuild wrapped conversation lines only when cache key changes or branding is animating
         let session_rev = ctx.active_session.map(|s| s.revision).unwrap_or(0);
         let compacting = ctx.active_session.is_some_and(|s| s.compacting);
@@ -2705,18 +3502,25 @@ impl TuiEngine {
                 OutboxItemState::CreatingSession { .. } | OutboxItemState::Sending
             )
         });
-        let has_messages = ctx.active_session.is_some_and(|s| {
-            !s.entries.is_empty()
-                || !s.messages.is_empty()
-                || s.streaming_assistant.is_some()
-                || !s.active_tools.is_empty()
-                || s.compacting
-        });
+        let has_messages = !ctx.outbox_items.is_empty()
+            || active_pending_echo.is_some()
+            || ctx.active_session.is_some_and(|s| {
+                !s.entries.is_empty()
+                    || !s.messages.is_empty()
+                    || s.streaming_assistant.is_some()
+                    || !s.active_tools.is_empty()
+                    || s.compacting
+            });
         let branding_anim =
             self.is_branding_animating(has_messages, ctx.animations_frozen || !ctx.focused);
         let is_running_anim = !ctx.animations_frozen
             && (compacting
                 || has_sending_outbox
+                || active_pending_echo.is_some()
+                || self
+                    .tree_panel
+                    .as_ref()
+                    .is_some_and(|p| p.loading || p.is_navigating())
                 || ctx
                     .active_session
                     .is_some_and(|s| s.running || !s.active_tools.is_empty()));
@@ -2734,6 +3538,8 @@ impl TuiEngine {
             session_rev,
             outbox_len: ctx.outbox_items.len(),
             outbox_fingerprint: outbox_fp,
+            pending_echo: active_pending_echo.clone(),
+            exported_runbook_rev: self.exported_runbook_rev,
             fold_rev: self.fold_rev,
             local_rev: self.local_rev,
             secret_len,
@@ -2766,6 +3572,8 @@ impl TuiEngine {
                     },
                     session: ctx.active_session,
                     outbox_items: ctx.outbox_items,
+                    pending_echo: active_pending_echo.as_ref(),
+                    exported_runbooks: &self.exported_runbooks,
                     expanded_folds: &self.expanded_folds,
                     collapsed_active_folds: &self.collapsed_active_folds,
                     local_notices: &self.local_notices,
@@ -2776,6 +3584,7 @@ impl TuiEngine {
                 Some(&mut self.block_layout_cache),
             );
             self.cached_conv_lines = build_out.lines;
+            self.rebuild_conv_line_offsets();
             self.pending_bitlocker = build_out.pending_bitlocker;
             self.cached_conv_key = Some(next_key);
         }
@@ -2819,15 +3628,28 @@ impl TuiEngine {
         let editor_box_h = badge_rows + editor_content_h + 1;
         let status_h = 2u16;
         let footer_gap_h = u16::from(h >= 12);
+        let tree_active = self.tree_panel.is_some();
         let queue_budget = h.saturating_sub(2 + editor_box_h + status_h + footer_gap_h);
-        let queue_header_rows = u16::from(queue_budget >= 2 && !visible_queue.items.is_empty());
-        let queue_item_rows = visible_queue
-            .items
-            .len()
-            .min(4)
-            .min(usize::from(queue_budget - queue_header_rows));
+        let queue_header_rows =
+            u16::from(!tree_active && queue_budget >= 2 && !visible_queue.items.is_empty());
+        let queue_item_rows = if tree_active {
+            0
+        } else {
+            visible_queue
+                .items
+                .len()
+                .min(4)
+                .min(usize::from(queue_budget - queue_header_rows))
+        };
         let queue_rows = queue_header_rows + queue_item_rows as u16;
-        let dock_h = queue_rows + editor_box_h;
+        let dock_h = if tree_active {
+            let max_tree = h.saturating_sub(footer_gap_h + status_h + 4).max(7);
+            (h / 2)
+                .clamp(9, max_tree)
+                .min(h.saturating_sub(status_h + 2).max(5))
+        } else {
+            queue_rows + editor_box_h
+        };
         if let Some(selected) = visible_queue
             .items
             .iter()
@@ -2845,11 +3667,13 @@ impl TuiEngine {
             .min(visible_queue.items.len().saturating_sub(queue_item_rows));
         let queue_view_start = self.queue_view_start;
 
-        let is_below_comp = matches!(
-            self.popup,
-            Some(TuiPopup::SlashCompletion { .. } | TuiPopup::FileCompletion { .. })
-        );
-        let comp_top_gap_h = u16::from(is_below_comp && h >= 16);
+        let is_below_comp = !tree_active
+            && matches!(
+                self.popup,
+                Some(TuiPopup::SlashCompletion { .. } | TuiPopup::FileCompletion { .. })
+            );
+        // Keep completion directly adjacent to composer border (GPUI adds a crisp 6px pixel gap)
+        let comp_top_gap_h = 0u16;
         let comp_h = if is_below_comp {
             let item_count = match self.popup.as_ref() {
                 Some(TuiPopup::SlashCompletion { items, .. }) => items.len(),
@@ -2887,6 +3711,7 @@ impl TuiEngine {
         let mut comp_rect_out = Rect::default();
         let mut popup_rect_out: Option<Rect> = None;
         let mut popup_input_out = None;
+        let mut tree_rect_out: Option<Rect> = None;
         let mut editor_scroll_out = 0;
 
         let total_conv_lines = self.cached_conv_lines.len();
@@ -2894,6 +3719,7 @@ impl TuiEngine {
         let cached_lines_ref = &self.cached_conv_lines;
         let editor_empty = self.editor.is_empty() && extra_image_paths.is_empty();
         let popup_ref = self.popup.as_ref();
+        let mut tree_panel_opt = self.tree_panel.take();
         let popup_preedit = self
             .popup_input
             .is_composing()
@@ -2993,6 +3819,7 @@ impl TuiEngine {
                     let screen_y = conv_rect.y + (rel_y as u16);
                     if let Some(meta) = new_row_meta.get_mut(screen_y as usize) {
                         meta.heading_level = cl.heading_level;
+                        meta.compact_spacer = cl.compact_spacer;
                         meta.quote_rail_col = cl.quote_rail_col;
                         meta.guide_rail_col = cl.guide_rail_col;
                         meta.bottom_rule = cl.bottom_rule;
@@ -3024,6 +3851,9 @@ impl TuiEngine {
                     let pill_x = conv_rect.x + conv_rect.width.saturating_sub(pill_w + 1);
                     let pill_y = conv_rect.bottom().saturating_sub(1);
                     let pill_rect = Rect::new(pill_x, pill_y, pill_w, 1);
+                    if let Some(meta) = new_row_meta.get_mut(pill_y as usize) {
+                        meta.compact_spacer = false;
+                    }
                     Clear.render(pill_rect, frame.buffer_mut());
                     frame.render_widget(
                         Paragraph::new(Line::from(Span::styled(
@@ -3039,282 +3869,322 @@ impl TuiEngine {
                 }
             }
 
-            // Attached queue rows inside unified composite dock (`erXCw`: `OggxH`/`OZFxc`/`a3oCUs`)
-            if queue_rect.height > 0 {
-                let mut q_lines = Vec::with_capacity(queue_rect.height as usize);
-                let inner_w = usize::from(queue_rect.width);
-                let mut row_cursor = queue_rect.y;
-                if queue_header_rows > 0 {
-                    let q_count = visible_queue.items.len();
-                    let left_hdr = format!("  排队 · {q_count}");
-                    let (right_hdr, right_color) = if selected_queue_ref.is_some() {
-                        (
-                            "Alt+Q 取回 · Alt+↑↓ 排序 · Ctrl+Enter 发送  ",
-                            palette.accent_ink,
-                        )
-                    } else {
-                        ("Ctrl+↑ 选中排队项  ", palette.text_muted)
-                    };
-                    let right_cut = truncate_to_width_ellipsis(
-                        right_hdr,
-                        inner_w.saturating_sub(left_hdr.width() + 2),
-                    );
-                    let pad = inner_w.saturating_sub(left_hdr.width() + right_cut.width());
-                    q_lines.push(Line::from(vec![
-                        Span::styled(
-                            left_hdr,
-                            Style::default()
-                                .fg(palette.text_secondary.to_ratatui())
-                                .bg(palette.bg_workspace.to_ratatui())
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(
-                            " ".repeat(pad),
-                            Style::default().bg(palette.bg_workspace.to_ratatui()),
-                        ),
-                        Span::styled(
-                            right_cut,
-                            Style::default()
-                                .fg(right_color.to_ratatui())
-                                .bg(palette.bg_workspace.to_ratatui()),
-                        ),
-                    ]));
-                    if let Some(meta) = new_row_meta.get_mut(row_cursor as usize) {
-                        meta.bottom_rule = Some((
-                            queue_rect.x,
-                            queue_rect.x + queue_rect.width,
-                            palette.border_subtle,
-                        ));
-                    }
-                    row_cursor += 1;
+            if let Some(ref mut tree_panel) = tree_panel_opt {
+                tree_rect_out = Some(dock_rect);
+                editor_rect_out = Rect::default();
+                editor_inner_out = Rect::default();
+                let mut tree_rails: Vec<(Rect, Rgb)> = Vec::new();
+                let tree_input = tree_panel.render(
+                    frame,
+                    dock_rect,
+                    popup_preedit.as_deref(),
+                    spinner_frame,
+                    palette,
+                    &mut new_hits,
+                    &mut tree_rails,
+                    &mut new_outer_boxes,
+                    &mut new_row_meta,
+                );
+                for (rail_rect, rail_color) in tree_rails {
+                    new_left_rails.push((rail_rect.x, rail_rect.y, rail_color));
                 }
-
-                let mut seq_num = visible_queue.items[..queue_view_start]
-                    .iter()
-                    .filter(|item| item.status == "pending" && item.delivery == "queue")
-                    .count();
-                for item in visible_queue
-                    .items
-                    .iter()
-                    .skip(queue_view_start)
-                    .take(queue_item_rows)
-                {
-                    let qy = row_cursor;
-                    row_cursor += 1;
-                    let is_sel = selected_queue_ref == Some(item.id.as_str());
-                    let is_failed = item.status == "failed";
-                    let is_steer = !is_failed && item.delivery == "steer";
-                    let row_bg = if is_sel {
-                        palette.bg_hover
-                    } else {
-                        palette.bg_workspace
-                    };
-                    if is_sel {
-                        new_left_rails.push((queue_rect.x, qy, palette.accent_ink));
+                if let Some((input_row, prefix_width)) = tree_input {
+                    popup_input_out = Some((input_row, prefix_width));
+                    cursor_pos = Position::new(
+                        input_row.x
+                            + (prefix_width + popup_caret_col)
+                                .min(usize::from(input_row.width.saturating_sub(1)))
+                                as u16,
+                        input_row.y,
+                    );
+                    cursor_visible = focused && cursor_blink;
+                    cursor_thin_bar = false;
+                    if cursor_visible {
+                        frame.set_cursor_position(cursor_pos);
                     }
-                    if let Some(meta) = new_row_meta.get_mut(qy as usize) {
-                        meta.bottom_rule = Some((
-                            queue_rect.x,
-                            queue_rect.x + queue_rect.width,
-                            palette.border_subtle,
-                        ));
-                    }
-
-                    let preview_raw = item.text.replace(['\r', '\n'], " ");
-                    let mut spans =
-                        vec![Span::styled("  ", Style::default().bg(row_bg.to_ratatui()))];
-                    let mut used_w = 2usize;
-
-                    if is_steer || is_failed {
-                        let tag = if is_failed {
-                            "[投递失败]"
+                }
+            } else {
+                // Attached queue rows inside unified composite dock (`erXCw`: `OggxH`/`OZFxc`/`a3oCUs`)
+                if queue_rect.height > 0 {
+                    let mut q_lines = Vec::with_capacity(queue_rect.height as usize);
+                    let inner_w = usize::from(queue_rect.width);
+                    let mut row_cursor = queue_rect.y;
+                    if queue_header_rows > 0 {
+                        let q_count = visible_queue.items.len();
+                        let left_hdr = format!("  排队 · {q_count}");
+                        let (right_hdr, right_color) = if selected_queue_ref.is_some() {
+                            (
+                                "Alt+Q 取回 · Alt+↑↓ 排序 · Ctrl+Enter 发送  ",
+                                palette.accent_ink,
+                            )
                         } else {
-                            "[steering]"
+                            ("Ctrl+↑ 选中排队项  ", palette.text_muted)
                         };
-                        used_w += tag.width() + 2;
-                        spans.push(Span::styled(
-                            tag,
-                            Style::default()
-                                .fg(palette.user_msg_fg.to_ratatui())
-                                .bg(row_bg.to_ratatui()),
-                        ));
-                        spans.push(Span::styled("  ", Style::default().bg(row_bg.to_ratatui())));
-                    } else {
-                        seq_num += 1;
-                        let seq_str = format!("{seq_num}. ");
-                        let seq_fg = if is_sel {
+                        let right_cut = truncate_to_width_ellipsis(
+                            right_hdr,
+                            inner_w.saturating_sub(left_hdr.width() + 2),
+                        );
+                        let pad = inner_w.saturating_sub(left_hdr.width() + right_cut.width());
+                        q_lines.push(Line::from(vec![
+                            Span::styled(
+                                left_hdr,
+                                Style::default()
+                                    .fg(palette.text_secondary.to_ratatui())
+                                    .bg(palette.bg_workspace.to_ratatui())
+                                    .add_modifier(Modifier::BOLD),
+                            ),
+                            Span::styled(
+                                " ".repeat(pad),
+                                Style::default().bg(palette.bg_workspace.to_ratatui()),
+                            ),
+                            Span::styled(
+                                right_cut,
+                                Style::default()
+                                    .fg(right_color.to_ratatui())
+                                    .bg(palette.bg_workspace.to_ratatui()),
+                            ),
+                        ]));
+                        if let Some(meta) = new_row_meta.get_mut(row_cursor as usize) {
+                            meta.bottom_rule = Some((
+                                queue_rect.x,
+                                queue_rect.x + queue_rect.width,
+                                palette.border_subtle,
+                            ));
+                        }
+                        row_cursor += 1;
+                    }
+
+                    let mut seq_num = visible_queue.items[..queue_view_start]
+                        .iter()
+                        .filter(|item| item.status == "pending" && item.delivery == "queue")
+                        .count();
+                    for item in visible_queue
+                        .items
+                        .iter()
+                        .skip(queue_view_start)
+                        .take(queue_item_rows)
+                    {
+                        let qy = row_cursor;
+                        row_cursor += 1;
+                        let is_sel = selected_queue_ref == Some(item.id.as_str());
+                        let is_failed = item.status == "failed";
+                        let is_steer = !is_failed && item.delivery == "steer";
+                        let row_bg = if is_sel {
+                            palette.bg_hover
+                        } else {
+                            palette.bg_workspace
+                        };
+                        if is_sel {
+                            new_left_rails.push((queue_rect.x, qy, palette.accent_ink));
+                        }
+                        if let Some(meta) = new_row_meta.get_mut(qy as usize) {
+                            meta.bottom_rule = Some((
+                                queue_rect.x,
+                                queue_rect.x + queue_rect.width,
+                                palette.border_subtle,
+                            ));
+                        }
+
+                        let preview_raw = item.text.replace(['\r', '\n'], " ");
+                        let mut spans =
+                            vec![Span::styled("  ", Style::default().bg(row_bg.to_ratatui()))];
+                        let mut used_w = 2usize;
+
+                        if is_steer || is_failed {
+                            let tag = if is_failed {
+                                "[投递失败]"
+                            } else {
+                                "[steering]"
+                            };
+                            used_w += tag.width() + 2;
+                            spans.push(Span::styled(
+                                tag,
+                                Style::default()
+                                    .fg(palette.user_msg_fg.to_ratatui())
+                                    .bg(row_bg.to_ratatui()),
+                            ));
+                            spans
+                                .push(Span::styled("  ", Style::default().bg(row_bg.to_ratatui())));
+                        } else {
+                            seq_num += 1;
+                            let seq_str = format!("{seq_num}. ");
+                            let seq_fg = if is_sel {
+                                palette.text_primary
+                            } else {
+                                palette.text_muted
+                            };
+                            let tag = "[queue]";
+                            let tag_fg = if is_sel {
+                                palette.user_msg_fg
+                            } else {
+                                palette.text_secondary
+                            };
+                            used_w += seq_str.width() + tag.width() + 2;
+                            spans.push(Span::styled(
+                                seq_str,
+                                Style::default()
+                                    .fg(seq_fg.to_ratatui())
+                                    .bg(row_bg.to_ratatui()),
+                            ));
+                            spans.push(Span::styled(
+                                tag,
+                                Style::default()
+                                    .fg(tag_fg.to_ratatui())
+                                    .bg(row_bg.to_ratatui()),
+                            ));
+                            spans
+                                .push(Span::styled("  ", Style::default().bg(row_bg.to_ratatui())));
+                        }
+
+                        let body_fg = if is_sel || is_steer {
                             palette.text_primary
-                        } else {
-                            palette.text_muted
-                        };
-                        let tag = "[queue]";
-                        let tag_fg = if is_sel {
-                            palette.user_msg_fg
                         } else {
                             palette.text_secondary
                         };
-                        used_w += seq_str.width() + tag.width() + 2;
+                        let body_budget = inner_w.saturating_sub(used_w + 2).max(4);
+                        let body_cut = truncate_to_width_ellipsis(&preview_raw, body_budget);
+                        used_w += body_cut.width();
+                        let pad = inner_w.saturating_sub(used_w);
                         spans.push(Span::styled(
-                            seq_str,
+                            body_cut,
                             Style::default()
-                                .fg(seq_fg.to_ratatui())
+                                .fg(body_fg.to_ratatui())
                                 .bg(row_bg.to_ratatui()),
                         ));
                         spans.push(Span::styled(
-                            tag,
-                            Style::default()
-                                .fg(tag_fg.to_ratatui())
-                                .bg(row_bg.to_ratatui()),
+                            " ".repeat(pad),
+                            Style::default().bg(row_bg.to_ratatui()),
                         ));
-                        spans.push(Span::styled("  ", Style::default().bg(row_bg.to_ratatui())));
+                        q_lines.push(Line::from(spans));
+                        if active_sid_ref.is_some() && qy < area.bottom() {
+                            new_hits.push(HitRegion::new(
+                                Rect::new(queue_rect.x, qy, queue_rect.width, 1),
+                                HitAction::SelectQueueItem(item.id.clone()),
+                            ));
+                        }
                     }
-
-                    let body_fg = if is_sel || is_steer {
-                        palette.text_primary
-                    } else {
-                        palette.text_secondary
-                    };
-                    let body_budget = inner_w.saturating_sub(used_w + 2).max(4);
-                    let body_cut = truncate_to_width_ellipsis(&preview_raw, body_budget);
-                    used_w += body_cut.width();
-                    let pad = inner_w.saturating_sub(used_w);
-                    spans.push(Span::styled(
-                        body_cut,
-                        Style::default()
-                            .fg(body_fg.to_ratatui())
-                            .bg(row_bg.to_ratatui()),
-                    ));
-                    spans.push(Span::styled(
-                        " ".repeat(pad),
-                        Style::default().bg(row_bg.to_ratatui()),
-                    ));
-                    q_lines.push(Line::from(spans));
-                    if active_sid_ref.is_some() && qy < area.bottom() {
-                        new_hits.push(HitRegion::new(
-                            Rect::new(queue_rect.x, qy, queue_rect.width, 1),
-                            HitAction::SelectQueueItem(item.id.clone()),
-                        ));
-                    }
+                    frame.render_widget(Paragraph::new(q_lines), queue_rect);
                 }
-                frame.render_widget(Paragraph::new(q_lines), queue_rect);
-            }
 
-            // Main composer surface (mutually elevated 1 tone when composer selected)
-            let composer_selected = selected_queue_ref.is_none() && focused && !secret_active;
-            let editor_bg = if composer_selected {
-                palette.bg_surface
-            } else {
-                palette.bg_workspace
-            };
-            frame.render_widget(
-                Block::default().style(Style::default().bg(editor_bg.to_ratatui())),
-                editor_rect,
-            );
-            if let Some(ref sk) = skill_badge
-                && editor_rect.width > 4
-            {
-                let badge_line = Line::from(vec![
-                    Span::styled("  ", Style::default().bg(editor_bg.to_ratatui())),
-                    Span::styled(
-                        format!("[{sk}]"),
-                        Style::default()
-                            .fg(palette.accent_ink.to_ratatui())
-                            .bg(editor_bg.to_ratatui()),
-                    ),
-                ]);
+                // Main composer surface (mutually elevated 1 tone when composer selected)
+                let composer_selected = selected_queue_ref.is_none() && focused && !secret_active;
+                let editor_bg = if composer_selected {
+                    palette.bg_surface
+                } else {
+                    palette.bg_workspace
+                };
                 frame.render_widget(
-                    Paragraph::new(vec![badge_line]),
-                    Rect::new(editor_rect.x, editor_rect.y, editor_rect.width, 1),
+                    Block::default().style(Style::default().bg(editor_bg.to_ratatui())),
+                    editor_rect,
                 );
-            }
-
-            let inner_ed = Rect::new(
-                editor_rect.x.saturating_add(2),
-                editor_rect.y.saturating_add(badge_rows),
-                editor_rect.width.saturating_sub(4),
-                editor_content_h.min(editor_rect.height.saturating_sub(badge_rows)),
-            );
-            let ed_scroll = caret_row.saturating_sub(inner_ed.height.saturating_sub(1) as usize);
-            editor_inner_out = inner_ed;
-            editor_scroll_out = ed_scroll;
-            let mut ed_lines = Vec::new();
-            if editor_empty {
-                let placeholder = if has_messages {
-                    "继续提问，或输入 / 调用命令、@ 引用文件…"
-                } else {
-                    "输入问题，或输入 / 调用命令、@ 引用文件…"
-                };
-                ed_lines.push(Line::from(Span::styled(
-                    truncate_to_width_ellipsis(placeholder, inner_ed.width as usize),
-                    Style::default()
-                        .fg(palette.text_muted.to_ratatui())
-                        .bg(editor_bg.to_ratatui()),
-                )));
-            } else {
-                let editor_line_bg = if self.editor.is_all_selected() {
-                    palette.bg_selection
-                } else {
-                    editor_bg
-                };
-                for (line_idx, wl) in wrapped_editor
-                    .iter()
-                    .skip(ed_scroll)
-                    .take(inner_ed.height as usize)
-                    .enumerate()
+                if let Some(ref sk) = skill_badge
+                    && editor_rect.width > 4
                 {
-                    if let Some((ps, pe)) = wl.preedit_cols {
-                        ed_lines.push(style_preedit_line(&wl.text, ps, pe, palette, editor_bg));
-                    } else {
-                        ed_lines.push(style_composer_line(
-                            &wl.text,
-                            ed_scroll + line_idx == 0,
-                            palette,
-                            editor_line_bg,
-                        ));
-                    }
+                    let badge_line = Line::from(vec![
+                        Span::styled("  ", Style::default().bg(editor_bg.to_ratatui())),
+                        Span::styled(
+                            format!("[{sk}]"),
+                            Style::default()
+                                .fg(palette.accent_ink.to_ratatui())
+                                .bg(editor_bg.to_ratatui()),
+                        ),
+                    ]);
+                    frame.render_widget(
+                        Paragraph::new(vec![badge_line]),
+                        Rect::new(editor_rect.x, editor_rect.y, editor_rect.width, 1),
+                    );
                 }
-                if !extra_image_paths.is_empty() && ed_lines.len() < inner_ed.height as usize {
-                    let joined = extra_image_paths.join(" ");
+
+                let inner_ed = Rect::new(
+                    editor_rect.x.saturating_add(2),
+                    editor_rect.y.saturating_add(badge_rows),
+                    editor_rect.width.saturating_sub(4),
+                    editor_content_h.min(editor_rect.height.saturating_sub(badge_rows)),
+                );
+                let ed_scroll =
+                    caret_row.saturating_sub(inner_ed.height.saturating_sub(1) as usize);
+                editor_inner_out = inner_ed;
+                editor_scroll_out = ed_scroll;
+                let mut ed_lines = Vec::new();
+                if editor_empty {
+                    let placeholder = if has_messages {
+                        "继续提问，或输入 / 调用命令、@ 引用文件…"
+                    } else {
+                        "输入问题，或输入 / 调用命令、@ 引用文件…"
+                    };
                     ed_lines.push(Line::from(Span::styled(
-                        truncate_to_width_ellipsis(&joined, inner_ed.width as usize),
+                        truncate_to_width_ellipsis(placeholder, inner_ed.width as usize),
                         Style::default()
-                            .fg(palette.text_secondary.to_ratatui())
+                            .fg(palette.text_muted.to_ratatui())
                             .bg(editor_bg.to_ratatui()),
                     )));
+                } else {
+                    let editor_line_bg = if self.editor.is_all_selected() {
+                        palette.bg_selection
+                    } else {
+                        editor_bg
+                    };
+                    for (line_idx, wl) in wrapped_editor
+                        .iter()
+                        .skip(ed_scroll)
+                        .take(inner_ed.height as usize)
+                        .enumerate()
+                    {
+                        if let Some((ps, pe)) = wl.preedit_cols {
+                            ed_lines.push(style_preedit_line(&wl.text, ps, pe, palette, editor_bg));
+                        } else {
+                            ed_lines.push(style_composer_line(
+                                &wl.text,
+                                ed_scroll + line_idx == 0,
+                                palette,
+                                editor_line_bg,
+                            ));
+                        }
+                    }
+                    if !extra_image_paths.is_empty() && ed_lines.len() < inner_ed.height as usize {
+                        let joined = extra_image_paths.join(" ");
+                        ed_lines.push(Line::from(Span::styled(
+                            truncate_to_width_ellipsis(&joined, inner_ed.width as usize),
+                            Style::default()
+                                .fg(palette.text_secondary.to_ratatui())
+                                .bg(editor_bg.to_ratatui()),
+                        )));
+                    }
                 }
-            }
-            frame.render_widget(Paragraph::new(ed_lines), inner_ed);
+                frame.render_widget(Paragraph::new(ed_lines), inner_ed);
 
-            // Unified 1px physical outer border around queue + composer dock (`0px` corners)
-            let dock_border = if focused && !secret_active {
-                palette.border_strong
-            } else {
-                palette.border_subtle
-            };
-            new_outer_boxes.push(OverlayBoxRect {
-                x: dock_rect.x,
-                y: dock_rect.y,
-                w: dock_rect.width,
-                h: dock_rect.height,
-                border_color: dock_border,
-                divider_y: None,
-                divider_color: None,
-            });
+                // Unified 1px physical outer border around queue + composer dock (`0px` corners)
+                let dock_border = if focused && !secret_active {
+                    palette.border_strong
+                } else {
+                    palette.border_subtle
+                };
+                new_outer_boxes.push(OverlayBoxRect {
+                    x: dock_rect.x,
+                    y: dock_rect.y,
+                    w: dock_rect.width,
+                    h: dock_rect.height,
+                    border_color: dock_border,
+                    divider_y: None,
+                    divider_color: None,
+                });
 
-            if !secret_active
-                && selected_queue_ref.is_none()
-                && inner_ed.width > 0
-                && inner_ed.height > 0
-            {
-                let cx = inner_ed.x + (caret_col as u16).min(inner_ed.width.saturating_sub(1));
-                let cy = inner_ed.y
-                    + (caret_row.saturating_sub(ed_scroll) as u16)
-                        .min(inner_ed.height.saturating_sub(1));
-                cursor_pos = Position::new(cx, cy);
-                cursor_visible = focused && cursor_blink && (popup_ref.is_none() || is_below_comp);
-                cursor_thin_bar = editor_empty;
-                if cursor_visible {
-                    frame.set_cursor_position(cursor_pos);
+                if !secret_active
+                    && selected_queue_ref.is_none()
+                    && inner_ed.width > 0
+                    && inner_ed.height > 0
+                {
+                    let cx = inner_ed.x + (caret_col as u16).min(inner_ed.width.saturating_sub(1));
+                    let cy = inner_ed.y
+                        + (caret_row.saturating_sub(ed_scroll) as u16)
+                            .min(inner_ed.height.saturating_sub(1));
+                    cursor_pos = Position::new(cx, cy);
+                    cursor_visible =
+                        focused && cursor_blink && (popup_ref.is_none() || is_below_comp);
+                    cursor_thin_bar = editor_empty;
+                    if cursor_visible {
+                        frame.set_cursor_position(cursor_pos);
+                    }
                 }
             }
 
@@ -3397,12 +4267,118 @@ impl TuiEngine {
         });
 
         let Ok(frame) = completed;
+        self.tree_panel = tree_panel_opt;
         self.logical_frame.clone_from(frame.buffer);
         extend_wide_cell_backgrounds(&mut self.logical_frame, palette.bg_selection.to_ratatui());
         let max_top_after = self.cached_conv_lines.len().saturating_sub(conv_view_rows);
         if computed_top >= max_top_after || matches!(self.scroll_mode, TuiScrollMode::FollowBottom)
         {
             self.scroll_sub_row = 0.0;
+        }
+        // Build continuous visual-unit conversation rows covering the entire `conv_rect`
+        // from top to bottom (with compact half-height spacers and zero overlay badges baked in).
+        let total_units = self.conv_total_units();
+        let viewport_units = conv_view_rows * 2;
+        let max_top_units = total_units.saturating_sub(viewport_units);
+        let max_top_units_f = max_top_units as f64;
+        let vis_top_units_f =
+            if matches!(self.scroll_mode, TuiScrollMode::FollowBottom) || max_top_units == 0 {
+                max_top_units_f
+            } else if !conv_rebuilt && self.scroll_visual_explicit {
+                self.scroll_visual_units.clamp(0.0, max_top_units_f)
+            } else {
+                let line_start = self
+                    .conv_line_offsets
+                    .get(computed_top)
+                    .copied()
+                    .unwrap_or(0) as f64;
+                let line_u = if self
+                    .cached_conv_lines
+                    .get(computed_top)
+                    .is_some_and(|l| l.compact_spacer)
+                {
+                    1.0
+                } else {
+                    2.0
+                };
+                (line_start + f64::from(self.scroll_sub_row) * line_u).clamp(0.0, max_top_units_f)
+            };
+        self.scroll_visual_units = vis_top_units_f;
+
+        if matches!(self.scroll_mode, TuiScrollMode::Pinned(_))
+            && vis_top_units_f + 0.05 < max_top_units_f
+            && conv_rect_out.height >= 2
+            && conv_rect_out.width >= 20
+        {
+            let vis_bottom_limit = vis_top_units_f + viewport_units as f64 - 0.05;
+            let first_below = self
+                .conv_line_offsets
+                .partition_point(|&off| (off as f64) < vis_bottom_limit)
+                .min(total_conv_lines);
+            let below_lines = total_conv_lines.saturating_sub(first_below).max(1);
+            self.scroll_to_bottom_badge = Some(ScrollToBottomBadge { below_lines });
+        } else {
+            self.scroll_to_bottom_badge = None;
+        }
+
+        self.conv_visible_rows.clear();
+        if !self.cached_conv_lines.is_empty() && conv_rect_out.width > 0 {
+            let start_unit = vis_top_units_f.floor() as usize;
+            let vis_start = self.line_index_at_unit(start_unit);
+            let end_unit_limit = vis_top_units_f + viewport_units as f64 + 0.05;
+            let row_area = Rect::new(0, 0, conv_rect_out.width, 1);
+            let sel_bg = palette.bg_selection.to_ratatui();
+            let mut idx = vis_start;
+            while idx < total_conv_lines {
+                let line_start_u = self.conv_line_offsets.get(idx).copied().unwrap_or(0) as f64;
+                if line_start_u >= end_unit_limit {
+                    break;
+                }
+                let cl = &self.cached_conv_lines[idx];
+                let mut rbuf = Buffer::empty(row_area);
+                Block::default()
+                    .style(Style::default().bg(palette.bg_workspace.to_ratatui()))
+                    .render(row_area, &mut rbuf);
+                Paragraph::new(vec![cl.line_for_spinner(spinner_frame, width_usize)])
+                    .render(row_area, &mut rbuf);
+                if let Some(ref focused_act) = self.focused_action {
+                    for h in &cl.hits {
+                        if &h.action == focused_act {
+                            let x0 = h.col_start.min(row_area.width);
+                            let x1 = h.col_end.min(row_area.width);
+                            for x in x0..x1 {
+                                rbuf[(x, 0)].set_bg(sel_bg);
+                            }
+                        }
+                    }
+                }
+                if let Some(csel) = self.conv_selection
+                    && !csel.is_empty()
+                {
+                    for x in 0..row_area.width {
+                        if csel.contains(conv_rect_out.x.saturating_add(x), idx) {
+                            rbuf[(x, 0)].set_bg(sel_bg);
+                        }
+                    }
+                }
+                extend_wide_cell_backgrounds(&mut rbuf, sel_bg);
+                self.conv_visible_rows.push(ConvVisibleRow {
+                    line_idx: idx,
+                    y_units_rel: (line_start_u - vis_top_units_f) as f32,
+                    height_units: if cl.compact_spacer { 1 } else { 2 },
+                    meta: RowRenderMeta {
+                        heading_level: cl.heading_level,
+                        compact_text: false,
+                        compact_spacer: cl.compact_spacer,
+                        quote_rail_col: cl.quote_rail_col,
+                        guide_rail_col: cl.guide_rail_col,
+                        bottom_rule: cl.bottom_rule,
+                        branding_art: cl.branding_art,
+                    },
+                    buffer: rbuf,
+                });
+                idx += 1;
+            }
         }
         // Render 1 extra spillover row below `conv_rect` when sub-row pixel scrolling is active
         let overflow_idx = computed_top + conv_view_rows;
@@ -3420,6 +4396,8 @@ impl TuiEngine {
             self.conv_overflow_buf = obuf;
             self.conv_overflow_meta = RowRenderMeta {
                 heading_level: cl.heading_level,
+                compact_text: false,
+                compact_spacer: cl.compact_spacer,
                 quote_rail_col: cl.quote_rail_col,
                 guide_rail_col: cl.guide_rail_col,
                 bottom_rule: cl.bottom_rule,
@@ -3437,6 +4415,7 @@ impl TuiEngine {
         self.last_completion_rect = comp_rect_out;
         self.last_popup_rect = popup_rect_out;
         self.last_popup_input = popup_input_out;
+        self.last_tree_rect = tree_rect_out;
         self.last_editor_scroll = editor_scroll_out;
         self.last_editor_wrap_width = inner_editor_w;
         self.hit_regions = new_hits;
@@ -4007,19 +4986,52 @@ fn render_popup_overlay(
                 .take(max_rows)
                 .enumerate()
             {
-                let st = if idx == *selected { sel_st } else { normal_st };
-                let is_active = lv == active_thinking;
-                let row_text = if is_active {
-                    format!(" ● {lv}  [当前]")
+                let is_sel = idx == *selected;
+                let bg = if is_sel {
+                    palette.bg_selection
                 } else {
-                    format!("   {lv}")
+                    palette.bg_surface
                 };
-                let cut = truncate_to_width_ellipsis(&row_text, inner_w);
-                let pad = inner_w.saturating_sub(cut.width());
-                lines.push(Line::from(Span::styled(
-                    format!("{cut}{}", " ".repeat(pad)),
-                    st,
-                )));
+                let is_active = lv == active_thinking;
+                let prefix = if is_active { " ● " } else { "   " };
+                let suffix = if is_active { "  [当前]" } else { "" };
+                let lv_color = palette.thinking_level_color(lv);
+                let used = prefix.width() + lv.width() + suffix.width();
+                let pad = inner_w.saturating_sub(used);
+                let mut lv_st = Style::default()
+                    .fg(lv_color.to_ratatui())
+                    .bg(bg.to_ratatui());
+                if is_sel || is_active {
+                    lv_st = lv_st.add_modifier(Modifier::BOLD);
+                }
+                let mut row_spans = vec![
+                    Span::styled(
+                        prefix,
+                        Style::default()
+                            .fg(if is_active {
+                                lv_color.to_ratatui()
+                            } else {
+                                palette.text_muted.to_ratatui()
+                            })
+                            .bg(bg.to_ratatui()),
+                    ),
+                    Span::styled(lv.clone(), lv_st),
+                ];
+                if !suffix.is_empty() {
+                    row_spans.push(Span::styled(
+                        suffix,
+                        Style::default()
+                            .fg(palette.text_secondary.to_ratatui())
+                            .bg(bg.to_ratatui()),
+                    ));
+                }
+                if pad > 0 {
+                    row_spans.push(Span::styled(
+                        " ".repeat(pad),
+                        Style::default().bg(bg.to_ratatui()),
+                    ));
+                }
+                lines.push(Line::from(row_spans));
                 hits.push(HitRegion::new(
                     Rect::new(inner.x, inner.y + rel as u16, inner.width, 1),
                     HitAction::SelectPopupItem(idx),
@@ -4166,6 +5178,73 @@ fn style_preedit_line(
     ])
 }
 
+pub fn default_thinking_level_for_levels(levels: &[String]) -> String {
+    if levels.is_empty() {
+        return "off".to_owned();
+    }
+    if levels.iter().any(|l| l == "high") {
+        return "high".to_owned();
+    }
+    let high_idx = ALL_THINKING_LEVELS
+        .iter()
+        .position(|&l| l == "high")
+        .unwrap_or(4);
+    for &cand in ALL_THINKING_LEVELS[..=high_idx].iter().rev() {
+        if levels.iter().any(|l| l == cand) {
+            return cand.to_owned();
+        }
+    }
+    levels[0].clone()
+}
+
+fn resolve_supported_thinking_levels(
+    snapshot: &ClientSnapshot,
+    active_sid: Option<&str>,
+    draft_model: Option<&(String, String)>,
+) -> Vec<String> {
+    snapshot
+        .models
+        .as_ref()
+        .map(|m| {
+            let target_model = if active_sid.is_none() {
+                if let Some((prov, mid)) = draft_model {
+                    m.models
+                        .iter()
+                        .chain(&m.catalog)
+                        .find(|model| &model.provider == prov && &model.id == mid)
+                        .or(m.default_model.as_ref())
+                        .or(m.selected.as_ref())
+                } else {
+                    m.default_model.as_ref().or(m.selected.as_ref())
+                }
+            } else {
+                m.selected.as_ref().or(m.default_model.as_ref())
+            };
+            if let Some(model) = target_model {
+                if !model.thinking_levels.is_empty() {
+                    return model.thinking_levels.clone();
+                }
+                if !model.reasoning {
+                    return vec!["off".to_owned()];
+                }
+            }
+            if !m.thinking_levels.is_empty() {
+                m.thinking_levels.clone()
+            } else {
+                ALL_THINKING_LEVELS
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect()
+            }
+        })
+        .unwrap_or_else(|| {
+            ALL_THINKING_LEVELS
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect()
+        })
+}
+
 fn resolve_active_model_labels(ctx: &TuiRenderContext<'_>) -> (String, String, String) {
     if let Some(ref m_id) = ctx.draft.selected_model_id {
         let prov = ctx.draft.selected_provider.clone().unwrap_or_default();
@@ -4173,7 +5252,25 @@ fn resolve_active_model_labels(ctx: &TuiRenderContext<'_>) -> (String, String, S
             .draft
             .selected_thinking_level
             .clone()
-            .unwrap_or_else(|| "medium".to_owned());
+            .unwrap_or_else(|| {
+                let levels = ctx
+                    .snapshot
+                    .models
+                    .as_ref()
+                    .and_then(|ms| {
+                        ms.models
+                            .iter()
+                            .chain(&ms.catalog)
+                            .find(|m| m.provider == prov && &m.id == m_id)
+                            .map(|m| m.thinking_levels.as_slice())
+                    })
+                    .unwrap_or(&[]);
+                if levels.is_empty() {
+                    "high".to_owned()
+                } else {
+                    default_thinking_level_for_levels(levels)
+                }
+            });
         return (prov, m_id.clone(), think);
     }
     if let Some(ref ms) = ctx.snapshot.models {
@@ -4188,7 +5285,15 @@ fn resolve_active_model_labels(ctx: &TuiRenderContext<'_>) -> (String, String, S
                 .selected_thinking_level
                 .clone()
                 .or_else(|| sel.thinking_level.clone())
-                .unwrap_or_else(|| "off".to_owned());
+                .unwrap_or_else(|| {
+                    if !sel.thinking_levels.is_empty() {
+                        default_thinking_level_for_levels(&sel.thinking_levels)
+                    } else if sel.reasoning {
+                        "high".to_owned()
+                    } else {
+                        "off".to_owned()
+                    }
+                });
             return (sel.provider.clone(), sel.id.clone(), think);
         }
     }
@@ -4344,6 +5449,28 @@ fn fingerprint_outbox(items: &[OutboxItem]) -> u64 {
         h = h.wrapping_mul(1099511628211);
     }
     h
+}
+
+fn count_session_user_messages(session: Option<&SessionViewSnapshot>) -> usize {
+    let Some(s) = session else {
+        return 0;
+    };
+    if !s.entries.is_empty() {
+        s.entries
+            .iter()
+            .filter(|e| {
+                e.get("message")
+                    .and_then(|m| m.get("role"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("user")
+            })
+            .count()
+    } else {
+        s.messages
+            .iter()
+            .filter(|m| m.get("role").and_then(serde_json::Value::as_str) == Some("user"))
+            .count()
+    }
 }
 
 fn rect_contains(r: Rect, col: u16, row: u16) -> bool {

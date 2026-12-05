@@ -15,11 +15,11 @@ pub const BRANDING_FREEZE_AT_SECS: f32 = 21.0;
 const LOOP_SECS: f32 = 12.0;
 
 const SWEEP_MARGIN: usize = 3;
-const SWEEP_PATCH: f32 = 18.0;
-const SWEEP_SPEED: f32 = 96.0;
-const SWEEP_DELAY: f32 = 0.08;
+const SWEEP_PATCH: f32 = 38.0;
+const SWEEP_SPEED: f32 = 24.0;
+const SWEEP_DELAY: f32 = 0.2;
 const SWEEP_SLANT: f32 = 0.55;
-const SWEEP_CUT: f32 = 18.0;
+const SWEEP_CUT: f32 = 38.0;
 
 const MIN_LEFT_WIDTH: usize = 28;
 const MIN_TIPS_WIDTH: usize = 16;
@@ -818,12 +818,14 @@ pub fn render_branding_header(
             (Vec::new(), 0, false)
         };
 
-    let fade_dur = 0.45_f32;
-    let fade_stagger = 0.05_f32;
+    let fade_dur = 1.8_f32;
+    let fade_stagger = 0.1_f32;
+    let fade_guard = 6.0_f32;
     let fade_start = if is_shadow_mode {
-        SWEEP_DELAY + (SWEEP_PATCH + padded_art_w as f32) / SWEEP_SPEED
+        SWEEP_DELAY
+            + (SWEEP_PATCH + SWEEP_CUT + padded_art_w as f32 + 2.0 + fade_guard) / SWEEP_SPEED
     } else {
-        0.25
+        0.6
     };
     let row_alpha = |delay: f32| -> f32 {
         match animated_time {
@@ -840,7 +842,6 @@ pub fn render_branding_header(
     let model_a = row_alpha(0.15);
     let cwd_a = row_alpha(0.3);
 
-    let model_line = format!("{} · {}", input.model_label, input.thinking_label);
     let mut left_lines: Vec<Vec<StyledRun>> = Vec::new();
     if is_shadow_mode {
         left_lines.push(starfield_runs(left_width, 101, star_a, palette));
@@ -865,14 +866,44 @@ pub fn render_branding_header(
         tagline_a,
         palette,
     ));
-    left_lines.push(center_runs(
-        &model_line,
-        left_width,
-        palette.text_secondary,
-        false,
-        model_a,
-        palette,
-    ));
+    let model_prefix = format!("{} · ", input.model_label);
+    let full_model_w = model_prefix.width() + input.thinking_label.width();
+    let model_runs = if model_a <= 0.0 {
+        vec![StyledRun::plain(" ".repeat(full_model_w.min(left_width)))]
+    } else if full_model_w >= left_width {
+        let trunc = truncate_to_width_ellipsis(
+            &format!("{}{}", model_prefix, input.thinking_label),
+            left_width,
+        );
+        let c = if model_a >= 1.0 {
+            palette.text_secondary
+        } else {
+            palette.over_bg(palette.text_secondary, model_a)
+        };
+        vec![StyledRun::colored(trunc, c, false)]
+    } else {
+        let pad = (left_width - full_model_w) / 2;
+        let base_c = if model_a >= 1.0 {
+            palette.text_secondary
+        } else {
+            palette.over_bg(palette.text_secondary, model_a)
+        };
+        let think_base = palette.thinking_level_color(input.thinking_label);
+        let think_c = if model_a >= 1.0 {
+            think_base
+        } else {
+            palette.over_bg(think_base, model_a)
+        };
+        vec![
+            StyledRun::colored(
+                format!("{}{}", " ".repeat(pad), model_prefix),
+                base_c,
+                false,
+            ),
+            StyledRun::colored(input.thinking_label, think_c, true),
+        ]
+    };
+    left_lines.push(model_runs);
     left_lines.push(center_runs(
         input.cwd,
         left_width,

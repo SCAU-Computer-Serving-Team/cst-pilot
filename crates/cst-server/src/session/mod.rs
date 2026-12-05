@@ -882,10 +882,14 @@ impl SessionPool {
         model: Model,
     ) -> Result<(), SessionPoolError> {
         let slot = self.open_saved(session_id).await?;
+        let target_thinking = pi_ai::clamp_thinking_level(&model, ModelThinkingLevel::High);
         slot.session()
             .set_model(model)
             .await
             .map_err(SessionPoolError::InvalidInput)?;
+        if slot.session().thinking_level() != target_thinking {
+            let _ = slot.session().set_thinking_level(target_thinking);
+        }
         self.sync_unflushed_metadata(&slot)?;
         self.global_events.publish(
             "state",

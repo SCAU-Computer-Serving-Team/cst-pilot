@@ -13,10 +13,10 @@ use cst_client::{
     ClientError, ClientHandle, DraftKey, OutboxItemState, SendMode, ThemeModeDto,
     TuiSettingsPatchDto,
 };
-use cst_tui::{ResolvedTuiTheme, TuiAction, TuiKey};
+use cst_tui::{ResolvedTuiTheme, TreeModalState, TuiAction, TuiKey};
 use gpui::{
     ClipboardEntry, ClipboardItem, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ScrollDelta, ScrollEvent, WindowAppearance,
+    MouseUpEvent, ScrollDelta, ScrollEvent, StatefulInteractiveElement, WindowAppearance,
 };
 use gpui_kit::{
     App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -298,27 +298,40 @@ impl TuiView {
         let active_session = sid
             .as_deref()
             .and_then(|sid| snapshot.loaded_sessions.get(sid));
-        let has_sending_outbox = self.client.with_outbox(|ob| {
+        let (has_outbox_items, has_sending_outbox) = self.client.with_outbox(|ob| {
             let items = if let Some(ref sid) = sid {
                 ob.session_items(sid)
             } else {
                 ob.home_item().map(std::slice::from_ref).unwrap_or(&[])
             };
-            items.iter().any(|item| {
+            let any_sending = items.iter().any(|item| {
                 matches!(
                     item.state,
                     OutboxItemState::CreatingSession { .. } | OutboxItemState::Sending
                 )
-            })
+            });
+            (!items.is_empty(), any_sending)
         });
-        let has_messages = active_session.is_some_and(|s| {
-            !s.entries.is_empty()
-                || !s.messages.is_empty()
-                || s.streaming_assistant.is_some()
-                || !s.active_tools.is_empty()
-                || s.compacting
-        });
+        let has_optimistic = self.cache.borrow().engine.has_pending_optimistic_send();
+        let has_messages = has_outbox_items
+            || has_optimistic
+            || active_session.is_some_and(|s| {
+                !s.entries.is_empty()
+                    || !s.messages.is_empty()
+                    || s.streaming_assistant.is_some()
+                    || !s.active_tools.is_empty()
+                    || s.compacting
+            });
+        let tree_spinning = self
+            .cache
+            .borrow()
+            .engine
+            .tree_panel
+            .as_ref()
+            .is_some_and(|p| p.loading || p.is_navigating());
         let is_running = has_sending_outbox
+            || has_optimistic
+            || tree_spinning
             || active_session
                 .is_some_and(|s| s.running || s.compacting || !s.active_tools.is_empty());
         let schedule_brand = self
@@ -401,6 +414,9 @@ impl TuiView {
         if tui_key == TuiKey::Tab && !self.cache.borrow().engine.wants_tab() {
             return;
         }
+        if tui_key == TuiKey::ShiftTab && !self.cache.borrow().engine.wants_shift_tab() {
+            return;
+        }
         self.dispatch_key(tui_key, window, cx);
         cx.stop_propagation();
     }
@@ -424,7 +440,12 @@ impl TuiView {
         self.notify_text_services(true, window, cx);
     }
 
-    pub fn dispatch_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn dispatch_tab(
+        &mut self,
+        reverse: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.prepare_input() {
             return false;
         }
@@ -432,12 +453,21 @@ impl TuiView {
         if cache.engine.ime_input().is_composing() {
             return true;
         }
-        if !cache.engine.wants_tab() {
-            return false;
+        if reverse {
+            if !cache.engine.wants_shift_tab() {
+                return false;
+            }
+            drop(cache);
+            self.dispatch_key(TuiKey::ShiftTab, window, cx);
+            true
+        } else {
+            if !cache.engine.wants_tab() {
+                return false;
+            }
+            drop(cache);
+            self.dispatch_key(TuiKey::Tab, window, cx);
+            true
         }
-        drop(cache);
-        self.dispatch_key(TuiKey::Tab, window, cx);
-        true
     }
 
     fn dispatch_key(&mut self, tui_key: TuiKey, window: &mut Window, cx: &mut Context<Self>) {
@@ -517,7 +547,12 @@ impl TuiView {
         let actions = {
             let mut cache = self.cache.borrow_mut();
             cache.smooth_scroll.cancel();
-            if let Some((col, row)) = cache.point_to_cell(event.position) {
+            if cache.hit_scroll_badge(event.position) {
+                cache.engine.scroll_to_bottom();
+                Vec::new()
+            } else if let Some((col, line_idx)) = cache.point_to_conv_line(event.position) {
+                cache.engine.mouse_down_conv(col, line_idx)
+            } else if let Some((col, row)) = cache.point_to_cell(event.position) {
                 cache.engine.mouse_down(col, row)
             } else {
                 Vec::new()
@@ -539,7 +574,12 @@ impl TuiView {
             return;
         }
         let mut cache = self.cache.borrow_mut();
-        if cache.engine.selection.as_ref().is_some_and(|s| s.dragging)
+        if cache.engine.is_conv_selection_dragging()
+            && let Some((col, line_idx)) = cache.point_to_conv_line_clamped(event.position)
+        {
+            cache.engine.mouse_move_conv(col, line_idx);
+            cx.notify();
+        } else if cache.engine.selection.as_ref().is_some_and(|s| s.dragging)
             && let Some((col, row)) = cache.point_to_cell(event.position)
         {
             cache.engine.mouse_move(col, row);
@@ -558,8 +598,13 @@ impl TuiView {
         }
         let actions = {
             let mut cache = self.cache.borrow_mut();
-            let cell = cache.point_to_cell(event.position);
-            cache.engine.release_mouse(cell)
+            if cache.engine.has_pending_conv_pointer() {
+                let target = cache.point_to_conv_line(event.position);
+                cache.engine.release_mouse_conv(target)
+            } else {
+                let cell = cache.point_to_cell(event.position);
+                cache.engine.release_mouse(cell)
+            }
         };
         self.execute_actions(actions, window, cx);
         let target_changed = self.cache.borrow_mut().engine.sync_ime_target();
@@ -588,8 +633,15 @@ impl TuiView {
             .unwrap_or(24.0)
             .max(1.0);
 
-        // Route wheel scrolling to open popups so it never leaks into the conversation behind them.
-        if cache.engine.popup.is_some() {
+        // Route wheel scrolling to open popups or the bottom-half `/tree` panel when hovered.
+        let hovered_tree = cache.engine.tree_rect().is_some_and(|rect| {
+            cache
+                .point_to_cell(event.position)
+                .is_some_and(|(col, row)| {
+                    col >= rect.x && col < rect.right() && row >= rect.y && row < rect.bottom()
+                })
+        });
+        if cache.engine.popup.is_some() || hovered_tree {
             cache.smooth_scroll.cancel();
             let raw_steps = match event.delta {
                 ScrollDelta::Lines(pt) => -pt.y / 3.0,
@@ -599,7 +651,11 @@ impl TuiView {
             let steps = cache.smooth_scroll.popup_accum.trunc() as isize;
             cache.smooth_scroll.popup_accum -= steps as f32;
             if steps != 0 {
-                cache.engine.scroll_popup(steps);
+                if hovered_tree {
+                    cache.engine.scroll_tree(steps);
+                } else {
+                    cache.engine.scroll_popup(steps);
+                }
             }
             cx.stop_propagation();
             cx.notify();
@@ -608,13 +664,13 @@ impl TuiView {
         cache.smooth_scroll.popup_accum = 0.0;
 
         match event.delta {
-            // Precision touchpad / pixel scroll: 1:1 sub-row tracking with zero deadzone or rounding loss.
+            // Precision touchpad / pixel scroll: 1:1 sub-row tracking in visual row units.
             ScrollDelta::Pixels(pt) => {
                 cache.smooth_scroll.cancel();
                 let delta_rows = (-f32::from(pt.y) / ch) as f64;
                 if delta_rows.abs() > 1e-6 {
-                    let next = cache.engine.scroll_pos_rows() + delta_rows;
-                    cache.engine.set_scroll_pos_rows(next);
+                    let next = cache.engine.scroll_visual_pos_rows() + delta_rows;
+                    cache.engine.set_scroll_visual_pos_rows(next);
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -627,37 +683,20 @@ impl TuiView {
                 }
                 if frozen {
                     cache.smooth_scroll.cancel();
-                    let next = cache.engine.scroll_pos_rows() + delta_rows;
-                    cache.engine.set_scroll_pos_rows(next);
+                    let next = cache.engine.scroll_visual_pos_rows() + delta_rows;
+                    cache.engine.set_scroll_visual_pos_rows(next);
                 } else {
-                    let max_f = cache.engine.conv_max_top() as f64;
-                    let cur = if cache.smooth_scroll.active {
-                        cache.smooth_scroll.current_rows.clamp(0.0, max_f)
-                    } else {
-                        cache.engine.scroll_pos_rows()
-                    };
-                    let base_target = if cache.smooth_scroll.active {
-                        cache.smooth_scroll.target_rows.clamp(0.0, max_f)
-                    } else {
-                        cur
-                    };
-                    let target = (base_target + delta_rows).clamp(0.0, max_f);
-                    // Immediate crisp first step on frame 0 so wheel input feels zero-latency
-                    let alpha0 = 1.0 - (-0.012_f64 / 0.045).exp();
-                    let next = cur + (target - cur) * alpha0;
-                    let eps = (0.35 / f64::from(ch)).max(0.008);
-                    if (target - next).abs() <= eps {
-                        cache.smooth_scroll.active = false;
-                        cache.smooth_scroll.current_rows = target;
-                        cache.smooth_scroll.target_rows = target;
-                        cache.engine.set_scroll_pos_rows(target);
-                    } else {
-                        cache.smooth_scroll.active = true;
-                        cache.smooth_scroll.current_rows = next;
-                        cache.smooth_scroll.target_rows = target;
-                        cache.smooth_scroll.last_tick = std::time::Instant::now();
-                        cache.engine.set_scroll_pos_rows(next);
-                    }
+                    let cur_visual = cache.engine.scroll_visual_pos_rows();
+                    let max_visual = cache.engine.conv_max_visual_top_rows();
+                    let viewport_rows = cache.engine.conv_viewport_rows();
+                    let next = cache.smooth_scroll.on_wheel_lines(
+                        delta_rows,
+                        cur_visual,
+                        max_visual,
+                        viewport_rows,
+                        ch,
+                    );
+                    cache.engine.set_scroll_visual_pos_rows(next);
                 }
                 cx.stop_propagation();
                 cx.notify();
@@ -1065,6 +1104,65 @@ impl TuiView {
                         };
                     });
                     let from_home = active_sid.is_none();
+                    let echo_text = if !draft.text.trim().is_empty() {
+                        draft.text.clone()
+                    } else if !draft.images.is_empty() {
+                        draft
+                            .images
+                            .iter()
+                            .map(|img| img.file_name().unwrap_or("[图片]").to_owned())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    } else {
+                        draft
+                            .tokens
+                            .first()
+                            .map(|t| match t {
+                                cst_client::InlineToken::Command { raw, .. } => raw.clone(),
+                                cst_client::InlineToken::FileRef { display_name, .. } => {
+                                    display_name.clone()
+                                }
+                            })
+                            .unwrap_or_default()
+                    };
+                    let base_user_count = active_sid
+                        .as_deref()
+                        .and_then(|sid| snap.loaded_sessions.get(sid))
+                        .map_or(0, |s| {
+                            if !s.entries.is_empty() {
+                                s.entries
+                                    .iter()
+                                    .filter(|e| {
+                                        e.get("message")
+                                            .and_then(|m| m.get("role"))
+                                            .and_then(serde_json::Value::as_str)
+                                            == Some("user")
+                                    })
+                                    .count()
+                            } else {
+                                s.messages
+                                    .iter()
+                                    .filter(|m| {
+                                        m.get("role").and_then(serde_json::Value::as_str)
+                                            == Some("user")
+                                    })
+                                    .count()
+                            }
+                        });
+                    let active_is_busy = active_sid
+                        .as_deref()
+                        .and_then(|sid| snap.loaded_sessions.get(sid))
+                        .is_some_and(|s| s.running || s.compacting);
+                    // For idle/home sends (not queued behind an active turn), render the user
+                    // message synchronously in the same frame so there is zero blink between
+                    // draft clear, outbox accept, and SSE entry arrival.
+                    if !active_is_busy && !echo_text.trim().is_empty() {
+                        self.cache.borrow_mut().engine.begin_optimistic_send(
+                            active_sid.clone(),
+                            echo_text,
+                            base_user_count,
+                        );
+                    }
                     let epoch = self.surface_epoch;
                     let fut = self.client.begin_submit_draft(draft_key);
                     self.sync_draft_from_workspace();
@@ -1072,6 +1170,10 @@ impl TuiView {
                         Ok(outcome) => {
                             let _ = weak.update(cx, |this, cx| {
                                 if this.can_interact() && this.surface_epoch == epoch {
+                                    this.cache
+                                        .borrow_mut()
+                                        .engine
+                                        .mark_optimistic_send_accepted(outcome.session_id.clone());
                                     this.sync_draft_from_workspace();
                                     if from_home
                                         && this.current_draft_key().0.as_deref()
@@ -1087,6 +1189,7 @@ impl TuiView {
                         }
                         Err(err) => {
                             let _ = weak.update(cx, |this, cx| {
+                                this.cache.borrow_mut().engine.clear_optimistic_send();
                                 this.sync_draft_from_workspace();
                                 cx.emit(TuiViewEvent::TopError(err.to_string()));
                                 cx.notify();
@@ -1110,6 +1213,7 @@ impl TuiView {
                     .detach();
                 }
                 TuiAction::NewSession => {
+                    self.cache.borrow_mut().engine.clear_optimistic_send();
                     let activation = self.client.begin_activate_session(None);
                     self.sync_draft_from_workspace();
                     cx.emit(TuiViewEvent::SessionActivated(None));
@@ -1119,6 +1223,7 @@ impl TuiView {
                     .detach();
                 }
                 TuiAction::SwitchSession(sid) => {
+                    self.cache.borrow_mut().engine.clear_optimistic_send();
                     let sid_emit = sid.clone();
                     let epoch = self.surface_epoch;
                     let activation = self.client.begin_activate_session(Some(sid));
@@ -1261,10 +1366,30 @@ impl TuiView {
                 TuiAction::SelectModel { provider, model_id } => {
                     let (active_sid, draft_key) = self.current_draft_key();
                     if active_sid.is_none() {
+                        let snap = self.client.snapshot();
+                        let default_thinking = snap
+                            .models
+                            .as_ref()
+                            .and_then(|ms| {
+                                ms.models
+                                    .iter()
+                                    .chain(&ms.catalog)
+                                    .find(|m| m.provider == provider && m.id == model_id)
+                            })
+                            .map(|m| {
+                                if !m.thinking_levels.is_empty() {
+                                    cst_tui::default_thinking_level_for_levels(&m.thinking_levels)
+                                } else if m.reasoning {
+                                    "high".to_owned()
+                                } else {
+                                    "off".to_owned()
+                                }
+                            });
                         self.client.with_workspace_mut(|ws| {
                             let d = ws.draft_model_mut(draft_key);
                             d.selected_provider = Some(provider.clone());
                             d.selected_model_id = Some(model_id.clone());
+                            d.selected_thinking_level = default_thinking;
                         });
                     }
                     if let Some(sid) = active_sid {
@@ -1344,6 +1469,106 @@ impl TuiView {
                                 });
                             }
                         }
+                    })
+                    .detach();
+                }
+                TuiAction::LoadSessionTree { session_id } => {
+                    let client = self.client.clone();
+                    cx.spawn(async move |weak, cx| {
+                        match client.get_session_tree(session_id.clone()).await {
+                            Ok(payload) => {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.cache
+                                        .borrow_mut()
+                                        .engine
+                                        .apply_session_tree(&session_id, &payload);
+                                    cx.notify();
+                                });
+                            }
+                            Err(err) => {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.cache
+                                        .borrow_mut()
+                                        .engine
+                                        .set_session_tree_error(&session_id, err.to_string());
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    })
+                    .detach();
+                }
+                TuiAction::NavigateTreeEntry {
+                    session_id,
+                    entry_id,
+                    summarize,
+                    custom_instructions,
+                } => {
+                    let client = self.client.clone();
+                    cx.spawn(async move |weak, cx| {
+                        match client
+                            .navigate_session_tree(
+                                session_id.clone(),
+                                entry_id,
+                                summarize,
+                                custom_instructions,
+                            )
+                            .await
+                        {
+                            Ok(val) => {
+                                let cancelled = val
+                                    .get("cancelled")
+                                    .and_then(serde_json::Value::as_bool)
+                                    .unwrap_or(false);
+                                let editor_text = val
+                                    .get("editorText")
+                                    .and_then(serde_json::Value::as_str)
+                                    .map(str::to_owned);
+                                if !cancelled {
+                                    let _ = client.activate_session(Some(session_id.clone())).await;
+                                }
+                                let _ = weak.update(cx, |this, cx| {
+                                    let closed =
+                                        this.cache.borrow_mut().engine.finish_tree_navigation(
+                                            &session_id,
+                                            cancelled,
+                                            editor_text.as_deref(),
+                                        );
+                                    if closed {
+                                        this.flush_draft_to_workspace();
+                                        cx.emit(TuiViewEvent::TopNotice(
+                                            "已切换到目标分支节点".to_owned(),
+                                        ));
+                                    } else if cancelled {
+                                        cx.emit(TuiViewEvent::TopNotice(
+                                            "已中止分支总结".to_owned(),
+                                        ));
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                            Err(err) => {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.cache
+                                        .borrow_mut()
+                                        .engine
+                                        .set_session_tree_error(&session_id, err.to_string());
+                                    cx.emit(TuiViewEvent::TopError(err.to_string()));
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    })
+                    .detach();
+                }
+                TuiAction::AbortTreeNavigate { session_id } => {
+                    let client = self.client.clone();
+                    cx.spawn(async move |weak, cx| {
+                        let _ = client.abort_session_tree(session_id).await;
+                        let _ = weak.update(cx, |_, cx| {
+                            cx.emit(TuiViewEvent::TopNotice("正在中止分支总结…".to_owned()));
+                            cx.notify();
+                        });
                     })
                     .detach();
                 }
@@ -1485,13 +1710,39 @@ impl TuiView {
                         continue;
                     };
                     let client = self.client.clone();
+                    let call_key = runbook_id.clone();
                     cx.spawn(async move |weak, cx| {
                         match client
                             .export_session_runbook(sid, entry_id, runbook_id, true)
                             .await
                         {
                             Ok(receipt) => {
-                                let _ = weak.update(cx, |_, cx| {
+                                let delivery = receipt.get("runbook").and_then(|rb| {
+                                    let file =
+                                        rb.get("file").and_then(serde_json::Value::as_str)?;
+                                    Some(cst_client::tool_presenter::RunbookDeliveryView {
+                                        name: rb
+                                            .get("name")
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or("命令清单.txt")
+                                            .to_owned(),
+                                        file: file.to_owned(),
+                                        level: rb
+                                            .get("levelLabel")
+                                            .and_then(serde_json::Value::as_str)
+                                            .unwrap_or("安全")
+                                            .to_owned(),
+                                        count: rb.get("items").and_then(serde_json::Value::as_i64),
+                                    })
+                                });
+                                let _ = weak.update(cx, |this, cx| {
+                                    if let Some(deliv) = delivery {
+                                        this.cache
+                                            .borrow_mut()
+                                            .engine
+                                            .record_exported_runbook(call_key, deliv);
+                                        cx.notify();
+                                    }
                                     cx.emit(TuiViewEvent::TopNotice(
                                         if receipt
                                             .get("launched")
@@ -1503,6 +1754,52 @@ impl TuiView {
                                             "命令清单已导出并在记事本打开。".to_owned()
                                         },
                                     ));
+                                });
+                            }
+                            Err(err) => {
+                                let _ = weak.update(cx, |_, cx| {
+                                    cx.emit(TuiViewEvent::TopError(err.to_string()));
+                                });
+                            }
+                        }
+                    })
+                    .detach();
+                }
+                TuiAction::OpenRunbook {
+                    entry_id,
+                    runbook_id,
+                } => {
+                    let (active_sid, _) = self.current_draft_key();
+                    let Some(sid) = active_sid else {
+                        continue;
+                    };
+                    let client = self.client.clone();
+                    cx.spawn(async move |weak, cx| {
+                        let res = client
+                            .open_session_runbook(sid.clone(), entry_id.clone(), runbook_id.clone())
+                            .await;
+                        let res = match res {
+                            Ok(val) => Ok(val),
+                            Err(_) => {
+                                client
+                                    .export_session_runbook(sid, entry_id, runbook_id, true)
+                                    .await
+                            }
+                        };
+                        match res {
+                            Ok(receipt) => {
+                                let _ = weak.update(cx, |_, cx| {
+                                    if receipt.get("launched").and_then(serde_json::Value::as_bool)
+                                        == Some(false)
+                                    {
+                                        cx.emit(TuiViewEvent::TopNotice(
+                                            "已找到命令清单文件，记事本未能打开。".to_owned(),
+                                        ));
+                                    } else {
+                                        cx.emit(TuiViewEvent::TopNotice(
+                                            "已在记事本打开命令清单。".to_owned(),
+                                        ));
+                                    }
                                 });
                             }
                             Err(err) => {
@@ -1820,6 +2117,7 @@ impl Render for TuiView {
                     (drive, mask, err)
                 })
         };
+        let tree_modal = self.cache.borrow().engine.active_tree_modal_view();
 
         let mut root = div()
             .id("tui-viewport")
@@ -1986,6 +2284,301 @@ impl Render for TuiView {
             .justify_center()
             .child(card);
             root = root.child(scrim);
+        } else if let Some(modal) = tree_modal {
+            let dark_palette = DesktopPalette::for_mode(ResolvedTheme::Dark);
+            let scale_factor = window.scale_factor().max(1.0);
+            let transparency_enabled = theme_global.transparency_enabled;
+            let mono = theme_global.mono_font_family.clone();
+            let ui = theme_global.ui_font_family.clone();
+
+            let card = match modal {
+                TreeModalState::ConfirmNavigate { selected, .. } => {
+                    const OPTIONS: [&str; 3] = ["直接回退", "总结后回退", "自定义提示词总结"];
+                    let mut list = div().w_full().flex().flex_col().gap(gpui::px(2.0));
+                    for (opt_idx, label) in OPTIONS.iter().enumerate() {
+                        let is_sel = opt_idx == selected;
+                        let mut rail = div().w(gpui::px(3.0)).h(gpui::px(30.0));
+                        if is_sel {
+                            rail = rail.bg(dark_palette.accent_ink);
+                        }
+                        let mut marker = div()
+                            .w(gpui::px(22.0))
+                            .h(gpui::px(30.0))
+                            .pl(gpui::px(8.0))
+                            .flex()
+                            .items_center();
+                        if is_sel {
+                            marker = marker.child(
+                                div()
+                                    .font_family(mono.clone())
+                                    .text_size(gpui::px(13.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(dark_palette.accent_ink)
+                                    .child("›"),
+                            );
+                        }
+                        let mut item_row = div()
+                            .id(("tui-tree-modal-opt", opt_idx))
+                            .w_full()
+                            .h(gpui::px(30.0))
+                            .pr(gpui::px(14.0))
+                            .flex()
+                            .items_center()
+                            .on_hover(cx.listener(move |this, hovered, _, cx| {
+                                if *hovered
+                                    && this
+                                        .cache
+                                        .borrow_mut()
+                                        .engine
+                                        .hover_tree_modal_option(opt_idx)
+                                {
+                                    cx.notify();
+                                }
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    let actions = this
+                                        .cache
+                                        .borrow_mut()
+                                        .engine
+                                        .select_tree_modal_option(opt_idx);
+                                    this.execute_actions(actions, window, cx);
+                                    cx.notify();
+                                }),
+                            )
+                            .child(rail)
+                            .child(marker)
+                            .child(
+                                div()
+                                    .font_family(ui.clone())
+                                    .text_size(gpui::px(13.0))
+                                    .font_weight(if is_sel {
+                                        gpui::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
+                                    .text_color(if is_sel {
+                                        dark_palette.text_primary
+                                    } else {
+                                        dark_palette.text_secondary
+                                    })
+                                    .child(*label),
+                            );
+                        if is_sel {
+                            item_row = item_row.bg(dark_palette.bg_item_active);
+                        }
+                        list = list.child(item_row);
+                    }
+
+                    // Strict `cst-pilot-desktop.pen` `SdLZG` layout
+                    div()
+                        .id("tui-tree-confirm-modal")
+                        .w(gpui::px(360.0))
+                        .pt(gpui::px(12.0))
+                        .pb(gpui::px(10.0))
+                        .bg(dark_palette.bg_surface)
+                        .border_1()
+                        .border_color(dark_palette.border_strong)
+                        .flex()
+                        .flex_col()
+                        .gap(gpui::px(8.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .w_full()
+                                .px(gpui::px(14.0))
+                                .pb(gpui::px(8.0))
+                                .border_b_1()
+                                .border_color(dark_palette.border_subtle)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .font_family(ui.clone())
+                                        .text_size(gpui::px(13.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(dark_palette.text_primary)
+                                        .child("分支回退"),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(ui.clone())
+                                        .text_size(gpui::px(11.0))
+                                        .text_color(dark_palette.text_muted)
+                                        .child("是否总结离开分支"),
+                                ),
+                        )
+                        .child(list)
+                        .child(
+                            div()
+                                .w_full()
+                                .pt(gpui::px(6.0))
+                                .px(gpui::px(14.0))
+                                .border_t_1()
+                                .border_color(dark_palette.border_subtle)
+                                .flex()
+                                .items_center()
+                                .text_size(gpui::px(11.0))
+                                .text_color(dark_palette.text_muted)
+                                .child(div().font_family(mono.clone()).child("↑↓ "))
+                                .child(div().font_family(ui.clone()).child("选择"))
+                                .child(div().font_family(mono.clone()).child(" · Enter "))
+                                .child(div().font_family(ui.clone()).child("确认"))
+                                .child(div().font_family(mono).child(" · Esc "))
+                                .child(div().font_family(ui).child("返回")),
+                        )
+                }
+                TreeModalState::CustomSummaryInput { instructions, .. } => {
+                    let mut input_slot = div()
+                        .mx(gpui::px(14.0))
+                        .min_h(gpui::px(36.0))
+                        .px(gpui::px(10.0))
+                        .py(gpui::px(6.0))
+                        .bg(dark_palette.bg_workspace)
+                        .border_1()
+                        .border_color(dark_palette.accent_ink)
+                        .flex()
+                        .items_center()
+                        .gap(gpui::px(2.0));
+                    if instructions.is_empty() {
+                        input_slot = input_slot
+                            .child(if self.cursor_blink_on {
+                                div()
+                                    .w(gpui::px(2.0))
+                                    .h(gpui::px(16.0))
+                                    .bg(dark_palette.text_primary)
+                            } else {
+                                div().w(gpui::px(2.0)).h(gpui::px(16.0))
+                            })
+                            .child(
+                                div()
+                                    .font_family(ui.clone())
+                                    .text_size(gpui::px(13.0))
+                                    .text_color(dark_palette.text_muted)
+                                    .child("输入聚焦要点，留空按默认规则总结…"),
+                            );
+                    } else {
+                        input_slot = input_slot
+                            .child(
+                                div()
+                                    .font_family(ui.clone())
+                                    .text_size(gpui::px(13.0))
+                                    .text_color(dark_palette.text_primary)
+                                    .child(instructions),
+                            )
+                            .child(if self.cursor_blink_on {
+                                div()
+                                    .w(gpui::px(2.0))
+                                    .h(gpui::px(16.0))
+                                    .bg(dark_palette.text_primary)
+                            } else {
+                                div().w(gpui::px(2.0)).h(gpui::px(16.0))
+                            });
+                    }
+
+                    div()
+                        .id("tui-tree-custom-summary-modal")
+                        .w(gpui::px(420.0))
+                        .pt(gpui::px(12.0))
+                        .pb(gpui::px(10.0))
+                        .bg(dark_palette.bg_surface)
+                        .border_1()
+                        .border_color(dark_palette.border_strong)
+                        .flex()
+                        .flex_col()
+                        .gap(gpui::px(10.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .w_full()
+                                .px(gpui::px(14.0))
+                                .pb(gpui::px(8.0))
+                                .border_b_1()
+                                .border_color(dark_palette.border_subtle)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .font_family(ui.clone())
+                                        .text_size(gpui::px(13.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(dark_palette.text_primary)
+                                        .child("自定义总结提示词"),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(ui.clone())
+                                        .text_size(gpui::px(11.0))
+                                        .text_color(dark_palette.text_muted)
+                                        .child("总结离开分支"),
+                                ),
+                        )
+                        .child(input_slot)
+                        .child(
+                            div()
+                                .w_full()
+                                .pt(gpui::px(6.0))
+                                .px(gpui::px(14.0))
+                                .border_t_1()
+                                .border_color(dark_palette.border_subtle)
+                                .flex()
+                                .items_center()
+                                .text_size(gpui::px(11.0))
+                                .text_color(dark_palette.text_muted)
+                                .child(div().font_family(mono.clone()).child("Enter "))
+                                .child(div().font_family(ui.clone()).child("执行总结"))
+                                .child(div().font_family(mono).child(" · Esc "))
+                                .child(div().font_family(ui).child("返回三选一")),
+                        )
+                }
+                TreeModalState::None | TreeModalState::Navigating { .. } => unreachable!(),
+            };
+
+            let scrim_spec = FrostedGlassSpec {
+                blur_px: 14.0,
+                refract_px: 0.0,
+                vibrancy: 1.02,
+                grain: 0.0,
+                tint_rgb: [4.0 / 255.0, 4.0 / 255.0, 6.0 / 255.0],
+                tint_opacity: 0.42,
+                specular: 0.0,
+                corner_radius_px: 0.0,
+                opacity: 1.0,
+            };
+            let scrim = render_frosted_scrim(
+                "tui-tree-modal-scrim",
+                scrim_spec,
+                dark_palette.bg_scrim,
+                transparency_enabled,
+                scale_factor,
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    if this.cache.borrow_mut().engine.dismiss_tree_modal() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(card);
+            root = root.child(scrim);
         }
 
         root
@@ -2016,6 +2609,8 @@ fn map_gpui_key(key: &str, key_char: Option<&str>, mods: &gpui::Modifiers) -> Op
             "q" => Some(TuiKey::AltQ),
             "up" => Some(TuiKey::AltUp),
             "down" => Some(TuiKey::AltDown),
+            "left" => Some(TuiKey::CtrlLeft),
+            "right" => Some(TuiKey::CtrlRight),
             _ => None,
         };
     }
@@ -2025,6 +2620,7 @@ fn map_gpui_key(key: &str, key_char: Option<&str>, mods: &gpui::Modifiers) -> Op
     match key {
         "enter" if mods.shift => Some(TuiKey::ShiftEnter),
         "enter" => Some(TuiKey::Enter),
+        "tab" if mods.shift => Some(TuiKey::ShiftTab),
         "tab" => Some(TuiKey::Tab),
         "backspace" => Some(TuiKey::Backspace),
         "delete" => Some(TuiKey::Delete),

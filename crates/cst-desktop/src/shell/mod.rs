@@ -2218,7 +2218,27 @@ impl AppShell {
         {
             return self
                 .tui_view
-                .update(cx, |tv, cx| tv.dispatch_tab(window, cx));
+                .update(cx, |tv, cx| tv.dispatch_tab(mods.shift, window, cx));
+        }
+
+        if key == "tab"
+            && mods.shift
+            && !mods.control
+            && !mods.alt
+            && !mods.platform
+            && !mods.function
+            && !self.shows_tui()
+            && !self.blocks_workspace_shortcuts(cx)
+            && matches!(self.route, ShellRoute::Home | ShellRoute::Session)
+        {
+            let composer = if self.route == ShellRoute::Home {
+                self.workbench.read(cx).home_composer().clone()
+            } else {
+                self.workbench.read(cx).session_composer().clone()
+            };
+            if composer.update(cx, |c, cx| c.cycle_thinking_level(window, cx)) {
+                return true;
+            }
         }
 
         if ctrl_only {

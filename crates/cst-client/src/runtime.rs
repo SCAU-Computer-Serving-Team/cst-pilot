@@ -1115,6 +1115,12 @@ impl ClientHandle {
         .await
     }
 
+    pub async fn abort_session_tree(&self, session_id: String) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.abort_session_tree(&session_id).await })
+            .await
+    }
+
     pub async fn edit_queue_item(
         &self,
         session_id: String,

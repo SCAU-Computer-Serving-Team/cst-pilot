@@ -38,29 +38,193 @@ struct FrameKey {
     brand_frame: Option<u128>,
 }
 
-/// Interruptible vsync-driven smooth scroll state for mouse wheel interpolation
-/// and fractional popup wheel accumulation.
+/// Interruptible vsync-driven smooth scroll state using a critically damped spring
+/// with instant direction reversal and bounded rapid-flick wheel acceleration.
 pub struct SmoothScrollState {
     pub active: bool,
     pub current_rows: f64,
     pub target_rows: f64,
+    pub velocity_rows: f64,
     pub last_tick: Instant,
+    pub last_wheel_at: Option<Instant>,
+    pub last_wheel_dir: i8,
+    pub wheel_streak: f64,
+    pub just_stepped: bool,
     pub popup_accum: f32,
 }
 
 impl SmoothScrollState {
+    const SPRING_OMEGA: f64 = 22.0;
+
     pub fn new() -> Self {
         Self {
             active: false,
             current_rows: 0.0,
             target_rows: 0.0,
+            velocity_rows: 0.0,
             last_tick: Instant::now(),
+            last_wheel_at: None,
+            last_wheel_dir: 0,
+            wheel_streak: 0.0,
+            just_stepped: false,
             popup_accum: 0.0,
         }
     }
 
     pub fn cancel(&mut self) {
         self.active = false;
+        self.velocity_rows = 0.0;
+        self.wheel_streak = 0.0;
+        self.last_wheel_dir = 0;
+        self.last_wheel_at = None;
+        self.just_stepped = false;
+    }
+
+    /// Integrates one discrete mouse-wheel notch into the critically damped spring target.
+    /// Single notches stay 1:1 precise; rapid same-direction flicks smoothly accelerate up to 2.6x;
+    /// reversing direction immediately cancels prior momentum with zero lag.
+    pub fn on_wheel_lines(
+        &mut self,
+        delta_rows: f64,
+        engine_visual_rows: f64,
+        max_visual_rows: f64,
+        viewport_rows: usize,
+        cell_h: f32,
+    ) -> f64 {
+        let now = Instant::now();
+        let dir = if delta_rows > 0.0 { 1i8 } else { -1i8 };
+        let cur = if self.active {
+            self.current_rows.clamp(0.0, max_visual_rows)
+        } else {
+            engine_visual_rows.clamp(0.0, max_visual_rows)
+        };
+        let reversing = (self.active && (self.target_rows - cur) * delta_rows < -1e-6)
+            || (self.last_wheel_dir != 0 && self.last_wheel_dir != dir);
+        let was_active = self.active && !reversing;
+        if reversing {
+            self.velocity_rows = 0.0;
+            self.wheel_streak = 0.0;
+        }
+
+        let wheel_dt = self
+            .last_wheel_at
+            .map_or(1.0, |t| now.duration_since(t).as_secs_f64());
+        if !reversing && self.last_wheel_dir == dir && wheel_dt < 0.22 {
+            self.wheel_streak = (self.wheel_streak * (-wheel_dt / 0.14).exp() + 1.0).min(7.0);
+        } else {
+            self.wheel_streak = 1.0;
+        }
+        self.last_wheel_at = Some(now);
+        self.last_wheel_dir = dir;
+
+        let accel = if self.wheel_streak <= 1.05 {
+            1.0
+        } else {
+            (1.0 + 0.26 * (self.wheel_streak - 1.0).powf(1.1)).min(2.6)
+        };
+
+        let base_target = if was_active {
+            self.target_rows.clamp(0.0, max_visual_rows)
+        } else {
+            cur
+        };
+        let max_lead = (viewport_rows as f64 * 1.8).max(24.0);
+        let target = (base_target + delta_rows * accel)
+            .clamp(
+                (cur - max_lead).max(0.0),
+                (cur + max_lead).min(max_visual_rows),
+            )
+            .clamp(0.0, max_visual_rows);
+
+        let eps = (0.35 / f64::from(cell_h.max(1.0))).max(0.008);
+        let dist = target - cur;
+        if dist.abs() <= eps {
+            self.active = false;
+            self.current_rows = target;
+            self.target_rows = target;
+            self.velocity_rows = 0.0;
+            self.just_stepped = false;
+            return target;
+        }
+
+        // Clamp velocity to `[0, OMEGA * |dist|]` in the travel direction so the critically
+        // damped spring is mathematically guaranteed to settle with zero overshoot.
+        let max_v = Self::SPRING_OMEGA * dist.abs();
+        if !was_active {
+            self.velocity_rows = dist * Self::SPRING_OMEGA * 0.38;
+        } else if dist > 0.0 {
+            self.velocity_rows = self
+                .velocity_rows
+                .clamp(dist * Self::SPRING_OMEGA * 0.25, max_v);
+        } else {
+            self.velocity_rows = self
+                .velocity_rows
+                .clamp(-max_v, dist * Self::SPRING_OMEGA * 0.25);
+        }
+
+        self.active = true;
+        self.target_rows = target;
+        if !was_active {
+            self.last_tick = now;
+            // Crisp immediate frame-0 displacement; `just_stepped` prevents double-stepping in prepaint.
+            let dt0 = 0.008_f64;
+            let x0 = cur - target;
+            let e = (-Self::SPRING_OMEGA * dt0).exp();
+            let a = self.velocity_rows + Self::SPRING_OMEGA * x0;
+            let next = (target + (x0 + a * dt0) * e).clamp(0.0, max_visual_rows);
+            let next_v = (self.velocity_rows - a * Self::SPRING_OMEGA * dt0) * e;
+            self.current_rows = next;
+            self.velocity_rows = next_v;
+            self.just_stepped = true;
+            next
+        } else {
+            self.current_rows = cur;
+            self.just_stepped = false;
+            cur
+        }
+    }
+
+    /// Advances the spring by one display vsync interval.
+    /// Returns `Some((next_visual_rows, request_another_frame))` when active.
+    pub fn advance_frame(&mut self, max_visual_rows: f64, cell_h: f32) -> Option<(f64, bool)> {
+        if !self.active {
+            return None;
+        }
+        self.target_rows = self.target_rows.clamp(0.0, max_visual_rows);
+        self.current_rows = self.current_rows.clamp(0.0, max_visual_rows);
+        let now = Instant::now();
+        if self.just_stepped {
+            self.just_stepped = false;
+            self.last_tick = now;
+            return Some((self.current_rows, true));
+        }
+        let dt = now
+            .duration_since(self.last_tick)
+            .as_secs_f64()
+            .clamp(0.001, 0.05);
+        self.last_tick = now;
+
+        let x0 = self.current_rows - self.target_rows;
+        let e = (-Self::SPRING_OMEGA * dt).exp();
+        let a = self.velocity_rows + Self::SPRING_OMEGA * x0;
+        let raw_next = self.target_rows + (x0 + a * dt) * e;
+        let next = raw_next.clamp(0.0, max_visual_rows);
+        let next_v = (self.velocity_rows - a * Self::SPRING_OMEGA * dt) * e;
+        let eps = (0.35 / f64::from(cell_h.max(1.0))).max(0.008);
+        let hit_edge = (next <= 0.0 && self.target_rows <= 0.0)
+            || (next >= max_visual_rows && self.target_rows >= max_visual_rows);
+
+        if hit_edge || ((self.target_rows - next).abs() <= eps && next_v.abs() <= 0.35) {
+            let target = self.target_rows;
+            self.current_rows = target;
+            self.velocity_rows = 0.0;
+            self.active = false;
+            Some((target, false))
+        } else {
+            self.current_rows = next;
+            self.velocity_rows = next_v;
+            Some((next, true))
+        }
     }
 }
 
@@ -80,6 +244,8 @@ pub struct TuiRenderCache {
     metrics_font: Option<(SharedString, usize)>,
     frame_key: Option<FrameKey>,
     shape_cache: RefCell<ViewportShapeCache>,
+    conv_row_spans: RefCell<Vec<(usize, f32, f32)>>,
+    scroll_badge_bounds: RefCell<Option<Bounds<Pixels>>>,
     pub last_bounds: Bounds<Pixels>,
     pub grid_origin: Point<Pixels>,
     pub cols: u16,
@@ -98,6 +264,8 @@ impl TuiRenderCache {
             metrics_font: None,
             frame_key: None,
             shape_cache: RefCell::default(),
+            conv_row_spans: RefCell::default(),
+            scroll_badge_bounds: RefCell::default(),
             last_bounds: Bounds::default(),
             grid_origin: point(px(0.0), px(0.0)),
             cols: 80,
@@ -109,9 +277,16 @@ impl TuiRenderCache {
 
     pub fn sync_draft(&mut self, key: DraftKey, draft: &cst_client::ComposerDraft, revision: u64) {
         if self.draft_key.as_ref() != Some(&key) {
+            let promoted_from_home_send = matches!(self.draft_key, Some(DraftKey::NewSession))
+                && matches!(key, DraftKey::Session(_))
+                && self.engine.has_pending_optimistic_send();
             self.smooth_scroll.cancel();
-            self.engine.reset_session_surface();
-            self.engine.reset_branding_clock();
+            if !promoted_from_home_send {
+                self.engine.reset_session_surface();
+                if matches!(key, DraftKey::NewSession) {
+                    self.engine.reset_branding_clock();
+                }
+            }
             self.draft_key = Some(key);
             self.engine.editor.sync_from_draft(draft, revision);
         } else if self.engine.editor.last_synced_edit_rev != revision {
@@ -128,8 +303,88 @@ impl TuiRenderCache {
         })
     }
 
+    pub fn hit_scroll_badge(&self, pos: Point<Pixels>) -> bool {
+        self.scroll_badge_bounds
+            .borrow()
+            .is_some_and(|rect| rect.contains(&pos))
+    }
+
+    /// Maps a point inside the conversation viewport to `(col, cached_conv_line_idx)` using
+    /// the exact pixel spans painted for `conv_visible_rows`.
+    pub fn point_to_conv_line(&self, pos: Point<Pixels>) -> Option<(u16, usize)> {
+        if self.engine.popup.is_some() || !self.last_bounds.contains(&pos) {
+            return None;
+        }
+        let m = self.metrics?;
+        let cw = f32::from(m.cell_w);
+        let ch = f32::from(m.cell_h);
+        if cw <= 0.0 || ch <= 0.0 {
+            return None;
+        }
+        let rel_x = f32::from(pos.x - self.grid_origin.x);
+        let rel_y = f32::from(pos.y - self.grid_origin.y);
+        if rel_x < 0.0 || rel_y < 0.0 {
+            return None;
+        }
+        let conv = self.engine.conv_rect();
+        if conv.height == 0 {
+            return None;
+        }
+        let conv_top_px = f32::from(conv.y) * ch;
+        let conv_bot_px = f32::from(conv.bottom()) * ch;
+        if rel_y < conv_top_px || rel_y >= conv_bot_px {
+            return None;
+        }
+        let col = (rel_x / cw).floor() as u16;
+        if col >= self.cols {
+            return None;
+        }
+        let spans = self.conv_row_spans.borrow();
+        let line_idx = spans
+            .iter()
+            .find(|&&(_, top, bot)| rel_y >= top && rel_y < bot)
+            .map(|&(idx, _, _)| idx)
+            .or_else(|| {
+                spans
+                    .first()
+                    .filter(|&&(_, top, _)| rel_y < top)
+                    .map(|&(idx, _, _)| idx)
+            })
+            .or_else(|| spans.last().map(|&(idx, _, _)| idx))?;
+        Some((col, line_idx))
+    }
+
+    /// Clamped version of `point_to_conv_line` used while drag-selecting text so moving the
+    /// cursor slightly above or below the conversation pane extends selection smoothly.
+    pub fn point_to_conv_line_clamped(&self, pos: Point<Pixels>) -> Option<(u16, usize)> {
+        if self.has_modal_popup() {
+            return None;
+        }
+        let m = self.metrics?;
+        let cw = f32::from(m.cell_w);
+        if cw <= 0.0 {
+            return None;
+        }
+        let rel_x = f32::from(pos.x - self.grid_origin.x).max(0.0);
+        let rel_y = f32::from(pos.y - self.grid_origin.y);
+        let col = ((rel_x / cw).floor() as u16).min(self.cols.saturating_sub(1));
+        let spans = self.conv_row_spans.borrow();
+        let line_idx = spans
+            .iter()
+            .find(|&&(_, top, bot)| rel_y >= top && rel_y < bot)
+            .map(|&(idx, _, _)| idx)
+            .or_else(|| {
+                spans
+                    .first()
+                    .filter(|&&(_, top, _)| rel_y < top)
+                    .map(|&(idx, _, _)| idx)
+            })
+            .or_else(|| spans.last().map(|&(idx, _, _)| idx))?;
+        Some((col, line_idx))
+    }
+
     /// Maps window logical coordinates to `(col, row)` inside the rendered Ratatui buffer,
-    /// accounting for sub-row conversation pixel scroll and vertically centered composer lines.
+    /// accounting for vertically centered composer lines and the 6px completion offset.
     pub fn point_to_cell(&self, pos: Point<Pixels>) -> Option<(u16, u16)> {
         if !self.last_bounds.contains(&pos) {
             return None;
@@ -148,12 +403,20 @@ impl TuiRenderCache {
         let col = (rel_x / cw).floor() as u16;
         let conv = self.engine.conv_rect();
         let ed = self.engine.editor_rect();
+        let comp = self.engine.completion_rect();
         let scale = m.scale_factor;
         let snap = |v: f32| (v * scale).round() / scale;
+        let comp_offset_px = if comp.height > 0 {
+            snap(6.0).min(ch * 0.35)
+        } else {
+            0.0
+        };
         let conv_top_px = f32::from(conv.y) * ch;
         let conv_bot_px = f32::from(conv.bottom()) * ch;
         let ed_top_px = f32::from(ed.y) * ch;
         let ed_bot_px = f32::from(ed.bottom()) * ch;
+        let comp_top_px = f32::from(comp.y) * ch + comp_offset_px;
+        let comp_bot_px = f32::from(comp.bottom()) * ch + comp_offset_px;
 
         let row = if !self.has_modal_popup()
             && conv.height > 0
@@ -168,6 +431,9 @@ impl TuiRenderCache {
             let inner_rows = ed.height.saturating_sub(1).max(1);
             let local_y = (rel_y - ed_top_px - half_ch).max(0.0);
             ed.y + ((local_y / ch).floor() as u16).min(inner_rows.saturating_sub(1))
+        } else if comp.height > 0 && rel_y >= comp_top_px && rel_y < comp_bot_px {
+            let local_y = (rel_y - comp_top_px).max(0.0);
+            comp.y + ((local_y / ch).floor() as u16).min(comp.height.saturating_sub(1))
         } else {
             (rel_y / ch).floor() as u16
         };
@@ -181,6 +447,17 @@ impl TuiRenderCache {
     /// Projects a virtual text offset onto the active input target in the current frame.
     pub fn ime_window_bounds(&self, offset: usize) -> Option<Bounds<Pixels>> {
         let m = self.metrics?;
+        if matches!(
+            self.engine.tree_panel.as_ref().map(|p| &p.modal),
+            Some(cst_tui::TreeModalState::CustomSummaryInput { .. })
+        ) {
+            let cx = f32::from(self.last_bounds.origin.x)
+                + f32::from(self.last_bounds.size.width) * 0.5
+                - 180.0;
+            let cy = f32::from(self.last_bounds.origin.y)
+                + f32::from(self.last_bounds.size.height) * 0.5;
+            return Some(bounds(point(px(cx), px(cy)), size(m.cell_w, m.cell_h)));
+        }
         let pos = self.engine.ime_position(offset)?;
         let ch = f32::from(m.cell_h);
         let ed = self.engine.editor_rect();
@@ -346,35 +623,19 @@ impl Element for TuiViewportElement {
         });
         cache.sync_draft(draft_key.clone(), &draft, edit_rev);
 
-        // Advance smooth wheel interpolation at native display refresh rate
+        // Advance critically damped smooth scroll spring at native display refresh rate
         if cache.smooth_scroll.active {
-            let max_f = cache.engine.conv_max_top() as f64;
-            cache.smooth_scroll.target_rows = cache.smooth_scroll.target_rows.clamp(0.0, max_f);
-            cache.smooth_scroll.current_rows = cache.smooth_scroll.current_rows.clamp(0.0, max_f);
+            let max_f = cache.engine.conv_max_visual_top_rows();
             if self.animations_frozen || grid_changed {
-                let target = cache.smooth_scroll.target_rows;
+                let target = cache.smooth_scroll.target_rows.clamp(0.0, max_f);
+                cache.smooth_scroll.cancel();
                 cache.smooth_scroll.current_rows = target;
-                cache.smooth_scroll.active = false;
-                cache.engine.set_scroll_pos_rows(target);
-            } else {
-                let now = Instant::now();
-                let dt = now
-                    .duration_since(cache.smooth_scroll.last_tick)
-                    .as_secs_f64()
-                    .clamp(0.001, 0.05);
-                cache.smooth_scroll.last_tick = now;
-                let alpha = 1.0 - (-dt / 0.045).exp();
-                let next = cache.smooth_scroll.current_rows
-                    + (cache.smooth_scroll.target_rows - cache.smooth_scroll.current_rows) * alpha;
-                let eps = (0.35 / f64::from(ch)).max(0.008);
-                if (cache.smooth_scroll.target_rows - next).abs() <= eps {
-                    let target = cache.smooth_scroll.target_rows;
-                    cache.smooth_scroll.current_rows = target;
-                    cache.smooth_scroll.active = false;
-                    cache.engine.set_scroll_pos_rows(target);
-                } else {
-                    cache.smooth_scroll.current_rows = next;
-                    cache.engine.set_scroll_pos_rows(next);
+                cache.smooth_scroll.target_rows = target;
+                cache.engine.set_scroll_visual_pos_rows(target);
+            } else if let Some((next, request_next)) = cache.smooth_scroll.advance_frame(max_f, ch)
+            {
+                cache.engine.set_scroll_visual_pos_rows(next);
+                if request_next {
                     window.request_animation_frame();
                 }
             }
@@ -385,27 +646,38 @@ impl Element for TuiViewportElement {
             .and_then(|sid| snapshot.loaded_sessions.get(sid))
             .map(|arc| arc.as_ref());
 
-        let has_sending_outbox = self.client.with_outbox(|ob| {
+        let (has_outbox_items, has_sending_outbox) = self.client.with_outbox(|ob| {
             let items: Vec<OutboxItem> = if let Some(ref sid) = active_sid {
                 ob.session_items(sid).to_vec()
             } else {
                 ob.home_item().cloned().into_iter().collect()
             };
-            items.iter().any(|item| {
+            let any_sending = items.iter().any(|item| {
                 matches!(
                     item.state,
                     OutboxItemState::CreatingSession { .. } | OutboxItemState::Sending
                 )
-            })
+            });
+            (!items.is_empty(), any_sending)
         });
-        let has_messages = active_session.is_some_and(|s| {
-            !s.entries.is_empty()
-                || !s.messages.is_empty()
-                || s.streaming_assistant.is_some()
-                || !s.active_tools.is_empty()
-                || s.compacting
-        });
+        let has_optimistic = cache.engine.has_pending_optimistic_send();
+        let tree_spinning = cache
+            .engine
+            .tree_panel
+            .as_ref()
+            .is_some_and(|p| p.loading || p.is_navigating());
+        let has_messages = has_outbox_items
+            || has_optimistic
+            || active_session.is_some_and(|s| {
+                !s.entries.is_empty()
+                    || !s.messages.is_empty()
+                    || s.streaming_assistant.is_some()
+                    || !s.active_tools.is_empty()
+                    || s.compacting
+            });
         let is_running = has_sending_outbox
+            || has_optimistic
+            || tree_spinning
             || active_session
                 .is_some_and(|s| s.running || s.compacting || !s.active_tools.is_empty());
         let mut key = FrameKey {
@@ -541,57 +813,33 @@ impl Element for TuiViewportElement {
         let rows = buf.area.height;
         let conv_rect = cache.engine.conv_rect();
         let editor_rect = cache.engine.editor_rect();
+        let comp_rect = cache.engine.completion_rect();
         let is_modal_popup = cache.has_modal_popup();
         let snap = |v: f32| (v * m.scale_factor).round() / m.scale_factor;
-        let sub_row_px = if is_modal_popup {
-            0.0
-        } else {
-            snap(cache.engine.scroll_sub_row() * ch)
-        };
         let half_ch = snap(ch * 0.5);
         let pad_v = snap(4.0).min(ch * 0.25);
+        let comp_offset_px = if comp_rect.height > 0 {
+            snap(6.0).min(ch * 0.35)
+        } else {
+            0.0
+        };
 
         let conv_start_y = conv_rect.y.min(rows);
         let conv_end_y = conv_rect.bottom().min(rows);
-        let overflow_row = if !is_modal_popup && sub_row_px > 0.0 {
-            cache.engine.conv_overflow_row()
-        } else {
-            None
-        };
 
-        // 2. Conversation layer clipped to `conv_rect` with sub-row pixel translation
+        // 2. Conversation layer clipped to `conv_rect`
         if conv_end_y > conv_start_y {
-            let clip_top = if sub_row_px > 0.0 {
-                f32::from(origin.y) + f32::from(conv_start_y) * ch
-            } else {
-                (f32::from(origin.y) + f32::from(conv_start_y) * ch - pad_v)
-                    .max(f32::from(element_bounds.origin.y))
-            };
-            let clip_bot = f32::from(origin.y) + f32::from(conv_end_y) * ch;
-            let conv_clip = bounds(
-                point(element_bounds.origin.x, px(clip_top)),
-                size(
-                    element_bounds.size.width,
-                    px((clip_bot - clip_top).max(0.0)),
-                ),
-            );
-            window.with_content_mask(Some(ContentMask { bounds: conv_clip }), |window| {
-                // 2a. Conversation background quads
+            if is_modal_popup {
+                cache.conv_row_spans.borrow_mut().clear();
+                *cache.scroll_badge_bounds.borrow_mut() = None;
                 for y in conv_start_y..conv_end_y {
-                    let row_y = origin.y + px(f32::from(y) * ch - sub_row_px);
-                    let next_row_bg = |col: u16| -> Option<Rgb> {
-                        if y + 1 < conv_end_y {
-                            Some(resolve_bg_color(buf[(col, y + 1)].bg, palette))
-                        } else if let Some((obuf, _)) = overflow_row
-                            && col < obuf.area.width
-                        {
-                            Some(resolve_bg_color(obuf[(col, 0)].bg, palette))
-                        } else {
-                            None
-                        }
-                    };
+                    let row_y = origin.y + px(f32::from(y) * ch);
                     let prev_row_bg = |col: u16| -> Option<Rgb> {
                         (y > conv_start_y).then(|| resolve_bg_color(buf[(col, y - 1)].bg, palette))
+                    };
+                    let next_row_bg = |col: u16| -> Option<Rgb> {
+                        (y + 1 < conv_end_y)
+                            .then(|| resolve_bg_color(buf[(col, y + 1)].bg, palette))
                     };
                     paint_row_bg(
                         buf,
@@ -609,33 +857,8 @@ impl Element for TuiViewportElement {
                         window,
                     );
                 }
-                if let Some((obuf, _)) = overflow_row {
-                    let row_y = origin.y + px(f32::from(conv_end_y) * ch - sub_row_px);
-                    let prev_row_bg = |col: u16| -> Option<Rgb> {
-                        (conv_end_y > conv_start_y && col < cols)
-                            .then(|| resolve_bg_color(buf[(col, conv_end_y - 1)].bg, palette))
-                    };
-                    let next_row_bg = |_col: u16| -> Option<Rgb> { None };
-                    paint_row_bg(
-                        obuf,
-                        0,
-                        obuf.area.width.min(cols),
-                        origin.x,
-                        row_y,
-                        cw,
-                        ch,
-                        pad_v,
-                        element_bounds,
-                        palette,
-                        &prev_row_bg,
-                        &next_row_bg,
-                        window,
-                    );
-                }
-
-                // 2b. Conversation glyphs, headings, unstretched logo art & rails
                 for y in conv_start_y..conv_end_y {
-                    let row_y = origin.y + px(f32::from(y) * ch - sub_row_px);
+                    let row_y = origin.y + px(f32::from(y) * ch);
                     paint_row_content(
                         buf,
                         y,
@@ -654,27 +877,164 @@ impl Element for TuiViewportElement {
                         cx,
                     );
                 }
-                if let Some((obuf, ometa)) = overflow_row {
-                    let row_y = origin.y + px(f32::from(conv_end_y) * ch - sub_row_px);
-                    paint_row_content(
-                        obuf,
-                        0,
-                        obuf.area.width.min(cols),
-                        row_y,
-                        origin.x,
-                        cw,
-                        ch,
-                        m,
-                        ometa,
-                        palette,
-                        &self.mono_family,
-                        &self.ui_family,
-                        &mut shapes,
-                        window,
-                        cx,
+            } else {
+                let vis_rows = cache.engine.conv_visible_rows();
+                let conv_top_rel = f32::from(conv_start_y) * ch;
+                let mut conv_spans: Vec<(usize, f32, f32)> = Vec::with_capacity(vis_rows.len());
+                for row in vis_rows {
+                    let top_rel = snap(conv_top_rel + row.y_units_rel * (ch * 0.5));
+                    let bot_rel = snap(
+                        conv_top_rel + (row.y_units_rel + f32::from(row.height_units)) * (ch * 0.5),
                     );
+                    conv_spans.push((row.line_idx, top_rel, bot_rel));
                 }
-            });
+                *cache.conv_row_spans.borrow_mut() = conv_spans.clone();
+
+                let top_clipped = vis_rows
+                    .first()
+                    .is_some_and(|r| r.y_units_rel < -0.01 || r.line_idx > 0);
+                let clip_top = if top_clipped {
+                    f32::from(origin.y) + f32::from(conv_start_y) * ch
+                } else {
+                    (f32::from(origin.y) + f32::from(conv_start_y) * ch - pad_v)
+                        .max(f32::from(element_bounds.origin.y))
+                };
+                let clip_bot = f32::from(origin.y) + f32::from(conv_end_y) * ch;
+                let conv_clip = bounds(
+                    point(element_bounds.origin.x, px(clip_top)),
+                    size(
+                        element_bounds.size.width,
+                        px((clip_bot - clip_top).max(0.0)),
+                    ),
+                );
+                window.with_content_mask(Some(ContentMask { bounds: conv_clip }), |window| {
+                    // 2a. Conversation background quads
+                    for (i, row) in vis_rows.iter().enumerate() {
+                        let (_, top_rel, bot_rel) = conv_spans[i];
+                        let row_y = origin.y + px(top_rel);
+                        let rh = (bot_rel - top_rel).max(1.0);
+                        let prev_row_bg = |col: u16| -> Option<Rgb> {
+                            (i > 0 && col < vis_rows[i - 1].buffer.area.width).then(|| {
+                                resolve_bg_color(vis_rows[i - 1].buffer[(col, 0)].bg, palette)
+                            })
+                        };
+                        let next_row_bg = |col: u16| -> Option<Rgb> {
+                            (i + 1 < vis_rows.len() && col < vis_rows[i + 1].buffer.area.width)
+                                .then(|| {
+                                    resolve_bg_color(vis_rows[i + 1].buffer[(col, 0)].bg, palette)
+                                })
+                        };
+                        paint_row_bg(
+                            &row.buffer,
+                            0,
+                            row.buffer.area.width.min(cols),
+                            origin.x,
+                            row_y,
+                            cw,
+                            rh,
+                            pad_v,
+                            element_bounds,
+                            palette,
+                            &prev_row_bg,
+                            &next_row_bg,
+                            window,
+                        );
+                    }
+
+                    // 2b. Conversation glyphs, headings, unstretched logo art & rails
+                    for (i, row) in vis_rows.iter().enumerate() {
+                        if row.meta.compact_spacer {
+                            continue;
+                        }
+                        let (_, top_rel, _) = conv_spans[i];
+                        let row_y = origin.y + px(top_rel);
+                        paint_row_content(
+                            &row.buffer,
+                            0,
+                            row.buffer.area.width.min(cols),
+                            row_y,
+                            origin.x,
+                            cw,
+                            ch,
+                            m,
+                            row.meta,
+                            palette,
+                            &self.mono_family,
+                            &self.ui_family,
+                            &mut shapes,
+                            window,
+                            cx,
+                        );
+                    }
+                });
+
+                // 2c. Fixed-position scroll-to-bottom badge anchored to bottom-right of `conv_rect`
+                //     (painted outside scrolling rows so smooth scrolling & compact spacers never
+                //     jitter or blink the badge).
+                if let Some(badge) = cache.engine.scroll_to_bottom_badge() {
+                    let label = format!(" ↓ 回到底部 ({} 行) ", badge.below_lines);
+                    let badge_cols = label.width() as u16;
+                    if badge_cols + 2 <= conv_rect.width {
+                        let badge_x = origin.x
+                            + px(f32::from(
+                                conv_rect.x + conv_rect.width.saturating_sub(badge_cols + 1),
+                            ) * cw);
+                        let badge_gap = snap(4.0).min(ch * 0.25);
+                        let badge_y = origin.y + px(f32::from(conv_end_y) * ch - ch - badge_gap);
+                        let badge_w = px(f32::from(badge_cols) * cw);
+                        let badge_rect = bounds(point(badge_x, badge_y), size(badge_w, m.cell_h));
+                        *cache.scroll_badge_bounds.borrow_mut() = Some(badge_rect);
+
+                        let bg = rgb_to_hsla(palette.bg_surface);
+                        let border = rgb_to_hsla(palette.border_subtle);
+                        let stroke = m.pixel_stroke();
+                        window.paint_quad(fill(badge_rect, bg));
+                        window.paint_quad(fill(
+                            bounds(badge_rect.origin, size(badge_w, stroke)),
+                            border,
+                        ));
+                        window.paint_quad(fill(
+                            bounds(
+                                point(badge_x, badge_y + m.cell_h - stroke),
+                                size(badge_w, stroke),
+                            ),
+                            border,
+                        ));
+                        window.paint_quad(fill(
+                            bounds(badge_rect.origin, size(stroke, m.cell_h)),
+                            border,
+                        ));
+                        window.paint_quad(fill(
+                            bounds(
+                                point(badge_x + badge_w - stroke, badge_y),
+                                size(stroke, m.cell_h),
+                            ),
+                            border,
+                        ));
+
+                        paint_fixed_badge_text(
+                            &label,
+                            badge_x,
+                            badge_y,
+                            cw,
+                            m,
+                            palette.accent_ink,
+                            &self.mono_family,
+                            &self.ui_family,
+                            &mut shapes,
+                            window,
+                            cx,
+                        );
+                    } else {
+                        *cache.scroll_badge_bounds.borrow_mut() = None;
+                    }
+                } else {
+                    *cache.scroll_badge_bounds.borrow_mut() = None;
+                }
+            }
+        } else {
+            cache.conv_row_spans.borrow_mut().clear();
+            *cache.scroll_badge_bounds.borrow_mut() = None;
         }
 
         // 3. Fixed dock (queue + vertically centered composer), completion slot & status bar
@@ -682,7 +1042,9 @@ impl Element for TuiViewportElement {
             if y >= conv_start_y && y < conv_end_y {
                 continue;
             }
-            let row_y = origin.y + px(f32::from(y) * ch);
+            let in_comp = comp_rect.height > 0 && y >= comp_rect.y && y < comp_rect.bottom();
+            let row_y =
+                origin.y + px(f32::from(y) * ch + if in_comp { comp_offset_px } else { 0.0 });
             let prev_row_bg = |col: u16| -> Option<Rgb> {
                 (y > 0).then(|| resolve_bg_color(buf[(col, y - 1)].bg, palette))
             };
@@ -711,7 +1073,15 @@ impl Element for TuiViewportElement {
             }
             let in_editor =
                 editor_rect.height > 0 && y >= editor_rect.y && y < editor_rect.bottom();
-            let row_y = origin.y + px(f32::from(y) * ch + if in_editor { half_ch } else { 0.0 });
+            let in_comp = comp_rect.height > 0 && y >= comp_rect.y && y < comp_rect.bottom();
+            let y_shift = if in_editor {
+                half_ch
+            } else if in_comp {
+                comp_offset_px
+            } else {
+                0.0
+            };
+            let row_y = origin.y + px(f32::from(y) * ch + y_shift);
             paint_row_content(
                 buf,
                 y,
@@ -779,8 +1149,11 @@ impl Element for TuiViewportElement {
         let active_rail_w = px((3.0 * m.scale_factor).round().max(2.0) / m.scale_factor);
         for &(col_x, row_idx, color) in cache.engine.left_rails() {
             if col_x < cols && row_idx < rows {
+                let in_comp =
+                    comp_rect.height > 0 && row_idx >= comp_rect.y && row_idx < comp_rect.bottom();
                 let rx = origin.x + px(f32::from(col_x) * cw);
-                let ry = origin.y + px(f32::from(row_idx) * ch);
+                let ry = origin.y
+                    + px(f32::from(row_idx) * ch + if in_comp { comp_offset_px } else { 0.0 });
                 window.paint_quad(fill(
                     bounds(point(rx, ry), size(active_rail_w, m.cell_h)),
                     rgb_to_hsla(color),
@@ -860,6 +1233,112 @@ impl Element for TuiViewportElement {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn paint_fixed_badge_text(
+    label: &str,
+    origin_x: Pixels,
+    row_y: Pixels,
+    cw: f32,
+    m: CellMetrics,
+    fg: Rgb,
+    mono_family: &SharedString,
+    ui_family: &SharedString,
+    shapes: &mut ViewportShapeCache,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let fg_hsla = rgb_to_hsla(fg);
+    let font_size = px(m.font_size_px);
+    let mut col_x = 0u16;
+    let mut chars = label.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let mut sym_buf = [0u8; 4];
+        let sym = ch.encode_utf8(&mut sym_buf);
+        let w = sym.width().max(1) as u16;
+        if ch == ' ' {
+            col_x = col_x.saturating_add(1);
+            continue;
+        }
+        if w >= 2 {
+            let run = TextRun {
+                len: sym.len(),
+                font: build_cjk_font(ui_family.clone(), FontWeight::MEDIUM, FontStyle::Normal),
+                color: fg_hsla,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped = shapes.shape(
+                RowRunKey {
+                    text: SharedString::from(sym.to_owned()),
+                    foreground: fg,
+                    modifiers: Modifier::BOLD.bits(),
+                    columns: 2,
+                    wide: true,
+                    monospaced: false,
+                    font_size_bits: m.font_size_px.to_bits(),
+                },
+                font_size,
+                m.cell_w,
+                run,
+                window,
+            );
+            let slot_w = cw * 2.0;
+            let dx = ((slot_w - f32::from(shaped.width())) * 0.5).max(0.0);
+            let draw_pos = point(origin_x + px(f32::from(col_x) * cw + dx), row_y);
+            let _ = shaped.paint(draw_pos, m.line_height, TextAlign::Left, None, window, cx);
+            col_x = col_x.saturating_add(w);
+        } else {
+            let start_col = col_x;
+            let mut seg = String::new();
+            seg.push(ch);
+            col_x = col_x.saturating_add(1);
+            while let Some(&next_ch) = chars.peek() {
+                let mut nb = [0u8; 4];
+                let ns = next_ch.encode_utf8(&mut nb);
+                if ns.width().max(1) >= 2 {
+                    break;
+                }
+                seg.push(next_ch);
+                chars.next();
+                col_x = col_x.saturating_add(1);
+            }
+            let trimmed = seg.trim_end_matches(' ');
+            if !trimmed.is_empty() {
+                let run = TextRun {
+                    len: trimmed.len(),
+                    font: build_mono_font(
+                        mono_family.clone(),
+                        FontWeight::MEDIUM,
+                        FontStyle::Normal,
+                    ),
+                    color: fg_hsla,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let shaped = shapes.shape(
+                    RowRunKey {
+                        text: SharedString::from(trimmed.to_owned()),
+                        foreground: fg,
+                        modifiers: Modifier::BOLD.bits(),
+                        columns: trimmed.width() as u16,
+                        wide: false,
+                        monospaced: true,
+                        font_size_bits: m.font_size_px.to_bits(),
+                    },
+                    font_size,
+                    m.cell_w,
+                    run,
+                    window,
+                );
+                let draw_pos = point(origin_x + px(f32::from(start_col) * cw), row_y);
+                let _ = shaped.paint(draw_pos, m.line_height, TextAlign::Left, None, window, cx);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_row_bg(
     buf: &CellBuffer,
     y: u16,
@@ -927,6 +1406,7 @@ fn paint_row_content(
         Some(2) => m.font_size_px + 4.0,
         Some(3) => m.font_size_px + 2.0,
         Some(6) => (m.font_size_px - 2.0).max(12.0),
+        _ if row_meta.compact_text => (m.font_size_px - 2.0).max(11.0),
         _ => m.font_size_px,
     };
     let row_font_size = px(row_font_size_px);
@@ -1467,6 +1947,28 @@ fn paint_box_or_block_quad(
             q(x, y1, (x1 + t) - x, t);
             q(x, y2, (x1 + t) - x, t);
         }
+        '⊟' | '⊞' => {
+            // Pixel-crisp fold glyph seamlessly connected to the incoming horizontal connector
+            let side = snap((w * 0.92).min(h * 0.52).max(t * 5.0));
+            let bx = snap(x + (w - side) * 0.5);
+            let by = snap(my + t * 0.5 - side * 0.5);
+            // Incoming left stub connecting `├`/`└` horizontal stroke directly to the box edge
+            if bx > x {
+                q(x, my, bx - x, t);
+            }
+            // Box outline (top, bottom, left, right)
+            q(bx, by, side, t);
+            q(bx, snap(by + side - t), side, t);
+            q(bx, by, t, side);
+            q(snap(bx + side - t), by, t, side);
+            // Centered minus (and vertical bar for plus)
+            let pad = snap((t * 2.0).min(side * 0.28));
+            let bar_len = (side - pad * 2.0).max(t);
+            q(snap(bx + pad), my, bar_len, t);
+            if ch == '⊞' {
+                q(mx, snap(by + pad), t, bar_len);
+            }
+        }
         _ => q(x, y, w, h),
     }
 }
@@ -1490,4 +1992,71 @@ fn resolve_bg_color(color: Color, palette: TuiPalette) -> Rgb {
 fn rgb_to_hsla(c: Rgb) -> Hsla {
     let packed = ((c.r as u32) << 16) | ((c.g as u32) << 8) | (c.b as u32);
     Hsla::from(rgb(packed))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SmoothScrollState;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn smooth_scroll_single_notch_is_precise_without_overshoot() {
+        let mut s = SmoothScrollState::new();
+        let pos0 = s.on_wheel_lines(-3.0, 100.0, 200.0, 30, 24.0);
+        assert!(s.active);
+        assert!((s.target_rows - 97.0).abs() < 1e-6);
+        assert!(
+            pos0 < 100.0 && pos0 > 97.0,
+            "frame 0 should move immediately"
+        );
+
+        // Next prepaint clears `just_stepped` without double-stepping
+        let (same_pos, req) = s.advance_frame(200.0, 24.0).expect("still active");
+        assert_eq!(same_pos, pos0);
+        assert!(req);
+
+        // Simulate 16ms frames until settled: must decrease monotonically and never overshoot 97.0
+        let mut prev = pos0;
+        for _ in 0..40 {
+            if !s.active {
+                break;
+            }
+            s.last_tick = Instant::now() - Duration::from_millis(16);
+            if let Some((next, _)) = s.advance_frame(200.0, 24.0) {
+                assert!(next <= prev + 1e-9, "must be monotonic: {next} > {prev}");
+                assert!(next >= 97.0 - 1e-9, "must never overshoot target: {next}");
+                prev = next;
+            }
+        }
+        assert!(!s.active, "spring must settle cleanly");
+        assert!((s.current_rows - 97.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn smooth_scroll_accelerates_rapid_flicks_and_reverses_immediately() {
+        let mut s = SmoothScrollState::new();
+        let _ = s.on_wheel_lines(-3.0, 150.0, 200.0, 30, 24.0);
+        let first_delta = 150.0 - s.target_rows;
+        assert!((first_delta - 3.0).abs() < 1e-6);
+
+        // Rapid consecutive notches in the same direction build bounded acceleration
+        for _ in 0..4 {
+            let prev_target = s.target_rows;
+            let _ = s.on_wheel_lines(-3.0, s.current_rows, 200.0, 30, 24.0);
+            let step = prev_target - s.target_rows;
+            assert!(step > 3.0 && step <= 3.0 * 2.6 + 1e-6, "step={step}");
+        }
+        let target_up = s.target_rows;
+        assert!(target_up < s.current_rows - 10.0);
+
+        // Reversing direction by 1 notch must immediately cancel prior upward target
+        let cur_before_reverse = s.current_rows;
+        let _ = s.on_wheel_lines(3.0, cur_before_reverse, 200.0, 30, 24.0);
+        assert!(
+            s.target_rows > cur_before_reverse,
+            "reversal must move target downward immediately: target={} cur={}",
+            s.target_rows,
+            cur_before_reverse
+        );
+    }
 }

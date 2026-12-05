@@ -946,15 +946,7 @@ impl ComposerView {
                             let draft = ws.draft_model_mut(key.clone());
                             draft.selected_provider = Some(provider);
                             draft.selected_model_id = Some(model_id);
-                            let previous = draft.selected_thinking_level.take();
-                            if let Some(selected) = selected {
-                                draft.selected_thinking_level = previous
-                                    .filter(|level| {
-                                        matches!(key, DraftKey::NewSession)
-                                            && selected.thinking_levels.contains(level)
-                                    })
-                                    .or(selected.thinking_level);
-                            }
+                            draft.selected_thinking_level = selected.and_then(|s| s.thinking_level);
                         });
                     }
                     Err(e) => cx.emit(ComposerHostEvent::ErrorMessage(e.to_string())),
@@ -965,6 +957,73 @@ impl ComposerView {
         .detach();
         self.set_picker_page(ModelPickerPage::Main);
         cx.notify();
+    }
+
+    pub fn cycle_thinking_level(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.picker_open
+            || self.context_popover_open
+            || self.completion.is_some()
+            || self.model_change_pending
+            || !self.textarea.read(cx).focus_handle(cx).is_focused(window)
+        {
+            return false;
+        }
+        let marked = self
+            .textarea
+            .update(cx, |st, cx| {
+                EntityInputHandler::marked_text_range(st, window, cx)
+            })
+            .is_some();
+        if marked {
+            return false;
+        }
+        let snap = self.client.snapshot();
+        let (provider, model_id, _, cur_thinking) = self.current_model_choice(&snap);
+        let empty_models = cst_client::ModelsSnapshot::default();
+        let models_ref = snap.models.as_deref().unwrap_or(&empty_models);
+        let levels = super::model_picker::effective_thinking_levels(active_thinking_levels(
+            models_ref, &provider, &model_id,
+        ));
+        if levels.len() <= 1 {
+            return true;
+        }
+        let next_idx = levels
+            .iter()
+            .position(|lv| lv == &cur_thinking)
+            .map_or(0, |i| (i + 1) % levels.len());
+        let next_level = levels[next_idx].clone();
+        let key = self.draft_key.clone();
+        match key {
+            DraftKey::NewSession => self.client.with_workspace_mut(|ws| {
+                ws.draft_model_mut(key).selected_thinking_level = Some(next_level);
+            }),
+            DraftKey::Session(ref sid) => {
+                let sid = sid.clone();
+                let client = self.client.clone();
+                self.model_change_pending = true;
+                cx.spawn(async move |weak, cx| {
+                    let res = client
+                        .set_session_thinking_level(sid.clone(), next_level.clone())
+                        .await;
+                    if res.is_ok() {
+                        let _ = client.refresh_models(Some(sid)).await;
+                    }
+                    let _ = weak.update(cx, |this, cx| {
+                        this.model_change_pending = false;
+                        match res {
+                            Ok(_) => this.client.with_workspace_mut(|ws| {
+                                ws.draft_mut(key).selected_thinking_level = Some(next_level);
+                            }),
+                            Err(e) => cx.emit(ComposerHostEvent::ErrorMessage(e.to_string())),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+        true
     }
 
     fn select_thinking(&mut self, level: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -2011,7 +2070,9 @@ impl ComposerView {
         let levels = active_thinking_levels(models_ref, &provider, &model_id);
         let thinking = thinking
             .filter(|level| levels.contains(level))
-            .or_else(|| levels.first().cloned())
+            .or_else(|| {
+                (!levels.is_empty()).then(|| cst_tui::default_thinking_level_for_levels(levels))
+            })
             .unwrap_or_else(|| "off".to_owned());
 
         (provider, model_id, model_label, thinking)

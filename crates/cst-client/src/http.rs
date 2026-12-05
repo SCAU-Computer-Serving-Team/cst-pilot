@@ -900,6 +900,18 @@ impl AppHttpClient {
         .await
     }
 
+    pub async fn abort_session_tree(&self, session_id: &str) -> Result<Value, ClientError> {
+        let sid = encode_segment(session_id);
+        self.request_value(
+            Method::POST,
+            &format!("/api/sessions/{sid}/tree/abort"),
+            Some(&json!({})),
+            None,
+            Some(Duration::from_secs(10)),
+        )
+        .await
+    }
+
     pub async fn edit_queue_item(
         &self,
         session_id: &str,

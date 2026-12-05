@@ -6,10 +6,10 @@ use cst_client::{
 };
 use cst_tui::{
     ALL_THINKING_LEVELS, BRANDING_FREEZE_AT_SECS, BrandingHeaderInput, FontCommandArg,
-    ParsedSlashCommand, ResolvedTuiTheme, StatusBarData, TUI_SLASH_CATALOG, TuiAction, TuiEditor,
-    TuiEngine, TuiKey, TuiPalette, TuiPopup, TuiRenderContext, TuiScrollMode, TuiSecretBuffer,
-    filter_slash_commands, parse_slash_command, render_branding_header, render_markdown_lines,
-    render_status_bar,
+    ParsedSlashCommand, ResolvedTuiTheme, Rgb, StatusBarData, TUI_SLASH_CATALOG, TuiAction,
+    TuiEditor, TuiEngine, TuiKey, TuiPalette, TuiPopup, TuiRenderContext, TuiScrollMode,
+    TuiSecretBuffer, filter_slash_commands, parse_slash_command, render_branding_header,
+    render_markdown_lines, render_status_bar,
 };
 use serde_json::json;
 use unicode_width::UnicodeWidthStr;
@@ -2012,4 +2012,592 @@ fn u07_u08_u10_u13_kinsoku_words_ctrl_editing_status_bar_and_font_24() {
             cst_tui::FontCommandArg::Set(24)
         ))
     ));
+}
+
+#[test]
+fn branding_sweep_matches_original_header_timing_and_thinking_colors() {
+    let palette = TuiPalette::dark();
+    assert_eq!(palette.thinking_level_color("off"), Rgb::from_hex(0x6C767B));
+    assert_eq!(
+        palette.thinking_level_color("minimal"),
+        Rgb::from_hex(0x68808D)
+    );
+    assert_eq!(palette.thinking_level_color("low"), Rgb::from_hex(0x5489A4));
+    assert_eq!(
+        palette.thinking_level_color("medium"),
+        Rgb::from_hex(0x6185CC)
+    );
+    assert_eq!(
+        palette.thinking_level_color("high"),
+        Rgb::from_hex(0x9776E5)
+    );
+    assert_eq!(
+        palette.thinking_level_color("xhigh"),
+        Rgb::from_hex(0xDE54C1)
+    );
+    assert_eq!(palette.thinking_level_color("max"), Rgb::from_hex(0xFE5462));
+
+    // At 1.5s, sweep is still crossing CST-PILOT (original speed=24 cols/s), so tagline is not yet visible
+    let early = render_branding_header(
+        110,
+        &BrandingHeaderInput {
+            version: "0.1.0",
+            model_label: "opencode-go/glm-5.3-flash",
+            thinking_label: "high",
+            cwd: "E:\\cst-pilot",
+            elapsed_secs: Some(1.5),
+        },
+        palette,
+    );
+    let early_text: String = early
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !early_text.contains("用心服务，真诚为您"),
+        "at 1.5s sweep should still be in progress, tagline must not fade in prematurely"
+    );
+
+    // Final frozen frame colors the thinking level with pi-TUI high color (#9776E5)
+    let frozen = render_branding_header(
+        110,
+        &BrandingHeaderInput {
+            version: "0.1.0",
+            model_label: "opencode-go/glm-5.3-flash",
+            thinking_label: "high",
+            cwd: "E:\\cst-pilot",
+            elapsed_secs: None,
+        },
+        palette,
+    );
+    let has_colored_high = frozen.iter().any(|line| {
+        line.spans.iter().any(|s| {
+            s.content.as_ref() == "high" && s.style.fg == Some(Rgb::from_hex(0x9776E5).to_ratatui())
+        })
+    });
+    assert!(
+        has_colored_high,
+        "banner thinking level must use pi-TUI ramp color"
+    );
+
+    // Status bar row 2 colors thinking level distinctly
+    let status = render_status_bar(
+        96,
+        &StatusBarData {
+            cwd: "E:\\cst-pilot".into(),
+            model_provider: "opencode-go".into(),
+            model_id: "glm-5.3-flash".into(),
+            thinking_level: "xhigh".into(),
+            ..Default::default()
+        },
+        palette,
+    );
+    let has_status_xhigh = status[1].spans.iter().any(|s| {
+        s.content.as_ref() == "xhigh" && s.style.fg == Some(Rgb::from_hex(0xDE54C1).to_ratatui())
+    });
+    assert!(
+        has_status_xhigh,
+        "status bar thinking label must use pi-TUI ramp color"
+    );
+}
+
+#[test]
+fn shift_tab_cycles_thinking_levels_and_default_prefers_high() {
+    assert_eq!(
+        cst_tui::default_thinking_level_for_levels(&[
+            "off".into(),
+            "low".into(),
+            "medium".into(),
+            "high".into(),
+            "xhigh".into(),
+        ]),
+        "high"
+    );
+    assert_eq!(
+        cst_tui::default_thinking_level_for_levels(&["off".into(), "low".into(), "medium".into()]),
+        "medium"
+    );
+    assert_eq!(
+        cst_tui::default_thinking_level_for_levels(&["off".into()]),
+        "off"
+    );
+
+    let mut snap = ClientSnapshot::default();
+    snap.models = Some(std::sync::Arc::new(cst_client::ModelsSnapshot {
+        selected: Some(cst_client::ModelChoiceDto {
+            provider: "opencode-go".into(),
+            id: "glm-5.3-flash".into(),
+            name: "GLM 5.3 Flash".into(),
+            provider_name: None,
+            reasoning: true,
+            credential_ready: true,
+            catalog_present: true,
+            input: vec!["text".into()],
+            thinking_levels: vec!["low".into(), "medium".into(), "high".into(), "xhigh".into()],
+            thinking_level: Some("high".into()),
+            context_window: Some(1_000_000),
+            max_tokens: Some(16_384),
+        }),
+        ..Default::default()
+    }));
+
+    let mut engine = TuiEngine::new(90, 24);
+    let draft = ComposerDraft::default();
+    let ctx = make_render_ctx(&snap, None, Some("s1"), &draft, &[], ResolvedTuiTheme::Dark);
+    engine.resize_and_render(90, 24, &ctx);
+    assert!(engine.wants_shift_tab());
+
+    let actions = engine.handle_key(TuiKey::ShiftTab, &snap, None, Some("s1"), false, 16);
+    assert!(
+        matches!(actions.as_slice(), [TuiAction::SetThinkingLevel(lv)] if lv == "xhigh"),
+        "Shift+Tab from high should cycle to xhigh"
+    );
+    let actions = engine.handle_key(TuiKey::ShiftTab, &snap, None, Some("s1"), false, 16);
+    assert!(
+        matches!(actions.as_slice(), [TuiAction::SetThinkingLevel(lv)] if lv == "low"),
+        "Shift+Tab from xhigh should wrap around to low"
+    );
+}
+
+#[test]
+fn tui_tree_panel_docks_bottom_half_filters_folds_and_shows_minimal_modal() {
+    let mut engine = TuiEngine::new(96, 26);
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+
+    // Executing `/tree` opens bottom-half tree panel in place instead of navigating away to GUI
+    engine.editor.insert_str("/tree");
+    let actions = engine.handle_key(TuiKey::Enter, &snap, None, Some("s-tree"), false, 16);
+    assert!(engine.has_tree_panel());
+    assert!(
+        actions.iter().any(
+            |a| matches!(a, TuiAction::LoadSessionTree { session_id } if session_id == "s-tree")
+        ),
+        "expected LoadSessionTree action"
+    );
+
+    let payload = serde_json::json!({
+        "leafId": "a2",
+        "entries": [
+            { "entry": { "id": "u1", "parentId": null, "type": "message", "message": { "role": "user", "content": "排查蓝屏" } } },
+            { "entry": { "id": "t1", "parentId": "u1", "type": "message", "message": { "role": "toolResult", "toolName": "disk", "content": "ok" } } },
+            { "entry": { "id": "a1", "parentId": "t1", "type": "message", "message": { "role": "assistant", "content": "发现网卡驱动问题" } } },
+            { "entry": { "id": "u2", "parentId": "a1", "type": "message", "message": { "role": "user", "content": "分支A更新驱动" } } },
+            { "entry": { "id": "a2", "parentId": "u2", "type": "message", "message": { "role": "assistant", "content": "已完成驱动排查" } } },
+            { "entry": { "id": "u3", "parentId": "a1", "type": "message", "message": { "role": "user", "content": "分支B查内存" } } },
+            { "entry": { "id": "a3", "parentId": "u3", "type": "message", "message": { "role": "assistant", "content": "内存无异常" } } }
+        ]
+    });
+    engine.apply_session_tree("s-tree", &payload);
+
+    let render_once = |eng: &mut TuiEngine| {
+        let ctx = make_render_ctx(
+            &snap,
+            None,
+            Some("s-tree"),
+            &draft,
+            &[],
+            ResolvedTuiTheme::Dark,
+        );
+        eng.resize_and_render(96, 26, &ctx);
+    };
+
+    render_once(&mut engine);
+    // Above conversation remains visible (not full-screen) and tree panel uses compact_text rows
+    assert!(engine.conv_rect().height >= 4);
+    let tree_rect = engine.tree_rect().expect("tree_rect must be set");
+    assert!(tree_rect.y >= engine.conv_rect().bottom());
+    assert!(engine.row_meta(tree_rect.y).compact_text);
+
+    // Tab cycles 4 filters: Default -> NoTools -> UserOnly -> All -> Default
+    assert_eq!(
+        engine.tree_panel.as_ref().unwrap().filter,
+        cst_tui::TuiTreeFilter::Default
+    );
+    engine.handle_key(TuiKey::Tab, &snap, None, Some("s-tree"), false, 16);
+    assert_eq!(
+        engine.tree_panel.as_ref().unwrap().filter,
+        cst_tui::TuiTreeFilter::NoTools
+    );
+    engine.handle_key(TuiKey::Tab, &snap, None, Some("s-tree"), false, 16);
+    assert_eq!(
+        engine.tree_panel.as_ref().unwrap().filter,
+        cst_tui::TuiTreeFilter::UserOnly
+    );
+    assert_eq!(engine.tree_panel.as_ref().unwrap().visible_count(), 3);
+    engine.handle_key(TuiKey::ShiftTab, &snap, None, Some("s-tree"), false, 16);
+    assert_eq!(
+        engine.tree_panel.as_ref().unwrap().filter,
+        cst_tui::TuiTreeFilter::NoTools
+    );
+    engine.handle_key(TuiKey::ShiftTab, &snap, None, Some("s-tree"), false, 16);
+    assert_eq!(
+        engine.tree_panel.as_ref().unwrap().filter,
+        cst_tui::TuiTreeFilter::Default
+    );
+
+    // Direct typing filters live; Esc clears search first before closing panel
+    engine.handle_key(TuiKey::Char('内'), &snap, None, Some("s-tree"), false, 16);
+    assert_eq!(engine.tree_panel.as_ref().unwrap().visible_count(), 2);
+    engine.handle_key(TuiKey::Escape, &snap, None, Some("s-tree"), false, 16);
+    assert!(
+        engine.has_tree_panel(),
+        "first Esc clears search query instead of closing"
+    );
+    assert!(engine.tree_panel.as_ref().unwrap().search_query.is_empty());
+
+    // Selecting a non-leaf node and pressing Enter opens minimalist 3-option modal
+    engine.handle_key(TuiKey::Home, &snap, None, Some("s-tree"), false, 16);
+    assert_eq!(
+        engine.tree_panel.as_ref().unwrap().selected_entry_id(),
+        Some("u1")
+    );
+    engine.handle_key(TuiKey::Enter, &snap, None, Some("s-tree"), false, 16);
+    assert!(matches!(
+        engine.tree_panel.as_ref().unwrap().modal,
+        cst_tui::TreeModalState::ConfirmNavigate {
+            ref target_id,
+            selected: 0,
+        } if target_id == "u1"
+    ));
+    render_once(&mut engine);
+
+    // Move to "总结后回退" (index 1) and confirm
+    engine.handle_key(TuiKey::Down, &snap, None, Some("s-tree"), false, 16);
+    let nav_actions = engine.handle_key(TuiKey::Enter, &snap, None, Some("s-tree"), false, 16);
+    assert!(matches!(
+        nav_actions.as_slice(),
+        [TuiAction::NavigateTreeEntry {
+            session_id,
+            entry_id,
+            summarize: true,
+            custom_instructions: None,
+        }] if session_id == "s-tree" && entry_id == "u1"
+    ));
+
+    // Esc while navigating aborts and stays in tree panel
+    let abort_actions = engine.handle_key(TuiKey::Escape, &snap, None, Some("s-tree"), false, 16);
+    assert!(matches!(
+        abort_actions.as_slice(),
+        [TuiAction::AbortTreeNavigate { session_id }] if session_id == "s-tree"
+    ));
+    assert!(engine.has_tree_panel());
+    assert_eq!(
+        engine.tree_panel.as_ref().unwrap().modal,
+        cst_tui::TreeModalState::None
+    );
+
+    // Esc again closes tree panel cleanly
+    engine.handle_key(TuiKey::Escape, &snap, None, Some("s-tree"), false, 16);
+    assert!(!engine.has_tree_panel());
+}
+
+#[test]
+fn tui_optimistic_echo_compact_spacers_completion_gap_and_standalone_runbook() {
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let mut engine = TuiEngine::new(96, 26);
+
+    // 1. Optimistic send stays rendered across accept -> SSE gap without disappearing
+    engine.begin_optimistic_send(None, "检查 C 盘临时目录".to_owned(), 0);
+    let empty_ctx = make_render_ctx(&snap, None, None, &draft, &[], ResolvedTuiTheme::Dark);
+    engine.resize_and_render(96, 26, &empty_ctx);
+    let frame0 = buffer_to_text(&engine);
+    assert!(frame0.contains("检查 C 盘临时目录"));
+    assert!(frame0.contains("发送中…"));
+
+    engine.mark_optimistic_send_accepted("s-rb".to_owned());
+    let accepted_ctx = make_render_ctx(
+        &snap,
+        None,
+        Some("s-rb"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    engine.resize_and_render(96, 26, &accepted_ctx);
+    let frame1 = buffer_to_text(&engine);
+    assert!(frame1.contains("检查 C 盘临时目录"));
+    assert!(frame1.contains("思考中…"));
+    assert!(engine.has_pending_optimistic_send());
+
+    // 2. Once server session arrives with user message + markdown + standalone runbook:
+    //    optimistic echo clears cleanly, markdown blank gaps carry `compact_spacer`,
+    //    and runbook renders standalone (never hidden inside Process).
+    let session = SessionViewSnapshot {
+        id: "s-rb".to_owned(),
+        cwd: Some(r"E:\cst-pilot".to_owned()),
+        revision: 2,
+        event_cursor: None,
+        leaf_id: Some("e2".to_owned()),
+        running: false,
+        compacting: false,
+        messages: Arc::new(vec![]),
+        entries: Arc::new(vec![
+            json!({
+                "id": "e1",
+                "message": { "role": "user", "content": "检查 C 盘临时目录" }
+            }),
+            json!({
+                "id": "e2",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        {
+                            "type": "toolCall",
+                            "id": "rb-1",
+                            "name": "runbook",
+                            "arguments": {
+                                "title": "C 盘临时缓存清理",
+                                "level": "safe",
+                                "items": [
+                                    {
+                                        "shell": "powershell",
+                                        "admin": false,
+                                        "summary": "清理用户 Temp",
+                                        "command": "Remove-Item $env:TEMP\\* -Recurse -Force"
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "type": "text",
+                            "text": "第一段说明。\n\n第二段说明。"
+                        }
+                    ]
+                }
+            }),
+            json!({
+                "id": "e3",
+                "message": {
+                    "role": "toolResult",
+                    "toolCallId": "rb-1",
+                    "toolName": "runbook",
+                    "isError": false,
+                    "content": [{"type": "text", "text": "ok"}],
+                    "details": {
+                        "runbook": {
+                            "action": "planned",
+                            "version": 1,
+                            "level": "safe",
+                            "title": "C 盘临时缓存清理",
+                            "commands": [
+                                {
+                                    "shell": "powershell",
+                                    "admin": false,
+                                    "summary": "清理用户 Temp",
+                                    "command": "Remove-Item $env:TEMP\\* -Recurse -Force"
+                                }
+                            ]
+                        }
+                    }
+                }
+            }),
+        ]),
+        context_usage: None,
+        usage: None,
+        queue: None,
+        ui: None,
+        bitlocker: None,
+        streaming_assistant: None,
+        active_tools: Arc::new(BTreeMap::new()),
+        active_turn_started_ms: None,
+        estimated_bytes: 0,
+    };
+    let live_ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-rb"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    engine.resize_and_render(96, 30, &live_ctx);
+    assert!(!engine.has_pending_optimistic_send());
+
+    let screen = buffer_to_text(&engine);
+    assert!(
+        screen.contains("C 盘临时缓存清理"),
+        "standalone runbook title:\n{screen}"
+    );
+    assert!(screen.contains("[全部复制]"), "copy all action:\n{screen}");
+    assert!(screen.contains("[导出 .txt]"), "export action:\n{screen}");
+    assert!(
+        screen.contains("Remove-Item $env:TEMP\\*"),
+        "command body visible without expanding Process:\n{screen}"
+    );
+    assert!(
+        !screen.contains("次工具调用"),
+        "runbook must not be hidden inside Process fold:\n{screen}"
+    );
+
+    // Markdown paragraph gap carries compact_spacer flag
+    let conv = engine.conv_rect();
+    assert!(
+        (conv.y..conv.bottom()).any(|y| engine.row_meta(y).compact_spacer),
+        "expected compact_spacer row between paragraphs"
+    );
+
+    // Recording export switches runbook action in place to `[打开文件]`
+    engine.record_exported_runbook(
+        "rb-1".to_owned(),
+        cst_client::tool_presenter::RunbookDeliveryView {
+            name: "C盘临时缓存清理.txt".to_owned(),
+            file: r"C:\Users\Tim\Desktop\C盘临时缓存清理.txt".to_owned(),
+            level: "安全".to_owned(),
+            count: Some(1),
+        },
+    );
+    engine.resize_and_render(96, 30, &live_ctx);
+    let exported_screen = buffer_to_text(&engine);
+    assert!(
+        exported_screen.contains("[打开文件]"),
+        "exported state:\n{exported_screen}"
+    );
+    assert!(
+        exported_screen.contains("已导出：C:\\Users\\Tim\\Desktop\\C盘临时缓存清理.txt"),
+        "exported path:\n{exported_screen}"
+    );
+
+    // 3. `/` completion sits directly beneath composer without a full blank grid row
+    engine.handle_key(
+        TuiKey::Char('/'),
+        &snap,
+        Some(&session),
+        Some("s-rb"),
+        false,
+        16,
+    );
+    engine.resize_and_render(96, 30, &live_ctx);
+    assert_eq!(
+        engine.completion_rect().y,
+        engine.editor_rect().bottom(),
+        "completion slot must attach directly beneath composer border"
+    );
+}
+
+#[test]
+fn tui_visual_scroll_fills_full_viewport_at_top_and_keeps_badge_outside_rows() {
+    let mut entries = Vec::new();
+    for i in 0..14 {
+        entries.push(serde_json::json!({
+            "id": format!("u-{i}"),
+            "type": "message",
+            "message": { "role": "user", "content": format!("第 {i} 轮提问") }
+        }));
+        entries.push(serde_json::json!({
+            "id": format!("a-{i}"),
+            "type": "message",
+            "message": {
+                "role": "assistant",
+                "content": [{
+                    "type": "text",
+                    "text": format!("### 节 {i}\n\n段落一内容 {i}。\n\n段落二内容 {i}。\n\n- 要点 A{i}\n- 要点 B{i}")
+                }]
+            }
+        }));
+    }
+    let session = SessionViewSnapshot {
+        id: "s-scroll-full".to_owned(),
+        cwd: Some(r"E:\cst-pilot".to_owned()),
+        revision: 1,
+        event_cursor: None,
+        leaf_id: Some("a-13".to_owned()),
+        running: false,
+        compacting: false,
+        messages: Arc::new(Vec::new()),
+        entries: Arc::new(entries),
+        streaming_assistant: None,
+        active_tools: Arc::new(BTreeMap::new()),
+        queue: None,
+        ui: None,
+        bitlocker: None,
+        context_usage: None,
+        usage: None,
+        active_turn_started_ms: None,
+        estimated_bytes: 0,
+    };
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-scroll-full"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    let mut engine = TuiEngine::new(96, 30);
+    engine.resize_and_render(96, 30, &ctx);
+
+    let max_vis = engine.conv_max_visual_top_rows();
+    assert!(max_vis > 20.0, "expected long scrollable conversation");
+    let vp_units = (engine.conv_viewport_rows() * 2) as f32;
+
+    // Sweep top (`0.0`), near-top (`0.35`, `1.2`, `2.5`), mid, and near-bottom:
+    // viewport must ALWAYS be filled completely to the bottom with zero missing text,
+    // rows must be strictly contiguous in half-row units, and `回到底部` must stay out
+    // of `conv_visible_rows()` while `scroll_to_bottom_badge()` remains steadily present.
+    for pos in [
+        0.0,
+        0.35,
+        1.2,
+        2.5,
+        max_vis * 0.5,
+        max_vis - 1.5,
+        max_vis - 0.4,
+    ] {
+        engine.set_scroll_visual_pos_rows(pos);
+        engine.resize_and_render(96, 30, &ctx);
+
+        let vis = engine.conv_visible_rows();
+        assert!(
+            !vis.is_empty(),
+            "visible rows must not be empty at pos={pos}"
+        );
+        assert!(
+            vis[0].y_units_rel <= 0.01,
+            "first visible row must start at or above viewport top at pos={pos}: {}",
+            vis[0].y_units_rel
+        );
+        let last = vis.last().unwrap();
+        let bottom_u = last.y_units_rel + f32::from(last.height_units);
+        assert!(
+            bottom_u >= vp_units - 0.05,
+            "viewport bottom must be completely filled at pos={pos}: bottom_u={bottom_u} < vp_units={vp_units}"
+        );
+        for pair in vis.windows(2) {
+            let expected_next = pair[0].y_units_rel + f32::from(pair[0].height_units);
+            assert!(
+                (pair[1].y_units_rel - expected_next).abs() < 0.01,
+                "adjacent visible rows must meet seamlessly at pos={pos}"
+            );
+        }
+        for row in vis {
+            let mut txt = String::new();
+            for x in 0..row.buffer.area.width {
+                txt.push_str(row.buffer[(x, 0)].symbol());
+            }
+            assert!(
+                !txt.contains("回到底部"),
+                "scroll badge must never be baked into scrolling conv_visible_rows at pos={pos}: {txt}"
+            );
+        }
+        let badge = engine
+            .scroll_to_bottom_badge()
+            .unwrap_or_else(|| panic!("expected fixed scroll-to-bottom badge at pos={pos}"));
+        assert!(badge.below_lines >= 1);
+    }
+
+    // Returning to bottom clears the badge cleanly
+    engine.scroll_to_bottom();
+    engine.resize_and_render(96, 30, &ctx);
+    assert_eq!(engine.scroll_mode, TuiScrollMode::FollowBottom);
+    assert!(engine.scroll_to_bottom_badge().is_none());
 }

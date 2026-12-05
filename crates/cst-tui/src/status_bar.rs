@@ -203,15 +203,12 @@ pub fn render_status_bar(
     }
 
     // Row 2: cod-sparkle model · thinking (left) | ↑ ↓ · cod-database cache% (right)
-    let model_text = if data.model_id.is_empty() {
-        "未选择模型".to_owned()
+    let model_prefix_opt = if data.model_id.is_empty() {
+        None
     } else if data.model_provider.is_empty() {
-        format!("{} · {}", data.model_id, data.thinking_level)
+        Some(data.model_id.clone())
     } else {
-        format!(
-            "{}/{} · {}",
-            data.model_provider, data.model_id, data.thinking_level
-        )
+        Some(format!("{}/{}", data.model_provider, data.model_id))
     };
 
     let mut right2_parts = Vec::new();
@@ -242,19 +239,54 @@ pub fn render_status_bar(
     let left2_budget = width
         .saturating_sub(right2_w + spark_prefix.width() + 2)
         .max(6);
-    let left2_body = truncate_to_width_ellipsis(&model_text, left2_budget);
-    let left2_w = spark_prefix.width() + left2_body.width();
 
-    let mut row2_spans = vec![
-        Span::styled(
-            spark_prefix,
-            Style::default().fg(palette.text_muted.to_ratatui()),
-        ),
-        Span::styled(
-            left2_body,
-            Style::default().fg(palette.text_secondary.to_ratatui()),
-        ),
-    ];
+    let mut row2_spans = vec![Span::styled(
+        spark_prefix.clone(),
+        Style::default().fg(palette.text_muted.to_ratatui()),
+    )];
+    let left2_body_w = match model_prefix_opt {
+        None => {
+            let text = truncate_to_width_ellipsis("未选择模型", left2_budget);
+            let w = text.width();
+            row2_spans.push(Span::styled(
+                text,
+                Style::default().fg(palette.text_secondary.to_ratatui()),
+            ));
+            w
+        }
+        Some(model_part) => {
+            let sep = " · ";
+            let think = data.thinking_level.as_str();
+            let think_w = think.width();
+            let sep_w = sep.width();
+            if !think.is_empty() && left2_budget > sep_w + think_w + 3 {
+                let model_budget = left2_budget - sep_w - think_w;
+                let model_cut = truncate_to_width_ellipsis(&model_part, model_budget);
+                let w = model_cut.width() + sep_w + think_w;
+                row2_spans.push(Span::styled(
+                    format!("{model_cut}{sep}"),
+                    Style::default().fg(palette.text_secondary.to_ratatui()),
+                ));
+                row2_spans.push(Span::styled(
+                    think.to_owned(),
+                    Style::default()
+                        .fg(palette.thinking_level_color(think).to_ratatui())
+                        .add_modifier(ratatui::style::Modifier::BOLD),
+                ));
+                w
+            } else {
+                let full = format!("{model_part}{sep}{think}");
+                let cut = truncate_to_width_ellipsis(&full, left2_budget);
+                let w = cut.width();
+                row2_spans.push(Span::styled(
+                    cut,
+                    Style::default().fg(palette.text_secondary.to_ratatui()),
+                ));
+                w
+            }
+        }
+    };
+    let left2_w = spark_prefix.width() + left2_body_w;
     if !right2.is_empty() && left2_w + 2 + right2_w <= width {
         row2_spans.push(Span::raw(" ".repeat(width - left2_w - right2_w)));
         row2_spans.push(Span::styled(

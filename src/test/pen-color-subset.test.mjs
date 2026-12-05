@@ -115,6 +115,14 @@ const EXCEPTIONS = {
   // doc/rust/plan/10.tui.md「深色语义色映射」与 cst-pilot-desktop.pen 页 IoYJe（VjKKh）用户定稿色
   "252630": "IoYJe VjKKh 终端用户消息通栏底色（深蓝灰）",
   "FFED8A": "IoYJe VjKKh 终端用户消息文字与队列高亮色（淡浅黄）",
+  // ADR-043 与 cst-pilot-desktop.pen 页 IoYJe（ke7KW）：上游 pi-TUI dark.json 思考强度 7 档配色
+  "6C767B": "ADR-043 / IoYJe ke7KW 思考强度 off（上游 pi-TUI dark.json）",
+  "68808D": "ADR-043 / IoYJe ke7KW 思考强度 minimal（上游 pi-TUI dark.json）",
+  "5489A4": "ADR-043 / IoYJe ke7KW 思考强度 low（上游 pi-TUI dark.json）",
+  "6185CC": "ADR-043 / IoYJe ke7KW 思考强度 medium（上游 pi-TUI dark.json）",
+  "9776E5": "ADR-043 / IoYJe ke7KW 思考强度 high（上游 pi-TUI dark.json）",
+  "DE54C1": "ADR-043 / IoYJe ke7KW 思考强度 xhigh（上游 pi-TUI dark.json）",
+  "FE5462": "ADR-043 / IoYJe ke7KW 思考强度 max（上游 pi-TUI dark.json）",
 };
 
 test("界面画布的颜色常量是色阶画布定义色与登记例外的子集", () => {

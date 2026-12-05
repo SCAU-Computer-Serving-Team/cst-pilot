@@ -15,6 +15,7 @@ pub mod markdown;
 pub mod selection;
 pub mod status_bar;
 pub mod theme;
+pub mod tree;
 
 pub use backend::MemoryBackend;
 pub use branding::{
@@ -33,8 +34,9 @@ pub use editor::{
     ImePreedit, MAX_BITLOCKER_PASSWORD_BYTES, TuiEditor, TuiSecretBuffer, WrappedEditorLine,
 };
 pub use engine::{
-    CursorVisualHint, MIN_TUI_COLS, MIN_TUI_ROWS, OverlayBoxRect, RowRenderMeta, TuiAction,
-    TuiEngine, TuiKey, TuiRenderContext, TuiScrollMode,
+    ConvVisibleRow, CursorVisualHint, MIN_TUI_COLS, MIN_TUI_ROWS, OverlayBoxRect, RowRenderMeta,
+    ScrollToBottomBadge, TuiAction, TuiEngine, TuiKey, TuiRenderContext, TuiScrollMode,
+    default_thinking_level_for_levels,
 };
 pub use markdown::{MarkdownRenderedLine, render_markdown_lines, wrap_plain_text, wrap_spans};
 pub use ratatui::buffer::Buffer as CellBuffer;
@@ -42,3 +44,4 @@ pub use ratatui::style::{Color as CellColor, Modifier as CellModifier};
 pub use selection::{CellSelection, HitAction, HitRegion, QueueOperation};
 pub use status_bar::{StatusBarData, render_status_bar};
 pub use theme::{ResolvedTuiTheme, Rgb, TuiPalette};
+pub use tree::{TreeKeyOutcome, TreeModalState, TuiTreeFilter, TuiTreePanel};

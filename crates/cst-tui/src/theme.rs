@@ -132,4 +132,32 @@ impl TuiPalette {
     pub fn over_bg(self, fg: Rgb, alpha: f32) -> Rgb {
         self.bg_workspace.mix(fg, alpha)
     }
+
+    /// Thinking-level text color aligned with upstream `pi-TUI` (`dark.json` / readable light ramp).
+    pub fn thinking_level_color(self, level: &str) -> Rgb {
+        let key = level.trim().to_ascii_lowercase();
+        if self.mode.is_dark() {
+            match key.as_str() {
+                "off" => Rgb::from_hex(0x6C767B),
+                "minimal" => Rgb::from_hex(0x68808D),
+                "low" => Rgb::from_hex(0x5489A4),
+                "medium" => Rgb::from_hex(0x6185CC),
+                "high" => Rgb::from_hex(0x9776E5),
+                "xhigh" => Rgb::from_hex(0xDE54C1),
+                "max" => Rgb::from_hex(0xFE5462),
+                _ => self.text_secondary,
+            }
+        } else {
+            match key.as_str() {
+                "off" => Rgb::from_hex(0x64748B),
+                "minimal" => Rgb::from_hex(0x5B7380),
+                "low" => Rgb::from_hex(0x2B6E8F),
+                "medium" => Rgb::from_hex(0x3B62B8),
+                "high" => Rgb::from_hex(0x6D4DC7),
+                "xhigh" => Rgb::from_hex(0xB8329C),
+                "max" => Rgb::from_hex(0xDC2638),
+                _ => self.text_secondary,
+            }
+        }
+    }
 }

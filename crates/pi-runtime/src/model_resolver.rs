@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model_runtime::ModelRuntime;
 
-pub const DEFAULT_THINKING_LEVEL: ModelThinkingLevel = ModelThinkingLevel::Medium;
+pub const DEFAULT_THINKING_LEVEL: ModelThinkingLevel = ModelThinkingLevel::High;
 
 /// 各内置服务商的默认对话模型映射（对照 `defaultModelPerProvider`）。
 pub fn default_model_for_provider(provider: &str) -> Option<&'static str> {

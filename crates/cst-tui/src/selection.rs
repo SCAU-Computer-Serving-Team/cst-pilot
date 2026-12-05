@@ -17,6 +17,10 @@ pub enum HitAction {
         entry_id: String,
         runbook_id: String,
     },
+    OpenRunbook {
+        entry_id: String,
+        runbook_id: String,
+    },
     FocusBitlockerInput {
         request_id: String,
     },
@@ -42,6 +46,10 @@ pub enum HitAction {
     },
     SelectQueueItem(String),
     SelectPopupItem(usize),
+    TreeSelectRow(usize),
+    TreeToggleFold(String),
+    TreeSelectFilter(u8),
+    TreeSelectModalOption(usize),
     ScrollToBottom,
     FocusEditor,
 }

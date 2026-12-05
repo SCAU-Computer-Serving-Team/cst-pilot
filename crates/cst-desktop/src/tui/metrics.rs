@@ -160,6 +160,8 @@ fn is_quad_box_or_block(ch: char) -> bool {
             | '╩'
             | '╠'
             | '╣'
+            | '⊟'
+            | '⊞'
             | '█'
             | '▀'
             | '▄'
