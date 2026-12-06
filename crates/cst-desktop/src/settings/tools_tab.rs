@@ -423,6 +423,7 @@ impl ToolsTabView {
         &mut self,
         patch: Value,
         notice: Option<&'static str>,
+        rollback: Option<WebSearchSettingsDto>,
         cx: &mut Context<Self>,
     ) {
         if self.saving {
@@ -445,6 +446,9 @@ impl ToolsTabView {
                         }
                     }
                     Err(err) => {
+                        if let Some(prev) = rollback {
+                            this.settings = prev;
+                        }
                         cx.emit(ToolsTabEvent::ErrorMessage(err.to_string()));
                     }
                 }
@@ -455,28 +459,39 @@ impl ToolsTabView {
     }
 
     fn toggle_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.settings.enabled == enabled {
+        if self.saving || self.settings.enabled == enabled {
             return;
         }
+        let prev = self.settings.clone();
         self.settings.enabled = enabled;
-        self.patch_immediate(json!({ "enabled": enabled }), None, cx);
+        self.patch_immediate(json!({ "enabled": enabled }), None, Some(prev), cx);
     }
 
     fn toggle_tun_allow(&mut self, allow: bool, cx: &mut Context<Self>) {
         let currently_allowed = !self.settings.ssrf.allow_ranges.is_empty();
-        if currently_allowed == allow {
+        if self.saving || currently_allowed == allow {
             return;
         }
+        let prev = self.settings.clone();
         let ranges: Vec<String> = if allow {
             vec!["198.18.0.0/15".to_owned()]
         } else {
             Vec::new()
         };
         self.settings.ssrf.allow_ranges = ranges.clone();
-        self.patch_immediate(json!({ "ssrf": { "allowRanges": ranges } }), None, cx);
+        self.patch_immediate(
+            json!({ "ssrf": { "allowRanges": ranges } }),
+            None,
+            Some(prev),
+            cx,
+        );
     }
 
     fn toggle_provider_enabled(&mut self, provider_id: &str, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
+        let prev = self.settings.clone();
         let next = match provider_id {
             "exa" => {
                 self.settings.providers.exa.enabled = !self.settings.providers.exa.enabled;
@@ -492,20 +507,25 @@ impl ToolsTabView {
         self.patch_immediate(
             json!({ "providers": { provider_id: { "enabled": next } } }),
             None,
+            Some(prev),
             cx,
         );
     }
 
     fn move_provider(&mut self, idx: usize, delta: isize, cx: &mut Context<Self>) -> Option<usize> {
+        if self.saving {
+            return None;
+        }
         let len = self.settings.provider_order.len();
         let target = idx as isize + delta;
         if target < 0 || (target as usize) >= len {
             return None;
         }
         let target = target as usize;
+        let prev = self.settings.clone();
         self.settings.provider_order.swap(idx, target);
         let order = self.settings.provider_order.clone();
-        self.patch_immediate(json!({ "providerOrder": order }), None, cx);
+        self.patch_immediate(json!({ "providerOrder": order }), None, Some(prev), cx);
         Some(target)
     }
 
