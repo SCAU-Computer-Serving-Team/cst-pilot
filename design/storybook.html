@@ -350,7 +350,9 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     --motion-scale: 1;
     --instant: 0ms;
     --fast: calc(150ms * var(--motion-scale));
+    --kbd-glide: calc(180ms * var(--motion-scale));
     --normal: calc(240ms * var(--motion-scale));
+    --flip-move: calc(250ms * var(--motion-scale));
     --slow: calc(340ms * var(--motion-scale));
     --duration-press: calc(120ms * var(--motion-scale));
     --duration-quick: var(--fast);
@@ -358,6 +360,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     --duration-fast: var(--normal);
     --duration-resize: calc(300ms * var(--motion-scale));
     --duration-medium: var(--slow);
+    --spinner-dur: 850ms;
     --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
     --ease-in-out: cubic-bezier(0.45, 0, 0.55, 1);
     --ease-spring: cubic-bezier(0.22, 1.12, 0.36, 1);
@@ -373,7 +376,9 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   [data-slow-motion="true"] #top-toast-stack {
     --motion-scale: 4;
     --fast: calc(150ms * var(--motion-scale));
+    --kbd-glide: calc(180ms * var(--motion-scale));
     --normal: calc(240ms * var(--motion-scale));
+    --flip-move: calc(250ms * var(--motion-scale));
     --slow: calc(340ms * var(--motion-scale));
     --duration-press: calc(120ms * var(--motion-scale));
     --duration-quick: var(--fast);
@@ -4870,10 +4875,13 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       "instant": "0ms",
       "durationPress": "120ms",
       "fast": "150ms",
+      "kbdGlide": "180ms",
       "durationOpen": "220ms",
       "normal": "240ms",
+      "flipMove": "250ms",
       "durationResize": "300ms",
-      "slow": "340ms"
+      "slow": "340ms",
+      "spinnerCycle": "850ms"
     },
     "easingTokens": {
       "easeOut": "cubic-bezier(0.22, 1, 0.36, 1)",
@@ -4893,18 +4901,21 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       "kbdNav": { "duration": "180ms", "easing": "--ease-out", "props": ["transform", "width", "height", "border-radius", "opacity"], "defaultStyle": "brackets", "setting": "设置 · 常规 · 外观 · 方向键选中样式 (四角 | 游标)", "styles": ["brackets (默认: offset 3px, arm 8px, stroke 1.5px)", "rail (可选: 3px rounded left/bottom rail)"], "tokens": ["--kbd-bracket-color", "--kbd-bracket-accent", "--kbd-bracket-danger", "--kbd-rail-color"], "preserveInteriorFill": true, "interruptible": true, "pointerMutualExclusion": true, "reducedMotion": "instant" },
       "popover": { "openMs": 220, "closeMs": 150, "easing": "--ease-out", "props": ["opacity", "transform"], "origin": "trigger-edge (top left / bottom right / bottom left)", "from": "translateY(±6px) scale(0.95-0.985)", "interruptible": true, "reducedMotion": "0ms" },
       "modal": { "openMs": 240, "closeMs": 150, "easing": "--ease-out", "props": ["opacity", "transform"], "origin": "center", "from": "scale(0.96)", "interruptible": true, "reducedMotion": "0ms" },
-      "toast": { "openMs": 240, "closeMs": 150, "autoDismissMs": 2600, "easing": "--ease-out", "props": ["opacity", "transform"], "from": "translateY(-8px) scale(0.97)", "pauseOnHover": true, "reducedMotion": "0ms" },
+      "toast": { "openMs": 240, "closeMs": 150, "autoDismissMs": 2600, "easing": "--ease-out", "props": ["opacity", "transform"], "from": "translateY(-8px) scale(0.97)", "pauseOnHover": true, "swipeDismiss": "1:1 vertical drag, dismiss <= -32px or vy <= -320px/s, downward rubberband 0.3, mid-rebound regrab", "reducedMotion": "0ms" },
       "collapse": { "duration": "240ms", "easing": "--ease-out", "props": ["height", "opacity"], "interruptible": true, "reducedMotion": "0ms" },
       "chevron": { "duration": "240ms", "easing": "--ease-out", "props": ["transform"], "values": "drop: 0->180deg; disclosure: -90->0deg", "interruptible": true, "reducedMotion": "0ms" },
       "checkStroke": { "checkMs": 340, "uncheckMs": 150, "easing": "--ease-spring", "props": ["stroke-dashoffset"], "interruptible": true, "reducedMotion": "0ms" },
       "iconSwap": { "duration": "240ms", "exitMs": 150, "easing": "--ease-spring", "props": ["opacity", "transform"], "from": "scale(0.65)", "to": "scale(1)", "noBlur": true, "restoreMs": 1600, "interruptible": true, "reducedMotion": "0ms" },
-      "segPill": { "duration": "240ms", "easing": "--ease-in-out", "props": ["transform", "width"], "interruptible": true, "reducedMotion": "0ms" },
+      "segPill": { "duration": "240ms", "easing": "--ease-in-out", "props": ["transform", "width"], "usage": ["topbar-view-mode", "settings-general-theme", "settings-general-kbd-focus", "settings-general-default-view", "provider-login-tabs"], "interruptible": true, "reducedMotion": "0ms" },
       "tabIndicator": { "duration": "240ms", "easing": "--ease-in-out", "props": ["transform", "width"], "interruptible": true, "reducedMotion": "0ms" },
       "flip": { "moveMs": 250, "enterMs": 180, "exitMs": 150, "easing": "--ease-in-out", "props": ["transform", "opacity", "height"], "interruptible": true, "reducedMotion": "skip" },
       "pageSlide": { "duration": "240ms", "resizeMs": 300, "easing": "--ease-out", "props": ["opacity", "transform", "height"], "deltaX": "±8px", "interruptible": true, "reducedMotion": "0ms" },
       "sidebarShift": { "duration": "240ms", "easing": "--ease-out", "props": ["transform", "opacity"], "deltaX": "24px", "interruptible": true, "reducedMotion": "0ms" },
-      "drawer": { "openMs": 240, "closeMs": 150, "easing": "--ease-out", "props": ["transform", "opacity"], "from": "translateX(-100%)", "interruptible": true, "reducedMotion": "0ms" },
-      "tooltipGroup": { "initialDelayMs": 400, "openMs": 150, "cooldownMs": 300, "adjacentSwitchMs": 0, "easing": "--ease-out", "props": ["opacity", "transform"], "reducedMotion": "0ms" },
+      "drawer": { "openMs": 240, "closeMs": 150, "easing": "--ease-out", "props": ["transform", "opacity"], "from": "translateX(-100%)", "touchAction": "pan-y pinch-zoom", "gesture": "1:1 pointer follow with momentum projection and mid-rebound regrab", "interruptible": true, "reducedMotion": "0ms" },
+      "gestureDismiss": { "targets": ["drawer", "image-preview", "toast"], "tracking": "1:1 pointer", "rubberband": true, "momentumHandoff": true, "midFlightRegrab": true, "frameZeroFocusReturn": true, "reducedMotion": "instant-close" },
+      "scrollSpring": { "omega": 22.0, "damping": "critical (zero overshoot)", "clock": "executor/vsync", "usage": ["wheel-scroll", "scroll-to-bottom", "tui-scroll-badge"], "interruptible": true, "reducedMotion": "instant" },
+      "progressSmooth": { "duration": "240ms", "easing": "--ease-out", "props": ["ratio", "stroke-dashoffset", "width"], "usage": ["context-ring", "update-bar", "bitlocker-volume-bar"], "interruptible": true, "reducedMotion": "0ms" },
+      "tooltipGroup": { "initialDelayMs": 400, "openMs": 150, "cooldownMs": 300, "adjacentSwitchMs": 0, "easing": "--ease-out", "props": ["opacity", "transform"], "singleTimerOwner": true, "reducedMotion": "0ms" },
       "welcomeStagger": { "stepMs": 40, "maxTotalMs": 300, "itemDurationMs": 220, "easing": "--ease-out", "props": ["opacity", "transform"], "from": "translateY(10px)", "oneShotPerSession": true, "reducedMotion": "0ms" },
       "streamAppend": { "containerReplay": false, "preserveSelection": true, "noBlur": true, "reducedMotion": "static" },
       "specialCardEnter": { "duration": "240ms", "easing": "--ease-out", "props": ["transform", "opacity"], "from": "translateY(14px)", "oneShotPerCard": true, "reducedMotion": "0ms" },
@@ -4919,6 +4930,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       "popover": "motion-ease-out",
       "modal": "motion-ease-out",
       "pageSlide": "motion-ease-out",
+      "progressSmooth": "motion-ease-out",
       "segPill": "motion-ease-in-out",
       "tabIndicator": "motion-ease-in-out",
       "flip": "motion-ease-in-out",
@@ -4930,6 +4942,8 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       "toast": "motion-interruptible",
       "sidebarShift": "motion-interruptible",
       "drawer": "motion-interruptible",
+      "gestureDismiss": "motion-interruptible",
+      "scrollSpring": "motion-interruptible",
       "welcomeStagger": "motion-rhythm",
       "streamAppend": "motion-rhythm",
       "runningLight": "motion-rhythm",
@@ -4939,7 +4953,10 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       "easeOut": "gpui::cubic_bezier(0.22, 1.0, 0.36, 1.0)",
       "easeInOut": "gpui::cubic_bezier(0.45, 0.0, 0.55, 1.0)",
       "easeSpring": "gpui::cubic_bezier(0.22, 1.12, 0.36, 1.0)",
-      "durationsMs": { "instant": 0, "press": 120, "fast": 150, "open": 220, "normal": 240, "resize": 300, "slow": 340 },
+      "durationsMs": { "instant": 0, "press": 120, "fast": 150, "kbdGlide": 180, "open": 220, "normal": 240, "flipMove": 250, "resize": 300, "slow": 340 },
+      "clock": "cx.background_executor().now()",
+      "pixelSnapping": "motion::snap_device_px(logical_px, scale_factor)",
+      "frostedShadowRule": "render_frosted_surface paints internal 4-layer shadow; pass Vec::new() to apply_modal_motion/apply_popover_motion for frosted cards",
       "interruptRule": "Sample current interpolated value on reverse trigger; never reset to 0."
     }
   },
@@ -5071,21 +5088,21 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "motion-ease-in-out":   ["segPill", "tabIndicator", "flip"],
     "motion-ease-spring":   ["iconSwap", "checkStroke"],
     "motion-instant":       ["tooltipGroup"],
-    "motion-interruptible": ["collapse", "chevron", "toast", "drawer"],
+    "motion-interruptible": ["collapse", "chevron", "toast", "drawer", "gestureDismiss", "scrollSpring"],
     "motion-rhythm":        ["welcomeStagger", "streamAppend", "runningLight", "shaderFreeze"],
     "motion-keyboard-nav":  ["kbdNav", "focus", "press"],
-    "sidebar":              ["flip", "sidebarShift", "drawer", "popover", "modal", "kbdNav"],
+    "sidebar":              ["flip", "sidebarShift", "drawer", "gestureDismiss", "popover", "modal", "kbdNav"],
     "topbar":               ["segPill", "modal"],
     "caption-buttons":      ["hover", "modal"],
     "chat-header":          ["popover", "hover"],
     "subpage-header":       ["hover"],
-    "settings-tabs":        ["tabIndicator", "hover"],
-    "toast":                ["toast"],
+    "settings-tabs":        ["tabIndicator", "segPill", "hover"],
+    "toast":                ["toast", "gestureDismiss"],
     "error-banner":         ["toast"],
     "alert-dialog":         ["modal"],
     "context-menu":         ["popover", "hover", "kbdNav"],
     "menu-item":            ["hover", "kbdNav"],
-    "composer":             ["focus", "flip", "popover", "pageSlide", "tooltipGroup"],
+    "composer":             ["focus", "flip", "popover", "pageSlide", "progressSmooth", "iconSwap", "tooltipGroup"],
     "user-message":         ["hover", "modal", "tooltipGroup"],
     "message-actions":      ["runningLight", "iconSwap", "streamAppend", "hover", "tooltipGroup"],
     "compaction-summary":   ["collapse", "chevron", "iconSwap", "runningLight"],
@@ -5099,7 +5116,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "sys-overview":         ["collapse", "chevron"],
     "web-search":           ["collapse", "chevron"],
     "runbook-card":         ["iconSwap", "hover"],
-    "bitlocker-card":       ["focus"],
+    "bitlocker-card":       ["focus", "progressSmooth"],
     "glass-surfaces":       [],
     "blue-hour-shaders":    ["shaderFreeze"]
   },
