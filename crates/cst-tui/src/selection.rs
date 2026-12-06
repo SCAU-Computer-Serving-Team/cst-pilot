@@ -187,12 +187,34 @@ pub fn strip_tui_chrome_glyphs_verbatim(line: &str) -> String {
 /// Removes non-text TUI chrome icons (Nerd Font PUA / Braille spinner / tree connectors)
 /// when copying rendered lines (`10.tui.md` §2.3 & §5.3).
 pub fn strip_tui_chrome_prefixes(line: &str) -> String {
+    let had_leading_chrome = line
+        .trim_start_matches(' ')
+        .chars()
+        .next()
+        .is_some_and(|c| {
+            matches!(
+                c,
+                '\u{E000}'..='\u{F8FF}'
+                    | '\u{F0000}'..='\u{F0FFF}'
+                    | '⠋'..='⠏'
+            )
+        });
     let mut s = strip_tui_chrome_glyphs_verbatim(line);
-    for prefix in ["  ├ ", "  │ ", "  └ ", "│ "] {
-        if let Some(rest) = s.strip_prefix(prefix) {
-            s = rest.to_owned();
-            break;
-        }
+    let trimmed_end = s.trim_end();
+    let trimmed_both = trimmed_end.trim_start_matches(' ');
+    let is_table_line = (trimmed_both.starts_with('│') && trimmed_both.ends_with('│'))
+        || (trimmed_both.starts_with(['┌', '├', '└']) && trimmed_both.ends_with(['┐', '┤', '┘']));
+    if is_table_line {
+        return trimmed_both.to_owned();
+    }
+    if had_leading_chrome {
+        s = trimmed_both.to_owned();
+    } else if let Some(rest) = trimmed_both
+        .strip_prefix("├ ")
+        .or_else(|| trimmed_both.strip_prefix("│ "))
+        .or_else(|| trimmed_both.strip_prefix("└ "))
+    {
+        s = rest.to_owned();
     }
     s.trim_end().to_owned()
 }

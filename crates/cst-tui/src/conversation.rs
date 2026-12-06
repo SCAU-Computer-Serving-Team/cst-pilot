@@ -628,12 +628,17 @@ pub(crate) fn build_with_cache(
                             cst_client::conversation::format_assistant_error(provider, err_msg);
                         let st = Style::default().fg(palette.status_danger.to_ratatui());
                         let mut err_idx = 0usize;
-                        for line in wrap_plain_text(&error.headline, inner_w, st) {
-                            lines.push(ConvLine::plain(
-                                bid.clone(),
-                                err_idx,
-                                prepend_indent(line, inset),
-                            ));
+                        for (line, mut copy) in wrap_mapped(
+                            &[Span::styled(error.headline.clone(), st)],
+                            inner_w,
+                            "",
+                            "",
+                        ) {
+                            let mut cl =
+                                ConvLine::plain(bid.clone(), err_idx, prepend_indent(line, inset));
+                            copy.start_col += inset;
+                            cl.copy_slice = Some(copy);
+                            lines.push(cl);
                             err_idx += 1;
                         }
                         if let Some(detail) = error.raw_detail {
@@ -664,16 +669,17 @@ pub(crate) fn build_with_cache(
                             });
                             lines.push(row);
                             if expanded {
-                                for line in
-                                    wrap_plain_text(&detail, inner_w.saturating_sub(2).max(8), st)
-                                {
-                                    let mut spans =
-                                        vec![Span::raw(format!("{}  ", " ".repeat(inset)))];
-                                    spans.extend(line.spans);
-                                    let mut dl =
-                                        ConvLine::plain(bid.clone(), err_idx, Line::from(spans));
+                                let detail_prefix = format!("{}  ", " ".repeat(inset));
+                                for (line, copy) in wrap_mapped(
+                                    &[Span::styled(detail.clone(), st)],
+                                    inner_w.saturating_sub(2).max(8),
+                                    &detail_prefix,
+                                    &detail_prefix,
+                                ) {
+                                    let mut dl = ConvLine::plain(bid.clone(), err_idx, line);
                                     err_idx += 1;
                                     dl.guide_rail_col = Some(inset as u16);
+                                    dl.copy_slice = Some(copy);
                                     lines.push(dl);
                                 }
                             }
@@ -807,6 +813,7 @@ pub(crate) fn build_with_cache(
             let mut cl = ConvLine::plain(bid.clone(), li, mdl.line);
             cl.heading_level = mdl.heading_level;
             cl.quote_rail_col = mdl.quote_rail_col;
+            cl.copy_slice = mdl.copy_slice;
             lines.push(cl);
         }
     }
@@ -995,14 +1002,19 @@ fn render_process_group(
                 let st = Style::default()
                     .fg(palette.text_muted.to_ratatui())
                     .add_modifier(Modifier::ITALIC);
-                for (li, l) in wrap_plain_text(&text, inner_w.saturating_sub(2).max(8), st)
-                    .into_iter()
-                    .enumerate()
+                let think_prefix = format!("{}  ", " ".repeat(inset));
+                for (li, (l, copy)) in wrap_mapped(
+                    &[Span::styled(text, st)],
+                    inner_w.saturating_sub(2).max(8),
+                    &think_prefix,
+                    &think_prefix,
+                )
+                .into_iter()
+                .enumerate()
                 {
-                    let mut spans = vec![Span::raw(format!("{}  ", " ".repeat(inset)))];
-                    spans.extend(l.spans);
-                    let mut tl = ConvLine::plain(block_id.clone(), li, Line::from(spans));
+                    let mut tl = ConvLine::plain(block_id.clone(), li, l);
                     tl.guide_rail_col = Some(inset as u16);
+                    tl.copy_slice = Some(copy);
                     lines.push(tl);
                 }
             }

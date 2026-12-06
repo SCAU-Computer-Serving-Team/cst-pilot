@@ -705,6 +705,7 @@ impl AppShell {
             }
         }
         if prev != target {
+            gpui_kit::base::TextSelection::clear(window, cx);
             self.view_mode_reveal
                 .start(motion::SURFACE_CLOSE, 4.0, 0.85, cx);
             self.client

@@ -91,6 +91,7 @@ impl TuiView {
             cache.smooth_scroll.cancel();
             cache.engine.cancel_ime();
             cache.engine.zeroize_secret_input();
+            cache.engine.release_mouse_conv(None);
             cache.engine.release_mouse(None);
             cx.notify();
         });
@@ -99,6 +100,7 @@ impl TuiView {
                 let mut cache = this.cache.borrow_mut();
                 cache.smooth_scroll.cancel();
                 cache.engine.zeroize_secret_input();
+                cache.engine.release_mouse_conv(None);
                 cache.engine.release_mouse(None);
             }
             cx.notify();
@@ -182,6 +184,7 @@ impl TuiView {
 
     /// Synchronizes the latest `WorkspaceState::ComposerDraft` into `TuiEditor` on entering TUI view.
     pub fn on_enter_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        gpui_kit::base::TextSelection::clear(window, cx);
         self.set_surface_visible(true, cx);
         self.sync_draft_from_workspace();
         self.cursor_blink_on = true;
@@ -490,6 +493,18 @@ impl TuiView {
         }
     }
 
+    fn handle_copy_action(
+        &mut self,
+        _: &gpui_kit::base::input::Copy,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.prepare_input() {
+            return;
+        }
+        self.dispatch_key(TuiKey::CtrlC, window, cx);
+    }
+
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -520,8 +535,7 @@ impl TuiView {
             return;
         }
 
-        let mapped = map_gpui_key(key_str, ks.key_char.as_deref(), mods);
-        let Some(tui_key) = mapped else {
+        let Some(tui_key) = map_gpui_key(key_str, ks.key_char.as_deref(), mods) else {
             return;
         };
 
@@ -2436,6 +2450,7 @@ impl Render for TuiView {
             .relative()
             .size_full()
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::handle_copy_action))
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
             .on_mouse_move(cx.listener(Self::handle_mouse_move))
@@ -2983,9 +2998,20 @@ fn map_gpui_key(key: &str, key_char: Option<&str>, mods: &gpui::Modifiers) -> Op
     if ctrl && !mods.alt {
         return match key {
             "a" => Some(TuiKey::CtrlA),
+            "c" if mods.shift => Some(TuiKey::CtrlShiftC),
             "c" => Some(TuiKey::CtrlC),
+            "x" => Some(TuiKey::CtrlX),
             "v" => Some(TuiKey::CtrlV),
+            "e" => Some(TuiKey::End),
+            "h" => Some(TuiKey::Backspace),
+            "d" => Some(TuiKey::Delete),
+            "w" => Some(TuiKey::CtrlW),
+            "u" => Some(TuiKey::CtrlU),
+            "k" => Some(TuiKey::CtrlK),
             "backspace" => Some(TuiKey::CtrlBackspace),
+            "delete" => Some(TuiKey::CtrlDelete),
+            "home" => Some(TuiKey::CtrlHome),
+            "end" => Some(TuiKey::CtrlEnd),
             "left" => Some(TuiKey::CtrlLeft),
             "right" => Some(TuiKey::CtrlRight),
             "enter" => Some(TuiKey::CtrlEnter),
@@ -3002,8 +3028,10 @@ fn map_gpui_key(key: &str, key_char: Option<&str>, mods: &gpui::Modifiers) -> Op
             "q" => Some(TuiKey::AltQ),
             "up" => Some(TuiKey::AltUp),
             "down" => Some(TuiKey::AltDown),
-            "left" => Some(TuiKey::CtrlLeft),
-            "right" => Some(TuiKey::CtrlRight),
+            "left" | "b" => Some(TuiKey::CtrlLeft),
+            "right" | "f" => Some(TuiKey::CtrlRight),
+            "backspace" => Some(TuiKey::CtrlBackspace),
+            "d" => Some(TuiKey::CtrlDelete),
             _ => None,
         };
     }

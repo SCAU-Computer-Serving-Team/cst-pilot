@@ -558,6 +558,82 @@ impl TuiEditor {
         true
     }
 
+    pub fn delete_word_forward(&mut self) -> bool {
+        self.preedit = None;
+        if self.all_selected && !self.text.is_empty() {
+            self.clear_text();
+            return true;
+        }
+        self.all_selected = false;
+        if self.cursor_byte >= self.text.len() {
+            return false;
+        }
+        let next = next_word_boundary(&self.text, self.cursor_byte);
+        if next == self.cursor_byte {
+            return false;
+        }
+        self.text.drain(self.cursor_byte..next);
+        true
+    }
+
+    /// Deletes from the cursor back to the start of the current line (`Ctrl+U`).
+    /// When already at column 0 of a subsequent line, deletes the preceding newline.
+    pub fn delete_to_line_start(&mut self) -> bool {
+        self.preedit = None;
+        if self.all_selected && !self.text.is_empty() {
+            self.clear_text();
+            return true;
+        }
+        self.all_selected = false;
+        if self.cursor_byte == 0 {
+            if self.skill_token.take().is_some() {
+                return true;
+            }
+            if self.compact_token {
+                self.compact_token = false;
+                return true;
+            }
+            return false;
+        }
+        let line_start = self.text[..self.cursor_byte]
+            .rfind('\n')
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        if line_start == self.cursor_byte {
+            let nl = line_start - 1;
+            self.text.drain(nl..self.cursor_byte);
+            self.cursor_byte = nl;
+            return true;
+        }
+        self.text.drain(line_start..self.cursor_byte);
+        self.cursor_byte = line_start;
+        true
+    }
+
+    /// Deletes from the cursor forward to the end of the current line (`Ctrl+K`).
+    /// When already at the end of a line before `\n`, deletes that newline.
+    pub fn delete_to_line_end(&mut self) -> bool {
+        self.preedit = None;
+        if self.all_selected && !self.text.is_empty() {
+            self.clear_text();
+            return true;
+        }
+        self.all_selected = false;
+        if self.cursor_byte >= self.text.len() {
+            return false;
+        }
+        let line_end = self.text[self.cursor_byte..]
+            .find('\n')
+            .map(|rel| self.cursor_byte + rel)
+            .unwrap_or(self.text.len());
+        if line_end == self.cursor_byte {
+            self.text.drain(self.cursor_byte..self.cursor_byte + 1);
+            return true;
+        }
+        self.text.drain(self.cursor_byte..line_end);
+        true
+    }
+
     pub fn delete_forward(&mut self) -> bool {
         self.preedit = None;
         if self.all_selected && !self.text.is_empty() {
@@ -617,6 +693,16 @@ impl TuiEditor {
             .map(|rel| self.cursor_byte + rel)
             .unwrap_or(self.text.len());
         self.cursor_byte = line_end;
+    }
+
+    pub fn move_doc_start(&mut self) {
+        self.all_selected = false;
+        self.cursor_byte = 0;
+    }
+
+    pub fn move_doc_end(&mut self) {
+        self.all_selected = false;
+        self.cursor_byte = self.text.len();
     }
 
     pub fn move_up(&mut self) -> bool {
@@ -1007,13 +1093,18 @@ pub(crate) fn prev_word_boundary(text: &str, byte_idx: usize) -> usize {
     if i == 0 {
         return 0;
     }
-    // Skip trailing whitespace first.
+    if let Some((pos, '\n')) = text[..i].char_indices().next_back() {
+        return pos;
+    }
+    // Skip trailing horizontal whitespace on the current line first.
+    let mut skipped_space = false;
     while i > 0 {
         let Some((pos, ch)) = text[..i].char_indices().next_back() else {
             break;
         };
-        if classify_word_char(ch) == WordClass::Whitespace {
+        if ch != '\n' && classify_word_char(ch) == WordClass::Whitespace {
             i = pos;
+            skipped_space = true;
         } else {
             break;
         }
@@ -1021,13 +1112,16 @@ pub(crate) fn prev_word_boundary(text: &str, byte_idx: usize) -> usize {
     let Some((first_pos, first_ch)) = text[..i].char_indices().next_back() else {
         return 0;
     };
+    if first_ch == '\n' {
+        return if skipped_space { i } else { first_pos };
+    }
     let cls = classify_word_char(first_ch);
     i = first_pos;
     while i > 0 {
         let Some((pos, ch)) = text[..i].char_indices().next_back() else {
             break;
         };
-        if classify_word_char(ch) == cls {
+        if ch != '\n' && classify_word_char(ch) == cls {
             i = pos;
         } else {
             break;
@@ -1041,13 +1135,18 @@ pub(crate) fn next_word_boundary(text: &str, byte_idx: usize) -> usize {
     if i >= text.len() {
         return text.len();
     }
-    // Skip leading whitespace first.
+    if text[i..].starts_with('\n') {
+        return i + 1;
+    }
+    // Skip leading horizontal whitespace on the current line first.
+    let mut skipped_space = false;
     while i < text.len() {
         let Some(ch) = text[i..].chars().next() else {
             break;
         };
-        if classify_word_char(ch) == WordClass::Whitespace {
+        if ch != '\n' && classify_word_char(ch) == WordClass::Whitespace {
             i += ch.len_utf8();
+            skipped_space = true;
         } else {
             break;
         }
@@ -1055,13 +1154,16 @@ pub(crate) fn next_word_boundary(text: &str, byte_idx: usize) -> usize {
     let Some(first_ch) = text[i..].chars().next() else {
         return text.len();
     };
+    if first_ch == '\n' {
+        return if skipped_space { i } else { i + 1 };
+    }
     let cls = classify_word_char(first_ch);
     i += first_ch.len_utf8();
     while i < text.len() {
         let Some(ch) = text[i..].chars().next() else {
             break;
         };
-        if classify_word_char(ch) == cls {
+        if ch != '\n' && classify_word_char(ch) == cls {
             i += ch.len_utf8();
         } else {
             break;

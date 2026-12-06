@@ -470,6 +470,16 @@ impl TuiTreePanel {
                         instructions.pop();
                         return TreeKeyOutcome::None;
                     }
+                    TuiKey::CtrlBackspace | TuiKey::CtrlW => {
+                        let cut =
+                            crate::editor::prev_word_boundary(instructions, instructions.len());
+                        instructions.truncate(cut);
+                        return TreeKeyOutcome::None;
+                    }
+                    TuiKey::CtrlU => {
+                        instructions.clear();
+                        return TreeKeyOutcome::None;
+                    }
                     TuiKey::Char(ch) if !ch.is_control() => {
                         instructions.push(ch);
                         return TreeKeyOutcome::None;
@@ -515,14 +525,14 @@ impl TuiTreePanel {
                 }
                 TreeKeyOutcome::None
             }
-            TuiKey::Home => {
+            TuiKey::Home | TuiKey::CtrlHome => {
                 if !self.filtered_nodes.is_empty() {
                     self.selected_index = 0;
                     self.last_selected_id = self.selected_entry_id().map(str::to_owned);
                 }
                 TreeKeyOutcome::None
             }
-            TuiKey::End => {
+            TuiKey::End | TuiKey::CtrlEnd => {
                 if !self.filtered_nodes.is_empty() {
                     self.selected_index = self.filtered_nodes.len() - 1;
                     self.last_selected_id = self.selected_entry_id().map(str::to_owned);
@@ -565,7 +575,7 @@ impl TuiTreePanel {
                 TreeKeyOutcome::None
             }
             TuiKey::Enter => self.activate_selected_node(),
-            TuiKey::CtrlC => {
+            TuiKey::CtrlC | TuiKey::CtrlShiftC => {
                 if let Some(text) = self.selected_copy_text() {
                     TreeKeyOutcome::CopyText(text)
                 } else {
@@ -585,6 +595,26 @@ impl TuiTreePanel {
             TuiKey::Backspace => {
                 if !self.search_query.is_empty() {
                     self.search_query.pop();
+                    self.folded_ids.clear();
+                    self.apply_filter();
+                }
+                TreeKeyOutcome::None
+            }
+            TuiKey::CtrlBackspace | TuiKey::CtrlW => {
+                if !self.search_query.is_empty() {
+                    let cut = crate::editor::prev_word_boundary(
+                        &self.search_query,
+                        self.search_query.len(),
+                    );
+                    self.search_query.truncate(cut);
+                    self.folded_ids.clear();
+                    self.apply_filter();
+                }
+                TreeKeyOutcome::None
+            }
+            TuiKey::CtrlU => {
+                if !self.search_query.is_empty() {
+                    self.search_query.clear();
                     self.folded_ids.clear();
                     self.apply_filter();
                 }

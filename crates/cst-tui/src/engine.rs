@@ -36,6 +36,7 @@ use crate::layout_cache::BlockLayoutCache;
 use crate::markdown::wrap_plain_text;
 use crate::selection::{
     CellSelection, HitAction, HitRegion, QueueOperation, strip_tui_chrome_glyphs_verbatim,
+    strip_tui_chrome_prefixes,
 };
 use crate::status_bar::{StatusBarData, render_status_bar};
 use crate::theme::{ResolvedTuiTheme, Rgb, TuiPalette};
@@ -77,8 +78,16 @@ pub enum TuiKey {
     PageDown,
     CtrlA,
     CtrlC,
+    CtrlShiftC,
+    CtrlX,
     CtrlV,
+    CtrlW,
+    CtrlU,
+    CtrlK,
     CtrlBackspace,
+    CtrlDelete,
+    CtrlHome,
+    CtrlEnd,
     CtrlLeft,
     CtrlRight,
     BrowseAction { reverse: bool },
@@ -1654,31 +1663,41 @@ impl TuiEngine {
             let Some(line) = self.cached_conv_lines.get(line_idx) else {
                 break;
             };
-            let Some(copy) = &line.copy_slice else {
-                continue;
-            };
-            let mut x = usize::from(self.last_conv_rect.x) + copy.start_col;
-            let mut text = String::new();
-            for glyph in copy.text.graphemes(true) {
-                let next = x + glyph.width().max(1);
-                if (x..next).any(|col| selection.contains(col as u16, line_idx)) {
-                    text.push_str(glyph);
+            if let Some(copy) = &line.copy_slice {
+                let mut x = usize::from(self.last_conv_rect.x) + copy.start_col;
+                let mut text = String::new();
+                for glyph in copy.text.graphemes(true) {
+                    let next = x + glyph.width().max(1);
+                    if (x..next).any(|col| selection.contains(col as u16, line_idx)) {
+                        text.push_str(glyph);
+                    }
+                    x = next;
                 }
-                x = next;
-            }
-            if text.is_empty() && !copy.text.is_empty() {
-                continue;
-            }
-            let cleaned = strip_tui_chrome_glyphs_verbatim(&text);
-            if let Some((block, prev_line, trailing_spaces)) = previous {
-                if copy.soft_continuation && block == line.block_id && prev_line + 1 == line_idx {
-                    out.push_str(trailing_spaces);
-                } else {
+                if text.is_empty() && !copy.text.is_empty() {
+                    continue;
+                }
+                let cleaned = strip_tui_chrome_glyphs_verbatim(&text);
+                if let Some((block, prev_line, trailing_spaces)) = previous {
+                    if copy.soft_continuation && block == line.block_id && prev_line + 1 == line_idx
+                    {
+                        out.push_str(trailing_spaces);
+                    } else {
+                        out.push('\n');
+                    }
+                }
+                out.push_str(&cleaned);
+                previous = Some((&line.block_id, line_idx, &copy.hidden_trailing_spaces));
+            } else if let Some(cleaned) =
+                extract_conv_line_fallback(&line.line, usize::from(self.last_conv_rect.x), |col| {
+                    selection.contains(col, line_idx)
+                })
+            {
+                if previous.is_some() {
                     out.push('\n');
                 }
+                out.push_str(&cleaned);
+                previous = Some((&line.block_id, line_idx, ""));
             }
-            out.push_str(&cleaned);
-            previous = Some((&line.block_id, line_idx, &copy.hidden_trailing_spaces));
         }
         out
     }
@@ -1796,31 +1815,40 @@ impl TuiEngine {
             else {
                 break;
             };
-            let Some(copy) = &line.copy_slice else {
-                continue;
-            };
-            let mut x = usize::from(self.last_conv_rect.x) + copy.start_col;
-            let mut text = String::new();
-            for glyph in copy.text.graphemes(true) {
-                let next = x + glyph.width().max(1);
-                if (x..next).any(|col| selection.contains(col as u16, row)) {
-                    text.push_str(glyph);
+            if let Some(copy) = &line.copy_slice {
+                let mut x = usize::from(self.last_conv_rect.x) + copy.start_col;
+                let mut text = String::new();
+                for glyph in copy.text.graphemes(true) {
+                    let next = x + glyph.width().max(1);
+                    if (x..next).any(|col| selection.contains(col as u16, row)) {
+                        text.push_str(glyph);
+                    }
+                    x = next;
                 }
-                x = next;
-            }
-            if text.is_empty() && !copy.text.is_empty() {
-                continue;
-            }
-            let cleaned = strip_tui_chrome_glyphs_verbatim(&text);
-            if let Some((block, prev_row, trailing_spaces)) = previous {
-                if copy.soft_continuation && block == line.block_id && prev_row + 1 == row {
-                    out.push_str(trailing_spaces);
-                } else {
+                if text.is_empty() && !copy.text.is_empty() {
+                    continue;
+                }
+                let cleaned = strip_tui_chrome_glyphs_verbatim(&text);
+                if let Some((block, prev_row, trailing_spaces)) = previous {
+                    if copy.soft_continuation && block == line.block_id && prev_row + 1 == row {
+                        out.push_str(trailing_spaces);
+                    } else {
+                        out.push('\n');
+                    }
+                }
+                out.push_str(&cleaned);
+                previous = Some((&line.block_id, row, &copy.hidden_trailing_spaces));
+            } else if let Some(cleaned) =
+                extract_conv_line_fallback(&line.line, usize::from(self.last_conv_rect.x), |col| {
+                    selection.contains(col, row)
+                })
+            {
+                if previous.is_some() {
                     out.push('\n');
                 }
+                out.push_str(&cleaned);
+                previous = Some((&line.block_id, row, ""));
             }
-            out.push_str(&cleaned);
-            previous = Some((&line.block_id, row, &copy.hidden_trailing_spaces));
         }
         out
     }
@@ -2160,7 +2188,8 @@ impl TuiEngine {
                 self.set_scroll_visual_pos_rows(next);
                 return Vec::new();
             }
-            TuiKey::CtrlC => {
+            TuiKey::CtrlC | TuiKey::CtrlShiftC => {
+                let allow_abort = matches!(key, TuiKey::CtrlC);
                 if self.is_secret_input_active() {
                     return Vec::new();
                 }
@@ -2188,9 +2217,7 @@ impl TuiEngine {
                     let outcome = self
                         .tree_panel
                         .as_mut()
-                        .map_or(TreeKeyOutcome::None, |panel| {
-                            panel.handle_key(TuiKey::CtrlC)
-                        });
+                        .map_or(TreeKeyOutcome::None, |panel| panel.handle_key(key));
                     return self.apply_tree_outcome(outcome);
                 }
                 if self.editor.is_all_selected() {
@@ -2204,10 +2231,37 @@ impl TuiEngine {
                     }
                     return Vec::new();
                 }
-                if active_session.is_some_and(|s| s.running)
+                if allow_abort
+                    && active_session.is_some_and(|s| s.running)
                     && let Some(sid) = active_sid
                 {
                     return vec![TuiAction::AbortSession(sid.to_owned())];
+                }
+                return Vec::new();
+            }
+            TuiKey::CtrlX => {
+                if self.is_secret_input_active() {
+                    return Vec::new();
+                }
+                if self.tree_panel.is_some() {
+                    let outcome = self
+                        .tree_panel
+                        .as_mut()
+                        .map_or(TreeKeyOutcome::None, |panel| {
+                            panel.handle_key(TuiKey::CtrlShiftC)
+                        });
+                    return self.apply_tree_outcome(outcome);
+                }
+                if self.editor.is_all_selected() {
+                    let cut = self.editor.text().to_owned();
+                    self.editor.clear_text();
+                    let mut actions = vec![TuiAction::DraftMutated];
+                    self.refresh_inline_completion(snapshot, active_sid, &mut actions);
+                    if !cut.is_empty() {
+                        actions.push(TuiAction::CopyToClipboard(cut));
+                        actions.push(TuiAction::ShowNotice("已剪切输入内容。".to_owned()));
+                    }
+                    return actions;
                 }
                 return Vec::new();
             }
@@ -2288,6 +2342,12 @@ impl TuiEngine {
                 TuiKey::Backspace | TuiKey::Delete => {
                     if let Some(ref mut sb) = self.secret_buffer {
                         sb.backspace();
+                    }
+                }
+                TuiKey::CtrlBackspace | TuiKey::CtrlW | TuiKey::CtrlU => {
+                    if let Some(ref mut sb) = self.secret_buffer {
+                        sb.zeroize_all();
+                        sb.error_message = None;
                     }
                 }
                 TuiKey::Enter => {
@@ -2505,7 +2565,7 @@ impl TuiEngine {
         // Normal editor key handling
         if !matches!(
             key,
-            TuiKey::CtrlC | TuiKey::Escape | TuiKey::PageUp | TuiKey::PageDown
+            TuiKey::CtrlC | TuiKey::CtrlShiftC | TuiKey::Escape | TuiKey::PageUp | TuiKey::PageDown
         ) && (self.selection.is_some() || self.conv_selection.is_some())
         {
             self.selection = None;
@@ -2596,8 +2656,26 @@ impl TuiEngine {
                     self.refresh_inline_completion(snapshot, active_sid, &mut actions);
                 }
             }
-            TuiKey::CtrlBackspace => {
+            TuiKey::CtrlBackspace | TuiKey::CtrlW => {
                 if self.editor.delete_word_backward() {
+                    actions.push(TuiAction::DraftMutated);
+                    self.refresh_inline_completion(snapshot, active_sid, &mut actions);
+                }
+            }
+            TuiKey::CtrlDelete => {
+                if self.editor.delete_word_forward() {
+                    actions.push(TuiAction::DraftMutated);
+                    self.refresh_inline_completion(snapshot, active_sid, &mut actions);
+                }
+            }
+            TuiKey::CtrlU => {
+                if self.editor.delete_to_line_start() {
+                    actions.push(TuiAction::DraftMutated);
+                    self.refresh_inline_completion(snapshot, active_sid, &mut actions);
+                }
+            }
+            TuiKey::CtrlK => {
+                if self.editor.delete_to_line_end() {
                     actions.push(TuiAction::DraftMutated);
                     self.refresh_inline_completion(snapshot, active_sid, &mut actions);
                 }
@@ -2605,6 +2683,8 @@ impl TuiEngine {
             TuiKey::CtrlA => {
                 self.editor.select_all();
             }
+            TuiKey::CtrlHome => self.editor.move_doc_start(),
+            TuiKey::CtrlEnd => self.editor.move_doc_end(),
             TuiKey::CtrlLeft => self.editor.move_word_left(),
             TuiKey::CtrlRight => self.editor.move_word_right(),
             TuiKey::Delete => {
@@ -2725,7 +2805,7 @@ impl TuiEngine {
                 }
                 return self.confirm_popup(active_sid);
             }
-            TuiKey::CtrlBackspace => {
+            TuiKey::CtrlBackspace | TuiKey::CtrlW => {
                 let mut actions = Vec::new();
                 match self.popup {
                     Some(TuiPopup::SlashCompletion { .. } | TuiPopup::FileCompletion { .. }) => {
@@ -2761,6 +2841,60 @@ impl TuiEngine {
                         draft_title.truncate(cut);
                     }
                     _ => {}
+                }
+                return actions;
+            }
+            TuiKey::CtrlU => {
+                let mut actions = Vec::new();
+                match self.popup {
+                    Some(TuiPopup::SlashCompletion { .. } | TuiPopup::FileCompletion { .. }) => {
+                        if self.editor.delete_to_line_start() {
+                            actions.push(TuiAction::DraftMutated);
+                            self.refresh_inline_completion(snapshot, active_sid, &mut actions);
+                        }
+                    }
+                    Some(TuiPopup::ResumeSession {
+                        ref mut query,
+                        ref mut items,
+                        ref mut selected,
+                    }) => {
+                        query.clear();
+                        *items = filter_sessions(&snapshot.sessions, query);
+                        *selected = 0;
+                    }
+                    Some(TuiPopup::SelectModel {
+                        ref mut query,
+                        ref mut items,
+                        ref mut selected,
+                    }) => {
+                        query.clear();
+                        *items = filter_models(snapshot, query);
+                        *selected = 0;
+                    }
+                    Some(TuiPopup::RenameSession {
+                        ref mut draft_title,
+                    }) => {
+                        draft_title.clear();
+                    }
+                    _ => {}
+                }
+                return actions;
+            }
+            TuiKey::CtrlK | TuiKey::CtrlDelete
+                if matches!(
+                    self.popup,
+                    Some(TuiPopup::SlashCompletion { .. } | TuiPopup::FileCompletion { .. })
+                ) =>
+            {
+                let mut actions = Vec::new();
+                let mutated = match key {
+                    TuiKey::CtrlK => self.editor.delete_to_line_end(),
+                    TuiKey::CtrlDelete => self.editor.delete_word_forward(),
+                    _ => false,
+                };
+                if mutated {
+                    actions.push(TuiAction::DraftMutated);
+                    self.refresh_inline_completion(snapshot, active_sid, &mut actions);
                 }
                 return actions;
             }
@@ -2832,7 +2966,15 @@ impl TuiEngine {
                 }
                 return actions;
             }
-            TuiKey::Delete | TuiKey::Left | TuiKey::Right | TuiKey::Home | TuiKey::End
+            TuiKey::Delete
+            | TuiKey::Left
+            | TuiKey::Right
+            | TuiKey::CtrlLeft
+            | TuiKey::CtrlRight
+            | TuiKey::Home
+            | TuiKey::End
+            | TuiKey::CtrlHome
+            | TuiKey::CtrlEnd
                 if matches!(
                     self.popup,
                     Some(TuiPopup::SlashCompletion { .. } | TuiPopup::FileCompletion { .. })
@@ -2849,12 +2991,28 @@ impl TuiEngine {
                         self.editor.move_right();
                         false
                     }
+                    TuiKey::CtrlLeft => {
+                        self.editor.move_word_left();
+                        false
+                    }
+                    TuiKey::CtrlRight => {
+                        self.editor.move_word_right();
+                        false
+                    }
                     TuiKey::Home => {
                         self.editor.move_home();
                         false
                     }
                     TuiKey::End => {
                         self.editor.move_end();
+                        false
+                    }
+                    TuiKey::CtrlHome => {
+                        self.editor.move_doc_start();
+                        false
+                    }
+                    TuiKey::CtrlEnd => {
+                        self.editor.move_doc_end();
                         false
                     }
                     _ => false,
@@ -4558,6 +4716,40 @@ impl TuiEngine {
         self.cursor_pos = cursor_pos;
         self.cursor_visible = cursor_visible;
     }
+}
+
+/// Fallback plain-text extraction for conversation lines without an explicit `CopySlice`
+/// (e.g. Markdown tables, tool headers/details, runbook headers, BitLocker prompts, branding).
+fn extract_conv_line_fallback(
+    line: &Line<'_>,
+    conv_x: usize,
+    contains: impl Fn(u16) -> bool,
+) -> Option<String> {
+    let mut x = conv_x;
+    let mut text = String::new();
+    let mut selected_any = false;
+    for span in &line.spans {
+        for glyph in span.content.graphemes(true) {
+            let w = glyph.width();
+            if w == 0 {
+                if selected_any && x > conv_x && contains((x - 1) as u16) {
+                    text.push_str(glyph);
+                }
+                continue;
+            }
+            let next = x + w;
+            if (x..next).any(|col| contains(col as u16)) {
+                text.push_str(glyph);
+                selected_any = true;
+            }
+            x = next;
+        }
+    }
+    if text.is_empty() {
+        return None;
+    }
+    let cleaned = strip_tui_chrome_prefixes(&text);
+    (!cleaned.is_empty()).then_some(cleaned)
 }
 
 /// Highlights leading `/command` and `@file` tokens in `$accent-ink` without shifting column widths.

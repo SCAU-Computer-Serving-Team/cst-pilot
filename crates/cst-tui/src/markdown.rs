@@ -270,14 +270,19 @@ fn render_code_block(
     let copy_col_end = copy_col_start + copy_label.width() as u16;
     let header_line = Line::from(vec![
         Span::raw(prefix.to_owned()),
-        Span::styled(fence_head, muted),
+        Span::styled(fence_head.clone(), muted),
         Span::raw(" ".repeat(gap)),
         Span::styled(copy_label.to_owned(), copy_st),
     ]);
     out.push(MarkdownRenderedLine {
         line: header_line,
         copy_tag: Some((copy_col_start, copy_col_end, code.to_owned())),
-        copy_slice: None,
+        copy_slice: Some(CopySlice {
+            text: fence_head,
+            start_col: prefix.width(),
+            soft_continuation: false,
+            hidden_trailing_spaces: String::new(),
+        }),
         heading_level: None,
         quote_rail_col: None,
     });
@@ -291,10 +296,18 @@ fn render_code_block(
         }
     }
 
-    out.push(MarkdownRenderedLine::plain(Line::from(vec![
-        Span::raw(prefix.to_owned()),
-        Span::styled("```".to_owned(), muted),
-    ])));
+    out.push(MarkdownRenderedLine::mapped(
+        Line::from(vec![
+            Span::raw(prefix.to_owned()),
+            Span::styled("```".to_owned(), muted),
+        ]),
+        CopySlice {
+            text: "```".to_owned(),
+            start_col: prefix.width(),
+            soft_continuation: false,
+            hidden_trailing_spaces: String::new(),
+        },
+    ));
 }
 
 fn style_tokenized_code_line(

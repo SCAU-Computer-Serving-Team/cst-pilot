@@ -478,3 +478,255 @@ async fn built_in_tui_switches_seamlessly_preserves_draft_and_reflows_same_frame
     handle.stop();
     let _ = fs::remove_dir_all(&kit_root);
 }
+
+#[gpui_kit::test]
+async fn tui_selection_copy_and_terminal_shortcuts_work_end_to_end(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let kit_root = make_temp_kit();
+    let backend = MockTuiBackend::start();
+    let self_id = ProcessIdentity::current().unwrap();
+    let endpoint = VerifiedServerEndpoint {
+        kit_root: kit_root.clone(),
+        pid: self_id.pid,
+        process_created: self_id.created,
+        port: backend.port,
+        version: "0.7.0".into(),
+        http: AppHttpClient::new(backend.port, &backend.token).unwrap(),
+        spawned_by_client: false,
+    };
+    let handle = CstClient::from_verified_endpoint(backend.rt.handle(), endpoint, None).unwrap();
+
+    let (win, shell) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_shell_keys(cx);
+        open_desktop_shell_window_with_handle(handle.clone(), None, cx).unwrap()
+    });
+
+    cx.simulate_window_resize(win, Size::new(px(1280.0), px(800.0)));
+    let _ = handle.activate_session(Some("s1".into())).await.unwrap();
+
+    let markdown = "联网搜索当前不可用\n\n## 实测结果\n\n| 调用 | 结果 |\n|---|---|\n| web_search | 失败 |\n\n```powershell\nResolve-DnsName example.com\n```";
+    let stream = backend.session_events.clone();
+    let handle_wait = handle.clone();
+    backend
+        .rt
+        .handle()
+        .spawn(async move {
+            tokio::time::timeout(std::time::Duration::from_secs(3), async move {
+                while stream.receiver_count() == 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+                let delta = json!({"sessionId":"s1","event":{"type":"message_update","message":{
+                    "id":"m-copy", "role":"assistant", "content":[{"type":"text","text":markdown}]
+                }}});
+                stream
+                    .send(format!(
+                        "id: global:g0:2,s1:ep1:2\nevent: session\ndata: {delta}\n\n"
+                    ))
+                    .unwrap();
+                while handle_wait
+                    .snapshot()
+                    .loaded_sessions
+                    .get("s1")
+                    .is_none_or(|s| s.streaming_assistant.is_none())
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+        })
+        .await
+        .unwrap();
+
+    cx.executor().run_until_parked();
+    cx.update_window(win, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("topbar-view-tui-btn", cx);
+        let view = shell.read(cx).tui_view().clone();
+        view.update(cx, |_, cx| {
+            cx.emit(cst_desktop::tui::TuiViewEvent::SessionActivated(Some(
+                "s1".into(),
+            )))
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    let vp_bounds = cx
+        .update_window(win, |_, window, _cx| window.find("tui-viewport").bounds())
+        .unwrap();
+    let (_, grid_rows) = cx
+        .update_window(win, |_, _, cx| {
+            shell.read(cx).tui_view().read(cx).grid_dimensions()
+        })
+        .unwrap();
+    let row_h = (f32::from(vp_bounds.size.height) - 32.0) / f32::from(grid_rows);
+
+    let drag_y = |cx: &mut gpui_kit::TestAppContext,
+                  y_px: f32,
+                  keystroke: &str|
+     -> Option<String> {
+        let x0 = f32::from(vp_bounds.origin.x) + 20.0;
+        let x1 = f32::from(vp_bounds.origin.x) + 600.0;
+        cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("SENTINEL".into())));
+        cx.update_window(win, |_, window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button: gpui::MouseButton::Left,
+                    position: gpui::point(px(x0), px(y_px)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                    position: gpui::point(px(x1), px(y_px)),
+                    pressed_button: Some(gpui::MouseButton::Left),
+                    modifiers: gpui::Modifiers::none(),
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    button: gpui::MouseButton::Left,
+                    position: gpui::point(px(x1), px(y_px)),
+                    modifiers: gpui::Modifiers::none(),
+                    click_count: 1,
+                }),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.simulate_keystrokes(win, keystroke);
+        cx.update_window(win, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.read_from_clipboard().and_then(|c| c.text())
+    };
+
+    // Sweep visible conversation bands and verify paragraph, heading, Markdown table row,
+    // and code block are ALL copyable via real GPUI mouse drag + `ctrl-c` / `ctrl-shift-c`.
+    let mut copied_samples = Vec::new();
+    for step in 12..=34 {
+        let y = f32::from(vp_bounds.origin.y) + 16.0 + (step as f32 + 0.5) * (row_h * 0.8);
+        let ks = if step % 2 == 0 {
+            "ctrl-c"
+        } else {
+            "ctrl-shift-c"
+        };
+        if let Some(text) = drag_y(cx, y, ks)
+            && text != "SENTINEL"
+        {
+            copied_samples.push(text);
+        }
+    }
+    assert!(
+        copied_samples
+            .iter()
+            .any(|s| s.contains("联网搜索当前不可用")),
+        "paragraph copy must succeed: {copied_samples:?}"
+    );
+    assert!(
+        copied_samples
+            .iter()
+            .any(|s| s.contains("web_search") && s.contains("失败")),
+        "Markdown table row copy must succeed: {copied_samples:?}"
+    );
+    assert!(
+        copied_samples
+            .iter()
+            .any(|s| s.contains("Resolve-DnsName example.com")),
+        "code block copy must succeed: {copied_samples:?}"
+    );
+
+    // 2. Verify terminal editing shortcuts through real GPUI keystroke dispatch
+    let draft_text = || {
+        handle.with_workspace(|ws| {
+            ws.draft(&DraftKey::Session("s1".into()))
+                .map(|d| d.text.clone())
+                .unwrap_or_default()
+        })
+    };
+    cx.update_window(win, |_, window, cx| {
+        let view = shell.read(cx).tui_view().clone();
+        view.update(cx, |view, cx| {
+            gpui::EntityInputHandler::replace_text_in_range(
+                view,
+                None,
+                "alpha beta gamma delta",
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(win, "ctrl-backspace");
+    assert_eq!(draft_text(), "alpha beta gamma ");
+    cx.simulate_keystrokes(win, "ctrl-w");
+    assert_eq!(draft_text(), "alpha beta ");
+    cx.simulate_keystrokes(win, "alt-backspace");
+    assert_eq!(draft_text(), "alpha ");
+    cx.simulate_keystrokes(win, "ctrl-u");
+    assert_eq!(draft_text(), "");
+
+    cx.update_window(win, |_, window, cx| {
+        let view = shell.read(cx).tui_view().clone();
+        view.update(cx, |view, cx| {
+            gpui::EntityInputHandler::replace_text_in_range(
+                view,
+                None,
+                "one two three",
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(win, "ctrl-home");
+    cx.simulate_keystrokes(win, "ctrl-delete");
+    assert_eq!(draft_text(), " two three");
+    cx.simulate_keystrokes(win, "alt-d");
+    assert_eq!(draft_text(), " three");
+    cx.simulate_keystrokes(win, "ctrl-k");
+    assert_eq!(draft_text(), "");
+
+    // `Ctrl+A` + `Ctrl+C` copies editor input even inside `Root` (`on_action(Copy)` owns Ctrl+C)
+    cx.update_window(win, |_, window, cx| {
+        let view = shell.read(cx).tui_view().clone();
+        view.update(cx, |view, cx| {
+            gpui::EntityInputHandler::replace_text_in_range(
+                view,
+                None,
+                "keep this line",
+                window,
+                cx,
+            );
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("SENTINEL".into())));
+    cx.simulate_keystrokes(win, "ctrl-a");
+    cx.simulate_keystrokes(win, "ctrl-c");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("keep this line")
+    );
+    cx.simulate_keystrokes(win, "ctrl-a");
+    cx.simulate_keystrokes(win, "ctrl-x");
+    assert_eq!(draft_text(), "");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("keep this line")
+    );
+
+    handle.stop();
+    let _ = fs::remove_dir_all(&kit_root);
+}
