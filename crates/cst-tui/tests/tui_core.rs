@@ -3286,3 +3286,313 @@ fn tui_pinned_scroll_near_tall_runbook_stays_anchored_on_streaming_rebuild() {
         "pinned visual scroll near tall runbook must stay anchored on rebuild: before={pos_before}, after={pos_after}"
     );
 }
+
+#[test]
+fn tui_selection_copy_supports_tables_tools_thinking_help_errors_and_code_fences() {
+    let md = "联网搜索当前不可用\n\n| 调用 | 结果 |\n|---|---|\n| web_search | 失败 |\n\n```powershell\nResolve-DnsName example.com\n```";
+    let session = SessionViewSnapshot {
+        id: "s-copy-all".to_owned(),
+        cwd: Some(r"E:\cst-pilot".to_owned()),
+        revision: 1,
+        event_cursor: None,
+        leaf_id: Some("a1".to_owned()),
+        running: false,
+        compacting: false,
+        messages: Arc::new(Vec::new()),
+        entries: Arc::new(vec![
+            serde_json::json!({
+                "id": "a1",
+                "type": "message",
+                "message": {
+                    "role": "assistant",
+                    "content": [
+                        { "type": "thinking", "thinking": "先检查解析地址是否命中代理段" },
+                        {
+                            "type": "toolCall",
+                            "id": "tc-1",
+                            "name": "web_search",
+                            "arguments": { "query": "example" }
+                        },
+                        { "type": "text", "text": md }
+                    ],
+                    "errorMessage": "网络策略禁止访问本机或内网地址"
+                }
+            }),
+            serde_json::json!({
+                "id": "tr-1",
+                "type": "message",
+                "message": {
+                    "role": "toolResult",
+                    "toolCallId": "tc-1",
+                    "toolName": "web_search",
+                    "isError": true,
+                    "content": [{ "type": "text", "text": "网络策略禁止访问本机或内网地址" }]
+                }
+            }),
+        ]),
+        streaming_assistant: None,
+        active_tools: Arc::new(BTreeMap::new()),
+        queue: None,
+        ui: None,
+        bitlocker: None,
+        context_usage: None,
+        usage: None,
+        active_turn_started_ms: None,
+        estimated_bytes: 0,
+    };
+    let snap = ClientSnapshot::default();
+    let draft = ComposerDraft::default();
+    let mut engine = TuiEngine::new(96, 42);
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-copy-all"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+    engine.resize_and_render(96, 42, &ctx);
+
+    let find_row = |engine: &TuiEngine, needle: &str| -> usize {
+        engine
+            .conv_visible_rows()
+            .iter()
+            .find(|r| {
+                let mut row_str = String::new();
+                let mut x = 0u16;
+                while x < r.buffer.area.width {
+                    let sym = r.buffer[(x, 0)].symbol();
+                    if !sym.is_empty() {
+                        row_str.push_str(sym);
+                        let w = unicode_width::UnicodeWidthStr::width(sym).max(1) as u16;
+                        x = x.saturating_add(w);
+                    } else {
+                        x = x.saturating_add(1);
+                    }
+                }
+                row_str.contains(needle)
+            })
+            .unwrap_or_else(|| panic!("expected row containing {needle:?}"))
+            .line_idx
+    };
+
+    let copy_lines = |engine: &mut TuiEngine, start: usize, end: usize, key: TuiKey| -> String {
+        let _ = engine.mouse_down_conv(0, start);
+        engine.mouse_move_conv(95, end);
+        let _ = engine.release_mouse_conv(Some((95, end)));
+        let actions = engine.handle_key(key, &snap, Some(&session), Some("s-copy-all"), false, 16);
+        actions
+            .into_iter()
+            .find_map(|a| match a {
+                TuiAction::CopyToClipboard(t) => Some(t),
+                _ => None,
+            })
+            .unwrap_or_default()
+    };
+
+    // 1. Markdown table row (`copy_slice: None` fallback) keeps symmetric `│ ... │`
+    let table_line = find_row(&engine, "web_search");
+    let copied_table = copy_lines(&mut engine, table_line, table_line, TuiKey::CtrlC);
+    assert!(
+        copied_table.contains("web_search") && copied_table.contains("失败"),
+        "table row copy must extract visible text: {copied_table:?}"
+    );
+    assert!(
+        copied_table.starts_with('│') && copied_table.ends_with('│'),
+        "table row copy must keep symmetric borders: {copied_table:?}"
+    );
+
+    // 2. Code block fence + body + closing fence copies cleanly without trailing copy glyph
+    let fence_start = find_row(&engine, "```powershell");
+    let code_body = find_row(&engine, "Resolve-DnsName");
+    let copied_code = copy_lines(&mut engine, fence_start, code_body + 1, TuiKey::CtrlShiftC);
+    assert_eq!(
+        copied_code,
+        "```powershell\nResolve-DnsName example.com\n```"
+    );
+
+    // 3. Assistant error headline + expanded raw detail copy cleanly
+    let err_line = find_row(&engine, "服务响应异常");
+    let copied_err = copy_lines(&mut engine, err_line, err_line, TuiKey::CtrlC);
+    assert!(
+        copied_err.contains("服务响应异常"),
+        "assistant error headline must copy: {copied_err:?}"
+    );
+    let detail_toggle = find_row(&engine, "详情");
+    let _ = engine.mouse_down_conv(3, detail_toggle);
+    let _ = engine.release_mouse_conv(Some((3, detail_toggle)));
+    engine.resize_and_render(96, 42, &ctx);
+    let detail_line = find_row(&engine, "网络策略禁止访问本机或内网地址");
+    let copied_detail = copy_lines(&mut engine, detail_line, detail_line, TuiKey::CtrlC);
+    assert!(
+        copied_detail.contains("网络策略禁止访问本机或内网地址"),
+        "expanded assistant error detail must copy: {copied_detail:?}"
+    );
+
+    // 4. Expanded Process group (thinking + tool header) copies cleanly without PUA chrome
+    let proc_line = find_row(&engine, "已完成 1 次工具调用");
+    let _ = engine.mouse_down_conv(3, proc_line);
+    let _ = engine.release_mouse_conv(Some((3, proc_line)));
+    engine.resize_and_render(96, 42, &ctx);
+    let think_line = find_row(&engine, "先检查解析地址是否命中代理段");
+    let copied_think = copy_lines(&mut engine, think_line, think_line, TuiKey::CtrlC);
+    assert_eq!(copied_think, "先检查解析地址是否命中代理段");
+    let tool_line = find_row(&engine, "web_search(");
+    let copied_tool = copy_lines(&mut engine, tool_line, tool_line, TuiKey::CtrlC);
+    assert!(
+        copied_tool.contains("web_search")
+            && !copied_tool
+                .chars()
+                .any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)),
+        "tool call header must copy cleanly without PUA glyph: {copied_tool:?}"
+    );
+
+    // 5. Local `/help` notice copies cleanly via `copy_slice`
+    engine.editor.insert_str("/help");
+    let _ = engine.handle_key(
+        TuiKey::Enter,
+        &snap,
+        Some(&session),
+        Some("s-copy-all"),
+        false,
+        16,
+    );
+    engine.resize_and_render(96, 42, &ctx);
+    let help_line = find_row(&engine, "内置终端命令与快捷键");
+    let copied_help = copy_lines(&mut engine, help_line, help_line, TuiKey::CtrlC);
+    assert_eq!(copied_help, "内置终端命令与快捷键");
+
+    // 6. `Ctrl+Shift+C` without selection must never abort a running session; `Ctrl+C` still aborts.
+    let mut running_session = session.clone();
+    running_session.running = true;
+    let shift_c_actions = engine.handle_key(
+        TuiKey::CtrlShiftC,
+        &snap,
+        Some(&running_session),
+        Some("s-copy-all"),
+        false,
+        16,
+    );
+    assert!(
+        !shift_c_actions
+            .iter()
+            .any(|a| matches!(a, TuiAction::AbortSession(_))),
+        "Ctrl+Shift+C must never abort a running session"
+    );
+    let ctrl_c_actions = engine.handle_key(
+        TuiKey::CtrlC,
+        &snap,
+        Some(&running_session),
+        Some("s-copy-all"),
+        false,
+        16,
+    );
+    assert!(
+        ctrl_c_actions
+            .iter()
+            .any(|a| matches!(a, TuiAction::AbortSession(_))),
+        "Ctrl+C without selection must abort a running session"
+    );
+}
+
+#[test]
+fn tui_terminal_editing_shortcuts_cover_editor_popups_tree_and_secret_input() {
+    let mut engine = TuiEngine::new(90, 24);
+    let snap = ClientSnapshot::default();
+
+    // 1. Main editor: Ctrl+Backspace, Ctrl+W, Ctrl+Delete, Ctrl+U, Ctrl+K, Ctrl+Home/End, Ctrl+X
+    engine.editor.insert_str("alpha beta gamma");
+    engine.handle_key(TuiKey::CtrlW, &snap, None, None, false, 16);
+    assert_eq!(engine.editor.text(), "alpha beta ");
+
+    engine.handle_key(TuiKey::CtrlHome, &snap, None, None, false, 16);
+    assert_eq!(engine.editor.cursor_byte(), 0);
+    engine.handle_key(TuiKey::CtrlDelete, &snap, None, None, false, 16);
+    assert_eq!(engine.editor.text(), " beta ");
+
+    engine.handle_key(TuiKey::CtrlEnd, &snap, None, None, false, 16);
+    engine.editor.insert_str("tail\nsecond line here");
+    // Ctrl+U kills only up to start of current line
+    engine.handle_key(TuiKey::CtrlLeft, &snap, None, None, false, 16);
+    engine.handle_key(TuiKey::CtrlU, &snap, None, None, false, 16);
+    assert_eq!(engine.editor.text(), " beta tail\nhere");
+    // Second Ctrl+U at column 0 removes only the preceding newline
+    engine.handle_key(TuiKey::CtrlU, &snap, None, None, false, 16);
+    assert_eq!(engine.editor.text(), " beta tailhere");
+
+    // Ctrl+K kills to end of current line
+    engine.handle_key(TuiKey::CtrlK, &snap, None, None, false, 16);
+    assert_eq!(engine.editor.text(), " beta tail");
+
+    // Multi-line Ctrl+Backspace at start of line 2 removes newline without eating line 1's word
+    engine.editor.insert_str("\nword");
+    engine.handle_key(TuiKey::CtrlBackspace, &snap, None, None, false, 16);
+    assert_eq!(engine.editor.text(), " beta tail\n");
+    engine.handle_key(TuiKey::CtrlBackspace, &snap, None, None, false, 16);
+    assert_eq!(engine.editor.text(), " beta tail");
+
+    // Ctrl+A + Ctrl+X cuts draft to clipboard
+    engine.handle_key(TuiKey::CtrlA, &snap, None, None, false, 16);
+    let cut_actions = engine.handle_key(TuiKey::CtrlX, &snap, None, None, false, 16);
+    assert_eq!(engine.editor.text(), "");
+    assert!(
+        cut_actions
+            .iter()
+            .any(|a| { matches!(a, TuiAction::CopyToClipboard(t) if t == " beta tail") })
+    );
+
+    // 2. Inline completion popup supports Ctrl+W and Ctrl+U
+    engine.editor.insert_str("/model foo");
+    engine.popup = Some(TuiPopup::SlashCompletion {
+        replace_start: 0,
+        replace_end: 6,
+        items: Vec::new(),
+        selected: 0,
+    });
+    engine.handle_key(TuiKey::CtrlW, &snap, None, None, false, 16);
+    assert_eq!(engine.editor.text(), "/model ");
+    engine.handle_key(TuiKey::CtrlU, &snap, None, None, false, 16);
+    assert_eq!(engine.editor.text(), "");
+
+    // 3. Modal popup supports Ctrl+W and Ctrl+U
+    engine.popup = Some(TuiPopup::RenameSession {
+        draft_title: "network debug note".to_owned(),
+    });
+    engine.handle_key(TuiKey::CtrlW, &snap, None, None, false, 16);
+    match &engine.popup {
+        Some(TuiPopup::RenameSession { draft_title }) => {
+            assert_eq!(draft_title, "network debug ");
+        }
+        other => panic!("unexpected popup: {other:?}"),
+    }
+    engine.handle_key(TuiKey::CtrlU, &snap, None, None, false, 16);
+    match &engine.popup {
+        Some(TuiPopup::RenameSession { draft_title }) => assert!(draft_title.is_empty()),
+        other => panic!("unexpected popup: {other:?}"),
+    }
+    engine.popup = None;
+
+    // 4. `/tree` search query and CustomSummaryInput support Ctrl+Backspace / Ctrl+W / Ctrl+U
+    let mut panel = cst_tui::TuiTreePanel::new_loading("s-tree".to_owned());
+    panel.handle_key(TuiKey::Char('f'));
+    panel.handle_key(TuiKey::Char('o'));
+    panel.handle_key(TuiKey::Char('o'));
+    panel.handle_key(TuiKey::Char(' '));
+    panel.handle_key(TuiKey::Char('b'));
+    panel.handle_key(TuiKey::Char('a'));
+    panel.handle_key(TuiKey::Char('r'));
+    assert_eq!(panel.active_text_input(), Some("foo bar"));
+    panel.handle_key(TuiKey::CtrlBackspace);
+    assert_eq!(panel.active_text_input(), Some("foo "));
+    panel.handle_key(TuiKey::CtrlU);
+    assert_eq!(panel.active_text_input(), Some(""));
+
+    panel.modal = cst_tui::TreeModalState::CustomSummaryInput {
+        target_id: "e1".to_owned(),
+        instructions: "keep error details".to_owned(),
+    };
+    panel.handle_key(TuiKey::CtrlW);
+    assert_eq!(panel.active_text_input(), Some("keep error "));
+    panel.handle_key(TuiKey::CtrlU);
+    assert_eq!(panel.active_text_input(), Some(""));
+}

@@ -2,7 +2,6 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use cst_client::tool_presenter::{FieldRow, SpecialStatus};
-use gpui::{Animation, AnimationExt as _};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::{
@@ -12,9 +11,7 @@ use gpui_kit::{
 
 use crate::accessibility::A11yElementExt as _;
 use crate::theme::motion::DesktopTooltipExt as _;
-use crate::theme::{
-    DesktopPalette, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
-};
+use crate::theme::{DesktopPalette, apply_scale, height, motion, radius, scale, space};
 
 pub struct WebSearchBarProps<'a> {
     pub call_id: &'a str,
@@ -84,24 +81,21 @@ pub fn render_web_search_bar(
         );
         *start_state.read(cx)
     });
-    let title_el = if is_running && props.running_light_allowed {
-        crate::workbench::turn_segments::render_running_light_label_with_scale(
-            display_title,
-            true,
-            stable_started_at,
-            palette.text_secondary,
-            palette.text_primary,
-            scale::BODY_MEDIUM,
-            window,
-        )
-        .into_any_element()
-    } else {
-        apply_scale(div(), scale::BODY_MEDIUM)
-            .truncate()
-            .text_color(palette.text_primary)
-            .child(cjk_inline_label(display_title))
-            .into_any_element()
-    };
+    let title_el = motion::animated_status_label(
+        format!("web-search-title-{}", props.call_id),
+        display_title,
+        is_running && props.running_light_allowed,
+        stable_started_at,
+        if is_running {
+            palette.text_secondary
+        } else {
+            palette.text_primary
+        },
+        palette.text_primary,
+        scale::BODY_MEDIUM,
+        window,
+        cx,
+    );
 
     let mut left_row = div()
         .flex()
@@ -316,47 +310,56 @@ pub fn render_web_search_bar(
         card = card.child(animated_details);
     }
 
-    if has_hover_issue && props.warning_hovered && !has_shared_tooltip_overlay {
+    let show_fallback_tooltip =
+        has_hover_issue && props.warning_hovered && !has_shared_tooltip_overlay;
+    let tooltip_p = motion::surface_presence(
+        format!("web-search-warn-tooltip-p-{}", props.call_id),
+        show_fallback_tooltip,
+        motion::FAST,
+        window,
+        cx,
+    );
+    if show_fallback_tooltip || tooltip_p > 0.001 {
         let reason_text = warn_reason_text.unwrap_or_default();
+        let tooltip_box = div()
+            .id(SharedString::from(if show_fallback_tooltip {
+                format!("web-search-warn-tooltip-{}", props.call_id)
+            } else {
+                format!("web-search-warn-tooltip-{}-exit", props.call_id)
+            }))
+            .max_w(px(320.0))
+            .px(space::SM)
+            .py(space::XS)
+            .rounded(radius::CONTROL)
+            .bg(palette.bg_elevated)
+            .border_1()
+            .border_color(palette.border_subtle)
+            .shadow(motion::scale_shadows(
+                palette.flat_popover_shadows(),
+                tooltip_p * tooltip_p,
+            ))
+            .opacity(0.01 + 0.99 * tooltip_p)
+            .mt(px(motion::snap_device_px(
+                4.0 * (1.0 - tooltip_p),
+                window.scale_factor(),
+            )))
+            .child(
+                apply_scale(div(), scale::CAPTION)
+                    .relative()
+                    .text_color(palette.text_primary)
+                    .child(SharedString::from(reason_text)),
+            );
         card = card.child(
             div()
                 .absolute()
                 .left(space::LG)
                 .bottom_full()
                 .pb(space::XS)
-                .child(
-                    div()
-                        .id(SharedString::from(format!(
-                            "web-search-warn-tooltip-{}",
-                            props.call_id
-                        )))
-                        .test_support()
-                        .max_w(px(320.0))
-                        .px(space::SM)
-                        .py(space::XS)
-                        .rounded(radius::CONTROL)
-                        .bg(palette.bg_elevated)
-                        .border_1()
-                        .border_color(palette.border_subtle)
-                        .shadow(palette.flat_popover_shadows())
-                        .child(
-                            apply_scale(div(), scale::CAPTION)
-                                .relative()
-                                .text_color(palette.text_primary)
-                                .child(SharedString::from(reason_text)),
-                        )
-                        .with_animation(
-                            SharedString::from(format!(
-                                "web-search-warn-tooltip-anim-{}",
-                                props.call_id
-                            )),
-                            Animation::new(motion::FAST).with_easing(motion::ease_out()),
-                            |el, d| {
-                                let t = d.clamp(0.0, 1.0);
-                                el.opacity(0.01 + 0.99 * t).mt(px(4.0 * (1.0 - t)))
-                            },
-                        ),
-                ),
+                .child(if show_fallback_tooltip {
+                    tooltip_box.test_support().into_any_element()
+                } else {
+                    tooltip_box.into_any_element()
+                }),
         );
     }
 

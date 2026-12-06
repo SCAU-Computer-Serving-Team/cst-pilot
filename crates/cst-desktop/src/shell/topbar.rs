@@ -151,6 +151,7 @@ pub fn render_topbar(
     } else {
         "topbar-gels8"
     };
+    let scale_factor = window.scale_factor();
     let collapsed_t = collapsed_progress.clamp(0.0, 1.0);
     let (recent_display_title, recent_title_truncated) = match collapsed_session_title {
         Some(raw) => prepare_collapsed_session_title(raw),
@@ -189,12 +190,15 @@ pub fn render_topbar(
                 estimate_ui_medium_width_px(&recent_display_title)
             }
         };
-        let anim_title_w = transition(
-            "topbar-recent-title-w",
-            target_title_w,
-            Transition::new(motion::RESIZE).ease(motion::ease_out()),
-            window,
-            cx,
+        let anim_title_w = motion::snap_device_px(
+            transition(
+                "topbar-recent-title-w",
+                target_title_w,
+                Transition::new(motion::RESIZE).ease(motion::ease_out()),
+                window,
+                cx,
+            ),
+            scale_factor,
         );
         let measure_capture = measure_cell;
         let measured_label = recent_display_title.clone();
@@ -211,7 +215,10 @@ pub fn render_topbar(
             .child(
                 div()
                     .relative()
-                    .left(px(-16.0 * (1.0 - p_brand)))
+                    .left(px(motion::snap_device_px(
+                        -16.0 * (1.0 - p_brand),
+                        scale_factor,
+                    )))
                     .opacity(0.01 + 0.99 * p_brand)
                     .flex()
                     .items_center()
@@ -288,7 +295,10 @@ pub fn render_topbar(
             .child(
                 div()
                     .relative()
-                    .left(px(-16.0 * (1.0 - p_div)))
+                    .left(px(motion::snap_device_px(
+                        -16.0 * (1.0 - p_div),
+                        scale_factor,
+                    )))
                     .mx(space::MICRO)
                     .w(px(1.0))
                     .h(px(14.0))
@@ -410,7 +420,10 @@ pub fn render_topbar(
                             .track_focus(recent_btn_focus)
                             .tab_index(0)
                             .relative()
-                            .left(px(-16.0 * (1.0 - p_recent)))
+                            .left(px(motion::snap_device_px(
+                                -16.0 * (1.0 - p_recent),
+                                scale_factor,
+                            )))
                             .opacity(0.01 + 0.99 * p_recent)
                             .h(height::COMPACT)
                             .pl(space::SM)
@@ -485,7 +498,10 @@ pub fn render_topbar(
                     nav_group = nav_group.child(
                         div()
                             .relative()
-                            .left(px(-16.0 * (1.0 - p_more)))
+                            .left(px(motion::snap_device_px(
+                                -16.0 * (1.0 - p_more),
+                                scale_factor,
+                            )))
                             .opacity(0.01 + 0.99 * p_more)
                             .child(
                                 div()
@@ -530,7 +546,10 @@ pub fn render_topbar(
                     .child(
                         div()
                             .relative()
-                            .left(px(-16.0 * (1.0 - p_new)))
+                            .left(px(motion::snap_device_px(
+                                -16.0 * (1.0 - p_new),
+                                scale_factor,
+                            )))
                             .opacity(0.01 + 0.99 * p_new)
                             .child(topbar_icon_btn(
                                 "topbar-new-session-btn",
@@ -546,7 +565,10 @@ pub fn render_topbar(
                     .child(
                         div()
                             .relative()
-                            .left(px(-16.0 * (1.0 - p_dash)))
+                            .left(px(motion::snap_device_px(
+                                -16.0 * (1.0 - p_dash),
+                                scale_factor,
+                            )))
                             .opacity(0.01 + 0.99 * p_dash)
                             .child(topbar_icon_btn(
                                 "topbar-dashboard-btn",
@@ -562,7 +584,10 @@ pub fn render_topbar(
             })
     } else if collapsed_t > 0.01 {
         // Non-interactive rightward exit mirror while sidebar expands from the left and squeezes icons out.
-        let exit_dx = px(18.0 * (1.0 - collapsed_t));
+        let exit_dx = px(motion::snap_device_px(
+            18.0 * (1.0 - collapsed_t),
+            scale_factor,
+        ));
         let exit_opacity = 0.01 + 0.99 * collapsed_t;
         let mut exit_row = div()
             .relative()
@@ -728,19 +753,25 @@ pub fn render_topbar(
         .gap(space::MICRO);
 
     if measured {
-        let pill_x = transition(
-            "topbar-seg-pill-x",
-            target_rect.0,
-            Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
-            window,
-            cx,
+        let pill_x = motion::snap_device_px(
+            transition(
+                "topbar-seg-pill-x",
+                target_rect.0,
+                Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
+                window,
+                cx,
+            ),
+            scale_factor,
         );
-        let pill_w = transition(
-            "topbar-seg-pill-w",
-            target_rect.1,
-            Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
-            window,
-            cx,
+        let pill_w = motion::snap_device_px(
+            transition(
+                "topbar-seg-pill-w",
+                target_rect.1,
+                Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
+                window,
+                cx,
+            ),
+            scale_factor,
         );
         view_segmented = view_segmented.child(
             div()
@@ -766,6 +797,8 @@ pub fn render_topbar(
             gui_active,
             !measured && gui_active,
             palette,
+            window,
+            cx,
             move |w, cx| (on_view_gui)(WorkspaceView::Gui, w, cx),
         ))
         .child(view_segment_item(
@@ -775,6 +808,8 @@ pub fn render_topbar(
             tui_active,
             !measured && tui_active,
             palette,
+            window,
+            cx,
             move |w, cx| (on_view_tui)(WorkspaceView::Tui, w, cx),
         ));
 
@@ -826,15 +861,19 @@ pub fn render_topbar(
                 .text_color(palette.text_muted),
         );
 
-    let right_gap = if sidebar_collapsed {
-        space::XS
-    } else {
-        space::TIGHT
-    };
-
     let slot_t = collapsed_t.clamp(0.0, 1.0);
-    let slot_w = px(RIGHT_COMPENSATION_WIDTH_PX * slot_t);
-    let slot_gap = px(f32::from(space::XS) * slot_t);
+    let right_gap = px(motion::snap_device_px(
+        f32::from(space::TIGHT) + (f32::from(space::XS) - f32::from(space::TIGHT)) * slot_t,
+        scale_factor,
+    ));
+    let slot_w = px(motion::snap_device_px(
+        RIGHT_COMPENSATION_WIDTH_PX * slot_t,
+        scale_factor,
+    ));
+    let slot_gap = px(motion::snap_device_px(
+        f32::from(space::XS) * slot_t,
+        scale_factor,
+    ));
 
     let mut controls_group = div().h_full().flex().items_center().child(
         div()
@@ -898,7 +937,10 @@ pub fn render_topbar(
                                 .track_focus(account_btn_focus)
                                 .tab_index(0)
                                 .relative()
-                                .left(px(-16.0 * (1.0 - p_acc)))
+                                .left(px(motion::snap_device_px(
+                                    -16.0 * (1.0 - p_acc),
+                                    scale_factor,
+                                )))
                                 .opacity(0.01 + 0.99 * p_acc)
                                 .w(height::COMPACT)
                                 .h(height::COMPACT)
@@ -962,7 +1004,10 @@ pub fn render_topbar(
                                 .track_focus(settings_btn_focus)
                                 .tab_index(0)
                                 .relative()
-                                .left(px(-16.0 * (1.0 - p_set)))
+                                .left(px(motion::snap_device_px(
+                                    -16.0 * (1.0 - p_set),
+                                    scale_factor,
+                                )))
                                 .opacity(0.01 + 0.99 * p_set)
                                 .w(height::COMPACT)
                                 .h(height::COMPACT)
@@ -987,7 +1032,10 @@ pub fn render_topbar(
         );
     } else if collapsed_t > 0.01 {
         // Inert rightward exit while slot squeezes closed and shared controls glide back right.
-        let exit_dx = px(16.0 * (1.0 - collapsed_t));
+        let exit_dx = px(motion::snap_device_px(
+            16.0 * (1.0 - collapsed_t),
+            scale_factor,
+        ));
         let exit_op = 0.01 + 0.99 * collapsed_t;
         controls_group = controls_group.child(
             div()
@@ -1224,6 +1272,7 @@ fn caption_control_btn(
         ))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn view_segment_item(
     id: &'static str,
     icon: IconName,
@@ -1231,9 +1280,13 @@ fn view_segment_item(
     active: bool,
     paint_static_pill: bool,
     palette: &DesktopPalette,
+    window: &mut Window,
+    cx: &mut App,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let base = apply_scale(div(), if active { scale::UI_MEDIUM } else { scale::UI })
+    let active_t = motion::animated_state_progress(id, active, window, cx);
+    let fg = motion::lerp_hsla(palette.text_secondary, palette.text_primary, active_t);
+    let base = apply_scale(div(), scale::UI_MEDIUM)
         .id(id)
         .test_support()
         .a11y_tab(id, label, active)
@@ -1252,14 +1305,13 @@ fn view_segment_item(
             base.bg(palette.bg_elevated)
                 .border_1()
                 .border_color(palette.border_subtle)
-                .text_color(palette.text_primary)
+                .text_color(fg)
         } else {
-            base.bg(gpui_kit::transparent_black())
-                .text_color(palette.text_primary)
+            base.bg(gpui_kit::transparent_black()).text_color(fg)
         }
     } else {
         base.bg(gpui_kit::transparent_black())
-            .text_color(palette.text_secondary)
+            .text_color(fg)
             .hover(|s| s.text_color(palette.text_primary))
     };
 

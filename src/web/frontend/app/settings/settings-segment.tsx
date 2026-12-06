@@ -1,5 +1,12 @@
 import type { LucideIcon } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useRef, useState } from "react";
+import {
+	type KeyboardEvent as ReactKeyboardEvent,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { resolveToolbarNavKey } from "../shell/keyboard-navigation";
 
@@ -25,8 +32,36 @@ export function SettingsSegment({
 	const kbdStyle = useKeyboardFocusStyle();
 	const [focusedId, setFocusedId] = useState<string | null>(null);
 	const [kbdActive, setKbdActive] = useState(false);
+	const [pill, setPill] = useState<{ left: number; width: number; instant: boolean } | null>(null);
+	const pillMountedRef = useRef(false);
+	const selectedRef = useRef(value);
+	const keyboardSelection = useRef(false);
 	const clearKbd = useCallback(() => setKbdActive(false), []);
 	usePointerMutex(kbdActive, clearKbd);
+
+	const measurePill = useCallback((instant: boolean) => {
+		const el = itemRefs.current.get(selectedRef.current);
+		if (!el) return;
+		const left = el.offsetLeft;
+		const width = el.offsetWidth;
+		if (width <= 0) return;
+		setPill((prev) => (prev?.left === left && prev.width === width ? prev : { left, width, instant }));
+	}, []);
+
+	useLayoutEffect(() => {
+		selectedRef.current = value;
+		measurePill(!pillMountedRef.current || keyboardSelection.current);
+		keyboardSelection.current = false;
+		pillMountedRef.current = true;
+	}, [measurePill, value]);
+
+	useEffect(() => {
+		const group = groupRef.current;
+		if (!group || typeof ResizeObserver !== "function") return;
+		const observer = new ResizeObserver(() => measurePill(true));
+		observer.observe(group);
+		return () => observer.disconnect();
+	}, [measurePill]);
 
 	function handleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
 		if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -68,7 +103,10 @@ export function SettingsSegment({
 			if (item) {
 				setFocusedId(item.id);
 				buttons[nextIdx]?.focus();
-				if (item.id !== value) onChange(item.id);
+				if (item.id !== value) {
+					keyboardSelection.current = true;
+					onChange(item.id);
+				}
 			}
 		}
 	}
@@ -80,6 +118,7 @@ export function SettingsSegment({
 			aria-label={label}
 			aria-busy={busy || undefined}
 			className="settings-chip-group"
+			data-pill-ready={pill ? "true" : undefined}
 			data-kbd-active={kbdActive && focusedId !== null ? "true" : undefined}
 			onKeyDown={handleKeyDown}
 			onBlur={(event) => {
@@ -89,6 +128,17 @@ export function SettingsSegment({
 				}
 			}}
 		>
+			{pill && (
+				<span
+					className="settings-chip-pill"
+					aria-hidden="true"
+					data-instant={pill.instant ? "true" : undefined}
+					style={{
+						transform: `translate3d(${pill.left}px, 0, 0)`,
+						width: `${pill.width}px`,
+					}}
+				/>
+			)}
 			{items.map((item) => {
 				const selected = item.id === value;
 				const IconComp = item.icon;
@@ -113,6 +163,7 @@ export function SettingsSegment({
 						onClick={() => {
 							if (disabled || busy) return;
 							setKbdActive(false);
+							keyboardSelection.current = false;
 							if (!selected) onChange(item.id);
 						}}
 					>

@@ -141,7 +141,9 @@ pub fn render_bitlocker_card<V: 'static>(
                                 .await;
                             let alive = weak
                                 .update_in(cx, |_, window, _| {
-                                    window.refresh();
+                                    if window.is_visible() {
+                                        window.refresh();
+                                    }
                                 })
                                 .is_ok();
                             if !alive {
@@ -256,14 +258,23 @@ pub fn render_bitlocker_card<V: 'static>(
                 .into_any_element()
         })
         .child(
-            apply_scale(div(), scale::CAPTION)
+            div()
                 .id(SharedString::from(format!(
                     "bitlocker-status-label-{}",
                     props.call_id
                 )))
                 .test_support()
-                .text_color(palette.text_secondary)
-                .child(cjk_inline_label(status_label)),
+                .child(motion::animated_status_label(
+                    format!("bitlocker-status-anim-{}", props.call_id),
+                    status_label,
+                    false,
+                    cx.background_executor().now(),
+                    palette.text_secondary,
+                    palette.text_primary,
+                    scale::CAPTION,
+                    window,
+                    cx,
+                )),
         );
 
     let header_title = if !props.title.trim().is_empty() {
@@ -572,6 +583,8 @@ pub fn render_bitlocker_card<V: 'static>(
                     props.volumes,
                     mono_family.clone(),
                     palette,
+                    window,
+                    cx,
                 ));
             }
 
@@ -777,6 +790,8 @@ pub fn render_bitlocker_card<V: 'static>(
             props.volumes,
             mono_family.clone(),
             palette,
+            window,
+            cx,
         ));
     } else if is_unknown && props.errors.is_empty() {
         card = card.child(render_selectable_tool_notice_line(
@@ -842,6 +857,8 @@ fn render_volume_rows(
     volumes: &[SpecialVolumeView],
     mono_family: SharedString,
     palette: &DesktopPalette,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
 ) -> impl IntoElement {
     let mut list = div().w_full().flex().flex_col();
 
@@ -913,7 +930,12 @@ fn render_volume_rows(
             .child(metrics_row);
 
         if let Some(pct) = progress_pct {
-            let ratio = (pct / 100.0).clamp(0.0, 1.0) as f32;
+            let ratio = motion::animated_progress_ratio(
+                format!("bitlocker-vol-bar-{call_id}-{idx}"),
+                (pct / 100.0).clamp(0.0, 1.0) as f32,
+                window,
+                cx,
+            );
             right_col = right_col.child(
                 div()
                     .w_full()

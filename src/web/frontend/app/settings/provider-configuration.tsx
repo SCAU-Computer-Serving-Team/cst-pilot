@@ -8,6 +8,7 @@ import type { ApiKeyStartBody, ProviderEndpointMode, ProviderStatus } from "../d
 import { apiJson, patchProviderEndpoint } from "../data/api";
 import type { ModelSelectionPayload } from "../data/model-selection";
 import type { Model } from "../data/web-state";
+import { IconSwap } from "../shell/icon-swap";
 import { CredentialDialog } from "./credential-dialog";
 import { toggleModel } from "./model-scope";
 import { SettingsHeading, SettingsSection, useSettingsFeedback } from "./settings-frame";
@@ -295,7 +296,6 @@ export function ProviderConfigurationForm({
 				await patchProviderEndpoint(provider.id, null);
 			}
 			if (mounted.current) {
-				setConfirming(false);
 				setFlow(null);
 				setOauth(false);
 				setEditingKey(false);
@@ -304,7 +304,6 @@ export function ProviderConfigurationForm({
 			}
 		} catch (cause) {
 			if (mounted.current) {
-				setConfirming(false);
 				setError(cause instanceof Error ? cause.message : "凭据未移除，请重试。");
 			}
 		} finally {
@@ -574,7 +573,12 @@ export function ProviderConfigurationForm({
 										aria-label={showKey ? "隐藏新密钥" : "显示新密钥"}
 										onClick={() => setShowKey(!showKey)}
 									>
-										{showKey ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+										<IconSwap
+											active={showKey}
+											size={15}
+											idle={<Eye size={15} aria-hidden="true" />}
+											swapped={<EyeOff size={15} aria-hidden="true" />}
+										/>
 									</button>
 									{hasApiKey && (
 										<button
@@ -678,7 +682,7 @@ export function ProviderConfigurationForm({
 								disabled={catalogBusy || removing}
 								onClick={() => void refreshCatalog(false)}
 							>
-								<RefreshCw size={14} aria-hidden="true" />
+								<RefreshCw size={14} className={catalogBusy ? "icon-spin" : undefined} aria-hidden="true" />
 							</button>
 						</div>
 					}
@@ -792,7 +796,8 @@ export function ProviderConfigurationForm({
 					onCancel={() => {
 						if (!removing) setConfirming(false);
 					}}
-					onConfirm={() => void remove()}
+					onClose={() => setConfirming(false)}
+					onConfirm={remove}
 				/>
 			)}
 		</>

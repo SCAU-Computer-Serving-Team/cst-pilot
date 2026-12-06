@@ -53,9 +53,18 @@ impl NetworkPolicy {
         };
         if allowed {
             Ok(())
+        } else if !self.allow_tun && is_tun_ip(ip) {
+            Err("网络策略禁止访问本机或内网地址（目标解析为 TUN 代理网段 198.18.0.0/15，请在「设置 → 工具配置」开启「放行 TUN 代理网段」）。".into())
         } else {
             Err("网络策略禁止访问本机或内网地址。".into())
         }
+    }
+}
+
+fn is_tun_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => tun_v4(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().is_some_and(tun_v4),
     }
 }
 

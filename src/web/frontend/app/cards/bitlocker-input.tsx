@@ -2,6 +2,7 @@ import { ExternalLink, Eye, EyeOff } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ApiFailure, apiJson, sessionPath } from "../data/api";
 import type { BitLockerSnapshot, PendingBitLocker } from "../data/bitlocker-state";
+import { IconSwap } from "../shell/icon-swap";
 import { conversionLabel, lockLabel } from "./special-tool-data";
 
 export function BitLockerInput({ id, request, onDone }: { id: string; request: PendingBitLocker; onDone: () => void }) {
@@ -12,15 +13,35 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 	const [error, setError] = useState("");
 	const [now, setNow] = useState(() => Date.now());
 	useEffect(() => {
-		const initial = Date.now();
-		setNow(initial);
-		if (initial >= request.expiresAt) return;
-		const timer = window.setInterval(() => {
+		let timer: number | null = null;
+		const stop = () => {
+			if (timer !== null) {
+				window.clearInterval(timer);
+				timer = null;
+			}
+		};
+		const start = () => {
 			const tick = Date.now();
 			setNow(tick);
-			if (tick >= request.expiresAt) window.clearInterval(timer);
-		}, 1000);
-		return () => window.clearInterval(timer);
+			if (tick >= request.expiresAt || document.hidden) return;
+			if (timer === null) {
+				timer = window.setInterval(() => {
+					const next = Date.now();
+					setNow(next);
+					if (next >= request.expiresAt) stop();
+				}, 1000);
+			}
+		};
+		const onVisibility = () => {
+			if (document.hidden) stop();
+			else start();
+		};
+		start();
+		document.addEventListener("visibilitychange", onVisibility);
+		return () => {
+			stop();
+			document.removeEventListener("visibilitychange", onVisibility);
+		};
 	}, [request.expiresAt]);
 	const seconds = Math.max(0, Math.ceil((request.expiresAt - now) / 1000));
 	useEffect(() => {
@@ -148,7 +169,12 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 							aria-pressed={show}
 							onClick={() => setShow(!show)}
 						>
-							{show ? <Eye size={16} aria-hidden="true" /> : <EyeOff size={16} aria-hidden="true" />}
+							<IconSwap
+								active={show}
+								size={16}
+								idle={<EyeOff size={16} aria-hidden="true" />}
+								swapped={<Eye size={16} aria-hidden="true" />}
+							/>
 						</button>
 					</div>
 				</div>

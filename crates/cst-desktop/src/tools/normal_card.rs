@@ -287,6 +287,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
             palette.text_primary,
             scale::UI,
             window,
+            cx,
         )
         .into_any_element()
     } else {
@@ -416,7 +417,6 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
                                 .id(call_capsule_copy_id.clone())
                                 .test_support()
                                 .a11y_button(call_capsule_copy_id, "复制调用命令")
-                                .cursor(gpui::CursorStyle::PointingHand)
                                 .w(px(20.0))
                                 .h(px(20.0))
                                 .flex_shrink_0()
@@ -1314,7 +1314,6 @@ fn render_inline_commands_list<V: 'static>(
                         .id(copy_id.clone())
                         .test_support()
                         .a11y_button(copy_id, "复制命令")
-                        .cursor(gpui::CursorStyle::PointingHand)
                         .w(height::CONTROL)
                         .h(height::CONTROL)
                         .flex_shrink_0()

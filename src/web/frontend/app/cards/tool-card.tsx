@@ -18,6 +18,7 @@ import { TranscriptDisclosure, type TranscriptFormat } from "../conversation/tra
 import type { ContentPart, Message } from "../data/web-state";
 import { PreviewableImage } from "../images/image-preview";
 import { CodeBlock } from "../shell/code-block";
+import { IconSwap } from "../shell/icon-swap";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { type Block, type CardView, mapTool } from "./map-tool";
 import {
@@ -72,7 +73,12 @@ function CommandCopyButton({ command }: { command: string }) {
 				data-copied={status === "copied" || undefined}
 				onClick={() => void copy(command)}
 			>
-				{status === "copied" ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+				<IconSwap
+					active={status === "copied"}
+					size={14}
+					idle={<Copy size={14} aria-hidden="true" />}
+					swapped={<Check size={14} aria-hidden="true" />}
+				/>
 			</button>
 			<output className={status === "error" ? "tool-command-copy-error" : "visually-hidden"}>
 				{status === "copied" ? "已复制" : status === "error" ? "复制失败，请手动选择复制" : ""}
@@ -202,9 +208,28 @@ export const ToolCard = memo(function ToolCard({
 	const [now, setNow] = useState(Date.now());
 	useEffect(() => {
 		if (result || endedAt !== undefined || !live || startedAt === undefined) return;
-		setNow(Date.now());
-		const timer = window.setInterval(() => setNow(Date.now()), 1000);
-		return () => window.clearInterval(timer);
+		let timer: number | null = null;
+		const start = () => {
+			if (document.hidden) return;
+			setNow(Date.now());
+			if (timer === null) timer = window.setInterval(() => setNow(Date.now()), 1000);
+		};
+		const stop = () => {
+			if (timer !== null) {
+				window.clearInterval(timer);
+				timer = null;
+			}
+		};
+		const onVisibility = () => {
+			if (document.hidden) stop();
+			else start();
+		};
+		start();
+		document.addEventListener("visibilitychange", onVisibility);
+		return () => {
+			stop();
+			document.removeEventListener("visibilitychange", onVisibility);
+		};
 	}, [result, live, startedAt, endedAt]);
 	const view = precomputedView ?? (result ? mapTool(call, result) : undefined);
 	const fieldContainer = useRef<HTMLDivElement>(null);

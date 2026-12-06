@@ -42,7 +42,9 @@ use crate::palette::{CommandPaletteEvent, CommandPaletteModal, PaletteCommandTar
 use crate::sessions::all_sessions::{AllSessionsEvent, AllSessionsView};
 use crate::sessions::branch_tree::{BranchTreeEvent, BranchTreeView};
 use crate::sessions::export_view::{ExportView, ExportViewEvent};
-use crate::settings::update_dialog::{UpdateDialogState, render_update_dialog};
+use crate::settings::update_dialog::{
+    UpdateDialogInertSnapshot, UpdateDialogState, render_update_dialog, render_update_dialog_inert,
+};
 use crate::settings::{SettingsCategory, SettingsView, SettingsViewEvent};
 use crate::shell::exit_dialog::{render_exit_confirm_dialog, render_exit_confirm_dialog_inert};
 use crate::shell::overlays::{
@@ -260,6 +262,7 @@ pub struct AppShell {
     exit_confirm_focus: FocusHandle,
     tooltip_overlay: Entity<motion::DesktopTooltips>,
     route_transition: motion::RouteTransition,
+    view_mode_reveal: motion::SurfaceReveal,
     last_sky_time: f32,
     login_return_route: ShellRoute,
     sidebar_presence: TransitionState<f32>,
@@ -269,9 +272,10 @@ pub struct AppShell {
     last_topbar_session_more_id: Option<String>,
     last_rename_title: Option<String>,
     last_missing_key: Option<MissingKeyModalState>,
+    last_update_dialog: Option<UpdateDialogInertSnapshot>,
     last_exit_dialog: Option<(ExitCheckReport, bool)>,
     banner_presence: TransitionState<f32>,
-    last_banner: Option<(bool, SharedString)>,
+    last_banner: Option<(bool, SharedString, Option<SharedString>)>,
     tooltip_session: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -376,9 +380,12 @@ impl AppShell {
         }));
 
         if cx.has_global::<crate::OwnedClientGlobal>() {
-            subscriptions.push(cx.observe_window_activation(window, |_, window, cx| {
+            subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     crate::sync_system_reduce_motion(cx);
+                    crate::background::refresh_remote_desktop_session();
+                    apply_desktop_theme(this.theme_preference, Some(window), None, cx);
+                    cx.notify();
                 }
             }));
         }
@@ -540,6 +547,7 @@ impl AppShell {
             exit_confirm_focus,
             tooltip_overlay,
             route_transition: motion::RouteTransition::default(),
+            view_mode_reveal: motion::SurfaceReveal::default(),
             last_sky_time: 0.0,
             login_return_route: ShellRoute::Home,
             sidebar_presence: TransitionState::default(),
@@ -549,6 +557,7 @@ impl AppShell {
             last_topbar_session_more_id: None,
             last_rename_title: None,
             last_missing_key: None,
+            last_update_dialog: None,
             last_exit_dialog: None,
             banner_presence: TransitionState::default(),
             last_banner: None,
@@ -696,6 +705,9 @@ impl AppShell {
             }
         }
         if prev != target {
+            gpui_kit::base::TextSelection::clear(window, cx);
+            self.view_mode_reveal
+                .start(motion::SURFACE_CLOSE, 4.0, 0.85, cx);
             self.client
                 .with_workspace_mut(|ws| ws.invalidate_activation_intent());
             self.clear_workspace_secrets(cx);
@@ -3876,7 +3888,12 @@ impl AppShell {
         };
         let is_open = active.is_some();
         if let Some((is_error, ref msg, _)) = active {
-            self.last_banner = Some((is_error, msg.clone()));
+            let act_label = if is_error {
+                None
+            } else {
+                self.top_notice_action.as_ref().map(|a| a.label.clone())
+            };
+            self.last_banner = Some((is_error, msg.clone(), act_label));
         }
         let progress = self
             .banner_presence
@@ -3897,11 +3914,11 @@ impl AppShell {
             self.last_banner = None;
             return None;
         }
-        let (is_error, msg, generation) = match active {
-            Some((is_err, msg, banner_gen)) => (is_err, msg, banner_gen),
+        let (is_error, msg, generation, cached_action_label) = match active {
+            Some((is_err, msg, banner_gen)) => (is_err, msg, banner_gen, None),
             None => {
-                let (is_err, msg) = self.last_banner.clone()?;
-                (is_err, msg, 0)
+                let (is_err, msg, act_label) = self.last_banner.clone()?;
+                (is_err, msg, 0, act_label)
             }
         };
         let ent_hover = entity.clone();
@@ -3956,7 +3973,7 @@ impl AppShell {
                     });
                     (Some(act.label), Some(cb))
                 }
-                _ => (None, None),
+                _ => (cached_action_label, None),
             };
             Some(
                 render_top_notice_banner(
@@ -4342,6 +4359,7 @@ impl Render for AppShell {
                 )
             };
 
+            let (view_mode_opacity, view_mode_dy) = self.view_mode_reveal.sample(window, cx);
             let mut workspace_card = div()
                 .id("workspace-container")
                 .test_support()
@@ -4356,9 +4374,9 @@ impl Render for AppShell {
                     div()
                         .relative()
                         .size_full()
-                        .opacity(route_sample.container_opacity)
+                        .opacity(route_sample.container_opacity * view_mode_opacity)
                         .left(route_sample.container_dx)
-                        .top(route_sample.container_dy)
+                        .top(route_sample.container_dy + view_mode_dy)
                         .child(self.render_workspace_body(&palette, &entity)),
                 );
 
@@ -4478,7 +4496,10 @@ impl Render for AppShell {
                 .flex_1()
                 .min_h_0()
                 .min_w_0()
-                .pl(layout::SHELL_FRAME_INSET * collapsed_progress)
+                .pl(px(motion::snap_device_px(
+                    f32::from(layout::SHELL_FRAME_INSET) * collapsed_progress,
+                    scale_factor,
+                )))
                 .pr(layout::SHELL_FRAME_INSET)
                 .pb(layout::SHELL_FRAME_INSET)
                 .bg(palette.bg_shell)
@@ -4665,7 +4686,14 @@ impl Render for AppShell {
                     },
                 );
 
-                let animated_w = layout::SIDEBAR_WIDTH * sidebar_progress;
+                let animated_w = px(motion::snap_device_px(
+                    f32::from(layout::SIDEBAR_WIDTH) * sidebar_progress,
+                    scale_factor,
+                ));
+                let slide_ml = px(motion::snap_device_px(
+                    -24.0 * (1.0 - sidebar_progress),
+                    scale_factor,
+                ));
                 row_layout = row_layout.child(
                     div()
                         .h_full()
@@ -4678,7 +4706,7 @@ impl Render for AppShell {
                             div()
                                 .h_full()
                                 .flex_shrink_0()
-                                .ml(px(-24.0 * (1.0 - sidebar_progress)))
+                                .ml(slide_ml)
                                 .child(sidebar_el),
                         ),
                 );
@@ -4696,10 +4724,18 @@ impl Render for AppShell {
                     account_initial,
                     &palette,
                 );
+                let animated_w = px(motion::snap_device_px(
+                    f32::from(layout::SIDEBAR_WIDTH) * sidebar_progress,
+                    scale_factor,
+                ));
+                let slide_ml = px(motion::snap_device_px(
+                    -24.0 * (1.0 - sidebar_progress),
+                    scale_factor,
+                ));
                 row_layout = row_layout.child(
                     div()
                         .h_full()
-                        .w(layout::SIDEBAR_WIDTH * sidebar_progress)
+                        .w(animated_w)
                         .overflow_hidden()
                         .flex()
                         .flex_shrink_0()
@@ -4708,7 +4744,7 @@ impl Render for AppShell {
                             div()
                                 .h_full()
                                 .flex_shrink_0()
-                                .ml(px(-24.0 * (1.0 - sidebar_progress)))
+                                .ml(slide_ml)
                                 .child(sidebar_exit_el),
                         ),
                 );
@@ -5209,7 +5245,7 @@ impl Render for AppShell {
                     .focus_trap("sidebar-rename-focus-trap", &self.rename_trap_focus),
                     rename_scrim_p,
                     scale_factor,
-                    palette.craft_stack_shadows(),
+                    Vec::new(),
                 )),
             );
         } else if rename_scrim_p > 0.001 {
@@ -5305,7 +5341,7 @@ impl Render for AppShell {
                     inert_card,
                     rename_scrim_p,
                     scale_factor,
-                    palette.craft_stack_shadows(),
+                    Vec::new(),
                 )),
             );
         } else {
@@ -5376,6 +5412,12 @@ impl Render for AppShell {
 
         // `384px` Software Update Dialog (`kOm7J` / `TqiZo`)
         let update_dialog_open = self.update_dialog.open || self.update_dialog.handoff_locked;
+        if update_dialog_open {
+            self.last_update_dialog = Some(UpdateDialogInertSnapshot::capture(
+                &self.update_dialog,
+                self.snapshot.update_state.as_deref(),
+            ));
+        }
         let update_dialog_p = motion::surface_presence(
             "update-dialog-scrim-p",
             update_dialog_open,
@@ -5429,6 +5471,18 @@ impl Render for AppShell {
                 window,
                 cx,
             ));
+        } else if update_dialog_p > 0.001 {
+            if let Some(ref snap) = self.last_update_dialog {
+                root = root.child(render_update_dialog_inert(
+                    snap,
+                    update_dialog_p,
+                    &palette,
+                    transparency_enabled,
+                    scale_factor,
+                ));
+            }
+        } else {
+            self.last_update_dialog = None;
         }
 
         // Unsent draft confirmation before switching to Web mode (`384px`, `r: 8px`, `p: 20px`, `gap: 12px`)
@@ -5620,7 +5674,7 @@ impl Render for AppShell {
                     ),
                     web_confirm_p,
                     scale_factor,
-                    palette.craft_stack_shadows(),
+                    Vec::new(),
                 )),
             );
         } else if web_confirm_p > 0.001 {
@@ -5707,7 +5761,7 @@ impl Render for AppShell {
                     inert_card,
                     web_confirm_p,
                     scale_factor,
-                    palette.craft_stack_shadows(),
+                    Vec::new(),
                 )),
             );
         }

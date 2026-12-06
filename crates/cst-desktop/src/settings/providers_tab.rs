@@ -3269,15 +3269,15 @@ impl Render for ProvidersTabView {
                             }))
                             .on_prepaint(move |bounds, _, _| tr_exp.set("add-row-expand", bounds))
                             .child(cjk_inline_label(toggle_label))
-                            .child(
-                                Icon::new(if expanded {
-                                    IconName::ChevronUp
-                                } else {
-                                    IconName::ChevronRight
-                                })
-                                .size(px(14.0))
-                                .text_color(exp_fg),
-                            ),
+                            .child(motion::animated_chevron(
+                                "prov-add-expand-chevron",
+                                expanded,
+                                false,
+                                px(14.0),
+                                exp_fg,
+                                window,
+                                cx,
+                            )),
                     );
                 }
             }
@@ -3971,6 +3971,14 @@ impl Render for ProvidersTabView {
                         window,
                         cx,
                     );
+                    let (chk_bg, chk_border) = motion::animated_checkbox_colors(
+                        format!("prov-chk-box-{full_id}"),
+                        is_enabled,
+                        false,
+                        &palette,
+                        window,
+                        cx,
+                    );
                     let (row_hovered, row_hover_state) = motion::hairline_hover_state(
                         format!("provider-model-{full_id}"),
                         window,
@@ -4045,16 +4053,8 @@ impl Render for ProvidersTabView {
                                             .rounded(radius::CONTROL)
                                             .border_1()
                                             .opacity(if is_configured { 1.0 } else { 0.45 })
-                                            .border_color(if is_enabled {
-                                                palette.accent_solid
-                                            } else {
-                                                palette.border_strong
-                                            })
-                                            .bg(if is_enabled {
-                                                palette.accent_solid
-                                            } else {
-                                                palette.bg_workspace
-                                            })
+                                            .border_color(chk_border)
+                                            .bg(chk_bg)
                                             .flex()
                                             .items_center()
                                             .justify_center()

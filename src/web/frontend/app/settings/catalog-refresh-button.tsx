@@ -43,7 +43,7 @@ export function CatalogRefreshButton() {
 			aria-busy={working}
 			onClick={() => void refresh()}
 		>
-			<RefreshCw size={14} aria-hidden="true" />
+			<RefreshCw size={14} className={working ? "icon-spin" : undefined} aria-hidden="true" />
 			{working ? "更新中…" : "更新模型"}
 		</button>
 	);

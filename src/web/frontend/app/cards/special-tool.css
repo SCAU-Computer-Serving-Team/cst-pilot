@@ -18,6 +18,9 @@
   font-size: var(--font-ui);
   line-height: var(--line-ui);
 }
+.special-tool[data-fresh="true"] {
+  animation: special-card-enter var(--normal) var(--ease-out) both;
+}
 .running-corner {
   position: absolute;
   inset: 0;
@@ -31,11 +34,13 @@
 .running-corner[data-running]::after {
   content: "";
   position: absolute;
-  inset: 0;
-  background: linear-gradient(110deg, transparent 25%, rgba(255, 255, 255, 0.34) 50%, rgba(255, 255, 255, 0.05) 65%, transparent 80%) 100% 0 / 400% 100% no-repeat;
+  inset: 0 -100%;
+  background: linear-gradient(110deg, transparent 36%, rgba(255, 255, 255, 0.34) 50%, rgba(255, 255, 255, 0.05) 58%, transparent 66%);
   mix-blend-mode: soft-light;
-  animation: running-light-sweep var(--running-light-duration) var(--ease-linear) infinite;
+  will-change: transform;
+  animation: running-corner-sweep var(--running-light-duration) var(--ease-linear) infinite;
 }
+.running-corner[data-paused]::after { animation-play-state: paused; }
 .special-tool.special-tool :is(p, h3, h4, dl, dt, dd, ol) { margin: 0; }
 .special-tool.special-tool p { font-size: var(--font-ui); line-height: var(--line-ui); overflow-wrap: anywhere; }
 .special-tool small, .special-tool label { font-size: var(--font-caption); line-height: var(--line-caption); }
@@ -43,13 +48,13 @@
 .special-tool-heading { display: flex; gap: var(--space-inline); align-items: center; min-height: var(--h-compact); min-width: 0; }
 .special-tool-heading > svg { flex: none; color: var(--text-primary); }
 .special-tool.special-tool h3 { font-size: var(--font-body); font-weight: 500; line-height: var(--line-body); color: var(--text-primary); min-width: 0; overflow-wrap: anywhere; }
-.special-tool-status { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-tight); margin-left: auto; flex-shrink: 0; font-size: var(--font-caption); line-height: var(--line-caption); color: var(--text-secondary); animation: special-status-in var(--fast) var(--ease-in-out) both; }
+.special-tool-status { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-tight); margin-left: auto; flex-shrink: 0; font-size: var(--font-caption); line-height: var(--line-caption); color: var(--text-secondary); animation: special-status-in var(--fast) var(--ease-out) both; }
 .special-tool-state-wrap { display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .special-tool-state { flex: none; }
 .special-tool-state--success { color: var(--status-success); }
 .special-tool-state--error { color: var(--status-danger); }
 .special-tool-state--degraded, .special-tool-state--unknown { color: var(--status-warning); }
-.special-tool-state--running { color: var(--text-secondary); animation: special-spin 850ms var(--ease-linear) infinite; }
+.special-tool-state--running { color: var(--text-secondary); animation: special-spin var(--spinner-dur) var(--ease-linear) infinite; }
 .special-tool-state--pending, .special-tool-state--cancelled, .special-tool-state--interrupted { color: var(--text-secondary); }
 
 /* 整机概览（wmkJw） */
@@ -60,8 +65,9 @@
 .special-tool-meter span { color: var(--text-primary); font-size: var(--font-ui); font-weight: 500; line-height: var(--line-ui); }
 .special-tool-meter strong { color: var(--text-primary); font-size: var(--font-ui); font-weight: 600; line-height: var(--line-ui); font-variant-numeric: tabular-nums; }
 .special-tool-meter small { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-.special-tool progress, .special-tool-meter-empty { width: 100%; height: 4px; appearance: none; border: 0; border-radius: var(--radius-full); background: var(--bg-track-recess); overflow: hidden; }
-.special-tool-meter progress, .special-tool-meter-empty { height: 6px; }
+.special-tool-bar, .special-tool progress, .special-tool-meter-empty { width: 100%; height: 4px; appearance: none; border: 0; border-radius: var(--radius-full); background: var(--bg-track-recess); overflow: hidden; }
+.special-tool-bar--meter, .special-tool-meter progress, .special-tool-meter-empty { height: 6px; }
+.special-tool-bar-fill { display: block; width: 100%; height: 100%; border-radius: inherit; background: var(--text-secondary); transform-origin: left center; transition: transform var(--normal) var(--ease-out); }
 .special-tool progress::-webkit-progress-bar { background: var(--bg-track-recess); border-radius: var(--radius-full); }
 .special-tool progress::-webkit-progress-value { background: var(--text-secondary); border-radius: var(--radius-full); }
 .special-tool progress::-moz-progress-bar { background: var(--text-secondary); border-radius: var(--radius-full); }
@@ -76,7 +82,8 @@
 .special-tool-detail-trigger:is(:hover, [data-hovered="true"]) { color: var(--text-primary); }
 .special-tool-detail-trigger:is(:focus-visible, [data-focus-visible="true"]) { outline: none; box-shadow: var(--focus-shadow); }
 .special-tool :is(.special-tool-details, .special-tool-search) .disclosure__content { transition: height var(--fast) var(--ease-out), opacity var(--fast) var(--ease-out); }
-.special-tool :is(.special-tool-details, .special-tool-search) .disclosure__indicator { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 12px; height: 12px; margin-inline-start: 0; color: var(--text-secondary); rotate: none !important; transform: rotate(-90deg); transition: transform var(--fast) var(--ease-out); }
+.special-tool :is(.special-tool-details, .special-tool-search)[data-expanded="true"] .disclosure__content { transition: height var(--normal) var(--ease-out), opacity var(--normal) var(--ease-out); }
+.special-tool :is(.special-tool-details, .special-tool-search) .disclosure__indicator { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 12px; height: 12px; margin-inline-start: 0; color: var(--text-secondary); rotate: none !important; transform: rotate(-90deg); transition: transform var(--normal) var(--ease-out); }
 .special-tool :is(.special-tool-details, .special-tool-search) .disclosure__indicator > * { transform: none !important; rotate: none !important; }
 .special-tool :is(.special-tool-details, .special-tool-search) .disclosure__indicator[data-expanded="true"],
 .special-tool .export-disclosure[open] > summary > .disclosure__indicator { transform: rotate(0deg); }
@@ -152,6 +159,7 @@ a.special-tool-link[target="_blank"] { cursor: pointer; }
 .special-tool-target > strong { font-size: var(--font-ui); font-weight: 500; line-height: var(--line-ui); color: var(--text-primary); }
 .special-tool-target > div { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-tight) var(--space-component); font-size: var(--font-ui); line-height: var(--line-ui); color: var(--text-primary); }
 .special-tool-target small { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.special-tool-target .special-tool-bar,
 .special-tool-target progress { flex-basis: 100%; }
 
 /* 联网检索（JQMQZ / Y5236） */
@@ -186,8 +194,10 @@ a.special-tool-link[target="_blank"] { cursor: pointer; }
 .special-tool.special-tool .special-tool-search p { font-size: var(--font-caption); line-height: var(--line-caption); color: var(--text-primary); }
 .special-tool.special-tool .special-tool-search p.special-tool-detail-error { color: var(--text-secondary); }
 
+@keyframes special-card-enter { from { opacity: 0; transform: translateY(var(--distance-base)); } to { opacity: 1; transform: translateY(0); } }
 @keyframes special-status-in { from { opacity: 0; transform: translateY(var(--distance-micro)); } to { opacity: 1; transform: translateY(0); } }
 @keyframes special-spin { to { transform: rotate(360deg); } }
+@keyframes running-corner-sweep { from { transform: translate3d(-45%, 0, 0); } to { transform: translate3d(45%, 0, 0); } }
 
 @media (max-width: 600px) {
   .special-tool-meters { grid-template-columns: minmax(0, 1fr); gap: var(--space-section); }
@@ -196,6 +206,6 @@ a.special-tool-link[target="_blank"] { cursor: pointer; }
   .special-tool-status { max-width: 45%; text-align: right; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .special-tool-state--running, .special-tool-status { animation: none; }
-  .special-tool :is(.special-tool-details, .special-tool-search) :is(.disclosure__content, .disclosure__indicator) { transition: none; }
+  .special-tool[data-fresh="true"], .special-tool-state--running, .special-tool-status, .running-corner[data-running]::after { animation: none; }
+  .special-tool-bar-fill, .special-tool :is(.special-tool-details, .special-tool-search) :is(.disclosure__content, .disclosure__indicator) { transition: none; }
 }

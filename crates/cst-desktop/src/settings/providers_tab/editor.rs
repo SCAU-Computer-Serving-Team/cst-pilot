@@ -973,9 +973,19 @@ impl ProvidersTabView {
         let tr_cancel = self.editor_tracker.clone();
         let tr_save = self.editor_tracker.clone();
         let kbd_style = self.client.snapshot().desktop_settings.keyboard_focus_style;
-        let protocol_popover = self.protocol_dropdown_open.then(|| {
-            self.protocol_tracker.clear();
-            let kbd_nav = self.protocol_kbd_active;
+        let proto_open = self.protocol_dropdown_open;
+        let proto_p = motion::surface_presence(
+            "custom-protocol-popover-p",
+            proto_open,
+            motion::POPOVER_OPEN,
+            window,
+            cx,
+        );
+        let protocol_popover = (proto_open || proto_p > 0.001).then(|| {
+            if proto_open {
+                self.protocol_tracker.clear();
+            }
+            let kbd_nav = proto_open && self.protocol_kbd_active;
             let active_proto_spec = kbd_nav.then(|| {
                 KbdDynamicSpec::row(format!(
                     "proto-{}",
@@ -988,24 +998,34 @@ impl ProvidersTabView {
                 let is_selected = self.protocol == proto;
                 let tr = self.protocol_tracker.clone();
                 let key = SharedString::from(format!("proto-{idx}"));
-                let proto_id = SharedString::from(format!("custom-proto-{}", proto.wire_value()));
-                items = items.child(
-                    apply_scale(div(), scale::UI)
-                        .id(proto_id.clone())
-                        .test_support()
+                let proto_id = SharedString::from(if proto_open {
+                    format!("custom-proto-{}", proto.wire_value())
+                } else {
+                    format!("custom-proto-{}-exit", proto.wire_value())
+                });
+                let row = apply_scale(div(), scale::UI)
+                    .id(proto_id.clone())
+                    .h(px(34.0))
+                    .px(px(10.0))
+                    .rounded(radius::CONTROL)
+                    .text_color(if is_selected {
+                        palette.text_primary
+                    } else {
+                        palette.text_secondary
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::SM)
+                    .child(SharedString::from(proto.label()))
+                    .children(is_selected.then(|| {
+                        Icon::new(IconName::Check)
+                            .size(px(13.0))
+                            .text_color(palette.accent_ink)
+                    }));
+                items = items.child(if proto_open {
+                    row.test_support()
                         .a11y_listitem(proto_id, proto.label(), is_selected)
-                        .h(px(34.0))
-                        .px(px(10.0))
-                        .rounded(radius::CONTROL)
-                        .text_color(if is_selected {
-                            palette.text_primary
-                        } else {
-                            palette.text_secondary
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(space::SM)
                         .hover(move |s| {
                             if kbd_nav {
                                 s
@@ -1026,142 +1046,144 @@ impl ProvidersTabView {
                             cx.stop_propagation();
                         }))
                         .on_prepaint(move |bounds, _, _| tr.set(key.clone(), bounds))
-                        .child(SharedString::from(proto.label()))
-                        .children(is_selected.then(|| {
-                            Icon::new(IconName::Check)
-                                .size(px(13.0))
-                                .text_color(palette.accent_ink)
-                        })),
-                );
+                        .into_any_element()
+                } else {
+                    row.into_any_element()
+                });
             }
 
-            gpui::deferred(
-                div().absolute().top(px(46.0)).left(px(-16.0)).child(
-                    motion::animate_popover_enter(
-                        "custom-protocol-popover-anim",
+            let mut pop_card = div()
+                .id(if proto_open {
+                    "custom-protocol-popover"
+                } else {
+                    "custom-protocol-popover-exit"
+                })
+                .relative()
+                .w(px(276.0))
+                .p(px(6.0))
+                .rounded(radius::ROW)
+                .bg(palette.bg_glass)
+                .border_1()
+                .border_color(palette.border_subtle);
+            if proto_open {
+                pop_card = pop_card
+                    .a11y_dialog("custom-protocol-popover", "选择接口协议")
+                    .occlude()
+                    .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
+                        if this.protocol_kbd_active
+                            && pointer_moved_past_threshold(
+                                &mut this.protocol_last_pointer,
+                                ev.position,
+                            )
+                        {
+                            this.protocol_kbd_active = false;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
                         div()
-                            .id("custom-protocol-popover")
-                            .test_support()
-                            .a11y_dialog("custom-protocol-popover", "选择接口协议")
-                            .relative()
-                            .w(px(276.0))
-                            .p(px(6.0))
-                            .rounded(radius::ROW)
-                            .bg(palette.bg_glass)
-                            .border_1()
-                            .border_color(palette.border_subtle)
-                            .occlude()
-                            .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
-                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
-                                if this.protocol_kbd_active
-                                    && pointer_moved_past_threshold(
-                                        &mut this.protocol_last_pointer,
-                                        ev.position,
-                                    )
-                                {
-                                    this.protocol_kbd_active = false;
-                                    cx.notify();
+                            .w_full()
+                            .focus_trap("custom-protocol-focus", &self.protocol_focus)
+                            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                                if event.keystroke.modifiers != gpui::Modifiers::default() {
+                                    return;
+                                }
+                                let len = CustomApiProtocol::ALL.len();
+                                match event.keystroke.key.as_str() {
+                                    "up" => {
+                                        this.protocol_dropdown_index = this
+                                            .protocol_dropdown_index
+                                            .checked_sub(1)
+                                            .unwrap_or(len - 1);
+                                        this.protocol_kbd_active = true;
+                                        this.protocol_last_pointer = Some(window.mouse_position());
+                                        cx.notify();
+                                        cx.stop_propagation();
+                                    }
+                                    "down" => {
+                                        this.protocol_dropdown_index =
+                                            (this.protocol_dropdown_index + 1) % len;
+                                        this.protocol_kbd_active = true;
+                                        this.protocol_last_pointer = Some(window.mouse_position());
+                                        cx.notify();
+                                        cx.stop_propagation();
+                                    }
+                                    "home" => {
+                                        this.protocol_dropdown_index = 0;
+                                        this.protocol_kbd_active = true;
+                                        this.protocol_last_pointer = Some(window.mouse_position());
+                                        cx.notify();
+                                        cx.stop_propagation();
+                                    }
+                                    "end" => {
+                                        this.protocol_dropdown_index = len.saturating_sub(1);
+                                        this.protocol_kbd_active = true;
+                                        this.protocol_last_pointer = Some(window.mouse_position());
+                                        cx.notify();
+                                        cx.stop_propagation();
+                                    }
+                                    "enter" | "space" if !event.is_held => {
+                                        if let Some(&proto) =
+                                            CustomApiProtocol::ALL.get(this.protocol_dropdown_index)
+                                        {
+                                            this.protocol = proto;
+                                        }
+                                        this.protocol_dropdown_open = false;
+                                        this.protocol_kbd_active = false;
+                                        this.exit_editor_input_mode(
+                                            EditorTarget::ProtocolTrigger,
+                                            window,
+                                            cx,
+                                        );
+                                        cx.stop_propagation();
+                                    }
+                                    "escape" if !event.is_held => {
+                                        this.protocol_dropdown_open = false;
+                                        this.protocol_kbd_active = false;
+                                        this.exit_editor_input_mode(
+                                            EditorTarget::ProtocolTrigger,
+                                            window,
+                                            cx,
+                                        );
+                                        cx.stop_propagation();
+                                    }
+                                    _ => {}
                                 }
                             }))
-                            .child(
-                                div()
-                                    .w_full()
-                                    .focus_trap("custom-protocol-focus", &self.protocol_focus)
-                                    .on_key_down(cx.listener(
-                                        |this, event: &KeyDownEvent, window, cx| {
-                                            if event.keystroke.modifiers
-                                                != gpui::Modifiers::default()
-                                            {
-                                                return;
-                                            }
-                                            let len = CustomApiProtocol::ALL.len();
-                                            match event.keystroke.key.as_str() {
-                                                "up" => {
-                                                    this.protocol_dropdown_index = this
-                                                        .protocol_dropdown_index
-                                                        .checked_sub(1)
-                                                        .unwrap_or(len - 1);
-                                                    this.protocol_kbd_active = true;
-                                                    this.protocol_last_pointer =
-                                                        Some(window.mouse_position());
-                                                    cx.notify();
-                                                    cx.stop_propagation();
-                                                }
-                                                "down" => {
-                                                    this.protocol_dropdown_index =
-                                                        (this.protocol_dropdown_index + 1) % len;
-                                                    this.protocol_kbd_active = true;
-                                                    this.protocol_last_pointer =
-                                                        Some(window.mouse_position());
-                                                    cx.notify();
-                                                    cx.stop_propagation();
-                                                }
-                                                "home" => {
-                                                    this.protocol_dropdown_index = 0;
-                                                    this.protocol_kbd_active = true;
-                                                    this.protocol_last_pointer =
-                                                        Some(window.mouse_position());
-                                                    cx.notify();
-                                                    cx.stop_propagation();
-                                                }
-                                                "end" => {
-                                                    this.protocol_dropdown_index =
-                                                        len.saturating_sub(1);
-                                                    this.protocol_kbd_active = true;
-                                                    this.protocol_last_pointer =
-                                                        Some(window.mouse_position());
-                                                    cx.notify();
-                                                    cx.stop_propagation();
-                                                }
-                                                "enter" | "space" if !event.is_held => {
-                                                    if let Some(&proto) = CustomApiProtocol::ALL
-                                                        .get(this.protocol_dropdown_index)
-                                                    {
-                                                        this.protocol = proto;
-                                                    }
-                                                    this.protocol_dropdown_open = false;
-                                                    this.protocol_kbd_active = false;
-                                                    this.exit_editor_input_mode(
-                                                        EditorTarget::ProtocolTrigger,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                    cx.stop_propagation();
-                                                }
-                                                "escape" if !event.is_held => {
-                                                    this.protocol_dropdown_open = false;
-                                                    this.protocol_kbd_active = false;
-                                                    this.exit_editor_input_mode(
-                                                        EditorTarget::ProtocolTrigger,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                    cx.stop_propagation();
-                                                }
-                                                _ => {}
-                                            }
-                                        },
-                                    ))
-                                    .child(items),
-                            )
-                            .child(render_gliding_dynamic_indicator(
-                                "custom-proto-pop",
-                                kbd_style,
-                                active_proto_spec,
-                                self.protocol_tracker.clone(),
-                                palette,
-                                window,
-                                cx,
-                            )),
-                        palette.flat_popover_shadows(),
-                        -6.0,
-                    ),
-                ),
-            )
-            .with_priority(20)
+                            .child(items),
+                    )
+                    .child(render_gliding_dynamic_indicator(
+                        "custom-proto-pop",
+                        kbd_style,
+                        active_proto_spec,
+                        self.protocol_tracker.clone(),
+                        palette,
+                        window,
+                        cx,
+                    ));
+            } else {
+                pop_card = pop_card.child(items);
+            }
+
+            let animated_pop = motion::apply_popover_motion(
+                pop_card,
+                proto_p,
+                -6.0,
+                window.scale_factor(),
+                palette.flat_popover_shadows(),
+            );
+            let pop_el = if proto_open {
+                animated_pop.test_support().into_any_element()
+            } else {
+                animated_pop.into_any_element()
+            };
+
+            gpui::deferred(div().absolute().top(px(46.0)).left(px(-16.0)).child(pop_el))
+                .with_priority(20)
         });
 
         // Borderless hairline connection properties group (`Geto8` -> `bB67m` -> `Yop98`)

@@ -215,7 +215,7 @@ pub fn render_missing_key_dialog(
                 ),
                 scrim_progress,
                 scale_factor,
-                palette.craft_stack_shadows(),
+                Vec::new(),
             )),
     )
 }
@@ -333,6 +333,6 @@ pub fn render_missing_key_dialog_inert(
         card,
         scrim_progress,
         scale_factor,
-        palette.craft_stack_shadows(),
+        Vec::new(),
     ))
 }

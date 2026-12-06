@@ -425,14 +425,17 @@ pub fn render_queue_bar(
                 );
         }
 
-        let flip_y = motion::flip_row_offset_y(
-            "composer-queue",
-            &iid,
-            &flip_scope,
-            height::CONTROL * index as f32,
-            window,
-            cx,
-        );
+        let flip_y = px(motion::snap_device_px(
+            f32::from(motion::flip_row_offset_y(
+                "composer-queue",
+                &iid,
+                &flip_scope,
+                height::CONTROL * index as f32,
+                window,
+                cx,
+            )),
+            window.scale_factor(),
+        ));
         let tr_row = kbd.tracker.clone();
         let row_key = SharedString::from(format!("row-{iid}"));
         list = list.child(

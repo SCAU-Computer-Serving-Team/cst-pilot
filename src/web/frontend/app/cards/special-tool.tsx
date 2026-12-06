@@ -21,6 +21,7 @@ import { ApiFailure, apiJson, sessionPath } from "../data/api";
 import { type PendingBitLocker, requestForCall } from "../data/bitlocker-state";
 import type { Message } from "../data/web-state";
 import { CodeBlock } from "../shell/code-block";
+import { IconSwap } from "../shell/icon-swap";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { BitLockerInput } from "./bitlocker-input";
 import {
@@ -64,11 +65,12 @@ function CopyButton({ value, label, compact = false }: { value: string; label: s
 				data-copied={status === "copied" || undefined}
 				onClick={() => void copy(value)}
 			>
-				{status === "copied" ? (
-					<Check size={iconSize} aria-hidden="true" />
-				) : (
-					<Copy size={iconSize} aria-hidden="true" />
-				)}
+				<IconSwap
+					active={status === "copied"}
+					size={iconSize}
+					idle={<Copy size={iconSize} aria-hidden="true" />}
+					swapped={<Check size={iconSize} aria-hidden="true" />}
+				/>
 			</button>
 			<output className={status === "error" ? "special-tool-copy-error" : "visually-hidden"}>
 				{status === "copied" ? "已复制" : status === "error" ? "复制失败，请手动选择复制" : ""}
@@ -154,11 +156,24 @@ function Overview({ view }: { view: Extract<SpecialToolView, { kind: "sys-overvi
 						{meter.value === null ? (
 							<span className="special-tool-meter-empty" />
 						) : (
-							<progress
-								aria-label={`${meter.label}占用`}
-								value={Math.max(0, Math.min(100, meter.value))}
-								max={100}
-							/>
+							(() => {
+								const clamped = Math.max(0, Math.min(100, meter.value));
+								return (
+									<div
+										className="special-tool-bar special-tool-bar--meter"
+										role="progressbar"
+										aria-label={`${meter.label}占用`}
+										aria-valuemin={0}
+										aria-valuemax={100}
+										aria-valuenow={clamped}
+									>
+										<span
+											className="special-tool-bar-fill"
+											style={{ transform: `scaleX(${clamped / 100})` }}
+										/>
+									</div>
+								);
+							})()
 						)}
 						<small>{meter.note}</small>
 					</section>
@@ -344,7 +359,19 @@ function BitLockerResult({ view }: { view: Extract<SpecialToolView, { kind: "bit
 						{view.scope === "decrypt" && volume.percentage !== null && (
 							<>
 								<small>加密比例 {volume.percentage}%</small>
-								<progress aria-label={`${volume.drive}加密比例`} value={volume.percentage} max={100} />
+								<div
+									className="special-tool-bar"
+									role="progressbar"
+									aria-label={`${volume.drive}加密比例`}
+									aria-valuemin={0}
+									aria-valuemax={100}
+									aria-valuenow={Math.max(0, Math.min(100, volume.percentage))}
+								>
+									<span
+										className="special-tool-bar-fill"
+										style={{ transform: `scaleX(${Math.max(0, Math.min(100, volume.percentage)) / 100})` }}
+									/>
+								</div>
 							</>
 						)}
 					</div>
@@ -371,6 +398,12 @@ export const SpecialTool = memo(function SpecialTool({
 	format?: TranscriptFormat;
 }) {
 	const [searchOpen, setSearchOpen] = useState(false);
+	const [freshEnter, setFreshEnter] = useState(
+		() =>
+			live &&
+			!format &&
+			!(typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches),
+	);
 	const request = requestForCall(requests, call.id, entryId);
 	const [finishedRequest, setFinishedRequest] = useState<string>();
 	const pending = request && finishedRequest !== request.requestId ? request : undefined;
@@ -390,7 +423,15 @@ export const SpecialTool = memo(function SpecialTool({
 	const summary = pending ? (pending.kind === "password" ? "等待输入" : "等待确认") : view.summary;
 	if (view.kind === "web-search")
 		return (
-			<section className="special-tool special-tool--web-search" data-state={status} data-tool-call-id={call.id}>
+			<section
+				className="special-tool special-tool--web-search"
+				data-state={status}
+				data-fresh={freshEnter || undefined}
+				data-tool-call-id={call.id}
+				onAnimationEnd={(event) => {
+					if (event.target === event.currentTarget) setFreshEnter(false);
+				}}
+			>
 				<RunningCorner active={status === "running" || status === "pending"} />
 				<TranscriptDisclosure
 					format={format}
@@ -432,7 +473,15 @@ export const SpecialTool = memo(function SpecialTool({
 			</section>
 		);
 	return (
-		<section className={`special-tool special-tool--${view.kind}`} data-state={status} data-tool-call-id={call.id}>
+		<section
+			className={`special-tool special-tool--${view.kind}`}
+			data-state={status}
+			data-fresh={freshEnter || undefined}
+			data-tool-call-id={call.id}
+			onAnimationEnd={(event) => {
+				if (event.target === event.currentTarget) setFreshEnter(false);
+			}}
+		>
 			<RunningCorner active={status === "running" || status === "pending"} />
 			<header className="special-tool-heading">
 				<Icon size={18} aria-hidden="true" />

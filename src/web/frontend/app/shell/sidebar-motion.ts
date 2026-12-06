@@ -10,6 +10,7 @@ export function useSidebarMotion(collapsed: boolean) {
 	const positions = useRef(new Map<HTMLElement, DOMRect>());
 	const animations = useRef<Animation[]>([]);
 	const capture = useCallback(() => {
+		if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
 		positions.current = new Map(
 			[...(root.current?.querySelectorAll<HTMLElement>(targets) ?? [])].map((element) => [
 				element,
@@ -40,7 +41,6 @@ export function useSidebarMotion(collapsed: boolean) {
 					delta: backdrop
 						? before.left - after.left
 						: before.left + before.width / 2 - after.left - after.width / 2,
-					scale: backdrop && after.width > 0 ? before.width / after.width : 1,
 					transform: getComputedStyle(element).transform,
 				};
 			});
@@ -51,17 +51,14 @@ export function useSidebarMotion(collapsed: boolean) {
 		) {
 			root.current?.setAttribute("data-sidebar-reveal", "true");
 		}
-		for (const { element, delta, scale, transform } of measurements) {
-			if ((Math.abs(delta) < 0.5 && Math.abs(scale - 1) < 0.001) || typeof element.animate !== "function") continue;
+		for (const { element, delta, transform } of measurements) {
+			if (Math.abs(delta) < 0.5 || typeof element.animate !== "function") continue;
 			const base = transform === "none" ? "" : transform;
 			animations.current.push(
-				element.animate(
-					[{ transform: `translate3d(${delta}px, 0, 0) scaleX(${scale}) ${base}` }, { transform: base || "none" }],
-					{
-						duration,
-						easing,
-					},
-				),
+				element.animate([{ transform: `translate3d(${delta}px, 0, 0) ${base}` }, { transform: base || "none" }], {
+					duration,
+					easing,
+				}),
 			);
 		}
 		const batch = animations.current;
@@ -70,12 +67,23 @@ export function useSidebarMotion(collapsed: boolean) {
 			if (animations.current === batch) owner?.removeAttribute("data-sidebar-reveal");
 		});
 	}, [collapsed]);
-	useLayoutEffect(
-		() => () => {
+	useLayoutEffect(() => {
+		const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+		const owner = root.current;
+		const cancel = () => {
 			for (const animation of animations.current) animation.cancel();
-			root.current?.removeAttribute("data-sidebar-reveal");
-		},
-		[],
-	);
+			animations.current = [];
+			positions.current.clear();
+			owner?.removeAttribute("data-sidebar-reveal");
+		};
+		const changed = () => {
+			if (motion.matches) cancel();
+		};
+		motion.addEventListener("change", changed);
+		return () => {
+			motion.removeEventListener("change", changed);
+			cancel();
+		};
+	}, []);
 	return { root, capture };
 }

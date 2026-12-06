@@ -136,6 +136,12 @@ export function RunningLight({ active, children }: { active: boolean; children: 
 		setDigitTransitions(nextTransitions);
 	}, [children, canTick]);
 
+	useEffect(() => {
+		if (!Object.keys(digitTransitions).length) return;
+		const timer = window.setTimeout(() => setDigitTransitions({}), 210);
+		return () => window.clearTimeout(timer);
+	}, [digitTransitions]);
+
 	useLayoutEffect(() => {
 		const element = light.ref.current;
 		if (!element || !active || !count) return;

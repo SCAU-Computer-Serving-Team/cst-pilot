@@ -79,6 +79,7 @@ impl SmoothScrollState {
     /// reversing direction immediately cancels prior momentum with zero lag.
     pub fn on_wheel_lines(
         &mut self,
+        now: std::time::Instant,
         delta_rows: f64,
         engine_visual_rows: f64,
         max_visual_rows: f64,
@@ -87,7 +88,8 @@ impl SmoothScrollState {
     ) -> f64 {
         let max_lead = (viewport_rows as f64 * 1.8).max(24.0);
         let eps = (0.35 / f64::from(cell_h.max(1.0))).max(0.008);
-        let next = self.physics.on_wheel_delta(
+        let next = self.physics.on_wheel_delta_at(
+            now,
             delta_rows,
             engine_visual_rows,
             max_visual_rows,
@@ -100,11 +102,36 @@ impl SmoothScrollState {
 
     /// Advances the spring by one display vsync interval.
     /// Returns `Some((next_visual_rows, request_another_frame))` when active.
-    pub fn advance_frame(&mut self, max_visual_rows: f64, cell_h: f32) -> Option<(f64, bool)> {
+    pub fn advance_frame(
+        &mut self,
+        now: std::time::Instant,
+        max_visual_rows: f64,
+        cell_h: f32,
+    ) -> Option<(f64, bool)> {
         let eps = (0.35 / f64::from(cell_h.max(1.0))).max(0.008);
-        let res = self.physics.advance_frame(max_visual_rows, eps, 0.35);
+        let res = self
+            .physics
+            .advance_frame_at(now, max_visual_rows, eps, 0.35);
         self.sync_from_physics();
         res
+    }
+
+    /// Launches a critically damped spring directly toward `target_rows` (e.g. clicking the
+    /// scroll-to-bottom badge), interruptible immediately by user wheel/key/drag input.
+    pub fn animate_to_rows(
+        &mut self,
+        now: std::time::Instant,
+        current_rows: f64,
+        target_rows: f64,
+        max_visual_rows: f64,
+        cell_h: f32,
+    ) -> Option<f64> {
+        let eps = (0.35 / f64::from(cell_h.max(1.0))).max(0.008);
+        let next = self
+            .physics
+            .animate_to_at(now, current_rows, target_rows, max_visual_rows, eps);
+        self.sync_from_physics();
+        next
     }
 }
 
@@ -419,7 +446,7 @@ impl Element for TuiViewportElement {
         element_bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Self::PrepaintState {
         let hitbox = window.insert_hitbox(element_bounds, HitboxBehavior::Normal);
         let focused = self.focus_handle.is_focused(window);
@@ -512,7 +539,10 @@ impl Element for TuiViewportElement {
                 cache.smooth_scroll.current_rows = target;
                 cache.smooth_scroll.target_rows = target;
                 cache.engine.set_scroll_visual_pos_rows(target);
-            } else if let Some((next, request_next)) = cache.smooth_scroll.advance_frame(max_f, ch)
+            } else if let Some((next, request_next)) =
+                cache
+                    .smooth_scroll
+                    .advance_frame(cx.background_executor().now(), max_f, ch)
             {
                 cache.engine.set_scroll_visual_pos_rows(next);
                 if request_next {
@@ -2018,7 +2048,8 @@ mod tests {
     #[test]
     fn smooth_scroll_single_notch_is_precise_without_overshoot() {
         let mut s = SmoothScrollState::new();
-        let pos0 = s.on_wheel_lines(-3.0, 100.0, 200.0, 30, 24.0);
+        let mut now = Instant::now();
+        let pos0 = s.on_wheel_lines(now, -3.0, 100.0, 200.0, 30, 24.0);
         assert!(s.active);
         assert!((s.target_rows - 97.0).abs() < 1e-6);
         assert!(
@@ -2027,7 +2058,7 @@ mod tests {
         );
 
         // Next prepaint clears `just_stepped` without double-stepping
-        let (same_pos, req) = s.advance_frame(200.0, 24.0).expect("still active");
+        let (same_pos, req) = s.advance_frame(now, 200.0, 24.0).expect("still active");
         assert_eq!(same_pos, pos0);
         assert!(req);
 
@@ -2037,8 +2068,8 @@ mod tests {
             if !s.active {
                 break;
             }
-            s.physics.last_tick = Instant::now() - Duration::from_millis(16);
-            if let Some((next, _)) = s.advance_frame(200.0, 24.0) {
+            now += Duration::from_millis(16);
+            if let Some((next, _)) = s.advance_frame(now, 200.0, 24.0) {
                 assert!(next <= prev + 1e-9, "must be monotonic: {next} > {prev}");
                 assert!(next >= 97.0 - 1e-9, "must never overshoot target: {next}");
                 prev = next;
@@ -2051,14 +2082,16 @@ mod tests {
     #[test]
     fn smooth_scroll_accelerates_rapid_flicks_and_reverses_immediately() {
         let mut s = SmoothScrollState::new();
-        let _ = s.on_wheel_lines(-3.0, 150.0, 200.0, 30, 24.0);
+        let mut now = Instant::now();
+        let _ = s.on_wheel_lines(now, -3.0, 150.0, 200.0, 30, 24.0);
         let first_delta = 150.0 - s.target_rows;
         assert!((first_delta - 3.0).abs() < 1e-6);
 
         // Rapid consecutive notches in the same direction build bounded acceleration
         for _ in 0..4 {
             let prev_target = s.target_rows;
-            let _ = s.on_wheel_lines(-3.0, s.current_rows, 200.0, 30, 24.0);
+            now += Duration::from_millis(16);
+            let _ = s.on_wheel_lines(now, -3.0, s.current_rows, 200.0, 30, 24.0);
             let step = prev_target - s.target_rows;
             assert!(step > 3.0 && step <= 3.0 * 2.6 + 1e-6, "step={step}");
         }
@@ -2067,7 +2100,7 @@ mod tests {
 
         // Reversing direction by 1 notch must immediately cancel prior upward target
         let cur_before_reverse = s.current_rows;
-        let _ = s.on_wheel_lines(3.0, cur_before_reverse, 200.0, 30, 24.0);
+        let _ = s.on_wheel_lines(now, 3.0, cur_before_reverse, 200.0, 30, 24.0);
         assert!(
             s.target_rows > cur_before_reverse,
             "reversal must move target downward immediately: target={} cur={}",

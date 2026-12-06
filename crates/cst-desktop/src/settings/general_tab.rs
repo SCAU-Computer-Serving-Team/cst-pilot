@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use cst_client::{
@@ -7,6 +8,7 @@ use cst_client::{
 use gpui::{FocusHandle, KeyDownEvent, MouseMoveEvent};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
+use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::Icon;
 use gpui_kit::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -19,7 +21,9 @@ use crate::theme::kbd_focus::{
     KbdDynamicBoundsTracker, KbdDynamicSpec, KbdRailPlacement, render_gliding_dynamic_indicator,
     render_kbd_style_icon,
 };
-use crate::theme::{DesktopPalette, apply_scale, cjk_inline_label, height, radius, scale, space};
+use crate::theme::{
+    DesktopPalette, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
+};
 
 pub type SelectThemeFn = Rc<dyn Fn(ThemeModeDto, &mut Window, &mut App)>;
 pub type SelectKbdFocusStyleFn = Rc<dyn Fn(KeyboardFocusStyleDto, &mut Window, &mut App)>;
@@ -252,6 +256,8 @@ pub fn render_general_tab(
     let right_update_controls = if in_flight {
         let mut group = div().flex().items_center().gap(space::LG).flex_shrink_0();
         if let Some(ratio) = progress_ratio {
+            let anim_ratio =
+                motion::animated_progress_ratio("settings-update-bar", ratio, window, cx);
             group = group.child(
                 div()
                     .w(px(120.0))
@@ -264,7 +270,7 @@ pub fn render_general_tab(
                             .id("settings-update-progress-fill-kednb")
                             .test_support()
                             .h_full()
-                            .w(relative(ratio))
+                            .w(relative(anim_ratio))
                             .rounded(radius::FULL)
                             .bg(palette.accent_solid),
                     ),
@@ -544,45 +550,67 @@ pub fn render_general_tab(
                         .text_color(palette.text_primary)
                         .child(cjk_inline_label("界面主题")),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::XS)
-                        .child(light_chip_icon(
-                            "settings-theme-system",
-                            "gen-theme-system",
-                            IconName::Monitor,
-                            "跟随系统",
-                            desktop_settings.theme == ThemeModeDto::System,
-                            kbd.kbd_active,
-                            palette,
-                            kbd.tracker.clone(),
-                            move |w, cx| (t_sys)(ThemeModeDto::System, w, cx),
-                        ))
-                        .child(light_chip_icon(
-                            "settings-theme-light",
-                            "gen-theme-light",
-                            IconName::Sun,
-                            "浅色",
-                            desktop_settings.theme == ThemeModeDto::Light,
-                            kbd.kbd_active,
-                            palette,
-                            kbd.tracker.clone(),
-                            move |w, cx| (t_light)(ThemeModeDto::Light, w, cx),
-                        ))
-                        .child(light_chip_icon(
-                            "settings-theme-dark",
-                            "gen-theme-dark",
-                            IconName::Moon,
-                            "深色",
-                            desktop_settings.theme == ThemeModeDto::Dark,
-                            kbd.kbd_active,
-                            palette,
-                            kbd.tracker.clone(),
-                            move |w, cx| (t_dark)(ThemeModeDto::Dark, w, cx),
-                        )),
-                ),
+                .child(render_gliding_chip_group(
+                    "settings-theme-group",
+                    match desktop_settings.theme {
+                        ThemeModeDto::System => 0,
+                        ThemeModeDto::Light => 1,
+                        ThemeModeDto::Dark => 2,
+                    },
+                    false,
+                    palette,
+                    window,
+                    cx,
+                    |measured, window, cx| {
+                        vec![
+                            light_chip_icon(
+                                "settings-theme-system",
+                                "gen-theme-system",
+                                IconName::Monitor,
+                                "跟随系统",
+                                desktop_settings.theme == ThemeModeDto::System,
+                                !measured && desktop_settings.theme == ThemeModeDto::System,
+                                kbd.kbd_active,
+                                palette,
+                                kbd.tracker.clone(),
+                                window,
+                                cx,
+                                move |w, cx| (t_sys)(ThemeModeDto::System, w, cx),
+                            )
+                            .into_any_element(),
+                            light_chip_icon(
+                                "settings-theme-light",
+                                "gen-theme-light",
+                                IconName::Sun,
+                                "浅色",
+                                desktop_settings.theme == ThemeModeDto::Light,
+                                !measured && desktop_settings.theme == ThemeModeDto::Light,
+                                kbd.kbd_active,
+                                palette,
+                                kbd.tracker.clone(),
+                                window,
+                                cx,
+                                move |w, cx| (t_light)(ThemeModeDto::Light, w, cx),
+                            )
+                            .into_any_element(),
+                            light_chip_icon(
+                                "settings-theme-dark",
+                                "gen-theme-dark",
+                                IconName::Moon,
+                                "深色",
+                                desktop_settings.theme == ThemeModeDto::Dark,
+                                !measured && desktop_settings.theme == ThemeModeDto::Dark,
+                                kbd.kbd_active,
+                                palette,
+                                kbd.tracker.clone(),
+                                window,
+                                cx,
+                                move |w, cx| (t_dark)(ThemeModeDto::Dark, w, cx),
+                            )
+                            .into_any_element(),
+                        ]
+                    },
+                )),
         )
         .child(
             div()
@@ -598,48 +626,74 @@ pub fn render_general_tab(
                         .text_color(palette.text_primary)
                         .child(cjk_inline_label("方向键选中样式")),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::XS)
-                        .child(light_chip_custom(
-                            "settings-kbd-focus-brackets",
-                            "gen-kbd-brackets",
-                            render_kbd_style_icon(
-                                KeyboardFocusStyleDto::Brackets,
-                                if brackets_active {
-                                    palette.text_primary
-                                } else {
-                                    palette.text_secondary
-                                },
-                            ),
-                            "四角",
+                .child(render_gliding_chip_group(
+                    "settings-kbd-focus-group",
+                    if rail_active { 1 } else { 0 },
+                    false,
+                    palette,
+                    window,
+                    cx,
+                    |measured, window, cx| {
+                        let brackets_t = motion::animated_state_progress(
+                            "settings-kbd-focus-brackets-fg",
                             brackets_active,
-                            kbd.kbd_active,
-                            palette,
-                            kbd.tracker.clone(),
-                            move |w, cx| (k_brackets)(KeyboardFocusStyleDto::Brackets, w, cx),
-                        ))
-                        .child(light_chip_custom(
-                            "settings-kbd-focus-rail",
-                            "gen-kbd-rail",
-                            render_kbd_style_icon(
-                                KeyboardFocusStyleDto::Rail,
-                                if rail_active {
-                                    palette.text_primary
-                                } else {
-                                    palette.text_secondary
-                                },
-                            ),
-                            "游标",
+                            window,
+                            cx,
+                        );
+                        let rail_t = motion::animated_state_progress(
+                            "settings-kbd-focus-rail-fg",
                             rail_active,
-                            kbd.kbd_active,
-                            palette,
-                            kbd.tracker.clone(),
-                            move |w, cx| (k_rail)(KeyboardFocusStyleDto::Rail, w, cx),
-                        )),
-                ),
+                            window,
+                            cx,
+                        );
+                        vec![
+                            light_chip_custom(
+                                "settings-kbd-focus-brackets",
+                                "gen-kbd-brackets",
+                                render_kbd_style_icon(
+                                    KeyboardFocusStyleDto::Brackets,
+                                    motion::lerp_hsla(
+                                        palette.text_secondary,
+                                        palette.text_primary,
+                                        brackets_t,
+                                    ),
+                                ),
+                                "四角",
+                                brackets_active,
+                                !measured && brackets_active,
+                                kbd.kbd_active,
+                                palette,
+                                kbd.tracker.clone(),
+                                window,
+                                cx,
+                                move |w, cx| (k_brackets)(KeyboardFocusStyleDto::Brackets, w, cx),
+                            )
+                            .into_any_element(),
+                            light_chip_custom(
+                                "settings-kbd-focus-rail",
+                                "gen-kbd-rail",
+                                render_kbd_style_icon(
+                                    KeyboardFocusStyleDto::Rail,
+                                    motion::lerp_hsla(
+                                        palette.text_secondary,
+                                        palette.text_primary,
+                                        rail_t,
+                                    ),
+                                ),
+                                "游标",
+                                rail_active,
+                                !measured && rail_active,
+                                kbd.kbd_active,
+                                palette,
+                                kbd.tracker.clone(),
+                                window,
+                                cx,
+                                move |w, cx| (k_rail)(KeyboardFocusStyleDto::Rail, w, cx),
+                            )
+                            .into_any_element(),
+                        ]
+                    },
+                )),
         )
         .child(
             div()
@@ -655,45 +709,48 @@ pub fn render_general_tab(
                         .text_color(palette.text_primary)
                         .child(cjk_inline_label("默认启动视图")),
                 )
-                .child(
-                    div()
-                        .id("settings-default-view-group")
-                        .test_support()
-                        .role(gpui_kit::Role::TabList)
-                        .accessibility_id("settings-default-view-group")
-                        .aria_label("默认启动视图选择")
-                        .flex()
-                        .items_center()
-                        .h(px(32.0))
-                        .gap(px(2.0))
-                        .px(px(3.0))
-                        .rounded(radius::CONTROL)
-                        .border_1()
-                        .border_color(palette.border_subtle)
-                        .bg(palette.bg_surface)
-                        .child(light_chip_icon(
-                            "settings-default-view-gui",
-                            "gen-view-gui",
-                            IconName::Monitor,
-                            "图形",
-                            gui_default_active,
-                            kbd.kbd_active,
-                            palette,
-                            kbd.tracker.clone(),
-                            move |w, cx| (v_gui)(DefaultViewDto::Gui, w, cx),
-                        ))
-                        .child(light_chip_icon(
-                            "settings-default-view-tui",
-                            "gen-view-tui",
-                            IconName::SquareTerminal,
-                            "终端",
-                            tui_default_active,
-                            kbd.kbd_active,
-                            palette,
-                            kbd.tracker.clone(),
-                            move |w, cx| (v_tui)(DefaultViewDto::Tui, w, cx),
-                        )),
-                ),
+                .child(render_gliding_chip_group(
+                    "settings-default-view-group",
+                    if tui_default_active { 1 } else { 0 },
+                    true,
+                    palette,
+                    window,
+                    cx,
+                    |measured, window, cx| {
+                        vec![
+                            light_chip_icon(
+                                "settings-default-view-gui",
+                                "gen-view-gui",
+                                IconName::Monitor,
+                                "图形",
+                                gui_default_active,
+                                !measured && gui_default_active,
+                                kbd.kbd_active,
+                                palette,
+                                kbd.tracker.clone(),
+                                window,
+                                cx,
+                                move |w, cx| (v_gui)(DefaultViewDto::Gui, w, cx),
+                            )
+                            .into_any_element(),
+                            light_chip_icon(
+                                "settings-default-view-tui",
+                                "gen-view-tui",
+                                IconName::SquareTerminal,
+                                "终端",
+                                tui_default_active,
+                                !measured && tui_default_active,
+                                kbd.kbd_active,
+                                palette,
+                                kbd.tracker.clone(),
+                                window,
+                                cx,
+                                move |w, cx| (v_tui)(DefaultViewDto::Tui, w, cx),
+                            )
+                            .into_any_element(),
+                        ]
+                    },
+                )),
         )
         .child(logs_row)
         .children(fallback_path_row)
@@ -735,27 +792,168 @@ pub fn render_general_tab(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn render_gliding_chip_group(
+    group_id: &'static str,
+    active_idx: usize,
+    segmented_track: bool,
+    palette: &DesktopPalette,
+    window: &mut Window,
+    cx: &mut App,
+    build_items: impl FnOnce(bool, &mut Window, &mut App) -> Vec<AnyElement>,
+) -> impl IntoElement {
+    #[derive(Clone, Default)]
+    struct ChipBounds {
+        rects: Rc<[Cell<(f32, f32)>; 3]>,
+        count: Rc<Cell<usize>>,
+    }
+    let bounds_key = gpui_kit::ElementId::NamedChild(
+        std::sync::Arc::new(gpui_kit::ElementId::View(window.current_view())),
+        SharedString::from(format!("{group_id}-bounds")),
+    );
+    let bounds_state = window.use_keyed_state(bounds_key, cx, |_, _| ChipBounds::default());
+    let rects = bounds_state.read(cx).rects.clone();
+    let count_cell = bounds_state.read(cx).count.clone();
+    let stored_count = count_cell.get();
+    let measured = stored_count > 0 && (0..stored_count.min(3)).all(|i| rects[i].get().1 > 0.0);
+    let target_rect = rects[active_idx.min(2)].get();
+    let scale_factor = window.scale_factor();
+
+    let items = build_items(measured, window, cx);
+    let item_count = items.len().min(3);
+    let inset_x = if segmented_track { 3.0_f32 } else { 0.0_f32 };
+    let rects_capture = rects;
+    let count_capture = count_cell;
+
+    let mut container = div()
+        .on_children_prepainted(move |bounds, window, _| {
+            // Child 0 is always the absolute thumb slot; children 1.. are the chips.
+            let chips = bounds.get(1..).unwrap_or(&[]);
+            if chips.len() < item_count {
+                return;
+            }
+            let first_x = f32::from(chips[0].origin.x);
+            let mut changed = count_capture.replace(item_count) != item_count;
+            for (i, b) in chips.iter().take(item_count).enumerate() {
+                let next = (
+                    inset_x + f32::from(b.origin.x) - first_x,
+                    f32::from(b.size.width),
+                );
+                changed |= rects_capture[i].replace(next) != next;
+            }
+            if changed {
+                window.request_animation_frame();
+            }
+        })
+        .id(group_id)
+        .relative()
+        .flex()
+        .items_center();
+
+    if segmented_track {
+        container = container
+            .role(gpui_kit::Role::TabList)
+            .accessibility_id(group_id)
+            .aria_label("默认启动视图选择")
+            .h(px(32.0))
+            .gap(px(2.0))
+            .px(px(3.0))
+            .rounded(radius::CONTROL)
+            .border_1()
+            .border_color(palette.border_subtle)
+            .bg(palette.bg_surface);
+    } else {
+        container = container.gap(space::XS);
+    }
+
+    if measured {
+        let thumb_x = motion::snap_device_px(
+            transition(
+                SharedString::from(format!("{group_id}-thumb-x")),
+                target_rect.0,
+                Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
+                window,
+                cx,
+            ),
+            scale_factor,
+        );
+        let thumb_w = motion::snap_device_px(
+            transition(
+                SharedString::from(format!("{group_id}-thumb-w")),
+                target_rect.1,
+                Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
+                window,
+                cx,
+            ),
+            scale_factor,
+        );
+        let thumb = if segmented_track {
+            div()
+                .absolute()
+                .top(px(2.0))
+                .bottom(px(2.0))
+                .left(px(thumb_x))
+                .w(px(thumb_w))
+                .rounded(radius::CONTROL)
+                .bg(palette.bg_elevated)
+        } else {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(thumb_x))
+                .w(px(thumb_w))
+                .rounded(radius::CONTROL)
+                .bg(palette.bg_surface)
+                .border_1()
+                .border_color(palette.border_subtle)
+        };
+        container = container.child(thumb);
+    } else {
+        container = container.child(div().absolute());
+    }
+
+    let container = container.children(items);
+    if segmented_track {
+        container.test_support().into_any_element()
+    } else {
+        container.into_any_element()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn light_chip_icon(
     id: &'static str,
     track_key: &'static str,
     icon: IconName,
     label: &'static str,
     active: bool,
+    paint_static_bg: bool,
     kbd_active: bool,
     palette: &DesktopPalette,
     tracker: KbdDynamicBoundsTracker,
+    window: &mut Window,
+    cx: &mut App,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    let active_t = motion::animated_state_progress(format!("{id}-icon"), active, window, cx);
+    let icon_color = motion::lerp_hsla(palette.text_secondary, palette.text_primary, active_t);
     let icon_el = Icon::new(icon)
         .size(px(14.0))
-        .text_color(if active {
-            palette.text_primary
-        } else {
-            palette.text_secondary
-        })
+        .text_color(icon_color)
         .into_any_element();
     light_chip_custom(
-        id, track_key, icon_el, label, active, kbd_active, palette, tracker, on_click,
+        id,
+        track_key,
+        icon_el,
+        label,
+        active,
+        paint_static_bg,
+        kbd_active,
+        palette,
+        tracker,
+        window,
+        cx,
+        on_click,
     )
 }
 
@@ -766,36 +964,39 @@ fn light_chip_custom(
     icon_el: AnyElement,
     label: &'static str,
     active: bool,
+    paint_static_bg: bool,
     kbd_active: bool,
     palette: &DesktopPalette,
     tracker: KbdDynamicBoundsTracker,
+    window: &mut Window,
+    cx: &mut App,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let segmented = matches!(
         id,
         "settings-default-view-gui" | "settings-default-view-tui"
     );
-    let base = if active {
-        apply_scale(div(), scale::UI_MEDIUM)
+    let active_t = motion::animated_state_progress(format!("{id}-fg"), active, window, cx);
+    let fg = motion::lerp_hsla(palette.text_secondary, palette.text_primary, active_t);
+    let mut base = apply_scale(div(), scale::UI_MEDIUM)
+        .relative()
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .bg(gpui_kit::transparent_black())
+        .text_color(fg);
+    if paint_static_bg {
+        base = base
             .bg(if segmented {
                 palette.bg_elevated
             } else {
                 palette.bg_surface
             })
-            .border_1()
             .border_color(if segmented {
                 gpui_kit::transparent_black()
             } else {
                 palette.border_subtle
-            })
-            .text_color(palette.text_primary)
-    } else {
-        apply_scale(div(), scale::UI)
-            .border_1()
-            .border_color(gpui_kit::transparent_black())
-            .bg(gpui_kit::transparent_black())
-            .text_color(palette.text_secondary)
-    };
+            });
+    }
 
     base.id(id)
         .test_support()

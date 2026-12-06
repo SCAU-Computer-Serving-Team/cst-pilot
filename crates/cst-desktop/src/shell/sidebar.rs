@@ -196,14 +196,36 @@ pub fn render_sidebar(
             let row_group = SharedString::from(format!("sidebar-row-grp-{sid}"));
 
             let row_a11y_id = SharedString::from(format!("sidebar-session-row-{sid}"));
-            let flip_y = motion::flip_row_offset_y(
-                "sidebar-recent",
-                &sid,
-                &flip_scope,
-                (row_height + space::TIGHT) * index as f32,
+            let scale_factor = window.scale_factor();
+            let flip_y = px(motion::snap_device_px(
+                f32::from(motion::flip_row_offset_y(
+                    "sidebar-recent",
+                    &sid,
+                    &flip_scope,
+                    (row_height + space::TIGHT) * index as f32,
+                    window,
+                    cx,
+                )),
+                scale_factor,
+            ));
+            let (row_hovered, row_hover_flag) = motion::PointerFlag::keyed(
+                SharedString::from(format!("hover-sb-row-{sid}")),
                 window,
                 cx,
             );
+            let row_hover_t = motion::animated_state_progress(
+                SharedString::from(format!("sb-row-hover-{sid}")),
+                row_hovered,
+                window,
+                cx,
+            );
+            let animated_row_bg = if is_selected {
+                row_bg
+            } else {
+                motion::lerp_hsla(row_bg, row_hover_bg, row_hover_t)
+            };
+            let animated_row_fg =
+                motion::lerp_hsla(row_text_color, palette.text_primary, row_hover_t);
             let mut row = apply_scale(div(), row_scale)
                 .id(row_a11y_id.clone())
                 .test_support()
@@ -213,12 +235,17 @@ pub fn render_sidebar(
                 .h(row_height)
                 .px(space::MD)
                 .rounded(radius::CONTROL)
-                .bg(row_bg)
-                .text_color(row_text_color)
+                .bg(animated_row_bg)
+                .text_color(animated_row_fg)
                 .flex()
                 .items_center()
-                .gap(space::MD)
-                .hover(move |s| s.bg(row_hover_bg).text_color(palette.text_primary))
+                .on_hover(move |active, w, cx| {
+                    if *active {
+                        motion::PointerFlag::enter(&row_hover_flag, w, cx);
+                    } else {
+                        motion::PointerFlag::set(&row_hover_flag, false, cx);
+                    }
+                })
                 .on_mouse_down(gpui::MouseButton::Right, move |ev, window, cx| {
                     (on_menu_rclick)(sid_rclick.clone(), ev.position, window, cx);
                     cx.stop_propagation();
@@ -231,19 +258,22 @@ pub fn render_sidebar(
                     }
                 });
 
-            let slot_w = transition(
-                SharedString::from(format!("sb-shift-{sid}")),
-                if batch_mode { 24.0 } else { 0.0 },
-                Transition::new(if batch_mode {
-                    motion::NORMAL
-                } else {
-                    motion::SURFACE_CLOSE
-                })
-                .ease(motion::ease_out()),
-                window,
-                cx,
+            let slot_w = motion::snap_device_px(
+                transition(
+                    SharedString::from(format!("sb-shift-{sid}")),
+                    if batch_mode { 28.0 } else { 0.0 },
+                    Transition::new(if batch_mode {
+                        motion::NORMAL
+                    } else {
+                        motion::SURFACE_CLOSE
+                    })
+                    .ease(motion::ease_out()),
+                    window,
+                    cx,
+                ),
+                scale_factor,
             );
-            let slot_ratio = (slot_w / 24.0).clamp(0.0, 1.0);
+            let slot_ratio = (slot_w / 28.0).clamp(0.0, 1.0);
             let chk_mark = (batch_mode || slot_w > 0.5).then(|| {
                 motion::animated_checkbox_mark(
                     format!("sb-chk-{sid}"),
@@ -262,6 +292,14 @@ pub fn render_sidebar(
             }
 
             if let Some(mark_opt) = chk_mark {
+                let (chk_bg, chk_border) = motion::animated_checkbox_colors(
+                    format!("sb-chk-box-{sid}"),
+                    batch_mode && is_checked,
+                    false,
+                    palette,
+                    window,
+                    cx,
+                );
                 row = row.child(
                     div()
                         .w(px(slot_w))
@@ -277,16 +315,8 @@ pub fn render_sidebar(
                                 .h(px(16.0))
                                 .rounded(radius::CONTROL)
                                 .border_1()
-                                .border_color(if is_checked {
-                                    palette.accent_solid
-                                } else {
-                                    palette.border_strong
-                                })
-                                .bg(if is_checked {
-                                    palette.accent_solid
-                                } else {
-                                    palette.bg_elevated
-                                })
+                                .border_color(chk_border)
+                                .bg(chk_bg)
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -315,6 +345,7 @@ pub fn render_sidebar(
                         .test_support()
                         .a11y_button(menu_btn_id, menu_btn_label)
                         .track_focus(focus.read(cx))
+                        .ml(space::MD)
                         .w(px(20.0))
                         .h(px(20.0))
                         .rounded(radius::CONTROL)
@@ -332,8 +363,7 @@ pub fn render_sidebar(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .opacity(0.0)
-                                .group_hover(row_group, |s| s.opacity(1.0))
+                                .opacity(row_hover_t)
                                 .child(
                                     Icon::new(IconName::Ellipsis)
                                         .size(px(14.0))
@@ -987,7 +1017,15 @@ pub fn render_sidebar_exiting(
                         } else {
                             palette.bg_elevated
                         })
-                        .flex_shrink_0(),
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .children(is_checked.then(|| {
+                            Icon::new(IconName::Check)
+                                .size(px(11.0))
+                                .text_color(palette.text_on_accent)
+                        })),
                 );
             }
             recent_list = recent_list.child(

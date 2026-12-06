@@ -23,14 +23,17 @@ use gpui_kit::{
 
 use crate::accessibility::A11yElementExt as _;
 use crate::background::{
-    FrostedGlassSpec, SkyPreset, render_frosted_surface, render_sky_background_rounded,
+    FrostedGlassSpec, SkyPreset, render_frosted_scrim, render_frosted_surface,
+    render_sky_background_rounded,
 };
 use crate::theme::kbd_focus::{KbdTone, use_dialog_action_nav};
 use crate::theme::{
     DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, motion, radius, scale, space,
 };
 use crate::workbench::composer::{ComposerHostEvent, ComposerView, SlashNavigationTarget};
-use crate::workbench::image_viewer::{LightboxImageTarget, render_image_lightbox_modal};
+use crate::workbench::image_viewer::{
+    LightboxImageTarget, render_image_lightbox_modal, render_image_lightbox_modal_inert,
+};
 use crate::workbench::message_list::{MessageListEvent, MessageListView, latest_forkable_entry_id};
 use crate::workbench::queue_bar::VisibleQueueItem;
 
@@ -89,6 +92,7 @@ pub struct WorkbenchView {
     edit_confirm_keep_focus: FocusHandle,
     edit_confirm_overwrite_focus: FocusHandle,
     lightbox: Option<LightboxImageTarget>,
+    last_lightbox: Option<LightboxImageTarget>,
     lightbox_trap_focus: FocusHandle,
     lightbox_close_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -144,6 +148,7 @@ impl WorkbenchView {
             edit_confirm_keep_focus,
             edit_confirm_overwrite_focus,
             lightbox: None,
+            last_lightbox: None,
             lightbox_trap_focus,
             lightbox_close_focus,
             _subscriptions: vec![sub_home, sub_sess, sub_list],
@@ -780,17 +785,25 @@ impl Render for WorkbenchView {
                         ),
                 );
 
-            if self.header_menu_open && !self.sidebar_collapsed {
+            let header_menu_open = self.header_menu_open && !self.sidebar_collapsed;
+            let header_menu_p = motion::surface_presence(
+                "session-header-more-presence",
+                header_menu_open,
+                motion::POPOVER_OPEN,
+                window,
+                cx,
+            );
+            if header_menu_open || header_menu_p > 0.001 {
                 let ent_backdrop = entity.clone();
                 let ent_tree = entity.clone();
                 let ent_exp = entity.clone();
 
-                let menu_card = div()
-                    .id("session-header-more-menu")
-                    .test_support()
-                    .role(gpui::Role::Menu)
-                    .accessibility_id("session-header-more-menu")
-                    .aria_label("会话更多菜单")
+                let mut menu_card = div()
+                    .id(if header_menu_open {
+                        "session-header-more-menu"
+                    } else {
+                        "session-header-more-menu-exit"
+                    })
                     .w(px(200.0))
                     .p(space::XS)
                     .rounded(radius::ROW)
@@ -799,23 +812,83 @@ impl Render for WorkbenchView {
                     .border_color(palette.border_subtle)
                     .flex()
                     .flex_col()
-                    .gap(space::MICRO)
-                    .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
-                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .gap(space::MICRO);
+                if header_menu_open {
+                    menu_card = menu_card
+                        .role(gpui::Role::Menu)
+                        .accessibility_id("session-header-more-menu")
+                        .aria_label("会话更多菜单")
+                        .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation());
+                }
+                let tree_row = apply_scale(div(), scale::UI)
+                    .id(if header_menu_open {
+                        "session-header-tree-btn"
+                    } else {
+                        "session-header-tree-btn-exit"
+                    })
+                    .relative()
+                    .h(height::CONTROL)
+                    .px(space::SM)
+                    .rounded(radius::CONTROL)
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .text_color(palette.text_primary)
                     .child(
-                        apply_scale(div(), scale::UI)
-                            .id("session-header-tree-btn")
+                        Icon::new(IconName::GitBranch)
+                            .size(px(15.0))
+                            .text_color(palette.text_secondary),
+                    )
+                    .child(cjk_inline_label("分支树"));
+                let export_row = apply_scale(div(), scale::UI)
+                    .id(if header_menu_open {
+                        "session-header-export-btn"
+                    } else {
+                        "session-header-export-btn-exit"
+                    })
+                    .relative()
+                    .h(height::CONTROL)
+                    .px(space::SM)
+                    .rounded(radius::CONTROL)
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .text_color(palette.text_primary)
+                    .child(
+                        Icon::new(IconName::FileText)
+                            .size(px(15.0))
+                            .text_color(palette.text_secondary),
+                    )
+                    .child(cjk_inline_label("导出会话"));
+                let share_row = apply_scale(div(), scale::UI)
+                    .id(if header_menu_open {
+                        "session-header-share-disabled"
+                    } else {
+                        "session-header-share-disabled-exit"
+                    })
+                    .relative()
+                    .h(height::CONTROL)
+                    .px(space::SM)
+                    .rounded(radius::CONTROL)
+                    .opacity(0.45)
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .text_color(palette.text_secondary)
+                    .child(
+                        Icon::new(IconName::ExternalLink)
+                            .size(px(15.0))
+                            .text_color(palette.text_secondary),
+                    )
+                    .child(cjk_inline_label("分享"));
+
+                menu_card = menu_card
+                    .child(if header_menu_open {
+                        tree_row
                             .test_support()
                             .a11y_menuitem("session-header-tree-btn", "分支树")
-                            .relative()
-                            .h(height::CONTROL)
-                            .px(space::SM)
-                            .rounded(radius::CONTROL)
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .text_color(palette.text_primary)
                             .hover(|s| s.bg(palette.bg_item_active))
                             .on_click(move |_, _, cx| {
                                 ent_tree.update(cx, |this, cx| {
@@ -827,26 +900,14 @@ impl Render for WorkbenchView {
                                     cx.notify();
                                 });
                             })
-                            .child(
-                                Icon::new(IconName::GitBranch)
-                                    .size(px(15.0))
-                                    .text_color(palette.text_secondary),
-                            )
-                            .child(cjk_inline_label("分支树")),
-                    )
-                    .child(
-                        apply_scale(div(), scale::UI)
-                            .id("session-header-export-btn")
+                            .into_any_element()
+                    } else {
+                        tree_row.into_any_element()
+                    })
+                    .child(if header_menu_open {
+                        export_row
                             .test_support()
                             .a11y_menuitem("session-header-export-btn", "导出会话")
-                            .relative()
-                            .h(height::CONTROL)
-                            .px(space::SM)
-                            .rounded(radius::CONTROL)
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .text_color(palette.text_primary)
                             .hover(|s| s.bg(palette.bg_item_active))
                             .on_click(move |_, _, cx| {
                                 ent_exp.update(cx, |this, cx| {
@@ -858,13 +919,10 @@ impl Render for WorkbenchView {
                                     cx.notify();
                                 });
                             })
-                            .child(
-                                Icon::new(IconName::FileText)
-                                    .size(px(15.0))
-                                    .text_color(palette.text_secondary),
-                            )
-                            .child(cjk_inline_label("导出会话")),
-                    )
+                            .into_any_element()
+                    } else {
+                        export_row.into_any_element()
+                    })
                     .child(
                         div()
                             .relative()
@@ -873,29 +931,14 @@ impl Render for WorkbenchView {
                             .h(px(1.0))
                             .bg(palette.border_subtle),
                     )
-                    .child(
-                        apply_scale(div(), scale::UI)
-                            .id("session-header-share-disabled")
-                            .test_support()
-                            .relative()
-                            .h(height::CONTROL)
-                            .px(space::SM)
-                            .rounded(radius::CONTROL)
-                            .opacity(0.45)
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .text_color(palette.text_secondary)
-                            .child(
-                                Icon::new(IconName::ExternalLink)
-                                    .size(px(15.0))
-                                    .text_color(palette.text_secondary),
-                            )
-                            .child(cjk_inline_label("分享")),
-                    );
+                    .child(if header_menu_open {
+                        share_row.test_support().into_any_element()
+                    } else {
+                        share_row.into_any_element()
+                    });
 
-                session_view = session_view
-                    .child(
+                if header_menu_open {
+                    session_view = session_view.child(
                         div()
                             .id("session-header-menu-backdrop")
                             .absolute()
@@ -908,15 +951,27 @@ impl Render for WorkbenchView {
                                     let _ = this.dismiss_topmost_surface(w, cx);
                                 });
                             }),
-                    )
-                    .child(div().absolute().top(px(40.0)).right(space::LG).child(
-                        motion::animate_popover_enter(
-                            "session-header-more-anim",
-                            menu_card,
-                            palette.flat_popover_shadows(),
-                            -6.0,
-                        ),
-                    ));
+                    );
+                }
+                let animated_menu = motion::apply_popover_motion(
+                    menu_card,
+                    header_menu_p,
+                    -6.0,
+                    scale_factor,
+                    palette.flat_popover_shadows(),
+                );
+                let menu_el = if header_menu_open {
+                    animated_menu.test_support().into_any_element()
+                } else {
+                    animated_menu.into_any_element()
+                };
+                session_view = session_view.child(
+                    div()
+                        .absolute()
+                        .top(px(40.0))
+                        .right(space::LG)
+                        .child(menu_el),
+                );
             }
 
             session_view.into_any_element()
@@ -968,6 +1023,11 @@ impl Render for WorkbenchView {
                     (0.0, 1.0, a_op, a_y, t_op, t_y, c_op, c_y, c_op, c_y)
                 }
             };
+            let sky_y = motion::snap_device_px(sky_y, scale_factor);
+            let arcs_y = motion::snap_device_px(arcs_y, scale_factor);
+            let title_y = motion::snap_device_px(title_y, scale_factor);
+            let comp_y = motion::snap_device_px(comp_y, scale_factor);
+            let foot_y = motion::snap_device_px(foot_y, scale_factor);
 
             // Home welcome canvas (`p2HWHP` / `PuezS` with `blue-hour.glsl` rounded sky + `600px` centered composer)
             div()
@@ -1123,14 +1183,13 @@ impl Render for WorkbenchView {
             let click_keep = Rc::clone(&on_keep);
             let click_overwrite = Rc::clone(&on_overwrite);
 
-            let scrim = render_frosted_surface(
+            let scrim = render_frosted_scrim(
                 "overwrite-draft-confirm-scrim",
                 FrostedGlassSpec::scrim(&palette).with_opacity(edit_confirm_p),
                 palette.bg_scrim,
                 transparency_enabled,
                 scale_factor,
             )
-            .opacity(0.01 + 0.99 * edit_confirm_p)
             .test_support()
             .absolute()
             .top_0()
@@ -1258,10 +1317,11 @@ impl Render for WorkbenchView {
                                 cx.stop_propagation();
                             }
                         })
-                        .child(motion::animate_modal_enter(
-                            "overwrite-draft-confirm-anim",
+                        .child(motion::apply_modal_motion(
                             card,
-                            palette.craft_stack_shadows(),
+                            edit_confirm_p,
+                            scale_factor,
+                            Vec::new(),
                         ))
                         .focus_trap(
                             "overwrite-draft-confirm-trap",
@@ -1269,8 +1329,101 @@ impl Render for WorkbenchView {
                         ),
                 ),
             );
+        } else if edit_confirm_p > 0.001 {
+            let inert_card = render_frosted_surface(
+                "overwrite-draft-confirm-card-exit",
+                FrostedGlassSpec::modal(&palette, 8.0).with_opacity(edit_confirm_p),
+                palette.bg_modal,
+                transparency_enabled,
+                scale_factor,
+            )
+            .w(layout::MODAL_STANDARD_WIDTH)
+            .rounded(radius::ROW)
+            .border_1()
+            .border_color(palette.border_subtle)
+            .p(space::GROUP)
+            .flex()
+            .flex_col()
+            .gap(space::LG)
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .gap(space::SM)
+                    .child(
+                        apply_scale(div(), scale::BODY_SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .child(cjk_inline_label("覆盖当前输入框草稿？")),
+                    )
+                    .child(
+                        apply_scale(div(), scale::UI)
+                            .text_color(palette.text_secondary)
+                            .child("回填待编辑消息将替换输入框内尚未发送的内容。"),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(space::SM)
+                    .child(
+                        apply_scale(div(), scale::UI_MEDIUM)
+                            .h(height::CONTROL)
+                            .px(space::MD)
+                            .rounded(radius::CONTROL)
+                            .border_1()
+                            .border_color(palette.border_strong)
+                            .bg(palette.bg_elevated)
+                            .text_color(palette.text_primary)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(cjk_inline_label("保留原草稿")),
+                    )
+                    .child(
+                        apply_scale(div(), scale::UI_MEDIUM)
+                            .h(height::CONTROL)
+                            .px(space::LG)
+                            .rounded(radius::CONTROL)
+                            .bg(palette.accent_solid)
+                            .text_color(palette.text_on_accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(cjk_inline_label("覆盖草稿")),
+                    ),
+            );
+            root = root.child(
+                render_frosted_scrim(
+                    "overwrite-draft-confirm-scrim-exit",
+                    FrostedGlassSpec::scrim(&palette).with_opacity(edit_confirm_p),
+                    palette.bg_scrim,
+                    transparency_enabled,
+                    scale_factor,
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(motion::apply_modal_motion(
+                    inert_card,
+                    edit_confirm_p,
+                    scale_factor,
+                    Vec::new(),
+                )),
+            );
         }
 
+        if let Some(ref target) = self.lightbox {
+            self.last_lightbox = Some(target.clone());
+        }
         let lightbox_scrim_p = motion::surface_presence(
             "image-lightbox-scrim-p",
             self.lightbox.is_some(),
@@ -1295,6 +1448,19 @@ impl Render for WorkbenchView {
                     });
                 },
             ));
+        } else if lightbox_scrim_p > 0.001 {
+            if let Some(ref target) = self.last_lightbox {
+                root = root.child(render_image_lightbox_modal_inert(
+                    lightbox_scrim_p,
+                    target,
+                    &palette,
+                    transparency_enabled,
+                    scale_factor,
+                    window.viewport_size(),
+                ));
+            }
+        } else {
+            self.last_lightbox = None;
         }
 
         root

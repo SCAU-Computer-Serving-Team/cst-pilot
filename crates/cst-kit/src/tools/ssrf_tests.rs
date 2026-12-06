@@ -229,6 +229,24 @@ async fn allow_tun_strips_companion_ula_and_never_connects_to_private_v6() {
             .validate_ip("198.18.0.0".parse().unwrap())
             .is_err()
     );
+    let tun_err = strict_policy
+        .validate_ip("198.18.3.128".parse().unwrap())
+        .unwrap_err();
+    assert!(
+        tun_err.contains("198.18.0.0/15") && tun_err.contains("TUN"),
+        "blocked TUN IP must guide user to enable TUN allowlist: {tun_err}"
+    );
+    let mapped_tun_err = strict_policy
+        .validate_ip("::ffff:198.18.1.205".parse().unwrap())
+        .unwrap_err();
+    assert!(
+        mapped_tun_err.contains("198.18.0.0/15") && mapped_tun_err.contains("TUN"),
+        "blocked IPv4-mapped TUN IP must guide user to enable TUN allowlist: {mapped_tun_err}"
+    );
+    let loopback_err = strict_policy
+        .validate_ip("127.0.0.1".parse().unwrap())
+        .unwrap_err();
+    assert_eq!(loopback_err, "网络策略禁止访问本机或内网地址。");
     assert!(
         strict_policy
             .validate_ip("198.19.255.255".parse().unwrap())

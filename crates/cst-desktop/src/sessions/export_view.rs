@@ -1301,6 +1301,8 @@ where
 {
     let chk_mark =
         motion::animated_checkbox_mark(id, checked, px(12.0), palette.text_on_accent, window, cx);
+    let (chk_bg, chk_border) =
+        motion::animated_checkbox_colors(format!("{id}-box"), checked, false, palette, window, cx);
     apply_scale(div(), scale::UI)
         .id(id)
         .test_support()
@@ -1319,16 +1321,8 @@ where
                 .h(px(16.0))
                 .rounded(radius::CONTROL)
                 .border_1()
-                .border_color(if checked {
-                    palette.accent_solid
-                } else {
-                    palette.border_strong
-                })
-                .bg(if checked {
-                    palette.accent_solid
-                } else {
-                    palette.bg_workspace
-                })
+                .border_color(chk_border)
+                .bg(chk_bg)
                 .flex()
                 .items_center()
                 .justify_center()

@@ -2132,7 +2132,7 @@ impl BranchTreeView {
                     div().child(modal_body),
                     scrim_progress,
                     scale_factor,
-                    palette.craft_stack_shadows(),
+                    Vec::new(),
                 )),
         )
         .into_any_element()
@@ -2337,7 +2337,7 @@ impl BranchTreeView {
             div().child(modal_body),
             scrim_progress,
             scale_factor,
-            palette.craft_stack_shadows(),
+            Vec::new(),
         ))
         .into_any_element()
     }
@@ -2948,10 +2948,15 @@ impl Render for BranchTreeView {
                                 cx.stop_propagation();
                                 cx.notify();
                             }))
-                            .child(
-                                apply_scale(div(), scale::UI)
-                                    .child(cjk_inline_label(if is_folded { "▸" } else { "▾" })),
-                            )
+                            .child(motion::animated_chevron(
+                                format!("branch-fold-{nid}"),
+                                !is_folded,
+                                false,
+                                px(13.0),
+                                palette.text_secondary,
+                                window,
+                                cx,
+                            ))
                             .children(is_folded.then(|| {
                                 apply_scale(div(), scale::CAPTION)
                                     .text_color(palette.text_secondary)
@@ -2966,7 +2971,10 @@ impl Render for BranchTreeView {
                         let elapsed_ms = elapsed.as_secs_f32() * 1000.0;
                         let local = ((elapsed_ms - delay_ms as f32) / 220.0).clamp(0.0, 1.0);
                         let eased = motion::ease_out()(local);
-                        (0.01 + 0.99 * eased, 14.0 * (1.0 - eased))
+                        (
+                            0.01 + 0.99 * eased,
+                            motion::snap_device_px(14.0 * (1.0 - eased), scale_factor),
+                        )
                     } else {
                         (1.0, 0.0)
                     }
@@ -3103,7 +3111,7 @@ impl Render for BranchTreeView {
                 filter_p,
                 -6.0,
                 scale_factor,
-                palette.flat_popover_shadows(),
+                Vec::new(),
             );
             let wrap = div()
                 .absolute()

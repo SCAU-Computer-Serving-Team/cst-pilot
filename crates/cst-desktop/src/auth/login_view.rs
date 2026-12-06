@@ -6,9 +6,9 @@ use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Input, InputContentType, InputEvent, InputState};
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    TestSupportExt, Window, div, px,
+    AppContext as _, Context, Entity, EventEmitter, Focusable, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, TestSupportExt, Window, div, px,
 };
 use serde_json::Value;
 use zeroize::Zeroizing;
@@ -83,6 +83,7 @@ pub struct LoginView {
     provider_menu_focus: gpui::FocusHandle,
     provider_index: usize,
     provider_scroll: gpui::ScrollHandle,
+    provider_smooth_scroll: crate::theme::smooth_scroll::SmoothWheelController,
     saving_key: bool,
     enter_opacity: f32,
     enter_dx: gpui::Pixels,
@@ -191,6 +192,7 @@ impl LoginView {
             provider_menu_focus: cx.focus_handle(),
             provider_index: 0,
             provider_scroll: gpui::ScrollHandle::new(),
+            provider_smooth_scroll: crate::theme::smooth_scroll::SmoothWheelController::new(),
             saving_key: false,
             enter_opacity: 1.0,
             enter_dx: px(0.0),
@@ -1193,6 +1195,7 @@ impl LoginView {
         &mut self,
         _mono_family: SharedString,
         palette: &DesktopPalette,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         if self.active
@@ -1400,11 +1403,15 @@ impl LoginView {
                                     cx.notify();
                                 }
                             }))
-                            .child(
-                                Icon::new(IconName::RefreshCw)
-                                    .size(px(12.0))
-                                    .text_color(palette.accent_ink),
-                            )
+                            .child(motion::animated_spin_icon(
+                                "cstoa-qr-refresh",
+                                IconName::RefreshCw,
+                                px(12.0),
+                                palette.accent_ink,
+                                self.qr_loading,
+                                window,
+                                cx,
+                            ))
                             .child(cjk_inline_label("刷新")),
                     ),
             )
@@ -1418,9 +1425,18 @@ impl Render for LoginView {
         let transparency_enabled = theme_global.transparency_enabled;
         let mono_family = theme_global.mono_font_family;
         let scale_factor = window.scale_factor();
+        let viewport_w = f32::from(window.viewport_size().width).max(640.0);
+        let left_w = motion::snap_device_px(
+            (viewport_w * 0.675).clamp(480.0, f32::from(layout::LOGIN_SHADER_WIDTH)),
+            scale_factor,
+        );
+        let inner_sky_w = (left_w - 8.0).max(320.0);
+        let right_w =
+            motion::snap_device_px((viewport_w * 0.4375).clamp(416.0, 560.0), scale_factor);
 
-        // Underlying left `864×800` absolute sky canvas (`tM7YQ` / `jiQRy`) with `.pen` `856px`
-        // sky shader inset (`rtOFG` / `Q3yEX8`) over solid `$bg-workspace` + 9-stop horizontal fade.
+        // Underlying left sky canvas (`tM7YQ` / `jiQRy`): `864×800` at `1280px` with `856px`
+        // sky shader inset (`rtOFG` / `Q3yEX8`) over solid `$bg-workspace` + 9-stop horizontal fade,
+        // scaling proportionally down to `1024×640` so the login form stays inside the clean fade zone.
         // Keeping the feather mask at full alpha while fading the D3D11 sky surface by `enter_opacity`
         // yields exact pre-composited cross-fade (`p * Final + (1 - p) * bg`) with zero right-edge flash.
         let left_canvas = div()
@@ -1430,11 +1446,11 @@ impl Render for LoginView {
             .top_0()
             .bottom_0()
             .left_0()
-            .w(layout::LOGIN_SHADER_WIDTH)
+            .w(px(left_w))
             .h_full()
             .overflow_hidden()
             .bg(palette.bg_workspace)
-            .child(div().w(px(856.0)).h_full().overflow_hidden().child(
+            .child(div().w(px(inner_sky_w)).h_full().overflow_hidden().child(
                 render_sky_background_rounded(
                     SkyPreset::login_for_theme(palette.mode),
                     self.sky_time_secs,
@@ -1455,7 +1471,7 @@ impl Render for LoginView {
         let mut provider_menu_opt = None;
         let tab_content = match self.tab {
             LoginMethodTab::CstoaQr => self
-                .render_cstoa_qr_pane(mono_family, &palette, cx)
+                .render_cstoa_qr_pane(mono_family, &palette, window, cx)
                 .into_any_element(),
             LoginMethodTab::OAuth => {
                 let mut col = div().w_full().flex().flex_col().gap(space::SM);
@@ -1742,14 +1758,19 @@ impl Render for LoginView {
                     }
 
                     let list = if provider_interactive {
-                        div()
-                            .id("login-apikey-provider-menu-scroll")
-                            .track_scroll(&self.provider_scroll)
-                            .w_full()
-                            .max_h(px(220.0))
-                            .overflow_y_scroll()
-                            .child(list_rows)
-                            .into_any_element()
+                        crate::theme::smooth_scroll::smooth_wheel_scroll(
+                            &self.provider_scroll,
+                            &self.provider_smooth_scroll,
+                            cx.reduce_motion(),
+                            div()
+                                .id("login-apikey-provider-menu-scroll")
+                                .track_scroll(&self.provider_scroll)
+                                .w_full()
+                                .max_h(px(220.0))
+                                .overflow_y_scroll()
+                                .child(list_rows),
+                        )
+                        .into_any_element()
                     } else {
                         let offset_y = self.provider_scroll.offset().y;
                         div()
@@ -1826,7 +1847,7 @@ impl Render for LoginView {
                             provider_menu_p,
                             -6.0,
                             scale_factor,
-                            palette.craft_stack_shadows(),
+                            Vec::new(),
                         ),
                     )
                 });
@@ -1874,6 +1895,74 @@ impl Render for LoginView {
                 } else {
                     None
                 };
+
+                let account_focused = self
+                    .account_id_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window);
+                let gateway_focused = self
+                    .gateway_id_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window);
+                let apikey_focused = self
+                    .api_key_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window);
+                let baseurl_focused = self
+                    .base_url_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window);
+                let account_border = motion::lerp_hsla(
+                    palette.border_strong,
+                    palette.accent_solid,
+                    motion::animated_state_progress(
+                        "login-accountid-focus",
+                        account_focused,
+                        window,
+                        cx,
+                    ),
+                );
+                let gateway_border = motion::lerp_hsla(
+                    palette.border_strong,
+                    palette.accent_solid,
+                    motion::animated_state_progress(
+                        "login-gatewayid-focus",
+                        gateway_focused,
+                        window,
+                        cx,
+                    ),
+                );
+                let apikey_focus_t = motion::animated_state_progress(
+                    "login-apikey-focus",
+                    apikey_focused,
+                    window,
+                    cx,
+                );
+                let apikey_err_t = motion::animated_state_progress(
+                    "login-apikey-error",
+                    self.api_key_error.is_some(),
+                    window,
+                    cx,
+                );
+                let apikey_border = motion::lerp_hsla(
+                    motion::lerp_hsla(palette.border_strong, palette.accent_solid, apikey_focus_t),
+                    palette.status_danger,
+                    apikey_err_t,
+                );
+                let baseurl_border = motion::lerp_hsla(
+                    palette.border_strong,
+                    palette.accent_solid,
+                    motion::animated_state_progress(
+                        "login-baseurl-focus",
+                        baseurl_focused,
+                        window,
+                        cx,
+                    ),
+                );
 
                 div()
                     .w_full()
@@ -1972,7 +2061,7 @@ impl Render for LoginView {
                                     .px(space::XS)
                                     .rounded(radius::CONTROL)
                                     .border_1()
-                                    .border_color(palette.border_strong)
+                                    .border_color(account_border)
                                     .bg(palette.bg_workspace)
                                     .flex()
                                     .items_center()
@@ -2007,7 +2096,7 @@ impl Render for LoginView {
                                     .px(space::XS)
                                     .rounded(radius::CONTROL)
                                     .border_1()
-                                    .border_color(palette.border_strong)
+                                    .border_color(gateway_border)
                                     .bg(palette.bg_workspace)
                                     .flex()
                                     .items_center()
@@ -2042,11 +2131,7 @@ impl Render for LoginView {
                                     .px(space::XS)
                                     .rounded(radius::CONTROL)
                                     .border_1()
-                                    .border_color(if self.api_key_error.is_some() {
-                                        palette.status_danger
-                                    } else {
-                                        palette.border_strong
-                                    })
+                                    .border_color(apikey_border)
                                     .bg(palette.bg_workspace)
                                     .flex()
                                     .items_center()
@@ -2138,7 +2223,7 @@ impl Render for LoginView {
                                     .px(space::XS)
                                     .rounded(radius::CONTROL)
                                     .border_1()
-                                    .border_color(palette.border_strong)
+                                    .border_color(baseurl_border)
                                     .bg(palette.bg_workspace)
                                     .flex()
                                     .items_center()
@@ -2256,14 +2341,20 @@ impl Render for LoginView {
 
         let (tab_op, tab_dx) = self.tab_slide.sample(window, cx);
         let content_op = (self.enter_opacity * tab_op).clamp(0.0, 1.0);
-        let content_dx = self.enter_dx + tab_dx;
-        let content_dy = self.enter_dy;
+        let content_dx = px(motion::snap_device_px(
+            f32::from(self.enter_dx + tab_dx),
+            scale_factor,
+        ));
+        let content_dy = px(motion::snap_device_px(
+            f32::from(self.enter_dy),
+            scale_factor,
+        ));
 
         // Right login main area overlapping smoothly from the fade blend zone rightward
         let right_viewport = div()
             .relative()
             .ml_auto()
-            .w(px(560.0))
+            .w(px(right_w))
             .h_full()
             .flex()
             .items_center()

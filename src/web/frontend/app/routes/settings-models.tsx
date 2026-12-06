@@ -28,6 +28,7 @@ import { useSettingsResource } from "../settings/use-settings-resource";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { resolveListNavKey } from "../shell/keyboard-navigation";
 import { usePanelDismiss } from "../shell/panel-dismiss";
+import { useFlipList } from "../shell/use-flip-list";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 
 type ModelsPayload = ModelSelectionPayload;
@@ -91,6 +92,7 @@ export default function ModelPreferences() {
 	}, [providerOpen, hasModelsData]);
 	const [expanded, setExpanded] = useState(false);
 	const [dragId, setDragId] = useState<string | null>(null);
+	const [dragOverId, setDragOverId] = useState<string | null>(null);
 	const keyboardFocusId = useRef<string | null>(null);
 	const listRoot = useRef<HTMLDivElement>(null);
 	const itemRefs = useRef<Map<string, HTMLElement>>(new Map());
@@ -166,6 +168,7 @@ export default function ModelPreferences() {
 		(id) => (provider === "all" || id.startsWith(`${provider}/`)) && id.toLocaleLowerCase().includes(needle),
 	);
 	const listed = modelListRows(visible, unavailable, expanded || !!needle);
+	const modelFlip = useFlipList(listed.ids.join("|"));
 	const list = useAnimatedHeight(`${expanded}:${query}:${provider}:${listed.total}`);
 
 	// Effective ordered enabled list (materializes allIds when selection === null so Alt+↑↓ always works!)
@@ -248,6 +251,7 @@ export default function ModelPreferences() {
 		if (!targetId) return;
 		const nextOrder = moveModel(baseOrder, id, targetId);
 		if (!nextOrder || nextOrder === baseOrder) return;
+		modelFlip.capture();
 		keyboardFocusId.current = id;
 		const nextDisplay = [...nextOrder, ...sorted.filter((item) => !nextOrder.includes(item))];
 		void save(nextOrder, nextDisplay);
@@ -258,7 +262,9 @@ export default function ModelPreferences() {
 		const baseOrder = selection === null ? [...sorted] : [...selection];
 		const next = moveModel(baseOrder, dragId, target);
 		setDragId(null);
+		setDragOverId(null);
 		if (next && next !== baseOrder) {
+			modelFlip.capture();
 			const nextDisplay = [...next, ...sorted.filter((id) => !next.includes(id))];
 			void save(next, nextDisplay);
 		}
@@ -545,6 +551,7 @@ export default function ModelPreferences() {
 											ref={(node) => {
 												if (node) itemRefs.current.set(id, node);
 												else itemRefs.current.delete(id);
+												modelFlip.register(id)(node);
 											}}
 											role="option"
 											aria-selected={enabled}
@@ -553,6 +560,7 @@ export default function ModelPreferences() {
 											data-enabled={enabled ? "true" : "false"}
 											className="settings-model"
 											data-dragging={dragId === id || undefined}
+											data-drag-over={dragOverId === id && dragId !== id ? "true" : undefined}
 											draggable={enabled}
 											onClick={(event) => {
 												if (
@@ -580,9 +588,18 @@ export default function ModelPreferences() {
 												event.dataTransfer.effectAllowed = "move";
 												setDragId(id);
 											}}
-											onDragEnd={() => setDragId(null)}
+											onDragEnd={() => {
+												setDragId(null);
+												setDragOverId(null);
+											}}
 											onDragOver={(event) => {
-												if (dragId && enabled) event.preventDefault();
+												if (dragId && enabled) {
+													event.preventDefault();
+													if (dragOverId !== id) setDragOverId(id);
+												}
+											}}
+											onDragLeave={() => {
+												if (dragOverId === id) setDragOverId(null);
 											}}
 											onDrop={(event) => {
 												event.preventDefault();

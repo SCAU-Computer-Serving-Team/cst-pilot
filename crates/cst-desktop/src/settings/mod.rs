@@ -1280,25 +1280,29 @@ impl Render for SettingsView {
                 }
             }));
 
+        let scale_factor = window.scale_factor();
         let tab_kbd_active = self.tab_kbd_active && self.tab_bar_focus.is_focused(window);
         for cat in SettingsCategory::ALL {
             let active = self.category == cat;
-            let text_el = if active {
-                apply_scale(div(), scale::BODY_SEMIBOLD)
-                    .text_color(palette.text_primary)
-                    .child(cjk_inline_label(cat.label()))
-            } else {
-                apply_scale(div(), scale::BODY)
-                    .text_color(palette.text_secondary)
-                    .hover(move |s| {
-                        if tab_kbd_active {
-                            s
-                        } else {
-                            s.text_color(palette.text_primary)
-                        }
-                    })
-                    .child(cjk_inline_label(cat.label()))
-            };
+            let active_t = motion::animated_state_progress(
+                format!("settings-tab-active-{:?}", cat),
+                active,
+                window,
+                cx,
+            );
+            let fg = motion::lerp_hsla(palette.text_secondary, palette.text_primary, active_t);
+            let mut text_el = apply_scale(div(), scale::BODY_MEDIUM)
+                .text_color(fg)
+                .child(cjk_inline_label(cat.label()));
+            if !active {
+                text_el = text_el.hover(move |s| {
+                    if tab_kbd_active {
+                        s
+                    } else {
+                        s.text_color(palette.text_primary)
+                    }
+                });
+            }
 
             tab_bar = tab_bar.child(
                 div()
@@ -1333,19 +1337,25 @@ impl Render for SettingsView {
         }
 
         if tabs_measured {
-            let ind_x = transition(
-                "settings-tab-ind-x",
-                active_rect.0,
-                Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
-                window,
-                cx,
+            let ind_x = motion::snap_device_px(
+                transition(
+                    "settings-tab-ind-x",
+                    active_rect.0,
+                    Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
+                    window,
+                    cx,
+                ),
+                scale_factor,
             );
-            let ind_w = transition(
-                "settings-tab-ind-w",
-                active_rect.1,
-                Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
-                window,
-                cx,
+            let ind_w = motion::snap_device_px(
+                transition(
+                    "settings-tab-ind-w",
+                    active_rect.1,
+                    Transition::new(motion::NORMAL).ease(motion::ease_in_out()),
+                    window,
+                    cx,
+                ),
+                scale_factor,
             );
             tab_bar = tab_bar.child(
                 div()

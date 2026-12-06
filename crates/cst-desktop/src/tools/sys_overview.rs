@@ -156,11 +156,17 @@ pub fn render_sys_overview_card<V: 'static>(
                                 .text_color(status_icon_color)
                                 .into_any_element()
                         })
-                        .child(
-                            apply_scale(div(), scale::CAPTION)
-                                .text_color(palette.text_secondary)
-                                .child(cjk_inline_label(status_text)),
-                        ),
+                        .child(motion::animated_status_label(
+                            format!("sys-overview-status-{}", props.call_id),
+                            status_text,
+                            false,
+                            cx.background_executor().now(),
+                            palette.text_secondary,
+                            palette.text_primary,
+                            scale::CAPTION,
+                            window,
+                            cx,
+                        )),
                 ),
         );
 

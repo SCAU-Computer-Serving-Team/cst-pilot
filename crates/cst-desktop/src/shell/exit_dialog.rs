@@ -240,7 +240,7 @@ pub fn render_exit_confirm_dialog(
                 card,
                 scrim_progress,
                 scale_factor,
-                palette.craft_stack_shadows(),
+                Vec::new(),
             ))
             .focus_trap("exit-dialog-focus-trap", trap_focus),
     )
@@ -358,6 +358,6 @@ pub fn render_exit_confirm_dialog_inert(
         card,
         scrim_progress,
         scale_factor,
-        palette.craft_stack_shadows(),
+        Vec::new(),
     ))
 }

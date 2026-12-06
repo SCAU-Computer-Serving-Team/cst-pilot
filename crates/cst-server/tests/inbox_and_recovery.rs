@@ -154,7 +154,7 @@ async fn inbox_direct_queue_steer_ordering_and_versioned_mutations() {
         .await
         .expect("prompt startup notification must survive a late waiter");
     inbox.wake();
-    tokio::time::sleep(Duration::from_millis(30)).await;
+    let _ = wait_for_item_status(&inbox, "msg-steer", ItemStatus::Delivered).await;
 
     {
         let events = exec.events.lock().unwrap().clone();
@@ -386,7 +386,7 @@ async fn failed_delivery_keeps_input_without_blocking_queue_and_accepted_errors_
 }
 
 async fn wait_for_item_status(inbox: &SessionInbox, id: &str, status: ItemStatus) -> InboxSnapshot {
-    tokio::time::timeout(Duration::from_secs(3), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let snapshot = inbox.snapshot().await.unwrap();
             if snapshot

@@ -919,7 +919,7 @@ pub fn render_gliding_control_indicator<const N: usize>(
     let canvas_el = canvas(
         |_, _, _| (),
         move |container_bounds, _, window, cx| {
-            let now = Instant::now();
+            let now = cx.background_executor().now();
             let resolved = target.and_then(|spec| {
                 let ctrl = tracker.get(spec.slot)?;
                 let rel_x = f32::from(ctrl.origin.x) - f32::from(container_bounds.origin.x);
@@ -1064,7 +1064,7 @@ pub fn render_gliding_dynamic_indicator(
         |_, _, _| (),
         move |container_bounds, _, window, cx| {
             tracker.flush_pending_scroll(window);
-            let now = Instant::now();
+            let now = cx.background_executor().now();
             let resolved = target.as_ref().and_then(|spec| {
                 let ctrl = tracker.get(spec.key.as_ref())?;
                 let rel_x = f32::from(ctrl.origin.x) - f32::from(container_bounds.origin.x);

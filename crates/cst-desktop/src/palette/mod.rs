@@ -95,6 +95,9 @@ pub struct CommandPaletteModal {
     prior_focus: Option<FocusHandle>,
     trap_focus: FocusHandle,
     scroll_handle: ScrollHandle,
+    smooth_scroll: crate::theme::smooth_scroll::SmoothWheelController,
+    kbd_active: bool,
+    last_pointer: Option<gpui::Point<gpui::Pixels>>,
     sessions: Vec<SessionSummary>,
     active_session_id: Option<String>,
     has_active_session: bool,
@@ -131,6 +134,9 @@ impl CommandPaletteModal {
             prior_focus,
             trap_focus: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
+            smooth_scroll: crate::theme::smooth_scroll::SmoothWheelController::new(),
+            kbd_active: false,
+            last_pointer: None,
             sessions,
             active_session_id,
             has_active_session,
@@ -468,17 +474,23 @@ impl CommandPaletteModal {
 
         match key {
             "down" => {
+                self.kbd_active = true;
+                self.last_pointer = Some(window.mouse_position());
                 self.step_selection(&entries, true);
                 cx.notify();
                 cx.stop_propagation();
             }
             "up" => {
+                self.kbd_active = true;
+                self.last_pointer = Some(window.mouse_position());
                 self.step_selection(&entries, false);
                 cx.notify();
                 cx.stop_propagation();
             }
             "home" => {
                 if let Some(first) = Self::first_enabled_index(&entries) {
+                    self.kbd_active = true;
+                    self.last_pointer = Some(window.mouse_position());
                     self.selected_idx = first;
                     self.scroll_to_entry(&entries, first);
                     cx.notify();
@@ -487,6 +499,8 @@ impl CommandPaletteModal {
             }
             "end" => {
                 if let Some(last) = entries.iter().rposition(|e| !e.disabled) {
+                    self.kbd_active = true;
+                    self.last_pointer = Some(window.mouse_position());
                     self.selected_idx = last;
                     self.scroll_to_entry(&entries, last);
                     cx.notify();
@@ -818,8 +832,9 @@ impl Render for CommandPaletteModal {
                     } else {
                         palette.bg_item_hover
                     };
+                    let kbd_active = self.kbd_active;
                     row = row
-                        .hover(move |s| s.bg(hover_bg))
+                        .hover(move |s| if kbd_active { s } else { s.bg(hover_bg) })
                         .on_click(move |_, _, cx| {
                             ent_click.update(cx, |_, cx| {
                                 cx.emit(CommandPaletteEvent::Execute(target.clone()));
@@ -830,6 +845,13 @@ impl Render for CommandPaletteModal {
                 list = list.child(row);
             }
         }
+
+        let smooth_list = crate::theme::smooth_scroll::smooth_wheel_scroll(
+            &self.scroll_handle,
+            &self.smooth_scroll,
+            cx.reduce_motion(),
+            list,
+        );
 
         render_frosted_surface(
             "command-palette-scrim-x9p2zr",
@@ -876,6 +898,17 @@ impl Render for CommandPaletteModal {
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if this.kbd_active
+                    && crate::theme::kbd_focus::pointer_moved_past_threshold(
+                        &mut this.last_pointer,
+                        ev.position,
+                    )
+                {
+                    this.kbd_active = false;
+                    cx.notify();
+                }
+            }))
             .child(
                 div()
                     .relative()
@@ -918,7 +951,7 @@ impl Render for CommandPaletteModal {
                             )
                             .child(Self::render_kbd_chip("Esc", &palette)),
                     )
-                    .child(list),
+                    .child(smooth_list),
             ),
         )
     }

@@ -14,12 +14,14 @@ export function CredentialDialog({
 	name,
 	busy,
 	onCancel,
+	onClose,
 	onConfirm,
 }: {
 	name: string;
 	busy: boolean;
 	onCancel: () => void;
-	onConfirm: () => void;
+	onClose?: () => void;
+	onConfirm: () => Promise<void> | void;
 }) {
 	const dialog = useRef<HTMLDialogElement>(null);
 	const cancel = useRef<HTMLButtonElement>(null);
@@ -76,7 +78,13 @@ export function CredentialDialog({
 					disabled={busy || closing}
 					onPointerDown={actionNav.onButtonPointerDown}
 					onFocus={() => actionNav.onButtonFocus("confirm")}
-					onClick={onConfirm}
+					onClick={() => {
+						const result = onConfirm();
+						if (result && typeof result.then === "function") {
+							const close = () => requestClose(onClose ?? onCancel);
+							void result.then(close, close);
+						}
+					}}
 				>
 					{busy ? "正在移除…" : "移除凭据"}
 				</button>

@@ -1,4 +1,6 @@
+use std::collections::hash_map::DefaultHasher;
 use std::f32::consts::{FRAC_PI_2, TAU};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use cst_client::{KeyboardFocusStyleDto, ModelChoiceDto, ModelsSnapshot};
@@ -19,6 +21,7 @@ use crate::shell::open_url_in_trusted_browser;
 use crate::theme::kbd_focus::{
     KbdDynamicBoundsTracker, KbdDynamicSpec, render_gliding_dynamic_indicator,
 };
+use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
 use crate::theme::{
     DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
     scale, space,
@@ -130,11 +133,20 @@ pub fn render_context_ring_button(
     percent_opt: Option<f64>,
     trigger_focus: &FocusHandle,
     palette: &DesktopPalette,
+    window: &mut Window,
+    cx: &mut App,
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let pct = percent_opt.unwrap_or(0.0).clamp(0.0, 100.0);
+    let raw_pct = percent_opt.unwrap_or(0.0).clamp(0.0, 100.0);
+    let anim_ratio = motion::animated_progress_ratio(
+        "composer-context-ring",
+        (raw_pct / 100.0) as f32,
+        window,
+        cx,
+    );
+    let pct = f64::from(anim_ratio) * 100.0;
     let track_color = palette.border_strong;
-    let arc_color = if pct >= 85.0 {
+    let arc_color = if raw_pct >= 85.0 {
         palette.status_warning
     } else {
         palette.accent_solid
@@ -145,7 +157,7 @@ pub fn render_context_ring_button(
         .test_support()
         .a11y_button(
             "composer-context-ring-btn",
-            format!("上下文容量与额度（{pct:.0}%）"),
+            format!("上下文容量与额度（{raw_pct:.0}%）"),
         )
         .track_focus(trigger_focus)
         .tab_index(0)
@@ -231,9 +243,11 @@ pub fn render_context_quota_popover(
     _mono_family: SharedString,
     palette: &DesktopPalette,
     _transparency_enabled: bool,
-    _scale_factor: f32,
+    scale_factor: f32,
     on_retry_quota: SimpleUiFn,
     on_open_account: SimpleUiFn,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement {
     let tokens_opt = context_usage
         .and_then(|u| u.get("tokens"))
@@ -269,7 +283,9 @@ pub fn render_context_quota_popover(
         None => "暂无缓存数据".to_owned(),
     };
 
-    let bar_ratio = (percent_opt.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0) as f32;
+    let raw_bar_ratio = (percent_opt.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0) as f32;
+    let bar_ratio =
+        motion::animated_progress_ratio("composer-context-bar", raw_bar_ratio, window, cx);
 
     let mut card = div()
         .id(if interactive {
@@ -278,7 +294,10 @@ pub fn render_context_quota_popover(
             "composer-context-popover-h5jg6d-exit"
         })
         .relative()
-        .top(px(6.0 * (1.0 - progress)))
+        .top(px(motion::snap_device_px(
+            6.0 * (1.0 - progress),
+            scale_factor,
+        )))
         .opacity(0.01 + 0.99 * progress)
         .shadow(motion::scale_shadows(
             palette.flat_popover_shadows(),
@@ -836,6 +855,81 @@ pub(crate) fn compute_model_picker_dimensions(
     (raw_width.min(max_width).ceil(), height)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn measure_model_picker_dimensions_cached(
+    page: ModelPickerPage,
+    scoped_models: &[ModelChoiceDto],
+    current_model_label: &str,
+    thinking_levels: &[String],
+    current_thinking: &str,
+    viewport_width: f32,
+    viewport_height: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> (f32, f32) {
+    let ui_family = DesktopThemeGlobal::current(cx).ui_font_family;
+    let mut hasher = DefaultHasher::new();
+    match page {
+        ModelPickerPage::Main => 0u8,
+        ModelPickerPage::Models => 1u8,
+        ModelPickerPage::Thinking => 2u8,
+    }
+    .hash(&mut hasher);
+    ui_family.as_ref().hash(&mut hasher);
+    window.scale_factor().to_bits().hash(&mut hasher);
+    viewport_width.round().to_bits().hash(&mut hasher);
+    viewport_height.round().to_bits().hash(&mut hasher);
+    match page {
+        ModelPickerPage::Main => {
+            current_model_label.hash(&mut hasher);
+            current_thinking.hash(&mut hasher);
+        }
+        ModelPickerPage::Models => {
+            scoped_models.len().hash(&mut hasher);
+            for m in scoped_models {
+                m.provider.hash(&mut hasher);
+                m.id.hash(&mut hasher);
+                m.name.hash(&mut hasher);
+            }
+        }
+        ModelPickerPage::Thinking => {
+            thinking_levels.hash(&mut hasher);
+        }
+    }
+    let key_hash = hasher.finish();
+
+    #[derive(Clone, Default)]
+    struct DimCache {
+        last_hash: std::cell::Cell<u64>,
+        last_dims: std::cell::Cell<(f32, f32)>,
+        valid: std::cell::Cell<bool>,
+    }
+    let cache_id = gpui_kit::ElementId::NamedChild(
+        std::sync::Arc::new(gpui_kit::ElementId::View(window.current_view())),
+        "model-picker-dim-cache".into(),
+    );
+    let cache = window.use_keyed_state(cache_id, cx, |_, _| DimCache::default());
+    let state = cache.read(cx);
+    if state.valid.get() && state.last_hash.get() == key_hash {
+        return state.last_dims.get();
+    }
+    let dims = measure_model_picker_dimensions(
+        page,
+        scoped_models,
+        current_model_label,
+        thinking_levels,
+        current_thinking,
+        viewport_width,
+        viewport_height,
+        window,
+        cx,
+    );
+    state.last_hash.set(key_hash);
+    state.last_dims.set(dims);
+    state.valid.set(true);
+    dims
+}
+
 /// Renders the compact two-level model & thinking strength popover (`cst-pilot-desktop.pen` 「01 · 工作台」
 /// `Av2qG` / `d8zzg` + secondary thinking strength list `L7GWjV`, highest level `Max`).
 #[allow(clippy::too_many_arguments)]
@@ -849,6 +943,9 @@ pub fn render_model_picker_popover(
     kbd_active: bool,
     kbd_tracker: KbdDynamicBoundsTracker,
     scroll_handle: &gpui_kit::ScrollHandle,
+    smooth_scroll: &SmoothWheelController,
+    thinking_scroll_handle: &gpui_kit::ScrollHandle,
+    thinking_smooth_scroll: &SmoothWheelController,
     scoped_models: &[ModelChoiceDto],
     current_provider: &str,
     current_model_id: &str,
@@ -857,7 +954,7 @@ pub fn render_model_picker_popover(
     current_thinking: &str,
     palette: &DesktopPalette,
     _transparency_enabled: bool,
-    _scale_factor: f32,
+    scale_factor: f32,
     on_goto_page: ChangePickerPageFn,
     on_select_model: SelectModelFn,
     on_select_thinking: SelectThinkingFn,
@@ -867,7 +964,7 @@ pub fn render_model_picker_popover(
 ) -> impl IntoElement {
     kbd_tracker.clear();
     let viewport = window.viewport_size();
-    let (target_width, target_height) = measure_model_picker_dimensions(
+    let (target_width, target_height) = measure_model_picker_dimensions_cached(
         page,
         scoped_models,
         current_model_label,
@@ -878,20 +975,57 @@ pub fn render_model_picker_popover(
         window,
         cx,
     );
-    let anim_width = transition(
-        SharedString::from(format!("model-picker-resize-w-{open_epoch}")),
-        target_width,
-        Transition::new(motion::RESIZE).ease(motion::ease_out()),
-        window,
-        cx,
+    let anim_width = motion::snap_device_px(
+        transition(
+            SharedString::from(format!("model-picker-resize-w-{open_epoch}")),
+            target_width,
+            Transition::new(motion::RESIZE).ease(motion::ease_out()),
+            window,
+            cx,
+        ),
+        scale_factor,
     );
-    let anim_height = transition(
-        SharedString::from(format!("model-picker-resize-h-{open_epoch}")),
-        target_height,
-        Transition::new(motion::RESIZE).ease(motion::ease_out()),
-        window,
-        cx,
+    let anim_height = motion::snap_device_px(
+        transition(
+            SharedString::from(format!("model-picker-resize-h-{open_epoch}")),
+            target_height,
+            Transition::new(motion::RESIZE).ease(motion::ease_out()),
+            window,
+            cx,
+        ),
+        scale_factor,
     );
+
+    struct PickerSlideState {
+        last_epoch: u64,
+        last_page: ModelPickerPage,
+        slide: motion::PageSlide,
+    }
+    let slide_key = gpui_kit::ElementId::NamedChild(
+        std::sync::Arc::new(gpui_kit::ElementId::View(window.current_view())),
+        "model-picker-page-slide".into(),
+    );
+    let slide_state = window.use_keyed_state(slide_key, cx, |_, _| PickerSlideState {
+        last_epoch: open_epoch,
+        last_page: page,
+        slide: motion::PageSlide::default(),
+    });
+    let (slide_opacity, slide_dx) = slide_state.update(cx, |st, cx| {
+        if st.last_epoch != open_epoch {
+            st.last_epoch = open_epoch;
+            st.last_page = page;
+            st.slide = motion::PageSlide::default();
+        } else if st.last_page != page {
+            let dir = if page == ModelPickerPage::Main {
+                -1.0
+            } else {
+                1.0
+            };
+            st.last_page = page;
+            st.slide.start(dir, cx);
+        }
+        st.slide.sample(window, cx)
+    });
 
     let card = div()
         .id(if interactive {
@@ -900,7 +1034,10 @@ pub fn render_model_picker_popover(
             "composer-model-picker-d8zzg-exit"
         })
         .relative()
-        .top(px(6.0 * (1.0 - progress)))
+        .top(px(motion::snap_device_px(
+            6.0 * (1.0 - progress),
+            scale_factor,
+        )))
         .opacity(0.01 + 0.99 * progress)
         .shadow(motion::scale_shadows(
             palette.flat_popover_shadows(),
@@ -915,13 +1052,14 @@ pub fn render_model_picker_popover(
         .overflow_hidden();
 
     // Anchor inner content to the fixed bottom-right corner at its target dimensions so only the
-    // outer border/background resizes between pages while text stays stationary without reflow/slide.
+    // outer border/background resizes between pages while content glides cleanly with `PageSlide`.
     let inner_w = (target_width - PICKER_CARD_CHROME_H).max(1.0);
     let inner_h = (target_height - PICKER_CARD_CHROME_V).max(1.0);
     let mut page_body = div()
         .absolute()
-        .right(space::XS)
+        .right(space::XS - slide_dx)
         .bottom(space::XS)
+        .opacity(slide_opacity)
         .w(px(inner_w))
         .h(px(inner_h))
         .flex()
@@ -1113,7 +1251,7 @@ pub fn render_model_picker_popover(
             if interactive {
                 scroll = scroll.track_scroll(scroll_handle).overflow_y_scroll();
             } else {
-                scroll = scroll.overflow_hidden();
+                scroll = scroll.track_scroll(scroll_handle).overflow_hidden();
             }
 
             if scoped_models.is_empty() {
@@ -1193,7 +1331,12 @@ pub fn render_model_picker_popover(
                     });
                 }
             }
-            page_body = page_body.child(scroll);
+            page_body = page_body.child(if interactive {
+                smooth_wheel_scroll(scroll_handle, smooth_scroll, cx.reduce_motion(), scroll)
+                    .into_any_element()
+            } else {
+                scroll.into_any_element()
+            });
         }
         ModelPickerPage::Thinking => {
             let back = Rc::clone(&on_goto_page);
@@ -1237,9 +1380,11 @@ pub fn render_model_picker_popover(
                 .flex_col()
                 .gap(space::MICRO);
             if interactive {
-                list = list.overflow_y_scroll();
+                list = list
+                    .track_scroll(thinking_scroll_handle)
+                    .overflow_y_scroll();
             } else {
-                list = list.overflow_hidden();
+                list = list.track_scroll(thinking_scroll_handle).overflow_hidden();
             }
 
             for (idx, lv) in levels.iter().enumerate() {
@@ -1295,7 +1440,13 @@ pub fn render_model_picker_popover(
                 });
             }
             page_body = page_body.child(if interactive {
-                list.test_support().into_any_element()
+                smooth_wheel_scroll(
+                    thinking_scroll_handle,
+                    thinking_smooth_scroll,
+                    cx.reduce_motion(),
+                    list.test_support(),
+                )
+                .into_any_element()
             } else {
                 list.into_any_element()
             });

@@ -18,6 +18,11 @@
   flex-direction: column;
   color: var(--text-primary);
 }
+@supports (height: 100dvh) {
+  .palette-modal {
+    max-height: min(460px, calc(100dvh - 128px));
+  }
+}
 
 .palette-header {
   flex: 0 0 48px;
@@ -228,5 +233,10 @@
   }
   .palette-modal {
     max-height: calc(100vh - 48px);
+  }
+  @supports (height: 100dvh) {
+    .palette-modal {
+      max-height: calc(100dvh - 48px);
+    }
   }
 }

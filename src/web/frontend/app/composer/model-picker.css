@@ -28,7 +28,6 @@
   transition:
     opacity   var(--page-fade-dur)  var(--page-fade-ease),
     transform var(--page-slide-dur) var(--page-slide-ease);
-  will-change: opacity, transform;
 }
 .t-page-slide[data-page="1"] .t-page[data-page-id="1"],
 .t-page-slide[data-page="2"] .t-page[data-page-id="2"] {
@@ -46,7 +45,6 @@
 .model-picker-options [data-slot="list-box"] { flex: 1; min-height: 0; }
 .t-resize {
   transition: width var(--resize-dur) var(--resize-ease), height var(--resize-dur) var(--resize-ease);
-  will-change: width, height;
 }
 @media (prefers-reduced-motion: reduce) {
   .t-resize { transition: none !important; }
@@ -101,6 +99,10 @@
   padding: 0;
   border: 0;
   border-radius: var(--radius-row);
+}
+@supports (height: 100dvh) {
+  .composer-popover { max-height: min(440px, 60dvh) !important; }
+  .composer-popover.model-picker-popover { height: min(var(--picker-height), 440px, 60dvh); }
 }
 .model-picker-dialog {
   display: flex;

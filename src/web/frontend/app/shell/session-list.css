@@ -518,18 +518,13 @@
   opacity: 1;
   pointer-events: auto;
 }
-.sidebar-session-row:hover .sidebar-session-visual:not(.sidebar-session-visual--select),
-.sidebar-session-row:focus-within .sidebar-session-visual:not(.sidebar-session-visual--select),
-.sidebar-session-row[data-menu-open="true"] .sidebar-session-visual:not(.sidebar-session-visual--select) {
+.sidebar-session-row .sidebar-session-visual:not(.sidebar-session-visual--select) {
   padding-right: 34px;
 }
 @media (hover: none) {
   .sidebar-session-more {
     opacity: 1;
     pointer-events: auto;
-  }
-  .sidebar-session-row .sidebar-session-visual:not(.sidebar-session-visual--select) {
-    padding-right: 34px;
   }
 }
 

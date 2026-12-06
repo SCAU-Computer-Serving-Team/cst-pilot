@@ -831,6 +831,22 @@ impl MessageListView {
         cx.notify();
     }
 
+    pub fn smooth_scroll_to_bottom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let max_y = f32::from(self.scroll_handle.max_offset().y).max(0.0);
+        if cx.reduce_motion() || max_y <= 1.0 {
+            self.scroll_to_bottom_and_follow(cx);
+            return;
+        }
+        let animating = self
+            .smooth_scroll
+            .animate_to_y(&self.scroll_handle, max_y, window, cx);
+        if !animating {
+            self.scroll_to_bottom_and_follow(cx);
+            return;
+        }
+        cx.notify();
+    }
+
     pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
         self.smooth_scroll.cancel();
         self.auto_follow_bottom = false;
@@ -2430,16 +2446,19 @@ impl MessageListView {
         };
 
         // Track live elapsed instant for `RunningLight` sweep
+        let now = cx.background_executor().now();
         let started_instant = *self
             .turn_started_instants
             .entry(turn_key.clone())
-            .or_insert_with(Instant::now);
+            .or_insert(now);
 
         let live_elapsed_ms = if is_live_turn {
             session
                 .active_turn_started_ms
                 .map(|start_ms| now_epoch_ms().saturating_sub(start_ms))
-                .unwrap_or_else(|| started_instant.elapsed().as_millis() as u64)
+                .unwrap_or_else(|| {
+                    now.saturating_duration_since(started_instant).as_millis() as u64
+                })
         } else {
             split.total_duration_ms
         };
@@ -3122,6 +3141,30 @@ impl MessageListView {
                 };
 
                 let think_hdr_id = SharedString::from(format!("thinking-hdr-{think_key}"));
+                let (think_hovered, think_hs) = motion::PointerFlag::keyed(
+                    SharedString::from(format!("hover-think-hdr-{think_key}")),
+                    window,
+                    cx,
+                );
+                let think_hover_t = motion::animated_state_progress(
+                    format!("think-hdr-hover-{think_key}"),
+                    think_hovered,
+                    window,
+                    cx,
+                );
+                let think_fg =
+                    motion::lerp_hsla(palette.text_secondary, palette.text_primary, think_hover_t);
+                let think_title_el = motion::animated_status_label(
+                    format!("think-status-{think_key}"),
+                    think_label,
+                    thinking_live && running_light_allowed,
+                    started_at,
+                    think_fg,
+                    palette.text_primary,
+                    scale::UI,
+                    window,
+                    cx,
+                );
                 // Collapsed: `"已思考"` / `"正在思考"` + `gap(8px)` + `14px` arrow; hover brightens text without bg block
                 let hdr = apply_scale(div(), scale::UI)
                     .id(think_hdr_id.clone())
@@ -3131,8 +3174,14 @@ impl MessageListView {
                     .flex()
                     .items_center()
                     .gap(space::SM)
-                    .text_color(palette.text_secondary)
-                    .hover(|s| s.text_color(palette.text_primary))
+                    .text_color(think_fg)
+                    .on_hover(move |active, w, cx| {
+                        if *active {
+                            motion::PointerFlag::enter(&think_hs, w, cx);
+                        } else {
+                            motion::PointerFlag::set(&think_hs, false, cx);
+                        }
+                    })
                     .on_click(move |_, _, cx| {
                         let k = k_th.clone();
                         ent_th.update(cx, |this, cx| {
@@ -3143,21 +3192,13 @@ impl MessageListView {
                             cx.notify();
                         });
                     })
-                    .child(render_running_light_label_with_scale(
-                        think_label,
-                        thinking_live && running_light_allowed,
-                        started_at,
-                        palette.text_secondary,
-                        palette.text_primary,
-                        scale::UI,
-                        window,
-                    ))
+                    .child(think_title_el)
                     .child(motion::animated_chevron(
                         format!("thinking-hdr-{think_key}"),
                         open,
                         false,
                         px(14.0),
-                        palette.text_secondary,
+                        think_fg,
                         window,
                         cx,
                     ));
@@ -3389,24 +3430,17 @@ impl MessageListView {
                 .into_any_element()
         };
 
-        let title_el = if is_running {
-            render_running_light_label_with_scale(
-                &full_label,
-                running_light_allowed,
-                started_at,
-                hdr_fg,
-                palette.text_primary,
-                scale::UI,
-                window,
-            )
-            .into_any_element()
-        } else {
-            div()
-                .min_w_0()
-                .truncate()
-                .child(cjk_inline_label(full_label.clone()))
-                .into_any_element()
-        };
+        let title_el = motion::animated_status_label(
+            format!("tool-group-status-{group_key}"),
+            full_label.clone(),
+            is_running && running_light_allowed,
+            started_at,
+            hdr_fg,
+            palette.text_primary,
+            scale::UI,
+            window,
+            cx,
+        );
 
         let ent_toggle = entity.clone();
         let key_toggle = group_key.clone();
@@ -3977,10 +4011,11 @@ impl Render for MessageListView {
         }
 
         if session.compacting {
+            let now = cx.background_executor().now();
             let started_instant = *self
                 .turn_started_instants
                 .entry(format!("compacting:{sid}"))
-                .or_insert_with(Instant::now);
+                .or_insert(now);
             scroll_area = scroll_area.child(wrap_row(
                 div()
                     .id("session-compacting-status")
@@ -4007,6 +4042,7 @@ impl Render for MessageListView {
                         palette.text_primary,
                         scale::UI,
                         window,
+                        cx,
                     ))
                     .into_any_element(),
             ));
@@ -4074,19 +4110,42 @@ impl Render for MessageListView {
         );
         if show_scroll_bottom_btn || scroll_btn_progress > 0.001 {
             let ent_btm = entity.clone();
+            let scale_factor = window.scale_factor();
             let (btn_pressed, press_state) =
                 motion::icon_press_state("scroll-to-bottom-btn", window, cx);
+            let (btn_hovered, btn_hs) =
+                motion::PointerFlag::keyed("hover-scroll-to-bottom-btn", window, cx);
+            let hover_t = motion::animated_state_progress(
+                "scroll-to-bottom-hover",
+                show_scroll_bottom_btn && btn_hovered,
+                window,
+                cx,
+            );
+            let press_t = motion::animated_press_progress(
+                "scroll-to-bottom-press",
+                show_scroll_bottom_btn && btn_pressed,
+                window,
+                cx,
+            );
+            let pill_bg = motion::lerp_hsla(
+                palette.text_primary,
+                palette.text_secondary,
+                (hover_t * 0.16 + press_t * 0.12).clamp(0.0, 0.28),
+            );
             let pill = div()
                 .h(height::FIELD)
                 .px(space::LG)
                 .rounded(radius::ROW)
-                .bg(palette.text_primary)
+                .bg(pill_bg)
                 .shadow(motion::scale_shadows(
                     palette.craft_lift_shadows(),
                     scroll_btn_progress.powi(3),
                 ))
                 .opacity(0.01 + 0.99 * scroll_btn_progress)
-                .mb(px(-8.0 * (1.0 - scroll_btn_progress)))
+                .mb(px(motion::snap_device_px(
+                    -8.0 * (1.0 - scroll_btn_progress),
+                    scale_factor,
+                )))
                 .flex()
                 .items_center()
                 .gap(space::SM)
@@ -4108,11 +4167,17 @@ impl Render for MessageListView {
                 pill.id("scroll-to-bottom-btn")
                     .test_support()
                     .a11y_button("scroll-to-bottom-btn", "回到底部")
-                    .hover(|s| s.opacity(0.92))
+                    .on_hover(move |active, w, cx| {
+                        if *active {
+                            motion::PointerFlag::enter(&btn_hs, w, cx);
+                        } else {
+                            motion::PointerFlag::set(&btn_hs, false, cx);
+                        }
+                    })
                     .on_icon_press(press_state)
-                    .on_click(move |_, _, cx| {
+                    .on_click(move |_, w, cx| {
                         ent_btm.update(cx, |this, cx| {
-                            this.scroll_to_bottom_and_follow(cx);
+                            this.smooth_scroll_to_bottom(w, cx);
                         });
                     })
                     .into_any_element()

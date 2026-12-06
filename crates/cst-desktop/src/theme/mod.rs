@@ -330,10 +330,11 @@ pub mod motion {
         window.request_animation_frame();
         let raw = (elapsed.as_secs_f32() / NORMAL.as_secs_f32()).clamp(0.0, 1.0);
         let t = ease_out()(raw);
+        let dy = snap_device_px(14.0 * (1.0 - t), window.scale_factor());
         div()
             .w_full()
             .relative()
-            .top(px(14.0 * (1.0 - t)))
+            .top(px(dy))
             .opacity(0.01 + 0.99 * t)
             .child(el)
             .into_any_element()
@@ -372,10 +373,11 @@ pub mod motion {
         .rotate(percentage(turns))
     }
 
-    /// Continuous `850ms` linear spinner (`storybook.html` `.spin-icon`) using GPU SVG rotation.
+    /// Continuous `850ms` linear rotation for any SVG icon (e.g. `LoaderCircle`, `RefreshCw`).
     /// Freezes at `0 FPS` when `!animate_allowed`, `reduce_motion`, unfocused, minimized, or scrolled offscreen.
-    pub fn animated_spinner(
+    pub fn animated_spin_icon(
         id: impl Into<SharedString>,
+        icon: IconName,
         size_px: Pixels,
         color: Hsla,
         animate_allowed: bool,
@@ -390,7 +392,7 @@ pub mod motion {
             && window.is_visible()
             && !minimized;
         if !should_spin {
-            return Icon::new(IconName::LoaderCircle)
+            return Icon::new(icon)
                 .size(size_px)
                 .text_color(color)
                 .into_any_element();
@@ -425,7 +427,7 @@ pub mod motion {
                 .size_full(),
             )
             .child(
-                Icon::new(IconName::LoaderCircle)
+                Icon::new(icon)
                     .size(size_px)
                     .text_color(color)
                     .rotate(percentage(turns)),
@@ -433,7 +435,111 @@ pub mod motion {
             .into_any_element()
     }
 
-    /// Returns a spring-scaled copy/check icon (`240ms ease_spring`, `0.65 -> 1.0`, zero blur).
+    /// Continuous `850ms` linear spinner (`storybook.html` `.spin-icon`) using GPU SVG rotation.
+    /// Freezes at `0 FPS` when `!animate_allowed`, `reduce_motion`, unfocused, minimized, or scrolled offscreen.
+    pub fn animated_spinner(
+        id: impl Into<SharedString>,
+        size_px: Pixels,
+        color: Hsla,
+        animate_allowed: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        animated_spin_icon(
+            id,
+            IconName::LoaderCircle,
+            size_px,
+            color,
+            animate_allowed,
+            window,
+            cx,
+        )
+    }
+
+    /// Dual-layer spring icon crossfade (`240ms ease_spring` to `active_icon`, `150ms ease_out` back to `idle_icon`,
+    /// `scale(0.65 -> 1.0)`, zero blur, zero layout shift; `0ms` in `reduce_motion`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn animated_icon_swap(
+        id: impl Into<SharedString>,
+        active: bool,
+        idle_icon: IconName,
+        active_icon: IconName,
+        size_px: Pixels,
+        idle_color: Hsla,
+        active_color: Hsla,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        if cx.reduce_motion() {
+            return Icon::new(if active { active_icon } else { idle_icon })
+                .size(size_px)
+                .text_color(if active { active_color } else { idle_color })
+                .into_any_element();
+        }
+        let tid: TransitionId = SharedString::from(format!("icon-swap-{}", id.into())).into();
+        let target = if active { 1.0_f32 } else { 0.0_f32 };
+        let tr = if active {
+            Transition::new(NORMAL).ease(ease_spring())
+        } else {
+            Transition::new(SURFACE_CLOSE).ease(ease_out())
+        };
+        let p = transition(tid, target, tr, window, cx);
+        let op = p.clamp(0.0, 1.0);
+        if op <= 0.005 {
+            return Icon::new(idle_icon)
+                .size(size_px)
+                .text_color(idle_color)
+                .into_any_element();
+        }
+        if op >= 0.995 && (p - 1.0).abs() < 0.005 {
+            return Icon::new(active_icon)
+                .size(size_px)
+                .text_color(active_color)
+                .into_any_element();
+        }
+        let idle_s = (0.65 + 0.35 * (1.0 - op)).clamp(0.65, 1.0);
+        let active_s = (0.65 + 0.35 * p).clamp(0.65, 1.15);
+        div()
+            .relative()
+            .size(size_px)
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(1.0 - op)
+                    .child(
+                        Icon::new(idle_icon)
+                            .size(size_px)
+                            .text_color(idle_color)
+                            .transform(Transformation::scale(size(idle_s, idle_s))),
+                    ),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(op)
+                    .child(
+                        Icon::new(active_icon)
+                            .size(size_px)
+                            .text_color(active_color)
+                            .transform(Transformation::scale(size(active_s, active_s))),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Returns an asymmetric spring-scaled copy/check icon (`240ms ease_spring` enter / `150ms ease_out` restore, zero blur).
     pub fn animated_copy_icon(
         id: impl Into<SharedString>,
         copied: bool,
@@ -444,14 +550,17 @@ pub mod motion {
     ) -> Icon {
         let tid: TransitionId = SharedString::from(format!("copy-{}", id.into())).into();
         let target = if copied { 1.0 } else { 0.0 };
-        let prog = transition(
-            tid,
-            target,
-            Transition::new(NORMAL).ease(ease_spring()),
-            window,
-            cx,
-        );
-        let s = 0.65 + 0.35 * if copied { prog } else { 1.0 - prog };
+        let tr = if copied {
+            Transition::new(NORMAL).ease(ease_spring())
+        } else {
+            Transition::new(SURFACE_CLOSE).ease(ease_out())
+        };
+        let prog = transition(tid, target, tr, window, cx);
+        let s = if copied {
+            (0.65 + 0.35 * prog).clamp(0.65, 1.12)
+        } else {
+            (0.65 + 0.35 * (1.0 - prog.clamp(0.0, 1.0))).clamp(0.65, 1.0)
+        };
         Icon::new(if copied {
             IconName::Check
         } else {
@@ -460,6 +569,65 @@ pub mod motion {
         .size(size_px)
         .text_color(color)
         .transform(Transformation::scale(size(s, s)))
+    }
+
+    /// Interruptible `240ms ease_out` progress ratio (`0.0..=1.0`) for meters, rings, and progress bars.
+    pub fn animated_progress_ratio(
+        id: impl Into<SharedString>,
+        ratio: f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> f32 {
+        let clamped = if ratio.is_finite() {
+            ratio.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let tid: TransitionId = SharedString::from(format!("progress-{}", id.into())).into();
+        transition(
+            tid,
+            clamped,
+            Transition::new(NORMAL).ease(ease_out()),
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0)
+    }
+
+    /// Interruptible `150ms ease_out` checkbox container fill & border interpolation (`bg_workspace <-> accent_solid`).
+    pub fn animated_checkbox_colors(
+        id: impl Into<SharedString>,
+        checked: bool,
+        hovered: bool,
+        palette: &super::DesktopPalette,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (Hsla, Hsla) {
+        let key = id.into();
+        let checked_t = transition(
+            TransitionId::from(SharedString::from(format!("chk-bg-{key}"))),
+            if checked { 1.0_f32 } else { 0.0_f32 },
+            Transition::new(FAST).ease(ease_out()),
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+        let hover_t = transition(
+            TransitionId::from(SharedString::from(format!("chk-hov-{key}"))),
+            if hovered && !checked {
+                1.0_f32
+            } else {
+                0.0_f32
+            },
+            Transition::new(FAST).ease(ease_out()),
+            window,
+            cx,
+        )
+        .clamp(0.0, 1.0);
+        let rest_border = lerp_hsla(palette.border_strong, palette.border_focus, hover_t);
+        let bg = lerp_hsla(palette.bg_workspace, palette.accent_solid, checked_t);
+        let border = lerp_hsla(rest_border, palette.accent_solid, checked_t);
+        (bg, border)
     }
 
     /// Animates a modal backdrop scrim fade-in (`240ms` `ease_out`, `0ms` in `reduce_motion`).
@@ -485,10 +653,26 @@ pub mod motion {
         window: &mut Window,
         cx: &mut App,
     ) -> f32 {
+        surface_presence_with_motion(id, open, open_dur, true, window, cx)
+    }
+
+    pub fn surface_presence_with_motion(
+        id: impl Into<TransitionId>,
+        open: bool,
+        open_dur: Duration,
+        animate: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> f32 {
+        let duration = match (animate, open) {
+            (false, _) => Duration::ZERO,
+            (true, true) => open_dur,
+            (true, false) => SURFACE_CLOSE,
+        };
         transition(
             id,
             if open { 1.0_f32 } else { 0.0 },
-            Transition::new(if open { open_dur } else { SURFACE_CLOSE }).ease(ease_out()),
+            Transition::new(duration).ease(ease_out()),
             window,
             cx,
         )
@@ -1350,14 +1534,13 @@ pub mod motion {
 
         let vp = window.viewport_size();
         let minimized = f32::from(vp.width) <= 1.0 || f32::from(vp.height) <= 1.0;
-        let should_sweep = sweep_allowed
-            && !reduce_motion
-            && window.is_window_active()
-            && window.is_visible()
-            && !minimized;
+        let window_live = window.is_window_active() && window.is_visible() && !minimized;
+        let should_sweep = sweep_allowed && !reduce_motion && window_live;
+        let scale_factor = window.scale_factor();
         let phase = if should_sweep {
             let cycle_ms = RUNNING_LIGHT_CYCLE.as_millis();
-            (sweep_started_at.elapsed().as_millis() % cycle_ms) as f32 / cycle_ms as f32
+            (now.saturating_duration_since(sweep_started_at).as_millis() % cycle_ms) as f32
+                / cycle_ms as f32
         } else {
             0.0
         };
@@ -1461,7 +1644,10 @@ pub mod motion {
                                         .child(
                                             div()
                                                 .relative()
-                                                .top(px(6.0 * dir * (1.0 - progress)))
+                                                .top(px(snap_device_px(
+                                                    6.0 * dir * (1.0 - progress),
+                                                    scale_factor,
+                                                )))
                                                 .opacity(0.01 + 0.99 * progress)
                                                 .text_color(col)
                                                 .child(SharedString::from(ch.to_string())),
@@ -1473,7 +1659,10 @@ pub mod motion {
                                                 div()
                                                     .absolute()
                                                     .left_0()
-                                                    .top(px(-6.0 * dir * progress))
+                                                    .top(px(snap_device_px(
+                                                        -6.0 * dir * progress,
+                                                        scale_factor,
+                                                    )))
                                                     .opacity(exit_op)
                                                     .text_color(col)
                                                     .child(SharedString::from(prev_ch.to_string())),
@@ -1497,7 +1686,7 @@ pub mod motion {
                 row.into_any_element()
             };
 
-        if !active_digits.is_empty() || active_full_swap.is_some() {
+        if window_live && (!active_digits.is_empty() || active_full_swap.is_some()) {
             window.request_animation_frame();
         }
 
@@ -1517,7 +1706,7 @@ pub mod motion {
             .child(
                 div()
                     .relative()
-                    .top(px(6.0 * (1.0 - progress)))
+                    .top(px(snap_device_px(6.0 * (1.0 - progress), scale_factor)))
                     .opacity(0.01 + 0.99 * progress)
                     .child(current_el),
             );
@@ -1526,7 +1715,7 @@ pub mod motion {
                 div()
                     .absolute()
                     .left_0()
-                    .top(px(-6.0 * progress))
+                    .top(px(snap_device_px(-6.0 * progress, scale_factor)))
                     .opacity(exit_op)
                     .whitespace_nowrap()
                     .child(prev_el),
@@ -1547,22 +1736,22 @@ pub mod motion {
                 return;
             }
             let now = cx.background_executor().now();
-            let start_opacity = match self.0 {
-                Some((prev_start, _, prev_floor))
+            let (start_x, start_opacity) = match self.0 {
+                Some((prev_start, prev_x, prev_floor))
                     if now.saturating_duration_since(prev_start) < NORMAL =>
                 {
                     let elapsed = now.saturating_duration_since(prev_start);
                     let t =
                         ease_out()((elapsed.as_secs_f32() / NORMAL.as_secs_f32()).clamp(0.0, 1.0));
-                    (prev_floor + (1.0 - prev_floor) * t).clamp(0.25, 0.72)
+                    (prev_x * (1.0 - t), prev_floor + (1.0 - prev_floor) * t)
                 }
-                _ => 0.01,
+                _ => (8.0 * direction, 0.01),
             };
-            self.0 = Some((now, direction, start_opacity));
+            self.0 = Some((now, start_x, start_opacity));
         }
 
         pub(crate) fn sample(&mut self, window: &Window, cx: &App) -> (f32, Pixels) {
-            if let Some((start, direction, floor)) = self.0
+            if let Some((start, start_x, floor)) = self.0
                 && !cx.reduce_motion()
             {
                 let elapsed = cx
@@ -1573,7 +1762,8 @@ pub mod motion {
                     window.request_animation_frame();
                     let t =
                         ease_out()((elapsed.as_secs_f32() / NORMAL.as_secs_f32()).clamp(0.0, 1.0));
-                    return (floor + (1.0 - floor) * t, px(8.0 * direction * (1.0 - t)));
+                    let dx = snap_device_px(start_x * (1.0 - t), window.scale_factor());
+                    return (floor + (1.0 - floor) * t, px(dx));
                 }
             }
             self.0 = None;
@@ -1592,6 +1782,8 @@ pub mod motion {
                 return;
             }
             let now = cx.background_executor().now();
+            let base_floor = floor.clamp(0.01, 0.99);
+            let ceiling = base_floor.max(0.72);
             let next_floor = match self.0 {
                 Some((prev_start, prev_dur, _, prev_floor))
                     if now.saturating_duration_since(prev_start) < prev_dur =>
@@ -1601,9 +1793,9 @@ pub mod motion {
                         (elapsed.as_secs_f32() / prev_dur.as_secs_f32()).clamp(0.0, 1.0),
                     );
                     let current = prev_floor + (1.0 - prev_floor) * t;
-                    (current * 0.65).clamp(floor, 0.72)
+                    (current * 0.65).clamp(base_floor, ceiling)
                 }
-                _ => floor.clamp(0.01, 0.99),
+                _ => base_floor,
             };
             self.0 = Some((now, duration, dy_px, next_floor));
         }
@@ -1623,7 +1815,8 @@ pub mod motion {
                 if elapsed < dur {
                     window.request_animation_frame();
                     let t = ease_out()((elapsed.as_secs_f32() / dur.as_secs_f32()).clamp(0.0, 1.0));
-                    return (floor + (1.0 - floor) * t, px(dy_px * (1.0 - t)));
+                    let dy = snap_device_px(dy_px * (1.0 - t), window.scale_factor());
+                    return (floor + (1.0 - floor) * t, px(dy));
                 }
             }
             self.0 = None;
@@ -1800,6 +1993,7 @@ pub mod motion {
                 return RouteTransitionSample::default();
             }
             window.request_animation_frame();
+            let sf = window.scale_factor();
 
             match active.kind {
                 RouteTransitionKind::HomeToWorkspace => {
@@ -1814,11 +2008,11 @@ pub mod motion {
                     let home_exit_curtain = (elapsed < NORMAL).then_some(HomeExitCurtainSample {
                         sky_progress: sky_p,
                         mark_opacity: (1.0 - mark_p).clamp(0.0, 1.0),
-                        mark_dy: px(-24.0 * mark_p),
+                        mark_dy: px(snap_device_px(-24.0 * mark_p, sf)),
                         greeting_opacity: (1.0 - mark_p).clamp(0.0, 1.0),
-                        greeting_dy: px(-12.0 * mark_p),
+                        greeting_dy: px(snap_device_px(-12.0 * mark_p, sf)),
                         footer_opacity: (1.0 - foot_p).clamp(0.0, 1.0),
-                        footer_dy: px(12.0 * foot_p),
+                        footer_dy: px(snap_device_px(12.0 * foot_p, sf)),
                         frozen_sky_time: active.frozen_sky_time,
                     });
 
@@ -1845,11 +2039,11 @@ pub mod motion {
                             home_enter: None,
                             chat_enter: Some(ChatEnterSample {
                                 header_opacity: 0.01 + 0.99 * hdr_t,
-                                header_dy: px(-8.0 * (1.0 - hdr_t)),
+                                header_dy: px(snap_device_px(-8.0 * (1.0 - hdr_t), sf)),
                                 messages_opacity: 0.01 + 0.99 * msg_t,
-                                messages_dy: px(6.0 * (1.0 - msg_t)),
+                                messages_dy: px(snap_device_px(6.0 * (1.0 - msg_t), sf)),
                                 composer_opacity: 0.01 + 0.99 * cmp_t,
-                                composer_dy: px(12.0 * (1.0 - cmp_t)),
+                                composer_dy: px(snap_device_px(12.0 * (1.0 - cmp_t), sf)),
                             }),
                         }
                     } else {
@@ -1862,7 +2056,7 @@ pub mod motion {
                         RouteTransitionSample {
                             container_opacity: 0.01 + 0.99 * body_t,
                             container_dx: px(0.0),
-                            container_dy: px(8.0 * (1.0 - body_t)),
+                            container_dy: px(snap_device_px(8.0 * (1.0 - body_t), sf)),
                             home_exit_curtain,
                             home_enter: None,
                             chat_enter: None,
@@ -1889,11 +2083,11 @@ pub mod motion {
                         home_enter: Some(HomeEnterSample {
                             sky_progress: sky_p,
                             arcs_opacity: 0.01 + 0.99 * arcs_t,
-                            arcs_dy: -24.0 * (1.0 - arcs_t),
+                            arcs_dy: snap_device_px(-24.0 * (1.0 - arcs_t), sf),
                             title_opacity: 0.01 + 0.99 * title_t,
-                            title_dy: -12.0 * (1.0 - title_t),
+                            title_dy: snap_device_px(-12.0 * (1.0 - title_t), sf),
                             composer_opacity: 0.01 + 0.99 * comp_t,
-                            composer_dy: 12.0 * (1.0 - comp_t),
+                            composer_dy: snap_device_px(12.0 * (1.0 - comp_t), sf),
                         }),
                         chat_enter: None,
                     }
@@ -1907,7 +2101,7 @@ pub mod motion {
                     let t = eased_window(elapsed, Duration::ZERO, NORMAL, ease_out());
                     RouteTransitionSample {
                         container_opacity: active.floor_opacity + (1.0 - active.floor_opacity) * t,
-                        container_dx: px(8.0 * dir * (1.0 - t)),
+                        container_dx: px(snap_device_px(8.0 * dir * (1.0 - t), sf)),
                         container_dy: px(0.0),
                         home_exit_curtain: None,
                         home_enter: None,
@@ -1919,7 +2113,7 @@ pub mod motion {
                     RouteTransitionSample {
                         container_opacity: active.floor_opacity + (1.0 - active.floor_opacity) * t,
                         container_dx: px(0.0),
-                        container_dy: px(6.0 * (1.0 - t)),
+                        container_dy: px(snap_device_px(6.0 * (1.0 - t), sf)),
                         home_exit_curtain: None,
                         home_enter: None,
                         chat_enter: None,
@@ -2252,10 +2446,10 @@ impl DesktopPalette {
         }]
     }
 
-    /// Composer elevation aligned with `ZTzRO` / `ZWAs1`: subtle grounding shadow without
-    /// stacking an extra blurred focus ring on top of `border_focus`.
-    pub fn composer_shadows(&self, _focused: bool) -> Vec<BoxShadow> {
-        match self.mode {
+    /// Composer elevation aligned with `ZTzRO` / `ZWAs1` and `storybook.html` `--focus-shadow`:
+    /// subtle grounding shadow at rest, gently lifting with a feathered neutral halo on focus.
+    pub fn composer_shadows(&self, focused: bool) -> Vec<BoxShadow> {
+        let mut shadows = match self.mode {
             ResolvedTheme::Light => vec![
                 BoxShadow {
                     color: self.shadow_panel_sm,
@@ -2288,7 +2482,21 @@ impl DesktopPalette {
                     inset: false,
                 },
             ],
+        };
+        if focused {
+            let focus_halo = match self.mode {
+                ResolvedTheme::Light => c(0x1111_140E),
+                ResolvedTheme::Dark => c(0xF2F2_F40E),
+            };
+            shadows.push(BoxShadow {
+                color: focus_halo,
+                offset: point(px(0.0), px(2.0)),
+                blur_radius: px(9.0),
+                spread_radius: px(1.0),
+                inset: false,
+            });
         }
+        shadows
     }
 }
 

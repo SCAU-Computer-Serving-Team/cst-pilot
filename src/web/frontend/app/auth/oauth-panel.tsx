@@ -168,15 +168,35 @@ export function OAuthPanel({
 	const [clock, setClock] = useState(() => Date.now());
 	useEffect(() => {
 		if (!expiresAt || status.state !== "pending") return;
-		const now = Date.now();
-		setClock(now);
-		if (expiresAt <= now) return;
-		const timer = window.setInterval(() => {
-			const tick = Date.now();
-			setClock(tick);
-			if (expiresAt <= tick) window.clearInterval(timer);
-		}, 1000);
-		return () => window.clearInterval(timer);
+		let timer: number | null = null;
+		const stop = () => {
+			if (timer !== null) {
+				window.clearInterval(timer);
+				timer = null;
+			}
+		};
+		const start = () => {
+			const now = Date.now();
+			setClock(now);
+			if (expiresAt <= now || document.hidden) return;
+			if (timer === null) {
+				timer = window.setInterval(() => {
+					const tick = Date.now();
+					setClock(tick);
+					if (expiresAt <= tick) stop();
+				}, 1000);
+			}
+		};
+		const onVisibility = () => {
+			if (document.hidden) stop();
+			else start();
+		};
+		start();
+		document.addEventListener("visibilitychange", onVisibility);
+		return () => {
+			stop();
+			document.removeEventListener("visibilitychange", onVisibility);
+		};
 	}, [expiresAt, status.state]);
 	const remaining = expiresAt ? Math.max(0, Math.ceil((expiresAt - clock) / 1000)) : 0;
 	const expired = status.state === "pending" && !!status.deviceCode && remaining <= 0;
@@ -250,7 +270,7 @@ export function OAuthPanel({
 										disabled={busy}
 										onClick={() => void restart()}
 									>
-										<RefreshCw size={12} aria-hidden="true" />
+										<RefreshCw size={12} className={busy ? "icon-spin" : undefined} aria-hidden="true" />
 										刷新
 									</button>
 								</div>
