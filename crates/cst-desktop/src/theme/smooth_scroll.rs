@@ -331,7 +331,10 @@ impl SmoothWheelController {
             let next_f32 = next as f32;
             handle.set_offset(point(cur_offset.x, px(-next_f32)));
             st.last_applied_y = Some(next_f32);
-            window.request_animation_frame();
+            // `animate_to_y` runs from click/event handlers outside `render`/`prepaint`, where
+            // `window.request_animation_frame()` panics on an empty `rendered_entity_stack`.
+            // Mark the window dirty so `SmoothWheelScroll::prepaint` drives subsequent frames.
+            window.refresh();
             true
         } else {
             st.last_applied_y = None;
