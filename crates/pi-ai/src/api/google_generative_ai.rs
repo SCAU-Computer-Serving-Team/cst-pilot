@@ -428,6 +428,7 @@ pub fn build_google_params(
                     crate::types::ThinkingLevel::Minimal => "MINIMAL",
                     crate::types::ThinkingLevel::Low => "LOW",
                     crate::types::ThinkingLevel::Medium => "MEDIUM",
+                    crate::types::ThinkingLevel::XHigh => "XHIGH",
                     _ => "HIGH",
                 };
                 gen_config.insert(
@@ -459,6 +460,7 @@ pub fn build_google_params(
                     ModelThinkingLevel::Minimal => "MINIMAL",
                     ModelThinkingLevel::Low => "LOW",
                     ModelThinkingLevel::Medium => "MEDIUM",
+                    ModelThinkingLevel::XHigh => "XHIGH",
                     _ => "HIGH",
                 };
                 gen_config.insert(

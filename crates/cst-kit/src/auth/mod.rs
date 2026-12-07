@@ -367,7 +367,7 @@ impl AuthRuntime {
                         !m.base_url.trim().is_empty()
                             && matches!(
                                 m.api.as_str(),
-                                "anthropic-messages" | "google-generative-ai"
+                                "anthropic-messages" | "google-generative-ai" | "google-vertex"
                             )
                     })
                 })
@@ -462,6 +462,70 @@ impl AuthRuntime {
             None
         };
 
+        if inferred_api == "google-vertex" && resolved_key.is_none() {
+            let (access_token, adc_quota_project) =
+                match pi_ai::api::google_vertex::resolve_adc_access_token(
+                    cf_env.as_ref(),
+                    Some(&cancel),
+                )
+                .await
+                {
+                    Ok(v) => v,
+                    Err(msg) => return fail(msg),
+                };
+            let project = pi_ai::get_provider_env("GOOGLE_CLOUD_PROJECT", cf_env.as_ref())
+                .or_else(|| pi_ai::get_provider_env("GCLOUD_PROJECT", cf_env.as_ref()))
+                .or(adc_quota_project);
+            let location = pi_ai::get_provider_env("GOOGLE_CLOUD_LOCATION", cf_env.as_ref());
+            let (Some(project), Some(location)) = (project, location) else {
+                return fail(
+                    "缺少 GOOGLE_CLOUD_PROJECT 或 GOOGLE_CLOUD_LOCATION，无法测试 Vertex ADC 连接。"
+                        .into(),
+                );
+            };
+            let host = if location.eq_ignore_ascii_case("global") {
+                "https://aiplatform.googleapis.com".to_owned()
+            } else {
+                format!("https://{location}-aiplatform.googleapis.com")
+            };
+            let probe_url = format!(
+                "{host}/v1/projects/{project}/locations/{location}/publishers/google/models"
+            );
+            let client = match reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(10))
+                .build()
+            {
+                Ok(c) => c,
+                Err(_) => return fail("网络探测客户端初始化失败。".into()),
+            };
+            let req = client
+                .get(&probe_url)
+                .header("Authorization", format!("Bearer {access_token}"))
+                .header("x-goog-user-project", &project)
+                .header("Accept", "application/json");
+            let resp = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return fail("连接测试已取消。".into()),
+                r = req.send() => r,
+            };
+            return match resp {
+                Ok(r) if r.status().is_success() || r.status().as_u16() == 404 => {
+                    ok_res("连接成功（Google Vertex ADC 已通过校验）。")
+                }
+                Ok(r) if r.status().as_u16() == 401 || r.status().as_u16() == 403 => fail(format!(
+                    "Google Vertex ADC 凭据无效或无权限（HTTP {}）。",
+                    r.status().as_u16()
+                )),
+                Ok(r) => fail(format!(
+                    "Vertex 服务响应异常（HTTP {}）。",
+                    r.status().as_u16()
+                )),
+                Err(err) if err.is_timeout() => fail("连接超时，请检查网络或代理设置。".into()),
+                Err(_) => fail("无法连接到 Google Vertex AI，请检查网络或代理设置。".into()),
+            };
+        }
+
         let Some(api_key) = resolved_key else {
             return fail("未配置 API 密钥，请先输入密钥后再测试。".into());
         };
@@ -526,6 +590,15 @@ impl AuthRuntime {
             {
                 return fail("请先填写 Cloudflare Account ID / Gateway ID 后再测试连接。".into());
             }
+            if raw_base.contains("{location}") {
+                let loc = pi_ai::get_provider_env("GOOGLE_CLOUD_LOCATION", cf_env.as_ref())
+                    .unwrap_or_else(|| "global".to_owned());
+                raw_base = if loc.eq_ignore_ascii_case("global") {
+                    "https://aiplatform.googleapis.com".to_owned()
+                } else {
+                    raw_base.replace("{location}", &loc)
+                };
+            }
             let validated_url = match oa::validate_base(&raw_base) {
                 Ok(u) => u,
                 Err(msg) => return fail(msg),
@@ -550,6 +623,13 @@ impl AuthRuntime {
                 }
                 "google-generative-ai" => (
                     format!("{base_trimmed}/models"),
+                    vec![
+                        ("x-goog-api-key", api_key.as_str().to_owned()),
+                        ("Accept", "application/json".to_owned()),
+                    ],
+                ),
+                "google-vertex" => (
+                    format!("{base_trimmed}/v1/publishers/google/models"),
                     vec![
                         ("x-goog-api-key", api_key.as_str().to_owned()),
                         ("Accept", "application/json".to_owned()),

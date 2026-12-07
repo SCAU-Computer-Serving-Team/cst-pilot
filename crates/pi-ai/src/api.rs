@@ -1,5 +1,6 @@
 pub mod anthropic_messages;
 pub mod google_generative_ai;
+pub mod google_vertex;
 pub mod openai_completions;
 pub mod openai_responses;
 pub mod typesafe_system_one;

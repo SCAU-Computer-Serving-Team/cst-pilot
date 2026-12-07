@@ -79,6 +79,13 @@ pub fn google_generative_ai_api() -> ProviderStreams {
     )
 }
 
+pub fn google_vertex_api() -> ProviderStreams {
+    ProviderStreams::new(
+        Arc::new(crate::api::google_vertex::stream),
+        Arc::new(crate::api::google_vertex::stream_simple),
+    )
+}
+
 pub fn standard_chat_api_config() -> ProviderApiConfig {
     let mut map = BTreeMap::new();
     map.insert(
@@ -101,6 +108,7 @@ pub fn standard_chat_api_config() -> ProviderApiConfig {
         known_api::GOOGLE_GENERATIVE_AI.to_owned(),
         google_generative_ai_api(),
     );
+    map.insert(known_api::GOOGLE_VERTEX.to_owned(), google_vertex_api());
     ProviderApiConfig::ByApi(map)
 }
 
@@ -1419,6 +1427,7 @@ pub fn default_api_map() -> BTreeMap<String, ProviderStreams> {
             known_api::GOOGLE_GENERATIVE_AI.to_owned(),
             google_generative_ai_api(),
         ),
+        (known_api::GOOGLE_VERTEX.to_owned(), google_vertex_api()),
     ])
 }
 

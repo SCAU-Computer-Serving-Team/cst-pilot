@@ -67,15 +67,17 @@ pub enum CustomApiProtocol {
     OpenaiCodexResponses,
     AnthropicMessages,
     GoogleGenerativeAi,
+    GoogleVertex,
 }
 
 impl CustomApiProtocol {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::OpenaiCompletions,
         Self::OpenaiResponses,
         Self::OpenaiCodexResponses,
         Self::AnthropicMessages,
         Self::GoogleGenerativeAi,
+        Self::GoogleVertex,
     ];
 
     pub fn wire_value(self) -> &'static str {
@@ -85,6 +87,7 @@ impl CustomApiProtocol {
             Self::OpenaiCodexResponses => "openai-codex-responses",
             Self::AnthropicMessages => "anthropic-messages",
             Self::GoogleGenerativeAi => "google-generative-ai",
+            Self::GoogleVertex => "google-vertex",
         }
     }
 
@@ -95,6 +98,7 @@ impl CustomApiProtocol {
             Self::OpenaiCodexResponses => "OpenAI Codex Responses",
             Self::AnthropicMessages => "Anthropic Messages",
             Self::GoogleGenerativeAi => "Google Gemini",
+            Self::GoogleVertex => "Google Vertex AI",
         }
     }
 
@@ -104,6 +108,7 @@ impl CustomApiProtocol {
             "openai-codex-responses" => Self::OpenaiCodexResponses,
             "anthropic-messages" => Self::AnthropicMessages,
             "google-generative-ai" => Self::GoogleGenerativeAi,
+            "google-vertex" => Self::GoogleVertex,
             _ => Self::OpenaiCompletions,
         }
     }

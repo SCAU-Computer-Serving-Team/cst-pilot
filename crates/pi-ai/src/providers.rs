@@ -107,7 +107,7 @@ pub(crate) fn build_standard_provider_with_filter(
     .expect("built-in provider configuration is valid")
 }
 
-/// 返回全部 38 个内置服务商实例（对齐上游 `@earendil-works/pi-ai` 1.6.0 中使用标准对话/分类器协议的服务商）。
+/// 返回全部 39 个内置服务商实例（对齐上游 `@earendil-works/pi-ai` 1.6.0 中使用标准对话/分类器协议的服务商）。
 pub fn builtin_providers() -> Vec<Provider> {
     vec![
         deepseek::deepseek_provider(),
@@ -131,6 +131,7 @@ pub fn builtin_providers() -> Vec<Provider> {
         openai::openai_codex_provider(),
         anthropic::anthropic_provider(),
         google::google_provider(),
+        google::google_vertex_provider(),
         xai::xai_provider(),
         opencode::opencode_provider(),
         opencode::opencode_go_provider(),

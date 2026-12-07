@@ -289,11 +289,13 @@ fn valid_api(api: &str) -> bool {
             | pi_ai::known_api::OPENAI_CODEX_RESPONSES
             | pi_ai::known_api::ANTHROPIC_MESSAGES
             | pi_ai::known_api::GOOGLE_GENERATIVE_AI
+            | pi_ai::known_api::GOOGLE_VERTEX
     )
 }
 
 fn valid_base_url(value: &str) -> bool {
-    url::Url::parse(value)
+    let normalized = value.replace("{location}", "global");
+    url::Url::parse(&normalized)
         .is_ok_and(|url| matches!(url.scheme(), "https" | "http") && url.host_str().is_some())
 }
 
