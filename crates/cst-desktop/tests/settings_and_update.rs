@@ -1456,8 +1456,11 @@ async fn headless_palette_all_sessions_409_rollback_tree_export_missing_key_logi
     })
     .unwrap();
 
-    cx.wait_for(win_handle, Duration::from_secs(2), |window, _| {
+    cx.wait_for(win_handle, Duration::from_secs(5), |window, cx| {
+        let view = shell.read(cx).export_view().read(cx);
         window.try_find("export-open-dir-btn").is_some()
+            && !view.is_exporting()
+            && !view.is_opening_directory()
             && !backend.state.lock().unwrap().export_opens.is_empty()
     })
     .await;
@@ -1473,7 +1476,7 @@ async fn headless_palette_all_sessions_409_rollback_tree_export_missing_key_logi
         window.press("enter", cx);
     })
     .unwrap();
-    cx.wait_for(win_handle, Duration::from_secs(2), |_, _| {
+    cx.wait_for(win_handle, Duration::from_secs(5), |_, _| {
         backend.state.lock().unwrap().export_opens.len() == 2
     })
     .await;

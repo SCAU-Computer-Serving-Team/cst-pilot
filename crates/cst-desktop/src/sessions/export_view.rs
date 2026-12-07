@@ -190,6 +190,14 @@ impl ExportView {
         self.include_tools
     }
 
+    pub fn is_exporting(&self) -> bool {
+        self.export_task.is_some()
+    }
+
+    pub fn is_opening_directory(&self) -> bool {
+        self.open_directory_task.is_some()
+    }
+
     fn max_focus_idx(&self) -> usize {
         if self.last_completed_export_id.is_some() {
             5
