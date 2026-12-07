@@ -16,6 +16,11 @@ pub trait SessionDataPolicy: Send + Sync {
         Ok(None)
     }
 
+    /// A host setting can disable an otherwise selected tool without changing the saved selection.
+    fn managed_tool_enabled(&self, _name: &str) -> Option<bool> {
+        None
+    }
+
     fn persisted_input(&self, text: &str) -> Result<String, String> {
         Ok(text.to_owned())
     }

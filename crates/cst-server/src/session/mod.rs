@@ -466,27 +466,17 @@ impl SessionPool {
         Ok(settings)
     }
 
-    /// Applies a `codemode.enabled` setting change immediately to all currently loaded sessions.
-    pub async fn sync_codemode_enabled(&self, enabled: bool) {
-        let slots: Vec<Arc<SessionSlot>> = self.slots.lock().await.values().cloned().collect();
-        for slot in slots {
-            let mut active = slot.session().get_active_tool_names();
-            if enabled {
-                if !active
-                    .iter()
-                    .any(|n| n == cst_kit::codemode::CODEMODE_TOOL_NAME)
-                {
-                    active.push(cst_kit::codemode::CODEMODE_TOOL_NAME.to_owned());
-                    let _ = slot.session().set_active_tools_by_name(active);
-                }
-            } else if active
-                .iter()
-                .any(|n| n == cst_kit::codemode::CODEMODE_TOOL_NAME)
-            {
-                active.retain(|n| n != cst_kit::codemode::CODEMODE_TOOL_NAME);
-                let _ = slot.session().set_active_tools_by_name(active);
-            }
+    pub async fn refresh_tool_availability(&self) {
+        let slots = self.slots.lock().await;
+        for slot in slots.values() {
+            slot.session().refresh_tool_availability();
         }
+    }
+
+    async fn insert_slot(&self, id: String, slot: Arc<SessionSlot>) {
+        let mut slots = self.slots.lock().await;
+        slot.session().refresh_tool_availability();
+        slots.insert(id, slot);
     }
 
     async fn build_slot(
@@ -784,7 +774,7 @@ impl SessionPool {
         };
 
         let lease = self.lease(&slot);
-        self.slots.lock().await.insert(id.to_owned(), slot);
+        self.insert_slot(id.to_owned(), slot).await;
         Ok(lease)
     }
 
@@ -1110,7 +1100,7 @@ impl SessionPool {
         .await?;
 
         let lease = self.lease(&slot);
-        self.slots.lock().await.insert(new_id, slot);
+        self.insert_slot(new_id, slot).await;
         self.evict_excess_idle_slots().await;
         Ok(lease)
     }

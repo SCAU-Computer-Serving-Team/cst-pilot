@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::StreamExt;
 use serde::Deserialize;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
+use url::Url;
 
 use crate::api::google_generative_ai::{GoogleStreamProcessor, build_google_params};
 use crate::api::{
@@ -24,12 +26,20 @@ const API_VERSION: &str = "v1";
 const GCP_VERTEX_CREDENTIALS_MARKER: &str = "gcp-vertex-credentials";
 const GOOGLE_OAUTH_TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const TOKEN_REFRESH_MARGIN_SECS: u64 = 60;
+const VERTEX_BASE_URL_TEMPLATE: &str = "https://{location}-aiplatform.googleapis.com";
 
 #[derive(Clone)]
 struct CachedAdcToken {
     access_token: String,
     quota_project_id: Option<String>,
     expires_at: Instant,
+    file_stamp: AdcFileStamp,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AdcFileStamp {
+    modified: SystemTime,
+    len: u64,
 }
 
 #[derive(Deserialize)]
@@ -40,7 +50,6 @@ struct AdcFile {
     client_secret: Option<String>,
     refresh_token: Option<String>,
     quota_project_id: Option<String>,
-    token_uri: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -49,8 +58,8 @@ struct OAuthTokenResponse {
     expires_in: Option<u64>,
 }
 
-fn adc_token_cache() -> &'static Mutex<BTreeMap<String, CachedAdcToken>> {
-    static CACHE: OnceLock<Mutex<BTreeMap<String, CachedAdcToken>>> = OnceLock::new();
+fn adc_token_cache() -> &'static Mutex<BTreeMap<PathBuf, CachedAdcToken>> {
+    static CACHE: OnceLock<Mutex<BTreeMap<PathBuf, CachedAdcToken>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
@@ -62,28 +71,35 @@ fn is_placeholder_api_key(key: &str) -> bool {
         && !trimmed[1..trimmed.len() - 1].contains('>')
 }
 
-pub(crate) fn resolve_vertex_api_key(options: Option<&StreamOptions>) -> Option<String> {
-    let raw = options?.api_key.as_deref()?.trim();
-    if raw.is_empty() || raw == GCP_VERTEX_CREDENTIALS_MARKER || is_placeholder_api_key(raw) {
-        return None;
-    }
-    Some(raw.to_owned())
+pub fn vertex_api_key(raw: &str) -> Option<&str> {
+    let key = raw.trim();
+    (!key.is_empty() && key != GCP_VERTEX_CREDENTIALS_MARKER && !is_placeholder_api_key(key))
+        .then_some(key)
 }
 
-fn resolve_custom_base_url(base_url: &str) -> Option<&str> {
-    let trimmed = base_url.trim();
-    if trimmed.is_empty() || trimmed.contains("{location}") {
-        None
-    } else {
-        Some(trimmed.trim_end_matches('/'))
+pub fn vertex_project_location(env: Option<&ProviderEnv>) -> Result<(String, String), String> {
+    let project = get_provider_env("GOOGLE_CLOUD_PROJECT", env)
+        .or_else(|| get_provider_env("GCLOUD_PROJECT", env))
+        .ok_or_else(|| "缺少 GOOGLE_CLOUD_PROJECT 或 GCLOUD_PROJECT。".to_owned())?;
+    let location = get_provider_env("GOOGLE_CLOUD_LOCATION", env)
+        .ok_or_else(|| "缺少 GOOGLE_CLOUD_LOCATION。".to_owned())?;
+    let project = project.trim();
+    let location = location.trim();
+    if !is_resource_segment(project) || !is_resource_segment(location) {
+        return Err("Google Cloud 项目 ID 或区域格式无效。".to_owned());
     }
+    Ok((project.to_owned(), location.to_ascii_lowercase()))
 }
 
-fn base_url_includes_api_version(base_url: &str) -> bool {
-    let path = url::Url::parse(base_url)
-        .map(|u| u.path().to_owned())
-        .unwrap_or_else(|_| base_url.to_owned());
-    path.split('/').any(|seg| {
+fn is_resource_segment(segment: &str) -> bool {
+    segment.starts_with(|ch: char| ch.is_ascii_alphanumeric())
+        && segment
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == b'-')
+}
+
+fn base_url_includes_api_version(base_url: &Url) -> bool {
+    base_url.path().split('/').any(|seg| {
         let Some(rest) = seg.strip_prefix('v') else {
             return false;
         };
@@ -99,33 +115,86 @@ fn base_url_includes_api_version(base_url: &str) -> bool {
     })
 }
 
-pub(crate) fn build_vertex_stream_url(
+fn build_vertex_url(
     model_base_url: &str,
     model_id: &str,
     project_location: Option<(&str, &str)>,
-) -> String {
-    let suffix = match project_location {
-        Some((project, location)) => format!(
-            "projects/{project}/locations/{location}/publishers/google/models/{model_id}:streamGenerateContent?alt=sse"
-        ),
-        None => format!("publishers/google/models/{model_id}:streamGenerateContent?alt=sse"),
-    };
-
-    if let Some(custom) = resolve_custom_base_url(model_base_url) {
-        return if base_url_includes_api_version(custom) {
-            format!("{custom}/{suffix}")
-        } else {
-            format!("{custom}/{API_VERSION}/{suffix}")
-        };
+    action: &str,
+) -> Result<Url, String> {
+    if project_location.is_some_and(|(project, location)| {
+        !is_resource_segment(project) || !is_resource_segment(location)
+    }) || model_id.trim().is_empty()
+    {
+        return Err("Vertex AI 项目、区域或模型标识无效。".to_owned());
     }
-
-    let host = match project_location {
-        Some((_, location)) if !location.eq_ignore_ascii_case("global") => {
-            format!("https://{location}-aiplatform.googleapis.com")
-        }
-        _ => "https://aiplatform.googleapis.com".to_owned(),
+    let base = model_base_url.trim().trim_end_matches('/');
+    let host;
+    let base = if base.is_empty() || base == VERTEX_BASE_URL_TEMPLATE {
+        host = match project_location {
+            Some((_, location)) if !location.eq_ignore_ascii_case("global") => {
+                format!("https://{location}-aiplatform.googleapis.com")
+            }
+            _ => "https://aiplatform.googleapis.com".to_owned(),
+        };
+        &host
+    } else {
+        base
     };
-    format!("{host}/{API_VERSION}/{suffix}")
+    let mut url = Url::parse(base).map_err(|_| "Vertex AI 服务地址无效。".to_owned())?;
+    let local = matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    if (url.scheme() != "https" && !(url.scheme() == "http" && local))
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(
+            "Vertex AI 服务地址须为 HTTPS 或本机 HTTP，且不包含凭据、查询或片段。".to_owned(),
+        );
+    }
+    let has_version = base_url_includes_api_version(&url);
+    let mut path = url
+        .path_segments_mut()
+        .map_err(|()| "Vertex AI 服务地址无效。".to_owned())?;
+    path.pop_if_empty();
+    if !has_version {
+        path.push(API_VERSION);
+    }
+    if let Some((project, location)) = project_location {
+        path.extend(["projects", project, "locations", location]);
+    }
+    let model_id = model_id
+        .strip_prefix("publishers/google/models/")
+        .unwrap_or(model_id);
+    path.extend(["publishers", "google", "models"])
+        .push(&format!("{model_id}:{action}"));
+    drop(path);
+    Ok(url)
+}
+
+/// Builds the non-generating connection probe against the same model endpoint as streaming.
+pub fn build_vertex_count_tokens_url(
+    base_url: &str,
+    model_id: &str,
+    project_location: Option<(&str, &str)>,
+) -> Result<Url, String> {
+    build_vertex_url(base_url, model_id, project_location, "countTokens")
+}
+
+fn build_vertex_stream_url(
+    base_url: &str,
+    model_id: &str,
+    project_location: Option<(&str, &str)>,
+) -> Result<Url, String> {
+    let mut url = build_vertex_url(
+        base_url,
+        model_id,
+        project_location,
+        "streamGenerateContent",
+    )?;
+    url.set_query(Some("alt=sse"));
+    Ok(url)
 }
 
 /// Exchanges Google Application Default Credentials (`authorized_user`) for a cached Bearer access token.
@@ -136,12 +205,19 @@ pub async fn resolve_adc_access_token(
     let adc_path = resolve_vertex_adc_path(env).ok_or_else(|| {
         "Google Vertex AI requires Application Default Credentials (`gcloud auth application-default login` or `GOOGLE_APPLICATION_CREDENTIALS`) or `GOOGLE_CLOUD_API_KEY`.".to_owned()
     })?;
-    let cache_key = adc_path.to_string_lossy().into_owned();
-
+    let metadata = tokio::fs::metadata(&adc_path)
+        .await
+        .map_err(|e| format!("Failed to open Google ADC file: {e}"))?;
+    let file_stamp = metadata.modified().ok().map(|modified| AdcFileStamp {
+        modified,
+        len: metadata.len(),
+    });
     {
-        let guard = adc_token_cache().lock().await;
-        if let Some(cached) = guard.get(&cache_key)
-            && Instant::now() < cached.expires_at
+        let mut guard = adc_token_cache().lock().await;
+        let now = Instant::now();
+        guard.retain(|_, token| now < token.expires_at);
+        if let Some(cached) = guard.get(&adc_path)
+            && Some(cached.file_stamp) == file_stamp
         {
             return Ok((cached.access_token.clone(), cached.quota_project_id.clone()));
         }
@@ -149,15 +225,12 @@ pub async fn resolve_adc_access_token(
 
     let raw = tokio::fs::read_to_string(&adc_path)
         .await
-        .map_err(|e| format!("Failed to read Google ADC file ({cache_key}): {e}"))?;
-    let adc: AdcFile = serde_json::from_str(&raw)
-        .map_err(|e| format!("Invalid Google ADC JSON ({cache_key}): {e}"))?;
+        .map_err(|e| format!("Failed to read Google ADC file: {e}"))?;
+    let adc: AdcFile =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid Google ADC JSON: {e}"))?;
 
     if adc.cred_type != "authorized_user" {
-        return Err(format!(
-            "Unsupported Google ADC credential type `{}` in {cache_key}. Run `gcloud auth application-default login` or configure `GOOGLE_CLOUD_API_KEY`.",
-            adc.cred_type
-        ));
+        return Err("Unsupported Google ADC credential type. Run `gcloud auth application-default login` or configure `GOOGLE_CLOUD_API_KEY`.".to_owned());
     }
 
     let client_id = adc
@@ -165,27 +238,22 @@ pub async fn resolve_adc_access_token(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("Google ADC file missing `client_id` ({cache_key})"))?;
+        .ok_or_else(|| "Google ADC file missing `client_id`".to_owned())?;
     let client_secret = adc
         .client_secret
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("Google ADC file missing `client_secret` ({cache_key})"))?;
+        .ok_or_else(|| "Google ADC file missing `client_secret`".to_owned())?;
     let refresh_token = adc
         .refresh_token
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| format!("Google ADC file missing `refresh_token` ({cache_key})"))?;
-    let token_url = adc
-        .token_uri
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(GOOGLE_OAUTH_TOKEN_URL);
+        .ok_or_else(|| "Google ADC file missing `refresh_token`".to_owned())?;
 
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| format!("Failed to build OAuth HTTP client: {e}"))?;
@@ -197,55 +265,57 @@ pub async fn resolve_adc_access_token(
         .append_pair("refresh_token", refresh_token)
         .finish();
 
-    let req_fut = client
-        .post(token_url)
-        .header("content-type", "application/x-www-form-urlencoded")
-        .body(form_body)
-        .send();
-
-    let resp = if let Some(token) = cancel_token {
+    let refresh = async {
+        let response = client
+            .post(GOOGLE_OAUTH_TOKEN_URL)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(form_body)
+            .send()
+            .await
+            .map_err(|e| format!("Failed to refresh Google ADC access token: {e}"))?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "Google ADC token refresh failed (HTTP {})",
+                response.status()
+            ));
+        }
+        response
+            .json::<OAuthTokenResponse>()
+            .await
+            .map_err(|e| format!("Invalid Google OAuth token response: {e}"))
+    };
+    let parsed = if let Some(token) = cancel_token {
         tokio::select! {
             biased;
-            _ = token.cancelled() => return Err("Request was aborted".to_owned()),
-            res = req_fut => res,
+            () = token.cancelled() => return Err("Request was aborted".to_owned()),
+            res = refresh => res,
         }
     } else {
-        req_fut.await
-    }
-    .map_err(|e| format!("Failed to refresh Google ADC access token: {e}"))?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!(
-            "Google ADC token refresh failed (HTTP {status}): {}",
-            body.trim()
-        ));
-    }
-
-    let parsed: OAuthTokenResponse = resp
-        .json()
-        .await
-        .map_err(|e| format!("Invalid Google OAuth token response: {e}"))?;
+        refresh.await
+    }?;
     let ttl_secs = parsed
         .expires_in
         .unwrap_or(3600)
-        .saturating_sub(TOKEN_REFRESH_MARGIN_SECS)
-        .max(30);
+        .min(3600)
+        .saturating_sub(TOKEN_REFRESH_MARGIN_SECS);
     let quota_project_id = adc
         .quota_project_id
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
 
-    let mut guard = adc_token_cache().lock().await;
-    guard.insert(
-        cache_key,
-        CachedAdcToken {
-            access_token: parsed.access_token.clone(),
-            quota_project_id: quota_project_id.clone(),
-            expires_at: Instant::now() + Duration::from_secs(ttl_secs),
-        },
-    );
+    if let Some(file_stamp) = file_stamp
+        && ttl_secs > 0
+    {
+        adc_token_cache().lock().await.insert(
+            adc_path,
+            CachedAdcToken {
+                access_token: parsed.access_token.clone(),
+                quota_project_id: quota_project_id.clone(),
+                expires_at: Instant::now() + Duration::from_secs(ttl_secs),
+                file_stamp,
+            },
+        );
+    }
 
     Ok((parsed.access_token, quota_project_id))
 }
@@ -267,29 +337,23 @@ pub fn stream(
 
         let run: Result<(), String> = async {
             let env = options.as_ref().and_then(|o| o.env.as_ref());
-            let explicit_key = resolve_vertex_api_key(options.as_ref());
+            let explicit_key = options
+                .as_ref()
+                .and_then(|o| o.api_key.as_deref())
+                .and_then(vertex_api_key);
 
             let (url, auth_header, quota_project) = if let Some(api_key) = explicit_key {
-                let url = build_vertex_stream_url(&model.base_url, &model.id, None);
-                (url, ("x-goog-api-key", api_key), None)
+                let url = build_vertex_stream_url(&model.base_url, &model.id, None)?;
+                (url, ("x-goog-api-key", api_key.to_owned()), None)
             } else {
-                let (access_token, adc_quota_project) =
-                    resolve_adc_access_token(env, cancel_token.as_ref()).await?;
-                let project = get_provider_env("GOOGLE_CLOUD_PROJECT", env)
-                    .or_else(|| get_provider_env("GCLOUD_PROJECT", env))
-                    .or_else(|| adc_quota_project.clone())
-                    .ok_or_else(|| {
-                        "Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT/GCLOUD_PROJECT."
-                            .to_owned()
-                    })?;
-                let location = get_provider_env("GOOGLE_CLOUD_LOCATION", env).ok_or_else(|| {
-                    "Vertex AI requires a location. Set GOOGLE_CLOUD_LOCATION.".to_owned()
-                })?;
+                let (project, location) = vertex_project_location(env)?;
                 let url = build_vertex_stream_url(
                     &model.base_url,
                     &model.id,
-                    Some((project.as_str(), location.as_str())),
-                );
+                    Some((&project, &location)),
+                )?;
+                let (access_token, adc_quota_project) =
+                    resolve_adc_access_token(env, cancel_token.as_ref()).await?;
                 let user_project = adc_quota_project.or(Some(project));
                 (
                     url,
@@ -320,11 +384,14 @@ pub fn stream(
 
             let raw_payload = build_google_params(&model, &context, options.as_ref());
             let payload = invoke_on_payload(options.as_ref(), raw_payload, &model).await?;
-            let client = reqwest::Client::new();
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|err| err.to_string())?;
 
             let resp = send_with_retry(
                 &client,
-                &url,
+                url.as_str(),
                 headers,
                 &payload,
                 options.as_ref().and_then(|o| o.timeout_ms),
@@ -434,7 +501,9 @@ mod tests {
                 "https://{location}-aiplatform.googleapis.com",
                 "gemini-4-hydrogen",
                 Some(("proj-1", "global")),
-            ),
+            )
+            .unwrap()
+            .as_str(),
             "https://aiplatform.googleapis.com/v1/projects/proj-1/locations/global/publishers/google/models/gemini-4-hydrogen:streamGenerateContent?alt=sse"
         );
         assert_eq!(
@@ -442,7 +511,9 @@ mod tests {
                 "https://{location}-aiplatform.googleapis.com",
                 "gemini-2.5-pro",
                 Some(("proj-1", "us-central1")),
-            ),
+            )
+            .unwrap()
+            .as_str(),
             "https://us-central1-aiplatform.googleapis.com/v1/projects/proj-1/locations/us-central1/publishers/google/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
         );
         assert_eq!(
@@ -450,7 +521,9 @@ mod tests {
                 "https://{location}-aiplatform.googleapis.com",
                 "gemini-2.5-flash",
                 None,
-            ),
+            )
+            .unwrap()
+            .as_str(),
             "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
         );
         assert_eq!(
@@ -458,24 +531,42 @@ mod tests {
                 "https://proxy.example.com/v1beta1",
                 "gemini-4-argon",
                 Some(("proj-1", "global")),
-            ),
+            )
+            .unwrap()
+            .as_str(),
             "https://proxy.example.com/v1beta1/projects/proj-1/locations/global/publishers/google/models/gemini-4-argon:streamGenerateContent?alt=sse"
         );
     }
 
     #[test]
     fn placeholder_api_keys_fall_back_to_adc() {
-        let mut opts = StreamOptions {
-            api_key: Some("<authenticated>".to_owned()),
-            ..Default::default()
-        };
-        assert_eq!(resolve_vertex_api_key(Some(&opts)), None);
-        opts.api_key = Some("gcp-vertex-credentials".to_owned());
-        assert_eq!(resolve_vertex_api_key(Some(&opts)), None);
-        opts.api_key = Some("AQ.real-vertex-key".to_owned());
+        assert_eq!(vertex_api_key("<authenticated>"), None);
+        assert_eq!(vertex_api_key("gcp-vertex-credentials"), None);
         assert_eq!(
-            resolve_vertex_api_key(Some(&opts)).as_deref(),
+            vertex_api_key(" AQ.real-vertex-key "),
             Some("AQ.real-vertex-key")
+        );
+    }
+
+    #[test]
+    fn vertex_probe_targets_the_model_without_duplicating_version() {
+        let url = build_vertex_count_tokens_url(
+            "https://proxy.example.com/v1beta1/",
+            "gemini-2.5-flash",
+            Some(("proj-1", "us-central1")),
+        )
+        .unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://proxy.example.com/v1beta1/projects/proj-1/locations/us-central1/publishers/google/models/gemini-2.5-flash:countTokens"
+        );
+        assert!(
+            build_vertex_count_tokens_url("", "gemini-2.5-flash", Some(("proj-1", "bad region")))
+                .is_err()
+        );
+        assert!(
+            build_vertex_count_tokens_url("http://proxy.example.com", "gemini-2.5-flash", None)
+                .is_err()
         );
     }
 }

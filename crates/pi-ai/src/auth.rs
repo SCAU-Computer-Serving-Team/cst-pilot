@@ -599,24 +599,28 @@ pub fn resolve_vertex_adc_path(env: Option<&ProviderEnv>) -> Option<std::path::P
         let p = expand_home_prefix(&explicit);
         return p.is_file().then_some(p);
     }
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        let win_adc = std::path::PathBuf::from(appdata)
-            .join("gcloud")
-            .join("application_default_credentials.json");
-        if win_adc.is_file() {
-            return Some(win_adc);
-        }
-    }
-    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        let unix_adc = std::path::PathBuf::from(home)
-            .join(".config")
-            .join("gcloud")
-            .join("application_default_credentials.json");
-        if unix_adc.is_file() {
-            return Some(unix_adc);
-        }
-    }
-    None
+    default_vertex_adc_paths().find(|path| path.is_file())
+}
+
+fn default_vertex_adc_paths() -> impl Iterator<Item = std::path::PathBuf> {
+    let appdata = std::env::var_os("APPDATA").map(std::path::PathBuf::from);
+    let home_config = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|home| std::path::PathBuf::from(home).join(".config"));
+    [appdata, home_config]
+        .into_iter()
+        .flatten()
+        .map(|path| path.join("gcloud/application_default_credentials.json"))
+}
+
+/// ADC paths to protect from file tools even if another credential currently takes precedence.
+pub fn vertex_adc_credential_paths(env: Option<&ProviderEnv>) -> Vec<std::path::PathBuf> {
+    get_provider_env("GOOGLE_APPLICATION_CREDENTIALS", env)
+        .as_deref()
+        .map(expand_home_prefix)
+        .into_iter()
+        .chain(default_vertex_adc_paths())
+        .collect()
 }
 
 pub fn has_vertex_adc_credentials(env: Option<&ProviderEnv>) -> bool {
@@ -637,15 +641,11 @@ pub fn get_env_api_key(provider: &str, env: Option<&ProviderEnv>) -> Option<Stri
         }
     }
 
-    if provider == "google-vertex" {
-        let has_creds = has_vertex_adc_credentials(env);
-        let has_project = get_provider_env("GOOGLE_CLOUD_PROJECT", env)
-            .or_else(|| get_provider_env("GCLOUD_PROJECT", env))
-            .is_some();
-        let has_location = get_provider_env("GOOGLE_CLOUD_LOCATION", env).is_some();
-        if has_creds && has_project && has_location {
-            return Some("<authenticated>".to_owned());
-        }
+    if provider == "google-vertex"
+        && crate::api::google_vertex::vertex_project_location(env).is_ok()
+        && has_vertex_adc_credentials(env)
+    {
+        return Some("<authenticated>".to_owned());
     }
 
     None

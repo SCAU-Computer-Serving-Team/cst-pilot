@@ -2078,7 +2078,7 @@ fn render_codemode_flat_tool_entry(
             ("", palette.accent_ink, summary.as_str())
         }
         SpecialStatus::Success => (icons::COD_CHECK, palette.status_success, "Done"),
-        SpecialStatus::Degraded => (icons::COD_WARN, palette.status_warning, "部分失败"),
+        SpecialStatus::Degraded => (icons::COD_WARN, palette.status_warning, summary.as_str()),
         SpecialStatus::Error => (icons::COD_CLOSE, palette.status_danger, summary.as_str()),
         SpecialStatus::Interrupted | SpecialStatus::Cancelled => {
             (icons::COD_WARN, palette.text_secondary, "已中止")

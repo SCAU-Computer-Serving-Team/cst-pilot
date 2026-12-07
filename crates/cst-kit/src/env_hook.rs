@@ -68,11 +68,11 @@ pub fn probe_runtime_env_snapshot(
     model: Option<&Model>,
 ) -> RuntimeEnvSnapshot {
     let public_os = cst_os::probe_public_os_environment();
-    let web_search_enabled = crate::tools::web_access::WebSearchConfig::load_from_file(
-        &config_dir.join("web-search.json"),
-    )
-    .map(|cfg| cfg.enabled)
-    .unwrap_or(false);
+    let web_search_enabled = !cst_os::is_offline_env_enabled()
+        && crate::tools::web_access::WebSearchConfig::load_from_file(
+            &config_dir.join("web-search.json"),
+        )
+        .is_ok_and(|cfg| cfg.enabled);
     RuntimeEnvSnapshot {
         model: format_model_identity(model),
         os: format_os_summary(&public_os),
@@ -187,8 +187,10 @@ pub fn build_env_change_result(
 fn env_mode_label(is_windows_pe: bool) -> &'static str {
     if is_windows_pe {
         "WinPE"
-    } else {
+    } else if cfg!(windows) {
         "常规 Windows"
+    } else {
+        "常规系统"
     }
 }
 
@@ -314,13 +316,16 @@ mod tests {
         };
         assert_eq!(
             text,
-            "[运行环境快照]\n\
+            format!(
+                "[运行环境快照]\n\
              - 当前模型：google-vertex/gemini-2.5-pro\n\
              - 系统：Windows 11 Pro 25H2 10.0.26200 x64\n\
-             - 环境：常规 Windows\n\
+             - 环境：{mode}\n\
              - 权限：普通用户权限\n\
              - 联网检索：已开启\n\
-             - 工具箱目录：D:\\CST-Pilot"
+             - 工具箱目录：D:\\CST-Pilot",
+                mode = env_mode_label(false)
+            )
         );
         assert_eq!(
             serde_json::from_value::<RuntimeEnvSnapshot>(draft.details.expect("details")).unwrap(),
@@ -358,7 +363,7 @@ mod tests {
         assert!(
             text.contains("当前模型：google-vertex/gemini-2.5-pro -> anthropic/claude-sonnet-4")
         );
-        assert!(text.contains("环境：常规 Windows -> WinPE"));
+        assert!(text.contains(&format!("环境：{} -> WinPE", env_mode_label(false))));
         assert!(text.contains("权限：普通用户权限 -> 管理员权限"));
         assert!(text.contains("联网检索：已开启 -> 已关闭"));
         assert!(text.contains(r"工具箱目录：D:\CST-Pilot -> X:\CST-Pilot"));
@@ -460,7 +465,10 @@ mod tests {
 
         let snap_default = probe_runtime_env_snapshot(&root, &cfg_dir, None);
         assert_eq!(snap_default.model, "未指定");
-        assert!(snap_default.web_search_enabled);
+        assert_eq!(
+            snap_default.web_search_enabled,
+            !cst_os::is_offline_env_enabled()
+        );
 
         std::fs::write(
             cfg_dir.join("web-search.json"),

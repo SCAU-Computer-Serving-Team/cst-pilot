@@ -131,7 +131,7 @@ struct SessionInner {
     state_identity: Option<FileIdentity>,
     #[cfg(windows)]
     state_legacy_id: Option<(u32, u64)>,
-    secret_paths: [PathBuf; 5],
+    secret_paths: Vec<PathBuf>,
     secret_keys: Vec<String>,
     secret_identities: Vec<FileIdentity>,
     hub: Option<Arc<cst_collect::CollectionHub>>,
@@ -174,15 +174,22 @@ impl PathGuard {
         self
     }
 
-    fn secret_paths(&self) -> [PathBuf; 5] {
+    fn secret_paths(&self) -> Vec<PathBuf> {
         let cfg = self.layout.config_dir();
-        [
+        let mut paths = vec![
             cfg.join("auth.json"),
             cfg.join("models.json"),
             cfg.join("mcp-auth.json"),
             cfg.join("web-search.json"),
             self.layout.telemetry_data_dir().join("identity.json"),
-        ]
+        ];
+        paths.extend(pi_ai::auth::vertex_adc_credential_paths(None));
+        if let Some(path) = crate::auth::stored_vertex_adc_path(self.layout.root()) {
+            paths.push(path);
+        }
+        paths.sort();
+        paths.dedup();
+        paths
     }
 
     /// Build a fresh per-operation baseline; never cached across tool calls.

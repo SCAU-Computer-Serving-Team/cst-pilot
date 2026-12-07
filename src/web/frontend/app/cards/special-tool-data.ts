@@ -18,6 +18,11 @@ export type CodemodeImageView = {
 	mimeType: string;
 	data: string;
 };
+export function unclaimedCodemodeImages(images: CodemodeImageView[], calls: CodemodeNestedCallView[]) {
+	const claimed = new Set(calls.flatMap((call) => call.imageIndices));
+	return images.flatMap((img, idx) => (claimed.has(idx) ? [] : [{ idx, img }]));
+}
+
 export type SpecialVolume = {
 	id: string;
 	drive: string;
@@ -395,7 +400,7 @@ export function mapSpecialTool(call: SpecialToolCall, result?: Message, live = f
 			summary = "执行失败";
 		} else if (calls.some((c) => c.status === "error" || c.status === "cancelled") || outputTruncated) {
 			status = "degraded";
-			summary = "部分失败";
+			summary = calls.some((c) => c.status === "error" || c.status === "cancelled") ? "部分失败" : "输出已截断";
 		} else {
 			status = "success";
 			summary = "已完成";

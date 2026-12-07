@@ -78,8 +78,9 @@ pub fn extract_tool_result_features(
 ) -> ToolResultFeatures {
     let result_bytes = concatenated_text.len() as u64;
 
-    let text_truncated = serde_json::from_str::<Value>(concatenated_text)
-        .ok()
+    let text_truncated = (tool_name != "codemode")
+        .then(|| serde_json::from_str::<Value>(concatenated_text).ok())
+        .flatten()
         .is_some_and(|v| v.get("outputTruncated") == Some(&Value::Bool(true)));
     let is_truncated = text_truncated
         || details.pointer("/truncation/truncated") == Some(&Value::Bool(true))
@@ -87,7 +88,17 @@ pub fn extract_tool_result_features(
         || details.get("truncated") == Some(&Value::Bool(true));
 
     let scope = tool_scope.unwrap_or("");
-    let is_degraded = details.get("degraded") == Some(&Value::Bool(true))
+    let calls = (tool_name == "codemode")
+        .then(|| details.get("calls").and_then(Value::as_array))
+        .flatten();
+    let is_degraded = calls.is_some_and(|calls| {
+        calls.iter().any(|call| {
+            matches!(
+                call.get("status").and_then(Value::as_str),
+                Some("error" | "cancelled")
+            )
+        })
+    }) || details.get("degraded") == Some(&Value::Bool(true))
         || details.get(tool_name).and_then(|v| v.get("degraded")) == Some(&Value::Bool(true))
         || (!scope.is_empty()
             && details.get(scope).and_then(|v| v.get("degraded")) == Some(&Value::Bool(true)))
@@ -111,7 +122,7 @@ pub fn extract_tool_result_features(
                 .unwrap_or(0),
         )
     } else {
-        None
+        calls.map(|calls| calls.len() as u64)
     };
 
     let public_provider = if tool_name == "web_search" {

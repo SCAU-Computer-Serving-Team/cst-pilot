@@ -26,6 +26,7 @@ import {
 	type SpecialStatus,
 	type SpecialToolCall,
 	type SpecialToolView,
+	unclaimedCodemodeImages,
 } from "./special-tool-data";
 
 export type CodemodeGroupEntry = {
@@ -230,6 +231,7 @@ function CmCollapse({ open, children }: { open: boolean; children: ReactNode }) 
 }
 
 function ExportCodemodeCard({ view, index, total }: { view: CodemodeView; index: number; total: number }) {
+	const unclaimedImages = unclaimedCodemodeImages(view.images, view.calls);
 	const elapsed = formatElapsed(view.elapsedMs);
 	const metaParts: string[] = [];
 	if (total > 1) metaParts.push(`脚本 ${index + 1} / ${total}`);
@@ -301,14 +303,14 @@ function ExportCodemodeCard({ view, index, total }: { view: CodemodeView; index:
 					})}
 				</ul>
 			)}
-			{view.calls.length === 0 && view.images.length > 0 && (
+			{unclaimedImages.length > 0 && (
 				<div className="cm-img-row">
-					{view.images.map((img, imgIdx) => (
+					{unclaimedImages.map(({ idx, img }) => (
 						<img
-							key={`${img.mimeType}-${img.data.slice(0, 24)}-${imgIdx}`}
+							key={idx}
 							className="cm-img-export"
 							src={`data:${img.mimeType};base64,${img.data}`}
-							alt={`脚本附图 ${imgIdx + 1}`}
+							alt={`脚本附图 ${idx + 1}`}
 						/>
 					))}
 				</div>
@@ -446,11 +448,7 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 	};
 
 	// 若某张返回图片未被任何子调用的 imageIndices 认领，留在卡片末尾兜底展示，避免丢图。
-	const claimedImages = new Set<number>();
-	for (const c of view.calls) {
-		for (const idx of c.imageIndices) claimedImages.add(idx);
-	}
-	const orphanImages = view.images.map((img, idx) => ({ idx, img })).filter(({ idx }) => !claimedImages.has(idx));
+	const orphanImages = unclaimedCodemodeImages(view.images, view.calls);
 
 	return (
 		<section

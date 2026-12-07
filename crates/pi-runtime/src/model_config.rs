@@ -1076,7 +1076,8 @@ pub fn compose_provider_with_model_config(
                                 && v.as_ref().is_some_and(|s| !s.trim().is_empty())
                         })
                     });
-                    if final_api_key.is_none() && !has_resolved_auth_header {
+                    let has_vertex_adc = pid == "google-vertex" && base_res.is_some();
+                    if final_api_key.is_none() && !has_resolved_auth_header && !has_vertex_adc {
                         return Ok(None);
                     }
                     if source.is_none() && has_resolved_auth_header {

@@ -22,6 +22,15 @@ test("REQUIRED_SKILL_NAMES 与 app/skills/*/SKILL.md 严格 1:1 匹配", () => {
     .map((d) => d.name)
     .sort();
   assert.deepEqual(dirSkills, codeSkills, "app/skills 目录与 REQUIRED_SKILL_NAMES 不一致");
+
+  for (const [rel, pattern] of [
+    ["crates/cst-desktop/src/workbench/composer.rs", /command:\s*"\/skill:([a-z0-9-]+)"/g],
+    ["crates/cst-tui/src/commands.rs", /command:\s*"\/skill:([a-z0-9-]+)"/g],
+    ["src/web/frontend/app/composer/composer.tsx", /"\/skill:([a-z0-9-]+)"\s*:/g],
+  ]) {
+    const clientSkills = [...readText(rel).matchAll(pattern)].map((m) => m[1]).sort();
+    assert.deepEqual(clientSkills, codeSkills, `${rel} 技能补全与 REQUIRED_SKILL_NAMES 不一致`);
+  }
 });
 
 test("OPEN_TOOL_NAMES 唯一无重且为 15 个受控开放工具", () => {

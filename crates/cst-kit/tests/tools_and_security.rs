@@ -142,6 +142,25 @@ fn every_credential_and_state_path_is_blocked_but_normal_documents_work() {
 }
 
 #[test]
+fn configured_vertex_adc_file_and_its_hard_links_are_protected() {
+    let fixture = Fixture::new();
+    let adc = fixture.path("host/adc.json");
+    fixture.write("host/adc.json", "synthetic credential fixture");
+    fixture.write(
+        "data/config/auth.json",
+        &serde_json::json!({
+            "google-vertex": { "type": "api_key", "env": { "GOOGLE_APPLICATION_CREDENTIALS": adc } }
+        })
+        .to_string(),
+    );
+    let alias = fixture.path("host/adc-alias.txt");
+    std::fs::hard_link(&adc, &alias).unwrap();
+    let guard = fixture.guard();
+    assert!(guard.open(&adc).is_err());
+    assert!(guard.open(&alias).is_err());
+}
+
+#[test]
 fn directory_pruning_distinguishes_state_from_ordinary_siblings() {
     let fixture = Fixture::new();
     fixture.write(".state/nested/item.txt", "fixture");

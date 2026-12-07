@@ -245,6 +245,8 @@ pub struct CodemodeSandboxOptions {
     pub memory_limit_bytes: Option<usize>,
     pub max_stack_size: Option<usize>,
     pub interrupt_budget: Option<u64>,
+    /// Optional per-script call budget, enforced before crossing from JS into the host.
+    pub max_calls_per_target: Option<usize>,
 }
 
 #[derive(Clone, Default)]
@@ -433,6 +435,7 @@ struct VmStartConfig {
     memory_limit_bytes: usize,
     max_stack_size: usize,
     interrupt_budget: Option<u64>,
+    max_calls_per_target: Option<usize>,
     deterministic: Option<(f64, u32)>,
 }
 
@@ -725,6 +728,7 @@ fn spawn_vm_worker(
                 config.tools_json.as_str(),
                 config.globals_json.as_str(),
                 config.store_json.as_str(),
+                config.max_calls_per_target,
             )) {
                 Ok(obj) => obj,
                 Err(e) => {
@@ -1033,6 +1037,7 @@ pub struct CodemodeSandbox {
     memory_limit_bytes: usize,
     max_stack_size: usize,
     interrupt_budget: Option<u64>,
+    max_calls_per_target: Option<usize>,
     lifetime: Arc<SandboxLifetime>,
 }
 
@@ -1078,6 +1083,7 @@ impl CodemodeSandbox {
                 .max_stack_size
                 .unwrap_or(DEFAULT_MAX_STACK_SIZE_BYTES),
             interrupt_budget: options.interrupt_budget,
+            max_calls_per_target: options.max_calls_per_target,
             lifetime: Arc::new(SandboxLifetime(CancellationToken::new())),
         })
     }
@@ -1228,6 +1234,7 @@ impl CodemodeSandbox {
             memory_limit_bytes: self.memory_limit_bytes,
             max_stack_size: self.max_stack_size,
             interrupt_budget: self.interrupt_budget,
+            max_calls_per_target: self.max_calls_per_target,
             deterministic: None,
         };
 
@@ -1541,6 +1548,7 @@ impl CodemodeSandbox {
             memory_limit_bytes: self.memory_limit_bytes,
             max_stack_size: self.max_stack_size,
             interrupt_budget: self.interrupt_budget,
+            max_calls_per_target: self.max_calls_per_target,
             deterministic: Some((options.started_at, options.seed)),
         };
 

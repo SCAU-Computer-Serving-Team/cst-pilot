@@ -1043,14 +1043,19 @@ impl WebAccess {
         }
     }
 
-    fn transport_for(&self, config: &WebSearchConfig) -> Arc<dyn HttpTransport> {
+    fn transport_for(&self, config: &WebSearchConfig) -> Result<Arc<dyn HttpTransport>, String> {
         if let Some(t) = &self.transport_override {
-            return t.clone();
+            return Ok(t.clone());
+        }
+        if cst_os::is_offline_env_enabled() {
+            return Err("离线模式下无法联网检索。".into());
         }
         let policy = NetworkPolicy {
             allow_tun: !config.ssrf.allow_ranges.is_empty(),
         };
-        Arc::new(SafeHttpClient::new(policy).with_collection_hub(self.hub.clone()))
+        Ok(Arc::new(
+            SafeHttpClient::new(policy).with_collection_hub(self.hub.clone()),
+        ))
     }
 
     async fn resolve_deepseek_key(&self, config: &WebSearchConfig) -> Option<String> {
@@ -1192,7 +1197,17 @@ impl WebAccess {
                 "message": err,
             });
         }
-        let transport = self.transport_for(&config);
+        let transport = match self.transport_for(&config) {
+            Ok(transport) => transport,
+            Err(msg) => {
+                return json!({
+                    "ok": false,
+                    "provider": provider.as_str(),
+                    "latencyMs": started.elapsed().as_millis() as u64,
+                    "message": msg,
+                });
+            }
+        };
         let opts = SearchRunOpts {
             mode: SearchMode::Fast,
             num_results: 1,
@@ -1288,7 +1303,7 @@ impl WebAccess {
             additional_queries: input.additional_queries,
             ori_question: input.ori_question,
         };
-        let transport = self.transport_for(&config);
+        let transport = self.transport_for(&config)?;
 
         let (used_provider, degraded_from, outcomes) = {
             let mut failed_reasons: Vec<String> = Vec::new();
@@ -1691,7 +1706,7 @@ impl WebAccess {
         let policy = NetworkPolicy {
             allow_tun: !config.ssrf.allow_ranges.is_empty(),
         };
-        let transport = self.transport_for(&config);
+        let transport = self.transport_for(&config)?;
 
         // Decide effective fetch route: Exa paid `/contents`, DeepSeek `/v1/tools/fetch`, or direct HTTP.
         let use_provider = match strategy {

@@ -388,10 +388,7 @@ impl Kit {
         extension.collect_bridge = collect_bridge;
         let update_command = updates.is_some();
         extension.updates = updates;
-        let mut active = extension.tool_names();
-        if !crate::codemode::is_enabled_in_settings(&settings) {
-            active.retain(|name| name != crate::codemode::CODEMODE_TOOL_NAME);
-        }
+        let active = extension.tool_names();
         let factory: ExtensionFactory =
             Arc::new(move || Ok(Box::new(extension.clone()) as Box<dyn Extension>));
         let static_res = self.load_static_resources(false)?;
@@ -413,6 +410,7 @@ impl Kit {
         options.data_policy = Some(Arc::new(CompositeDataPolicy {
             gate: self.activity_gate().clone(),
             update_command,
+            codemode_settings: config_dir.join("settings.json"),
             privacy: crate::bitlocker::credentials::PrivacyPolicy,
         }));
         options.cwd = Some(cwd);
@@ -1206,6 +1204,7 @@ impl Drop for HostedSession {
 struct CompositeDataPolicy {
     gate: Arc<ActivityGate>,
     update_command: bool,
+    codemode_settings: PathBuf,
     privacy: crate::bitlocker::credentials::PrivacyPolicy,
 }
 
@@ -1223,6 +1222,12 @@ impl SessionDataPolicy for CompositeDataPolicy {
             return Ok(None);
         }
         Ok(Some(Box::new(self.gate.enter()?)))
+    }
+
+    fn managed_tool_enabled(&self, name: &str) -> Option<bool> {
+        (name == crate::codemode::CODEMODE_TOOL_NAME).then(|| {
+            SettingsManager::read_codemode_enabled(&self.codemode_settings).unwrap_or(false)
+        })
     }
 
     fn persisted_input(&self, text: &str) -> Result<String, String> {

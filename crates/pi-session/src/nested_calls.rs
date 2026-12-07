@@ -146,6 +146,8 @@ impl NestedCallRecorder {
 pub struct NestedToolCallOptions {
     pub cancel_token: Option<CancellationToken>,
     pub on_update: Option<AgentToolUpdateCallback>,
+    /// The caller supplies its own bounded progress and trace instead of raw nested data.
+    pub omit_from_trace: bool,
 }
 
 pub trait NestedToolCallHost: Send + Sync {
@@ -227,19 +229,24 @@ impl NestedToolCallRunner {
             arguments_error: None,
         };
 
-        let record_idx = {
+        let emit_trace = !options.omit_from_trace;
+        let record_idx = if emit_trace {
             let mut rec = recorder.lock().expect("recorder lock poisoned");
             rec.start(&tool_call)
+        } else {
+            None
         };
 
-        self.host
-            .emit_event(AgentEvent::ToolExecutionStart {
-                tool_call_id: nested_id.clone(),
-                tool_name: name.to_owned(),
-                args: JsonValue::Object(arg_map.clone()),
-                parent_tool_call_id: Some(caller_id.to_owned()),
-            })
-            .await;
+        if emit_trace {
+            self.host
+                .emit_event(AgentEvent::ToolExecutionStart {
+                    tool_call_id: nested_id.clone(),
+                    tool_name: name.to_owned(),
+                    args: JsonValue::Object(arg_map.clone()),
+                    parent_tool_call_id: Some(caller_id.to_owned()),
+                })
+                .await;
+        }
 
         let tool_is_sequential = self
             .host
@@ -282,6 +289,12 @@ impl NestedToolCallRunner {
         let user_on_update = options.on_update.clone();
 
         let update_sink: ToolUpdateSink = Arc::new(move |partial_result| {
+            if !emit_trace {
+                if let Some(cb) = &user_on_update {
+                    cb(partial_result);
+                }
+                return Box::pin(async {});
+            }
             if let Some(cb) = &user_on_update {
                 cb(partial_result.clone());
             }
@@ -322,26 +335,30 @@ impl NestedToolCallRunner {
 
         {
             let mut rec = recorder.lock().expect("recorder lock poisoned");
-            rec.finish(
-                record_idx,
-                outcome.is_error,
-                &text_of_result(&outcome.result),
-            );
+            if record_idx.is_some() {
+                rec.finish(
+                    record_idx,
+                    outcome.is_error,
+                    &text_of_result(&outcome.result),
+                );
+            }
             if let Some(u) = &outcome.result.usage {
                 rec.add_usage(u);
             }
         }
 
-        self.host
-            .emit_event(AgentEvent::ToolExecutionEnd {
-                tool_call_id: nested_id,
-                tool_name: name.to_owned(),
-                result: outcome.result.clone(),
-                is_error: outcome.is_error,
-                duration_ms: outcome.duration_ms,
-                parent_tool_call_id: Some(caller_id.to_owned()),
-            })
-            .await;
+        if emit_trace {
+            self.host
+                .emit_event(AgentEvent::ToolExecutionEnd {
+                    tool_call_id: nested_id,
+                    tool_name: name.to_owned(),
+                    result: outcome.result.clone(),
+                    is_error: outcome.is_error,
+                    duration_ms: outcome.duration_ms,
+                    parent_tool_call_id: Some(caller_id.to_owned()),
+                })
+                .await;
+        }
 
         outcome
     }

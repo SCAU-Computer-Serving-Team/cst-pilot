@@ -1595,6 +1595,25 @@ async fn codemode_settings_roundtrip_persists_and_rejects_invalid_payloads() {
     let server = RunningServer::start(host, cfg).await.unwrap();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
+    let slot = server
+        .state
+        .pool
+        .create_with_key("codemode-settings-session", None, None)
+        .await
+        .unwrap();
+    let active = || {
+        slot.session()
+            .get_active_tool_names()
+            .iter()
+            .any(|name| name == "codemode")
+    };
+    let branch_entries = || {
+        slot.session()
+            .with_session_manager(|sm| sm.get_branch(None).len())
+    };
+    let original_entries = branch_entries();
+    assert!(active());
+
     // 1. Default enabled is true.
     let initial: Value = client
         .get(format!("{}/api/settings/codemode", server.base_url()))
@@ -1638,6 +1657,8 @@ async fn codemode_settings_roundtrip_persists_and_rejects_invalid_payloads() {
         .await
         .unwrap();
     assert_eq!(disabled, json!({ "enabled": false }));
+    assert!(!active());
+    assert_eq!(branch_entries(), original_entries);
 
     let persisted: Value = serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
     assert_eq!(persisted["codemode"]["enabled"], json!(false));
@@ -1672,6 +1693,9 @@ async fn codemode_settings_roundtrip_persists_and_rejects_invalid_payloads() {
         .await
         .unwrap();
     assert_eq!(reenabled, json!({ "enabled": true }));
+    assert!(active());
+    assert_eq!(branch_entries(), original_entries);
 
+    drop(slot);
     server.shutdown().await;
 }

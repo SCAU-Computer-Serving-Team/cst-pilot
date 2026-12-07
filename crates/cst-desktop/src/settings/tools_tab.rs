@@ -231,26 +231,29 @@ impl ToolsTabView {
     }
 
     pub fn reload_settings(&mut self, cx: &mut Context<Self>) {
-        if self.loading {
+        if self.loading || self.saving {
             return;
         }
         self.loading = true;
+        self.observed_ws_rev = self.client.snapshot().web_search_revision;
         self.load_error = None;
         let client = self.client.clone();
         cx.spawn(async move |weak, cx| {
-            let ws_res = client.get_web_search_settings().await;
-            let cm_res = client.get_codemode_settings().await;
+            let (ws_res, cm_res) = tokio::join!(
+                client.get_web_search_settings(),
+                client.get_codemode_settings()
+            );
             let _ = weak.update(cx, |this, cx| {
                 this.loading = false;
-                if let Ok(cm) = cm_res {
-                    this.codemode_enabled = cm.enabled;
-                }
-                match ws_res {
-                    Ok(dto) => {
+                match (ws_res, cm_res) {
+                    (Ok(dto), Ok(cm)) => {
                         this.settings = normalize_dto(dto);
+                        this.codemode_enabled = cm.enabled;
                         this.loaded = true;
                     }
-                    Err(error) => this.load_error = Some(error.to_string().into()),
+                    (Err(error), _) | (_, Err(error)) => {
+                        this.load_error = Some(error.to_string().into())
+                    }
                 }
                 cx.notify();
             });
@@ -475,7 +478,11 @@ impl ToolsTabView {
     }
 
     fn toggle_codemode_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.saving || self.codemode_enabled == enabled {
+        if self.saving
+            || self.loading
+            || self.load_error.is_some()
+            || self.codemode_enabled == enabled
+        {
             return;
         }
         let prev = self.codemode_enabled;
@@ -2769,7 +2776,6 @@ impl Render for ToolsTabView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let latest = self.client.snapshot().web_search_revision;
         let settings_changed = latest != self.observed_ws_rev;
-        self.observed_ws_rev = latest;
         if (!self.loaded && self.load_error.is_none())
             || (settings_changed && self.subpage.is_none())
         {

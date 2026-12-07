@@ -5,9 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use pi_agent::{AgentToolResult, ToolReplayPolicy};
+use pi_agent::{AgentToolResult, ToolExecutionMode, ToolReplayPolicy};
 use pi_ai::{JsonValue, TextContent, UserContentBlock};
-use pi_runtime::SettingsManager;
 use pi_runtime::codemode::{
     CodemodeExecuteOptions, CodemodeSandbox, CodemodeSandboxOptions, CodemodeStoreWrites,
     DEFAULT_MAX_STACK_SIZE_BYTES, DEFAULT_MEMORY_LIMIT_BYTES, parse_codemode_source,
@@ -15,7 +14,7 @@ use pi_runtime::codemode::{
 };
 use pi_session::{SessionEntry, ToolDefinition, ToolExposure, ToolLoadout, ToolLoadoutChanges};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::Semaphore;
 
 use crate::codemode::bridge::{NestedCallTracker, build_discovery_globals, build_sandbox_tools};
@@ -109,14 +108,6 @@ pub struct CodemodeDetails {
     pub error_summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub elapsed_ms: Option<u64>,
-}
-
-pub fn is_enabled_in_settings(settings: &SettingsManager) -> bool {
-    let raw = settings.get_raw_effective();
-    let Some(Value::Object(obj)) = raw.get("codemode") else {
-        return true;
-    };
-    obj.get("enabled").and_then(Value::as_bool).unwrap_or(true)
 }
 
 fn global_worker_semaphore() -> &'static Arc<Semaphore> {
@@ -221,7 +212,7 @@ pub fn definition(gate: Arc<ActivityGate>) -> ToolDefinition {
 
     let prepare_loadout = Arc::new(prepare_codemode_loadout);
 
-    ToolDefinition::new(
+    let mut definition = ToolDefinition::new(
         CODEMODE_TOOL_NAME,
         CODEMODE_TOOL_NAME,
         CODEMODE_DESCRIPTION,
@@ -363,6 +354,7 @@ pub fn definition(gate: Arc<ActivityGate>) -> ToolDefinition {
                     memory_limit_bytes: Some(DEFAULT_MEMORY_LIMIT_BYTES),
                     max_stack_size: Some(DEFAULT_MAX_STACK_SIZE_BYTES),
                     interrupt_budget: Some(DEFAULT_INTERRUPT_BUDGET),
+                    max_calls_per_target: Some(MAX_NESTED_CALLS),
                 }) {
                     Ok(sb) => sb,
                     Err(e) => {
@@ -451,7 +443,7 @@ pub fn definition(gate: Arc<ActivityGate>) -> ToolDefinition {
                     if let Ok(val) = serde_json::to_value(&scrubbed)
                         && let Err(e) = ctx.runtime().append_entry(CODEMODE_STORE_ENTRY_TYPE, Some(val))
                     {
-                        let calls = tracker.finalize_calls(&formatted.image_hashes);
+                        let calls = tracker.finalize_calls(&[]);
                         return Ok(structured_error_result(
                             title,
                             line_count,
@@ -497,5 +489,8 @@ pub fn definition(gate: Arc<ActivityGate>) -> ToolDefinition {
     ])
     .with_exposure(ToolExposure::ModelOnly)
     .with_replay_policy(ToolReplayPolicy::Safe)
-    .with_prepare_loadout(prepare_loadout)
+    .with_prepare_loadout(prepare_loadout);
+    // Calls in the same assistant message share branch state; nested calls still run concurrently.
+    definition.execution_mode = Some(ToolExecutionMode::Sequential);
+    definition
 }

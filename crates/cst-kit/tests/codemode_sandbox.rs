@@ -302,6 +302,10 @@ return "shot-ready";"#;
         .collect();
     assert_eq!(images.len(), 1);
     assert_eq!(images[0].mime_type, "image/png");
+    assert!(
+        tr.nested_calls.is_none(),
+        "the generic trace must not duplicate unredacted nested arguments"
+    );
 
     let details_val = tr.details.clone().unwrap();
     let details_str = serde_json::to_string(&details_val).unwrap();
@@ -461,29 +465,23 @@ async fn store_persists_redacted_values_only_on_success_and_respects_settings_to
 
     faux.set_responses([
         faux_assistant_message(
-            vec![faux_tool_call(
-                "codemode",
-                json!({"code": write_code}).as_object().unwrap().clone(),
-                Some("cm-store-1".into()),
-            )],
-            Some(StopReason::ToolUse),
-        )
-        .into(),
-        faux_assistant_message(
-            vec![faux_tool_call(
-                "codemode",
-                json!({"code": fail_code}).as_object().unwrap().clone(),
-                Some("cm-store-2".into()),
-            )],
-            Some(StopReason::ToolUse),
-        )
-        .into(),
-        faux_assistant_message(
-            vec![faux_tool_call(
-                "codemode",
-                json!({"code": read_code}).as_object().unwrap().clone(),
-                Some("cm-store-3".into()),
-            )],
+            vec![
+                faux_tool_call(
+                    "codemode",
+                    json!({"code": write_code}).as_object().unwrap().clone(),
+                    Some("cm-store-1".into()),
+                ),
+                faux_tool_call(
+                    "codemode",
+                    json!({"code": fail_code}).as_object().unwrap().clone(),
+                    Some("cm-store-2".into()),
+                ),
+                faux_tool_call(
+                    "codemode",
+                    json!({"code": read_code}).as_object().unwrap().clone(),
+                    Some("cm-store-3".into()),
+                ),
+            ],
             Some(StopReason::ToolUse),
         )
         .into(),

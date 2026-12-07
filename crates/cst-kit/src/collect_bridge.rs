@@ -868,11 +868,20 @@ impl SessionCollectBridge {
         }
 
         let err_detail = if is_error {
-            let raw_msg = details
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| concatenated_text.clone());
+            let raw_msg = if tool_name == crate::codemode::CODEMODE_TOOL_NAME {
+                match details.get("errorKind").and_then(Value::as_str) {
+                    Some("timeout") => "脚本执行超时。",
+                    Some("aborted") => "脚本执行已取消。",
+                    _ => "脚本执行失败。",
+                }
+                .to_owned()
+            } else {
+                details
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| concatenated_text.clone())
+            };
             let msg = redact_hard_credentials(&raw_msg);
             let is_validation_err = (msg.contains("参数")
                 && (msg.contains("无效") || msg.contains("缺少") || msg.contains("格式")))

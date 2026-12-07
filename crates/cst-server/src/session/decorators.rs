@@ -526,6 +526,7 @@ impl MessageDecorators {
                     .map(|m| {
                         let mut val = serde_json::to_value(m).unwrap_or(Value::Null);
                         self.decorate_message_value(&mut val, false);
+                        strip_inline_codemode_images(&mut val);
                         val
                     })
                     .collect();
@@ -544,12 +545,25 @@ impl MessageDecorators {
         let mut value = serde_json::to_value(event).unwrap_or(Value::Null);
         if let Some(msg) = value.get_mut("message") {
             self.decorate_message_value(msg, false);
+            strip_inline_codemode_images(msg);
         }
         if let Some(msg) = value
             .get_mut("entry")
             .and_then(|entry| entry.get_mut("message"))
         {
             self.decorate_message_value(msg, false);
+            strip_inline_codemode_images(msg);
+        }
+        if let Some(results) = value.get_mut("toolResults").and_then(Value::as_array_mut) {
+            for result in results {
+                strip_inline_codemode_images(result);
+            }
+        }
+        if value.get("toolName").and_then(Value::as_str)
+            == Some(cst_kit::codemode::CODEMODE_TOOL_NAME)
+            && let Some(result) = value.get_mut("result")
+        {
+            omit_image_blocks(result);
         }
         value
     }
@@ -625,9 +639,45 @@ impl MessageDecorators {
     }
 }
 
+// Clients reload the full snapshot on tool completion. Keep inline images there so a
+// valid result larger than the SSE queue limit cannot disconnect every subscriber.
+fn strip_inline_codemode_images(message: &mut Value) {
+    // `turn_end.toolResults` carries untagged ToolResultMessage values.
+    if message.get("toolName").and_then(Value::as_str)
+        == Some(cst_kit::codemode::CODEMODE_TOOL_NAME)
+    {
+        omit_image_blocks(message);
+    }
+}
+
+fn omit_image_blocks(result: &mut Value) {
+    if let Some(obj) = result.as_object_mut()
+        && let Some(blocks) = obj.get_mut("content").and_then(Value::as_array_mut)
+    {
+        let before = blocks.len();
+        blocks.retain(|block| block.get("type").and_then(Value::as_str) != Some("image"));
+        if blocks.len() != before {
+            obj.insert("contentPending".to_owned(), Value::Bool(true));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codemode_images_are_fetched_from_snapshots_instead_of_sse() {
+        let mut message = json!({
+            "role": "toolResult",
+            "toolName": "codemode",
+            "content": [{"type": "text", "text": "summary"}, {"type": "image", "data": "..."}],
+        });
+        strip_inline_codemode_images(&mut message);
+        assert_eq!(message["contentPending"], true);
+        assert_eq!(message["content"].as_array().unwrap().len(), 1);
+        assert_eq!(message["content"][0]["text"], "summary");
+    }
 
     #[test]
     fn tool_execution_record_skips_ephemeral_partial_details_on_serialize() {

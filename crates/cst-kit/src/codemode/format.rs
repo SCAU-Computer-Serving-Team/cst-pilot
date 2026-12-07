@@ -34,6 +34,8 @@ pub fn redact_json_value(value: &Value) -> Value {
             for (k, v) in map {
                 if k.eq_ignore_ascii_case("recoveryPassword") {
                     out.insert(k.clone(), Value::String(HIDDEN.to_owned()));
+                } else if cst_collect::is_sensitive_object_key(k) {
+                    out.insert(k.clone(), Value::String("[REDACTED]".to_owned()));
                 } else {
                     out.insert(redact_text(k), redact_json_value(v));
                 }
@@ -150,7 +152,11 @@ pub fn format_args_preview(args: &Value) -> String {
 }
 
 pub fn format_nested_detail(raw: &str) -> String {
-    let safe = redact_text(raw.trim());
+    let raw = raw.trim();
+    let safe = match serde_json::from_str::<Value>(raw) {
+        Ok(value @ (Value::Object(_) | Value::Array(_))) => redact_json_value(&value).to_string(),
+        _ => redact_text(raw),
+    };
     clip_utf8_bytes(&safe, MAX_NESTED_DETAIL_BYTES)
 }
 

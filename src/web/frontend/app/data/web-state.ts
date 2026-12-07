@@ -12,7 +12,7 @@ import {
 } from "./event-stream";
 import { OptimisticSessionDeletion } from "./optimistic-session-deletion";
 import { recentSessionIds, SessionDetailCache, StaleSessionDetailError } from "./session-cache";
-import { commitMessage, containsAssistant } from "./session-stream";
+import { applyCodemodeProgress, commitMessage, containsAssistant } from "./session-stream";
 import { StreamHealth } from "./stream-health";
 import { StreamPacer } from "./stream-player";
 import { scalarSpansToUtf16 } from "./text-spans";
@@ -454,46 +454,22 @@ export function useSessionDetail(id: string | undefined) {
 					if (change.type === "ui_requests")
 						setDetail((state) => (state ? { ...state, ui: change.questions } : state));
 					if (
-						change.type === "tool_execution_update" &&
+						(change.type === "tool_execution_start" || change.type === "tool_execution_update") &&
 						!change.parentToolCallId &&
-						typeof change.toolCallId === "string" &&
-						change.partialResult?.details !== undefined
+						change.toolName === "codemode" &&
+						typeof change.toolCallId === "string"
 					) {
-						const tcId = change.toolCallId;
-						const nextPartial = change.partialResult.details;
-						const patchContent = (msg: Message): Message => {
-							if (msg.role !== "assistant" || !Array.isArray(msg.content)) return msg;
-							let changed = false;
-							const nextContent = msg.content.map((part) => {
-								if (part.type !== "toolCall" || part.id !== tcId) return part;
-								changed = true;
-								return {
-									...part,
-									execution: {
-										startedAt: part.execution?.startedAt ?? Date.now(),
-										...part.execution,
-										partialDetails: nextPartial,
-									},
-								};
-							});
-							return changed ? { ...msg, content: nextContent } : msg;
-						};
+						++requestSequence.current;
+						const startedAt = typeof change.startedAt === "number" ? change.startedAt : Date.now();
 						setDetail((state) => {
 							if (!state) return state;
-							let touched = false;
-							const entries = state.entries.map((entry) => {
-								const patched = patchContent(entry.message);
-								if (patched === entry.message) return entry;
-								touched = true;
-								return { ...entry, message: patched };
-							});
-							if (!touched) return state;
-							const next = {
-								...state,
-								entries,
-								messages: state.messages.map(patchContent),
-							};
-							sessionDetails.put(next);
+							const next = applyCodemodeProgress(
+								state,
+								change.toolCallId,
+								startedAt,
+								change.partialResult?.details,
+							);
+							if (next !== state) sessionDetails.put(next);
 							return next;
 						});
 					}

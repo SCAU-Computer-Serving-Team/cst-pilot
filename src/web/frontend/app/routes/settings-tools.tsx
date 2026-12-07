@@ -729,10 +729,16 @@ export default function ToolsSettings() {
 							label="启用只读脚本沙箱"
 							value={(codemodeState.data?.enabled ?? true) ? "on" : "off"}
 							items={ON_OFF_ITEMS}
-							busy={busy}
+							busy={busy || codemodeState.loading}
+							disabled={!codemodeState.data}
 							onChange={(val) => void patchCodemode(val === "on")}
 						/>
 					</div>
+					{codemodeState.error && (
+						<p className="settings-load-error" role="alert">
+							{codemodeState.error}
+						</p>
+					)}
 				</div>
 			</section>
 		</div>

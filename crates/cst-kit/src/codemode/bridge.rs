@@ -23,6 +23,9 @@ use crate::codemode::{
     MAX_CUMULATIVE_READ_BYTES, MAX_NESTED_CALLS, scope_nested_call,
 };
 
+const READ_BUDGET_ERROR: &str =
+    "单次脚本累计 tools.read 读取量超过 16 MiB 上限，请改用 tools.ffgrep 过滤或分段读取。";
+
 pub fn is_allowed_nested_tool(name: &str) -> bool {
     ALLOWED_NESTED_TOOLS.contains(&name)
 }
@@ -37,6 +40,7 @@ pub struct NestedCallTracker {
     title: String,
     line_count: usize,
     inner: Mutex<TrackerInner>,
+    progress_finalized: Mutex<bool>,
     on_update: Option<AgentToolUpdateCallback>,
     total_calls: AtomicUsize,
     cumulative_read_bytes: AtomicUsize,
@@ -53,6 +57,7 @@ impl NestedCallTracker {
             title,
             line_count,
             inner: Mutex::new(TrackerInner::default()),
+            progress_finalized: Mutex::new(false),
             on_update,
             total_calls: AtomicUsize::new(0),
             cumulative_read_bytes: AtomicUsize::new(0),
@@ -64,6 +69,15 @@ impl NestedCallTracker {
         let Some(sink) = &self.on_update else {
             return;
         };
+        // Hold the publication lock through the callback so concurrent completions cannot
+        // deliver an older snapshot after a newer one, or deliver progress after finalization.
+        let finalized = self
+            .progress_finalized
+            .lock()
+            .expect("nested progress lock");
+        if *finalized {
+            return;
+        }
         let calls = self.snapshot_calls();
         let details = CodemodeDetails {
             title: self.title.clone(),
@@ -144,10 +158,7 @@ impl NestedCallTracker {
             .fetch_add(bytes, Ordering::SeqCst)
             .saturating_add(bytes);
         if next > MAX_CUMULATIVE_READ_BYTES {
-            return Err(
-                "单次脚本累计 tools.read 读取量超过 16 MiB 上限，请改用 tools.ffgrep 过滤或分段读取。"
-                    .to_owned(),
-            );
+            return Err(READ_BUDGET_ERROR.to_owned());
         }
         Ok(())
     }
@@ -156,6 +167,11 @@ impl NestedCallTracker {
         &self,
         returned_image_hashes: &[(usize, [u8; 32])],
     ) -> Vec<CodemodeNestedCallRecord> {
+        let mut finalized = self
+            .progress_finalized
+            .lock()
+            .expect("nested progress lock");
+        *finalized = true;
         let mut guard = self.inner.lock().expect("nested tracker lock");
         for rec in &mut guard.calls {
             if rec.status == "running" {
@@ -281,6 +297,19 @@ pub fn build_sandbox_tools(
 
                 let record_idx =
                     tracker_inner.record_start(call_seq, &name_inner, &normalized_args);
+                if name_inner == "read"
+                    && tracker_inner.cumulative_read_bytes.load(Ordering::SeqCst)
+                        >= MAX_CUMULATIVE_READ_BYTES
+                {
+                    tracker_inner.record_finish(
+                        record_idx,
+                        "error",
+                        0,
+                        Some(READ_BUDGET_ERROR.to_owned()),
+                        None,
+                    );
+                    return Err(READ_BUDGET_ERROR.to_owned());
+                }
                 let started = Instant::now();
 
                 let outcome = scope_nested_call(ctx_inner.execute_tool(
@@ -289,6 +318,7 @@ pub fn build_sandbox_tools(
                     NestedToolCallOptions {
                         cancel_token: Some(call_cancel.clone()),
                         on_update: None,
+                        omit_from_trace: true,
                     },
                 ))
                 .await;
@@ -383,7 +413,8 @@ pub fn build_sandbox_tools(
                     if let Some(Value::String(c)) = summary_obj.get("content")
                         && c.len() > 1024
                     {
-                        let preview = crate::codemode::format::clip_utf8_bytes(c, 1024);
+                        let safe = redact_text(c);
+                        let preview = crate::codemode::format::clip_utf8_bytes(&safe, 1024);
                         summary_obj.insert("content".to_owned(), Value::String(preview));
                     }
                     serde_json::to_string(&Value::Object(summary_obj)).unwrap_or(raw_text)

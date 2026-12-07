@@ -22,7 +22,7 @@ description: 首选只读 QuickJS 脚本沙箱（codemode）。凡需并发调�
 | 类别 | 允许 | 禁止或不存在 |
 |---|---|---|
 | 语言特性 | ES2023 异步函数体、顶层 `await` 与 `return`、`JSON`、`RegExp`、`Map`、`Set`、`Math`、`Date`、`Promise` | `import`、`export`、Markdown 代码围栏、修改任何内置原型（已 `lockdown` 冻结） |
-| 宿主全局函数 | `text()`、`image()`、`console.{log,info,warn,error,debug}`、`store()`、`load()`、`exit()`、`ALL_TOOLS`、`await searchTools(q)`、`await describeTool(name)` | `setTimeout`、`setInterval`、`fetch`、`fs`、`Buffer`、`process`、`WeakRef`、`FinalizationRegistry` |
+| 宿主全局函数 | `text()`、`image()`、`console.{log,info,warn,error,debug}`、`store()`、`load()`、`exit()`、`ALL_TOOLS`、`await searchTools(q)`、`await describeTool(name)` | `setTimeout`、`setInterval`、`fetch`、`fs`、`Buffer`、`process` |
 | 子工具 `tools.*` | `read`、`ls`、`fffind`、`ffgrep`、`disk`、`sys`、`startup`、`eventlog`、`driver`、`web_search`、`web_fetch`、`get_search_content` | `runbook`、`bitlocker`、`codemode`（禁止递归调用） |
 
 ## 常见注意事项
@@ -30,7 +30,7 @@ description: 首选只读 QuickJS 脚本沙箱（codemode）。凡需并发调�
 1. **首行配置写法**：`// @options: { ... }` 须放在源码第 1 行并保留冒号；只支持 `timeout_ms`（`1000–120000`，默认 `30000`）和 `max_output_tokens`（`0–12000`，默认 `6000`）。写成 `timeoutMs`、`maxTokens` 或移至第 2 行都会报错。
 2. **返回解包与字段核验**：`await tools.<name>(args)` 会自动把 JSON 文本解包为 JS 对象，非 JSON 文本原样返回字符串。拿不准字段层级时，先调 `await describeTool(name)` 或读对应技能，再在脚本内检查 `Object.keys(...)` 和数组类型，避免把对象当数组下标读取。
 3. **异常隔离**：子工具出错会 reject Promise；`Promise.all` 遇到单个失败会中断整段脚本，多源采集优先用 `Promise.allSettled` 分别提取成功项与失败原因。
-4. **时钟与挂起检测**：`Date.now()` 与 `performance.now()` 是确定性虚拟时钟，只在子工具回调结算时推进，不要用来做忙等计时；`await` 永不结算的 Promise 会触发 stalled 报错。
+4. **时钟与挂起检测**：`Date.now()` 读取当前时间。沙箱没有定时器，不要用循环等待；没有待处理的子调用时，等待无法结算的 Promise 会报错。
 5. **输出预算与裁剪**：正式结果用 `return` 或 `text()` 输出；`console.*` 会包裹进 `<console_output>` 并占用输出预算，只留必要调试行。模型可见文本受 `max_output_tokens` 与 `50 KiB` 双重约束，超出后头尾裁剪并标 `outputTruncated: true`。
 6. **图片透传**：`const img = await tools.read({ path })` 返回 `{ type: "image", data, mimeType, path, bytes, ... }`，直接传给 `image(img)` 即可。`image()` 只接受该图片对象或 Base64 Data URI（PNG/JPEG/GIF/WebP），不支持 `http`/`https` 远端地址。
 7. **跨脚本持久化（`store` / `load`）**：只存放小体积 JSON 摘要或 ID，调用 `store(key, undefined)` 删键。数据按会话分支隔离，在脚本成功退出（含调用 `exit()`）时脱敏落盘；脚本抛错或超时时本次写入自动丢弃。
@@ -40,7 +40,7 @@ description: 首选只读 QuickJS 脚本沙箱（codemode）。凡需并发调�
 | 项目 | 上限 | 超限行为 |
 |---|---|---|
 | 全局并发脚本槽位 | `2` 个（排队上限 `30s`） | 返回 `timeout` 错误 |
-| 单脚本子工具调用 | 总计 `64` 次，同时在途 `8` 路 | 超过 `64` 次拒绝新调用，超出 `8` 路自动排队 |
+| 单脚本子工具调用 | 最多 `64` 次，同时运行 `8` 路；工具查询另计，最多 `64` 次 | 调用次数超限时拒绝新调用，并发超限时排队 |
 | `tools.read` 文本读取 | 单文件放宽至 `2 MiB / 20,000 行`；单脚本累计 `16 MiB` | 超出累计上限拒绝后续读取 |
 | QuickJS 引擎预算 | 内存 `256 MiB`、栈 `512 KiB`、单步中断 `200,000` 次 | 中止执行并报错 |
 | 图片与状态预算 | 图片 `<= 8` 张且累计 Base64 `<= 12 MiB`；`store` 单值 `<= 256 KiB` 字符、总计 `<= 1 MiB` 字符 | 抛错并拒绝落盘 |

@@ -969,22 +969,32 @@ impl SettingsManager {
             .map(ToOwned::to_owned)
     }
 
-    pub fn get_codemode_enabled(&self) -> bool {
-        let Some(Value::Object(obj)) = self.get_value("codemode") else {
-            return true;
+    fn codemode_enabled(value: Option<&Value>) -> bool {
+        value
+            .and_then(|v| v.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(true)
+    }
+
+    /// Reads just the atomically written global settings, without loading project settings.
+    pub fn read_codemode_enabled(path: &Path) -> Result<bool, String> {
+        let raw = match std::fs::read_to_string(path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(err) => return Err(err.to_string()),
         };
-        obj.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+        let settings = Self::parse_settings_text(Some(&raw))?;
+        Ok(Self::codemode_enabled(settings.get("codemode")))
     }
 
     pub fn set_codemode_enabled(&self, enabled: bool, scope: SettingsScope) -> Result<(), String> {
-        let mut cm = match self.get_value("codemode") {
-            Some(Value::Object(obj)) => obj,
-            _ => Map::new(),
-        };
-        cm.insert("enabled".to_owned(), Value::Bool(enabled));
-        let mut patch = Map::new();
-        patch.insert("codemode".to_owned(), Value::Object(cm));
-        self.patch_scope(scope, patch)
+        self.patch_scope(
+            scope,
+            Map::from_iter([(
+                "codemode".to_owned(),
+                serde_json::json!({"enabled": enabled}),
+            )]),
+        )
     }
 
     pub fn get_block_images(&self) -> bool {

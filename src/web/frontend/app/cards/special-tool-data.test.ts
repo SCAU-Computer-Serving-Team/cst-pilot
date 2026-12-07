@@ -2,7 +2,24 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Message } from "../data/types.ts";
 import { tokenizeJsLines } from "./codemode-highlight.ts";
-import { mapSpecialTool, type SpecialToolCall, specialToolKind } from "./special-tool-data.ts";
+import { mapSpecialTool, type SpecialToolCall, specialToolKind, unclaimedCodemodeImages } from "./special-tool-data.ts";
+
+test("有嵌套调用时仍保留未关联的脚本附图", () => {
+	const images = [
+		{ mimeType: "image/png", data: "first" },
+		{ mimeType: "image/png", data: "second" },
+	];
+	const call = {
+		id: "read",
+		name: "read",
+		argsPreview: "",
+		status: "ok" as const,
+		durationMs: 1,
+		detail: "",
+		imageIndices: [0],
+	};
+	assert.deepEqual(unclaimedCodemodeImages(images, [call]), [{ idx: 1, img: images[1] }]);
+});
 
 test("BitLocker 实时复查失败顶层 operation.status === unknown 映射为结果未确认并展示原因", () => {
 	const call = {

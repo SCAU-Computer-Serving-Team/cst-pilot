@@ -133,7 +133,7 @@ async fn kit_session_registers_env_hook_with_model_and_web_search_toggle() {
     let snaps_t2 = session.with_session_manager(|sm| env_snapshot_entries(&sm.get_branch(None)));
     assert_eq!(snaps_t2.len(), 1);
 
-    // Turn 3: user toggles off web search in web-search.json -> Hook injects diff.
+    // Turn 3: the setting changes, but offline mode already disables web access.
     fs::create_dir_all(kit.config_dir()).unwrap();
     fs::write(
         kit.config_dir().join("web-search.json"),
@@ -142,7 +142,8 @@ async fn kit_session_registers_env_hook_with_model_and_web_search_toggle() {
     .unwrap();
     session.prompt("继续排查", None).await.unwrap();
     let snaps_t3 = session.with_session_manager(|sm| env_snapshot_entries(&sm.get_branch(None)));
-    assert_eq!(snaps_t3.len(), 2);
+    let offline = cst_os::is_offline_env_enabled();
+    assert_eq!(snaps_t3.len(), if offline { 1 } else { 2 });
 
     let seen = seen_prompts.lock().unwrap();
     assert_eq!(seen.len(), 3);
@@ -152,12 +153,22 @@ async fn kit_session_registers_env_hook_with_model_and_web_search_toggle() {
         seen[0].1.iter().any(|t| t.starts_with("[运行环境快照]")
             && t.contains(&format!("当前模型：{expected_model}")))
     );
-    assert!(
-        seen[2]
-            .1
-            .iter()
-            .any(|t| t.starts_with("[运行环境已变更]") && t.contains("联网检索：已开启 -> 已关闭"))
-    );
+    if offline {
+        assert!(
+            seen[0]
+                .1
+                .iter()
+                .any(|t| t.starts_with("[运行环境快照]") && t.contains("联网检索：已关闭"))
+        );
+    } else {
+        assert!(
+            seen[2]
+                .1
+                .iter()
+                .any(|t| t.starts_with("[运行环境已变更]")
+                    && t.contains("联网检索：已开启 -> 已关闭"))
+        );
+    }
 }
 
 #[tokio::test]
@@ -212,6 +223,10 @@ async fn env_hook_reinjects_on_change_and_branch_revert_without_mutating_system_
 
     let session = create_agent_session(CreateAgentSessionOptions {
         cwd: Some(fixture.0.clone()),
+        agent_dir: Some(fixture.0.join("agent")),
+        sessions_dir: Some(fixture.0.join("sessions")),
+        project_trusted: Some(false),
+        settings_manager: Some(pi_runtime::SettingsManager::in_memory()),
         model_runtime: Some(runtime),
         model: Some(faux.model.clone()),
         session_manager: Some(
@@ -300,9 +315,14 @@ async fn env_hook_reinjects_on_change_and_branch_revert_without_mutating_system_
             .count(),
         1
     );
+    let previous_mode = if cfg!(windows) {
+        "常规 Windows"
+    } else {
+        "常规系统"
+    };
     assert!(seen[2].1.iter().any(|t| {
         t.contains("当前模型：google-vertex/gemini-2.5-pro -> anthropic/claude-sonnet-4")
-            && t.contains("环境：常规 Windows -> WinPE")
+            && t.contains(&format!("环境：{previous_mode} -> WinPE"))
             && t.contains("权限：普通用户权限 -> 管理员权限")
             && t.contains("联网检索：已开启 -> 已关闭")
     }));

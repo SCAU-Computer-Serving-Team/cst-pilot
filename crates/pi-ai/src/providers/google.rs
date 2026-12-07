@@ -2,9 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::api::get_provider_env;
-use crate::auth::{
-    ApiKeyAuth, AuthResult, ModelAuth, ProviderAuth, get_env_api_key, has_vertex_adc_credentials,
-};
+use crate::api::google_vertex::{vertex_api_key, vertex_project_location};
+use crate::auth::{ApiKeyAuth, AuthResult, ModelAuth, ProviderAuth, has_vertex_adc_credentials};
 use crate::models::{Provider, ProviderApiConfig, create_provider, google_vertex_api};
 use crate::providers::{build_standard_provider, load_catalog_json};
 
@@ -34,8 +33,7 @@ pub fn google_vertex_provider() -> Provider {
         let explicit_key = credential
             .as_ref()
             .and_then(|c| c.key.as_deref())
-            .map(str::trim)
-            .filter(|k| !k.is_empty())
+            .and_then(vertex_api_key)
             .map(str::to_owned);
         if let Some(key) = explicit_key {
             return Ok(Some(AuthResult {
@@ -49,7 +47,9 @@ pub fn google_vertex_provider() -> Provider {
             }));
         }
 
-        if let Some(env_key) = get_provider_env("GOOGLE_CLOUD_API_KEY", Some(&merged)) {
+        if let Some(env_key) = get_provider_env("GOOGLE_CLOUD_API_KEY", Some(&merged))
+            .and_then(|key| vertex_api_key(&key).map(str::to_owned))
+        {
             return Ok(Some(AuthResult {
                 auth: ModelAuth {
                     api_key: Some(env_key),
@@ -61,11 +61,9 @@ pub fn google_vertex_provider() -> Provider {
             }));
         }
 
-        let has_creds = has_vertex_adc_credentials(Some(&merged));
-        let project = get_provider_env("GOOGLE_CLOUD_PROJECT", Some(&merged))
-            .or_else(|| get_provider_env("GCLOUD_PROJECT", Some(&merged)));
-        let location = get_provider_env("GOOGLE_CLOUD_LOCATION", Some(&merged));
-        if has_creds && project.is_some() && location.is_some() {
+        if vertex_project_location(Some(&merged)).is_ok()
+            && has_vertex_adc_credentials(Some(&merged))
+        {
             let source = if credential.is_some() {
                 "stored credential"
             } else {
@@ -75,20 +73,6 @@ pub fn google_vertex_provider() -> Provider {
                 auth: ModelAuth::default(),
                 env: (!merged.is_empty()).then_some(merged),
                 source: Some(source.to_owned()),
-            }));
-        }
-
-        if let Some(val) = get_env_api_key("google-vertex", Some(&merged))
-            && val != "<authenticated>"
-        {
-            return Ok(Some(AuthResult {
-                auth: ModelAuth {
-                    api_key: Some(val),
-                    headers: None,
-                    base_url: None,
-                },
-                env: (!merged.is_empty()).then_some(merged),
-                source: Some("GOOGLE_CLOUD_API_KEY".to_owned()),
             }));
         }
 

@@ -437,6 +437,7 @@ async fn codemode_quickjs_sandbox_executes_tools_enforces_limits_and_runs_determ
         memory_limit_bytes: None,
         max_stack_size: None,
         interrupt_budget: Some(25_000),
+        max_calls_per_target: None,
     })
     .unwrap();
 

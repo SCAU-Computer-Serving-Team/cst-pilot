@@ -1827,6 +1827,24 @@ impl AgentSession {
         Ok(())
     }
 
+    /// Reapplies host availability without changing the branch's selected tools.
+    pub fn refresh_tool_availability(&self) {
+        let names = self
+            .inner
+            .requested_tool_names
+            .read()
+            .expect("requested tools lock")
+            .clone();
+        self.apply_tool_loadout(&names);
+    }
+
+    fn managed_tool_enabled(&self, name: &str) -> Option<bool> {
+        self.inner
+            .data_policy
+            .as_ref()
+            .and_then(|policy| policy.managed_tool_enabled(name))
+    }
+
     fn is_allowed_tool(&self, name: &str) -> bool {
         if self.inner.excluded_tool_names.contains(name) {
             return false;
@@ -1876,11 +1894,16 @@ impl AgentSession {
                 def.to_agent_tool(move |tc_id, cancel| r.create_tool_context(tc_id, cancel));
             let execute = agent_tool.execute.clone();
             let weak = self.downgrade();
+            let tool_name = name.clone();
             agent_tool.execute = Arc::new(move |id, arguments, cancel, update| {
                 let (execute, session) = (execute.clone(), weak.upgrade());
+                let tool_name = tool_name.clone();
                 Box::pin(async move {
                     let session = session.ok_or_else(|| SESSION_CLOSED_ERROR.to_owned())?;
                     session.ensure_external_open()?;
+                    if session.managed_tool_enabled(&tool_name) == Some(false) {
+                        return Err(format!("工具 {tool_name} 已在设置中关闭。"));
+                    }
                     session
                         .in_callback(execute(id, arguments, cancel, update))
                         .await
@@ -1966,13 +1989,13 @@ impl AgentSession {
 
         let defs = self.inner.tool_definitions.read().expect("defs lock");
         let reg = self.inner.tool_registry.read().expect("reg lock");
-
         let mut valid_active_names = Vec::new();
         let mut base_declared_tools = Vec::new();
         for name in ordered_names {
             if let Some((def, _)) = defs.get(&name)
                 && def.is_activatable()
                 && self.is_allowed_tool(&name)
+                && self.managed_tool_enabled(&name) != Some(false)
                 && let Some(tool) = reg.get(&name)
             {
                 valid_active_names.push(name);
@@ -2161,9 +2184,9 @@ impl AgentSession {
         let new_ext_tools: Vec<String> = defs
             .iter()
             .filter(|(name, (d, _))| {
-                !mentioned.contains(*name)
-                    && !base_tools.contains_key(*name)
+                !base_tools.contains_key(*name)
                     && d.is_default_active()
+                    && (!mentioned.contains(*name) || self.managed_tool_enabled(name).is_some())
             })
             .map(|(name, _)| name.clone())
             .collect();
