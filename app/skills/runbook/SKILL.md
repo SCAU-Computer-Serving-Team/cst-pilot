@@ -10,7 +10,12 @@ description: runbook 手动修复命令方案：创建与修订版本、风险�
 ## 允许用途与禁区
 
 - **允许**：队员必须亲手执行的修复动作，如清理系统临时缓存、卸载软件、关闭自启项、重装或移除驱动、重置网络配置。
-- **禁区**：诊断信息采集一律用诊断工具，不写入清单。不可逆或可能破坏系统可用性的操作（格式化、`diskpart clean`、改写引导、卸载系统关键驱动、批量删注册表项）禁止写入清单，仅在对话说明风险由队员自行判断。
+- **不写入清单（DO NOT）**：
+  - 诊断信息采集统一使用诊断工具，不写入清单。
+  - 不可逆或影响系统启动与可用性的操作（格式化、`diskpart clean`、改写引导、卸载系统关键驱动、批量删注册表项）不写入清单，仅在对话中说明风险。
+  - 不为以下路径生成直接删除命令（`Remove-Item` / `del` / `rd`）：`C:\Windows\WinSxS`、`C:\Windows\Installer`、`C:\Windows\System32\DriverStore`、`C:\Windows\Prefetch`、`C:\ProgramData\Package Cache`、`C:\Program Files\WindowsApps`、`C:\$WINDOWS.~BT`、`C:\$WinREAgent`、`C:\Windows.old`、`C:\System Volume Information`、`hiberfil.sys`、`pagefile.sys`、`swapfile.sys`、虚拟机镜像与 WSL/Docker 虚拟盘（`.vmdk`/`.vdi`/`.vhdx`）、`AppData\Roaming` / `LocalLow` / `Local\Programs` / `Local\Packages` 整目录、浏览器 `User Data` 整个配置目录、聊天软件与邮件归档目录（微信/QQ/钉钉/飞书/Outlook/Foxmail）、剪辑草稿与设计预设、文献库与手机本地备份、OneDrive 等云同步目录、以及 `%USERPROFILE%\.*` 整目录。
+  - 不生成 `mklink /J` 迁移 `Windows\Installer`、`WinSxS`、`WindowsApps`、整个 `AppData`、`ProgramData` 或整个用户目录。
+  - 未经机主明确确认，不写入 `DISM /ResetBase`（会导致已装更新无法卸载）、不清空桌面/`文档`/`下载`目录，排查崩溃期间也不清理 `Minidump` / `CrashDumps`。
 
 ## 执行流程与完成判据
 
@@ -32,7 +37,7 @@ description: runbook 手动修复命令方案：创建与修订版本、风险�
 | 较安全 | `low` | 修改可回退的配置或用户可见状态，影响范围明确 | 卸载自装软件、关闭开机自启项、重置网络栈 |
 | 需确认 | `confirm` | 涉及机主个人数据或系统关键行为，执行前须经机主知情同意 | 删除大文件或重复文件、清空回收站（先核对内容与备份）、禁用系统服务、删除还原点 |
 
-清理 Windows 更新缓存等可能涉及管理员权限、服务启停或更新状态的操作，按实际权限与影响归入 `low` 或 `confirm`，不按“缓存”字面归入 `safe`。
+清理 Windows 更新缓存等涉及管理员权限、服务启停或更新状态的操作，按实际权限与影响归入 `low` 或 `confirm`，不按“缓存”字面归入 `safe`。系统组件、驱动、休眠与 WSL/Docker 空间回收统一使用官方命令（`DISM /StartComponentCleanup`、`pnputil`、`powercfg`、`docker system prune`、`Optimize-VHD`），不手删底层目录。涉及 `.cargo`、`.gradle`、`.m2`、`.cache` 时，`safe` 档命令须精确到纯下载缓存子目录（或优先用 `npm cache clean --force`、`dotnet nuget locals all --clear`），不动根目录与配置；已安装工具链与虚拟环境使用官方管理器卸载命令（如 `rustup toolchain uninstall`、`conda env remove`、`cargo clean`）并归入 `low` 或 `confirm` 档。
 
 ## 命令与说明写法
 

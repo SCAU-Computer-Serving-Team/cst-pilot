@@ -466,6 +466,29 @@ impl SessionPool {
         Ok(settings)
     }
 
+    /// Applies a `codemode.enabled` setting change immediately to all currently loaded sessions.
+    pub async fn sync_codemode_enabled(&self, enabled: bool) {
+        let slots: Vec<Arc<SessionSlot>> = self.slots.lock().await.values().cloned().collect();
+        for slot in slots {
+            let mut active = slot.session().get_active_tool_names();
+            if enabled {
+                if !active
+                    .iter()
+                    .any(|n| n == cst_kit::codemode::CODEMODE_TOOL_NAME)
+                {
+                    active.push(cst_kit::codemode::CODEMODE_TOOL_NAME.to_owned());
+                    let _ = slot.session().set_active_tools_by_name(active);
+                }
+            } else if active
+                .iter()
+                .any(|n| n == cst_kit::codemode::CODEMODE_TOOL_NAME)
+            {
+                active.retain(|n| n != cst_kit::codemode::CODEMODE_TOOL_NAME);
+                let _ = slot.session().set_active_tools_by_name(active);
+            }
+        }
+    }
+
     async fn build_slot(
         &self,
         manager: SessionManager,

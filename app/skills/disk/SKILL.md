@@ -1,6 +1,6 @@
 ---
 name: disk
-description: disk 磁盘容量、硬盘识别与卷信息、SMART 健康度、整树占用排行。
+description: disk 磁盘容量、硬盘识别与卷信息、SMART 健康度、整树占用排行，以及排查 C 盘满盘后的跨领域清理分类与 DO NOT 边界。
 ---
 
 # disk
@@ -56,3 +56,28 @@ description: disk 磁盘容量、硬盘识别与卷信息、SMART 健康度、�
 1. 本地 NTFS 执行确定性硬链接去重，跨目录硬链接只归属一个确定路径。
 2. 跳过符号链接与重解析目录。完全驻留云文件计逻辑大小，在线或部分驻留云占位文件按本地分配量计入（分配量未知时跳过），不下钻云占位目录。工具包敏感路径名在排行与 `denied` 中隐去，体积仍计入 `totalGB`。
 3. `space`、`info`、`health` 与 `all` 超时上限 30 秒；`usage` 外层超时 215 秒。超时或整次执行期失败返回 `isError: true`（`{"error", "elapsedMs"}`）；普通权限或非 NTFS 大目录遍历超时或截断时缩小目标目录或改用 `ls` 逐级查看。
+
+## C 盘清理分类与 DO NOT
+
+非系统盘多为独立的文档、资料或软件目录；C 盘则常同时存放系统维护文件、教学与办公档案、文献与实验数据、聊天和邮件记录、剪辑草稿、设计预设、开发工具配置及凭据。给清理建议时，按「先看占比 -> 优先迁移与用软件自带清理 -> 再清明确缓存」的顺序推进，对不熟悉的目录只报告体积。
+
+### 清理分类（默认保护 + 窄白名单）
+
+| 类别 | 典型路径 | 建议做法 |
+|---|---|---|
+| 可直接清理的缓存与临时文件 | `%TEMP%`、`C:\Windows\Temp`（只清内部文件，跳过占用项）、`D3DSCache` 与显卡着色器缓存、浏览器 `Cache` / `Code Cache` / `GPUCache` / `DawnCache` / `Service Worker\CacheStorage`、应用更新器残留（`SquirrelTemp`、`*-updater`）、明确的包管理器下载缓存（`npm-cache`、`pnpm-store`、`pip`/`uv` 缓存、`.nuget`、`.cargo\registry\{cache,src}`、`.cargo\git`、`.gradle\caches`、`.m2\repository`） | 可作为低风险项清理；包管理器优先用官方命令（`npm cache clean --force`、`dotnet nuget locals all --clear`）；涉及 `.cargo`、`.gradle`、`.m2`、`.cache` 只指定缓存子目录，不动根目录与配置 |
+| 优先迁移、压缩或软件内管理的大文件 | 用户目录（桌面、`文档`、`下载`）、聊天软件数据（微信/QQ/钉钉/企业微信/飞书）、邮件本地归档（Outlook `.ost`/`.pst`、Foxmail）、音视频与设计媒体缓存（Adobe Media Cache、剪映缓存）、手机本地备份（`MobileSync\Backup`、手机助手备份）、文献与笔记库（Zotero/EndNote/NoteExpress/Obsidian）、专业与实验环境（MATLAB/CAD/Conda/工具链/本地模型/虚拟机镜像/WSL 与 Docker 虚拟盘）、系统大项（`Windows.old`、`hiberfil.sys`、`pagefile.sys`） | 聊天记录与网盘在软件设置内改存储路径；桌面/文档用属性「位置」迁移；媒体缓存、文献附件和旧模型在原软件内清理；工具链与虚拟机走官方命令（`conda env remove`、`rustup toolchain uninstall`、`cargo clean`、`docker system prune`、`Optimize-VHD`）；系统大项走 Windows「存储感知」、`cleanmgr`、`DISM`、`powercfg` |
+| 需要保护的系统核心与个人配置 | `C:\Windows` 系统目录（`System32`、`WinSxS`、`Installer`、`DriverStore`）、`C:\ProgramData\Package Cache`、`C:\Program Files\WindowsApps`、`AppData\Roaming`、`AppData\Local\Programs`、`AppData\Local\Packages`、`AppData\LocalLow`、用户主目录下其余全部点目录（`%USERPROFILE%\.*`，含 SSH/云凭据、远程终端会话、IDE 与 AI 工具配置及会话记忆）、网银/教务/OA/VPN 控件与数字证书、游戏存档 | 只客观报告占用体积，不归类为缓存，也不建议直接删除或重建；遇到不认识的点目录或 `AppData` 子目录默认按本类保护 |
+
+### DO NOT 清单
+
+1. **DO NOT 手动删除 `C:\Windows\WinSxS`**：硬链接会让显示体积偏大，手删容易影响系统更新或启动。先用 `DISM /Online /Cleanup-Image /AnalyzeComponentStore` 查看，再按需执行 `/StartComponentCleanup`；未说明“将无法卸载已装更新”前，不附加 `/ResetBase`。
+2. **DO NOT 手动删除 `C:\Windows\Installer` 或 `C:\ProgramData\Package Cache`**：保存已装软件的修复、更新与卸载包，删除后常在后续更新或卸载 Office、专业软件、驱动时报错。
+3. **DO NOT 手动删除 `DriverStore`、`SoftwareDistribution`（未停更新服务时）、`$WINDOWS.~BT`、`$WinREAgent`、`Windows.old`、`System Volume Information`**：统一交由 Windows「存储感知」、管理员「磁盘清理（`cleanmgr`）」、`pnputil` 或系统保护处理；清理 `Windows.old` 前先提醒机主确认不需要回退旧版本。
+4. **DO NOT 直接删除 `hiberfil.sys`、`pagefile.sys`、`swapfile.sys`**：需要调整时通过 `powercfg /h off`（或 `/h /type reduced`）与系统虚拟内存设置操作，并提前说明对休眠、快速启动和蓝屏转储的影响。
+5. **DO NOT 建议清理 `C:\Windows\Prefetch`，排查蓝屏或闪退期间也不要清理 `Minidump`、`LiveKernelReports` 与 `CrashDumps`**：清 `Prefetch` 省不了多少空间反而拖慢启动；排查崩溃期间删转储会丢失分析线索。
+6. **DO NOT 整目录删除 `%USERPROFILE%\.*`、`AppData\Local`、`AppData\Roaming`、`AppData\LocalLow`、`AppData\Local\Programs`、`AppData\Local\Packages` 或 `C:\ProgramData`**：这些目录分散存放软件本体、许可证、数字证书、云与远程终端凭据、AI 工具配置与会话记忆、输入法词库、设计预设和游戏存档；`.cache` 也需看清具体子目录再处理，避开仍在使用的运行时与大型模型权重。
+7. **DO NOT 删除浏览器整个配置目录（`User Data\Default` / `Profile *`）或 `IndexedDB` / `Local Storage`**：里面存有书签、密码、登录态与扩展数据，只清理 `Cache`、`Code Cache`、`GPUCache`、`DawnCache`、`Service Worker\CacheStorage`。
+8. **DO NOT 直接删除聊天记录、邮件归档、剪辑草稿、文献库或手机本地备份目录**：微信/QQ/钉钉/飞书目录、Outlook（`.ost`/`.pst`）/Foxmail 邮件库、剪映草稿（`Drafts`）、Adobe 工程与预设、Zotero/EndNote 文献库、手机备份均属机主重要数据，应通过对应软件自带的迁移或清理功能处理。
+9. **DO NOT 直接删除虚拟机镜像、WSL/Docker 虚拟盘或云同步目录**：直接删除 `.vmdk` / `.vdi` / `.vhdx` 会丢失整套实验或开发环境，应走工具自带的清理与压缩流程；删除 OneDrive 或网盘按需占位文件（含同步后的桌面/文档）可能连带删除云端原件，应改用云盘的「释放空间」。
+10. **DO NOT 建议用 `mklink /J` 迁移 `Windows\Installer`、`WinSxS`、`WindowsApps`、整个 `AppData`、`ProgramData` 或整个用户目录，也不要未经机主核对内容就清空桌面、`文档`、`下载` 或回收站**（许多教师、辅导员和学生会把重要稿件、成绩表和作业直接存在这些位置）。

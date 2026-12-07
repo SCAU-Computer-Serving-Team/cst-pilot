@@ -7,7 +7,13 @@ export type ContentPart =
 			id: string;
 			name: string;
 			arguments: Record<string, unknown>;
-			execution?: { startedAt: number; endedAt?: number; stage?: string; result?: Message };
+			execution?: {
+				startedAt: number;
+				endedAt?: number;
+				stage?: string;
+				partialDetails?: unknown;
+				result?: Message;
+			};
 	  };
 
 export type Message = {

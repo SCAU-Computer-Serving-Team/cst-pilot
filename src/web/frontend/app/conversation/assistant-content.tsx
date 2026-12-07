@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { CodemodeGroupCard } from "../cards/codemode-card";
 import { SpecialTool } from "../cards/special-tool";
 import type { PendingBitLocker } from "../data/bitlocker-state";
 import type { Message } from "../data/web-state";
@@ -8,7 +9,7 @@ import { Markdown } from "./markdown";
 import { MessageImage } from "./message-image";
 import { ProcessSegment } from "./process-segment";
 import type { TranscriptFormat } from "./transcript-disclosure";
-import { processSegmentLabel, turnSegments } from "./turn-segments";
+import { groupVisibleParts, processSegmentLabel, turnSegments } from "./turn-segments";
 
 /** 聊天和导出共用整轮结构，间距、过程层级和引导线始终由同一组组件负责。 */
 export function AssistantContent({
@@ -42,8 +43,25 @@ export function AssistantContent({
 				if (segment.kind === "visible")
 					return (
 						<div className="turn-visible" key={segment.key}>
-							{segment.parts.map(({ entry, final, part }, partIndex) =>
-								part.kind === "special" ? (
+							{groupVisibleParts(segment.parts).map((visible) => {
+								if (visible.kind === "codemode-group") {
+									return (
+										<CodemodeGroupCard
+											key={visible.key}
+											items={visible.items.map(({ entry, final, part }) => ({
+												call: part.call,
+												result: resultsByTurn
+													.get(entry.id ?? `stamp:${entry.message.timestamp}`)
+													?.get(part.call.id),
+												live: live && final,
+											}))}
+											format={format}
+										/>
+									);
+								}
+								const { entry, final, part } = visible.item;
+								const partIndex = visible.partIndex;
+								return part.kind === "special" ? (
 									<SpecialTool
 										key={`${entry.message.timestamp}-${part.call.id}`}
 										call={part.call}
@@ -64,8 +82,8 @@ export function AssistantContent({
 										text={part.text}
 										live={live && final}
 									/>
-								) : null,
-							)}
+								) : null;
+							})}
 						</div>
 					);
 				const label = index === 0 ? firstProcessLabel : processSegmentLabel(segment.parts, resultsByTurn, live);

@@ -454,6 +454,50 @@ export function useSessionDetail(id: string | undefined) {
 					if (change.type === "ui_requests")
 						setDetail((state) => (state ? { ...state, ui: change.questions } : state));
 					if (
+						change.type === "tool_execution_update" &&
+						!change.parentToolCallId &&
+						typeof change.toolCallId === "string" &&
+						change.partialResult?.details !== undefined
+					) {
+						const tcId = change.toolCallId;
+						const nextPartial = change.partialResult.details;
+						const patchContent = (msg: Message): Message => {
+							if (msg.role !== "assistant" || !Array.isArray(msg.content)) return msg;
+							let changed = false;
+							const nextContent = msg.content.map((part) => {
+								if (part.type !== "toolCall" || part.id !== tcId) return part;
+								changed = true;
+								return {
+									...part,
+									execution: {
+										startedAt: part.execution?.startedAt ?? Date.now(),
+										...part.execution,
+										partialDetails: nextPartial,
+									},
+								};
+							});
+							return changed ? { ...msg, content: nextContent } : msg;
+						};
+						setDetail((state) => {
+							if (!state) return state;
+							let touched = false;
+							const entries = state.entries.map((entry) => {
+								const patched = patchContent(entry.message);
+								if (patched === entry.message) return entry;
+								touched = true;
+								return { ...entry, message: patched };
+							});
+							if (!touched) return state;
+							const next = {
+								...state,
+								entries,
+								messages: state.messages.map(patchContent),
+							};
+							sessionDetails.put(next);
+							return next;
+						});
+					}
+					if (
 						[
 							"message_start",
 							"message_end",

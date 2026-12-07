@@ -252,6 +252,81 @@ pub async fn handle_settings_route(
         return Ok(Some(json_response(StatusCode::OK, &probed, method)));
     }
 
+    if pathname == "/api/settings/codemode" {
+        if *method == Method::GET || *method == Method::HEAD {
+            let settings = state
+                .pool
+                .refresh_services()
+                .await
+                .map_err(ApiError::from)?;
+            return Ok(Some(json_response(
+                StatusCode::OK,
+                &json!({ "enabled": settings.get_codemode_enabled() }),
+                method,
+            )));
+        }
+        if *method == Method::PATCH {
+            let body = read_json_body(raw_body, 64 * 1024)?;
+            let Some(obj) = body.as_object() else {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "请求的脚本沙箱配置无效",
+                ));
+            };
+            if obj.len() != 1 || !obj.contains_key("enabled") {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "脚本沙箱配置仅接受 enabled 开关字段",
+                ));
+            }
+            let Some(enabled) = obj.get("enabled").and_then(Value::as_bool) else {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "enabled 必须为布尔值",
+                ));
+            };
+            let result = state
+                .write_once(
+                    caller,
+                    method.as_str(),
+                    pathname,
+                    &body,
+                    Some(headers),
+                    || async move {
+                        let _guard = state.locks.lock("settings-codemode").await;
+                        let settings = state
+                            .pool
+                            .refresh_services()
+                            .await
+                            .map_err(ApiError::from)?;
+                        settings
+                            .set_codemode_enabled(enabled, pi_runtime::SettingsScope::Global)
+                            .map_err(|msg| {
+                                ApiError::new(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    "settings_write_failed",
+                                    msg,
+                                )
+                            })?;
+                        state.pool.sync_codemode_enabled(enabled).await;
+                        state.pool.global_events.publish(
+                            "state",
+                            &json!({
+                                "type": "settings_changed",
+                                "scope": "codemode",
+                            }),
+                        );
+                        Ok(json!({ "enabled": enabled }))
+                    },
+                )
+                .await?;
+            return Ok(Some(json_response(StatusCode::OK, &result, method)));
+        }
+    }
+
     if pathname == "/api/ui-hints" && (*method == Method::GET || *method == Method::HEAD) {
         let hints = state.ui_hints.read().await;
         return Ok(Some(json_response(

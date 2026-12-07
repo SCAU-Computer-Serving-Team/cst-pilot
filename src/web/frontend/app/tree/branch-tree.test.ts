@@ -170,3 +170,23 @@ test("视图过滤四档：无工具、仅用户、仅标记、全部", () => {
 	);
 	assert.equal(visibleByFilter(node(user("u", "hi")), "default"), true);
 });
+
+test("hidden custom_message is treated as settings entry and labeled clearly for env snapshots", () => {
+	const hiddenEnv: TreeEntry = entry("e1", {
+		type: "custom_message",
+		customType: "cst-env-snapshot",
+		display: false,
+		content: "[运行环境快照]\n- 系统：Windows 11",
+	});
+	const visibleCustom: TreeEntry = entry("e2", {
+		type: "custom_message",
+		customType: "note",
+		display: true,
+		content: "普通自定义消息",
+	});
+	assert.equal(visibleByFilter(node(hiddenEnv), "default"), false);
+	assert.equal(visibleByFilter(node(hiddenEnv), "no-tools"), false);
+	assert.equal(visibleByFilter(node(hiddenEnv), "all"), true);
+	assert.equal(visibleByFilter(node(visibleCustom), "default"), true);
+	assert.ok(rowText(node(hiddenEnv), new Map()).text.startsWith("[环境信息] "));
+});

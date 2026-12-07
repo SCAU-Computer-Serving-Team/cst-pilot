@@ -8,10 +8,10 @@ use zeroize::Zeroizing;
 
 use crate::error::ClientError;
 use crate::state::{
-    AccountStatusDto, AppHealthDto, ConnectionProbeResultDto, DesktopSettingsDto,
-    DesktopSettingsPatchDto, LifecycleReportDto, MissingKeyClaimDto, ModelsSnapshot,
-    ProviderStatusDto, SessionSummary, TuiSettingsDto, TuiSettingsPatchDto, UiHintsDto,
-    UpdateStateDto, UpdateStatusDto, WebOpenDto, WebSearchSettingsDto,
+    AccountStatusDto, AppHealthDto, CodemodeSettingsDto, ConnectionProbeResultDto,
+    DesktopSettingsDto, DesktopSettingsPatchDto, LifecycleReportDto, MissingKeyClaimDto,
+    ModelsSnapshot, ProviderStatusDto, SessionSummary, TuiSettingsDto, TuiSettingsPatchDto,
+    UiHintsDto, UpdateStateDto, UpdateStatusDto, WebOpenDto, WebSearchSettingsDto,
 };
 
 /// Loopback HTTP client pinned to `127.0.0.1:<port>` with environment proxies disabled,
@@ -1758,6 +1758,31 @@ impl AppHttpClient {
             code: "invalid_response".into(),
             message: format!("解析联网检索配置响应失败：{e}"),
         })
+    }
+
+    pub async fn get_codemode_settings(&self) -> Result<CodemodeSettingsDto, ClientError> {
+        self.request_json(
+            Method::GET,
+            "/api/settings/codemode",
+            None,
+            None,
+            Some(Duration::from_secs(10)),
+        )
+        .await
+    }
+
+    pub async fn patch_codemode_settings(
+        &self,
+        enabled: bool,
+    ) -> Result<CodemodeSettingsDto, ClientError> {
+        self.request_json(
+            Method::PATCH,
+            "/api/settings/codemode",
+            Some(&json!({ "enabled": enabled })),
+            None,
+            Some(Duration::from_secs(15)),
+        )
+        .await
     }
 
     pub async fn test_web_search_provider(

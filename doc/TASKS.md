@@ -8,7 +8,8 @@
 |---|---|---|---|
 | 阶段 9.4 | `desktop` / `web` | 键盘友好交互按 `P1-4`（侧栏与抽屉）→ `P2`（对话浏览态、登录账号、灯箱与快捷面板视觉统一）收尾 | [9.4.keyboard-navigation.md](rust/plan/9.4.keyboard-navigation.md) · [ADR-024](ADR.md#adr-024设置页改用无框通栏细线流并确立-altm-键位与单键全选切换) |
 | 阶段 10 | `desktop` / `tui` | 完成内置 TUI 分支树、命令清单块与半行视觉滚动的真窗、异构 DPI、中文输入法候选框与硬件采样停帧实测 | [10.tui.md](rust/plan/10.tui.md) · [ADR-043](ADR.md#adr-043内置-tui-原地承载底部半屏分支树独立命令清单块与半行视觉滚动) |
-| 阶段 11 | `release` | 构建单文件便携引导器（`portable.exe`），接入生产升级公钥 `CST_UPDATE_PUBLIC_KEY` | [ADR-006](ADR.md#adr-006阶段-11-采用单文件便携引导器与直观子目录分发) · [ADR-045](ADR.md#adr-045清退旧版-nodepi-过渡资产并统一开发启动入口) |
+| 阶段 11 | `codemode` | 完成 `xtask dist` 静态产物导入表核验（确认无新增外置 DLL）与真窗交互验收（代码、三端界面、导出与自动化测试已落地） | [11.codemode.md](rust/plan/11.codemode.md) · [ADR-046](ADR.md#adr-046启用-pi-runtimecodemode-并采用复用既有工具护栏的只读脚本沙箱) |
+| 阶段 12 | `release` | 构建单文件便携引导器（`portable.exe`），接入生产升级公钥 `CST_UPDATE_PUBLIC_KEY` | [ADR-006](ADR.md#adr-006阶段-11-采用单文件便携引导器与直观子目录分发) · [ADR-045](ADR.md#adr-045清退旧版-nodepi-过渡资产并统一开发启动入口) |
 | 优化阶段 3 | `pi-core` / `web` / `desktop` | 3A：`pi-session` 内部结构整理与 Web 全局事件订阅、大组件拆分；3B：桌面端首帧与长会话复测，分记 ZIP 与解包体积 | [OVERVIEW.md](OVERVIEW.md) |
 
 ## 功能迭代待办

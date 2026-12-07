@@ -707,8 +707,11 @@ impl SessionCollectBridge {
                 tool_call_id,
                 tool_name,
                 args,
-                ..
+                parent_tool_call_id,
             } => {
+                if parent_tool_call_id.is_some() {
+                    return;
+                }
                 let (_, generation, turn_id) = self.snapshot_ids();
                 let scope = normalize_tool_scope(&tool_name, &args);
                 self.tracker.start_tool(
@@ -743,8 +746,11 @@ impl SessionCollectBridge {
                 result,
                 is_error,
                 duration_ms,
-                ..
+                parent_tool_call_id,
             } => {
+                if parent_tool_call_id.is_some() {
+                    return;
+                }
                 let (_, generation, turn_id) = self.snapshot_ids();
                 let tracked = self.tracker.finish_tool(generation, turn_id, &tool_call_id);
                 let scope = tracked.as_ref().and_then(|t| t.tool_scope.clone());

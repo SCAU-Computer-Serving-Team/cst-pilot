@@ -40,6 +40,7 @@ pub const OPEN_TOOL_NAMES: &[&str] = &[
     "web_search",
     "web_fetch",
     "get_search_content",
+    "codemode",
 ];
 
 pub const SKILL_NAMES: &[&str] = cst_updater::layout::REQUIRED_SKILL_NAMES;
@@ -387,7 +388,10 @@ impl Kit {
         extension.collect_bridge = collect_bridge;
         let update_command = updates.is_some();
         extension.updates = updates;
-        let active = extension.tool_names();
+        let mut active = extension.tool_names();
+        if !crate::codemode::is_enabled_in_settings(&settings) {
+            active.retain(|name| name != crate::codemode::CODEMODE_TOOL_NAME);
+        }
         let factory: ExtensionFactory =
             Arc::new(move || Ok(Box::new(extension.clone()) as Box<dyn Extension>));
         let static_res = self.load_static_resources(false)?;
@@ -1244,6 +1248,7 @@ impl SessionDataPolicy for CompositeDataPolicy {
 pub struct CstPilotExtension {
     tools: Vec<ToolDefinition>,
     credentials: crate::bitlocker::credentials::Vault,
+    env_hook: crate::env_hook::EnvSnapshotHook,
     auth: Option<AuthHooks>,
     telemetry: Option<Arc<TelemetryBinding>>,
     collect_bridge: Option<Arc<SessionCollectBridge>>,
@@ -1293,6 +1298,7 @@ impl CstPilotExtension {
             executor,
             bitlocker_host,
         ));
+        tools.push(crate::codemode::definition(kit.activity_gate().clone()));
         debug_assert_eq!(
             tools
                 .iter()
@@ -1306,12 +1312,21 @@ impl CstPilotExtension {
         Ok(Self {
             tools,
             credentials,
+            env_hook: crate::env_hook::EnvSnapshotHook::for_kit_paths(
+                kit.root(),
+                &kit.config_dir(),
+            ),
             auth: None,
             telemetry: None,
             collect_bridge: None,
             updates: None,
             gate: kit.activity_gate().clone(),
         })
+    }
+
+    pub fn with_env_probe(mut self, probe: crate::env_hook::EnvSnapshotProbeFn) -> Self {
+        self.env_hook = crate::env_hook::EnvSnapshotHook::with_probe(probe);
+        self
     }
 
     pub fn tool_names(&self) -> Vec<String> {
@@ -1326,16 +1341,24 @@ fn wrap_tool_timing(tools: &mut [ToolDefinition]) {
         tool.execute = Arc::new(move |id, args, cancel, update, ctx| {
             let execute = execute.clone();
             let tool_name = tool_name.clone();
+            let preserve_content = tool_name == crate::codemode::CODEMODE_TOOL_NAME;
             let sid = ctx.session_id();
             let call_id = id.clone();
             Box::pin(
                 CURRENT_TOOL_EXECUTION_IDS.scope((sid, call_id, tool_name), async move {
+                    let is_nested = crate::codemode::is_nested_call();
                     let started = std::time::Instant::now();
                     let outcome = execute(id, args, cancel, update, ctx).await;
                     let elapsed_ms = started.elapsed().as_millis() as u64;
                     Ok(match outcome {
                         Ok(result) => {
-                            crate::diagnostics::result::inject_elapsed_ms(result, elapsed_ms)
+                            if preserve_content || is_nested {
+                                crate::diagnostics::result::inject_elapsed_ms_details_only(
+                                    result, elapsed_ms,
+                                )
+                            } else {
+                                crate::diagnostics::result::inject_elapsed_ms(result, elapsed_ms)
+                            }
                         }
                         Err(message) => {
                             crate::diagnostics::result::error_result(message, elapsed_ms)
@@ -1358,6 +1381,7 @@ impl Extension for CstPilotExtension {
             updates.register(api);
         }
         self.credentials.register(api);
+        self.env_hook.register(api);
         if let Some(hooks) = &self.auth {
             api.register_provider(hooks.provider.clone());
             let wake = hooks.wake.clone();

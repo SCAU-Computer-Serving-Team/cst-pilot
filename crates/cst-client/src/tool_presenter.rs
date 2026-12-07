@@ -11,9 +11,10 @@ pub enum SpecialToolKind {
     Runbook,
     WebSearch,
     BitLocker,
+    Codemode,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolExecutionMeta {
     #[serde(default)]
@@ -24,6 +25,8 @@ pub struct ToolExecutionMeta {
     pub duration_ms: Option<u64>,
     #[serde(default)]
     pub stage: Option<String>,
+    #[serde(default)]
+    pub partial_details: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -142,6 +145,9 @@ pub fn special_tool_kind(call: &ToolCallInput) -> Option<SpecialToolKind> {
     }
     if call.name == "bitlocker" && matches!(scope, Some("unlock" | "decrypt")) {
         return Some(SpecialToolKind::BitLocker);
+    }
+    if call.name == "codemode" {
+        return Some(SpecialToolKind::Codemode);
     }
     None
 }
@@ -354,6 +360,22 @@ pub struct SpecialVolumeView {
     pub errors: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodemodeNestedCallView {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub args_preview: String,
+    pub status: String,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub image_indices: Vec<usize>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum SpecialToolView {
@@ -407,6 +429,24 @@ pub enum SpecialToolView {
         scope: String,
         volumes: Vec<SpecialVolumeView>,
     },
+    Codemode {
+        status: SpecialStatus,
+        title: String,
+        summary: String,
+        raw: String,
+        fields: Vec<FieldRow>,
+        errors: Vec<String>,
+        code: String,
+        line_count: usize,
+        calls: Vec<CodemodeNestedCallView>,
+        images: Vec<(String, String)>,
+        console_lines: Vec<String>,
+        store_keys_written: Vec<String>,
+        output_truncated: bool,
+        elapsed_ms: Option<u64>,
+        error_kind: Option<String>,
+        streaming_code: bool,
+    },
 }
 
 impl SpecialToolView {
@@ -415,7 +455,8 @@ impl SpecialToolView {
             Self::SysOverview { status, .. }
             | Self::Runbook { status, .. }
             | Self::WebSearch { status, .. }
-            | Self::BitLocker { status, .. } => *status,
+            | Self::BitLocker { status, .. }
+            | Self::Codemode { status, .. } => *status,
         }
     }
 
@@ -424,7 +465,8 @@ impl SpecialToolView {
             Self::SysOverview { title, .. }
             | Self::Runbook { title, .. }
             | Self::WebSearch { title, .. }
-            | Self::BitLocker { title, .. } => title.as_str(),
+            | Self::BitLocker { title, .. }
+            | Self::Codemode { title, .. } => title.as_str(),
         }
     }
 
@@ -433,7 +475,8 @@ impl SpecialToolView {
             Self::SysOverview { summary, .. }
             | Self::Runbook { summary, .. }
             | Self::WebSearch { summary, .. }
-            | Self::BitLocker { summary, .. } => summary.as_str(),
+            | Self::BitLocker { summary, .. }
+            | Self::Codemode { summary, .. } => summary.as_str(),
         }
     }
 
@@ -442,7 +485,8 @@ impl SpecialToolView {
             Self::SysOverview { errors, .. }
             | Self::Runbook { errors, .. }
             | Self::WebSearch { errors, .. }
-            | Self::BitLocker { errors, .. } => errors.as_slice(),
+            | Self::BitLocker { errors, .. }
+            | Self::Codemode { errors, .. } => errors.as_slice(),
         }
     }
 
@@ -451,7 +495,8 @@ impl SpecialToolView {
             Self::SysOverview { fields, .. }
             | Self::Runbook { fields, .. }
             | Self::WebSearch { fields, .. }
-            | Self::BitLocker { fields, .. } => fields.as_slice(),
+            | Self::BitLocker { fields, .. }
+            | Self::Codemode { fields, .. } => fields.as_slice(),
         }
     }
 
@@ -460,7 +505,8 @@ impl SpecialToolView {
             Self::SysOverview { raw, .. }
             | Self::Runbook { raw, .. }
             | Self::WebSearch { raw, .. }
-            | Self::BitLocker { raw, .. } => raw.as_str(),
+            | Self::BitLocker { raw, .. }
+            | Self::Codemode { raw, .. } => raw.as_str(),
         }
     }
 }
@@ -2757,7 +2803,197 @@ pub fn map_special_tool(
                 volumes,
             })
         }
+        SpecialToolKind::Codemode => {
+            let code = call
+                .arguments
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let live_partial = call
+                .execution
+                .as_ref()
+                .and_then(|e| e.partial_details.as_ref())
+                .and_then(Value::as_object);
+            let effective = details.or(live_partial);
+
+            let line_count = effective
+                .and_then(|d| d.get("lineCount"))
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or_else(|| code.lines().count());
+
+            let title = effective
+                .and_then(|d| d.get("title"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| extract_codemode_title_fallback(&code));
+
+            let calls: Vec<CodemodeNestedCallView> = effective
+                .and_then(|d| d.get("calls"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            serde_json::from_value::<CodemodeNestedCallView>(item.clone()).ok()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let console_lines: Vec<String> = effective
+                .and_then(|d| d.get("consoleLines"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let store_keys_written: Vec<String> = effective
+                .and_then(|d| d.get("storeKeysWritten"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let output_truncated = effective
+                .and_then(|d| d.get("outputTruncated"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            let error_kind = effective
+                .and_then(|d| d.get("errorKind"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+
+            let error_summary = effective
+                .and_then(|d| d.get("errorSummary"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+
+            let elapsed_ms = effective
+                .and_then(|d| d.get("elapsedMs"))
+                .and_then(Value::as_u64)
+                .or_else(|| call.execution.as_ref().and_then(|e| e.duration_ms));
+
+            let has_nested_failure = calls
+                .iter()
+                .any(|c| matches!(c.status.as_str(), "error" | "cancelled"));
+
+            let streaming_code = result.is_none() && live && !started && live_partial.is_none();
+
+            let status = match result {
+                None => {
+                    if live && (started || live_partial.is_some()) {
+                        SpecialStatus::Running
+                    } else {
+                        initial
+                    }
+                }
+                Some(res) if res.is_error => {
+                    if error_kind.as_deref() == Some("aborted") {
+                        SpecialStatus::Interrupted
+                    } else {
+                        SpecialStatus::Error
+                    }
+                }
+                Some(_) if has_nested_failure || output_truncated => SpecialStatus::Degraded,
+                Some(_) => SpecialStatus::Success,
+            };
+
+            let summary = match status {
+                SpecialStatus::Pending => "正在生成脚本",
+                SpecialStatus::Running => "正在执行沙箱",
+                SpecialStatus::Interrupted => "已中止",
+                SpecialStatus::Error => match error_kind.as_deref() {
+                    Some("timeout") => "执行超时",
+                    _ => "执行失败",
+                },
+                SpecialStatus::Degraded => {
+                    if has_nested_failure {
+                        "部分失败"
+                    } else {
+                        "输出已截断"
+                    }
+                }
+                _ => "已完成",
+            }
+            .to_owned();
+
+            let mut errors = Vec::new();
+            if let Some(s) = &error_summary {
+                errors.push(s.clone());
+            } else if status == SpecialStatus::Error {
+                for e in common_errors {
+                    errors.push(e);
+                }
+            }
+
+            let images = result.map(|r| r.images.clone()).unwrap_or_default();
+
+            Some(SpecialToolView::Codemode {
+                status,
+                title,
+                summary,
+                raw,
+                fields: Vec::new(),
+                errors,
+                code,
+                line_count,
+                calls,
+                images,
+                console_lines,
+                store_keys_written,
+                output_truncated,
+                elapsed_ms,
+                error_kind,
+                streaming_code,
+            })
+        }
     }
+}
+
+fn extract_codemode_title_fallback(code: &str) -> String {
+    for raw_line in code.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("//") {
+            let body = rest.trim();
+            if body.to_ascii_lowercase().starts_with("@options:") {
+                continue;
+            }
+            if !body.is_empty() {
+                return body.chars().take(64).collect();
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("/*") {
+            let body = rest
+                .trim_end_matches("*/")
+                .trim()
+                .trim_start_matches('*')
+                .trim();
+            if !body.is_empty() {
+                return body.chars().take(64).collect();
+            }
+            continue;
+        }
+        break;
+    }
+    "执行脚本".to_owned()
 }
 
 #[cfg(test)]
@@ -2882,6 +3118,147 @@ mod tests {
             },
         );
         assert!(format!("{:?}", fallback.blocks).contains("快速卷索引不可用"));
+    }
+
+    #[test]
+    fn codemode_presenter_handles_streaming_partial_degraded_and_aborted() {
+        // 1. Streaming code generation (no execution started yet)
+        let streaming_call = ToolCallInput {
+            id: "cm-1".into(),
+            name: "codemode".into(),
+            arguments: json!({"code": "// 排查 C 盘空间\nconst s = await tools.disk("})
+                .as_object()
+                .unwrap()
+                .clone(),
+            execution: None,
+        };
+        let Some(SpecialToolView::Codemode {
+            status,
+            title,
+            summary,
+            streaming_code,
+            line_count,
+            ..
+        }) = map_special_tool(&streaming_call, None, true)
+        else {
+            panic!("expected codemode view");
+        };
+        assert_eq!(status, SpecialStatus::Pending);
+        assert_eq!(title, "排查 C 盘空间");
+        assert_eq!(summary, "正在生成脚本");
+        assert!(streaming_code);
+        assert_eq!(line_count, 2);
+
+        // 2. Running with partialDetails from on_update / snapshot reconnect
+        let running_call = ToolCallInput {
+            id: "cm-2".into(),
+            name: "codemode".into(),
+            arguments: json!({"code": "// 汇总日志\nawait tools.eventlog({});"})
+                .as_object()
+                .unwrap()
+                .clone(),
+            execution: Some(ToolExecutionMeta {
+                started_at: Some(1000),
+                completed_at: None,
+                duration_ms: None,
+                stage: None,
+                partial_details: Some(json!({
+                    "title": "汇总日志",
+                    "lineCount": 2,
+                    "calls": [{
+                        "id": "cm-1",
+                        "name": "eventlog",
+                        "argsPreview": "scope: \"summary\"",
+                        "status": "running"
+                    }]
+                })),
+            }),
+        };
+        let Some(SpecialToolView::Codemode {
+            status,
+            summary,
+            calls,
+            streaming_code,
+            ..
+        }) = map_special_tool(&running_call, None, true)
+        else {
+            panic!("expected running codemode view");
+        };
+        assert_eq!(status, SpecialStatus::Running);
+        assert_eq!(summary, "正在执行沙箱");
+        assert!(!streaming_code);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].status, "running");
+
+        // 3. Completed with 1 image + 1 caught nested error -> Degraded ("部分失败")
+        let final_res = ToolResultInput {
+            raw_text: "done".into(),
+            images: vec![("image/png".into(), "iVBORw0KGgo=".into())],
+            details: Some(json!({
+                "title": "汇总日志与截图",
+                "lineCount": 8,
+                "calls": [
+                    {
+                        "id": "cm-1",
+                        "name": "read",
+                        "argsPreview": "path: \"bsod.png\"",
+                        "status": "ok",
+                        "durationMs": 120,
+                        "detail": "ok",
+                        "imageIndices": [0]
+                    },
+                    {
+                        "id": "cm-2",
+                        "name": "read",
+                        "argsPreview": "path: \"Security.evtx\"",
+                        "status": "error",
+                        "durationMs": 15,
+                        "detail": "PathGuard 拦截"
+                    }
+                ],
+                "outputTruncated": false,
+                "imageCount": 1,
+                "elapsedMs": 320
+            })),
+            is_error: false,
+            ..Default::default()
+        };
+        let Some(SpecialToolView::Codemode {
+            status,
+            summary,
+            calls,
+            images,
+            elapsed_ms,
+            ..
+        }) = map_special_tool(&running_call, Some(&final_res), false)
+        else {
+            panic!("expected degraded codemode view");
+        };
+        assert_eq!(status, SpecialStatus::Degraded);
+        assert_eq!(summary, "部分失败");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].image_indices, vec![0]);
+        assert_eq!(images.len(), 1);
+        assert_eq!(elapsed_ms, Some(320));
+
+        // 4. Aborted -> Interrupted
+        let aborted = ToolResultInput {
+            raw_text: "脚本执行已中止。".into(),
+            details: Some(json!({
+                "title": "汇总日志",
+                "lineCount": 2,
+                "calls": [],
+                "outputTruncated": false,
+                "imageCount": 0,
+                "errorKind": "aborted",
+                "errorSummary": "脚本执行已中止。"
+            })),
+            is_error: true,
+            ..Default::default()
+        };
+        let view_aborted = map_special_tool(&running_call, Some(&aborted), false).unwrap();
+        assert_eq!(view_aborted.status(), SpecialStatus::Interrupted);
+        assert_eq!(view_aborted.summary(), "已中止");
     }
 }
 

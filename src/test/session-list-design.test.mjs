@@ -90,6 +90,7 @@ test("ADR-013：特殊工具母版已合并至 Web 单画布，整机概览与�
     ["JQMQZ", "特殊工具 · 联网检索"],
     ["s3WzY", "特殊工具 · 命令清单"],
     ["ABn8j", "特殊工具 · BitLocker"],
+    ["W1Tax", "特殊工具 · 脚本沙箱"],
   ]) {
     assert.ok(
       reusables.some((node) => node.id === id && node.name === name),

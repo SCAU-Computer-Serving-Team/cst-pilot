@@ -969,6 +969,24 @@ impl SettingsManager {
             .map(ToOwned::to_owned)
     }
 
+    pub fn get_codemode_enabled(&self) -> bool {
+        let Some(Value::Object(obj)) = self.get_value("codemode") else {
+            return true;
+        };
+        obj.get("enabled").and_then(Value::as_bool).unwrap_or(true)
+    }
+
+    pub fn set_codemode_enabled(&self, enabled: bool, scope: SettingsScope) -> Result<(), String> {
+        let mut cm = match self.get_value("codemode") {
+            Some(Value::Object(obj)) => obj,
+            _ => Map::new(),
+        };
+        cm.insert("enabled".to_owned(), Value::Bool(enabled));
+        let mut patch = Map::new();
+        patch.insert("codemode".to_owned(), Value::Object(cm));
+        self.patch_scope(scope, patch)
+    }
+
     pub fn get_block_images(&self) -> bool {
         self.get_image_settings().block_images
     }

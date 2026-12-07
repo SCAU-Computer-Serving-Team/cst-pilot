@@ -24,13 +24,13 @@ test("REQUIRED_SKILL_NAMES 与 app/skills/*/SKILL.md 严格 1:1 匹配", () => {
   assert.deepEqual(dirSkills, codeSkills, "app/skills 目录与 REQUIRED_SKILL_NAMES 不一致");
 });
 
-test("OPEN_TOOL_NAMES 唯一无重且为 14 个受控开放工具", () => {
+test("OPEN_TOOL_NAMES 唯一无重且为 15 个受控开放工具", () => {
   const kitRs = readText("crates/cst-kit/src/kit.rs");
   const block = kitRs.match(/OPEN_TOOL_NAMES:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/)?.[1];
   assert.ok(block, "无法解析 OPEN_TOOL_NAMES");
   const tools = [...block.matchAll(/"([a-z0-9_]+)"/g)].map((m) => m[1]);
   assert.equal(new Set(tools).size, tools.length, "OPEN_TOOL_NAMES 存在重复工具名");
-  assert.equal(tools.length, 14, `OPEN_TOOL_NAMES 应为 14 个工具，实际为 ${tools.length}`);
+  assert.equal(tools.length, 15, `OPEN_TOOL_NAMES 应为 15 个工具，实际为 ${tools.length}`);
   for (const forbidden of ["bash", "powershell", "write", "edit"]) {
     assert.equal(tools.includes(forbidden), false, `禁止开放通用写/执行工具 ${forbidden}`);
   }

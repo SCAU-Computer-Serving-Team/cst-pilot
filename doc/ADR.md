@@ -12,9 +12,9 @@
 
 ## ADR-001：保留 `pi-core` 上游能力，按 Feature 条件编译重型子系统
 
-- **日期 / 状态**：`2026-11-19` · 已拍板（阶段 8.5 实施）
-- **结论**：保留 `pi-core` 上游 `1.6.0` 能力。`pi-runtime` 按可选 Feature 隔离编译 QuickJS 等重型子系统，`cst-kit` 与 `cst-server` 默认关闭。
-- **依据**：日常构建脱离 `rquickjs` 编译链，保留上游回归测试与较低同步成本。
+- **日期 / 状态**：`2026-11-19` · 已拍板（阶段 8.5 实施，阶段 11 修订见 [ADR-046](#adr-046启用-pi-runtimecodemode-并采用复用既有工具护栏的只读脚本沙箱)）
+- **结论**：保留 `pi-core` 上游 `1.6.0` 能力。`pi-runtime` 按可选 Feature 隔离重型子系统；`cst-kit` 仅按需开启 `codemode`，`cst-server` 保持全关。
+- **依据**：隔离 `mcp`、`coding-tools` 等无关编译链，保留上游回归测试与较低同步成本。
 - **放弃**：删除上游子系统（增加后续同步成本）。
 
 ## ADR-002：诊断核心留在单包 `cst-kit`，抽离 `cst-os` 与 `cst-updater`
@@ -322,3 +322,10 @@
 - **结论**：删除 `agent/`、`pack/`、`pi.cmd`、`launcher.ps1` 与旧扩展测试；`@biomejs/biome` 迁入 `src/web/frontend`，`pi-{desktop,web}-rust.cmd` 改名为 `pi-{desktop,web}.cmd`，移除 `full` CI 浏览器 E2E。
 - **依据**：Rust 三端、纯 Rust `xtask` 与隔离四区已全面接管，继续保留旧资产增加维护与 CI 噪音。
 - **放弃**：继续双轨保留旧 Node 扩展、旧打包脚本与 `-rust` 后缀启动器。
+
+## ADR-046：启用 `pi-runtime/codemode` 并采用复用既有工具护栏的只读脚本沙箱
+
+- **日期 / 状态**：`2026-12-07` · 已拍板（阶段 11 实施）
+- **结论**：`cst-kit` 按可选特性启用 `pi-runtime/codemode` 提供只读 QuickJS 沙箱，放行 12 项只读与联网子工具并复用既有路径与网络护栏，读图零落盘透传。
+- **依据**：单次脚本可完成计算、并发聚合与大日志筛选，降低工具往返并控制上下文体积。
+- **放弃**：放行写盘或交互工具；沙箱层重写路径黑名单；临时文件传图。

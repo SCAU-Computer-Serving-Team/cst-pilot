@@ -264,6 +264,22 @@ pub fn enforce_atomic_matches_bound(obj: &mut Map<String, Value>) -> Result<Stri
     Ok(text)
 }
 
+pub fn inject_elapsed_ms_details_only(
+    mut result: AgentToolResult,
+    elapsed_ms: u64,
+) -> AgentToolResult {
+    match &mut result.details {
+        Value::Object(obj) => {
+            obj.insert("elapsedMs".into(), json!(elapsed_ms));
+        }
+        Value::Null => {
+            result.details = json!({ "elapsedMs": elapsed_ms });
+        }
+        _ => {}
+    }
+    result
+}
+
 pub fn inject_elapsed_ms(mut result: AgentToolResult, elapsed_ms: u64) -> AgentToolResult {
     match &mut result.details {
         Value::Object(obj) => {

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cst_client::bitlocker::{BitLockerRequestKind, pending_bitlocker_requests};
 use cst_client::tool_presenter::{
-    RunbookDeliveryView, SpecialStatus, SpecialToolView, map_special_tool,
+    RunbookDeliveryView, SpecialStatus, SpecialToolView, ToolExecutionMeta, map_special_tool,
 };
 use cst_client::{
     CardStatus, OutboxItem, OutboxItemState, SessionViewSnapshot, ToolBlock, ToolCallInput,
@@ -466,7 +466,7 @@ pub(crate) fn build_with_cache(
                                 }
                             }
                             "toolCall" => {
-                                let call = parse_tool_call(part);
+                                let call = parse_tool_call(part, &snap.active_tools);
                                 let res = tool_results.get(&call.id).cloned();
                                 let owner_entry =
                                     tool_owners.get(call.id.as_str()).map(|&id| id.to_owned());
@@ -1353,6 +1353,21 @@ fn render_flat_tool_entry(
     lines: &mut Vec<ConvLine>,
 ) {
     let inner_w = width.saturating_sub(inset * 2).max(12);
+    if call.name == "codemode" {
+        render_codemode_flat_tool_entry(
+            block_id,
+            call,
+            result,
+            live,
+            inner_w,
+            inset,
+            palette,
+            expanded_folds,
+            spinner_frame,
+            lines,
+        );
+        return;
+    }
     let card = result.map(|r| match cache {
         Some(c) => c.tool_card(session_id, call, r),
         None => std::sync::Arc::new(map_tool(call, r)),
@@ -1941,7 +1956,7 @@ fn render_user_message(
     lines.push(ConvLine::spacer(format!("{block_id}-gap"), 0));
 }
 
-fn parse_tool_call(part: &Value) -> ToolCallInput {
+fn parse_tool_call(part: &Value, active_tools: &BTreeMap<String, Value>) -> ToolCallInput {
     let id = part
         .get("id")
         .and_then(Value::as_str)
@@ -1957,15 +1972,56 @@ fn parse_tool_call(part: &Value) -> ToolCallInput {
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
+    let mut meta = ToolExecutionMeta::default();
+    let mut has_meta = false;
+    if let Some(exec) = part.get("execution").and_then(Value::as_object) {
+        meta.started_at = exec.get("startedAt").and_then(Value::as_u64);
+        meta.completed_at = exec
+            .get("endedAt")
+            .or_else(|| exec.get("completedAt"))
+            .and_then(Value::as_u64);
+        meta.stage = exec.get("stage").and_then(Value::as_str).map(str::to_owned);
+        meta.partial_details = exec.get("partialDetails").cloned();
+        has_meta = true;
+    }
+    if let Some(ev) = active_tools.get(&id) {
+        if meta.started_at.is_none() {
+            meta.started_at = ev.get("startedAt").and_then(Value::as_u64).or(Some(1));
+        }
+        if let Some(details) = ev
+            .get("partialResult")
+            .and_then(|pr| pr.get("details"))
+            .filter(|v| !v.is_null())
+        {
+            meta.partial_details = Some(details.clone());
+        }
+        has_meta = true;
+    }
     ToolCallInput {
         id,
         name,
         arguments,
-        execution: None,
+        execution: has_meta.then_some(meta),
     }
 }
 
 fn format_tool_call_sig(call: &ToolCallInput) -> String {
+    if call.name == "codemode" {
+        let code = call
+            .arguments
+            .get("code")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let title = code
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .and_then(|l| l.strip_prefix("//"))
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && !t.starts_with("@options"))
+            .unwrap_or("脚本沙箱");
+        return format!("codemode · {title}");
+    }
     if call.arguments.is_empty() {
         return format!("{}()", call.name);
     }
@@ -1979,6 +2035,381 @@ fn format_tool_call_sig(call: &ToolCallInput) -> String {
         })
         .collect();
     format!("{}({})", call.name, parts.join(", "))
+}
+
+/// Renders one `codemode` call inside the TUI `Process` group as a higher-level collapsible
+/// normal tool (independent per call, no GUI-style multi-card merging). When expanded, displays
+/// syntax-highlighted JS source followed by backend-recognized nested tool rows and output summary.
+#[allow(clippy::too_many_arguments)]
+fn render_codemode_flat_tool_entry(
+    block_id: &str,
+    call: &ToolCallInput,
+    result: Option<&ToolResultInput>,
+    live: bool,
+    inner_w: usize,
+    inset: usize,
+    palette: TuiPalette,
+    expanded_folds: &BTreeSet<String>,
+    spinner_frame: usize,
+    lines: &mut Vec<ConvLine>,
+) {
+    let Some(SpecialToolView::Codemode {
+        status,
+        title,
+        summary,
+        raw,
+        code,
+        line_count,
+        calls,
+        images,
+        errors,
+        elapsed_ms,
+        streaming_code,
+        ..
+    }) = map_special_tool(call, result, live)
+    else {
+        return;
+    };
+    let image_count = images.len();
+    let error_summary = errors.first().map(String::as_str).unwrap_or("");
+
+    let (status_glyph, status_color, status_label) = match status {
+        SpecialStatus::Pending | SpecialStatus::Running => {
+            ("", palette.accent_ink, summary.as_str())
+        }
+        SpecialStatus::Success => (icons::COD_CHECK, palette.status_success, "Done"),
+        SpecialStatus::Degraded => (icons::COD_WARN, palette.status_warning, "部分失败"),
+        SpecialStatus::Error => (icons::COD_CLOSE, palette.status_danger, summary.as_str()),
+        SpecialStatus::Interrupted | SpecialStatus::Cancelled => {
+            (icons::COD_WARN, palette.text_secondary, "已中止")
+        }
+        SpecialStatus::Unknown => (icons::COD_WARN, palette.status_warning, "未知"),
+    };
+    let icon_owned = if status_glyph.is_empty() {
+        format!(
+            "{} ",
+            BRAILLE_SPINNER[spinner_frame % BRAILLE_SPINNER.len()]
+        )
+    } else {
+        format!("{status_glyph} ")
+    };
+
+    let detail_expanded = expanded_folds.contains(block_id);
+    let has_expandable =
+        !code.is_empty() || !calls.is_empty() || !raw.is_empty() || result.is_some();
+    let right_tag = (has_expandable && detail_expanded).then_some("收起");
+    let tag_reserve = right_tag.map_or(0, |lbl| lbl.width() + 2);
+    let sig_avail = inner_w.saturating_sub(4 + tag_reserve).max(8);
+    let sig_text = if title.trim().is_empty() {
+        "codemode · 脚本沙箱".to_owned()
+    } else {
+        format!("codemode · {title}")
+    };
+    let sig = truncate_to_width_ellipsis(&sig_text, sig_avail);
+    let mut head_spans = vec![
+        Span::raw(format!("{}  ", " ".repeat(inset))),
+        Span::styled(icon_owned, Style::default().fg(status_color.to_ratatui())),
+        Span::styled(
+            sig.clone(),
+            Style::default().fg(palette.accent_ink.to_ratatui()),
+        ),
+    ];
+
+    let full_row_start = inset as u16;
+    let full_row_end = (inset + inner_w).min(u16::MAX as usize) as u16;
+    let mut head = ConvLine::plain(block_id.to_owned(), 0, Line::default());
+    head.spinner_span = status_glyph.is_empty().then_some(1);
+    head.guide_rail_col = Some(inset as u16);
+    if has_expandable {
+        head.hits.push(LineHit {
+            col_start: full_row_start,
+            col_end: full_row_end,
+            action: HitAction::ToggleFold(block_id.to_owned()),
+        });
+    }
+    if let Some(tag_lbl) = right_tag {
+        let used_inner = 4 + sig.width();
+        let pad = inner_w.saturating_sub(used_inner + tag_lbl.width()).max(1);
+        head_spans.push(Span::raw(" ".repeat(pad)));
+        head_spans.push(Span::styled(
+            tag_lbl.to_owned(),
+            Style::default().fg(palette.text_secondary.to_ratatui()),
+        ));
+    }
+    head.line = Line::from(head_spans);
+    lines.push(head);
+
+    let mut sub_parts = vec![status_label.to_owned()];
+    if streaming_code {
+        sub_parts.push(format!("{line_count} 行"));
+    } else if !calls.is_empty() {
+        sub_parts.push(format!("{} 次调用", calls.len()));
+    } else if line_count > 0 {
+        sub_parts.push(format!("{line_count} 行"));
+    }
+    if let Some(ms) = elapsed_ms {
+        if ms < 1000 {
+            sub_parts.push(format!("{ms}ms"));
+        } else {
+            sub_parts.push(format!("{:.1}s", (ms as f64) / 1000.0));
+        }
+    }
+    if image_count > 0 {
+        sub_parts.push(format!("[含 {image_count} 张附图 · /gui 预览]"));
+    }
+    let summary_start = lines.len();
+    let mut line_idx = push_connected_tree_siblings(
+        block_id,
+        1,
+        inner_w,
+        inset,
+        palette,
+        &[(
+            sub_parts.join(" · "),
+            Style::default().fg(palette.text_secondary.to_ratatui()),
+        )],
+        lines,
+    );
+    if has_expandable {
+        for line in &mut lines[summary_start..] {
+            line.hits.push(LineHit {
+                col_start: full_row_start,
+                col_end: full_row_end,
+                action: HitAction::ToggleFold(block_id.to_owned()),
+            });
+        }
+    }
+
+    if !detail_expanded {
+        return;
+    }
+
+    let pad_inset = " ".repeat(inset);
+    let body_indent = format!("{pad_inset}    ");
+    let body_w = inner_w.saturating_sub(4).max(8);
+    let muted_style = Style::default().fg(palette.text_muted.to_ratatui());
+    let sec_style = Style::default().fg(palette.text_secondary.to_ratatui());
+
+    // 1. Expanded JS source with 00H 3-tone syntax highlighting
+    if !code.is_empty() {
+        let mut header_line = ConvLine::plain(
+            block_id.to_owned(),
+            line_idx,
+            Line::from(vec![
+                Span::raw(body_indent.clone()),
+                Span::styled(format!("源码 (javascript · {line_count} 行)"), muted_style),
+            ]),
+        );
+        header_line.guide_rail_col = Some(inset as u16);
+        lines.push(header_line);
+        line_idx += 1;
+
+        let tokenized = crate::code_syntax::tokenize_code_lines(&code, Some("javascript"));
+        const MAX_TUI_CODE_LINES: usize = 80;
+        let total_code_lines = tokenized.len();
+        for (raw_line, line_tokens) in tokenized.into_iter().take(MAX_TUI_CODE_LINES) {
+            let styled_spans = style_codemode_js_line(&raw_line, &line_tokens, palette);
+            let mut spans = vec![Span::raw(format!("{body_indent}  "))];
+            spans.extend(styled_spans);
+            let mut cl = ConvLine::plain(block_id.to_owned(), line_idx, Line::from(spans));
+            cl.guide_rail_col = Some(inset as u16);
+            lines.push(cl);
+            line_idx += 1;
+        }
+        if total_code_lines > MAX_TUI_CODE_LINES {
+            let mut more = ConvLine::plain(
+                block_id.to_owned(),
+                line_idx,
+                Line::from(vec![
+                    Span::raw(format!("{body_indent}  ")),
+                    Span::styled(
+                        format!("… 其余 {} 行已省略", total_code_lines - MAX_TUI_CODE_LINES),
+                        muted_style,
+                    ),
+                ]),
+            );
+            more.guide_rail_col = Some(inset as u16);
+            lines.push(more);
+            line_idx += 1;
+        }
+    }
+
+    // 2. Expanded backend-recognized nested tool rows
+    if !calls.is_empty() {
+        let mut calls_hdr = ConvLine::plain(
+            block_id.to_owned(),
+            line_idx,
+            Line::from(vec![
+                Span::raw(body_indent.clone()),
+                Span::styled(format!("调用工具 ({} 次)", calls.len()), muted_style),
+            ]),
+        );
+        calls_hdr.guide_rail_col = Some(inset as u16);
+        lines.push(calls_hdr);
+        line_idx += 1;
+
+        for nested in &calls {
+            let (nglyph, ncolor) = match nested.status.as_str() {
+                "running" => (
+                    BRAILLE_SPINNER[spinner_frame % BRAILLE_SPINNER.len()].to_string(),
+                    palette.accent_ink,
+                ),
+                "error" => (icons::COD_CLOSE.to_owned(), palette.status_danger),
+                "cancelled" => (icons::COD_WARN.to_owned(), palette.text_muted),
+                _ => (icons::COD_CHECK.to_owned(), palette.status_success),
+            };
+            let dur = if nested.status == "running" {
+                "执行中".to_owned()
+            } else if let Some(ms) = nested.duration_ms {
+                if ms < 1000 {
+                    format!("{ms}ms")
+                } else {
+                    format!("{:.1}s", (ms as f64) / 1000.0)
+                }
+            } else {
+                String::new()
+            };
+            let args_budget = body_w
+                .saturating_sub(nested.name.width() + dur.width() + 8)
+                .max(6);
+            let args_str = truncate_to_width_ellipsis(&nested.args_preview, args_budget);
+            let mut row_spans = vec![
+                Span::raw(format!("{body_indent}  ")),
+                Span::styled(
+                    format!("{nglyph} "),
+                    Style::default().fg(ncolor.to_ratatui()),
+                ),
+                Span::styled(
+                    nested.name.clone(),
+                    Style::default().fg(palette.text_primary.to_ratatui()),
+                ),
+            ];
+            if !args_str.is_empty() {
+                row_spans.push(Span::styled(format!(" {args_str}"), sec_style));
+            }
+            if !dur.is_empty() {
+                row_spans.push(Span::styled(format!("  {dur}"), muted_style));
+            }
+            let mut cl = ConvLine::plain(block_id.to_owned(), line_idx, Line::from(row_spans));
+            cl.guide_rail_col = Some(inset as u16);
+            lines.push(cl);
+            line_idx += 1;
+
+            if !nested.image_indices.is_empty() {
+                let mut img_cl = ConvLine::plain(
+                    block_id.to_owned(),
+                    line_idx,
+                    Line::from(vec![
+                        Span::raw(format!("{body_indent}    └ ")),
+                        Span::styled(
+                            format!(
+                                "[附图 ×{} · 输入 /gui 切回图形预览]",
+                                nested.image_indices.len()
+                            ),
+                            sec_style,
+                        ),
+                    ]),
+                );
+                img_cl.guide_rail_col = Some(inset as u16);
+                lines.push(img_cl);
+                line_idx += 1;
+            }
+            if let Some(detail_str) = nested.detail.as_deref().filter(|s| !s.is_empty()) {
+                let detail_style = if nested.status == "error" {
+                    Style::default().fg(palette.status_danger.to_ratatui())
+                } else {
+                    sec_style
+                };
+                for snippet in detail_str.lines().take(2) {
+                    let trimmed =
+                        truncate_to_width_ellipsis(snippet.trim(), body_w.saturating_sub(8).max(8));
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let mut d_cl = ConvLine::plain(
+                        block_id.to_owned(),
+                        line_idx,
+                        Line::from(vec![
+                            Span::raw(format!("{body_indent}    └ ")),
+                            Span::styled(trimmed, detail_style),
+                        ]),
+                    );
+                    d_cl.guide_rail_col = Some(inset as u16);
+                    lines.push(d_cl);
+                    line_idx += 1;
+                }
+            }
+        }
+    }
+
+    // 3. Output / error summary
+    let footer_text = if !error_summary.is_empty() {
+        Some((
+            error_summary,
+            Style::default().fg(palette.status_danger.to_ratatui()),
+        ))
+    } else if !raw.trim().is_empty() {
+        Some((raw.trim(), sec_style))
+    } else {
+        None
+    };
+    if let Some((text, style)) = footer_text {
+        for wrapped in wrap_plain_text(text, body_w.saturating_sub(2).max(8), style)
+            .into_iter()
+            .take(10)
+        {
+            let mut spans = vec![Span::raw(format!("{body_indent}  "))];
+            spans.extend(wrapped.spans);
+            let mut out_cl = ConvLine::plain(block_id.to_owned(), line_idx, Line::from(spans));
+            out_cl.guide_rail_col = Some(inset as u16);
+            lines.push(out_cl);
+            line_idx += 1;
+        }
+    }
+}
+
+fn style_codemode_js_line(
+    line: &str,
+    tokens: &[(std::ops::Range<usize>, crate::code_syntax::CodeTokenKind)],
+    palette: TuiPalette,
+) -> Vec<Span<'static>> {
+    use crate::code_syntax::CodeTokenKind;
+    let normal = Style::default().fg(palette.text_primary.to_ratatui());
+    if line.is_empty() || tokens.is_empty() {
+        return vec![Span::styled(line.to_owned(), normal)];
+    }
+    let comment_st = Style::default().fg(palette.text_muted.to_ratatui());
+    let kw_st = Style::default().fg(palette.accent_ink.to_ratatui());
+    let val_st = Style::default().fg(palette.status_success.to_ratatui());
+    let op_st = Style::default().fg(palette.text_secondary.to_ratatui());
+
+    let mut spans = Vec::new();
+    let mut cursor = 0usize;
+    for (range, kind) in tokens {
+        if range.start > cursor && range.start <= line.len() {
+            spans.push(Span::styled(line[cursor..range.start].to_owned(), normal));
+        }
+        let end = range.end.min(line.len());
+        if range.start < end {
+            let st = match kind {
+                CodeTokenKind::Comment => comment_st,
+                CodeTokenKind::Keyword => kw_st,
+                CodeTokenKind::StringLiteral
+                | CodeTokenKind::NumberLiteral
+                | CodeTokenKind::LiteralValue
+                | CodeTokenKind::HyphenFlag
+                | CodeTokenKind::SlashSwitch => val_st,
+                CodeTokenKind::Pipe | CodeTokenKind::Operator => op_st,
+                CodeTokenKind::Path => normal,
+            };
+            spans.push(Span::styled(line[range.start..end].to_owned(), st));
+            cursor = end;
+        }
+    }
+    if cursor < line.len() {
+        spans.push(Span::styled(line[cursor..].to_owned(), normal));
+    }
+    spans
 }
 
 /// Select the assistant entry that owns the call. Tool-result entries only refer to it.

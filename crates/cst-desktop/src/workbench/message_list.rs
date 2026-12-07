@@ -40,6 +40,7 @@ use crate::theme::{
 use crate::tools::bitlocker_card::{
     PendingBitLockerPrompt, SecretInput, SecretInputEvent, find_pending_bitlocker_request,
 };
+use crate::tools::codemode_card::{CodemodeCardProps, render_codemode_card};
 use crate::tools::normal_card::{render_normal_tool_card_with_args, render_normal_tool_row_inert};
 use crate::tools::{SpecialToolDispatchProps, render_special_tool_component};
 use crate::workbench::image_viewer::{
@@ -51,10 +52,11 @@ use crate::workbench::markdown_view::{
 };
 use crate::workbench::turn_segments::{
     ConversationPart, ImageContentPart, SpecialToolKind, SplitTurnOutput, ToolCallPart, Turn,
-    TurnEntry, TurnPart, TurnSegment, TurnSegmentKind, build_turn_segments_with_results,
-    extract_message_text, extract_user_images, format_duration_zh, format_live_duration_zh,
-    group_turns_and_results, is_standalone_tool, process_segment_label,
-    render_running_light_label_with_scale, segment_is_running, split_turn,
+    TurnEntry, TurnPart, TurnSegment, TurnSegmentKind, VisibleRenderPart,
+    build_turn_segments_with_results, extract_message_text, extract_user_images,
+    format_duration_zh, format_live_duration_zh, group_turns_and_results, group_visible_parts,
+    is_standalone_tool, process_segment_label, render_running_light_label_with_scale,
+    segment_is_running, split_turn,
 };
 
 pub const DEFAULT_VISIBLE_TURN_WINDOW: usize = 30;
@@ -516,6 +518,12 @@ pub struct MessageListView {
     tool_group_focus_handles: BTreeMap<String, gpui::FocusHandle>,
     expanded_tool_raw: BTreeSet<String>,
     expanded_special_details: BTreeSet<(String, String)>,
+    codemode_selected_index: BTreeMap<String, usize>,
+    codemode_pinned_groups: BTreeSet<String>,
+    codemode_expanded_source: BTreeSet<String>,
+    codemode_expanded_nested: BTreeSet<(String, String)>,
+    codemode_page_slides: BTreeMap<String, motion::PageSlide>,
+    codemode_last_totals: BTreeMap<String, usize>,
     exported_runbooks: BTreeMap<String, cst_client::tool_presenter::RunbookDeliveryView>,
     hovered_warnings: BTreeSet<String>,
     secret_inputs: BTreeMap<String, PendingSecretInput>,
@@ -559,6 +567,12 @@ impl MessageListView {
             tool_group_focus_handles: BTreeMap::new(),
             expanded_tool_raw: BTreeSet::new(),
             expanded_special_details: BTreeSet::new(),
+            codemode_selected_index: BTreeMap::new(),
+            codemode_pinned_groups: BTreeSet::new(),
+            codemode_expanded_source: BTreeSet::new(),
+            codemode_expanded_nested: BTreeSet::new(),
+            codemode_page_slides: BTreeMap::new(),
+            codemode_last_totals: BTreeMap::new(),
             exported_runbooks: BTreeMap::new(),
             hovered_warnings: BTreeSet::new(),
             secret_inputs: BTreeMap::new(),
@@ -667,6 +681,12 @@ impl MessageListView {
         self.tool_group_focus_handles.clear();
         self.expanded_tool_raw.clear();
         self.expanded_special_details.clear();
+        self.codemode_selected_index.clear();
+        self.codemode_pinned_groups.clear();
+        self.codemode_expanded_source.clear();
+        self.codemode_expanded_nested.clear();
+        self.codemode_page_slides.clear();
+        self.codemode_last_totals.clear();
         self.exported_runbooks.clear();
         self.hovered_warnings.clear();
         self.retain_seen_secret_inputs(false, cx);
@@ -1882,18 +1902,24 @@ impl MessageListView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let cache_rev = if tool_result_val.is_some() {
-            result_revision
+        let active_ev = session.active_tools.get(&call.id);
+        let Some(special) = (if tool_result_val.is_none() && (live || active_ev.is_some()) {
+            let input = to_tool_call_input_with_live(call, active_ev);
+            cst_client::tool_presenter::map_special_tool(&input, None, live).map(Arc::new)
         } else {
-            0
-        };
-        let Some(special) = self.client.with_presenter_cache(|cache| {
-            if let Some(hit) = cache.get_cached_special(&call.id, cache_rev, live) {
-                return Some(hit);
-            }
-            let input = to_tool_call_input(call);
-            let parsed_res = tool_result_val.map(ToolResultInput::from_message_json);
-            cache.get_or_map_special(&input, parsed_res.as_ref(), cache_rev, live)
+            let cache_rev = if tool_result_val.is_some() {
+                result_revision
+            } else {
+                0
+            };
+            self.client.with_presenter_cache(|cache| {
+                if let Some(hit) = cache.get_cached_special(&call.id, cache_rev, live) {
+                    return Some(hit);
+                }
+                let input = to_tool_call_input_with_live(call, active_ev);
+                let parsed_res = tool_result_val.map(ToolResultInput::from_message_json);
+                cache.get_or_map_special(&input, parsed_res.as_ref(), cache_rev, live)
+            })
         }) else {
             return div().into_any_element();
         };
@@ -2088,6 +2114,237 @@ impl MessageListView {
             window,
             cx,
         )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_codemode_group_surface(
+        &mut self,
+        session: &SessionViewSnapshot,
+        group_key: &str,
+        items: &[(&TurnPart, &ToolCallPart)],
+        tool_results: &BTreeMap<String, Value>,
+        result_revision: u64,
+        live: bool,
+        running_light_allowed: bool,
+        mono_family: SharedString,
+        palette: &DesktopPalette,
+        entity: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let total = items.len();
+        if total == 0 {
+            return div().into_any_element();
+        }
+        let is_pinned = self.codemode_pinned_groups.contains(group_key);
+        let prev_total = self
+            .codemode_last_totals
+            .insert(group_key.to_owned(), total);
+        if let Some(prev) = prev_total
+            && total > prev
+            && !is_pinned
+            && live
+        {
+            self.codemode_page_slides
+                .entry(group_key.to_owned())
+                .or_default()
+                .start(1.0, cx);
+        }
+        let (slide_opacity, slide_dx) = self
+            .codemode_page_slides
+            .get_mut(group_key)
+            .map(|slide| slide.sample(window, cx))
+            .unwrap_or((1.0, px(0.0)));
+        let selected_idx = if is_pinned {
+            self.codemode_selected_index
+                .get(group_key)
+                .copied()
+                .unwrap_or(total - 1)
+                .min(total - 1)
+        } else {
+            total - 1
+        };
+        let (tp, call) = items[selected_idx];
+        let item_live = live && tp.is_final_entry;
+        let tool_result_val = tool_results.get(&call.id);
+        let active_ev = session.active_tools.get(&call.id);
+        let Some(special) = (if tool_result_val.is_none() && (item_live || active_ev.is_some()) {
+            let input = to_tool_call_input_with_live(call, active_ev);
+            cst_client::tool_presenter::map_special_tool(&input, None, item_live).map(Arc::new)
+        } else {
+            let cache_rev = if tool_result_val.is_some() {
+                result_revision
+            } else {
+                0
+            };
+            self.client.with_presenter_cache(|cache| {
+                if let Some(hit) = cache.get_cached_special(&call.id, cache_rev, item_live) {
+                    return Some(hit);
+                }
+                let input = to_tool_call_input_with_live(call, active_ev);
+                let parsed_res = tool_result_val.map(ToolResultInput::from_message_json);
+                cache.get_or_map_special(&input, parsed_res.as_ref(), cache_rev, item_live)
+            })
+        }) else {
+            return div().into_any_element();
+        };
+
+        let SpecialToolView::Codemode {
+            status,
+            title,
+            summary,
+            raw,
+            code,
+            line_count,
+            calls,
+            errors,
+            elapsed_ms,
+            streaming_code,
+            ..
+        } = special.as_ref()
+        else {
+            return div().into_any_element();
+        };
+
+        // Resolve inline image blocks from `toolResult.content` via the shared `attachment_cache`.
+        let mut resolved_images: Vec<Option<Arc<Image>>> = Vec::new();
+        if let Some(res_val) = tool_result_val
+            && let Some(arr) = res_val
+                .get("message")
+                .unwrap_or(res_val)
+                .get("content")
+                .and_then(Value::as_array)
+        {
+            for block in arr {
+                if block.get("type").and_then(Value::as_str) == Some("image") {
+                    let part = ImageContentPart {
+                        mime_type: block
+                            .get("mimeType")
+                            .and_then(Value::as_str)
+                            .unwrap_or("image/png")
+                            .to_owned(),
+                        data_base64: block.get("data").and_then(Value::as_str).map(str::to_owned),
+                        attachment_id: block
+                            .get("attachmentId")
+                            .or_else(|| block.get("id"))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                    };
+                    resolved_images.push(self.resolve_image_part(&session.id, &part, cx));
+                }
+            }
+        }
+
+        let source_expanded = self.codemode_expanded_source.contains(&call.id);
+        let call_id_src = call.id.clone();
+        let call_id_nest = call.id.clone();
+        let group_key_owned = group_key.to_owned();
+        let ent_src = entity.clone();
+        let ent_nest = entity.clone();
+        let ent_page = entity.clone();
+        let ent_img = entity.clone();
+        let copy_ref = &self.copy_tracker;
+
+        let card_el = render_codemode_card(
+            CodemodeCardProps {
+                group_key,
+                call_id: &call.id,
+                status: *status,
+                title,
+                summary,
+                raw,
+                code,
+                line_count: *line_count,
+                calls,
+                errors,
+                elapsed_ms: *elapsed_ms,
+                streaming_code: *streaming_code,
+                images: &resolved_images,
+                script_index: selected_idx,
+                script_total: total,
+                source_expanded,
+                expanded_nested: &self.codemode_expanded_nested,
+                running_light_allowed,
+                slide_opacity,
+                slide_dx,
+            },
+            mono_family,
+            palette,
+            &|cid| copy_ref.is_copied(cid),
+            Rc::new(move |_, cx| {
+                ent_src.update(cx, |this, cx| {
+                    this.auto_follow_bottom = false;
+                    if !this.codemode_expanded_source.remove(&call_id_src) {
+                        this.codemode_expanded_source.insert(call_id_src.clone());
+                    }
+                    cx.notify();
+                });
+            }),
+            Rc::new(move |nested_id, _, cx| {
+                let key = (call_id_nest.clone(), nested_id);
+                ent_nest.update(cx, |this, cx| {
+                    this.auto_follow_bottom = false;
+                    if !this.codemode_expanded_nested.remove(&key) {
+                        this.codemode_expanded_nested.insert(key);
+                    }
+                    cx.notify();
+                });
+            }),
+            Rc::new(move |delta, _, cx| {
+                let gkey = group_key_owned.clone();
+                ent_page.update(cx, |this, cx| {
+                    this.auto_follow_bottom = false;
+                    let cur = if this.codemode_pinned_groups.contains(&gkey) {
+                        this.codemode_selected_index
+                            .get(&gkey)
+                            .copied()
+                            .unwrap_or(total - 1)
+                            .min(total - 1)
+                    } else {
+                        total - 1
+                    };
+                    let next = (cur as isize + delta).clamp(0, (total - 1) as isize) as usize;
+                    if next != cur {
+                        this.codemode_page_slides
+                            .entry(gkey.clone())
+                            .or_default()
+                            .start(if next > cur { 1.0 } else { -1.0 }, cx);
+                    }
+                    this.codemode_selected_index.insert(gkey.clone(), next);
+                    if next + 1 == total {
+                        this.codemode_pinned_groups.remove(&gkey);
+                    } else {
+                        this.codemode_pinned_groups.insert(gkey);
+                    }
+                    cx.notify();
+                });
+            }),
+            Rc::new(move |img_title, img_arc, w, cx| {
+                let prior = w.focused(cx);
+                ent_img.update(cx, |_, cx| {
+                    cx.emit(MessageListEvent::OpenLightbox(LightboxImageTarget {
+                        title: img_title,
+                        dimensions: None,
+                        image: img_arc,
+                        prior_focus: prior,
+                    }));
+                });
+            }),
+            |this, cid, _, cx| {
+                let notice = if cid.as_ref().contains("src-copy") {
+                    "已复制脚本源码"
+                } else if cid.as_ref().contains("out-copy") {
+                    "已复制脚本输出"
+                } else {
+                    "已复制返回详情"
+                };
+                this.record_copied(cid, notice, cx);
+            },
+            window,
+            cx,
+        );
+        let enter_key = format!("{}:{group_key}", session.id);
+        motion::animate_card_enter(enter_key, card_el, live, window, cx)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2712,93 +2969,53 @@ impl MessageListView {
                     assistant_stack = assistant_stack.child(seg_box);
                 }
                 TurnSegmentKind::Visible => {
-                    for (v_idx, tp) in segment.parts.iter().enumerate() {
-                        match &tp.part {
-                            ConversationPart::Text(txt) if !txt.trim().is_empty() => {
-                                let stream_key =
-                                    format!("mid:{turn_key}:{}:{seg_idx}:{v_idx}", tp.entry_key);
-                                let md_entity =
-                                    self.markdown_store.sync_entry(&stream_key, txt, cx);
-                                assistant_stack = assistant_stack.child(
-                                    super::markdown_view::render_assistant_markdown_with_copy_notice(
-                                        &md_entity,
-                                        is_live_turn && tp.is_final_entry,
-                                        reduce_motion,
-                                        palette,
-                                        markdown_style.clone(),
-                                        Some(Self::markdown_code_copied_callback(entity)),
-                                    ),
-                                );
-                            }
-                            ConversationPart::Special { kind, call } => {
+                    for visible in group_visible_parts(&segment.parts) {
+                        match visible {
+                            VisibleRenderPart::CodemodeGroup { group_key, items } => {
                                 assistant_stack =
-                                    assistant_stack.child(self.render_special_tool_surface(
+                                    assistant_stack.child(self.render_codemode_group_surface(
                                         session,
-                                        &tp.entry_key,
-                                        *kind,
-                                        call,
-                                        tool_results.get(&call.id),
+                                        &group_key,
+                                        &items,
+                                        tool_results,
                                         messages_generation,
                                         is_live_turn,
                                         running_light_allowed,
-                                        started_instant,
                                         mono_family.clone(),
-                                        transparency_enabled,
-                                        scale_factor,
                                         palette,
                                         entity,
                                         window,
                                         cx,
                                     ));
                             }
-                            ConversationPart::Image(img_part) => {
-                                if let Some(img_arc) =
-                                    self.resolve_image_part(&session.id, img_part, cx)
-                                {
-                                    let ent_open = entity.clone();
-                                    let img_open = Arc::clone(&img_arc);
-                                    let asst_img_id = SharedString::from(format!(
-                                        "assistant-img-{turn_key}-{v_idx}"
-                                    ));
+                            VisibleRenderPart::Part {
+                                part_idx: v_idx,
+                                part: tp,
+                            } => match &tp.part {
+                                ConversationPart::Text(txt) if !txt.trim().is_empty() => {
+                                    let stream_key = format!(
+                                        "mid:{turn_key}:{}:{seg_idx}:{v_idx}",
+                                        tp.entry_key
+                                    );
+                                    let md_entity =
+                                        self.markdown_store.sync_entry(&stream_key, txt, cx);
                                     assistant_stack = assistant_stack.child(
-                                        div()
-                                            .id(asst_img_id.clone())
-                                            .test_support()
-                                            .a11y_button(asst_img_id, "预览诊断结果截图")
-                                            .max_w(px(420.0))
-                                            .rounded(radius::ROW)
-                                            .border_1()
-                                            .border_color(palette.border_subtle)
-                                            .overflow_hidden()
-                                            .on_click(move |_, w, cx| {
-                                                let prior = w.focused(cx);
-                                                ent_open.update(cx, |_, cx| {
-                                                    cx.emit(MessageListEvent::OpenLightbox(
-                                                        LightboxImageTarget {
-                                                            title: SharedString::from(
-                                                                "诊断结果截图",
-                                                            ),
-                                                            dimensions: None,
-                                                            image: Arc::clone(&img_open),
-                                                            prior_focus: prior,
-                                                        },
-                                                    ));
-                                                });
-                                            })
-                                            .child(
-                                                img(ImageSource::Image(img_arc))
-                                                    .max_h(px(280.0))
-                                                    .object_fit(ObjectFit::Contain),
-                                            ),
+                                        super::markdown_view::render_assistant_markdown_with_copy_notice(
+                                            &md_entity,
+                                            is_live_turn && tp.is_final_entry,
+                                            reduce_motion,
+                                            palette,
+                                            markdown_style.clone(),
+                                            Some(Self::markdown_code_copied_callback(entity)),
+                                        ),
                                     );
                                 }
-                            }
-                            ConversationPart::Tools(calls) => {
-                                let mut visible_tools =
-                                    div().w_full().flex().flex_col().gap(space::SM);
-                                for call in calls {
-                                    visible_tools =
-                                        visible_tools.child(self.render_normal_tool_row(
+                                ConversationPart::Special { kind, call } => {
+                                    assistant_stack =
+                                        assistant_stack.child(self.render_special_tool_surface(
+                                            session,
+                                            &tp.entry_key,
+                                            *kind,
                                             call,
                                             tool_results.get(&call.id),
                                             messages_generation,
@@ -2806,15 +3023,79 @@ impl MessageListView {
                                             running_light_allowed,
                                             started_instant,
                                             mono_family.clone(),
+                                            transparency_enabled,
+                                            scale_factor,
                                             palette,
                                             entity,
                                             window,
                                             cx,
                                         ));
                                 }
-                                assistant_stack = assistant_stack.child(visible_tools);
-                            }
-                            _ => {}
+                                ConversationPart::Image(img_part) => {
+                                    if let Some(img_arc) =
+                                        self.resolve_image_part(&session.id, img_part, cx)
+                                    {
+                                        let ent_open = entity.clone();
+                                        let img_open = Arc::clone(&img_arc);
+                                        let asst_img_id = SharedString::from(format!(
+                                            "assistant-img-{turn_key}-{v_idx}"
+                                        ));
+                                        assistant_stack = assistant_stack.child(
+                                            div()
+                                                .id(asst_img_id.clone())
+                                                .test_support()
+                                                .a11y_button(asst_img_id, "预览诊断结果截图")
+                                                .max_w(px(420.0))
+                                                .rounded(radius::ROW)
+                                                .border_1()
+                                                .border_color(palette.border_subtle)
+                                                .overflow_hidden()
+                                                .on_click(move |_, w, cx| {
+                                                    let prior = w.focused(cx);
+                                                    ent_open.update(cx, |_, cx| {
+                                                        cx.emit(MessageListEvent::OpenLightbox(
+                                                            LightboxImageTarget {
+                                                                title: SharedString::from(
+                                                                    "诊断结果截图",
+                                                                ),
+                                                                dimensions: None,
+                                                                image: Arc::clone(&img_open),
+                                                                prior_focus: prior,
+                                                            },
+                                                        ));
+                                                    });
+                                                })
+                                                .child(
+                                                    img(ImageSource::Image(img_arc))
+                                                        .max_h(px(280.0))
+                                                        .object_fit(ObjectFit::Contain),
+                                                ),
+                                        );
+                                    }
+                                }
+                                ConversationPart::Tools(calls) => {
+                                    let mut visible_tools =
+                                        div().w_full().flex().flex_col().gap(space::SM);
+                                    for call in calls {
+                                        visible_tools =
+                                            visible_tools.child(self.render_normal_tool_row(
+                                                call,
+                                                tool_results.get(&call.id),
+                                                messages_generation,
+                                                is_live_turn,
+                                                running_light_allowed,
+                                                started_instant,
+                                                mono_family.clone(),
+                                                palette,
+                                                entity,
+                                                window,
+                                                cx,
+                                            ));
+                                    }
+                                    assistant_stack = assistant_stack.child(visible_tools);
+                                }
+                                _ => {}
+                            },
                         }
                     }
                 }
@@ -4483,11 +4764,40 @@ fn icon_action_24(
 }
 
 fn to_tool_call_input(call: &ToolCallPart) -> ToolCallInput {
+    to_tool_call_input_with_live(call, None)
+}
+
+fn to_tool_call_input_with_live(call: &ToolCallPart, active_ev: Option<&Value>) -> ToolCallInput {
+    let mut meta = ToolExecutionMeta::default();
+    let mut has_meta = false;
+    if let Some(exec) = call.execution.as_ref().and_then(Value::as_object) {
+        meta.started_at = exec.get("startedAt").and_then(Value::as_u64);
+        meta.completed_at = exec
+            .get("endedAt")
+            .or_else(|| exec.get("completedAt"))
+            .and_then(Value::as_u64);
+        meta.stage = exec.get("stage").and_then(Value::as_str).map(str::to_owned);
+        meta.partial_details = exec.get("partialDetails").cloned();
+        has_meta = true;
+    }
+    if let Some(ev) = active_ev {
+        if meta.started_at.is_none() {
+            meta.started_at = ev.get("startedAt").and_then(Value::as_u64).or(Some(1));
+        }
+        if let Some(details) = ev
+            .get("partialResult")
+            .and_then(|pr| pr.get("details"))
+            .filter(|v| !v.is_null())
+        {
+            meta.partial_details = Some(details.clone());
+        }
+        has_meta = true;
+    }
     ToolCallInput {
         id: call.id.clone(),
         name: call.name.clone(),
         arguments: call.arguments.as_object().cloned().unwrap_or_default(),
-        execution: Some(ToolExecutionMeta::default()),
+        execution: has_meta.then_some(meta),
     }
 }
 

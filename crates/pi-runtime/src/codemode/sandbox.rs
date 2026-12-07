@@ -1137,7 +1137,7 @@ impl CodemodeSandbox {
         self.execute_reserved(code, options, None).await
     }
 
-    pub(crate) async fn execute_reserved(
+    pub async fn execute_reserved(
         &self,
         code: &str,
         options: CodemodeExecuteOptions,

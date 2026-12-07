@@ -50,6 +50,8 @@ pub struct ToolExecutionRecord {
     #[serde(skip)]
     pub stage: Option<String>,
     #[serde(skip)]
+    pub partial_details: Option<Value>,
+    #[serde(skip)]
     pub result: Option<ToolResultMessage>,
     #[serde(skip)]
     pub is_state_verification: bool,
@@ -172,6 +174,7 @@ impl MessageDecorators {
                                         started_at: *msg_ts,
                                         ended_at: Some((*msg_ts).max(verified_at)),
                                         stage: None,
+                                        partial_details: None,
                                         result: Some(synthetic),
                                         is_state_verification: true,
                                     });
@@ -270,7 +273,14 @@ impl MessageDecorators {
                 }
                 _ => {}
             },
-            AgentSessionEvent::ToolExecutionStart { tool_call_id, .. } => {
+            AgentSessionEvent::ToolExecutionStart {
+                tool_call_id,
+                parent_tool_call_id,
+                ..
+            } => {
+                if parent_tool_call_id.is_some() {
+                    return;
+                }
                 let assistant_ts = self.session.state().messages.iter().rev().find_map(|msg| {
                     match msg {
                         AgentMessage::Assistant(a)
@@ -293,6 +303,7 @@ impl MessageDecorators {
                     started_at,
                     ended_at: None,
                     stage: None,
+                    partial_details: None,
                     result: None,
                     is_state_verification: false,
                 };
@@ -310,16 +321,27 @@ impl MessageDecorators {
             AgentSessionEvent::ToolExecutionUpdate {
                 tool_call_id,
                 partial_result,
+                parent_tool_call_id,
                 ..
             } => {
-                if let Some(stage) =
-                    cst_kit::bitlocker::extract_progress_stage(&partial_result.details)
-                {
+                if parent_tool_call_id.is_some() {
+                    return;
+                }
+                let stage = cst_kit::bitlocker::extract_progress_stage(&partial_result.details)
+                    .map(str::to_owned);
+                let partial_details =
+                    (!partial_result.details.is_null()).then(|| partial_result.details.clone());
+                if stage.is_some() || partial_details.is_some() {
                     let mut guard = self.inner.lock().expect("decorators lock");
                     if let Some(key) = guard.active_tools.get(tool_call_id).cloned()
                         && let Some(rec) = guard.tool_records.get_mut(&key)
                     {
-                        rec.stage = Some(stage.to_owned());
+                        if let Some(s) = stage {
+                            rec.stage = Some(s);
+                        }
+                        if let Some(details) = partial_details {
+                            rec.partial_details = Some(details);
+                        }
                     }
                 }
             }
@@ -329,8 +351,11 @@ impl MessageDecorators {
                 result,
                 is_error,
                 duration_ms,
-                ..
+                parent_tool_call_id,
             } => {
+                if parent_tool_call_id.is_some() {
+                    return;
+                }
                 let now = now_ms();
                 let persisted = {
                     let mut guard = self.inner.lock().expect("decorators lock");
@@ -342,6 +367,7 @@ impl MessageDecorators {
                     };
                     let ended_at = rec.started_at.max(now);
                     rec.ended_at = Some(ended_at);
+                    rec.partial_details = None;
                     rec.result = Some(ToolResultMessage {
                         tool_call_id: tool_call_id.clone(),
                         tool_name: tool_name.clone(),
@@ -371,6 +397,7 @@ impl MessageDecorators {
                     for key in active_keys {
                         if let Some(rec) = guard.tool_records.get_mut(&key) {
                             rec.ended_at = Some(rec.started_at.max(now));
+                            rec.partial_details = None;
                             if let Ok(val) = serde_json::to_value(&*rec) {
                                 out.push(val);
                             }
@@ -477,6 +504,18 @@ impl MessageDecorators {
             AgentSessionEvent::EntryAppended {
                 entry: SessionEntry::Message(m),
             } if !is_browser_visible_message(&m.message) => None,
+            AgentSessionEvent::ToolExecutionStart {
+                parent_tool_call_id: Some(_),
+                ..
+            }
+            | AgentSessionEvent::ToolExecutionUpdate {
+                parent_tool_call_id: Some(_),
+                ..
+            }
+            | AgentSessionEvent::ToolExecutionEnd {
+                parent_tool_call_id: Some(_),
+                ..
+            } => None,
             AgentSessionEvent::AgentEnd {
                 messages,
                 will_retry,
@@ -563,6 +602,9 @@ impl MessageDecorators {
                         if let Some(stage) = &rec.stage {
                             exec.insert("stage".to_owned(), json!(stage));
                         }
+                        if let Some(partial) = &rec.partial_details {
+                            exec.insert("partialDetails".to_owned(), partial.clone());
+                        }
                         if let Some(result) = &rec.result
                             && let Ok(res_val) =
                                 serde_json::to_value(AgentMessage::ToolResult(result.clone()))
@@ -580,5 +622,32 @@ impl MessageDecorators {
         if let Some(unsub) = self._unsubscribe.lock().expect("unsub lock").take() {
             unsub();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tool_execution_record_skips_ephemeral_partial_details_on_serialize() {
+        let rec = ToolExecutionRecord {
+            message_timestamp: 1234,
+            tool_call_id: "call_cm_1".to_owned(),
+            started_at: 1235,
+            ended_at: None,
+            stage: None,
+            partial_details: Some(json!({
+                "title": "收集配置",
+                "calls": [{ "id": "n1", "name": "sys", "status": "running" }]
+            })),
+            result: None,
+            is_state_verification: false,
+        };
+        let persisted = serde_json::to_value(&rec).expect("serialize record");
+        assert!(persisted.get("partialDetails").is_none());
+        let roundtrip: ToolExecutionRecord =
+            serde_json::from_value(persisted).expect("deserialize record");
+        assert!(roundtrip.partial_details.is_none());
     }
 }

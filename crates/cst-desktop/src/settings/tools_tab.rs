@@ -46,6 +46,7 @@ enum ToolsMainTarget {
     ProviderUp(usize),
     ProviderDown(usize),
     ProviderConfig(usize),
+    CodemodeChip,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +76,7 @@ pub struct ToolsTabView {
     client: ClientHandle,
     body_scroll: ScrollHandle,
     settings: WebSearchSettingsDto,
+    codemode_enabled: bool,
     loaded: bool,
     loading: bool,
     load_error: Option<SharedString>,
@@ -194,6 +196,7 @@ impl ToolsTabView {
             client,
             body_scroll,
             settings: WebSearchSettingsDto::default(),
+            codemode_enabled: true,
             loaded: false,
             loading: false,
             load_error: None,
@@ -235,10 +238,14 @@ impl ToolsTabView {
         self.load_error = None;
         let client = self.client.clone();
         cx.spawn(async move |weak, cx| {
-            let res = client.get_web_search_settings().await;
+            let ws_res = client.get_web_search_settings().await;
+            let cm_res = client.get_codemode_settings().await;
             let _ = weak.update(cx, |this, cx| {
                 this.loading = false;
-                match res {
+                if let Ok(cm) = cm_res {
+                    this.codemode_enabled = cm.enabled;
+                }
+                match ws_res {
                     Ok(dto) => {
                         this.settings = normalize_dto(dto);
                         this.loaded = true;
@@ -465,6 +472,34 @@ impl ToolsTabView {
         let prev = self.settings.clone();
         self.settings.enabled = enabled;
         self.patch_immediate(json!({ "enabled": enabled }), None, Some(prev), cx);
+    }
+
+    fn toggle_codemode_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.saving || self.codemode_enabled == enabled {
+            return;
+        }
+        let prev = self.codemode_enabled;
+        self.codemode_enabled = enabled;
+        self.saving = true;
+        cx.notify();
+        let client = self.client.clone();
+        cx.spawn(async move |weak, cx| {
+            let res = client.patch_codemode_settings(enabled).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.saving = false;
+                match res {
+                    Ok(saved) => {
+                        this.codemode_enabled = saved.enabled;
+                    }
+                    Err(err) => {
+                        this.codemode_enabled = prev;
+                        cx.emit(ToolsTabEvent::ErrorMessage(err.to_string()));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn toggle_tun_allow(&mut self, allow: bool, cx: &mut Context<Self>) {
@@ -711,6 +746,7 @@ impl ToolsTabView {
             }
             stops.push((g, ToolsMainTarget::ProviderConfig(idx)));
         }
+        stops.push((2 + total, ToolsMainTarget::CodemodeChip));
         stops
     }
 
@@ -748,6 +784,14 @@ impl ToolsTabView {
                 format!("tools-prov-cfg-{idx}"),
                 KbdRailPlacement::LeftOutside,
             ),
+            ToolsMainTarget::CodemodeChip => KbdDynamicSpec::control(
+                if self.codemode_enabled {
+                    "tools-codemode-on"
+                } else {
+                    "tools-codemode-off"
+                },
+                KbdRailPlacement::BottomCenter,
+            ),
         }
     }
 
@@ -759,6 +803,7 @@ impl ToolsTabView {
             | ToolsMainTarget::ProviderUp(idx)
             | ToolsMainTarget::ProviderDown(idx)
             | ToolsMainTarget::ProviderConfig(idx) => format!("tools-row-prov-{idx}"),
+            ToolsMainTarget::CodemodeChip => "tools-row-codemode".to_owned(),
         }
     }
 
@@ -869,6 +914,13 @@ impl ToolsTabView {
                     cx.stop_propagation();
                     cx.notify();
                 }
+                ToolsMainTarget::CodemodeChip => {
+                    self.main_kbd_active = true;
+                    self.main_last_pointer = Some(window.mouse_position());
+                    self.toggle_codemode_enabled(true, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
                 _ => {
                     if cur > 0 && stops[cur - 1].0 == cur_group {
                         move_to(self, stops[cur - 1].1, window, cx);
@@ -887,6 +939,13 @@ impl ToolsTabView {
                     self.main_kbd_active = true;
                     self.main_last_pointer = Some(window.mouse_position());
                     self.toggle_tun_allow(false, cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+                ToolsMainTarget::CodemodeChip => {
+                    self.main_kbd_active = true;
+                    self.main_last_pointer = Some(window.mouse_position());
+                    self.toggle_codemode_enabled(false, cx);
                     cx.stop_propagation();
                     cx.notify();
                 }
@@ -912,6 +971,9 @@ impl ToolsTabView {
                     }
                     ToolsMainTarget::TunChip => {
                         self.toggle_tun_allow(self.settings.ssrf.allow_ranges.is_empty(), cx);
+                    }
+                    ToolsMainTarget::CodemodeChip => {
+                        self.toggle_codemode_enabled(!self.codemode_enabled, cx);
                     }
                     ToolsMainTarget::ProviderRow(idx) => {
                         if let Some(pid) = self.settings.provider_order.get(idx).cloned() {
@@ -1801,6 +1863,68 @@ impl ToolsTabView {
                     )
                     .child(provider_rows),
             )
+            // 区块 3 · 脚本沙箱 (`jjBif` / `nBMBo`)
+            .child({
+                let e_cm = entity.clone();
+                let tr_cm = self.main_tracker.clone();
+                div()
+                    .w_full()
+                    .pt(px(40.0))
+                    .flex()
+                    .flex_col()
+                    .gap(space::SM)
+                    .child(
+                        div().w_full().h(px(28.0)).flex().items_end().child(
+                            apply_scale(div(), scale::BODY_SEMIBOLD)
+                                .text_color(palette.text_primary)
+                                .child("脚本沙箱"),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .id("tools-row-codemode")
+                            .w_full()
+                            .h(px(52.0))
+                            .border_b_1()
+                            .border_color(palette.border_subtle)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .on_prepaint(move |bounds, _, _| {
+                                tr_cm.set("tools-row-codemode", bounds)
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_end()
+                                    .gap(space::MD)
+                                    .child(
+                                        apply_scale(div(), scale::BODY)
+                                            .text_color(palette.text_primary)
+                                            .child(cjk_inline_label("启用只读脚本沙箱")),
+                                    )
+                                    .child(
+                                        apply_scale(div(), scale::UI)
+                                            .pb(px(1.0))
+                                            .text_color(palette.text_muted)
+                                            .child("codemode · QuickJS"),
+                                    ),
+                            )
+                            .child(self.render_chip_pair(
+                                "tools-codemode",
+                                self.codemode_enabled,
+                                kbd_active,
+                                self.main_tracker.clone(),
+                                palette,
+                                Rc::new(move |val, _, cx| {
+                                    e_cm.update(cx, |this, cx| {
+                                        this.main_kbd_active = false;
+                                        this.toggle_codemode_enabled(val, cx)
+                                    });
+                                }),
+                            )),
+                    )
+            })
             .child(render_gliding_dynamic_indicator(
                 "settings-tools-kbd-ind",
                 kbd_style,

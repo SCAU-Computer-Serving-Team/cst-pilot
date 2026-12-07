@@ -37,20 +37,20 @@ pub use runtime::{
 };
 pub use session_store::{FinishLoadingOutcome, SessionStore, SessionViewSnapshot};
 pub use state::{
-    AccountStatusDto, AppHealthDto, ChannelModeDto, ClientSnapshot, ConnectionProbeResultDto,
-    DEFAULT_TUI_FONT_SIZE, DeepSeekSearchSettingsDto, DefaultViewDto, DesktopSettingsDto,
-    DesktopSettingsPatchDto, ExaSettingsDto, KeyboardFocusStyleDto, LifecycleReportDto,
-    MAX_TUI_FONT_SIZE, MIN_TUI_FONT_SIZE, MissingKeyClaimDto, ModelChoiceDto, ModelScopeMatchDto,
-    ModelScopeRuleDto, ModelsSnapshot, ProviderStatusDto, RecentExportFileDto, RecentExportSummary,
-    SessionSummary, ThemeModeDto, TuiSettingsDto, TuiSettingsPatchDto, UiHintsDto, UpdatePhaseDto,
-    UpdateStateDto, UpdateStatusDto, WebOpenDto, WebSearchProvidersDto, WebSearchSettingsDto,
-    WebSearchSsrfDto,
+    AccountStatusDto, AppHealthDto, ChannelModeDto, ClientSnapshot, CodemodeSettingsDto,
+    ConnectionProbeResultDto, DEFAULT_TUI_FONT_SIZE, DeepSeekSearchSettingsDto, DefaultViewDto,
+    DesktopSettingsDto, DesktopSettingsPatchDto, ExaSettingsDto, KeyboardFocusStyleDto,
+    LifecycleReportDto, MAX_TUI_FONT_SIZE, MIN_TUI_FONT_SIZE, MissingKeyClaimDto, ModelChoiceDto,
+    ModelScopeMatchDto, ModelScopeRuleDto, ModelsSnapshot, ProviderStatusDto, RecentExportFileDto,
+    RecentExportSummary, SessionSummary, ThemeModeDto, TuiSettingsDto, TuiSettingsPatchDto,
+    UiHintsDto, UpdatePhaseDto, UpdateStateDto, UpdateStatusDto, WebOpenDto, WebSearchProvidersDto,
+    WebSearchSettingsDto, WebSearchSsrfDto,
 };
 pub use tool_presenter::{
-    CardStatus, CommandItem, FieldRow, ListingItem, NoticeStatus, SpecialStatus, SpecialToolKind,
-    SpecialToolView, ToolBlock, ToolCallInput, ToolCardView, ToolPresenterCache, ToolResultInput,
-    ToolRunState, is_standalone_tool, map_special_tool, map_tool, special_tool_kind,
-    split_tool_calls,
+    CardStatus, CodemodeNestedCallView, CommandItem, FieldRow, ListingItem, NoticeStatus,
+    SpecialStatus, SpecialToolKind, SpecialToolView, ToolBlock, ToolCallInput, ToolCardView,
+    ToolPresenterCache, ToolResultInput, ToolRunState, is_standalone_tool, map_special_tool,
+    map_tool, special_tool_kind, split_tool_calls,
 };
 pub use workspace::{
     ComposerDraft, DEFAULT_GLOBAL_IMAGE_BUDGET_BYTES, DraftKey, ImageBudgetPool, InlineToken,

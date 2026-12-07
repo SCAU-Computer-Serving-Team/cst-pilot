@@ -21,6 +21,7 @@ export type TreeEntry = {
 	summary?: string;
 	tokensBefore?: number;
 	customType?: string;
+	display?: boolean;
 	content?: unknown;
 	name?: string;
 	label?: string;
@@ -39,6 +40,10 @@ export type TreeNode = {
 };
 
 const SETTINGS_TYPES = new Set(["label", "custom", "model_change", "thinking_level_change", "session_info"]);
+
+function isSettingsEntry(entry: TreeEntry): boolean {
+	return SETTINGS_TYPES.has(entry.type) || (entry.type === "custom_message" && entry.display === false);
+}
 
 /** 视图过滤档位，与 TUI 的 filterMode 一一对应（ctrl+o 循环切换）。 */
 export type ViewFilter = "default" | "no-tools" | "user-only" | "labeled-only" | "all";
@@ -101,13 +106,13 @@ export function visibleByFilter(node: TreeNode, filter: ViewFilter): boolean {
 		case "user-only":
 			return entry.type === "message" && entry.message?.role === "user";
 		case "no-tools":
-			return !SETTINGS_TYPES.has(entry.type) && !(entry.type === "message" && entry.message?.role === "toolResult");
+			return !isSettingsEntry(entry) && !(entry.type === "message" && entry.message?.role === "toolResult");
 		case "labeled-only":
 			return node.label !== undefined;
 		case "all":
 			return true;
 		default:
-			return !SETTINGS_TYPES.has(entry.type);
+			return !isSettingsEntry(entry);
 	}
 }
 
@@ -372,8 +377,10 @@ export function rowText(
 			return { kind: "tool", text: `[bash] ${shorten(message.command ?? "", 80)}` };
 		return { kind: "info", text: `[${message.role}]` };
 	}
-	if (entry.type === "custom_message")
-		return { kind: "info", text: `[${entry.customType ?? "custom"}] ${shorten(textContent(entry.content))}` };
+	if (entry.type === "custom_message") {
+		const tag = entry.customType === "cst-env-snapshot" ? "环境信息" : (entry.customType ?? "custom");
+		return { kind: "info", text: `[${tag}] ${shorten(textContent(entry.content))}` };
+	}
 	if (entry.type === "compaction")
 		return { kind: "info", text: `压缩 · ${Math.round((entry.tokensBefore ?? 0) / 1000)}k tokens` };
 	if (entry.type === "branch_summary") return { kind: "info", text: `分支总结 · ${shorten(entry.summary ?? "")}` };

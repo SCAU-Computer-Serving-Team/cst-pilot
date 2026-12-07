@@ -1755,6 +1755,23 @@ impl ClientHandle {
             .await
     }
 
+    pub async fn get_codemode_settings(
+        &self,
+    ) -> Result<crate::state::CodemodeSettingsDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.get_codemode_settings().await })
+            .await
+    }
+
+    pub async fn patch_codemode_settings(
+        &self,
+        enabled: bool,
+    ) -> Result<crate::state::CodemodeSettingsDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.patch_codemode_settings(enabled).await })
+            .await
+    }
+
     pub async fn test_web_search_provider(
         &self,
         provider: String,
@@ -3767,7 +3784,7 @@ fn handle_global_state_payload(
             Some("desktop") => dirty.desktop_settings = true,
             Some("tui") => dirty.tui_settings = true,
             Some("shared") => dirty.models = true,
-            Some("web-search") => bump_web_search_rev(),
+            Some("web-search") | Some("codemode") => bump_web_search_rev(),
             Some("web") => {}
             _ => {
                 dirty.desktop_settings = true;
