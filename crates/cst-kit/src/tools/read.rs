@@ -285,7 +285,7 @@ fn normalized_display_path(abs_path: &Path) -> String {
 
 pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
     let default_cwd = default_root.to_string_lossy().into_owned();
-    ToolDefinition::new_typed_with_context::<ReadToolInput, _, _>(
+    let mut def = ToolDefinition::new_typed_with_context::<ReadToolInput, _, _>(
         "read",
         "read",
         format!(
@@ -596,7 +596,27 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
         "读取大文本文件时按返回中的 nextOffset 分段续读。".to_owned(),
     ])
     .with_exposure(ToolExposure::Direct)
-    .with_replay_policy(ToolReplayPolicy::Safe)
+    .with_replay_policy(ToolReplayPolicy::Safe);
+    def.output_schema = Some(json!({
+        "type": "object",
+        "required": ["path", "kind"],
+        "properties": {
+            "path": { "type": "string" },
+            "kind": { "type": "string", "enum": ["text", "image"] },
+            "content": { "type": "string" },
+            "offset": { "type": "integer" },
+            "limit": { "type": "integer" },
+            "outputLines": { "type": "integer" },
+            "totalLines": { "type": "integer" },
+            "truncated": { "type": "boolean" },
+            "nextOffset": { "type": "integer" },
+            "mimeType": { "type": "string" },
+            "bytes": { "type": "integer" },
+            "data": { "type": "string" },
+            "notice": { "type": "string" }
+        }
+    }));
+    def
 }
 
 #[cfg(test)]

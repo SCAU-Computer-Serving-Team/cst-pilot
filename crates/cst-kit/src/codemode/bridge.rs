@@ -30,10 +30,13 @@ pub fn is_allowed_nested_tool(name: &str) -> bool {
     ALLOWED_NESTED_TOOLS.contains(&name)
 }
 
+const MAX_CHILD_WARNINGS: usize = 6;
+
 #[derive(Debug, Default)]
 struct TrackerInner {
     calls: Vec<CodemodeNestedCallRecord>,
     read_image_hashes: BTreeMap<[u8; 32], Vec<usize>>,
+    child_warnings: Vec<String>,
 }
 
 pub struct NestedCallTracker {
@@ -200,6 +203,133 @@ impl NestedCallTracker {
             .calls
             .clone()
     }
+
+    pub fn record_child_warnings(&self, tool_name: &str, value: &Value) {
+        let extracted = extract_child_warnings(tool_name, value);
+        if extracted.is_empty() {
+            return;
+        }
+        let mut guard = self.inner.lock().expect("nested tracker lock");
+        for line in extracted {
+            if guard.child_warnings.len() >= MAX_CHILD_WARNINGS {
+                break;
+            }
+            if !guard.child_warnings.contains(&line) {
+                guard.child_warnings.push(line);
+            }
+        }
+    }
+
+    pub fn take_child_warnings(&self) -> Vec<String> {
+        std::mem::take(
+            &mut self
+                .inner
+                .lock()
+                .expect("nested tracker lock")
+                .child_warnings,
+        )
+    }
+}
+
+fn collect_object_warnings(
+    tool_name: &str,
+    scope: Option<&str>,
+    obj: &Map<String, Value>,
+    out: &mut Vec<String>,
+) {
+    let label = match scope {
+        Some(s) => format!("{tool_name}({s})"),
+        None => tool_name.to_owned(),
+    };
+    let cov_truncated = obj
+        .get("coverageTruncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if cov_truncated {
+        let mut channels = Vec::new();
+        if let Some(arr) = obj.get("channelCoverage").and_then(Value::as_array) {
+            for item in arr {
+                if item.get("coversWindow").and_then(Value::as_bool) == Some(false) {
+                    let log = item.get("log").and_then(Value::as_str).unwrap_or("?");
+                    let oldest = item
+                        .get("oldestTime")
+                        .and_then(Value::as_str)
+                        .unwrap_or("?");
+                    let hours = item
+                        .get("retentionHours")
+                        .and_then(Value::as_f64)
+                        .map(|h| format!("{h:.2}h"))
+                        .unwrap_or_else(|| "?".to_owned());
+                    channels.push(format!("{log} 最早 {oldest}，仅覆盖约 {hours}"));
+                }
+            }
+        }
+        if channels.is_empty() {
+            out.push(format!(
+                "{label}: coverageTruncated=true（日志留存短于请求窗口，不可据此断定无事件或短时爆发）"
+            ));
+        } else {
+            out.push(format!(
+                "{label}: coverageTruncated=true（{}；更早记录已被环形日志覆盖，不可据此断定窗口内无事件或仅为短时爆发）",
+                channels.join("；")
+            ));
+        }
+    }
+
+    if obj
+        .get("outputTruncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        out.push(format!(
+            "{label}: outputTruncated=true（子工具输出超 50 KiB 已裁剪，禁止基于裁剪片段交付命令）"
+        ));
+    }
+
+    if obj
+        .get("degraded")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        && !cov_truncated
+    {
+        let detail = obj
+            .get("degradedFrom")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                obj.get("collectionErrors")
+                    .and_then(Value::as_array)
+                    .and_then(|arr| arr.first())
+                    .and_then(|first| {
+                        first
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .or_else(|| first.as_str())
+                    })
+                    .map(ToOwned::to_owned)
+            });
+        match detail {
+            Some(reason) => out.push(format!(
+                "{label}: degraded=true（{}）",
+                redact_text(&reason)
+            )),
+            None => out.push(format!("{label}: degraded=true（存在采集降级或缺失）")),
+        }
+    }
+}
+
+fn extract_child_warnings(tool_name: &str, value: &Value) -> Vec<String> {
+    let Some(obj) = value.as_object() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    collect_object_warnings(tool_name, None, obj, &mut out);
+    for (key, child) in obj {
+        if let Some(child_obj) = child.as_object() {
+            collect_object_warnings(tool_name, Some(key), child_obj, &mut out);
+        }
+    }
+    out
 }
 
 fn tool_result_to_text(result: &AgentToolResult) -> String {
@@ -376,6 +506,7 @@ pub fn build_sandbox_tools(
                 }
 
                 if let Some(sc) = outcome.result.structured_content {
+                    tracker_inner.record_child_warnings(&name_inner, &sc);
                     let preview = serde_json::to_string(&sc).unwrap_or_default();
                     tracker_inner.record_finish(
                         record_idx,
@@ -422,6 +553,7 @@ pub fn build_sandbox_tools(
                     raw_text
                 };
 
+                tracker_inner.record_child_warnings(&name_inner, &js_value);
                 tracker_inner.record_finish(
                     record_idx,
                     "ok",
@@ -563,4 +695,41 @@ pub fn build_discovery_globals(all_tools: Vec<ToolInfo>) -> Vec<CodemodeTool> {
     };
 
     vec![search_tool, describe_tool]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_child_warnings_captures_nested_coverage_and_degraded_flags() {
+        let ev = json!({
+            "query": {
+                "total": 12432,
+                "coverageTruncated": true,
+                "degraded": true,
+                "channelCoverage": [{
+                    "log": "System",
+                    "oldestTime": "2026-12-08T00:10:56+08:00",
+                    "retentionHours": 0.07,
+                    "coversWindow": false
+                }]
+            }
+        });
+        let warnings = extract_child_warnings("eventlog", &ev);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("eventlog(query): coverageTruncated=true"));
+        assert!(warnings[0].contains("0.07h"));
+
+        let degraded = json!({
+            "usage": {
+                "degraded": true,
+                "degradedFrom": "native-mft: 权限不足"
+            }
+        });
+        let warnings2 = extract_child_warnings("disk", &degraded);
+        assert_eq!(warnings2.len(), 1);
+        assert!(warnings2[0].contains("disk(usage): degraded=true"));
+        assert!(warnings2[0].contains("权限不足"));
+    }
 }

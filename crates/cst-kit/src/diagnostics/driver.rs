@@ -229,7 +229,7 @@ pub fn run(
             };
             (
                 "core",
-                json!({"net":net.iter().filter(|r|r["NetConnectionID"].as_str().is_some_and(|s|!s.is_empty())).map(|r|{let mut v=selected(r,&[("name","Name"),("connId","NetConnectionID"),("connStatus","NetConnectionStatus")]);v["physical"]=json!(r["PhysicalAdapter"].as_bool().unwrap_or(false));v}).collect::<Vec<_>>(),"bluetooth":group("Bluetooth"),"audio":group("MEDIA"),"display":display.iter().map(|r|{let mut v=selected(r,&[("name","Name"),("vendor","AdapterCompatibility"),("driver","DriverVersion"),("status","Status")]);v["bus"]=json!(r["PNPDeviceID"].as_str().and_then(|s|s.split('\\').next()));v}).collect::<Vec<_>>(),"services":services.iter().map(|r|selected(r,&[("name","Name"),("state","State")])).collect::<Vec<_>>(),"drivers":drivers.iter().map(|r|{let mut v=selected(r,&[("class","DeviceClass"),("device","DeviceName"),("version","DriverVersion"),("date","DriverDate"),("provider","DriverProviderName")]);if let Some(raw)=v["date"].as_str() && let Some(fmt)=format_dmtf_date(raw){v["date"]=json!(fmt);}v}).collect::<Vec<_>>(),"notice":"网卡含虚拟适配器；蓝牙、音频、显示设备、关键服务及四类签名驱动均来自原生 Windows 接口。空结果需结合 collectionErrors 判读。"}),
+                json!({"net":net.iter().filter(|r|r["NetConnectionID"].as_str().is_some_and(|s|!s.is_empty())).map(|r|{let mut v=selected(r,&[("name","Name"),("connId","NetConnectionID"),("connStatus","NetConnectionStatus")]);v["connStatusText"]=json!(r["NetConnectionStatus"].as_u64().and_then(net_connection_status_text));v["physical"]=json!(r["PhysicalAdapter"].as_bool().unwrap_or(false));v}).collect::<Vec<_>>(),"bluetooth":group("Bluetooth"),"audio":group("MEDIA"),"display":display.iter().map(|r|{let mut v=selected(r,&[("name","Name"),("vendor","AdapterCompatibility"),("driver","DriverVersion"),("status","Status")]);v["bus"]=json!(r["PNPDeviceID"].as_str().and_then(|s|s.split('\\').next()));v}).collect::<Vec<_>>(),"services":services.iter().map(|r|selected(r,&[("name","Name"),("state","State")])).collect::<Vec<_>>(),"drivers":drivers.iter().map(|r|{let mut v=selected(r,&[("class","DeviceClass"),("device","DeviceName"),("version","DriverVersion"),("date","DriverDate"),("provider","DriverProviderName")]);if let Some(raw)=v["date"].as_str() && let Some(fmt)=format_dmtf_date(raw){v["date"]=json!(fmt);}v}).collect::<Vec<_>>(),"notice":"网卡含虚拟适配器；connStatusText 为连接状态（connected=已连接，media_disconnected/disconnected=未连接）。蓝牙、音频、显示设备、关键服务及四类签名驱动均来自原生 Windows 接口。空结果需结合 collectionErrors 判读。"}),
             )
         }
         DriverScope::External => {
@@ -273,6 +273,24 @@ fn contains(value: &Value, needle: Option<&str>) -> bool {
                 .as_str()
                 .is_some_and(|s| s.to_lowercase().contains(&trimmed.to_lowercase()))
     })
+}
+fn net_connection_status_text(code: u64) -> Option<&'static str> {
+    match code {
+        0 => Some("disconnected"),
+        1 => Some("connecting"),
+        2 => Some("connected"),
+        3 => Some("disconnecting"),
+        4 => Some("hardware_not_present"),
+        5 => Some("hardware_disabled"),
+        6 => Some("hardware_malfunction"),
+        7 => Some("media_disconnected"),
+        8 => Some("authenticating"),
+        9 => Some("authentication_succeeded"),
+        10 => Some("authentication_failed"),
+        11 => Some("invalid_address"),
+        12 => Some("credentials_required"),
+        _ => None,
+    }
 }
 fn device(row: &Value) -> Value {
     selected(

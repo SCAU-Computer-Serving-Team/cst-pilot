@@ -31,7 +31,7 @@ description: disk 磁盘容量、硬盘识别与卷信息、SMART 健康度、�
 | `scope` | 返回字段 | 口径与边界 |
 |---|---|---|
 | `space` | `space[]` | `drive`、`totalGB`、`freeGB`（单位 GiB，四舍五入到 1 位小数）与百分比 `usedPct`（按原始字节计算）。`freeGB: 0` 无法区分精确为零或舍入为零；总字节数为 0 时 `usedPct` 为 `null` |
-| `info` | `physicalDisks[]`、`volumes[]`、`infoNotice?` | `physicalDisks` 含 `FriendlyName`、`SerialNumber`、`MediaType`、`BusType`、`HealthStatus`、`OperationalStatus`、`DeviceId`、`sizeGB`；`volumes` 含 `drive`、`label`、`fs`、`driveType`、`totalGB`、`freeGB`。指定 `drive` 且物理盘关联失败时保留全量 `physicalDisks`，附 `infoNotice` 与 `degraded: true` |
+| `info` | `physicalDisks[]`、`volumes[]`、`infoNotice?` | `physicalDisks` 含 `FriendlyName`、`SerialNumber`、`MediaType`、`BusType`、`HealthStatus`、`OperationalStatus`、`DeviceId`、`sizeGB`、`drives[]`（所承载盘符列表）、`isSystemDisk`（是否承载系统盘）；`volumes` 含 `drive`、`label`、`fs`、`driveType`、`totalGB`、`freeGB`、`physicalDiskIds[]`（对应物理盘 `DeviceId`）、`isSystemVolume`（是否为当前 Windows 系统卷）。指定 `drive` 且物理盘关联失败时保留全量 `physicalDisks`，附 `infoNotice` 与 `degraded: true` |
 | `health` | `smart`、`smartNotice`、`smartErrors?` | `smart` 为数组或 `null`，固定 6 键：`DeviceId`、`Wear`、`Temperature`、`PowerOnHours`、`ReadErrorsTotal`、`WriteErrorsTotal`；单项缺失或为 `null` 表示不支持或未采集。单次上限 256 块物理盘；部分 NVMe 控制器日志在多命名空间间共享计数。指定 `drive` 关联失败时停止查 SMART（`smart: null` 并附 `smartErrors`）。未取回数据可能返回降级对象且 `isError: false`，不可据此判健康；仅访问被拒时提示管理员权限 |
 | `usage` | `usage` | 见下表，扫描字段、错误与 `notice` 均位于 `usage` 内 |
 | `all` | 同层合并 | 合并 `space`、`info`、`health`，不含 `usage`；全无有效数据时仍可能返回降级对象而非 `isError: true` |
@@ -65,7 +65,7 @@ description: disk 磁盘容量、硬盘识别与卷信息、SMART 健康度、�
 
 | 类别 | 典型路径 | 建议做法 |
 |---|---|---|
-| 可直接清理的缓存与临时文件 | `%TEMP%`、`C:\Windows\Temp`（只清内部文件，跳过占用项）、`D3DSCache` 与显卡着色器缓存、浏览器 `Cache` / `Code Cache` / `GPUCache` / `DawnCache` / `Service Worker\CacheStorage`、应用更新器残留（`SquirrelTemp`、`*-updater`）、明确的包管理器下载缓存（`npm-cache`、`pnpm-store`、`pip`/`uv` 缓存、`.nuget`、`.cargo\registry\{cache,src}`、`.cargo\git`、`.gradle\caches`、`.m2\repository`） | 可作为低风险项清理；包管理器优先用官方命令（`npm cache clean --force`、`dotnet nuget locals all --clear`）；涉及 `.cargo`、`.gradle`、`.m2`、`.cache` 只指定缓存子目录，不动根目录与配置 |
+| 可直接清理的缓存与临时文件 | `%TEMP%`、`C:\Windows\Temp`（只清内部文件，跳过占用项）、`D3DSCache` 与显卡着色器缓存、浏览器 `Cache` / `Code Cache` / `GPUCache` / `DawnCache` / `Service Worker\CacheStorage`、Electron 单次解包临时目录（`SquirrelTemp`）、明确的包管理器下载缓存（`npm-cache`、`pnpm-store`、`pip`/`uv` 缓存、`.nuget`、`.cargo\registry\{cache,src}`、`.cargo\git`、`.gradle\caches`、`.m2\repository`） | 可作为低风险项清理；包管理器优先用官方命令（`npm cache clean --force`、`dotnet nuget locals all --clear`）；涉及 `.cargo`、`.gradle`、`.m2`、`.cache` 只指定缓存子目录，不动根目录与配置；不泛删 `*-updater` 目录，也不直接删除 `NVIDIA\Installer2` 等驱动安装包缓存（会影响卸载或修复） |
 | 优先迁移、压缩或软件内管理的大文件 | 用户目录（桌面、`文档`、`下载`）、聊天软件数据（微信/QQ/钉钉/企业微信/飞书）、邮件本地归档（Outlook `.ost`/`.pst`、Foxmail）、音视频与设计媒体缓存（Adobe Media Cache、剪映缓存）、手机本地备份（`MobileSync\Backup`、手机助手备份）、文献与笔记库（Zotero/EndNote/NoteExpress/Obsidian）、专业与实验环境（MATLAB/CAD/Conda/工具链/本地模型/虚拟机镜像/WSL 与 Docker 虚拟盘）、系统大项（`Windows.old`、`hiberfil.sys`、`pagefile.sys`） | 聊天记录与网盘在软件设置内改存储路径；桌面/文档用属性「位置」迁移；媒体缓存、文献附件和旧模型在原软件内清理；工具链与虚拟机走官方命令（`conda env remove`、`rustup toolchain uninstall`、`cargo clean`、`docker system prune`、`Optimize-VHD`）；系统大项走 Windows「存储感知」、`cleanmgr`、`DISM`、`powercfg` |
 | 需要保护的系统核心与个人配置 | `C:\Windows` 系统目录（`System32`、`WinSxS`、`Installer`、`DriverStore`）、`C:\ProgramData\Package Cache`、`C:\Program Files\WindowsApps`、`AppData\Roaming`、`AppData\Local\Programs`、`AppData\Local\Packages`、`AppData\LocalLow`、用户主目录下其余全部点目录（`%USERPROFILE%\.*`，含 SSH/云凭据、远程终端会话、IDE 与 AI 工具配置及会话记忆）、网银/教务/OA/VPN 控件与数字证书、游戏存档 | 只客观报告占用体积，不归类为缓存，也不建议直接删除或重建；遇到不认识的点目录或 `AppData` 子目录默认按本类保护 |
 

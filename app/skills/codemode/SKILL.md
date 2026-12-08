@@ -27,13 +27,29 @@ description: 首选只读 QuickJS 脚本沙箱（codemode）。凡需并发调�
 
 ## 常见注意事项
 
-1. **首行配置写法**：`// @options: { ... }` 须放在源码第 1 行并保留冒号；只支持 `timeout_ms`（`1000–120000`，默认 `30000`）和 `max_output_tokens`（`0–12000`，默认 `6000`）。写成 `timeoutMs`、`maxTokens` 或移至第 2 行都会报错。
-2. **返回解包与字段核验**：`await tools.<name>(args)` 会自动把 JSON 文本解包为 JS 对象，非 JSON 文本原样返回字符串。拿不准字段层级时，先调 `await describeTool(name)` 或读对应技能，再在脚本内检查 `Object.keys(...)` 和数组类型，避免把对象当数组下标读取。
+1. **首行配置写法**：`// @options: { ... }` 须放在源码第 1 行并保留冒号；只支持 `timeout_ms`（`1000–120000`，默认 `30000`）和 `max_output_tokens`（`0–12000`，默认 `6000`）。写成 `timeoutMs`、`maxTokens` 或移至第 2 行都会报错。非管理员扫描 `C:\` 等大目录（`disk(usage)`、`ls(C:\)`、`fffind`）时，主动设置 `timeout_ms: 90000`。
+2. **返回解包与字段核验**：`await tools.<name>(args)` 会自动把 JSON 文本解包为 JS 对象，非 JSON 文本原样返回字符串。注意 `eventlog`、`sys`、`driver`、`startup` 的数据统一包在 `<scope>` 键下（如 `ev.recent.events`、`ev.query.events`、`pr.proc.byMem`）；若提取结果为空，先打印 `Object.keys(r)` 核对结构，禁止直接断定沙箱子工具返回空壳。汇总结果时必须保留子工具返回的 `coverageTruncated`、`channelCoverage`、`degraded` 与 `notice`，避免丢弃环形日志覆盖或降级告警。
 3. **异常隔离**：子工具出错会 reject Promise；`Promise.all` 遇到单个失败会中断整段脚本，多源采集优先用 `Promise.allSettled` 分别提取成功项与失败原因。
-4. **时钟与挂起检测**：`Date.now()` 读取当前时间。沙箱没有定时器，不要用循环等待；没有待处理的子调用时，等待无法结算的 Promise 会报错。
+4. **时钟与挂起检测**：`Date.now()` 读取当前时间。沙箱没有定时器，不要用循环等待，也禁止调用其他子工具充当延时等待；没有待处理的子调用时，等待无法结算的 Promise 会报错。
 5. **输出预算与裁剪**：正式结果用 `return` 或 `text()` 输出；`console.*` 会包裹进 `<console_output>` 并占用输出预算，只留必要调试行。模型可见文本受 `max_output_tokens` 与 `50 KiB` 双重约束，超出后头尾裁剪并标 `outputTruncated: true`。
 6. **图片透传**：`const img = await tools.read({ path })` 返回 `{ type: "image", data, mimeType, path, bytes, ... }`，直接传给 `image(img)` 即可。`image()` 只接受该图片对象或 Base64 Data URI（PNG/JPEG/GIF/WebP），不支持 `http`/`https` 远端地址。
 7. **跨脚本持久化（`store` / `load`）**：只存放小体积 JSON 摘要或 ID，调用 `store(key, undefined)` 删键。数据按会话分支隔离，在脚本成功退出（含调用 `exit()`）时脱敏落盘；脚本抛错或超时时本次写入自动丢弃。
+
+## 常用子工具返回结构速查
+
+| 子工具 | 核心返回路径 |
+|---|---|
+| `tools.sys` | `{ [scope]: { ... } }`（如 `overview.{cpuTotalPct,mem,machine,uptime}`、`proc.{byCpu,byMem}`、`io.{disks,byIo}`、`gpu.{byGpuPct,byDedicatedMB,adapters,nvidia}`、`sensor.{thermalZones,frequency}`） |
+| `tools.disk` | `space[]`、`physicalDisks[].{DeviceId,FriendlyName,drives,isSystemDisk}`、`volumes[].{drive,totalGB,freeGB,physicalDiskIds,isSystemVolume}`、`smart[]`、`usage.{topDirs,topFiles,extAgg,staleFiles}` |
+| `tools.ls` | `{ path, totalChildren, totalSize, method, entries[].{name,type,bytes,size,pct}, omitted? }` |
+| `tools.driver` | `{ [scope]: ... }`（`core.{net[].{name,connId,connStatus,connStatusText,physical},display,drivers,services}`、`problem.devices[]`、`find.devices[]`、`external.{devices,removable}`） |
+| `tools.startup` | `{ startup: { regItems[], startupFolders[], services[], notice } }` |
+| `tools.eventlog` | `{ [scope]: { total, events[], counts[], firstTime, lastTime, coverageTruncated?, channelCoverage?, noMatch?, notice } }`、`detail.{found,logName,recordId,msg}` |
+| `tools.read` | 文本 `{ path, kind:"text", content, offset, totalLines, truncated, nextOffset? }`；图片 `{ type:"image", data, mimeType, path, bytes }` |
+| `tools.fffind` / `tools.ffgrep` | `fffind`: `{ root, matches[].{path,kind,sizeBytes,modified}, truncated, skipped }`；`ffgrep`: `{ root, matches[].{path,line,text,matched}, truncated, skippedLargeFiles? }` |
+| `tools.web_search` | `{ provider, mode, responseId, queries[].{query, ok, resultCount, results[].{title,url,snippet,excerpt}, preview?, synthesis?} }` |
+| `tools.web_fetch` | `{ provider, fetchMode, responseId, urls[].{url, ok, title?, content, totalCharacters?, truncated?, error?} }` |
+| `tools.get_search_content` | `{ responseId, mode, content, totalCharacters, offset, returnedCharacters, truncated, nextOffset? }` |
 
 ## 资源上限
 

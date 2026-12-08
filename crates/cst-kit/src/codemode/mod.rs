@@ -405,7 +405,7 @@ pub fn definition(gate: Arc<ActivityGate>) -> ToolDefinition {
                 }
 
                 let current_model = ctx.model();
-                let formatted = match format_codemode_output(
+                let mut formatted = match format_codemode_output(
                     &result.output,
                     result.value.as_ref(),
                     max_output_tokens,
@@ -426,6 +426,20 @@ pub fn definition(gate: Arc<ActivityGate>) -> ToolDefinition {
                         ));
                     }
                 };
+
+                let child_warnings = tracker.take_child_warnings();
+                if !child_warnings.is_empty()
+                    && let Some(UserContentBlock::Text(text_block)) = formatted.content.first_mut()
+                {
+                    let footer = child_warnings
+                        .iter()
+                        .map(|w| format!("- {w}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    text_block
+                        .text
+                        .push_str(&format!("\n\n[子工具系统提醒]\n{footer}"));
+                }
 
                 let mut store_keys_written: Vec<String> = Vec::new();
                 if let Some(writes) = &result.store_writes

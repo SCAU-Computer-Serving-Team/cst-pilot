@@ -43,7 +43,7 @@ description: driver 设备与驱动诊断：异常设备、核心硬件与签名
 
 | 字段 | 结构与边界 |
 |---|---|
-| `net[]` | `name`、`connId`、`physical`、`connStatus`。仅保留存在连接名的适配器且包含虚拟网卡，不是完整网卡盘点；`PhysicalAdapter` 缺失时投影为 `false` |
+| `net[]` | `name`、`connId`、`physical`、`connStatus`、`connStatusText`（如 `connected`、`media_disconnected`、`disconnected`、`hardware_disabled`，对应 `NetConnectionStatus` 枚举 `2`/`7`/`0`/`5`）。仅保留存在连接名的适配器且包含虚拟网卡，不是完整网卡盘点；`PhysicalAdapter` 缺失时投影为 `false` |
 | `bluetooth[]` / `audio[]` | `name`、`status`、`errorCode` |
 | `display[]` | `name`、`vendor`、`driver`、`status`、`bus` |
 | `services[]` | `name`、`state`（`bthserv` 与 `Audiosrv`；采集无误时缺失才表示无该服务） |

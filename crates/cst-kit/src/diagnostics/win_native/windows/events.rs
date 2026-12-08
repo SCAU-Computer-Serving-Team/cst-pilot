@@ -321,6 +321,52 @@ pub fn query(
     Ok(read)
 }
 
+pub fn oldest_event(
+    log_name: &str,
+    control: &Control,
+) -> Result<Option<(u64, String)>, NativeError> {
+    stopped("EventLog", control)?;
+    let log = wide(log_name);
+    let result = EventHandle(
+        unsafe {
+            EvtQuery(
+                None,
+                PCWSTR(log.as_ptr()),
+                PCWSTR::null(),
+                EvtQueryChannelPath.0 | EvtQueryForwardDirection.0,
+            )
+        }
+        .map_err(|e| error(log_name, e))?,
+    );
+    let render_ctx = EventHandle(
+        unsafe { EvtCreateRenderContext(None, EvtRenderContextSystem.0) }
+            .map_err(|e| error("EvtCreateRenderContext", e))?,
+    );
+    let mut raw = [0isize; 1];
+    let mut returned = 0u32;
+    let next_res = unsafe { EvtNext(result.0, &mut raw[..1], 1000, 0, &mut returned) };
+    let handle = raw
+        .first()
+        .copied()
+        .filter(|h| *h != 0)
+        .map(|h| EventHandle(EVT_HANDLE(h)));
+    match next_res {
+        Ok(()) => {}
+        Err(e) if is_code(&e, ERROR_NO_MORE_ITEMS.0) => return Ok(None),
+        Err(e) => return Err(error(log_name, e)),
+    }
+    let Some(event) = handle else {
+        return Ok(None);
+    };
+    let mut render_buf: Vec<u64> = vec![0; 4096 / 8];
+    let rec = render_system_values(render_ctx.0, event.0, &mut render_buf)?;
+    if rec.time_raw == 0 || rec.time.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some((rec.time_raw, rec.time)))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

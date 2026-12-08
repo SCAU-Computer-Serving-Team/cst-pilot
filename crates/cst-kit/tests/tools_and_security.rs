@@ -796,11 +796,20 @@ async fn sdk_session_keeps_resources_and_allowlist_isolated_through_reload_and_t
             .all(|skill| SKILL_NAMES.contains(&skill.name.as_str()))
     );
     assert!(created.resource_loader.get_agents_files().is_empty());
-    assert!(created.resource_loader.get_system_prompt().is_none());
     assert_eq!(
-        created.resource_loader.get_append_system_prompt(),
-        ["CST Pilot 固定诊断规则。"]
+        created.resource_loader.get_system_prompt().as_deref(),
+        Some("CST Pilot 固定诊断规则。")
     );
+    assert!(
+        created
+            .resource_loader
+            .get_append_system_prompt()
+            .is_empty()
+    );
+    let rendered_prompt = created.session.system_prompt();
+    assert!(rendered_prompt.starts_with("CST Pilot 固定诊断规则。"));
+    assert!(!rendered_prompt.contains("You are a coding assistant"));
+    assert!(!rendered_prompt.contains("Pi documentation"));
     assert_eq!(created.settings_manager.get_default_provider(), None);
     assert!(!created.settings_manager.is_project_trusted());
     created

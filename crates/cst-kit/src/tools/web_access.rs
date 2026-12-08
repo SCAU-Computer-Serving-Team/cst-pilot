@@ -1745,6 +1745,9 @@ impl WebAccess {
                 } else {
                     policy.validate_url(&raw_url)?
                 };
+                if let Some(reason) = blocked_search_engine_serp_error(&validated) {
+                    return Err(reason);
+                }
                 if use_provider {
                     self.fetch_via_provider(
                         provider,
@@ -2038,7 +2041,7 @@ impl WebAccess {
         let mut definitions = Vec::new();
         {
             let web = self.clone();
-            definitions.push(ToolDefinition::from_typed::<SearchInput, _, _>(
+            let mut def = ToolDefinition::from_typed::<SearchInput, _, _>(
                 "web_search",
                 "联网检索",
                 "通过 Exa 或 DeepSeek 检索公开网页（支持 1–3 词并发、fast/auto/deep 模式与局部容错），正文保存在当前会话内存缓存。",
@@ -2046,11 +2049,52 @@ impl WebAccess {
                     let web = web.clone();
                     async move { json_result(web.search(input, cancel.unwrap_or_default()).await?) }
                 },
-            ));
+            );
+            def.output_schema = Some(json!({
+                "type": "object",
+                "required": ["provider", "mode", "queryCount", "successfulQueries", "responseId", "queries"],
+                "properties": {
+                    "provider": { "type": "string" },
+                    "mode": { "type": "string" },
+                    "queryCount": { "type": "integer" },
+                    "successfulQueries": { "type": "integer" },
+                    "responseId": { "type": "string" },
+                    "queries": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["query", "ok", "resultCount", "results"],
+                            "properties": {
+                                "query": { "type": "string" },
+                                "ok": { "type": "boolean" },
+                                "resultCount": { "type": "integer" },
+                                "results": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "title": { "type": "string" },
+                                            "url": { "type": "string" },
+                                            "snippet": { "type": "string" },
+                                            "excerpt": { "type": "string" }
+                                        }
+                                    }
+                                },
+                                "preview": { "type": "string" },
+                                "synthesis": { "type": "string" },
+                                "error": { "type": "string" }
+                            }
+                        }
+                    },
+                    "degraded": { "type": "boolean" },
+                    "notice": { "type": "string" }
+                }
+            }));
+            definitions.push(def);
         }
         {
             let web = self.clone();
-            definitions.push(ToolDefinition::from_typed::<FetchInput, _, _>(
+            let mut def = ToolDefinition::from_typed::<FetchInput, _, _>(
                 "web_fetch",
                 "抓取网页",
                 "并发抓取 1–5 个公开网页正文（支持服务商清洗或直连 UTF-8/GB18030 解码），禁止内网与私网重定向。",
@@ -2058,11 +2102,40 @@ impl WebAccess {
                     let web = web.clone();
                     async move { json_result(web.fetch(input, cancel.unwrap_or_default()).await?) }
                 },
-            ));
+            );
+            def.output_schema = Some(json!({
+                "type": "object",
+                "required": ["provider", "fetchMode", "urlCount", "successful", "responseId", "urls"],
+                "properties": {
+                    "provider": { "type": "string" },
+                    "fetchMode": { "type": "string" },
+                    "urlCount": { "type": "integer" },
+                    "successful": { "type": "integer" },
+                    "responseId": { "type": "string" },
+                    "urls": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["url", "ok", "content"],
+                            "properties": {
+                                "url": { "type": "string" },
+                                "ok": { "type": "boolean" },
+                                "title": { "type": "string" },
+                                "content": { "type": "string" },
+                                "totalCharacters": { "type": "integer" },
+                                "truncated": { "type": "boolean" },
+                                "error": { "type": "string" }
+                            }
+                        }
+                    },
+                    "degraded": { "type": "boolean" }
+                }
+            }));
+            definitions.push(def);
         }
         {
             let web = self.clone();
-            definitions.push(ToolDefinition::from_typed::<ContentInput, _, _>(
+            let mut def = ToolDefinition::from_typed::<ContentInput, _, _>(
                 "get_search_content",
                 "读取检索正文",
                 "使用 responseId 分页读取或按关键词查找当前会话的检索与抓取正文缓存。",
@@ -2070,13 +2143,76 @@ impl WebAccess {
                     let web = web.clone();
                     async move { json_result(web.get(input)?) }
                 },
-            ));
+            );
+            def.output_schema = Some(json!({
+                "type": "object",
+                "required": ["responseId", "mode", "content", "totalCharacters", "offset", "returnedCharacters", "truncated"],
+                "properties": {
+                    "responseId": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["range", "find"] },
+                    "content": { "type": "string" },
+                    "totalCharacters": { "type": "integer" },
+                    "offset": { "type": "integer" },
+                    "returnedCharacters": { "type": "integer" },
+                    "truncated": { "type": "boolean" },
+                    "nextOffset": { "type": "integer" },
+                    "matchCount": { "type": "integer" }
+                }
+            }));
+            definitions.push(def);
         }
         for definition in &mut definitions {
             definition.prompt_snippet = Some(definition.description.clone());
         }
         definitions
     }
+}
+
+const SEARCH_ENGINE_SERP_ERROR: &str = "禁止使用 web_fetch 抓取搜索引擎结果页，请使用 web_search；若检索服务限流或不可用，请停止联网检索并如实说明。";
+
+fn is_domain_or_subdomain(host: &str, domain: &str) -> bool {
+    host == domain
+        || host
+            .strip_suffix(domain)
+            .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+fn blocked_search_engine_serp_error(url: &url::Url) -> Option<String> {
+    let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+    let path = url.path().to_ascii_lowercase();
+    let has_query_param = url.query_pairs().any(|(k, _)| {
+        matches!(
+            k.to_ascii_lowercase().as_str(),
+            "q" | "query" | "wd" | "word" | "text" | "p"
+        )
+    });
+
+    let blocked = (is_domain_or_subdomain(&host, "duckduckgo.com")
+        && (path.starts_with("/html") || path.starts_with("/lite") || has_query_param))
+        || (is_domain_or_subdomain(&host, "bing.com")
+            && (path == "/search"
+                || path.starts_with("/search/")
+                || path.starts_with("/news/search")))
+        || ((is_domain_or_subdomain(&host, "google.com")
+            || is_domain_or_subdomain(&host, "google.com.hk")
+            || host.starts_with("www.google.co."))
+            && (path == "/search" || path.starts_with("/search/")))
+        || (is_domain_or_subdomain(&host, "baidu.com")
+            && (path == "/s" || path.starts_with("/s/")))
+        || (is_domain_or_subdomain(&host, "sogou.com")
+            && (path == "/web" || path.starts_with("/web/") || path == "/sgo"))
+        || (is_domain_or_subdomain(&host, "so.com") && path == "/s")
+        || (is_domain_or_subdomain(&host, "mojeek.com") && path.starts_with("/search"))
+        || (is_domain_or_subdomain(&host, "marginalia.nu")
+            && (host.contains("search") || path.starts_with("/search")))
+        || (is_domain_or_subdomain(&host, "startpage.com") && path.contains("search"))
+        || (is_domain_or_subdomain(&host, "ecosia.org") && path.starts_with("/search"))
+        || (host == "search.brave.com" && path.starts_with("/search"))
+        || ((host.starts_with("searx.") || host.contains(".searx."))
+            && path.starts_with("/search"))
+        || (host.starts_with("yandex.") && path.starts_with("/search"));
+
+    blocked.then(|| SEARCH_ENGINE_SERP_ERROR.to_owned())
 }
 
 struct SearchRunOpts {
@@ -3449,5 +3585,41 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn web_fetch_blocks_search_engine_serp_urls_only() {
+        for blocked in [
+            "https://html.duckduckgo.com/html/?q=nvidia+621.01",
+            "https://lite.duckduckgo.com/lite/?q=rtx+5070",
+            "https://www.bing.com/search?q=maxsun+b760m",
+            "https://cn.bing.com/search?format=rss&q=maxsun",
+            "https://www.google.com/search?q=whea+17",
+            "https://www.baidu.com/s?wd=maxsun",
+            "https://www.sogou.com/web?query=maxsun",
+            "https://www.mojeek.com/search?q=rtx",
+            "https://search.marginalia.nu/search?query=rtx",
+            "https://searx.be/search?q=rtx",
+        ] {
+            let parsed = url::Url::parse(blocked).unwrap();
+            assert!(
+                blocked_search_engine_serp_error(&parsed).is_some(),
+                "expected search engine SERP to be blocked: {blocked}"
+            );
+        }
+
+        for allowed in [
+            "https://learn.microsoft.com/en-us/windows/win32/wes/windows-event-log",
+            "https://www.maxsun.com.cn/down/mb/intel/",
+            "https://www.techpowerup.com/download/nvidia-geforce-graphics-drivers/",
+            "https://pci-ids.ucw.cz/read/PC/8086/7a06",
+            "https://github.com/earendil-works/pi",
+        ] {
+            let parsed = url::Url::parse(allowed).unwrap();
+            assert!(
+                blocked_search_engine_serp_error(&parsed).is_none(),
+                "expected normal page to be allowed: {allowed}"
+            );
+        }
     }
 }

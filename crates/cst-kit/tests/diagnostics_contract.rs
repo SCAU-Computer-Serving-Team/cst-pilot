@@ -38,6 +38,7 @@ struct MockSource {
     native_physical_disks: Option<Vec<Value>>,
     native_health: HashMap<u32, Result<Option<NativeHealthRow>, NativeError>>,
     expected_serial_checks: Mutex<Vec<(u32, Option<String>)>>,
+    oldest_events: HashMap<String, (u64, String)>,
 }
 impl MockSource {
     fn rows(&mut self, class: &str, rows: Vec<Value>) {
@@ -124,6 +125,13 @@ impl DiagnosticSource for MockSource {
     }
     fn admin(&self) -> Result<bool, NativeError> {
         self.admin_error.clone().map_or(Ok(self.admin), Err)
+    }
+    fn channel_oldest_event(
+        &self,
+        log: &str,
+        _: &Control,
+    ) -> Result<Option<(u64, String)>, NativeError> {
+        Ok(self.oldest_events.get(log).cloned())
     }
     fn events(
         &self,
@@ -1129,4 +1137,112 @@ fn diagnostic_numeric_range_bounds_reject_out_of_range_values_and_expose_schema_
     let disk_schema = schema_of("disk");
     assert_eq!(disk_schema["properties"]["top"]["minimum"], 1);
     assert_eq!(disk_schema["properties"]["top"]["maximum"], 100);
+}
+
+#[test]
+fn driver_core_maps_net_connection_status_text() {
+    let mut source = MockSource::default();
+    source.rows(
+        "Win32_NetworkAdapter",
+        vec![
+            json!({"Name":"Realtek PCIe","NetConnectionID":"以太网","PhysicalAdapter":true,"NetConnectionStatus":2}),
+            json!({"Name":"Intel Wi-Fi","NetConnectionID":"WLAN","PhysicalAdapter":true,"NetConnectionStatus":7}),
+            json!({"Name":"Tailscale","NetConnectionID":"Tailscale","PhysicalAdapter":false,"NetConnectionStatus":0}),
+        ],
+    );
+    let res = driver::run(&source, input(json!({"scope":"core"})), &control()).unwrap();
+    let net = res["core"]["net"].as_array().unwrap();
+    assert_eq!(net[0]["connStatus"], 2);
+    assert_eq!(net[0]["connStatusText"], "connected");
+    assert_eq!(net[1]["connStatus"], 7);
+    assert_eq!(net[1]["connStatusText"], "media_disconnected");
+    assert_eq!(net[2]["connStatus"], 0);
+    assert_eq!(net[2]["connStatusText"], "disconnected");
+}
+
+#[test]
+fn disk_info_maps_volume_to_physical_disk_and_system_flags() {
+    let mut source = MockSource::default();
+    source.rows(
+        "MSFT_PhysicalDisk",
+        vec![
+            json!({"FriendlyName":"Data NVMe","SerialNumber":"SN0","MediaType":"SSD","BusType":"NVMe","HealthStatus":"Healthy","OperationalStatus":"OK","DeviceId":"0","Size":1000204886016u64}),
+            json!({"FriendlyName":"Sys NVMe","SerialNumber":"SN1","MediaType":"SSD","BusType":"NVMe","HealthStatus":"Healthy","OperationalStatus":"OK","DeviceId":"1","Size":1000204886016u64}),
+        ],
+    );
+    source.native_volumes = Some(VolumeSnapshot {
+        rows: vec![
+            json!({"DeviceID":"C:","VolumeName":"OS","FileSystem":"NTFS","DriveType":3,"Size":300000000000u64,"FreeSpace":50000000000u64}),
+            json!({"DeviceID":"E:","VolumeName":"Work","FileSystem":"NTFS","DriveType":3,"Size":400000000000u64,"FreeSpace":100000000000u64}),
+            json!({"DeviceID":"F:","VolumeName":"Media","FileSystem":"NTFS","DriveType":3,"Size":900000000000u64,"FreeSpace":200000000000u64}),
+        ],
+        errors: vec![],
+    });
+    source.volume_extents.insert("C:".into(), vec![1]);
+    source.volume_extents.insert("E:".into(), vec![1]);
+    source.volume_extents.insert("F:".into(), vec![0]);
+
+    let res = disk::run(&source, input(json!({"scope":"info"})), &control()).unwrap();
+    let disks = res["physicalDisks"].as_array().unwrap();
+    let d0 = disks.iter().find(|d| d["DeviceId"] == "0").unwrap();
+    let d1 = disks.iter().find(|d| d["DeviceId"] == "1").unwrap();
+    assert_eq!(d0["drives"], json!(["F:"]));
+    assert_eq!(d1["drives"], json!(["C:", "E:"]));
+    #[cfg(windows)]
+    {
+        assert_eq!(d0["isSystemDisk"], false);
+        assert_eq!(d1["isSystemDisk"], true);
+    }
+
+    let vols = res["volumes"].as_array().unwrap();
+    let vc = vols.iter().find(|v| v["drive"] == "C:").unwrap();
+    let vf = vols.iter().find(|v| v["drive"] == "F:").unwrap();
+    assert_eq!(vc["physicalDiskIds"], json!(["1"]));
+    assert_eq!(vf["physicalDiskIds"], json!(["0"]));
+    #[cfg(windows)]
+    {
+        assert_eq!(vc["isSystemVolume"], true);
+        assert_eq!(vf["isSystemVolume"], false);
+    }
+}
+
+#[test]
+fn eventlog_flags_short_ring_buffer_retention_and_suppresses_nomatch() {
+    let mut source = MockSource::default();
+    let now_ft = 116_444_736_000_000_000u64
+        + std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            * 10_000_000;
+    // Simulate a System log whose oldest retained record is only 10 minutes ago
+    let ten_min_ago_ft = now_ft.saturating_sub(10 * 60 * 10_000_000);
+    source.oldest_events.insert(
+        "System".into(),
+        (ten_min_ago_ft, "2026-12-07T23:20:00+08:00".into()),
+    );
+    let res = eventlog::run(
+        &source,
+        input(json!({"scope":"boot","kind":"unexpected","hours":168})),
+        &control(),
+    )
+    .unwrap();
+    let boot = &res["boot"];
+    assert_eq!(boot["total"], 0);
+    assert_eq!(boot["coverageTruncated"], true);
+    assert_eq!(boot["degraded"], true);
+    assert!(
+        boot.get("noMatch").is_none(),
+        "noMatch must be suppressed when channel retention does not cover requested hours"
+    );
+    let cov = boot["channelCoverage"].as_array().unwrap();
+    assert_eq!(cov.len(), 1);
+    assert_eq!(cov[0]["log"], "System");
+    assert_eq!(cov[0]["coversWindow"], false);
+    assert!(
+        boot["notice"]
+            .as_str()
+            .unwrap()
+            .contains("环形日志覆盖或清空")
+    );
 }

@@ -689,31 +689,31 @@ impl ResourceLoader for CachedKitResourceLoader {
     }
 
     fn get_system_prompt(&self) -> Option<String> {
-        None
-    }
-
-    fn get_system_prompt_source(&self) -> Option<PathBuf> {
-        None
-    }
-
-    fn get_append_system_prompt(&self) -> Vec<String> {
-        vec![
+        Some(
             self.static_res
                 .read()
                 .expect("static_res lock")
                 .append_system_prompt
                 .clone(),
-        ]
+        )
     }
 
-    fn get_append_system_prompt_sources(&self) -> Vec<PathBuf> {
-        vec![
+    fn get_system_prompt_source(&self) -> Option<PathBuf> {
+        Some(
             self.static_res
                 .read()
                 .expect("static_res lock")
                 .append_system_prompt_source
                 .clone(),
-        ]
+        )
+    }
+
+    fn get_append_system_prompt(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn get_append_system_prompt_sources(&self) -> Vec<PathBuf> {
+        Vec::new()
     }
 
     fn extend_resources(&self, _paths: ResourceExtensionPaths) -> Result<(), String> {
@@ -749,8 +749,8 @@ impl ResourceLoader for CachedKitResourceLoader {
                 skills: static_res.skills.clone(),
                 prompts: LoadPromptTemplatesResult::default(),
                 agents_files: Vec::new(),
-                system_prompt: None,
-                append_system_prompt: vec![static_res.append_system_prompt.clone()],
+                system_prompt: Some(static_res.append_system_prompt.clone()),
+                append_system_prompt: Vec::new(),
             })
         })
     }

@@ -622,3 +622,118 @@ fn collect_argument_summary_omits_raw_codemode_source() {
     assert!(summary["codeBytes"].as_u64().unwrap() > 0);
     assert_eq!(summary["codeLines"], 2);
 }
+
+#[tokio::test]
+async fn codemode_describe_tool_exposes_typed_output_schemas_for_all_nested_tools() {
+    let fixture = Fixture::new();
+    let (faux, created) = make_session(&fixture).await;
+
+    let code = r#"// 校验全部嵌套工具的返回类型声明
+const names = [
+  "read", "ls", "fffind", "ffgrep",
+  "disk", "sys", "startup", "eventlog", "driver",
+  "web_search", "web_fetch", "get_search_content"
+];
+const out = {};
+for (const name of names) {
+  out[name] = await describeTool(name);
+}
+return out;"#;
+
+    faux.set_responses([
+        faux_assistant_message(
+            vec![faux_tool_call(
+                "codemode",
+                json!({"code": code}).as_object().unwrap().clone(),
+                Some("cm-schemas".into()),
+            )],
+            Some(StopReason::ToolUse),
+        )
+        .into(),
+        faux_text_message("已核对全部返回类型声明。").into(),
+    ]);
+
+    created.session.prompt("检查返回类型", None).await.unwrap();
+    let tr = last_tool_result(&created.session);
+    assert!(!tr.is_error, "unexpected error: {}", tool_result_text(&tr));
+    let schemas: Value = serde_json::from_str(&tool_result_text(&tr)).unwrap();
+
+    for name in [
+        "read",
+        "ls",
+        "fffind",
+        "ffgrep",
+        "disk",
+        "sys",
+        "startup",
+        "eventlog",
+        "driver",
+        "web_search",
+        "web_fetch",
+        "get_search_content",
+    ] {
+        let decl = schemas[name]["declaration"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing describeTool declaration for {name}"));
+        assert!(
+            !decl.contains("Promise<unknown>"),
+            "tool {name} must expose concrete output_schema, got:\n{decl}"
+        );
+    }
+    assert!(
+        schemas["web_fetch"]["declaration"]
+            .as_str()
+            .unwrap()
+            .contains("urls")
+    );
+    assert!(
+        schemas["eventlog"]["declaration"]
+            .as_str()
+            .unwrap()
+            .contains("coverageTruncated")
+    );
+    assert!(
+        schemas["eventlog"]["declaration"]
+            .as_str()
+            .unwrap()
+            .contains("logName")
+    );
+    assert!(
+        schemas["startup"]["declaration"]
+            .as_str()
+            .unwrap()
+            .contains("regItems")
+    );
+    assert!(
+        schemas["driver"]["declaration"]
+            .as_str()
+            .unwrap()
+            .contains("connStatusText")
+    );
+    assert!(
+        schemas["disk"]["declaration"]
+            .as_str()
+            .unwrap()
+            .contains("isSystemDisk")
+    );
+    assert!(
+        schemas["ls"]["declaration"]
+            .as_str()
+            .unwrap()
+            .contains("entries")
+    );
+    assert!(
+        schemas["sys"]["declaration"]
+            .as_str()
+            .unwrap()
+            .contains("byCpu")
+    );
+    assert!(
+        schemas["read"]["declaration"]
+            .as_str()
+            .unwrap()
+            .contains("nextOffset")
+    );
+
+    created.session.shutdown().await.unwrap();
+}
