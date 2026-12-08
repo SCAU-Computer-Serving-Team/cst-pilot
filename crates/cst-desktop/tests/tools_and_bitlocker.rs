@@ -1016,6 +1016,7 @@ async fn runbook_copy_buttons_write_clipboard_without_reentrant_panic(
 struct RunbookInteractiveFixture {
     confirming_step: Option<usize>,
     play_focus: gpui::FocusHandle,
+    blocked_play_focus: gpui::FocusHandle,
     ran_steps: Vec<(usize, bool)>,
     exported: bool,
 }
@@ -1105,7 +1106,7 @@ impl gpui::Render for RunbookInteractiveFixture {
                 confirming: false,
                 pending: false,
                 output_expanded: true,
-                play_focus: None,
+                play_focus: Some(self.blocked_play_focus.clone()),
             },
             RunbookStepUi {
                 policy: Some(&policies[2]),
@@ -1186,6 +1187,7 @@ async fn runbook_interactive_confirm_esc_blocked_and_option_a(cx: &mut gpui_kit:
     let win = cx.add_window(|_, cx| RunbookInteractiveFixture {
         confirming_step: None,
         play_focus: cx.focus_handle().tab_stop(true),
+        blocked_play_focus: cx.focus_handle().tab_stop(true),
         ran_steps: Vec::new(),
         exported: false,
     });
@@ -1200,6 +1202,19 @@ async fn runbook_interactive_confirm_esc_blocked_and_option_a(cx: &mut gpui_kit:
         assert!(window.find("runbook-step-output-toggle-rb2-1").visible());
         assert!(window.find("runbook-step-reason-box-rb2-1").visible());
         assert!(window.find("runbook-export-file-btn-rb2").visible());
+        let play_focus = root.read(cx).play_focus.clone();
+        let blocked_focus = root.read(cx).blocked_play_focus.clone();
+        play_focus.focus(window, cx);
+        let mut cycled_to_play = false;
+        for _ in 0..12 {
+            window.focus_next(cx);
+            assert!(!blocked_focus.is_focused(window));
+            if play_focus.is_focused(window) {
+                cycled_to_play = true;
+                break;
+            }
+        }
+        assert!(cycled_to_play);
 
         // Clicking disabled play on blocked step 1 must NOT trigger execution
         window.click("runbook-cmd-play-rb2-1", cx);

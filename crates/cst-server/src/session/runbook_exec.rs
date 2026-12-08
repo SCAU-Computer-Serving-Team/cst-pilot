@@ -271,11 +271,7 @@ pub fn build_runbook_executions_snapshot(
     let branch_plans = collect_branch_runbook_plans(branch_entries);
 
     let mut push_branch_record = |details: RunbookExecutionDetails| {
-        let matches_branch = details
-            .entry_id
-            .as_deref()
-            .is_none_or(|id| branch_entry_ids.contains(id))
-            || branch_plans.contains(&(details.runbook_id.clone(), details.version));
+        let matches_branch = branch_plans.contains(&(details.runbook_id.clone(), details.version));
         if matches_branch && seen_run_ids.insert(details.run_id.clone()) {
             let mut adjusted = details;
             if adjusted
@@ -319,6 +315,7 @@ pub fn build_runbook_executions_snapshot(
         }
     }
 
+    let persisted_on_branch = seen_run_ids.clone();
     // Merge machine-level plan ledger entries for all Runbook plans visible on this branch.
     // Preserves `entry_id`/`tool_call_id` when the originating card is on this branch (keeping
     // cross-card isolation), and falls back to `(runbookId, version)` on remapped forks.
@@ -339,7 +336,7 @@ pub fn build_runbook_executions_snapshot(
         }
     }
 
-    for completed in registry.recent_completed_for_branch(&branch_entry_ids, &seen_run_ids) {
+    for completed in registry.recent_completed_for_branch(&branch_entry_ids, &persisted_on_branch) {
         if seen_run_ids.insert(completed.run_id.clone()) {
             out.push(completed);
         }
@@ -390,6 +387,9 @@ pub fn matches_card_step(
         return false;
     };
     let matches_result = |result: &ToolResultMessage| {
+        if result.is_error {
+            return false;
+        }
         let Some(card) = result
             .details
             .as_ref()
@@ -438,7 +438,7 @@ pub async fn finish_and_record_execution(
 ) {
     // Always record terminal executions in the plan-scoped machine ledger first so branch rewinds,
     // mid-run branch switches, forks, or reloads without sending a message never lose real OS state.
-    if let Err(error) = record_execution_ledger(slot.kit_root(), details) {
+    if let Err(error) = record_execution_ledger(slot.kit_root(), details).await {
         cst_collect::emit_collected!(
             collection_hub,
             cst_collect::EventDomain::Session,
@@ -515,6 +515,35 @@ pub async fn finish_and_record_execution(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn persisted_receipts_without_a_branch_card_do_not_enter_the_snapshot() {
+        let registry = RunbookExecRegistry::default();
+        let (mut details, lease) = registry
+            .try_register(
+                "selected-entry".into(),
+                "call".into(),
+                0,
+                "unrelated-plan".into(),
+                1,
+                "Write-Output ok".into(),
+            )
+            .unwrap();
+        drop(lease);
+        details.status = "succeeded".into();
+        let entries = [SessionEntry::CustomMessage(
+            pi_session::CustomMessageEntry {
+                id: "selected-entry".into(),
+                parent_id: None,
+                timestamp: details.started_at.clone(),
+                custom_type: RUNBOOK_EXEC_CUSTOM_TYPE.to_owned(),
+                content: CustomMessageContent::Text(String::new()),
+                display: false,
+                details: Some(json!(details)),
+            },
+        )];
+        assert!(build_runbook_executions_snapshot(Path::new("."), &entries, &registry).is_empty());
+    }
 
     #[test]
     fn dropping_a_run_lease_cancels_and_unpins_even_without_a_result() {

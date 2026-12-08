@@ -14,6 +14,9 @@ test("认证错误提供重新登录且保留技术详情", () => {
 test("写失败、限流与网络错误分类，未知错误不伪造原因", () => {
 	assert.equal(presentError("工具包目录无法写入，输入未被接受").kind, "storage");
 	assert.equal(presentError("429 rate limit").kind, "rate");
+	assert.equal(presentError("ResourceExhausted trace=abc403xyz").kind, "rate");
+	assert.equal(presentError("upstream error trace=abc429xyz").kind, "general");
+	assert.equal(presentError("403 Forbidden").kind, "auth");
 	assert.equal(presentError("Failed to fetch").kind, "connection");
 	const e = presentError("provider internal exception");
 	assert.equal(e.kind, "general");
@@ -137,5 +140,5 @@ test("自动重试期间展示倒计时与当前次数，结束后恢复终态�
 	assert.equal(inFlight.description, "正在自动重试（第 2/3 次）。");
 
 	const settled = presentError("HTTP 429: Resource exhausted", { model: true });
-	assert.equal(settled.description, "请稍后重试或切换模型。");
+	assert.equal(settled.description, "请稍后重试或切换其他模型。");
 });

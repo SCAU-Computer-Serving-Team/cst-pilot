@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use chrono::{Local, NaiveDate, SecondsFormat, Utc};
 use pi_agent::AgentMessage;
+use pi_ai::{TextContent, UserContentBlock};
 use pi_session::{
     BeforeAgentStartCustomMessageDraft, BeforeAgentStartEventResult, CustomMessageContent,
     ExtensionRegistrar, SessionEntry,
@@ -285,7 +286,7 @@ pub fn format_truncation_notice(details: &RunbookExecutionDetails) -> Option<Str
         parts.push(format!("尾部裁剪省略 {omitted_lines} 行"));
     }
     if let Some(omitted_bytes) = details.truncated_bytes.filter(|&b| b > 0) {
-        parts.push(format!("共截断 {}", format_byte_size(omitted_bytes)));
+        parts.push(format!("尾部裁剪省略 {}", format_byte_size(omitted_bytes)));
     }
     if let Some(path) = details
         .full_output_path
@@ -460,13 +461,8 @@ pub async fn execute_powershell_step(
     let redacted = redact_output(&decoded, false);
 
     // Tail truncate to 2000 lines / 50 KB; persist full redacted output if truncated.
-    let spill = finalize_and_spill_output(
-        &kit_root,
-        &req.run_id,
-        &redacted,
-        exec_result.raw_overflow,
-        raw_overflow_bytes.unwrap_or(0),
-    );
+    let spill =
+        finalize_and_spill_output(&kit_root, &req.run_id, &redacted, exec_result.raw_overflow);
 
     let (status, exit_code, error_summary, status_note) =
         classify_outcome(&req.command, exec_result.outcome, &spill.output);
@@ -1036,10 +1032,11 @@ fn run_windows_ps51_blocking(
 /// along an even/newline boundary, ensuring the true tail is always retained for large outputs.
 fn append_tail_bounded(buf: &mut Vec<u8>, chunk: &[u8], cap: usize, overflow: &mut bool) {
     if chunk.len() >= cap {
-        *overflow = true;
+        let needed = chunk.len() - cap;
+        *overflow |= !buf.is_empty() || needed > 0;
+        // Preserve the stream's two-byte alignment when the retained tail starts mid-chunk.
+        let start = (needed + (buf.len() + needed) % 2).min(chunk.len());
         buf.clear();
-        let mut start = chunk.len() - cap;
-        start &= !1;
         buf.extend_from_slice(&chunk[start..]);
         return;
     }
@@ -1482,7 +1479,6 @@ fn finalize_and_spill_output(
     run_id: &str,
     redacted_full: &str,
     raw_overflow: bool,
-    raw_overflow_bytes: u64,
 ) -> SpillOutput {
     let tail = truncate_tail_output(redacted_full, MAX_OUTPUT_LINES, MAX_OUTPUT_BYTES);
     if !tail.truncated && !raw_overflow {
@@ -1496,7 +1492,6 @@ fn finalize_and_spill_output(
     }
 
     let tail_omitted_bytes = redacted_full.len().saturating_sub(tail.content.len()) as u64;
-    let total_omitted_bytes = raw_overflow_bytes.saturating_add(tail_omitted_bytes);
     let omitted_lines = tail.total_lines.saturating_sub(tail.output_lines);
 
     // A capture that already lost bytes cannot provide a full-output link.
@@ -1533,7 +1528,7 @@ fn finalize_and_spill_output(
     SpillOutput {
         output: final_text,
         truncated: true,
-        truncated_bytes: (total_omitted_bytes > 0).then_some(total_omitted_bytes),
+        truncated_bytes: (tail_omitted_bytes > 0).then_some(tail_omitted_bytes),
         truncated_lines: (omitted_lines > 0).then_some(omitted_lines),
         full_output_path: full_path,
     }
@@ -1612,11 +1607,32 @@ fn prune_expired_spill_outputs(storage: &Storage) {
 }
 
 const MAX_LEDGER_RECORDS_PER_PLAN: usize = 256;
+// Allow for JSON escaping of the 50 KiB output and the remaining receipt fields.
+const MAX_LEDGER_BYTES: usize = 128 * 1024 * 1024;
+// Storage readers on Windows deny deletion while open. Serialize them against local replacements.
+#[cfg(windows)]
+static LEDGER_FILES: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 /// Persists a terminal Runbook execution receipt to the immutable plan-scoped machine ledger
 /// (`data/plans/<runbookId>/v<version>.exec.jsonl`), independent of session tree branches.
-pub fn record_execution_ledger(
+pub async fn record_execution_ledger(
     kit_root: &Path,
+    details: &RunbookExecutionDetails,
+) -> Result<(), String> {
+    let layout = cst_os::KitLayout::new(kit_root)?;
+    let root_state = crate::kit::root_state_for(layout.root())?;
+    let permit = root_state.runbook_writes.clone().lock_owned().await;
+    let details = details.clone();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        write_execution_ledger(&layout, &details)
+    })
+    .await
+    .map_err(|_| "写入执行台账的工作线程异常退出。".to_owned())?
+}
+
+fn write_execution_ledger(
+    layout: &cst_os::KitLayout,
     details: &RunbookExecutionDetails,
 ) -> Result<(), String> {
     if details.status == "running" {
@@ -1625,8 +1641,7 @@ pub fn record_execution_ledger(
     if Uuid::parse_str(&details.runbook_id).is_err() || details.version == 0 {
         return Err("无效的方案标识，无法写入执行台账。".to_owned());
     }
-    let layout = cst_os::KitLayout::new(kit_root)?;
-    let (plan_storage, data_rel) = crate::kit::open_data_storage(&layout, true)?;
+    let (plan_storage, data_rel) = crate::kit::open_data_storage(layout, true)?;
     let plans_rel = data_rel.join("plans");
     let _plans_lease = plan_storage.pin_directory(&plans_rel, true)?;
     let plans_dir = plan_storage.directory(&plans_rel, false)?;
@@ -1636,8 +1651,15 @@ pub fn record_execution_ledger(
     let _plan_lease = plan_storage.pin_directory(&plan_dir_rel, true)?;
     let plan_dir = plan_storage.directory(&plan_dir_rel, false)?;
     let ledger_path = plan_dir.join(format!("v{}.exec.jsonl", details.version));
+    #[cfg(windows)]
+    let _files = LEDGER_FILES.write().unwrap_or_else(|err| err.into_inner());
 
-    let mut records = read_ledger_file(&ledger_path);
+    let mut records = read_ledger_file(
+        &plan_storage,
+        &ledger_path,
+        &details.runbook_id,
+        details.version,
+    )?;
     records.retain(|existing| existing.run_id != details.run_id);
     records.push(details.clone());
     if records.len() > MAX_LEDGER_RECORDS_PER_PLAN {
@@ -1676,28 +1698,45 @@ pub fn load_execution_ledger(
     let Ok(plan_dir) = plan_storage.directory(&plan_dir_rel, false) else {
         return Vec::new();
     };
-    read_ledger_file(&plan_dir.join(format!("v{version}.exec.jsonl")))
+    #[cfg(windows)]
+    let _files = LEDGER_FILES.read().unwrap_or_else(|err| err.into_inner());
+    read_ledger_file(
+        &plan_storage,
+        &plan_dir.join(format!("v{version}.exec.jsonl")),
+        runbook_id,
+        version,
+    )
+    .unwrap_or_default()
 }
 
-fn read_ledger_file(path: &Path) -> Vec<RunbookExecutionDetails> {
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return Vec::new();
+fn read_ledger_file(
+    storage: &Storage,
+    path: &Path,
+    runbook_id: &str,
+    version: u64,
+) -> Result<Vec<RunbookExecutionDetails>, String> {
+    let Some(raw) = storage.read_limited(path, MAX_LEDGER_BYTES)? else {
+        return Ok(Vec::new());
     };
-    let mut out = Vec::new();
+    let mut out = std::collections::VecDeque::new();
     let mut seen = HashSet::new();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Ok(rec) = serde_json::from_str::<RunbookExecutionDetails>(trimmed)
-            && rec.status != "running"
+    for line in raw.rsplit(|&byte| byte == b'\n') {
+        if let Ok(rec) = serde_json::from_slice::<RunbookExecutionDetails>(line)
+            && rec.runbook_id == runbook_id
+            && rec.version == version
+            && matches!(
+                rec.status.as_str(),
+                "succeeded" | "failed" | "timed_out" | "cancelled" | "blocked"
+            )
             && seen.insert(rec.run_id.clone())
         {
-            out.push(rec);
+            out.push_front(rec);
+            if out.len() == MAX_LEDGER_RECORDS_PER_PLAN {
+                break;
+            }
         }
     }
-    out
+    Ok(out.into())
 }
 
 /// Collects all `runId` values already represented by `cst-runbook-exec` entries on a branch
@@ -1736,21 +1775,37 @@ pub fn collect_recorded_run_ids(entries: &[SessionEntry]) -> HashSet<String> {
     seen
 }
 
-/// Extracts all distinct `(runbookId, version)` plan references present on a session branch.
+/// Extracts plan references from successfully paired Runbook card calls on this branch.
 pub fn collect_branch_runbook_plans(entries: &[SessionEntry]) -> BTreeSet<(String, u64)> {
     let mut plans = BTreeSet::new();
+    let mut calls = HashSet::new();
     for entry in entries {
         let SessionEntry::Message(msg) = entry else {
             continue;
         };
-        let AgentMessage::ToolResult(result) = &msg.message else {
-            continue;
-        };
-        if !super::is_runbook_tool(&result.tool_name) {
-            continue;
-        }
-        if let Some(plan_ref) = super::extract_runbook_plan_ref(result) {
-            plans.insert(plan_ref);
+        match &msg.message {
+            AgentMessage::Assistant(assistant) => {
+                calls.clear();
+                calls.extend(
+                    assistant
+                        .tool_calls()
+                        .into_iter()
+                        .filter(|call| super::is_runbook_tool(&call.name))
+                        .map(|call| (call.id.as_str(), call.name.as_str())),
+                );
+            }
+            AgentMessage::User(_) => calls.clear(),
+            AgentMessage::ToolResult(result) => {
+                let paired =
+                    calls.remove(&(result.tool_call_id.as_str(), result.tool_name.as_str()));
+                if paired
+                    && !result.is_error
+                    && let Some(plan_ref) = super::extract_runbook_plan_ref(result)
+                {
+                    plans.insert(plan_ref);
+                }
+            }
+            _ => {}
         }
     }
     plans
@@ -1814,20 +1869,23 @@ pub fn build_runbook_ledger_reconcile_result(
     let (content, details) = if missing.len() == 1 {
         let only = &missing[0];
         (
-            format_context_message_with_origin(only, Some(ORIGIN_NOTE)),
+            CustomMessageContent::Text(format_context_message_with_origin(only, Some(ORIGIN_NOTE))),
             serde_json::to_value(only).ok(),
         )
     } else {
-        let mut blocks = vec![format!(
+        let mut blocks = vec![UserContentBlock::Text(TextContent::new(format!(
             "[Runbook 本机执行台账补同步（共 {} 条在其它分支或派生前已执行的记录，请勿视为未执行）]",
             missing.len()
-        )];
-        for rec in &missing {
-            blocks.push(format_context_message_with_origin(rec, Some(ORIGIN_NOTE)));
-        }
+        )))];
+        blocks.extend(missing.iter().map(|rec| {
+            UserContentBlock::Text(TextContent::new(format_context_message_with_origin(
+                rec,
+                Some(ORIGIN_NOTE),
+            )))
+        }));
         let run_ids: Vec<&str> = missing.iter().map(|r| r.run_id.as_str()).collect();
         (
-            blocks.join("\n\n"),
+            CustomMessageContent::Blocks(blocks),
             Some(serde_json::json!({
                 "reconciled": true,
                 "reconciledRunIds": run_ids,
@@ -1839,7 +1897,7 @@ pub fn build_runbook_ledger_reconcile_result(
     Some(BeforeAgentStartEventResult {
         message: Some(BeforeAgentStartCustomMessageDraft {
             custom_type: RUNBOOK_EXEC_CUSTOM_TYPE.to_owned(),
-            content: CustomMessageContent::Text(content),
+            content,
             display: false,
             details,
         }),
@@ -2103,6 +2161,18 @@ mod tests {
     }
 
     #[test]
+    fn raw_capture_does_not_overflow_at_exact_limit_and_never_exceeds_limit() {
+        let mut tail = Vec::new();
+        let mut overflow = false;
+        append_tail_bounded(&mut tail, b"abcd", 4, &mut overflow);
+        assert_eq!(tail, b"abcd");
+        assert!(!overflow);
+        append_tail_bounded(&mut tail, b"efghi", 4, &mut overflow);
+        assert!(overflow);
+        assert_eq!(tail, b"ghi");
+    }
+
+    #[test]
     fn context_message_discloses_truncation_counts_for_tail_and_raw_overflow() {
         let kit_root = std::env::temp_dir().join(format!("cst-rb-trunc-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&kit_root).unwrap();
@@ -2110,7 +2180,7 @@ mod tests {
             .map(|i| format!("line-{i:04}-payload"))
             .collect::<Vec<_>>()
             .join("\n");
-        let spill = finalize_and_spill_output(&kit_root, "run-trunc-1", &many_lines, false, 0);
+        let spill = finalize_and_spill_output(&kit_root, "run-trunc-1", &many_lines, false);
         assert!(spill.truncated);
         assert_eq!(spill.truncated_lines, Some(500));
         assert!(spill.truncated_bytes.is_some_and(|b| b > 0));
@@ -2146,19 +2216,14 @@ mod tests {
         let tail_header = &tail_msg[..fence_pos];
         assert!(tail_header.contains("- 输出截断：是（"));
         assert!(tail_header.contains("尾部裁剪省略 500 行"));
-        assert!(tail_header.contains("共截断 "));
+        assert!(tail_header.contains("尾部裁剪省略 8.8 KiB（9000 字节）"));
         assert!(tail_header.contains("完整输出日志："));
 
-        let overflow_spill = finalize_and_spill_output(
-            &kit_root,
-            "run-trunc-2",
-            "tail-only-line",
-            true,
-            2 * 1024 * 1024,
-        );
+        let overflow_spill =
+            finalize_and_spill_output(&kit_root, "run-trunc-2", "tail-only-line", true);
         assert!(overflow_spill.truncated);
         assert!(overflow_spill.full_output_path.is_none());
-        assert_eq!(overflow_spill.truncated_bytes, Some(2 * 1024 * 1024));
+        assert_eq!(overflow_spill.truncated_bytes, None);
         let overflow_details = RunbookExecutionDetails {
             raw_overflow_bytes: Some(2 * 1024 * 1024),
             truncated_bytes: overflow_spill.truncated_bytes,
@@ -2172,8 +2237,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&kit_root);
     }
 
-    #[test]
-    fn ledger_persists_and_reconciles_unrecorded_branch_executions_once() {
+    #[tokio::test]
+    async fn ledger_persists_and_reconciles_unrecorded_branch_executions_once() {
         let kit_root = std::env::temp_dir().join(format!("cst-rb-ledger-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&kit_root).unwrap();
         let runbook_id = Uuid::new_v4().to_string();
@@ -2200,14 +2265,56 @@ mod tests {
             error_summary: None,
             status_note: None,
         };
-        record_execution_ledger(&kit_root, &details).unwrap();
-        // Re-recording the exact same run_id deduplicates instead of duplicating.
-        record_execution_ledger(&kit_root, &details).unwrap();
+        let (first, replay) = tokio::join!(
+            record_execution_ledger(&kit_root, &details),
+            record_execution_ledger(&kit_root, &details),
+        );
+        first.unwrap();
+        replay.unwrap();
+        let layout = cst_os::KitLayout::new(&kit_root).unwrap();
+        let (storage, rel) = crate::kit::open_data_storage(&layout, false).unwrap();
+        let ledger = storage
+            .root
+            .join(rel)
+            .join("plans")
+            .join(&runbook_id)
+            .join("v1.exec.jsonl");
+        let mut raw = std::fs::read(&ledger).unwrap();
+        raw.extend_from_slice(b"\xff\n{\"broken\":\n");
+        let foreign = RunbookExecutionDetails {
+            run_id: "other-run".into(),
+            runbook_id: Uuid::new_v4().to_string(),
+            ..details.clone()
+        };
+        serde_json::to_writer(&mut raw, &foreign).unwrap();
+        std::fs::write(&ledger, raw).unwrap();
         let loaded = load_execution_ledger(&kit_root, &runbook_id, 1);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].run_id, details.run_id);
 
-        let branch_without_exec = vec![SessionEntry::Message(pi_session::SessionMessageEntry {
+        let model = pi_ai::builtin_providers()
+            .into_iter()
+            .find(|provider| provider.id() == "openai")
+            .unwrap()
+            .get_models()
+            .pop()
+            .unwrap();
+        let mut assistant = pi_ai::AssistantMessage::new_pending(&model);
+        assistant.content = vec![pi_ai::ContentBlock::ToolCall(pi_ai::ToolCall {
+            id: "tc-rb".into(),
+            name: "runbook".into(),
+            arguments: Default::default(),
+            thought_signature: None,
+            namespace: None,
+            arguments_error: None,
+        })];
+        let card = SessionEntry::Message(pi_session::SessionMessageEntry {
+            id: "e-asst".into(),
+            parent_id: None,
+            timestamp: "2026-12-08T10:00:00.000Z".into(),
+            message: AgentMessage::Assistant(assistant),
+        });
+        let result = SessionEntry::Message(pi_session::SessionMessageEntry {
             id: "e-tr".into(),
             parent_id: Some("e-asst".into()),
             timestamp: "2026-12-08T10:00:00.000Z".into(),
@@ -2224,7 +2331,21 @@ mod tests {
                 nested_calls: None,
                 usage: None,
             }),
-        })];
+        });
+        assert!(
+            build_runbook_ledger_reconcile_result(&kit_root, std::slice::from_ref(&result))
+                .is_none()
+        );
+        let mut wrong_call = result.clone();
+        if let SessionEntry::Message(entry) = &mut wrong_call
+            && let AgentMessage::ToolResult(message) = &mut entry.message
+        {
+            message.tool_call_id = "unpaired".into();
+        }
+        assert!(
+            build_runbook_ledger_reconcile_result(&kit_root, &[card.clone(), wrong_call]).is_none()
+        );
+        let branch_without_exec = vec![card, result];
         let reconciled = build_runbook_ledger_reconcile_result(&kit_root, &branch_without_exec)
             .expect("must reconcile execution missing from rewound/forked branch");
         let draft = reconciled.message.expect("reconciled custom message");
@@ -2253,6 +2374,17 @@ mod tests {
         assert!(
             build_runbook_ledger_reconcile_result(&kit_root, &branch_with_reconciled).is_none()
         );
+        let newer = RunbookExecutionDetails {
+            run_id: "distinct-run".into(),
+            ..details.clone()
+        };
+        let (first, second) = tokio::join!(
+            record_execution_ledger(&kit_root, &details),
+            record_execution_ledger(&kit_root, &newer),
+        );
+        first.unwrap();
+        second.unwrap();
+        assert_eq!(load_execution_ledger(&kit_root, &runbook_id, 1).len(), 2);
         let _ = std::fs::remove_dir_all(&kit_root);
     }
 

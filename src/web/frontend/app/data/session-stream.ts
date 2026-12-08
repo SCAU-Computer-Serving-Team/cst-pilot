@@ -1,6 +1,59 @@
 import { playableText } from "./stream-player.ts";
 import type { Message, SessionDetail } from "./web-state";
 
+export type RetryLifecycleEvent = {
+	type: string;
+	attempt?: unknown;
+	maxAttempts?: unknown;
+	delayMs?: unknown;
+	errorMessage?: unknown;
+	provider?: unknown;
+	scheduledAt?: unknown;
+	willRetry?: unknown;
+};
+
+export function isRetryLifecycleEvent({ type }: RetryLifecycleEvent): boolean {
+	return ["agent_start", "agent_end", "agent_settled", "auto_retry_start", "auto_retry_end"].includes(type);
+}
+
+export function applyRetryLifecycleEvent(
+	state: SessionDetail,
+	change: RetryLifecycleEvent,
+	nowMs: number,
+): SessionDetail {
+	switch (change.type) {
+		case "agent_start":
+			return {
+				...state,
+				running: true,
+				autoRetry: state.autoRetry ? { ...state.autoRetry, inFlight: true } : state.autoRetry,
+			};
+		case "agent_end":
+			if (change.willRetry === true) return { ...state, running: true };
+			return { ...state, running: false, autoRetry: null };
+		case "agent_settled":
+			return { ...state, running: false, autoRetry: null };
+		case "auto_retry_end":
+			return { ...state, autoRetry: null };
+		case "auto_retry_start":
+			return {
+				...state,
+				running: true,
+				autoRetry: {
+					attempt: typeof change.attempt === "number" ? change.attempt : 1,
+					maxAttempts: typeof change.maxAttempts === "number" ? change.maxAttempts : 0,
+					delayMs: typeof change.delayMs === "number" ? change.delayMs : 0,
+					errorMessage: typeof change.errorMessage === "string" ? change.errorMessage : "",
+					provider: typeof change.provider === "string" ? change.provider : null,
+					scheduledAt: typeof change.scheduledAt === "number" ? change.scheduledAt : nowMs,
+					inFlight: false,
+				},
+			};
+		default:
+			return state;
+	}
+}
+
 /** message_end 按角色和时间承接完整消息，避免等待 HTTP 快照期间清空或错配轮次。 */
 export function commitMessage(state: SessionDetail, message: Message): SessionDetail {
 	const same = (candidate: Message) =>

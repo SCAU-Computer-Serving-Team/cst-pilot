@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { recentSessionIds, SessionDetailCache, StaleSessionDetailError } from "./session-cache.ts";
+import { applyRetryLifecycleEvent } from "./session-stream.ts";
 import type { SessionDetail, SessionRow } from "./web-state.ts";
 
 const detail = (id: string): SessionDetail => ({
@@ -112,6 +113,30 @@ test("事件更新使在途快照过期时，后续强制刷新重新读取完�
 	await old;
 	assert.equal((await refresh).running, false);
 	assert.equal(reads, 2);
+});
+
+test("自动重试收尾优先于旧快照，切会话再打开时不会恢复倒计时", async () => {
+	const task = deferred<SessionDetail>();
+	const cache = new SessionDetailCache(() => task.promise);
+	const initial = detail("a");
+	const apply = (event: Parameters<typeof applyRetryLifecycleEvent>[1]) => {
+		const next = applyRetryLifecycleEvent(cache.peek("a") ?? initial, event, 1234);
+		cache.put(next);
+		return next;
+	};
+	assert.equal(apply({ type: "agent_end", willRetry: true }).running, true);
+	const waiting = apply({ type: "auto_retry_start", attempt: 2, delayMs: 4000 });
+	assert.equal(waiting.autoRetry?.scheduledAt, 1234);
+	assert.equal(waiting.autoRetry?.inFlight, false);
+	const snapshot = cache.load("a", true);
+	assert.equal(apply({ type: "agent_start" }).autoRetry?.inFlight, true);
+	assert.equal(apply({ type: "auto_retry_end" }).autoRetry, null);
+	const settled = apply({ type: "agent_settled" });
+	assert.equal(settled.running, false);
+	cache.put(detail("b"));
+	task.resolve(waiting);
+	assert.equal(await snapshot, settled);
+	assert.equal(cache.peek("a")?.autoRetry, null);
 });
 
 test("缓存有容量上限，按最近读取淘汰，不保存在浏览器持久存储", () => {

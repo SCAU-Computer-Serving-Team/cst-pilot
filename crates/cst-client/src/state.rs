@@ -439,12 +439,10 @@ impl RunbookExecutionDto {
         plan_id: Option<&str>,
         version: Option<u64>,
     ) -> bool {
-        match (self.entry_id.as_deref(), self.tool_call_id.as_deref()) {
-            (Some(entry), Some(call)) => entry == entry_id && call == call_id,
-            (None, Some(call)) => call == call_id,
-            (Some(entry), None) if entry != entry_id => false,
-            _ => plan_id == Some(self.runbook_id.as_str()) && version == Some(self.version),
-        }
+        plan_id == Some(self.runbook_id.as_str())
+            && version == Some(self.version)
+            && self.entry_id.as_deref().is_none_or(|id| id == entry_id)
+            && self.tool_call_id.as_deref().is_none_or(|id| id == call_id)
     }
 }
 

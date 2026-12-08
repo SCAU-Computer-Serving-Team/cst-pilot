@@ -16,6 +16,8 @@ test("同一清单版本的不同卡片不共享执行状态", () => {
 	assert.equal(runbookExecutionMatchesCard(run, run), true);
 	assert.equal(runbookExecutionMatchesCard(run, { ...run, toolCallId: "c2" }), false);
 	assert.equal(runbookExecutionMatchesCard(run, { ...run, entryId: "e2" }), false);
+	assert.equal(runbookExecutionMatchesCard(run, { ...run, runbookId: "another-plan" }), false);
+	assert.equal(runbookExecutionMatchesCard(run, { ...run, version: run.version + 1 }), false);
 	assert.equal(runbookExecutionMatchesCard({ ...run, entryId: undefined, toolCallId: undefined }, run), true);
 });
 

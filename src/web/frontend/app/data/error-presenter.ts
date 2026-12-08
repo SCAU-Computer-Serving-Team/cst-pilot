@@ -83,7 +83,11 @@ export function presentError(
 			detail,
 		};
 	}
-	if (/\b401\b|unauthorized|invalid.api.key|authentication[_ .-]?(?:failed|error)|凭据.*(?:失效|过期)/i.test(message))
+	if (
+		/\b(?:401|403)\b|unauthorized|invalid.api.key|authentication[_ .-]?(?:failed|error)|凭据.*(?:失效|过期)/i.test(
+			message,
+		)
+	)
 		return {
 			kind: "auth",
 			title: "登录已失效",
@@ -131,11 +135,11 @@ export function presentError(
 			action: "",
 			detail,
 		};
-	if (/\b429\b|rate.limit|resource.exhausted/i.test(message))
+	if (/\b429\b|rate.limit|resource[ _-]?exhausted/i.test(message))
 		return {
 			kind: "rate",
 			title: "请求过于频繁",
-			description: retryDescription ?? "请稍后重试或切换模型。",
+			description: retryDescription ?? "请稍后重试或切换其他模型。",
 			action: "模型设置",
 			detail,
 		};

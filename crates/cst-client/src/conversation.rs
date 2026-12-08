@@ -53,18 +53,21 @@ enum AssistantFaultKind {
 
 fn classify_assistant_fault(raw_err: &str) -> AssistantFaultKind {
     let lower = raw_err.to_ascii_lowercase();
-    if lower.contains("401")
-        || lower.contains("403")
+    let mut code_fields = lower.split(|c: char| !c.is_ascii_alphanumeric());
+    if code_fields
+        .clone()
+        .any(|word| matches!(word, "401" | "403"))
         || lower.contains("unauthorized")
         || lower.contains("invalid api key")
         || raw_err.contains("凭据")
         || raw_err.contains("密钥")
     {
         AssistantFaultKind::Auth
-    } else if lower.contains("429")
+    } else if code_fields.any(|word| word == "429")
         || lower.contains("rate limit")
         || lower.contains("resource exhausted")
         || lower.contains("resource_exhausted")
+        || lower.contains("resourceexhausted")
         || raw_err.contains("频繁")
     {
         AssistantFaultKind::RateLimit
@@ -131,6 +134,20 @@ pub fn format_assistant_error_with_retry(
 #[cfg(test)]
 mod tests {
     use super::{AutoRetryState, format_assistant_error, format_assistant_error_with_retry};
+
+    #[test]
+    fn rate_limit_handles_vertex_status_and_ignores_embedded_http_digits() {
+        assert!(
+            format_assistant_error(None, "ResourceExhausted trace=abc403xyz")
+                .headline
+                .contains("请求过于频繁")
+        );
+        assert!(
+            format_assistant_error(None, "upstream error: trace=abcdef429abc")
+                .headline
+                .contains("服务响应异常")
+        );
+    }
 
     #[test]
     fn retry_presentation_shows_countdown_in_flight_and_settled_copy() {

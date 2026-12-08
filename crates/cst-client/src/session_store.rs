@@ -1561,6 +1561,8 @@ mod tests {
         assert!(running.matches_card("e1", "c1", Some("rb-1"), Some(1)));
         assert!(!running.matches_card("other-entry", "c1", Some("rb-1"), Some(1)));
         assert!(!running.matches_card("e1", "other-call", Some("rb-1"), Some(1)));
+        assert!(!running.matches_card("e1", "c1", Some("other-plan"), Some(1)));
+        assert!(!running.matches_card("e1", "c1", Some("rb-1"), Some(2)));
         assert!(store.apply_session_event(
             "s-rb",
             Some(("ep".into(), 1)),

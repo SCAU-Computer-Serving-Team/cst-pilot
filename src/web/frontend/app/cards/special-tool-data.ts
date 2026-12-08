@@ -14,9 +14,12 @@ export function runbookExecutionMatchesCard(
 	execution: Pick<RunbookExecution, "entryId" | "toolCallId" | "runbookId" | "version">,
 	card: { entryId?: string; toolCallId: string; runbookId?: string; version: number | null },
 ): boolean {
-	if (execution.entryId != null && execution.entryId !== card.entryId) return false;
-	if (execution.toolCallId != null) return execution.toolCallId === card.toolCallId;
-	return execution.runbookId === card.runbookId && execution.version === card.version;
+	return (
+		execution.runbookId === card.runbookId &&
+		execution.version === card.version &&
+		(execution.entryId == null || execution.entryId === card.entryId) &&
+		(execution.toolCallId == null || execution.toolCallId === card.toolCallId)
+	);
 }
 
 export class RunbookConfirmStack {

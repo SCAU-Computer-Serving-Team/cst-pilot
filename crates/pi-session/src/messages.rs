@@ -368,10 +368,15 @@ fn format_single_runbook_summary_obj(obj: &serde_json::Map<String, Value>) -> St
     };
     let mut extras = Vec::new();
     if obj.get("truncated").and_then(Value::as_bool) == Some(true) {
+        extras.push("输出已截断".to_owned());
+        if let Some(bytes) = obj.get("rawOverflowBytes").and_then(Value::as_u64) {
+            extras.push(format!("抓取阶段丢弃 {bytes} 原始字节"));
+        }
         if let Some(bytes) = obj.get("truncatedBytes").and_then(Value::as_u64) {
-            extras.push(format!("输出已截断 {bytes} 字节"));
-        } else {
-            extras.push("输出已截断".to_owned());
+            extras.push(format!("尾部裁剪省略 {bytes} 字节"));
+        }
+        if let Some(lines) = obj.get("truncatedLines").and_then(Value::as_u64) {
+            extras.push(format!("尾部裁剪省略 {lines} 行"));
         }
     }
     if let Some(text) = extra_src.and_then(Value::as_str).filter(|s| !s.is_empty()) {
@@ -386,6 +391,55 @@ fn format_single_runbook_summary_obj(obj: &serde_json::Map<String, Value>) -> St
         "[历史 Runbook 执行摘要] {runbook_id} v{version} 第 {} 步 | {status} | {exit_code} | {duration_ms}ms | 命令：{command}{extra}",
         step_index.saturating_add(1)
     )
+}
+
+#[test]
+fn runbook_summary_keeps_capture_and_tail_truncation_separate() {
+    let record = json!({
+        "runId": "run-1",
+        "truncated": true,
+        "rawOverflowBytes": 4096,
+        "truncatedBytes": 256,
+        "truncatedLines": 3,
+    });
+    let summary = format_single_runbook_summary_obj(record.as_object().unwrap());
+    assert!(summary.contains("抓取阶段丢弃 4096 原始字节"));
+    assert!(summary.contains("尾部裁剪省略 256 字节"));
+    assert!(summary.contains("尾部裁剪省略 3 行"));
+}
+
+fn runbook_context_blocks(
+    custom_msg: &CustomMessage,
+    compact_count: usize,
+) -> Vec<UserContentBlock> {
+    if compact_count == 0 {
+        return custom_msg.content.to_blocks();
+    }
+    if let Some(records) = custom_msg
+        .details
+        .as_ref()
+        .and_then(|details| details["records"].as_array())
+        && let CustomMessageContent::Blocks(blocks) = &custom_msg.content
+        && blocks.len() == records.len() + 1
+        && compact_count < records.len()
+    {
+        let mut out = vec![blocks[0].clone()];
+        out.extend(
+            records[..compact_count]
+                .iter()
+                .filter_map(Value::as_object)
+                .map(|record| {
+                    UserContentBlock::Text(TextContent::new(format_single_runbook_summary_obj(
+                        record,
+                    )))
+                }),
+        );
+        out.extend_from_slice(&blocks[compact_count + 1..]);
+        return out;
+    }
+    vec![UserContentBlock::Text(TextContent::new(
+        format_compact_runbook_exec_summary(custom_msg),
+    ))]
 }
 
 fn format_compact_runbook_exec_summary(custom_msg: &CustomMessage) -> String {
@@ -457,25 +511,29 @@ fn push_context_user(
 
 /// 将包含四类会话专属消息的 `AgentMessage` 序列转换为标准 LLM `Message` 序列（对照 `convertToLlm`）。
 pub fn convert_to_llm(messages: &[AgentMessage]) -> Vec<Message> {
-    // 识别全部 Runbook 执行记录索引，仅对最近 N 条保留完整输出正文，更早记录压为单行摘要保护上下文预算。
-    let runbook_exec_indices: Vec<usize> = messages
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, m)| {
-            let AgentMessage::Custom(c) = m else {
-                return None;
-            };
-            (c.role == "custom"
-                && c.data.get("customType").and_then(Value::as_str)
-                    == Some(RUNBOOK_EXEC_CUSTOM_TYPE))
-            .then_some(idx)
-        })
-        .collect();
-    let keep_full_from = if runbook_exec_indices.len() > MAX_FULL_RUNBOOK_EXEC_CONTEXT {
-        runbook_exec_indices[runbook_exec_indices.len() - MAX_FULL_RUNBOOK_EXEC_CONTEXT]
-    } else {
-        0
-    };
+    // The budget counts receipts, including each receipt inside a reconciled batch.
+    let mut capacity = MAX_FULL_RUNBOOK_EXEC_CONTEXT;
+    let mut compact_counts = std::collections::HashMap::new();
+    for (idx, message) in messages.iter().enumerate().rev() {
+        let AgentMessage::Custom(c) = message else {
+            continue;
+        };
+        if c.role != "custom"
+            || c.data.get("customType").and_then(Value::as_str) != Some(RUNBOOK_EXEC_CUSTOM_TYPE)
+        {
+            continue;
+        }
+        let count = c
+            .data
+            .get("details")
+            .and_then(|details| details["records"].as_array())
+            .map_or(1, |records| records.len().max(1));
+        let compact_count = count.saturating_sub(capacity);
+        if compact_count > 0 {
+            compact_counts.insert(idx, compact_count);
+        }
+        capacity = capacity.saturating_sub(count);
+    }
 
     let mut out = Vec::with_capacity(messages.len());
     let mut last_was_runbook_exec = false;
@@ -518,13 +576,10 @@ pub fn convert_to_llm(messages: &[AgentMessage]) -> Vec<Message> {
                 "custom" => {
                     if let Some(custom_msg) = CustomMessage::from_agent_message(m) {
                         let is_runbook_exec = custom_msg.custom_type == RUNBOOK_EXEC_CUSTOM_TYPE;
-                        let blocks = if is_runbook_exec && idx < keep_full_from {
-                            vec![UserContentBlock::Text(TextContent::new(
-                                format_compact_runbook_exec_summary(&custom_msg),
-                            ))]
-                        } else {
-                            custom_msg.content.to_blocks()
-                        };
+                        let blocks = runbook_context_blocks(
+                            &custom_msg,
+                            compact_counts.get(&idx).copied().unwrap_or(0),
+                        );
                         push_context_user(
                             &mut out,
                             &mut last_was_runbook_exec,
@@ -798,6 +853,46 @@ mod tests {
         assert!(matches!(&blocks[0], UserContentBlock::Text(t) if t.text == "step 0 out"));
         assert!(matches!(&blocks[1], UserContentBlock::Text(t) if t.text == "env info"));
         assert!(matches!(&blocks[2], UserContentBlock::Text(t) if t.text == "继续"));
+    }
+
+    #[test]
+    fn reconciled_batch_shares_the_recent_receipt_budget_with_individual_runs() {
+        let records: Vec<_> = (0..6).map(|i| json!({ "stepIndex": i })).collect();
+        let blocks = std::iter::once("batch header".to_owned())
+            .chain((0..6).map(|i| format!("BODY_{i}")))
+            .map(|text| UserContentBlock::Text(TextContent::new(text)))
+            .collect();
+        let batch = CustomMessage {
+            custom_type: RUNBOOK_EXEC_CUSTOM_TYPE.to_owned(),
+            content: CustomMessageContent::Blocks(blocks),
+            display: false,
+            details: Some(json!({ "records": records })),
+            timestamp: 2,
+        };
+        let llm = convert_to_llm(&[
+            batch.to_agent_message(),
+            runbook_exec_msg(6, "succeeded", "BODY_6", 3),
+        ]);
+        let [Message::User(user)] = llm.as_slice() else {
+            panic!("expected one merged user message")
+        };
+        let UserContent::Blocks(blocks) = &user.content else {
+            panic!("expected blocks")
+        };
+        let lines: Vec<_> = blocks
+            .iter()
+            .filter_map(|block| match block {
+                UserContentBlock::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines[0], "batch header");
+        assert!(
+            lines[1..4]
+                .iter()
+                .all(|line| line.starts_with("[历史 Runbook 执行摘要]"))
+        );
+        assert_eq!(&lines[4..], &["BODY_3", "BODY_4", "BODY_5", "BODY_6"]);
     }
 
     #[test]

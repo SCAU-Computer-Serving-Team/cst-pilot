@@ -311,6 +311,8 @@ struct PendingSecretInput {
 
 type ProcessExpansionKey = (String, (usize, usize));
 type GroupedTurns = (Vec<Turn>, BTreeMap<String, Value>);
+// Entry IDs distinguish cards when a provider reuses tool call IDs in different turns.
+type RunbookStepKey = (String, String, usize);
 
 struct GroupedTurnCache {
     // Keeping a Weak prevents address reuse and makes Arc::make_mut change identity
@@ -526,10 +528,10 @@ pub struct MessageListView {
     codemode_page_slides: BTreeMap<String, motion::PageSlide>,
     codemode_last_totals: BTreeMap<String, usize>,
     exported_runbooks: BTreeMap<String, cst_client::tool_presenter::RunbookDeliveryView>,
-    runbook_confirming_order: Vec<(String, usize)>,
-    runbook_pending_steps: BTreeSet<(String, usize)>,
-    runbook_expanded_outputs: BTreeMap<(String, usize), bool>,
-    runbook_play_focuses: BTreeMap<(String, usize), gpui::FocusHandle>,
+    runbook_confirming_order: Vec<RunbookStepKey>,
+    runbook_pending_steps: BTreeSet<RunbookStepKey>,
+    runbook_expanded_outputs: BTreeMap<RunbookStepKey, bool>,
+    runbook_play_focuses: BTreeMap<RunbookStepKey, gpui::FocusHandle>,
     hovered_warnings: BTreeSet<String>,
     secret_inputs: BTreeMap<String, PendingSecretInput>,
     markdown_store: MarkdownStreamStore,
@@ -2004,6 +2006,8 @@ impl MessageListView {
         let sid_export_runbook = session.id.clone();
         let sid_run_step = session.id.clone();
         let sid_cancel_run = session.id.clone();
+        let confirm_entry = entry_id.to_owned();
+        let output_entry = entry_id.to_owned();
         let copy_ref = &self.copy_tracker;
 
         // Project per-step interactive UI state & latest execution record from the authoritative session snapshot.
@@ -2033,7 +2037,7 @@ impl MessageListView {
                                     )
                             })
                             .max_by(|a, b| a.started_at.cmp(&b.started_at));
-                        let key = (call.id.clone(), idx);
+                        let key = (entry_id.to_owned(), call.id.clone(), idx);
                         let confirming = self.runbook_confirming_order.contains(&key);
                         let pending = self.runbook_pending_steps.contains(&key);
                         let default_expanded = latest_exec.is_some_and(|e| {
@@ -2212,7 +2216,7 @@ impl MessageListView {
             Rc::new(move |e_id, c_id, step_idx, confirmed, _, cx| {
                 let s_id = sid_run_step.clone();
                 ent_run_step.update(cx, |this, cx| {
-                    let key = (c_id.clone(), step_idx);
+                    let key = (e_id.clone(), c_id.clone(), step_idx);
                     if !this.runbook_pending_steps.insert(key.clone()) {
                         return;
                     }
@@ -2292,7 +2296,7 @@ impl MessageListView {
             }),
             Rc::new(move |c_id, step_idx, open, restore_focus, window, cx| {
                 ent_confirm_step.update(cx, |this, cx| {
-                    let key = (c_id, step_idx);
+                    let key = (confirm_entry.clone(), c_id, step_idx);
                     let focus_handle = this
                         .runbook_play_focuses
                         .entry(key.clone())
@@ -2316,7 +2320,8 @@ impl MessageListView {
             Rc::new(move |c_id, step_idx, open, _, cx| {
                 ent_output_toggle.update(cx, |this, cx| {
                     this.auto_follow_bottom = false;
-                    this.runbook_expanded_outputs.insert((c_id, step_idx), open);
+                    this.runbook_expanded_outputs
+                        .insert((output_entry.clone(), c_id, step_idx), open);
                     cx.notify();
                 });
             }),

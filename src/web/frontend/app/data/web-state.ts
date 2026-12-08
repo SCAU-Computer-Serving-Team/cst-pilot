@@ -13,7 +13,13 @@ import {
 } from "./event-stream";
 import { OptimisticSessionDeletion } from "./optimistic-session-deletion";
 import { recentSessionIds, SessionDetailCache, StaleSessionDetailError } from "./session-cache";
-import { applyCodemodeProgress, commitMessage, containsAssistant } from "./session-stream";
+import {
+	applyCodemodeProgress,
+	applyRetryLifecycleEvent,
+	commitMessage,
+	containsAssistant,
+	isRetryLifecycleEvent,
+} from "./session-stream";
 import { StreamHealth } from "./stream-health";
 import { StreamPacer } from "./stream-player";
 import { scalarSpansToUtf16 } from "./text-spans";
@@ -446,6 +452,7 @@ export function useSessionDetail(id: string | undefined) {
 			sub?.reconnect();
 		});
 		sub = subscribeSessionEvents(id, (name, data) => {
+			if (activeId.current !== id) return;
 			if (name === "open") {
 				health.pulse();
 				setError("");
@@ -480,50 +487,15 @@ export function useSessionDetail(id: string | undefined) {
 						});
 						if (change.message.role === "assistant") setStreaming(undefined);
 					}
-					if (change.type === "agent_start") {
-						setDetail((state) =>
-							state
-								? {
-										...state,
-										running: true,
-										autoRetry: state.autoRetry ? { ...state.autoRetry, inFlight: true } : state.autoRetry,
-									}
-								: state,
-						);
-					}
-					if (change.type === "auto_retry_start") {
-						const attempt = typeof change.attempt === "number" ? change.attempt : 1;
-						const maxAttempts = typeof change.maxAttempts === "number" ? change.maxAttempts : 0;
-						const delayMs = typeof change.delayMs === "number" ? change.delayMs : 0;
-						const errorMessage = typeof change.errorMessage === "string" ? change.errorMessage : "";
-						const provider = typeof change.provider === "string" ? change.provider : null;
-						const scheduledAt = typeof change.scheduledAt === "number" ? change.scheduledAt : Date.now();
-						setDetail((state) =>
-							state
-								? {
-										...state,
-										running: true,
-										autoRetry: {
-											attempt,
-											maxAttempts,
-											delayMs,
-											errorMessage,
-											provider,
-											scheduledAt,
-											inFlight: false,
-										},
-									}
-								: state,
-						);
-					}
-					if (change.type === "auto_retry_end") {
-						setDetail((state) => (state ? { ...state, autoRetry: null } : state));
-					}
-					if (change.type === "agent_settled") {
-						setDetail((state) => (state ? { ...state, running: false, autoRetry: null } : state));
-					}
-					if (change.type === "agent_end" && !change.willRetry) {
-						setDetail((state) => (state ? { ...state, running: false, autoRetry: null } : state));
+					if (isRetryLifecycleEvent(change)) {
+						++requestSequence.current;
+						const receivedAt = Date.now();
+						setDetail((state) => {
+							if (!state || state.id !== id) return state;
+							const next = applyRetryLifecycleEvent(state, change, receivedAt);
+							sessionDetails.put(next);
+							return next;
+						});
 					}
 					if (change.type === "bitlocker_requests_changed") {
 						bitlockerState.current = newestBitLocker(bitlockerState.current, change);
@@ -591,6 +563,9 @@ export function useSessionDetail(id: string | undefined) {
 							"message_end",
 							"agent_end",
 							"agent_start",
+							"agent_settled",
+							"auto_retry_start",
+							"auto_retry_end",
 							"session_tree",
 							"compaction_end",
 							"tool_execution_start",

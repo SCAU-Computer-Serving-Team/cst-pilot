@@ -541,10 +541,20 @@ impl AuthRuntime {
                     quota_project: String,
                 },
             }
+            let deadline =
+                tokio::time::Instant::now() + Duration::from_secs(VERTEX_PROBE_TOTAL_TIMEOUT_SECS);
             let probe_auth = if let Some(key) = api_key {
                 VertexProbeAuth::ApiKey(zeroize::Zeroizing::new(key.to_owned()))
             } else if let Some((project, _)) = target {
-                match resolve_adc_access_token(cf_env.as_ref(), Some(&cancel)).await {
+                let token = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return fail("连接测试已取消。".into()),
+                    () = tokio::time::sleep_until(deadline) => {
+                        return fail("连接超时，请检查网络或代理设置。".into());
+                    }
+                    result = resolve_adc_access_token(cf_env.as_ref(), Some(&cancel)) => result,
+                };
+                match token {
                     Ok((token, quota_project)) => VertexProbeAuth::Adc {
                         token: zeroize::Zeroizing::new(token),
                         quota_project: quota_project.unwrap_or(project),
@@ -565,11 +575,7 @@ impl AuthRuntime {
             let payload = json!({
                 "contents": [{ "role": "user", "parts": [{ "text": "ping" }] }]
             });
-            let deadline = Instant::now() + Duration::from_secs(VERTEX_PROBE_TOTAL_TIMEOUT_SECS);
-            for (idx, url) in probe_urls.into_iter().enumerate() {
-                if idx > 0 && Instant::now() >= deadline {
-                    return fail("连接超时，请检查网络或代理设置。".into());
-                }
+            for url in probe_urls {
                 let req = client.post(url).json(&payload);
                 let req = match &probe_auth {
                     VertexProbeAuth::ApiKey(key) => req.header("x-goog-api-key", key.as_str()),
@@ -583,6 +589,9 @@ impl AuthRuntime {
                 let resp = tokio::select! {
                     biased;
                     () = cancel.cancelled() => return fail("连接测试已取消。".into()),
+                    () = tokio::time::sleep_until(deadline) => {
+                        return fail("连接超时，请检查网络或代理设置。".into());
+                    }
                     r = req.send() => r,
                 };
                 match resp {
@@ -816,15 +825,17 @@ fn preferred_probe_models_from_settings(
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .collect();
-        if !patterns.is_empty() && !provider_models.is_empty() {
-            let scope = pi_runtime::resolve_model_scope_from_models(&patterns, provider_models);
-            for scoped in scope.scoped_models {
-                push_unique(&scoped.model.id);
-            }
-        }
         let prefix = format!("{pid}/");
         for pattern in &patterns {
-            if let Some(rest) = pattern.strip_prefix(&prefix) {
+            let scope = pi_runtime::resolve_model_scope_from_models(
+                std::slice::from_ref(pattern),
+                provider_models,
+            );
+            if !scope.scoped_models.is_empty() {
+                for scoped in scope.scoped_models {
+                    push_unique(&scoped.model.id);
+                }
+            } else if let Some(rest) = pattern.strip_prefix(&prefix) {
                 let model_id = match rest.rsplit_once(':') {
                     Some((id, suffix))
                         if pi_runtime::parse_model_thinking_level_cli(suffix).is_some() =>
@@ -833,7 +844,7 @@ fn preferred_probe_models_from_settings(
                     }
                     _ => rest,
                 };
-                if !model_id.contains('*') && !model_id.contains('?') {
+                if !model_id.contains(['*', '?', '[']) {
                     push_unique(model_id);
                 }
             }
@@ -851,6 +862,9 @@ fn select_vertex_probe_models(
     let mut candidates = Vec::new();
     let mut push_candidate = |id: &str| {
         let trimmed = id.trim();
+        let trimmed = trimmed
+            .strip_prefix("publishers/google/models/")
+            .unwrap_or(trimmed);
         if candidates.len() < MAX_VERTEX_PROBE_CANDIDATES
             && !trimmed.is_empty()
             && !candidates.iter().any(|existing| existing == trimmed)
@@ -960,6 +974,42 @@ mod mask_tests {
         assert_eq!(mask_api_key("!get-secret"), None);
         assert_eq!(mask_api_key("$MY_API_KEY"), None);
         assert_eq!(mask_api_key("   "), None);
+    }
+
+    #[test]
+    fn vertex_probe_preserves_order_for_unlisted_enabled_models_and_deduplicates_urls() {
+        let models = pi_ai::builtin_providers()
+            .into_iter()
+            .find(|p| p.id() == "google-vertex")
+            .unwrap()
+            .get_models();
+        let settings = serde_json::json!({
+            "enabledModels": [
+                "google-vertex/custom-tenant-gemini:high",
+                "google-vertex/gemini-2.5-flash",
+                "google-vertex/publishers/google/models/gemini-2.5-flash",
+                "google-vertex/gemini-[latest]"
+            ]
+        });
+        let preferred =
+            preferred_probe_models_from_settings(Some(&settings), "google-vertex", &models);
+        let candidates = select_vertex_probe_models(&preferred, &models, &[]);
+        assert_eq!(
+            &candidates[..2],
+            &["custom-tenant-gemini", "gemini-2.5-flash"]
+        );
+        assert_eq!(
+            candidates
+                .iter()
+                .filter(|&id| id == "gemini-2.5-flash")
+                .count(),
+            1
+        );
+        assert!(
+            !candidates
+                .iter()
+                .any(|id| id.contains('[') || id.contains('/'))
+        );
     }
 
     #[test]

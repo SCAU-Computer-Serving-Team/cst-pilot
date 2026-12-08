@@ -610,7 +610,7 @@ pub fn render_runbook_card<V: 'static>(
 
     let kbd_state = (!props.export_mode).then(|| {
         window.use_keyed_state(
-            SharedString::from(format!("rb-kbd-state-{}", props.call_id)),
+            SharedString::from(format!("rb-kbd-state-{}-{}", props.entry_id, props.call_id)),
             cx,
             |_, _| RunbookCardKbdState::default(),
         )
@@ -1085,11 +1085,9 @@ pub fn render_runbook_card<V: 'static>(
                         .justify_center();
 
                     if let Some(ref fh) = right_fh {
-                        right_btn = right_btn.track_focus(fh);
-                        if enabled {
-                            right_btn = right_btn.tab_index(0);
-                        }
-                        if kbd_active && fh.is_focused(window) {
+                        let focus = fh.clone().tab_stop(enabled);
+                        right_btn = right_btn.track_focus(&focus);
+                        if enabled && kbd_active && fh.is_focused(window) {
                             let spec = KbdDynamicSpec::control(
                                 right_bounds_key.clone(),
                                 KbdRailPlacement::BottomCenter,
