@@ -1570,3 +1570,132 @@ async fn cstoa_api_key_login_promotes_unconfigured_default_model_without_overrid
 
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn codemode_settings_roundtrip_persists_and_rejects_invalid_payloads() {
+    let fixture = TestKitDir::new();
+    let kit = Kit::new(&fixture.0).unwrap();
+    let oa = OaClient::new("https://oa.example").unwrap();
+    let auth = AuthRuntime::create(&fixture.0, Channel::Gui, oa)
+        .await
+        .unwrap();
+    let host = KitHost::new(
+        kit,
+        auth,
+        TelemetryOptions::default(),
+        UpdateOptions::Disabled,
+    )
+    .await
+    .unwrap();
+    let settings_path = host.kit().config_dir().join("settings.json");
+
+    let mut cfg = ServerConfig::new(&fixture.0);
+    cfg.port = Some(0);
+    cfg.acquire_instance_lock = false;
+    let server = RunningServer::start(host, cfg).await.unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    let slot = server
+        .state
+        .pool
+        .create_with_key("codemode-settings-session", None, None)
+        .await
+        .unwrap();
+    let active = || {
+        slot.session()
+            .get_active_tool_names()
+            .iter()
+            .any(|name| name == "codemode")
+    };
+    let branch_entries = || {
+        slot.session()
+            .with_session_manager(|sm| sm.get_branch(None).len())
+    };
+    let original_entries = branch_entries();
+    assert!(active());
+
+    // 1. Default enabled is true.
+    let initial: Value = client
+        .get(format!("{}/api/settings/codemode", server.base_url()))
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(initial, json!({ "enabled": true }));
+
+    // 2. Reject invalid body (non-boolean enabled / unknown field).
+    let bad = client
+        .patch(format!("{}/api/settings/codemode", server.base_url()))
+        .header("X-CST-Client", "app")
+        .header("Idempotency-Key", "codemode-bad-1")
+        .bearer_auth(server.app_token())
+        .json(&json!({ "enabled": "yes" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // 3. Disable codemode and verify persisted settings.json + GET response.
+    let disabled: Value = client
+        .patch(format!("{}/api/settings/codemode", server.base_url()))
+        .header("X-CST-Client", "app")
+        .header("Idempotency-Key", "codemode-off-1")
+        .bearer_auth(server.app_token())
+        .json(&json!({ "enabled": false }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(disabled, json!({ "enabled": false }));
+    assert!(!active());
+    assert_eq!(branch_entries(), original_entries);
+
+    let persisted: Value = serde_json::from_slice(&fs::read(&settings_path).unwrap()).unwrap();
+    assert_eq!(persisted["codemode"]["enabled"], json!(false));
+
+    let fetched: Value = client
+        .get(format!("{}/api/settings/codemode", server.base_url()))
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(fetched, json!({ "enabled": false }));
+
+    // 4. Re-enable codemode.
+    let reenabled: Value = client
+        .patch(format!("{}/api/settings/codemode", server.base_url()))
+        .header("X-CST-Client", "app")
+        .header("Idempotency-Key", "codemode-on-1")
+        .bearer_auth(server.app_token())
+        .json(&json!({ "enabled": true }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reenabled, json!({ "enabled": true }));
+    assert!(active());
+    assert_eq!(branch_entries(), original_entries);
+
+    drop(slot);
+    server.shutdown().await;
+}

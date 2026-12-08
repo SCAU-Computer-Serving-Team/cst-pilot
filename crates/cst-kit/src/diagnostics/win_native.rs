@@ -280,6 +280,15 @@ pub trait DiagnosticSource: Send + Sync {
             control,
         )
     }
+    /// Returns the oldest retained event `(filetime_100ns, local_rfc3339)` in `log` channel.
+    /// Returning `Ok(None)` indicates an empty channel or unsupported mock source.
+    fn channel_oldest_event(
+        &self,
+        _log: &str,
+        _control: &Control,
+    ) -> Result<Option<(u64, String)>, NativeError> {
+        Ok(None)
+    }
 }
 
 #[cfg(not(windows))]

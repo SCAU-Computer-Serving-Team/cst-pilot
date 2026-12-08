@@ -822,6 +822,7 @@ pub fn create_codemode_tool_definition(options: CodemodeExtensionOptions) -> Too
                                         NestedToolCallOptions {
                                             cancel_token: Some(call_cancel),
                                             on_update: update_cb,
+                                            omit_from_trace: false,
                                         },
                                     )
                                     .await;
@@ -862,6 +863,7 @@ pub fn create_codemode_tool_definition(options: CodemodeExtensionOptions) -> Too
                     memory_limit_bytes: None,
                     max_stack_size: None,
                     interrupt_budget,
+                    max_calls_per_target: None,
                 })?;
 
                 let result = sandbox

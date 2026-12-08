@@ -26,6 +26,7 @@ pub mod known_api {
     pub const OPENAI_COMPLETIONS: &str = "openai-completions";
     pub const ANTHROPIC_MESSAGES: &str = "anthropic-messages";
     pub const GOOGLE_GENERATIVE_AI: &str = "google-generative-ai";
+    pub const GOOGLE_VERTEX: &str = "google-vertex";
 }
 
 /// 已知的分类器协议标识常量。

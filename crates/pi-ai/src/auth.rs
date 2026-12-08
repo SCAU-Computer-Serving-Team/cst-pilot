@@ -555,6 +555,7 @@ pub fn get_api_key_env_vars(provider: &str) -> &'static [&'static str] {
             "ANTHROPIC_API_KEY",
         ],
         "google" => &["GEMINI_API_KEY"],
+        "google-vertex" => &["GOOGLE_CLOUD_API_KEY"],
         "xai" => &["XAI_API_KEY"],
         "opencode" | "opencode-go" => &["OPENCODE_API_KEY"],
         "typesafe" => &["TYPESAFE_API_KEY"],
@@ -579,16 +580,75 @@ pub fn find_env_keys(provider: &str, env: Option<&ProviderEnv>) -> Option<Vec<St
     if found.is_empty() { None } else { Some(found) }
 }
 
+fn expand_home_prefix(raw: &str) -> std::path::PathBuf {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+        && let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+    {
+        return std::path::PathBuf::from(home).join(rest);
+    }
+    std::path::PathBuf::from(trimmed)
+}
+
+/// Resolves the active Google Application Default Credentials JSON file path.
+/// Mirrors `@earendil-works/pi-ai` (`GOOGLE_APPLICATION_CREDENTIALS` -> Windows `%APPDATA%\gcloud` -> `~/.config/gcloud`).
+pub fn resolve_vertex_adc_path(env: Option<&ProviderEnv>) -> Option<std::path::PathBuf> {
+    if let Some(explicit) = get_provider_env("GOOGLE_APPLICATION_CREDENTIALS", env) {
+        let p = expand_home_prefix(&explicit);
+        return p.is_file().then_some(p);
+    }
+    default_vertex_adc_paths().find(|path| path.is_file())
+}
+
+fn default_vertex_adc_paths() -> impl Iterator<Item = std::path::PathBuf> {
+    let appdata = std::env::var_os("APPDATA").map(std::path::PathBuf::from);
+    let home_config = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|home| std::path::PathBuf::from(home).join(".config"));
+    [appdata, home_config]
+        .into_iter()
+        .flatten()
+        .map(|path| path.join("gcloud/application_default_credentials.json"))
+}
+
+/// ADC paths to protect from file tools even if another credential currently takes precedence.
+pub fn vertex_adc_credential_paths(env: Option<&ProviderEnv>) -> Vec<std::path::PathBuf> {
+    get_provider_env("GOOGLE_APPLICATION_CREDENTIALS", env)
+        .as_deref()
+        .map(expand_home_prefix)
+        .into_iter()
+        .chain(default_vertex_adc_paths())
+        .collect()
+}
+
+pub fn has_vertex_adc_credentials(env: Option<&ProviderEnv>) -> bool {
+    resolve_vertex_adc_path(env).is_some()
+}
+
 pub fn get_env_api_key(provider: &str, env: Option<&ProviderEnv>) -> Option<String> {
-    let keys = find_env_keys(provider, env)?;
-    let var_name = if provider == "anthropic" {
-        keys.iter()
-            .find(|k| k.as_str() != "ANTHROPIC_AUTH_TOKEN")
-            .or_else(|| keys.first())?
-    } else {
-        keys.first()?
-    };
-    get_provider_env(var_name, env)
+    if let Some(keys) = find_env_keys(provider, env) {
+        let var_name = if provider == "anthropic" {
+            keys.iter()
+                .find(|k| k.as_str() != "ANTHROPIC_AUTH_TOKEN")
+                .or_else(|| keys.first())?
+        } else {
+            keys.first()?
+        };
+        if let Some(val) = get_provider_env(var_name, env) {
+            return Some(val);
+        }
+    }
+
+    if provider == "google-vertex"
+        && crate::api::google_vertex::vertex_project_location(env).is_ok()
+        && has_vertex_adc_credentials(env)
+    {
+        return Some("<authenticated>".to_owned());
+    }
+
+    None
 }
 
 // =============================================================================

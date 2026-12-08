@@ -50,6 +50,8 @@ pub struct ToolExecutionRecord {
     #[serde(skip)]
     pub stage: Option<String>,
     #[serde(skip)]
+    pub partial_details: Option<Value>,
+    #[serde(skip)]
     pub result: Option<ToolResultMessage>,
     #[serde(skip)]
     pub is_state_verification: bool,
@@ -172,6 +174,7 @@ impl MessageDecorators {
                                         started_at: *msg_ts,
                                         ended_at: Some((*msg_ts).max(verified_at)),
                                         stage: None,
+                                        partial_details: None,
                                         result: Some(synthetic),
                                         is_state_verification: true,
                                     });
@@ -270,7 +273,14 @@ impl MessageDecorators {
                 }
                 _ => {}
             },
-            AgentSessionEvent::ToolExecutionStart { tool_call_id, .. } => {
+            AgentSessionEvent::ToolExecutionStart {
+                tool_call_id,
+                parent_tool_call_id,
+                ..
+            } => {
+                if parent_tool_call_id.is_some() {
+                    return;
+                }
                 let assistant_ts = self.session.state().messages.iter().rev().find_map(|msg| {
                     match msg {
                         AgentMessage::Assistant(a)
@@ -293,6 +303,7 @@ impl MessageDecorators {
                     started_at,
                     ended_at: None,
                     stage: None,
+                    partial_details: None,
                     result: None,
                     is_state_verification: false,
                 };
@@ -310,16 +321,27 @@ impl MessageDecorators {
             AgentSessionEvent::ToolExecutionUpdate {
                 tool_call_id,
                 partial_result,
+                parent_tool_call_id,
                 ..
             } => {
-                if let Some(stage) =
-                    cst_kit::bitlocker::extract_progress_stage(&partial_result.details)
-                {
+                if parent_tool_call_id.is_some() {
+                    return;
+                }
+                let stage = cst_kit::bitlocker::extract_progress_stage(&partial_result.details)
+                    .map(str::to_owned);
+                let partial_details =
+                    (!partial_result.details.is_null()).then(|| partial_result.details.clone());
+                if stage.is_some() || partial_details.is_some() {
                     let mut guard = self.inner.lock().expect("decorators lock");
                     if let Some(key) = guard.active_tools.get(tool_call_id).cloned()
                         && let Some(rec) = guard.tool_records.get_mut(&key)
                     {
-                        rec.stage = Some(stage.to_owned());
+                        if let Some(s) = stage {
+                            rec.stage = Some(s);
+                        }
+                        if let Some(details) = partial_details {
+                            rec.partial_details = Some(details);
+                        }
                     }
                 }
             }
@@ -329,8 +351,11 @@ impl MessageDecorators {
                 result,
                 is_error,
                 duration_ms,
-                ..
+                parent_tool_call_id,
             } => {
+                if parent_tool_call_id.is_some() {
+                    return;
+                }
                 let now = now_ms();
                 let persisted = {
                     let mut guard = self.inner.lock().expect("decorators lock");
@@ -342,6 +367,7 @@ impl MessageDecorators {
                     };
                     let ended_at = rec.started_at.max(now);
                     rec.ended_at = Some(ended_at);
+                    rec.partial_details = None;
                     rec.result = Some(ToolResultMessage {
                         tool_call_id: tool_call_id.clone(),
                         tool_name: tool_name.clone(),
@@ -371,6 +397,7 @@ impl MessageDecorators {
                     for key in active_keys {
                         if let Some(rec) = guard.tool_records.get_mut(&key) {
                             rec.ended_at = Some(rec.started_at.max(now));
+                            rec.partial_details = None;
                             if let Ok(val) = serde_json::to_value(&*rec) {
                                 out.push(val);
                             }
@@ -477,6 +504,18 @@ impl MessageDecorators {
             AgentSessionEvent::EntryAppended {
                 entry: SessionEntry::Message(m),
             } if !is_browser_visible_message(&m.message) => None,
+            AgentSessionEvent::ToolExecutionStart {
+                parent_tool_call_id: Some(_),
+                ..
+            }
+            | AgentSessionEvent::ToolExecutionUpdate {
+                parent_tool_call_id: Some(_),
+                ..
+            }
+            | AgentSessionEvent::ToolExecutionEnd {
+                parent_tool_call_id: Some(_),
+                ..
+            } => None,
             AgentSessionEvent::AgentEnd {
                 messages,
                 will_retry,
@@ -487,6 +526,7 @@ impl MessageDecorators {
                     .map(|m| {
                         let mut val = serde_json::to_value(m).unwrap_or(Value::Null);
                         self.decorate_message_value(&mut val, false);
+                        strip_inline_codemode_images(&mut val);
                         val
                     })
                     .collect();
@@ -505,12 +545,25 @@ impl MessageDecorators {
         let mut value = serde_json::to_value(event).unwrap_or(Value::Null);
         if let Some(msg) = value.get_mut("message") {
             self.decorate_message_value(msg, false);
+            strip_inline_codemode_images(msg);
         }
         if let Some(msg) = value
             .get_mut("entry")
             .and_then(|entry| entry.get_mut("message"))
         {
             self.decorate_message_value(msg, false);
+            strip_inline_codemode_images(msg);
+        }
+        if let Some(results) = value.get_mut("toolResults").and_then(Value::as_array_mut) {
+            for result in results {
+                strip_inline_codemode_images(result);
+            }
+        }
+        if value.get("toolName").and_then(Value::as_str)
+            == Some(cst_kit::codemode::CODEMODE_TOOL_NAME)
+            && let Some(result) = value.get_mut("result")
+        {
+            omit_image_blocks(result);
         }
         value
     }
@@ -563,6 +616,9 @@ impl MessageDecorators {
                         if let Some(stage) = &rec.stage {
                             exec.insert("stage".to_owned(), json!(stage));
                         }
+                        if let Some(partial) = &rec.partial_details {
+                            exec.insert("partialDetails".to_owned(), partial.clone());
+                        }
                         if let Some(result) = &rec.result
                             && let Ok(res_val) =
                                 serde_json::to_value(AgentMessage::ToolResult(result.clone()))
@@ -580,5 +636,68 @@ impl MessageDecorators {
         if let Some(unsub) = self._unsubscribe.lock().expect("unsub lock").take() {
             unsub();
         }
+    }
+}
+
+// Clients reload the full snapshot on tool completion. Keep inline images there so a
+// valid result larger than the SSE queue limit cannot disconnect every subscriber.
+fn strip_inline_codemode_images(message: &mut Value) {
+    // `turn_end.toolResults` carries untagged ToolResultMessage values.
+    if message.get("toolName").and_then(Value::as_str)
+        == Some(cst_kit::codemode::CODEMODE_TOOL_NAME)
+    {
+        omit_image_blocks(message);
+    }
+}
+
+fn omit_image_blocks(result: &mut Value) {
+    if let Some(obj) = result.as_object_mut()
+        && let Some(blocks) = obj.get_mut("content").and_then(Value::as_array_mut)
+    {
+        let before = blocks.len();
+        blocks.retain(|block| block.get("type").and_then(Value::as_str) != Some("image"));
+        if blocks.len() != before {
+            obj.insert("contentPending".to_owned(), Value::Bool(true));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codemode_images_are_fetched_from_snapshots_instead_of_sse() {
+        let mut message = json!({
+            "role": "toolResult",
+            "toolName": "codemode",
+            "content": [{"type": "text", "text": "summary"}, {"type": "image", "data": "..."}],
+        });
+        strip_inline_codemode_images(&mut message);
+        assert_eq!(message["contentPending"], true);
+        assert_eq!(message["content"].as_array().unwrap().len(), 1);
+        assert_eq!(message["content"][0]["text"], "summary");
+    }
+
+    #[test]
+    fn tool_execution_record_skips_ephemeral_partial_details_on_serialize() {
+        let rec = ToolExecutionRecord {
+            message_timestamp: 1234,
+            tool_call_id: "call_cm_1".to_owned(),
+            started_at: 1235,
+            ended_at: None,
+            stage: None,
+            partial_details: Some(json!({
+                "title": "收集配置",
+                "calls": [{ "id": "n1", "name": "sys", "status": "running" }]
+            })),
+            result: None,
+            is_state_verification: false,
+        };
+        let persisted = serde_json::to_value(&rec).expect("serialize record");
+        assert!(persisted.get("partialDetails").is_none());
+        let roundtrip: ToolExecutionRecord =
+            serde_json::from_value(persisted).expect("deserialize record");
+        assert!(roundtrip.partial_details.is_none());
     }
 }

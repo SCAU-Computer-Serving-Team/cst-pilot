@@ -12,7 +12,7 @@ cst-updater = { path = "../cst-updater" }
 pi-ai = { path = "../pi-ai" }
 pi-agent = { path = "../pi-agent" }
 pi-session = { path = "../pi-session" }
-pi-runtime = { path = "../pi-runtime", default-features = false }
+pi-runtime = { path = "../pi-runtime", default-features = false, features = ["codemode"] }
 csv = "=1.4.0"
 ntfs-ng = "=0.1.2"
 base64.workspace = true

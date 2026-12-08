@@ -1,7 +1,25 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Message } from "../data/types.ts";
-import { mapSpecialTool, type SpecialToolCall, specialToolKind } from "./special-tool-data.ts";
+import { tokenizeJsLines } from "./codemode-highlight.ts";
+import { mapSpecialTool, type SpecialToolCall, specialToolKind, unclaimedCodemodeImages } from "./special-tool-data.ts";
+
+test("有嵌套调用时仍保留未关联的脚本附图", () => {
+	const images = [
+		{ mimeType: "image/png", data: "first" },
+		{ mimeType: "image/png", data: "second" },
+	];
+	const call = {
+		id: "read",
+		name: "read",
+		argsPreview: "",
+		status: "ok" as const,
+		durationMs: 1,
+		detail: "",
+		imageIndices: [0],
+	};
+	assert.deepEqual(unclaimedCodemodeImages(images, [call]), [{ idx: 1, img: images[1] }]);
+});
 
 test("BitLocker 实时复查失败顶层 operation.status === unknown 映射为结果未确认并展示原因", () => {
 	const call = {
@@ -267,4 +285,76 @@ test("解密比例为零不能代替完全解密状态", () => {
 		});
 	assert.equal(mapSpecialTool(c, r(3))?.summary, "解密中");
 	assert.equal(mapSpecialTool(c, r(0))?.summary, "已完全解密");
+});
+
+test("codemode 覆盖流式生成、partialDetails 执行、部分失败与图片索引投影", () => {
+	assert.equal(specialToolKind(call("codemode", { code: "return 1;" })), "codemode");
+
+	const streamingCall = call("codemode", { code: "// 统计事件日志\nconst r = await tools.sys({});" });
+	const pending = mapSpecialTool(streamingCall, undefined, true);
+	assert.ok(pending && pending.kind === "codemode");
+	assert.equal(pending.status, "pending");
+	assert.equal(pending.summary, "正在生成脚本");
+	assert.equal(pending.title, "统计事件日志");
+	assert.equal(pending.streamingCode, true);
+
+	const runningCall: SpecialToolCall = {
+		...streamingCall,
+		execution: {
+			startedAt: 1000,
+			partialDetails: {
+				title: "统计事件日志",
+				lineCount: 2,
+				calls: [{ id: "n1", name: "sys", argsPreview: "{}", status: "running" }],
+			},
+		},
+	};
+	const running = mapSpecialTool(runningCall, undefined, true);
+	assert.ok(running && running.kind === "codemode");
+	assert.equal(running.status, "running");
+	assert.equal(running.summary, "正在执行沙箱");
+	assert.equal(running.calls.length, 1);
+	assert.equal(running.calls[0]?.status, "running");
+
+	const degradedResult: Message = {
+		role: "toolResult",
+		timestamp: 2000,
+		content: [
+			{ type: "text", text: "summary" },
+			{ type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" },
+		],
+		details: {
+			title: "统计事件日志",
+			lineCount: 2,
+			elapsedMs: 1100,
+			imageCount: 1,
+			calls: [
+				{ id: "n1", name: "read", argsPreview: "a.png", status: "ok", durationMs: 40, imageIndices: [0] },
+				{ id: "n2", name: "read", argsPreview: "secret", status: "error", durationMs: 5, detail: "PathGuard 拒绝" },
+			],
+		},
+	};
+	const degraded = mapSpecialTool(streamingCall, degradedResult, false);
+	assert.ok(degraded && degraded.kind === "codemode");
+	assert.equal(degraded.status, "degraded");
+	assert.equal(degraded.summary, "部分失败");
+	assert.equal(degraded.images.length, 1);
+	assert.deepEqual(degraded.calls[0]?.imageIndices, [0]);
+});
+
+test("tokenizeJsLines 跨行注释保持配色且流式追加时前序行偏移键稳定", () => {
+	const prefix = "/* 第一行\n第二行 */\nconst n = 1;";
+	const lines1 = tokenizeJsLines(prefix);
+	assert.equal(lines1.length, 3);
+	assert.equal(lines1[0]?.tokens[0]?.kind, "comment");
+	assert.equal(lines1[1]?.tokens[0]?.kind, "comment");
+	assert.equal(lines1[2]?.tokens[0]?.kind, "keyword");
+
+	const extended = `${prefix}\nreturn n;`;
+	const lines2 = tokenizeJsLines(extended);
+	assert.equal(lines2.length, 4);
+	assert.deepEqual(
+		lines2.slice(0, 3).map((l) => l.offset),
+		lines1.map((l) => l.offset),
+	);
 });

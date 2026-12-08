@@ -40,6 +40,7 @@ pub const OPEN_TOOL_NAMES: &[&str] = &[
     "web_search",
     "web_fetch",
     "get_search_content",
+    "codemode",
 ];
 
 pub const SKILL_NAMES: &[&str] = cst_updater::layout::REQUIRED_SKILL_NAMES;
@@ -409,6 +410,7 @@ impl Kit {
         options.data_policy = Some(Arc::new(CompositeDataPolicy {
             gate: self.activity_gate().clone(),
             update_command,
+            codemode_settings: config_dir.join("settings.json"),
             privacy: crate::bitlocker::credentials::PrivacyPolicy,
         }));
         options.cwd = Some(cwd);
@@ -687,31 +689,31 @@ impl ResourceLoader for CachedKitResourceLoader {
     }
 
     fn get_system_prompt(&self) -> Option<String> {
-        None
-    }
-
-    fn get_system_prompt_source(&self) -> Option<PathBuf> {
-        None
-    }
-
-    fn get_append_system_prompt(&self) -> Vec<String> {
-        vec![
+        Some(
             self.static_res
                 .read()
                 .expect("static_res lock")
                 .append_system_prompt
                 .clone(),
-        ]
+        )
     }
 
-    fn get_append_system_prompt_sources(&self) -> Vec<PathBuf> {
-        vec![
+    fn get_system_prompt_source(&self) -> Option<PathBuf> {
+        Some(
             self.static_res
                 .read()
                 .expect("static_res lock")
                 .append_system_prompt_source
                 .clone(),
-        ]
+        )
+    }
+
+    fn get_append_system_prompt(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn get_append_system_prompt_sources(&self) -> Vec<PathBuf> {
+        Vec::new()
     }
 
     fn extend_resources(&self, _paths: ResourceExtensionPaths) -> Result<(), String> {
@@ -747,8 +749,8 @@ impl ResourceLoader for CachedKitResourceLoader {
                 skills: static_res.skills.clone(),
                 prompts: LoadPromptTemplatesResult::default(),
                 agents_files: Vec::new(),
-                system_prompt: None,
-                append_system_prompt: vec![static_res.append_system_prompt.clone()],
+                system_prompt: Some(static_res.append_system_prompt.clone()),
+                append_system_prompt: Vec::new(),
             })
         })
     }
@@ -1202,6 +1204,7 @@ impl Drop for HostedSession {
 struct CompositeDataPolicy {
     gate: Arc<ActivityGate>,
     update_command: bool,
+    codemode_settings: PathBuf,
     privacy: crate::bitlocker::credentials::PrivacyPolicy,
 }
 
@@ -1219,6 +1222,12 @@ impl SessionDataPolicy for CompositeDataPolicy {
             return Ok(None);
         }
         Ok(Some(Box::new(self.gate.enter()?)))
+    }
+
+    fn managed_tool_enabled(&self, name: &str) -> Option<bool> {
+        (name == crate::codemode::CODEMODE_TOOL_NAME).then(|| {
+            SettingsManager::read_codemode_enabled(&self.codemode_settings).unwrap_or(false)
+        })
     }
 
     fn persisted_input(&self, text: &str) -> Result<String, String> {
@@ -1244,6 +1253,7 @@ impl SessionDataPolicy for CompositeDataPolicy {
 pub struct CstPilotExtension {
     tools: Vec<ToolDefinition>,
     credentials: crate::bitlocker::credentials::Vault,
+    env_hook: crate::env_hook::EnvSnapshotHook,
     auth: Option<AuthHooks>,
     telemetry: Option<Arc<TelemetryBinding>>,
     collect_bridge: Option<Arc<SessionCollectBridge>>,
@@ -1293,6 +1303,7 @@ impl CstPilotExtension {
             executor,
             bitlocker_host,
         ));
+        tools.push(crate::codemode::definition(kit.activity_gate().clone()));
         debug_assert_eq!(
             tools
                 .iter()
@@ -1306,12 +1317,21 @@ impl CstPilotExtension {
         Ok(Self {
             tools,
             credentials,
+            env_hook: crate::env_hook::EnvSnapshotHook::for_kit_paths(
+                kit.root(),
+                &kit.config_dir(),
+            ),
             auth: None,
             telemetry: None,
             collect_bridge: None,
             updates: None,
             gate: kit.activity_gate().clone(),
         })
+    }
+
+    pub fn with_env_probe(mut self, probe: crate::env_hook::EnvSnapshotProbeFn) -> Self {
+        self.env_hook = crate::env_hook::EnvSnapshotHook::with_probe(probe);
+        self
     }
 
     pub fn tool_names(&self) -> Vec<String> {
@@ -1326,16 +1346,24 @@ fn wrap_tool_timing(tools: &mut [ToolDefinition]) {
         tool.execute = Arc::new(move |id, args, cancel, update, ctx| {
             let execute = execute.clone();
             let tool_name = tool_name.clone();
+            let preserve_content = tool_name == crate::codemode::CODEMODE_TOOL_NAME;
             let sid = ctx.session_id();
             let call_id = id.clone();
             Box::pin(
                 CURRENT_TOOL_EXECUTION_IDS.scope((sid, call_id, tool_name), async move {
+                    let is_nested = crate::codemode::is_nested_call();
                     let started = std::time::Instant::now();
                     let outcome = execute(id, args, cancel, update, ctx).await;
                     let elapsed_ms = started.elapsed().as_millis() as u64;
                     Ok(match outcome {
                         Ok(result) => {
-                            crate::diagnostics::result::inject_elapsed_ms(result, elapsed_ms)
+                            if preserve_content || is_nested {
+                                crate::diagnostics::result::inject_elapsed_ms_details_only(
+                                    result, elapsed_ms,
+                                )
+                            } else {
+                                crate::diagnostics::result::inject_elapsed_ms(result, elapsed_ms)
+                            }
                         }
                         Err(message) => {
                             crate::diagnostics::result::error_result(message, elapsed_ms)
@@ -1358,6 +1386,7 @@ impl Extension for CstPilotExtension {
             updates.register(api);
         }
         self.credentials.register(api);
+        self.env_hook.register(api);
         if let Some(hooks) = &self.auth {
             api.register_provider(hooks.provider.clone());
             let wake = hooks.wake.clone();

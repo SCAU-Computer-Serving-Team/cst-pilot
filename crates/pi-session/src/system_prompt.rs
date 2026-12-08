@@ -119,7 +119,7 @@ fn escape_xml(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-pub fn format_skills_for_prompt(skills: &[PromptSkill], file_read_tool: &str) -> String {
+pub fn format_skills_xml(skills: &[PromptSkill]) -> String {
     let visible: Vec<&PromptSkill> = skills
         .iter()
         .filter(|s| !s.disable_model_invocation)
@@ -128,20 +128,7 @@ pub fn format_skills_for_prompt(skills: &[PromptSkill], file_read_tool: &str) ->
         return String::new();
     }
 
-    let tool_hint = match file_read_tool {
-        "read" => "Use the read tool to load a skill's file when the task matches its description.",
-        "bash" => "Use bash to load a skill's file when the task matches its description.",
-        _ => "Load a skill's file when the task matches its description.",
-    };
-
-    let mut lines = vec![
-        "\n\nThe following skills provide specialized instructions for specific tasks.".to_owned(),
-        tool_hint.to_owned(),
-        "Resolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.".to_owned(),
-        String::new(),
-        "<available_skills>".to_owned(),
-    ];
-
+    let mut lines = vec!["<available_skills>".to_owned()];
     for skill in visible {
         lines.push("  <skill>".to_owned());
         lines.push(format!("    <name>{}</name>", escape_xml(&skill.name)));
@@ -157,6 +144,28 @@ pub fn format_skills_for_prompt(skills: &[PromptSkill], file_read_tool: &str) ->
     }
     lines.push("</available_skills>".to_owned());
     lines.join("\n")
+}
+
+pub fn format_skills_for_prompt(skills: &[PromptSkill], file_read_tool: &str) -> String {
+    let xml = format_skills_xml(skills);
+    if xml.is_empty() {
+        return String::new();
+    }
+
+    let tool_hint = match file_read_tool {
+        "read" => "Use the read tool to load a skill's file when the task matches its description.",
+        "bash" => "Use bash to load a skill's file when the task matches its description.",
+        _ => "Load a skill's file when the task matches its description.",
+    };
+
+    [
+        "\n\nThe following skills provide specialized instructions for specific tasks.",
+        tool_hint,
+        "Resolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.",
+        "",
+        &xml,
+    ]
+    .join("\n")
 }
 
 fn render_project_context(context_files: &[PromptContextFile]) -> String {
@@ -313,9 +322,17 @@ pub fn build_system_prompt_sections(
     if let Some(read_tool) = skill_file_read_tool
         && !options.skills.is_empty()
     {
-        let skills_prompt = format_skills_for_prompt(&options.skills, read_tool)
-            .trim()
-            .to_owned();
+        let custom_owns_skills_header = options
+            .custom_prompt
+            .as_deref()
+            .is_some_and(|cp| cp.contains("<available_skills>"));
+        let skills_prompt = if custom_owns_skills_header {
+            format_skills_xml(&options.skills)
+        } else {
+            format_skills_for_prompt(&options.skills, read_tool)
+                .trim()
+                .to_owned()
+        };
         if !skills_prompt.is_empty() {
             prompt_sections.insert("skills".to_owned(), skills_prompt);
         }

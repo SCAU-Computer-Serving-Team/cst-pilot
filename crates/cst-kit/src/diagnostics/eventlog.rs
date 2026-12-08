@@ -1,11 +1,23 @@
 use super::win_native::{
-    Control, DiagnosticSource, EventMessage, EventQuery, EventRecord, add_errors,
+    Control, DiagnosticSource, EventMessage, EventQuery, EventRecord, add_errors, rounded,
 };
 use regex::RegexBuilder;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
+const TICKS_PER_HOUR: u64 = 36_000_000_000;
+const COVERAGE_GRACE_TICKS: u64 = 5 * 60 * 10_000_000;
+
+fn now_filetime() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| EPOCH_DIFF_100NS + d.as_secs() * 10_000_000 + u64::from(d.subsec_nanos() / 100))
+        .unwrap_or(EPOCH_DIFF_100NS)
+}
 
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -32,11 +44,11 @@ pub struct EventInput {
     /// 返回事件条数上限（1–100）。
     #[schemars(range(min = 1, max = 100))]
     pub top: Option<usize>,
-    /// 级别过滤（如 "critical"、"error"、"warning"）。
+    /// 级别过滤（适用 recent/query，只接受 "warn" 或 "error"）。
     pub level: Option<String>,
-    /// 主题子分类过滤（适用 boot/crash 等主题）。
+    /// boot 主题子分类（"all"、"unexpected"、"bluescreen"）。
     pub kind: Option<String>,
-    /// 事件类型过滤（如 security 主题筛选登录/审计类型）。
+    /// security 主题事件类型（"all"、"logonFail"、"lockout"）。
     pub r#type: Option<String>,
     /// 应用程序名过滤（适用 crash 主题）。
     pub app: Option<String>,
@@ -168,6 +180,7 @@ pub fn run(
     let mut first: Option<(u64, String)> = None;
     let mut last: Option<(u64, String)> = None;
     let mut channel_errors = 0usize;
+    let mut succeeded_logs: Vec<String> = Vec::new();
     let filter = filter.map(str::to_lowercase);
     for log in &logs {
         control.check()?;
@@ -258,6 +271,7 @@ pub fn run(
             Ok(read) => {
                 unreadable += read.unreadable;
                 scan_truncated |= read.truncated;
+                succeeded_logs.push(log.clone());
             }
             Err(error) => {
                 channel_errors += 1;
@@ -272,6 +286,35 @@ pub fn run(
             .collect::<Vec<_>>()
             .join("；");
         return Err(format!("目标事件通道采集全部失败：{summary}"));
+    }
+    let anchor_ft = last
+        .as_ref()
+        .map(|(raw, _)| *raw)
+        .map_or_else(now_filetime, |last_raw| last_raw.max(now_filetime()));
+    let window_start = anchor_ft.saturating_sub(u64::from(hours) * TICKS_PER_HOUR);
+    let mut coverage_rows = Vec::new();
+    let mut short_notices = Vec::new();
+    let mut coverage_truncated = false;
+    for log in &succeeded_logs {
+        if let Ok(Some((oldest_raw, oldest_time))) = source.channel_oldest_event(log, control) {
+            let retention_hours =
+                anchor_ft.saturating_sub(oldest_raw) as f64 / (TICKS_PER_HOUR as f64);
+            let covers_window = !(oldest_raw > window_start.saturating_add(COVERAGE_GRACE_TICKS)
+                && retention_hours < f64::from(hours) * 0.95);
+            if !covers_window {
+                coverage_truncated = true;
+                short_notices.push(format!(
+                    "{log} 通道现存最早日志为 {oldest_time}（仅覆盖约 {} 小时，短于请求的 {hours} 小时）",
+                    rounded(retention_hours, 2)
+                ));
+            }
+            coverage_rows.push(json!({
+                "log": log,
+                "oldestTime": oldest_time,
+                "retentionHours": rounded(retention_hours, 2),
+                "coversWindow": covers_window,
+            }));
+        }
     }
     let mut rows = Vec::with_capacity(events.len());
     for (mut event, message) in events {
@@ -294,16 +337,31 @@ pub fn run(
             .cmp(&a["n"].as_u64())
             .then_with(|| a["key"].as_str().cmp(&b["key"].as_str()))
     });
-    let mut value = json!({"logs":logs,"hours":hours,"top":top,"total":total,"truncated":total>top||scan_truncated,"events":rows,"counts":count_rows,"countsTruncated":counts_truncated,"unreadable":unreadable,"firstTime":first.map(|(_,t)|t),"lastTime":last.map(|(_,t)|t),"admin":admin,"notice":"Windows Event Log 原生只读查询；列表消息最多 200 字符，counts 最多 100 组。unreadable 表示消息或记录无法读取，空结果需结合权限与采集错误判读。"});
-    if total == 0 && errors.is_empty() && unreadable == 0 && !scan_truncated {
+    let mut notice = "Windows Event Log 原生只读查询；列表消息最多 200 字符，counts 最多 100 组。unreadable 表示消息或记录无法读取，空结果需结合权限与采集错误判读。".to_owned();
+    if scan_truncated {
+        notice =
+            "已达到单通道 100,000 条扫描上限；total 与 counts 为已扫描范围统计，请缩小时间窗。"
+                .to_owned();
+    }
+    if coverage_truncated {
+        notice = format!(
+            "注意：{}，更早记录已被环形日志覆盖或清空；空结果不代表请求时间窗内无事件。{notice}",
+            short_notices.join("；")
+        );
+    }
+    let mut value = json!({"logs":logs,"hours":hours,"top":top,"total":total,"truncated":total>top||scan_truncated,"events":rows,"counts":count_rows,"countsTruncated":counts_truncated,"unreadable":unreadable,"firstTime":first.map(|(_,t)|t),"lastTime":last.map(|(_,t)|t),"admin":admin,"notice":notice});
+    if total == 0 && errors.is_empty() && unreadable == 0 && !scan_truncated && !coverage_truncated
+    {
         value["noMatch"] = json!(true);
     }
     if scan_truncated {
         value["scanTruncated"] = json!(true);
         value["degraded"] = json!(true);
-        value["notice"] = json!(
-            "已达到单通道 100,000 条扫描上限；total 与 counts 为已扫描范围统计，请缩小时间窗。"
-        );
+    }
+    if coverage_truncated {
+        value["coverageTruncated"] = json!(true);
+        value["channelCoverage"] = json!(coverage_rows);
+        value["degraded"] = json!(true);
     }
     if unreadable > 0 {
         value["degraded"] = json!(true);

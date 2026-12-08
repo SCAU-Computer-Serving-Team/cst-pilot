@@ -967,7 +967,8 @@ impl TuiTreePanel {
                 | "model_change"
                 | "thinking_level_change"
                 | "session_info"
-        );
+        ) || (entry.entry_type == "custom_message"
+            && entry.raw.get("display").and_then(Value::as_bool) == Some(false));
 
         let passes = match self.filter {
             TuiTreeFilter::Default => !is_settings,
@@ -1398,8 +1399,13 @@ impl TuiTreePanel {
                     .get("customType")
                     .and_then(Value::as_str)
                     .unwrap_or("custom");
+                let tag = if ct == "cst-env-snapshot" {
+                    "环境信息"
+                } else {
+                    ct
+                };
                 let text = normalize_inline(&extract_text_content(entry.raw.get("content")), 160);
-                out.push((format!("[{ct}]: "), palette.accent_ink, false));
+                out.push((format!("[{tag}]: "), palette.accent_ink, false));
                 out.push((text, palette.text_primary, false));
             }
             "compaction" => {

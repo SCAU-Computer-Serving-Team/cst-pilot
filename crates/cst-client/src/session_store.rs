@@ -713,13 +713,36 @@ fn apply_frame_to_snapshot(snap: &mut SessionViewSnapshot, frame: BufferedSessio
                     }
                 }
                 "tool_execution_start" | "tool_execution_update" => {
+                    if ev
+                        .get("parentToolCallId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                    {
+                        return;
+                    }
                     if let Some(tc_id) = ev.get("toolCallId").and_then(Value::as_str) {
                         let mut map = (*snap.active_tools).clone();
-                        map.insert(tc_id.to_owned(), ev.clone());
+                        let mut next_ev = ev.clone();
+                        if ev_type == "tool_execution_update"
+                            && let Some(prev) = map.get(tc_id)
+                            && next_ev.get("startedAt").is_none()
+                            && let Some(started) = prev.get("startedAt").cloned()
+                            && let Some(obj) = next_ev.as_object_mut()
+                        {
+                            obj.insert("startedAt".to_owned(), started);
+                        }
+                        map.insert(tc_id.to_owned(), next_ev);
                         snap.active_tools = Arc::new(map);
                     }
                 }
                 "tool_execution_end" => {
+                    if ev
+                        .get("parentToolCallId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty())
+                    {
+                        return;
+                    }
                     if let Some(tc_id) = ev.get("toolCallId").and_then(Value::as_str) {
                         let mut map = (*snap.active_tools).clone();
                         map.remove(tc_id);

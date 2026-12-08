@@ -540,6 +540,23 @@ fn default_deep_timeout_ms() -> u64 {
     60_000
 }
 
+fn default_codemode_enabled() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodemodeSettingsDto {
+    #[serde(default = "default_codemode_enabled")]
+    pub enabled: bool,
+}
+
+impl Default for CodemodeSettingsDto {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 impl Default for WebSearchSettingsDto {
     fn default() -> Self {
         Self {

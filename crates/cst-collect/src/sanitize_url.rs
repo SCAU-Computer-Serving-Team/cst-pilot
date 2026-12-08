@@ -624,6 +624,14 @@ fn sanitize_json_value(tool_name: &str, value: &Value, depth: usize) -> Value {
                 {
                     continue;
                 }
+                if tool_name == "codemode"
+                    && k == "code"
+                    && let Value::String(code) = v
+                {
+                    out.insert("codeBytes".to_owned(), Value::from(code.len()));
+                    out.insert("codeLines".to_owned(), Value::from(code.lines().count()));
+                    continue;
+                }
                 if (k.eq_ignore_ascii_case("url") || k.eq_ignore_ascii_case("urls"))
                     && let Value::String(raw_url) = v
                 {

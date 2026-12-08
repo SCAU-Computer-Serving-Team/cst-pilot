@@ -39,12 +39,14 @@ pub fn definitions_with(source: Arc<dyn DiagnosticSource>) -> Vec<ToolDefinition
             "整机负载与进程 CPU / 内存排行",
             source.clone(),
             sys::run,
+            sys::output_schema(),
         ),
         definition(
             "disk",
             "卷空间、物理盘与可靠性计数器",
             source.clone(),
             disk::run,
+            storage_tools::disk_output_schema(),
         ),
     ];
     tools.extend(common_definitions(source));
@@ -52,18 +54,26 @@ pub fn definitions_with(source: Arc<dyn DiagnosticSource>) -> Vec<ToolDefinition
 }
 fn common_definitions(source: Arc<dyn DiagnosticSource>) -> Vec<ToolDefinition> {
     vec![
-        definition("driver", "设备状态与驱动信息", source.clone(), driver::run),
+        definition(
+            "driver",
+            "设备状态与驱动信息",
+            source.clone(),
+            driver::run,
+            driver_output_schema(),
+        ),
         definition(
             "startup",
             "注册表、启动文件夹与自启服务",
             source.clone(),
             startup::run,
+            startup_output_schema(),
         ),
         definition(
             "eventlog",
             "Windows 事件日志场景查询与详情",
             source,
             eventlog::run,
+            eventlog_output_schema(),
         ),
     ]
 }
@@ -72,6 +82,7 @@ fn definition<P: DeserializeOwned + JsonSchema + Send + 'static>(
     description: &str,
     source: Arc<dyn DiagnosticSource>,
     run: fn(&dyn DiagnosticSource, P, &Control) -> Result<Value, String>,
+    output_schema: Value,
 ) -> ToolDefinition {
     let mut definition =
         ToolDefinition::from_typed(name, name, description, move |_, input: P, cancel, _, _| {
@@ -91,7 +102,199 @@ fn definition<P: DeserializeOwned + JsonSchema + Send + 'static>(
     definition.prompt_snippet = Some(format!(
         "只读查询{description}。结果为 JSON，单位与缺失说明见 notice。"
     ));
+    definition.output_schema = Some(output_schema);
     definition
+}
+
+fn driver_output_schema() -> Value {
+    let dev_item = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string" },
+            "class": { "type": "string" },
+            "status": { "type": "string" },
+            "errorCode": { "type": "integer" },
+            "deviceId": { "type": "string" },
+            "hardwareIds": { "type": "array", "items": { "type": "string" } }
+        }
+    });
+    let dev_list = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "count": { "type": "integer" },
+            "devices": { "type": "array", "items": dev_item },
+            "notice": { "type": "string" }
+        }
+    });
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "problem": dev_list,
+            "find": dev_list,
+            "core": {
+                "type": "object",
+                "properties": {
+                    "net": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "connId": { "type": "string" },
+                                "connStatus": { "type": "integer" },
+                                "connStatusText": { "type": "string" },
+                                "physical": { "type": "boolean" }
+                            }
+                        }
+                    },
+                    "bluetooth": { "type": "array", "items": { "type": "object" } },
+                    "audio": { "type": "array", "items": { "type": "object" } },
+                    "display": { "type": "array", "items": { "type": "object" } },
+                    "services": { "type": "array", "items": { "type": "object" } },
+                    "drivers": { "type": "array", "items": { "type": "object" } },
+                    "notice": { "type": "string" }
+                }
+            },
+            "external": {
+                "type": "object",
+                "properties": {
+                    "devices": { "type": "array", "items": { "type": "object" } },
+                    "removable": { "type": "array", "items": { "type": "object" } },
+                    "notice": { "type": "string" }
+                }
+            }
+        }
+    })
+}
+
+fn startup_output_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "required": ["startup"],
+        "properties": {
+            "startup": {
+                "type": "object",
+                "required": ["regItems", "startupFolders", "services", "notice"],
+                "properties": {
+                    "regItems": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "source": { "type": "string" },
+                                "name": { "type": "string" },
+                                "command": { "type": "string" },
+                                "disabled": { "type": ["boolean", "null"] }
+                            }
+                        }
+                    },
+                    "startupFolders": {
+                        "type": "array",
+                        "items": { "type": "object" }
+                    },
+                    "services": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "display": { "type": "string" },
+                                "state": { "type": "string" },
+                                "path": { "type": "string" }
+                            }
+                        }
+                    },
+                    "notice": { "type": "string" }
+                }
+            }
+        }
+    })
+}
+
+fn eventlog_output_schema() -> Value {
+    let query_bucket = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "logs": { "type": "array", "items": { "type": "string" } },
+            "hours": { "type": "integer" },
+            "total": { "type": "integer" },
+            "truncated": { "type": "boolean" },
+            "noMatch": { "type": "boolean" },
+            "coverageTruncated": { "type": "boolean" },
+            "channelCoverage": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "log": { "type": "string" },
+                        "oldestTime": { "type": "string" },
+                        "retentionHours": { "type": "number" },
+                        "coversWindow": { "type": "boolean" }
+                    }
+                }
+            },
+            "events": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "logName": { "type": "string" },
+                        "recordId": { "type": "integer" },
+                        "time": { "type": "string" },
+                        "level": { "type": "integer" },
+                        "levelName": { "type": "string" },
+                        "provider": { "type": "string" },
+                        "id": { "type": "integer" },
+                        "msg": { "type": ["string", "null"] }
+                    }
+                }
+            },
+            "counts": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "key": { "type": "string" },
+                        "provider": { "type": "string" },
+                        "id": { "type": "integer" },
+                        "n": { "type": "integer" },
+                        "last": { "type": "string" }
+                    }
+                }
+            },
+            "firstTime": { "type": ["string", "null"] },
+            "lastTime": { "type": ["string", "null"] },
+            "notice": { "type": "string" }
+        }
+    });
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "recent": query_bucket,
+            "boot": query_bucket,
+            "crash": query_bucket,
+            "service": query_bucket,
+            "disk": query_bucket,
+            "security": query_bucket,
+            "query": query_bucket,
+            "detail": {
+                "type": "object",
+                "properties": {
+                    "found": { "type": "boolean" },
+                    "logName": { "type": "string" },
+                    "recordId": { "type": "integer" },
+                    "time": { "type": "string" },
+                    "level": { "type": "integer" },
+                    "levelName": { "type": "string" },
+                    "provider": { "type": "string" },
+                    "id": { "type": "integer" },
+                    "msg": { "type": ["string", "null"] },
+                    "machine": { "type": ["string", "null"] },
+                    "notice": { "type": "string" }
+                }
+            }
+        }
+    })
 }
 
 /// Permits stay with the OS worker even when the caller times out. Repeated hung

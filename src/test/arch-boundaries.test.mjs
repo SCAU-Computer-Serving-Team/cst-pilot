@@ -76,13 +76,18 @@ test("pi-* 通用核心层零 cst-* 依赖且保持单向 DAG (ADR-001)", () => 
   assert.equal(normalDepsOf("pi-session").has("pi-runtime"), false);
 });
 
-test("cst-kit 与 cst-server 默认关闭 pi-runtime 重型特性，不引入 rquickjs (ADR-001)", () => {
+test("cst-kit 仅按可选 codemode 特性启用 pi-runtime，cst-server 保持零重型特性且不直接引入 rquickjs (ADR-001)", () => {
   for (const crate of ["cst-kit", "cst-server"]) {
     const deps = normalDepsOf(crate);
     const piRt = deps.get("pi-runtime") || "";
     assert.match(piRt, /default-features\s*=\s*false/, `${crate} 必须对 pi-runtime 设置 default-features = false`);
     assert.equal(deps.has("rquickjs"), false, `${crate} 不得直接依赖 rquickjs`);
+    for (const forbidden of ["mcp", "cli-modes", "coding-tools", "clipboard"]) {
+      assert.equal(piRt.includes(`"${forbidden}"`), false, `${crate} 不得启用 pi-runtime/${forbidden}`);
+    }
   }
+  const serverPiRt = normalDepsOf("cst-server").get("pi-runtime") || "";
+  assert.equal(/(?<![A-Za-z0-9_-])features\s*=/.test(serverPiRt), false, "cst-server 不得直接启用 pi-runtime 可选特性");
 });
 
 test("cst-collect 纯内存边界：仅依赖 serde 与 serde_json (ADR-038)", () => {

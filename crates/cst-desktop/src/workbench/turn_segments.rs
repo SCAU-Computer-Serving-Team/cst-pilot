@@ -13,6 +13,7 @@ pub enum SpecialToolKind {
     Runbook,
     WebSearch,
     BitLocker,
+    Codemode,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -20,6 +21,7 @@ pub struct ToolCallPart {
     pub id: String,
     pub name: String,
     pub arguments: Value,
+    pub execution: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -126,7 +128,7 @@ impl TurnEntry {
     }
 }
 
-/// Classifies the 4 standalone special diagnostic tools (`sys(overview)`, `runbook*`, `web_search`, `bitlocker(unlock/decrypt)`).
+/// Classifies the 5 standalone special diagnostic tools (`sys(overview)`, `runbook*`, `web_search`, `bitlocker(unlock/decrypt)`, `codemode`).
 pub fn special_tool_kind(call: &ToolCallPart) -> Option<SpecialToolKind> {
     let scope = call
         .arguments
@@ -147,6 +149,9 @@ pub fn special_tool_kind(call: &ToolCallPart) -> Option<SpecialToolKind> {
     }
     if call.name == "bitlocker" && matches!(scope, Some("unlock" | "decrypt")) {
         return Some(SpecialToolKind::BitLocker);
+    }
+    if call.name == "codemode" {
+        return Some(SpecialToolKind::Codemode);
     }
     None
 }
@@ -286,6 +291,7 @@ pub fn ordered_parts(msg: &Value) -> Vec<ConversationPart> {
                         .get("arguments")
                         .cloned()
                         .unwrap_or_else(|| Value::Object(serde_json::Map::new())),
+                    execution: item.get("execution").cloned(),
                 };
                 if let Some(kind) = special_tool_kind(&call) {
                     parts.push(ConversationPart::Special { kind, call });
@@ -655,7 +661,95 @@ pub fn build_turn_segments_with_results(
     } else if let Some(first) = segments.first_mut() {
         first.key = "process-start".to_owned();
     }
-    segments
+
+    // Merge consecutive `codemode` visible segments separated only by a thinking-only `Process`
+    // segment, relocating those thinking blocks into the nearest preceding `Process` segment so
+    // zero reasoning text is dropped while multi-script turns stay merged into one card.
+    let mut merged: Vec<TurnSegment> = Vec::with_capacity(segments.len());
+    let mut i = 0;
+    while i < segments.len() {
+        let is_thinking_only = segments[i].kind == TurnSegmentKind::Process
+            && !segments[i].parts.is_empty()
+            && segments[i]
+                .parts
+                .iter()
+                .all(|tp| matches!(tp.part, ConversationPart::Thinking(_)));
+        let prev_ends_codemode = merged.last().is_some_and(|seg| {
+            seg.kind == TurnSegmentKind::Visible
+                && matches!(
+                    seg.parts.last().map(|tp| &tp.part),
+                    Some(ConversationPart::Special {
+                        kind: SpecialToolKind::Codemode,
+                        ..
+                    })
+                )
+        });
+        let next_starts_codemode = segments.get(i + 1).is_some_and(|seg| {
+            seg.kind == TurnSegmentKind::Visible
+                && matches!(
+                    seg.parts.first().map(|tp| &tp.part),
+                    Some(ConversationPart::Special {
+                        kind: SpecialToolKind::Codemode,
+                        ..
+                    })
+                )
+        });
+        if is_thinking_only
+            && prev_ends_codemode
+            && next_starts_codemode
+            && let Some(target_proc) = merged
+                .iter_mut()
+                .rev()
+                .find(|s| s.kind == TurnSegmentKind::Process)
+        {
+            let thinking_parts = std::mem::take(&mut segments[i].parts);
+            target_proc.parts.extend(thinking_parts);
+            let next_parts = std::mem::take(&mut segments[i + 1].parts);
+            if let Some(prev_vis) = merged.last_mut() {
+                prev_vis.parts.extend(next_parts);
+            }
+            i += 2;
+            continue;
+        }
+        merged.push(segments[i].clone());
+        i += 1;
+    }
+    merged
+}
+
+pub enum VisibleRenderPart<'a> {
+    Part {
+        part_idx: usize,
+        part: &'a TurnPart,
+    },
+    CodemodeGroup {
+        group_key: String,
+        items: Vec<(&'a TurnPart, &'a ToolCallPart)>,
+    },
+}
+
+/// Groups contiguous `SpecialToolKind::Codemode` items inside a `Visible` segment into one paged card.
+pub fn group_visible_parts(parts: &[TurnPart]) -> Vec<VisibleRenderPart<'_>> {
+    let mut out: Vec<VisibleRenderPart<'_>> = Vec::new();
+    for (part_idx, tp) in parts.iter().enumerate() {
+        if let ConversationPart::Special {
+            kind: SpecialToolKind::Codemode,
+            call,
+        } = &tp.part
+        {
+            if let Some(VisibleRenderPart::CodemodeGroup { items, .. }) = out.last_mut() {
+                items.push((tp, call));
+            } else {
+                out.push(VisibleRenderPart::CodemodeGroup {
+                    group_key: format!("cm-grp-{}-{}", tp.timestamp_ms, call.id),
+                    items: vec![(tp, call)],
+                });
+            }
+        } else {
+            out.push(VisibleRenderPart::Part { part_idx, part: tp });
+        }
+    }
+    out
 }
 
 /// Computes the exact Chinese header label for a collapsible `Process` segment (`turn-segments.ts` parity).
@@ -884,4 +978,53 @@ pub fn render_running_light_label_with_scale(
         );
     }
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn codemode_is_special_and_merges_across_thinking_only_segments() {
+        let entry = TurnEntry::from_json(
+            &json!({
+                "id": "e1",
+                "role": "assistant",
+                "timestamp": 100,
+                "content": [
+                    { "type": "thinking", "thinking": "step 1" },
+                    { "type": "toolCall", "id": "cm-1", "name": "codemode", "arguments": { "code": "return 1;" } },
+                    { "type": "thinking", "thinking": "step 2" },
+                    { "type": "toolCall", "id": "cm-2", "name": "codemode", "arguments": { "code": "return 2;" } },
+                    { "type": "text", "text": "中间说明" },
+                    { "type": "toolCall", "id": "cm-3", "name": "codemode", "arguments": { "code": "return 3;" } },
+                    { "type": "text", "text": "最终结论" }
+                ]
+            }),
+            0,
+        );
+        let split = split_turn(&[entry]);
+        assert_eq!(split.final_text, "最终结论");
+        let segments = build_turn_segments(split.process);
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].kind, TurnSegmentKind::Process);
+        assert_eq!(segments[0].parts.len(), 2);
+        assert_eq!(segments[1].kind, TurnSegmentKind::Visible);
+
+        let grouped = group_visible_parts(&segments[1].parts);
+        assert_eq!(grouped.len(), 3);
+        match &grouped[0] {
+            VisibleRenderPart::CodemodeGroup { items, .. } => {
+                let ids: Vec<&str> = items.iter().map(|(_, c)| c.id.as_str()).collect();
+                assert_eq!(ids, vec!["cm-1", "cm-2"]);
+            }
+            _ => panic!("expected merged CodemodeGroup"),
+        }
+        assert!(matches!(grouped[1], VisibleRenderPart::Part { .. }));
+        assert!(matches!(
+            grouped[2],
+            VisibleRenderPart::CodemodeGroup { .. }
+        ));
+    }
 }

@@ -367,7 +367,7 @@ impl AuthRuntime {
                         !m.base_url.trim().is_empty()
                             && matches!(
                                 m.api.as_str(),
-                                "anthropic-messages" | "google-generative-ai"
+                                "anthropic-messages" | "google-generative-ai" | "google-vertex"
                             )
                     })
                 })
@@ -461,6 +461,91 @@ impl AuthRuntime {
         } else {
             None
         };
+
+        if inferred_api == "google-vertex" {
+            use pi_ai::api::google_vertex::{
+                build_vertex_count_tokens_url, resolve_adc_access_token, vertex_api_key,
+                vertex_project_location,
+            };
+
+            let env_key = if pid == Some("google-vertex") && !origin_changed {
+                pi_ai::get_provider_env("GOOGLE_CLOUD_API_KEY", cf_env.as_ref())
+                    .map(zeroize::Zeroizing::new)
+            } else {
+                None
+            };
+            let api_key = resolved_key
+                .as_deref()
+                .and_then(|key| vertex_api_key(key))
+                .or_else(|| env_key.as_deref().and_then(|key| vertex_api_key(key)));
+            let target = if api_key.is_some() {
+                None
+            } else if pid == Some("google-vertex") && !origin_changed {
+                match vertex_project_location(cf_env.as_ref()) {
+                    Ok(target) => Some(target),
+                    Err(msg) => return fail(msg),
+                }
+            } else {
+                return fail("未配置 Vertex API 密钥，请先输入密钥后再测试。".into());
+            };
+            let Some(base) = candidate_base.or(effective_saved_base) else {
+                return fail("缺少 Vertex AI 服务地址。".into());
+            };
+            let model_id = probe_model
+                .as_ref()
+                .map_or("gemini-2.5-flash", |model| model.id.as_str());
+            let url = match build_vertex_count_tokens_url(
+                &base,
+                model_id,
+                target
+                    .as_ref()
+                    .map(|(project, location)| (project.as_str(), location.as_str())),
+            ) {
+                Ok(url) => url,
+                Err(msg) => return fail(msg),
+            };
+            let client = match reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(10))
+                .build()
+            {
+                Ok(client) => client,
+                Err(_) => return fail("网络探测客户端初始化失败。".into()),
+            };
+            let req = client.post(url).json(&json!({
+                "contents": [{ "role": "user", "parts": [{ "text": "ping" }] }]
+            }));
+            let req = if let Some(key) = api_key {
+                req.header("x-goog-api-key", key)
+            } else if let Some((project, _)) = target {
+                match resolve_adc_access_token(cf_env.as_ref(), Some(&cancel)).await {
+                    Ok((token, quota_project)) => req
+                        .bearer_auth(token)
+                        .header("x-goog-user-project", quota_project.unwrap_or(project)),
+                    Err(msg) => return fail(msg),
+                }
+            } else {
+                return fail("缺少 Vertex AI 凭据。".into());
+            };
+            let resp = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return fail("连接测试已取消。".into()),
+                r = req.send() => r,
+            };
+            return match resp {
+                Ok(r) if r.status().is_success() => ok_res("连接成功。"),
+                Ok(r) if r.status().as_u16() == 401 || r.status().as_u16() == 403 => fail(format!(
+                    "Google Vertex 凭据无效或无权限（HTTP {}）。",
+                    r.status().as_u16()
+                )),
+                Ok(r) => fail(format!(
+                    "Vertex 服务响应异常（HTTP {}）。",
+                    r.status().as_u16()
+                )),
+                Err(err) if err.is_timeout() => fail("连接超时，请检查网络或代理设置。".into()),
+                Err(_) => fail("无法连接到 Google Vertex AI，请检查网络或代理设置。".into()),
+            };
+        }
 
         let Some(api_key) = resolved_key else {
             return fail("未配置 API 密钥，请先输入密钥后再测试。".into());
@@ -606,6 +691,23 @@ impl AuthRuntime {
             Err(_) => fail("无法连接到服务地址，请检查网络或服务地址。".into()),
         }
     }
+}
+
+pub(crate) fn stored_vertex_adc_path(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    let files = storage::JsonFiles::new(root).ok()?;
+    let auth = files.read("auth.json").ok()??;
+    let path = auth
+        .pointer("/google-vertex/env/GOOGLE_APPLICATION_CREDENTIALS")?
+        .as_str()?;
+    if path.trim().is_empty() {
+        return None;
+    }
+    let env = [("GOOGLE_APPLICATION_CREDENTIALS".to_owned(), path.to_owned())]
+        .into_iter()
+        .collect();
+    pi_ai::auth::vertex_adc_credential_paths(Some(&env))
+        .into_iter()
+        .next()
 }
 
 #[derive(Clone, Default)]

@@ -242,6 +242,41 @@ pub fn run(
         if matches!(input.scope, DiskScope::Info) && physical_failed && errors.len() > before {
             return Err("物理盘与卷信息采集全部失败，请检查 WMI 服务状态。".into());
         }
+        let filtered_volumes: Vec<&Value> = volumes
+            .iter()
+            .filter(|r| {
+                drive.as_ref().is_none_or(|d| {
+                    r["DeviceID"]
+                        .as_str()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(d))
+                })
+            })
+            .collect();
+        let volume_to_disks = build_volume_disk_map(
+            source,
+            &filtered_volumes,
+            &physical,
+            physical_from_native,
+            &ids,
+            drive.as_deref(),
+            control,
+        );
+        let mut disk_to_drives: HashMap<String, Vec<String>> = HashMap::new();
+        for (vol_drive, disk_ids) in &volume_to_disks {
+            for did in disk_ids {
+                let entry = disk_to_drives.entry(did.clone()).or_default();
+                if !entry.iter().any(|d| d.eq_ignore_ascii_case(vol_drive)) {
+                    entry.push(vol_drive.clone());
+                }
+            }
+        }
+        for drives in disk_to_drives.values_mut() {
+            drives.sort();
+        }
+        let sys_drive = system_drive_letter();
+        let system_disk_known = sys_drive
+            .as_deref()
+            .is_some_and(|sd| volume_to_disks.contains_key(sd));
         result["physicalDisks"] = json!(
             physical
                 .iter()
@@ -260,16 +295,24 @@ pub fn run(
                         ],
                     );
                     row["sizeGB"] = json!(number(r, "Size").map(|n| rounded(n / 1073741824.0, 1)));
+                    let did = device_id(r);
+                    if let Some(drives) = disk_to_drives.get(&did) {
+                        row["drives"] = json!(drives);
+                        if system_disk_known && let Some(sd) = sys_drive.as_deref() {
+                            row["isSystemDisk"] =
+                                json!(drives.iter().any(|d| d.eq_ignore_ascii_case(sd)));
+                        }
+                    } else if system_disk_known {
+                        row["drives"] = json!([]);
+                        row["isSystemDisk"] = json!(false);
+                    }
                     row
                 })
                 .collect::<Vec<_>>()
         );
         result["volumes"] = json!(
-            volumes
+            filtered_volumes
                 .iter()
-                .filter(|r| drive.as_ref().is_none_or(|d| r["DeviceID"]
-                    .as_str()
-                    .is_some_and(|id| id.eq_ignore_ascii_case(d))))
                 .map(|r| {
                     let mut row = selected(
                         r,
@@ -283,6 +326,15 @@ pub fn run(
                     row["totalGB"] = json!(number(r, "Size").map(|v| rounded(v / 1073741824.0, 1)));
                     row["freeGB"] =
                         json!(number(r, "FreeSpace").map(|v| rounded(v / 1073741824.0, 1)));
+                    if let Some(vol_drive) = r["DeviceID"].as_str() {
+                        let key = vol_drive.to_ascii_uppercase();
+                        if let Some(disk_ids) = volume_to_disks.get(&key) {
+                            row["physicalDiskIds"] = json!(disk_ids);
+                        }
+                        if let Some(sd) = sys_drive.as_deref() {
+                            row["isSystemVolume"] = json!(vol_drive.eq_ignore_ascii_case(sd));
+                        }
+                    }
                     row
                 })
                 .collect::<Vec<_>>()
@@ -466,6 +518,109 @@ fn device_id(row: &Value) -> String {
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| row["DeviceId"].to_string())
+}
+
+fn system_drive_letter() -> Option<String> {
+    #[cfg(windows)]
+    {
+        let win_dir = cst_os::windows_directory().ok()?;
+        let text = win_dir.to_string_lossy();
+        let bytes = text.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return Some(format!("{}:", (bytes[0] as char).to_ascii_uppercase()));
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+fn build_volume_disk_map(
+    source: &dyn DiagnosticSource,
+    volumes: &[&Value],
+    physical: &[Value],
+    physical_from_native: bool,
+    single_drive_ids: &Result<Option<HashSet<String>>, NativeError>,
+    requested_drive: Option<&str>,
+    control: &Control,
+) -> HashMap<String, Vec<String>> {
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    if let Some(d) = requested_drive {
+        if let Ok(Some(set)) = single_drive_ids {
+            let mut sorted: Vec<String> = set.iter().cloned().collect();
+            sorted.sort();
+            map.insert(d.to_ascii_uppercase(), sorted);
+        }
+        return map;
+    }
+    let known_ids: HashSet<String> = physical.iter().map(device_id).collect();
+    let all_numeric_physical = physical
+        .iter()
+        .all(|row| device_id(row).trim().parse::<u32>().is_ok());
+    let mut need_wmi_fallback = false;
+    for vol in volumes {
+        let Some(raw_drive) = vol["DeviceID"].as_str() else {
+            continue;
+        };
+        let drive_type = vol["DriveType"].as_u64();
+        if matches!(drive_type, Some(4 | 5)) {
+            // Skip remote network shares (4) and optical drives (5).
+            continue;
+        }
+        let key = raw_drive.to_ascii_uppercase();
+        match source.volume_disk_numbers(&key, control) {
+            Ok(Some(nums)) if !nums.is_empty() => {
+                let mut mapped: Vec<String> = nums.into_iter().map(|n| n.to_string()).collect();
+                mapped.sort();
+                mapped.dedup();
+                if physical.is_empty()
+                    || ((physical_from_native || all_numeric_physical)
+                        && mapped.iter().all(|id| known_ids.contains(id)))
+                {
+                    map.insert(key, mapped);
+                } else {
+                    need_wmi_fallback = true;
+                }
+            }
+            Ok(None) => {
+                need_wmi_fallback = true;
+            }
+            _ => {}
+        }
+    }
+    if need_wmi_fallback
+        && let Ok(rows) = source.query(
+            CIMV2,
+            "SELECT Antecedent,Dependent FROM Win32_LogicalDiskToPartition",
+            control,
+        )
+    {
+        let volume_re =
+            regex::Regex::new(r#"(?i)DeviceID\s*=\s*"([a-z]:)""#).expect("static regex");
+        let disk_re = regex::Regex::new(r"(?i)Disk #(\d+)").expect("static regex");
+        for row in &rows {
+            let (Some(dep), Some(ant)) = (row["Dependent"].as_str(), row["Antecedent"].as_str())
+            else {
+                continue;
+            };
+            let (Some(vol_cap), Some(disk_cap)) = (volume_re.captures(dep), disk_re.captures(ant))
+            else {
+                continue;
+            };
+            let vol_key = vol_cap[1].to_ascii_uppercase();
+            let disk_id = disk_cap[1].to_owned();
+            if known_ids.is_empty() || known_ids.contains(&disk_id) {
+                let entry = map.entry(vol_key).or_default();
+                if !entry.contains(&disk_id) {
+                    entry.push(disk_id);
+                    entry.sort();
+                }
+            }
+        }
+    }
+    map
 }
 
 fn physical_ids(

@@ -62,7 +62,7 @@ pub const DETERMINISTIC_SETUP_SOURCE: &str = r#####"(function (startedAt, seed) 
     };
 })"#####;
 
-pub const PRELUDE_SOURCE: &str = r#####"(function (bridge, toolsJson, globalsJson, storeJson) {
+pub const PRELUDE_SOURCE: &str = r#####"(function (bridge, toolsJson, globalsJson, storeJson, maxCallsPerTarget) {
 	"use strict";
 
 	// Freeze every object reachable from the built-in globals, plus the intrinsics that are only
@@ -211,12 +211,20 @@ pub const PRELUDE_SOURCE: &str = r#####"(function (bridge, toolsJson, globalsJso
 		}
 	}
 
+	const callsByTarget = { call: 0, global: 0 };
 	function caller(kind, name, spread) {
 		return (...args) =>
 			new Promise((resolve, reject) => {
+				if (maxCallsPerTarget > 0 && callsByTarget[kind]++ >= maxCallsPerTarget) {
+					reject(new RangeErrorCtor(`单次脚本同类宿主调用最多 ${maxCallsPerTarget} 次。`));
+					return;
+				}
 				let json;
 				try {
 					json = serialize(spread ? args : args[0]);
+					if (maxCallsPerTarget > 0 && json?.length > 262144) {
+						throw new RangeErrorCtor("单次工具调用的参数过长，请缩小查询范围。");
+					}
 				} catch (error) {
 					reject(error);
 					return;

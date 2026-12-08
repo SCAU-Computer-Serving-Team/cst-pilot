@@ -24,6 +24,7 @@ import { CodeBlock } from "../shell/code-block";
 import { IconSwap } from "../shell/icon-swap";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { BitLockerInput } from "./bitlocker-input";
+import { CodemodeGroupCard } from "./codemode-card";
 import {
 	mapSpecialTool,
 	type SpecialStatus,
@@ -409,6 +410,9 @@ export const SpecialTool = memo(function SpecialTool({
 	const pending = request && finishedRequest !== request.requestId ? request : undefined;
 	const view = mapSpecialTool(call, result, live || !!pending);
 	if (!view) return null;
+	if (view.kind === "codemode") {
+		return <CodemodeGroupCard items={[{ call, result, live }]} format={format} />;
+	}
 	const Icon =
 		view.kind === "sys-overview"
 			? Monitor

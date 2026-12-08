@@ -19,7 +19,7 @@ pub struct SlashCommandSpec {
     pub category: SlashCategory,
 }
 
-/// Complete catalog of 18 TUI commands + 10 built-in diagnostic skills (`app/skills/`).
+/// Complete catalog of 18 TUI commands + 11 built-in diagnostic skills (`app/skills/`).
 pub const TUI_SLASH_CATALOG: &[SlashCommandSpec] = &[
     // Conversation & session management (7)
     SlashCommandSpec {
@@ -132,7 +132,7 @@ pub const TUI_SLASH_CATALOG: &[SlashCommandSpec] = &[
         description: "显示命令与快捷键速查",
         category: SlashCategory::ViewLocal,
     },
-    // Built-in diagnostic & search skills (10, matching `app/skills/`)
+    // Built-in diagnostic & search skills (11, matching `app/skills/`)
     SlashCommandSpec {
         command: "/skill:disk",
         usage: "/skill:disk",
@@ -191,6 +191,12 @@ pub const TUI_SLASH_CATALOG: &[SlashCommandSpec] = &[
         command: "/skill:bitlocker",
         usage: "/skill:bitlocker",
         description: "BitLocker 卷状态核查、解锁与解密",
+        category: SlashCategory::Skill,
+    },
+    SlashCommandSpec {
+        command: "/skill:codemode",
+        usage: "/skill:codemode",
+        description: "只读 JavaScript 脚本沙箱并发排查与聚合",
         category: SlashCategory::Skill,
     },
 ];
@@ -457,7 +463,7 @@ pub fn build_help_text() -> String {
         "- **会话**：`/new` 新建 · `/resume [词]` 切换 · `/name [名]` 重命名 · `/compact [说明]` 压缩 · `/fork` 派生 · `/tree` 分支树 · `/export` 导出".to_owned(),
         "- **模型与认证**：`/model [词]` 换模型 · `/thinking [档位]` 思考强度（7 档含 `xhigh`）· `/scoped-models` 模型偏好 · `/login` 登录 · `/logout` 退出单服务".to_owned(),
         "- **视图与终端**：`/gui` 切回桌面 · `/web` 打开网页 · `/theme [light|dark|system]` 终端主题 · `/font [12..24|+|-|reset]` 字号 · `/clear-images` 清草稿图片".to_owned(),
-        "- **技能**：输入 `/skill:` 补全 10 项诊断与检索技能；输入 `@` 补全工作目录文件。".to_owned(),
+        "- **技能**：输入 `/skill:` 补全 11 项诊断与检索技能；输入 `@` 补全工作目录文件。".to_owned(),
         "- **快捷键**：`Enter` 发送 · `Shift+Enter` 换行 · `Ctrl+Enter` 立即插话 · `Shift+Tab` 切换思考强度 · `Ctrl+A` 全选 · `Ctrl+Backspace`/`Ctrl+W`/`Alt+Backspace` 向左删词 · `Ctrl+Delete`/`Alt+D` 向右删词 · `Ctrl+U`/`Ctrl+K` 删至行首/行尾 · `Ctrl+←/→`/`Alt+B/F` 按词移动 · `Home`/`Ctrl+E` 行首/行尾 · `Ctrl+↑/↓` 队列导航 · `Ctrl+=/-/0` 调字号 · `Ctrl+C`/`Ctrl+Shift+C` 复制选区 · `F6` 切换操作焦点 · `Alt+M` 切换界面视图 · `Tab` 补全或切换 BitLocker 密码焦点 · `Esc` 逐层退出浮层或停止生成。".to_owned(),
     ];
     lines.push(String::new());

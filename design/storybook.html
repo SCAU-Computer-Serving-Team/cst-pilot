@@ -21,14 +21,14 @@ MACHINE-READABLE JSON SPEC:
   - Script element: script#cst-agent-spec [type="application/json"] (anchor: @section:agent-spec:start)
   - Runtime global: window.__CST_STORYBOOK_SPEC__
   - Parse via JSON to read all tokens, motion primitives, frequency tiers, surface craft layers,
-    45 .pen master dimensions, taxonomy, per-component specs, and per-story motion bindings.
+    47 .pen master dimensions, taxonomy, per-component specs, and per-story motion bindings.
 
 SECTION GREP ANCHORS:
   - @section:tokens:start          CSS variables (A: static .pen | B: interactive/motion/craft)
   - @section:shell-css:start       Storybook shell, canvas stage, shader-fill & material stage CSS
-  - @section:components-css:start  45 master component styles, states & transitions
+  - @section:components-css:start  47 master component styles, states & transitions
   - @section:agent-spec:start      Canonical JSON specification manifest (single source of truth)
-  - @section:stories:start         37 static .pen stories + 6 interactive motion specs (grep "@story:<id>")
+  - @section:stories:start         38 static .pen stories + 7 interactive motion specs (grep "@story:<id>")
   - @section:runtime:start         Auto-zoom, blueprint/ruler/grid, spec panel, navigation engine
 
 SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
@@ -78,6 +78,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     web-search        | 联网检索         | JQMQZ              | 816 × auto    | collapse, chevron
     runbook-card      | 命令清单         | s3WzY              | 816 × auto    | iconSwap
     bitlocker-card    | BitLocker 解锁   | ABn8j              | 816 × auto    | focus, validation, zeroize
+    codemode-card     | 脚本沙箱         | UEf7g              | 816 × auto    | streamAppend, runningLight, collapse, chevron, pageSlide, iconSwap, hover, press
   [prose · 富文本排版]
     markdown-prose    | Markdown 富文本  | HmEJM              | 816 × auto    | document-stage (circuit guides, no grid/ruler/spec)
   [visuals · 材质与着色器]
@@ -4552,6 +4553,205 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     .md-circuit-svg { display: none; }
     .md-circuit-specs { grid-column: 1; }
   }
+
+  /* 00E · 脚本沙箱特殊卡片 (UEf7g · 统一 816px 宽度，上代码羽化视口 + 下后端解析嵌套调用 + 同轮翻页) */
+  .cm-page-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .cm-page-body[data-slide="next"] {
+    animation: cm-slide-next var(--normal) var(--ease-out) both;
+  }
+  .cm-page-body[data-slide="prev"] {
+    animation: cm-slide-prev var(--normal) var(--ease-out) both;
+  }
+  @keyframes cm-slide-next { from { opacity: 0.01; transform: translateX(8px); } to { opacity: 1; transform: translateX(0); } }
+  @keyframes cm-slide-prev { from { opacity: 0.01; transform: translateX(-8px); } to { opacity: 1; transform: translateX(0); } }
+  .cm-code-viewport {
+    position: relative;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-row);
+    overflow: hidden;
+    transition: max-height var(--fast) var(--ease-out);
+  }
+  .cm-code-viewport[data-expanded="true"],
+  .cm-code-viewport[data-streaming="true"] {
+    transition: max-height var(--normal) var(--ease-out);
+  }
+  .cm-code-viewport[data-expanded="true"] {
+    overflow-y: auto;
+  }
+  .cm-code-pre {
+    margin: 0;
+    padding: 12px 14px;
+    font-family: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, monospace;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--text-primary);
+    white-space: pre;
+    overflow-x: auto;
+  }
+  .cm-feather-top,
+  .cm-feather-bottom {
+    position: absolute;
+    left: 0;
+    right: 0;
+    height: 28px;
+    pointer-events: none;
+    transition: opacity var(--fast) var(--ease-out);
+  }
+  .cm-feather-top {
+    top: 0;
+    background: linear-gradient(180deg, var(--bg-surface) 0%, transparent 100%);
+  }
+  .cm-feather-bottom {
+    bottom: 0;
+    background: linear-gradient(0deg, var(--bg-surface) 0%, transparent 100%);
+  }
+  .cm-code-viewport[data-expanded="true"] .cm-feather-top,
+  .cm-code-viewport[data-expanded="true"] .cm-feather-bottom {
+    opacity: 0;
+  }
+  .cm-call-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .cm-call-item {
+    display: flex;
+    flex-direction: column;
+  }
+  .cm-call-row {
+    width: 100%;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: var(--radius-control);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    text-align: left;
+    color: var(--text-secondary);
+    transition: background var(--fast) var(--ease-out), color var(--fast) var(--ease-out);
+  }
+  .cm-call-row:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+  .cm-call-row[data-open="true"] {
+    color: var(--text-primary);
+  }
+  .cm-call-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+  }
+  .cm-call-ico {
+    width: 14px;
+    height: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .cm-call-name {
+    width: 84px;
+    flex-shrink: 0;
+    font-family: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, monospace;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-primary);
+  }
+  .cm-call-args {
+    font-family: "JetBrainsMonoNL Nerd Font Mono", ui-monospace, monospace;
+    font-size: 12px;
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cm-call-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .cm-call-chev {
+    display: inline-flex;
+    color: var(--text-muted);
+    transition: transform var(--normal) var(--ease-out), color var(--fast) var(--ease-out);
+  }
+  .cm-call-row[data-open="true"] .cm-call-chev {
+    transform: rotate(90deg);
+    color: var(--text-secondary);
+  }
+  .cm-call-detail-inner {
+    display: flex;
+    gap: 8px;
+    padding: 4px 8px 8px 8px;
+  }
+  .cm-call-rail-col {
+    width: 14px;
+    display: flex;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .cm-call-rail {
+    width: 2px;
+    height: 100%;
+    min-height: 24px;
+    border-radius: 1px;
+    background: var(--border-subtle);
+  }
+  .cm-detail-box {
+    flex: 1;
+    min-width: 0;
+    padding: 10px 12px;
+    border-radius: var(--radius-control);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--text-secondary);
+  }
+  .cm-img-thumb {
+    width: 208px;
+    height: 96px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-surface);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    text-align: left;
+    transition: border-color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out);
+  }
+  .cm-img-thumb:hover {
+    border-color: var(--border-strong);
+  }
+  .cm-img-thumb:active {
+    transform: scale(0.99);
+  }
+  .cm-footer-sep {
+    width: 1px;
+    height: 12px;
+    background: var(--border-subtle);
+    flex-shrink: 0;
+  }
+  .cm-pager-btn:disabled {
+    opacity: 0.4;
+    pointer-events: none;
+    color: var(--text-muted);
+  }
   /* (@section:components-css:end) */
 </style>
 </head>
@@ -5013,6 +5213,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "JQMQZ":  "816 × 自适应",
     "s3WzY":  "816 × 自适应",
     "ABn8j":  "816 × 自适应",
+    "UEf7g":  "816 × 自适应",
     "jzHSt":  "864 × 800 px",
     "k6JMV":  "864 × 800 px",
     "HmEJM":  "816 × 自适应"
@@ -5069,6 +5270,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "web-search":           { "category": "tools",    "order": 6, "zh": "联网检索",   "en": "Web Search",      "keywords": "特殊工具" },
     "runbook-card":         { "category": "tools",    "order": 7, "zh": "命令清单",   "en": "Runbook Card",    "keywords": "特殊工具" },
     "bitlocker-card":       { "category": "tools",    "order": 8, "zh": "BitLocker 解锁", "en": "BitLocker Card", "keywords": "特殊工具" },
+    "codemode-card":        { "category": "tools",    "order": 9, "zh": "脚本沙箱",   "en": "Codemode Sandbox", "keywords": "特殊工具 codemode 脚本 沙箱 QuickJS" },
     "markdown-prose":       { "category": "prose",    "order": 1, "zh": "Markdown 富文本", "en": "Markdown Prose", "keywords": "富文本 排版 标题 代码块 表格 引用 列表 思源黑体" },
     "glass-surfaces":       { "category": "visuals",  "order": 1, "zh": "遮罩与浮层材质", "en": "Glass Surfaces", "keywords": "毛玻璃 浮层 母版 分层 质感" },
     "blue-hour-shaders":    { "category": "visuals",  "order": 2 }
@@ -5117,6 +5319,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "web-search":           ["collapse", "chevron"],
     "runbook-card":         ["iconSwap", "hover"],
     "bitlocker-card":       ["focus", "progressSmooth"],
+    "codemode-card":        ["streamAppend", "runningLight", "collapse", "chevron", "pageSlide", "iconSwap", "hover", "press"],
     "glass-surfaces":       [],
     "blue-hour-shaders":    ["shaderFreeze"]
   },
@@ -5274,6 +5477,12 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       ["卡片材质", "特殊卡片底色 $bg-special、圆角 12px、内边距 16px"],
       ["敏感信息保护", "提交、取消或 180s 超时立即清零密码字节；400 格式错误原位红框提示并保留请求号"]
     ],
+    "codemode-card": [
+      ["卡片材质与宽度", "全态统一 816px 满宽（$bg-special、圆角 12px、内边距 16px、段距 12px），避免窄卡跳变"],
+      ["流式代码羽化视口", "上方 $bg-surface 代码块使用 00H 三色克制 JS 高亮；收起态代码视口上限 168px，超出时上下边缘叠加 28px 线性羽化渐变（零 blur）"],
+      ["后端真实子调用与引导线", "下方按后端 on_update 逐行渲染真实嵌套工具行（14px 状态图标 + 84px 工具名 + 参数预览 | 耗时 + 箭头），收起态不露返回内容、错误原文与图片；点击任意行沿左侧状态图标下方 2px $border-subtle 引导线展开详情"],
+      ["展开源码与返回内容", "底栏左下标注「脚本 N / M · 耗时 · 调用数」，右下提供「展开 ⌄」（同时展开完整源码与脚本返回内容，收起时变为「收起 ⌃」）与 24×24 纯图标翻页钮（← / →，单脚本时隐藏）"]
+    ],
     "glass-surfaces": [
       ["材质两档", "H2p2z 浮层 92% · K3x72 弹窗 95% + DZ0Fp 遮罩"],
       ["五层合成", "L0 实底 → L1 遮罩 → L2 投影 → L3 毛玻璃 → L4 顶光内边"],
@@ -5393,7 +5602,11 @@ const LUCIDE_PATHS = {
   "magnet": '<path d="m6 15-4-4 6.75-6.77a7.79 7.79 0 0 1 11 11L13 22l-4-4 6.39-6.36a2.14 2.14 0 0 0-3-3L6 15"/><path d="m5 8 4 4"/><path d="m12 15 4 4"/>',
   "crosshair": '<circle cx="12" cy="12" r="9"/><line x1="22" x2="18" y1="12" y2="12"/><line x1="6" x2="2" y1="12" y2="12"/><line x1="12" x2="12" y1="6" y2="2"/><line x1="12" x2="12" y1="22" y2="18"/>',
   "x": '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
-  "loader-circle": '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>'
+  "loader-circle": '<path d="M21 12a9 9 0 1 1-6.219-8.56"/>',
+  "code-xml": '<path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/>',
+  "arrow-right": '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  "circle-x": '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
+  "image": '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>'
 };
 
 /* cst-pilot-desktop.pen 43 个可复用母版原始参考尺寸 (单一数据源：AGENT_SPEC.penMasters) */
@@ -9923,6 +10136,457 @@ Next: 核对开机自启项与后台高负载进程。</div>
     },
     contracts: [
       ["敏感字节零残留", "提交、取消、180s 到期或通道切换立即清零密码字节，密码绝不进入模型上下文", "400 格式错误原位标红保留 requestId"]
+    ]
+  },
+
+  /* @story:codemode-card | pen:UEf7g | cat:tools */
+  {
+    id: "codemode-card",
+    category: "00E",
+    zh: "特殊工具 · 脚本沙箱",
+    en: "Codemode Sandbox",
+    penIds: ["UEf7g"],
+    meta: [
+      ["母版尺寸", "全态统一宽 816px · $bg-special · 圆角 12px · 内边距 16px"],
+      ["双段与翻页", "上 00H 三色羽化 JS 视口 + 下后端真实子调用（点开带 2px 引导线）+ 底栏同轮脚本翻页"]
+    ],
+    thumb: `
+      <div style="width:176px;padding:8px 10px;border-radius:8px;background:var(--bg-special);border:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:5px;font-size:10px;">
+        <div style="display:flex;justify-content:space-between;font-weight:500;"><span>脚本沙箱</span><span style="color:var(--status-success);">✓</span></div>
+        <div class="mono" style="padding:3px 5px;border-radius:4px;background:var(--bg-surface);color:var(--text-secondary);font-size:9px;">await tools.disk(…)</div>
+        <div style="display:flex;justify-content:space-between;color:var(--text-muted);font-size:9px;"><span>脚本 1 / 2</span><span>← →</span></div>
+      </div>
+    `,
+    mount(stageEl, controlsEl) {
+      const SCRIPTS = [
+        {
+          id: "script-1",
+          title: "排查系统盘空间并归类大目录",
+          status: "ok",
+          statusText: "已完成",
+          elapsedText: "0.6s",
+          lineCount: 9,
+          codeHtmlLines: [
+            `<span class="md-tok-comment">// 并发盘点 C: 剩余空间与临时目录占用</span>`,
+            `<span class="md-tok-cmd">const</span> [space, tmp] <span class="md-tok-op">=</span> <span class="md-tok-cmd">await</span> Promise.all([`,
+            `  tools.disk({ scope: <span class="md-tok-arg">"space"</span> }),`,
+            `  tools.fffind({ path: <span class="md-tok-arg">"C:\\\\Windows\\\\Temp"</span>, maxDepth: 2 })`,
+            `]);`,
+            `<span class="md-tok-cmd">const</span> large <span class="md-tok-op">=</span> tmp.entries.filter(f <span class="md-tok-op">=&gt;</span> f.bytes <span class="md-tok-op">&gt;</span> 50e6);`,
+            `store(<span class="md-tok-arg">"diskBaseline"</span>, { space, largeCount: large.length });`,
+            `<span class="md-tok-cmd">return</span> text(<span class="md-tok-arg">\`C: 剩余 \${space.freeGb} GB，大临时项 \${large.length} 个\`</span>);`
+          ],
+          calls: [
+            {
+              id: "c1",
+              name: "disk",
+              args: 'scope: "space"',
+              status: "ok",
+              duration: "0.1s",
+              detail: '{\n  "mount": "C:",\n  "totalGb": 953.9,\n  "freeGb": 74.2,\n  "usedPercent": 92.2\n}'
+            },
+            {
+              id: "c2",
+              name: "fffind",
+              args: 'path: "C:\\\\Windows\\\\Temp", maxDepth: 2',
+              status: "ok",
+              duration: "0.4s",
+              detail: "共扫描 318 项，命中 >50 MB 临时文件 4 项（合计 1.86 GB）"
+            }
+          ]
+        },
+        {
+          id: "script-2",
+          title: "汇总日志与截图证据并校验权限",
+          status: "degraded",
+          statusText: "部分失败",
+          elapsedText: "1.1s",
+          lineCount: 14,
+          codeHtmlLines: [
+            `<span class="md-tok-comment">// 读取 24h 关键日志、蓝屏截图并复核权限</span>`,
+            `<span class="md-tok-cmd">const</span> [ev, img] <span class="md-tok-op">=</span> <span class="md-tok-cmd">await</span> Promise.all([`,
+            `  tools.eventlog({ scope: <span class="md-tok-arg">"summary"</span>, hours: 24 }),`,
+            `  tools.read({ path: <span class="md-tok-arg">"C:\\\\Users\\\\Tim\\\\Desktop\\\\bsod.png"</span> })`,
+            `]);`,
+            `<span class="md-tok-cmd">await</span> tools.read({`,
+            `  path: <span class="md-tok-arg">"C:\\\\Windows\\\\System32\\\\winevt\\\\Logs\\\\Security.evtx"</span>`,
+            `});`,
+            `<span class="md-tok-cmd">if</span> (img?.type <span class="md-tok-op">===</span> <span class="md-tok-arg">"image"</span>) image(img);`,
+            `<span class="md-tok-cmd">const</span> base <span class="md-tok-op">=</span> load(<span class="md-tok-arg">"diskBaseline"</span>);`,
+            `<span class="md-tok-cmd">return</span> text({ critical: ev.criticalCount, base });`
+          ],
+          calls: [
+            {
+              id: "c3",
+              name: "eventlog",
+              args: 'scope: "summary", hours: 24',
+              status: "ok",
+              duration: "0.3s",
+              detail: "过去 24 小时共检索 System 日志 412 条：关键 2 条（Kernel-Power 41）、错误 9 条（Disk 153）。"
+            },
+            {
+              id: "c4",
+              name: "read",
+              args: 'path: "C:\\\\Users\\\\Tim\\\\Desktop\\\\bsod.png"',
+              status: "ok",
+              duration: "0.2s",
+              image: {
+                filename: "bsod.png",
+                resolution: "1920 × 1080 · PNG · 412 KB",
+                note: "点击缩略图接入全局图片灯箱"
+              }
+            },
+            {
+              id: "c5",
+              name: "read",
+              args: 'path: "C:\\\\Windows\\\\System32\\\\winevt\\\\Logs\\\\Security.evtx"',
+              status: "error",
+              duration: "0.1s",
+              detail: "PathGuard 已拦截：Security.evtx 属于系统受保护审计日志且需特权句柄，已按只读安全边界拒绝直接读取。"
+            }
+          ],
+          returnOutput: '{\n  "critical": 2,\n  "errors": 9,\n  "base": { "mount": "C:", "freeGb": 74.2 }\n}'
+        }
+      ];
+
+      let activeIndex = 1;
+      let singleMode = false;
+      let sourceExpanded = false;
+      let expandedCalls = new Set(["c4", "c5"]);
+      let streamingState = null; // null | { linesShown, phase, liveCalls }
+      let slideDir = null; // null | "next" | "prev"
+      let timers = [];
+
+      function clearTimers() {
+        timers.forEach((id) => clearTimeout(id));
+        timers = [];
+      }
+
+      controlsEl.innerHTML = `
+        <button type="button" class="tier-1-btn-outline" id="cm-sim-stream" style="height:28px;font-size:12px;">模拟流式生成与执行</button>
+        <button type="button" class="tier-1-btn-outline" id="cm-sim-multi" style="height:28px;font-size:12px;">多脚本复用态 (2/2)</button>
+        <button type="button" class="tier-1-btn-outline" id="cm-sim-single" style="height:28px;font-size:12px;">单脚本态 (隐藏翻页)</button>
+      `;
+      stageEl.classList.add("stretch");
+
+      function renderStatusBadge(status, label) {
+        if (status === "running") {
+          return `<span style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--accent-ink);">${icon("loader-circle", 12, "spin-icon")}<span class="cjk">${escapeHtml(label)}</span></span>`;
+        }
+        if (status === "degraded") {
+          return `<span style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--text-secondary);"><span style="color:var(--status-warning);display:inline-flex;">${icon("circle-alert", 12)}</span><span class="cjk">${escapeHtml(label)}</span></span>`;
+        }
+        return `<span style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--text-secondary);"><span style="color:var(--status-success);display:inline-flex;">${icon("circle-check", 12)}</span><span class="cjk">${escapeHtml(label)}</span></span>`;
+      }
+
+      function renderCallIcon(status) {
+        if (status === "running") return `<span class="cm-call-ico" style="color:var(--accent-ink);">${icon("loader-circle", 14, "spin-icon")}</span>`;
+        if (status === "error") return `<span class="cm-call-ico" style="color:var(--status-danger);">${icon("circle-x", 14)}</span>`;
+        return `<span class="cm-call-ico" style="color:var(--status-success);">${icon("circle-check", 14)}</span>`;
+      }
+
+      function renderCard() {
+        const list = singleMode ? [SCRIPTS[0]] : SCRIPTS;
+        if (activeIndex >= list.length) activeIndex = list.length - 1;
+        const script = streamingState ? SCRIPTS[0] : list[activeIndex];
+        const total = streamingState ? 1 : list.length;
+        const currentNum = streamingState ? 1 : activeIndex + 1;
+
+        const isStreaming = Boolean(streamingState);
+        const visibleLines = isStreaming
+          ? script.codeHtmlLines.slice(0, streamingState.linesShown)
+          : script.codeHtmlLines;
+        const calls = isStreaming ? streamingState.liveCalls : script.calls;
+
+        const status = isStreaming ? "running" : script.status;
+        const statusText = isStreaming
+          ? (streamingState.phase === "gen" ? "正在生成脚本" : "正在执行沙箱")
+          : script.statusText;
+
+        const maxCodeH = sourceExpanded
+          ? 460
+          : isStreaming
+            ? Math.min(168, Math.max(54, 24 + visibleLines.length * 18))
+            : 168;
+
+        const footerLeft = isStreaming
+          ? (streamingState.phase === "gen"
+            ? `脚本 ${currentNum} / ${total} · javascript · ${visibleLines.length} 行`
+            : `脚本 ${currentNum} / ${total} · 执行中 · ${calls.length} 次调用`)
+          : (total > 1
+            ? `脚本 ${currentNum} / ${total} · 已执行 ${script.elapsedText} · ${calls.length} 次调用`
+            : `已执行 ${script.elapsedText} · ${calls.length} 次调用`);
+
+        const callsHtml = calls.length === 0
+          ? ""
+          : `<div class="cm-call-list">${calls.map((call) => {
+              const isOpen = expandedCalls.has(call.id) && call.status !== "running";
+              const detailBody = call.image
+                ? `
+                  <button type="button" class="cm-img-thumb" data-img-name="${escapeHtml(call.image.filename)}" data-img-res="${escapeHtml(call.image.resolution)}">
+                    <span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:500;color:var(--text-primary);">
+                      <span style="color:var(--accent-ink);display:inline-flex;">${icon("image", 14)}</span>
+                      <span class="mono">${escapeHtml(call.image.filename)}</span>
+                    </span>
+                    <span style="display:flex;flex-direction:column;gap:2px;">
+                      <span class="mono" style="font-size:11px;color:var(--text-secondary);">${escapeHtml(call.image.resolution)}</span>
+                      <span style="font-size:11px;color:var(--text-muted);">${escapeHtml(call.image.note)}</span>
+                    </span>
+                  </button>
+                `
+                : `
+                  <div class="cm-detail-box">
+                    <pre class="mono" style="margin:0;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:18px;color:${call.status === "error" ? "var(--status-danger)" : "var(--text-secondary)"};">${escapeHtml(call.detail || "")}</pre>
+                    <button type="button" class="btn-icon xs-24 cm-copy-detail" data-copy-text="${escapeHtml(call.detail || "")}" title="复制详情">${icon("copy", 14)}</button>
+                  </div>
+                `;
+              return `
+                <div class="cm-call-item">
+                  <button type="button" class="cm-call-row" data-call-id="${escapeHtml(call.id)}" data-open="${isOpen}" ${call.status === "running" ? "disabled" : ""}>
+                    <span class="cm-call-left">
+                      ${renderCallIcon(call.status)}
+                      <span class="cm-call-name">${escapeHtml(call.name)}</span>
+                      <span class="cm-call-args">${escapeHtml(call.args)}</span>
+                    </span>
+                    <span class="cm-call-right">
+                      <span class="tabular" style="font-size:12px;color:var(--text-muted);">${escapeHtml(call.duration)}</span>
+                      ${call.status === "running" ? "" : `<span class="cm-call-chev">${icon("chevron-right", 14)}</span>`}
+                    </span>
+                  </button>
+                  <div class="collapse-box cm-call-collapse" data-collapse-for="${escapeHtml(call.id)}" data-open="${isOpen}" style="height:${isOpen ? "auto" : "0px"};opacity:${isOpen ? "1" : "0"};">
+                    <div class="cm-call-detail-inner">
+                      <span class="cm-call-rail-col"><span class="cm-call-rail"></span></span>
+                      ${detailBody}
+                    </div>
+                  </div>
+                </div>
+              `;
+            }).join("")}</div>`;
+
+        const currentSlide = slideDir;
+        slideDir = null;
+        stageEl.innerHTML = `
+          <div class="special-card" data-pen-id="UEf7g" style="max-width:816px;margin:0 auto;gap:12px;">
+            <div class="cm-page-body"${currentSlide ? ` data-slide="${currentSlide}"` : ""}>
+              <!-- hrmTr 沙箱头部 · 28px -->
+              <div style="height:28px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                <span style="display:inline-flex;align-items:center;gap:8px;min-width:0;">
+                  <span style="color:var(--text-primary);display:inline-flex;">${icon("code-xml", 18)}</span>
+                  <span class="cjk" style="font-size:16px;font-weight:500;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(script.title)}</span>
+                </span>
+                ${renderStatusBadge(status, statusText)}
+              </div>
+
+              <!-- Ameqx 流式代码羽化视口 · 00H 三色克制高亮 + 上下线性羽化蒙版 -->
+              <div class="cm-code-viewport" id="cm-viewport" data-expanded="${sourceExpanded}" data-streaming="${isStreaming}" style="max-height:${maxCodeH}px;">
+                <pre class="cm-code-pre" id="cm-code-pre">${visibleLines.join("\n")}</pre>
+                <div class="cm-feather-top" aria-hidden="true"></div>
+                <div class="cm-feather-bottom" aria-hidden="true"></div>
+              </div>
+
+              <!-- i2oGT 后端真实嵌套调用行（无行内报错，点击沿 2px 引导线展开） -->
+              ${callsHtml}
+
+              ${!isStreaming && script.returnOutput ? `
+                <div class="collapse-box cm-call-collapse" id="cm-return-collapse" data-open="${sourceExpanded}" style="height:${sourceExpanded ? "auto" : "0px"};opacity:${sourceExpanded ? "1" : "0"};">
+                  <div style="display:flex;flex-direction:column;gap:4px;">
+                    <span style="font-size:12px;line-height:16px;color:var(--text-muted);">返回内容</span>
+                    <div class="cm-detail-box" style="max-height:280px;overflow-y:auto;">
+                      <pre class="mono" style="margin:0;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:18px;color:var(--text-secondary);">${escapeHtml(script.returnOutput)}</pre>
+                      <button type="button" class="btn-icon xs-24 cm-copy-detail" data-copy-text="${escapeHtml(script.returnOutput)}" title="复制返回内容">${icon("copy", 14)}</button>
+                    </div>
+                  </div>
+                </div>
+              ` : ""}
+            </div>
+
+            <div style="height:1px;background:var(--border-subtle);"></div>
+
+            <!-- bNSc8 底栏详情区 · 左脚本序号与耗时，右展开 + 同轮翻页 -->
+            <div style="height:24px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
+              <span class="tabular" id="cm-footer-left" style="font-size:12px;color:var(--text-secondary);">${escapeHtml(footerLeft)}</span>
+              <span style="display:inline-flex;align-items:center;gap:8px;">
+                <button type="button" class="inline-disclosure" id="cm-toggle-src" style="height:24px;gap:4px;font-size:12px;">
+                  <span>${sourceExpanded ? "收起" : "展开"}</span>
+                  <span style="display:inline-flex;transition:transform var(--normal) var(--ease-out);transform:rotate(${sourceExpanded ? "180deg" : "0deg"});">${icon("chevron-down", 12)}</span>
+                </button>
+                ${total > 1 ? `
+                  <span class="cm-footer-sep" aria-hidden="true"></span>
+                  <span style="display:inline-flex;align-items:center;gap:2px;" role="group" aria-label="切换本轮脚本">
+                    <button type="button" class="btn-icon xs-24 cm-pager-btn" id="cm-prev" title="上一脚本" aria-label="上一脚本" ${activeIndex <= 0 ? "disabled" : ""}>${icon("arrow-left", 14)}</button>
+                    <button type="button" class="btn-icon xs-24 cm-pager-btn" id="cm-next" title="下一脚本" aria-label="下一脚本" ${activeIndex >= total - 1 ? "disabled" : ""}>${icon("arrow-right", 14)}</button>
+                  </span>
+                ` : ""}
+              </span>
+            </div>
+          </div>
+        `;
+
+        stageEl.querySelector("#cm-toggle-src").addEventListener("click", (e) => {
+          sourceExpanded = !sourceExpanded;
+          const vp = stageEl.querySelector("#cm-viewport");
+          const pre = stageEl.querySelector("#cm-code-pre");
+          const retCollapse = stageEl.querySelector("#cm-return-collapse");
+          const btn = e.currentTarget;
+          if (vp) {
+            const collapsedPx = isStreaming ? Math.min(168, Math.max(54, 24 + visibleLines.length * 18)) : 168;
+            const naturalPx = pre ? Math.min(460, Math.max(collapsedPx, Math.ceil(pre.scrollHeight))) : 460;
+            vp.dataset.expanded = String(sourceExpanded);
+            vp.style.maxHeight = `${sourceExpanded ? naturalPx : collapsedPx}px`;
+          }
+          if (retCollapse) {
+            toggleCollapse(retCollapse, sourceExpanded);
+          }
+          btn.innerHTML = `<span>${sourceExpanded ? "收起" : "展开"}</span><span style="display:inline-flex;transition:transform var(--normal) var(--ease-out);transform:rotate(${sourceExpanded ? "180deg" : "0deg"});">${icon("chevron-down", 12)}</span>`;
+          logAction("脚本沙箱 UEf7g", sourceExpanded ? "展开完整源码与返回内容并隐去羽化蒙版" : "收起至紧凑代码视口并隐藏返回内容");
+        });
+
+        const prevBtn = stageEl.querySelector("#cm-prev");
+        const nextBtn = stageEl.querySelector("#cm-next");
+        if (prevBtn) {
+          prevBtn.addEventListener("click", () => {
+            if (activeIndex > 0) {
+              activeIndex -= 1;
+              sourceExpanded = false;
+              slideDir = "prev";
+              renderCard();
+              logAction("多脚本切换 UEf7g", `切换至脚本 ${activeIndex + 1} / ${total}`);
+            }
+          });
+        }
+        if (nextBtn) {
+          nextBtn.addEventListener("click", () => {
+            if (activeIndex < total - 1) {
+              activeIndex += 1;
+              sourceExpanded = false;
+              slideDir = "next";
+              renderCard();
+              logAction("多脚本切换 UEf7g", `切换至脚本 ${activeIndex + 1} / ${total}`);
+            }
+          });
+        }
+
+        stageEl.querySelectorAll(".cm-call-row").forEach((rowBtn) => {
+          rowBtn.addEventListener("click", () => {
+            const cid = rowBtn.dataset.callId;
+            const collapse = stageEl.querySelector(`.cm-call-collapse[data-collapse-for="${cid}"]`);
+            const nextOpen = !expandedCalls.has(cid);
+            if (nextOpen) expandedCalls.add(cid);
+            else expandedCalls.delete(cid);
+            rowBtn.dataset.open = String(nextOpen);
+            if (collapse) toggleCollapse(collapse, nextOpen);
+          });
+        });
+
+        stageEl.querySelectorAll(".cm-img-thumb").forEach((thumbBtn) => {
+          thumbBtn.addEventListener("click", () => {
+            showToast({ text: `已打开图片灯箱：${thumbBtn.dataset.imgName} (${thumbBtn.dataset.imgRes})` });
+          });
+        });
+
+        stageEl.querySelectorAll(".cm-copy-detail").forEach((copyBtn) => {
+          copyBtn.addEventListener("click", () => {
+            copyBtn.innerHTML = `<span style="color:var(--status-success);display:inline-flex;">${icon("check", 14)}</span>`;
+            showToast({ text: "已复制子调用返回详情" });
+            const tid = setTimeout(() => { copyBtn.innerHTML = icon("copy", 14); }, 1400);
+            timers.push(tid);
+          });
+        });
+      }
+
+      function startStreamDemo() {
+        clearTimers();
+        sourceExpanded = false;
+        expandedCalls = new Set();
+        singleMode = false;
+        activeIndex = 0;
+        const target = SCRIPTS[0];
+        streamingState = { linesShown: 2, phase: "gen", liveCalls: [] };
+        renderCard();
+
+        const stepMs = Math.max(80, ms(160));
+        let delay = stepMs;
+        for (let line = 3; line <= target.codeHtmlLines.length; line += 1) {
+          const n = line;
+          timers.push(setTimeout(() => {
+            if (!streamingState) return;
+            streamingState.linesShown = n;
+            const vp = stageEl.querySelector("#cm-viewport");
+            const pre = stageEl.querySelector("#cm-code-pre");
+            const fl = stageEl.querySelector("#cm-footer-left");
+            if (vp && pre && fl && !sourceExpanded) {
+              const nextH = Math.min(132, Math.max(54, 24 + n * 18));
+              vp.style.maxHeight = `${nextH}px`;
+              pre.innerHTML = target.codeHtmlLines.slice(0, n).join("\n");
+              vp.scrollTop = vp.scrollHeight;
+              fl.textContent = `脚本 1 / 1 · javascript · ${n} 行`;
+            } else {
+              renderCard();
+            }
+          }, delay));
+          delay += stepMs;
+        }
+
+        timers.push(setTimeout(() => {
+          if (!streamingState) return;
+          streamingState.phase = "exec";
+          streamingState.liveCalls = [{ ...target.calls[0], status: "running", duration: "…" }];
+          renderCard();
+        }, delay + stepMs));
+
+        timers.push(setTimeout(() => {
+          if (!streamingState) return;
+          streamingState.liveCalls = [
+            target.calls[0],
+            { ...target.calls[1], status: "running", duration: "…" }
+          ];
+          renderCard();
+        }, delay + stepMs * 4));
+
+        timers.push(setTimeout(() => {
+          streamingState = null;
+          activeIndex = 0;
+          renderCard();
+          logAction("流式沙箱完成 UEf7g", "代码流式生成与后端真实子调用全部落盘");
+        }, delay + stepMs * 7));
+      }
+
+      controlsEl.querySelector("#cm-sim-stream").addEventListener("click", startStreamDemo);
+      controlsEl.querySelector("#cm-sim-multi").addEventListener("click", () => {
+        clearTimers();
+        streamingState = null;
+        singleMode = false;
+        activeIndex = 1;
+        sourceExpanded = false;
+        expandedCalls = new Set(["c4", "c5"]);
+        renderCard();
+      });
+      controlsEl.querySelector("#cm-sim-single").addEventListener("click", () => {
+        clearTimers();
+        streamingState = null;
+        singleMode = true;
+        activeIndex = 0;
+        sourceExpanded = false;
+        expandedCalls = new Set();
+        renderCard();
+      });
+
+      renderCard();
+      AppState.cleanups.push(clearTimers);
+    },
+    states: [
+      { name: "羽化代码视口", sub: "Ameqx", html: `<div class="mono" style="width:196px;padding:6px 8px;border-radius:6px;background:var(--bg-surface);border:1px solid var(--border-subtle);font-size:11px;color:var(--text-secondary);">await tools.disk(…)</div>` },
+      { name: "2px 引导线详情", sub: "点击展开", html: `<div style="display:flex;gap:8px;font-size:12px;color:var(--text-secondary);"><span style="width:2px;background:var(--border-subtle);border-radius:1px;"></span><span>PathGuard 只读拦截详情</span></div>` },
+      { name: "同轮脚本翻页", sub: "24×24 ← →", html: `<div style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);"><span>脚本 2 / 2</span><span style="width:1px;height:12px;background:var(--border-subtle);"></span>${icon("arrow-left",13)}${icon("arrow-right",13)}</div>` }
+    ],
+    hosts: {
+      gpui: { note: "全态统一 816px 宽；流式阶段随 StreamingJsonParser 增量增高并叠上下线性羽化渐变，点击子行沿 2px 竖线展开详情或接入 image_viewer 灯箱。", html: `<span class="mono" style="font-size:12px;">UEf7g · 816px · 同轮多脚本合并</span>` },
+      web: { note: "与桌面端同源结构；导出离线 HTML / PNG 时保留子调用摘要、输出与内联图片 Data URI，剥离翻页与展开控件。", html: `<span class="mono" style="font-size:12px;">W1Tax · 双端一稿 + 导出静默化</span>` }
+    },
+    contracts: [
+      ["零行内报错", "子调用收起态仅展示状态图标、84px 工具名、参数预览与耗时，绝不平铺报错文案或图片", "点击任意行沿左侧状态图标下方 2px 引导线展开详情"],
+      ["后端真实调用驱动", "子调用列表完全由后端 on_update 真实事件逐行推送，禁止前端正则猜测 JS 代码里的工具调用", "流式阶段仅展示上方羽化高亮 JS 视口"],
+      ["同轮多脚本复用", "后端维持每次独立 QuickJS VM 隔离，界面将同轮连续 codemode 合并为单卡并通过底栏 ← → 切换", "单脚本场景自动隐藏翻页按钮与竖分隔线"]
     ]
   },
 

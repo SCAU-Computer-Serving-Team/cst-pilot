@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ContentPart, Message } from "../data/web-state.ts";
 import { splitTurn, type TurnEntry, type TurnPart } from "./conversation-parts.ts";
-import { mergeConsecutiveToolParts, processSegmentLabel, turnSegments } from "./turn-segments.ts";
+import { groupVisibleParts, mergeConsecutiveToolParts, processSegmentLabel, turnSegments } from "./turn-segments.ts";
 
 const entry: TurnEntry = {
 	id: "entry",
@@ -183,4 +183,34 @@ test("跨相邻助手消息合并连续工具时保留各自配对结果，重�
 		assert.equal(merged[0].items[0]?.result?.content, "first-result");
 		assert.equal(merged[0].items[1]?.result?.content, "second-result");
 	}
+});
+
+test("同轮连续 codemode 即使间隔纯思考段也合并为单张可翻页大卡且保留思考内容", () => {
+	const segments = turnSegments(
+		partsOf([
+			{ type: "thinking", thinking: "步骤 1" },
+			{ type: "toolCall", name: "codemode", id: "cm-1", arguments: { code: "return 1;" } },
+			{ type: "thinking", thinking: "步骤 2" },
+			{ type: "toolCall", name: "codemode", id: "cm-2", arguments: { code: "return 2;" } },
+			{ type: "text", text: "中间说明" },
+			{ type: "toolCall", name: "codemode", id: "cm-3", arguments: { code: "return 3;" } },
+			{ type: "text", text: "最终回答" },
+		]),
+	);
+	assert.deepEqual(
+		segments.map((s) => s.kind),
+		["process", "visible"],
+	);
+	assert.equal(segments[0]?.parts.length, 2);
+	const grouped = groupVisibleParts(segments[1]!.parts);
+	assert.equal(grouped.length, 3);
+	assert.equal(grouped[0]?.kind, "codemode-group");
+	if (grouped[0]?.kind === "codemode-group") {
+		assert.deepEqual(
+			grouped[0].items.map((it) => it.part.call.id),
+			["cm-1", "cm-2"],
+		);
+	}
+	assert.equal(grouped[1]?.kind, "part");
+	assert.equal(grouped[2]?.kind, "codemode-group");
 });

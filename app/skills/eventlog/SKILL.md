@@ -48,11 +48,12 @@ description: eventlog 事件日志查询：近期告警、开关机与蓝屏、�
 
 ## 返回字段与截断判读
 
-1. **列表类字段**：`logs`、`hours`、`top`、`total`（本次扫描命中数）、`truncated`、`events[]`、`counts[]`、`countsTruncated`、`unreadable`、`firstTime`、`lastTime`、`admin`（探测失败时可为 `null`）、`notice`，可选 `noMatch: true`、`scanTruncated: true`、`degraded: true`、`collectionErrors`。
+1. **列表类字段**：`logs`、`hours`、`top`、`total`（本次扫描命中数）、`truncated`、`events[]`、`counts[]`、`countsTruncated`、`unreadable`、`firstTime`、`lastTime`、`admin`（探测失败时可为 `null`）、`notice`，可选 `noMatch: true`、`scanTruncated: true`、`coverageTruncated: true`、`channelCoverage[]`（每项含 `log`、`oldestTime`、`retentionHours`、`coversWindow`）、`degraded: true`、`collectionErrors`。
 2. **`events[]` 与时区**：每条含 `logName`、`time`（本机带偏移 RFC3339，与 `sys(overview).uptime.bootTime` 同为本机时区）、`recordId`、`level`、`levelName`（固定英文）、`provider`、`id`、`msg`（上限 200 字符，未读到消息时为 `null`）。
 3. **`counts[]` 统计口径**：扫描时先收录遇到的至多 100 个不同 `(provider, id)` 组，再将已收录的组按 `n` 降序排列。`countsTruncated: true` 时不保证已收录全量最频繁的 100 组，须缩小 `hours` 或补充条件重查。
 4. **`detail` 字段**：`found`、`logName`，命中时附事件字段与 `machine`。超 20,000 字符置 `msgTruncated: true` 与 `originalChars`；`msg` 未读到时为 `null` 且 `degraded: true`。出现 `msgTruncated` 或顶层 `outputTruncated` 时，不可声称已核验完整原文。
-5. **完整性与超时**：
-   - `noMatch: true` 仅在无错误、无不可读、未截断且 `total === 0` 时出现。
+5. **完整性、环形覆盖与超时**：
+   - `noMatch: true` 仅在无错误、无不可读、未截断、通道留存时间覆盖完整请求窗口且 `total === 0` 时出现。
+   - 若某通道现存最早事件晚于请求时间窗起点（日志被高频事件冲刷回绕或刚被清空），结果置 `coverageTruncated: true` 与 `degraded: true` 并附 `channelCoverage[]`；此时空结果或短时跨度只说明更早记录已丢失，不可据此断言“过去 N 天无异常”或“刚突发”。
    - 单通道触及 100,000 条扫描上限置 `scanTruncated: true` 与 `degraded: true`；`unreadable > 0` 也会置 `degraded: true`。
    - 请求通道全部失败或超 30 秒返回 `isError: true`（`{"error", "elapsedMs"}`）；部分失败置 `degraded: true`。超限时缩小 `hours`，或切到 `query` 显式指定通道与 `ids` 重查。

@@ -290,6 +290,13 @@ impl DiagnosticSource for WindowsSource {
     ) -> Result<EventRead, NativeError> {
         events::query(query, visitor, control)
     }
+    fn channel_oldest_event(
+        &self,
+        log: &str,
+        control: &Control,
+    ) -> Result<Option<(u64, String)>, NativeError> {
+        events::oldest_event(log, control)
+    }
 }
 
 #[cfg(test)]

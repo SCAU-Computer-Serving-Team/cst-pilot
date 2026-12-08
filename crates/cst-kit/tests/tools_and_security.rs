@@ -91,8 +91,9 @@ fn allowlist_has_exactly_the_product_tools_without_execution_or_writes() {
         "web_search",
         "web_fetch",
         "get_search_content",
+        "codemode",
     ];
-    assert_eq!(OPEN_TOOL_NAMES.len(), 14);
+    assert_eq!(OPEN_TOOL_NAMES.len(), 15);
     assert_eq!(
         OPEN_TOOL_NAMES.iter().copied().collect::<BTreeSet<_>>(),
         expected.into_iter().collect()
@@ -138,6 +139,25 @@ fn every_credential_and_state_path_is_blocked_but_normal_documents_work() {
             .unwrap(),
         "可公开的诊断内容".as_bytes()
     );
+}
+
+#[test]
+fn configured_vertex_adc_file_and_its_hard_links_are_protected() {
+    let fixture = Fixture::new();
+    let adc = fixture.path("host/adc.json");
+    fixture.write("host/adc.json", "synthetic credential fixture");
+    fixture.write(
+        "data/config/auth.json",
+        &serde_json::json!({
+            "google-vertex": { "type": "api_key", "env": { "GOOGLE_APPLICATION_CREDENTIALS": adc } }
+        })
+        .to_string(),
+    );
+    let alias = fixture.path("host/adc-alias.txt");
+    std::fs::hard_link(&adc, &alias).unwrap();
+    let guard = fixture.guard();
+    assert!(guard.open(&adc).is_err());
+    assert!(guard.open(&alias).is_err());
 }
 
 #[test]
@@ -776,11 +796,20 @@ async fn sdk_session_keeps_resources_and_allowlist_isolated_through_reload_and_t
             .all(|skill| SKILL_NAMES.contains(&skill.name.as_str()))
     );
     assert!(created.resource_loader.get_agents_files().is_empty());
-    assert!(created.resource_loader.get_system_prompt().is_none());
     assert_eq!(
-        created.resource_loader.get_append_system_prompt(),
-        ["CST Pilot 固定诊断规则。"]
+        created.resource_loader.get_system_prompt().as_deref(),
+        Some("CST Pilot 固定诊断规则。")
     );
+    assert!(
+        created
+            .resource_loader
+            .get_append_system_prompt()
+            .is_empty()
+    );
+    let rendered_prompt = created.session.system_prompt();
+    assert!(rendered_prompt.starts_with("CST Pilot 固定诊断规则。"));
+    assert!(!rendered_prompt.contains("You are a coding assistant"));
+    assert!(!rendered_prompt.contains("Pi documentation"));
     assert_eq!(created.settings_manager.get_default_provider(), None);
     assert!(!created.settings_manager.is_project_trusted());
     created

@@ -12,7 +12,7 @@ import {
 } from "./event-stream";
 import { OptimisticSessionDeletion } from "./optimistic-session-deletion";
 import { recentSessionIds, SessionDetailCache, StaleSessionDetailError } from "./session-cache";
-import { commitMessage, containsAssistant } from "./session-stream";
+import { applyCodemodeProgress, commitMessage, containsAssistant } from "./session-stream";
 import { StreamHealth } from "./stream-health";
 import { StreamPacer } from "./stream-player";
 import { scalarSpansToUtf16 } from "./text-spans";
@@ -453,6 +453,26 @@ export function useSessionDetail(id: string | undefined) {
 					}
 					if (change.type === "ui_requests")
 						setDetail((state) => (state ? { ...state, ui: change.questions } : state));
+					if (
+						(change.type === "tool_execution_start" || change.type === "tool_execution_update") &&
+						!change.parentToolCallId &&
+						change.toolName === "codemode" &&
+						typeof change.toolCallId === "string"
+					) {
+						++requestSequence.current;
+						const startedAt = typeof change.startedAt === "number" ? change.startedAt : Date.now();
+						setDetail((state) => {
+							if (!state) return state;
+							const next = applyCodemodeProgress(
+								state,
+								change.toolCallId,
+								startedAt,
+								change.partialResult?.details,
+							);
+							if (next !== state) sessionDetails.put(next);
+							return next;
+						});
+					}
 					if (
 						[
 							"message_start",

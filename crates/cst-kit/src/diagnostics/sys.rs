@@ -396,7 +396,67 @@ pub fn definition(source: std::sync::Arc<dyn DiagnosticSource>) -> pi_session::T
         "只读查询整机负载、进程、磁盘 I/O、GPU 及 ACPI 热区与处理器频率。遵循 notice 的采样口径，缺失或降级项不表示正常。"
             .into(),
     );
+    tool.output_schema = Some(output_schema());
     tool
+}
+
+pub fn output_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "overview": {
+                "type": "object",
+                "properties": {
+                    "cpuTotalPct": { "type": ["number", "null"] },
+                    "logicalCores": { "type": ["number", "null"] },
+                    "mem": { "type": "object", "properties": { "totalMB": { "type": "number" }, "freeMB": { "type": "number" }, "usedMB": { "type": "number" }, "usedPct": { "type": "number" } } },
+                    "pagefile": { "type": "array", "items": { "type": "object" } },
+                    "pool": { "type": "object", "properties": { "nonpagedMB": { "type": "number" }, "pagedMB": { "type": "number" } } },
+                    "machine": { "type": "object" },
+                    "uptime": { "type": ["string", "null"] },
+                    "notice": { "type": "string" }
+                }
+            },
+            "proc": {
+                "type": "object",
+                "properties": {
+                    "cores": { "type": "integer" },
+                    "totalProcs": { "type": "integer" },
+                    "intervalSec": { "type": "number" },
+                    "byCpu": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "pid": { "type": "integer" }, "wsMB": { "type": ["number", "null"] }, "cpuPct": { "type": "number" }, "path": { "type": ["string", "null"] } } } },
+                    "byMem": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "pid": { "type": "integer" }, "wsMB": { "type": ["number", "null"] }, "cpuPct": { "type": "number" }, "path": { "type": ["string", "null"] } } } },
+                    "notice": { "type": "string" }
+                }
+            },
+            "io": {
+                "type": "object",
+                "properties": {
+                    "intervalSec": { "type": "number" },
+                    "disks": { "type": "array", "items": { "type": "object" } },
+                    "byIo": { "type": "array", "items": { "type": "object" } },
+                    "notice": { "type": "string" }
+                }
+            },
+            "gpu": {
+                "type": "object",
+                "properties": {
+                    "byGpuPct": { "type": "array", "items": { "type": "object" } },
+                    "byDedicatedMB": { "type": "array", "items": { "type": "object" } },
+                    "adapters": { "type": "array", "items": { "type": "object" } },
+                    "nvidia": { "type": ["array", "null"], "items": { "type": "object" } },
+                    "notice": { "type": "string" }
+                }
+            },
+            "sensor": {
+                "type": "object",
+                "properties": {
+                    "thermalZones": { "type": "array", "items": { "type": "object" } },
+                    "frequency": { "type": "object" },
+                    "notice": { "type": "string" }
+                }
+            }
+        }
+    })
 }
 
 fn parse_dmtf(text: &str) -> Option<chrono::DateTime<Utc>> {

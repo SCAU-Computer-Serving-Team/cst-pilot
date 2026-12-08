@@ -11,6 +11,7 @@ description: 联网检索与正文读取：网页搜索（web_search）、抓取
 2. 摘要不足以核对步骤或参数时，对高相关公开链接调用 `web_fetch` 抓取正文（单次 1–5 条）。
 3. 需查看已保存正文的后续片段或关键词上下文时，拿顶层 `responseId` 调用 `get_search_content`。
 4. **完成判据**：关键建议至少有可打开的公开来源链接，且从结果 URL 复核域名（`includeDomains` 在部分通道下可能被忽略或省略）；有发布日期时一并核对。若结果缺少链接或未覆盖关键步骤，继续检索或如实说明范围。
+5. **失败止损**：`web_search` 出现 HTTP 402/429、配额不足或全部提供方失败时，最多切换一次备用提供方；仍失败就直接停手，温和跟队员说明联网检索暂时不可用。不要改用 `web_fetch` 抓取搜索引擎结果页（Bing、DuckDuckGo、Google、百度、搜狗、Mojeek、Marginalia、Startpage、SearX 等），也不要循环重试或借其他工具空转延时。
 
 ## web_search
 

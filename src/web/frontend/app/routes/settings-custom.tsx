@@ -47,6 +47,7 @@ const protocols = [
 	["openai-responses", "OpenAI Responses"],
 	["anthropic-messages", "Anthropic Messages"],
 	["google-generative-ai", "Google Gemini"],
+	["google-vertex", "Google Vertex AI"],
 ] as const;
 
 export default function CustomModelService() {

@@ -391,11 +391,12 @@ fn parse_flat_tree(mut payload: Value) -> Option<(TreeNodes, Option<String>)> {
     Some((nodes, leaf))
 }
 
-fn is_settings_entry_type(t: &str) -> bool {
+fn is_settings_entry(entry: &Value, entry_type: &str) -> bool {
     matches!(
-        t,
+        entry_type,
         "label" | "custom" | "model_change" | "thinking_level_change" | "session_info"
-    )
+    ) || (entry_type == "custom_message"
+        && entry.get("display").and_then(Value::as_bool) == Some(false))
 }
 
 fn entry_visible_by_default(
@@ -425,15 +426,15 @@ fn node_visible_by_filter(node: &RawTreeNode, filter: TreeFilterMode) -> bool {
         .get("message")
         .and_then(|m| m.get("role"))
         .and_then(Value::as_str);
+    let settings = is_settings_entry(&node.entry, &node.entry_type);
     match filter {
         TreeFilterMode::UserOnly => node.entry_type == "message" && role == Some("user"),
         TreeFilterMode::NoTools => {
-            !is_settings_entry_type(&node.entry_type)
-                && !(node.entry_type == "message" && role == Some("toolResult"))
+            !settings && !(node.entry_type == "message" && role == Some("toolResult"))
         }
         TreeFilterMode::LabeledOnly => node.label.is_some(),
         TreeFilterMode::All => true,
-        TreeFilterMode::Default => !is_settings_entry_type(&node.entry_type),
+        TreeFilterMode::Default => !settings,
     }
 }
 
@@ -907,11 +908,16 @@ fn present_tree_row(
                 .get("customType")
                 .and_then(Value::as_str)
                 .unwrap_or("custom");
+            let tag = if ctype == "cst-env-snapshot" {
+                "环境信息"
+            } else {
+                ctype
+            };
             let txt = shorten_line(&extract_message_text(entry), 120);
             TreeRowPresentation {
                 kind: TreeRowKind::Info,
                 role_prefix: None,
-                text: format!("[{ctype}] {txt}"),
+                text: format!("[{tag}] {txt}"),
             }
         }
         "session_info" => {

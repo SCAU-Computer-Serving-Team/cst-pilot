@@ -1,7 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { commitMessage, containsAssistant } from "./session-stream.ts";
+import { applyCodemodeProgress, commitMessage, containsAssistant } from "./session-stream.ts";
 import type { Message, SessionDetail } from "./web-state.ts";
+
+test("脚本进度仅更新复用工具 ID 的最新一轮", () => {
+	const call = { type: "toolCall" as const, name: "codemode", id: "reused", arguments: { code: "return 1;" } };
+	const previous: Message = {
+		role: "assistant",
+		timestamp: 2,
+		content: [{ ...call, execution: { startedAt: 3, endedAt: 4 } }],
+	};
+	const current: Message = { role: "assistant", timestamp: 5, content: [call] };
+	const initial = commitMessage(commitMessage(state(), previous), current);
+	const progress = applyCodemodeProgress(initial, call.id, 6, { calls: [] });
+	assert.equal(progress.entries[1].message, previous);
+	assert.deepEqual(progress.entries[2].message.content, [
+		{ ...call, execution: { startedAt: 6, partialDetails: { calls: [] } } },
+	]);
+	assert.equal(progress.messages[2], progress.entries[2].message);
+});
 
 const state = (): SessionDetail => ({
 	id: "a",

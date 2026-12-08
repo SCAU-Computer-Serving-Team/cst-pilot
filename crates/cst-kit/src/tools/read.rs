@@ -20,6 +20,8 @@ use crate::tools::path_guard::PathGuard;
 const JSON_META_RESERVE_BYTES: usize = 1024;
 const MAX_IMAGE_FILE_BYTES: usize = 20 * 1024 * 1024;
 const IMAGE_CHUNK_BYTES: usize = 64 * 1024;
+const NESTED_MAX_LINES: usize = 20_000;
+const NESTED_MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
 fn json_escaped_len(s: &str) -> usize {
     let mut len = 0usize;
@@ -283,7 +285,7 @@ fn normalized_display_path(abs_path: &Path) -> String {
 
 pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
     let default_cwd = default_root.to_string_lossy().into_owned();
-    ToolDefinition::new_typed_with_context::<ReadToolInput, _, _>(
+    let mut def = ToolDefinition::new_typed_with_context::<ReadToolInput, _, _>(
         "read",
         "read",
         format!(
@@ -311,6 +313,7 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                 let current_model = ctx.model();
                 let abs_path: PathBuf = resolve_to_cwd(&input.path, &effective_cwd);
                 let guard = guard.with_call_context(crate::kit::current_tool_execution_ids());
+                let nested_call = crate::codemode::is_nested_call();
 
                 tokio::task::spawn_blocking(move || -> Result<AgentToolResult, String> {
                     if cancel.is_cancelled() {
@@ -460,15 +463,25 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                             input.offset.unwrap_or(1)
                         ));
                     }
-                    let effective_limit = input.limit.unwrap_or(DEFAULT_MAX_LINES);
-                    let max_json_content_bytes = MAX_OUTPUT_BYTES
+                    let max_lines = if nested_call {
+                        NESTED_MAX_LINES
+                    } else {
+                        DEFAULT_MAX_LINES
+                    };
+                    let max_output_bytes = if nested_call {
+                        NESTED_MAX_OUTPUT_BYTES
+                    } else {
+                        MAX_OUTPUT_BYTES
+                    };
+                    let effective_limit = input.limit.unwrap_or(max_lines);
+                    let max_json_content_bytes = max_output_bytes
                         .saturating_sub(JSON_META_RESERVE_BYTES + json_escaped_len(&display));
 
                     let scanned = scan_text_bounded(
                         BufReader::with_capacity(16 * 1024, file),
                         start_line_0,
                         input.limit,
-                        DEFAULT_MAX_LINES,
+                        max_lines,
                         max_json_content_bytes,
                         &cancel,
                     )?;
@@ -557,7 +570,21 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                     }
                     obj.insert("content".into(), json!(content));
 
-                    diagnostic_result(Value::Object(obj))
+                    let value = Value::Object(obj);
+                    if nested_call {
+                        let text = serde_json::to_string(&value)
+                            .map_err(|_| "文件内容无法编码。".to_owned())?;
+                        Ok(AgentToolResult {
+                            content: vec![UserContentBlock::Text(TextContent::new(text))],
+                            details: value,
+                            structured_content: None,
+                            usage: None,
+                            is_error: false,
+                            terminate: None,
+                        })
+                    } else {
+                        diagnostic_result(value)
+                    }
                 })
                 .await
                 .map_err(|e| format!("文件读取任务异常中断: {e}"))?
@@ -569,7 +596,27 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
         "读取大文本文件时按返回中的 nextOffset 分段续读。".to_owned(),
     ])
     .with_exposure(ToolExposure::Direct)
-    .with_replay_policy(ToolReplayPolicy::Safe)
+    .with_replay_policy(ToolReplayPolicy::Safe);
+    def.output_schema = Some(json!({
+        "type": "object",
+        "required": ["path", "kind"],
+        "properties": {
+            "path": { "type": "string" },
+            "kind": { "type": "string", "enum": ["text", "image"] },
+            "content": { "type": "string" },
+            "offset": { "type": "integer" },
+            "limit": { "type": "integer" },
+            "outputLines": { "type": "integer" },
+            "totalLines": { "type": "integer" },
+            "truncated": { "type": "boolean" },
+            "nextOffset": { "type": "integer" },
+            "mimeType": { "type": "string" },
+            "bytes": { "type": "integer" },
+            "data": { "type": "string" },
+            "notice": { "type": "string" }
+        }
+    }));
+    def
 }
 
 #[cfg(test)]

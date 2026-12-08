@@ -466,6 +466,19 @@ impl SessionPool {
         Ok(settings)
     }
 
+    pub async fn refresh_tool_availability(&self) {
+        let slots = self.slots.lock().await;
+        for slot in slots.values() {
+            slot.session().refresh_tool_availability();
+        }
+    }
+
+    async fn insert_slot(&self, id: String, slot: Arc<SessionSlot>) {
+        let mut slots = self.slots.lock().await;
+        slot.session().refresh_tool_availability();
+        slots.insert(id, slot);
+    }
+
     async fn build_slot(
         &self,
         manager: SessionManager,
@@ -761,7 +774,7 @@ impl SessionPool {
         };
 
         let lease = self.lease(&slot);
-        self.slots.lock().await.insert(id.to_owned(), slot);
+        self.insert_slot(id.to_owned(), slot).await;
         Ok(lease)
     }
 
@@ -1087,7 +1100,7 @@ impl SessionPool {
         .await?;
 
         let lease = self.lease(&slot);
-        self.slots.lock().await.insert(new_id, slot);
+        self.insert_slot(new_id, slot).await;
         self.evict_excess_idle_slots().await;
         Ok(lease)
     }

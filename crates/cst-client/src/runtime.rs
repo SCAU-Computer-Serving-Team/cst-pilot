@@ -1755,6 +1755,23 @@ impl ClientHandle {
             .await
     }
 
+    pub async fn get_codemode_settings(
+        &self,
+    ) -> Result<crate::state::CodemodeSettingsDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.get_codemode_settings().await })
+            .await
+    }
+
+    pub async fn patch_codemode_settings(
+        &self,
+        enabled: bool,
+    ) -> Result<crate::state::CodemodeSettingsDto, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.patch_codemode_settings(enabled).await })
+            .await
+    }
+
     pub async fn test_web_search_provider(
         &self,
         provider: String,
@@ -2404,7 +2421,9 @@ async fn run_state_reducer_loop(
                                     .and_then(Value::as_str)
                                     == Some("assistant"))
                                 || matches!(ev_type, Some("turn_end" | "agent_end"));
-                            let needs_snapshot_reload = matches!(
+                            let needs_snapshot_reload = committed_message
+                                .and_then(|msg| msg.get("contentPending"))
+                                .and_then(Value::as_bool) == Some(true) || matches!(
                                 ev_type,
                                 Some("session_tree" | "compaction_end")
                             ) || (ev_type == Some("entry_appended")
@@ -3767,7 +3786,7 @@ fn handle_global_state_payload(
             Some("desktop") => dirty.desktop_settings = true,
             Some("tui") => dirty.tui_settings = true,
             Some("shared") => dirty.models = true,
-            Some("web-search") => bump_web_search_rev(),
+            Some("web-search") | Some("codemode") => bump_web_search_rev(),
             Some("web") => {}
             _ => {
                 dirty.desktop_settings = true;

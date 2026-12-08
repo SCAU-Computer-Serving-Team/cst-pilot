@@ -225,8 +225,11 @@ impl TelemetryBinding {
                 tool_call_id,
                 tool_name,
                 args,
-                ..
+                parent_tool_call_id,
             } => {
+                if parent_tool_call_id.is_some() {
+                    return;
+                }
                 if let Some(s) = self.submission() {
                     s.update(|c| {
                         c.tool_start(&tool_call_id, &tool_name, &args, self.service.now())
@@ -238,8 +241,12 @@ impl TelemetryBinding {
                 result,
                 is_error,
                 duration_ms,
+                parent_tool_call_id,
                 ..
             } => {
+                if parent_tool_call_id.is_some() {
+                    return;
+                }
                 if let Some(s) = self.submission() {
                     s.update(|c| {
                         c.tool_end(

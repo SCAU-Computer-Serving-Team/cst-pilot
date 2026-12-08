@@ -1,4 +1,5 @@
 pub mod bitlocker_card;
+pub mod codemode_card;
 pub mod normal_card;
 pub mod runbook_card;
 mod secret_input;
@@ -222,6 +223,55 @@ pub fn render_special_tool_component<V: 'static>(
             window,
             cx,
         ),
+        SpecialToolView::Codemode {
+            status,
+            title,
+            summary,
+            raw,
+            code,
+            line_count,
+            calls,
+            errors,
+            elapsed_ms,
+            streaming_code,
+            ..
+        } => {
+            let empty_nested = std::collections::BTreeSet::new();
+            codemode_card::render_codemode_card(
+                codemode_card::CodemodeCardProps {
+                    group_key: props.call_id,
+                    call_id: props.call_id,
+                    status: *status,
+                    title,
+                    summary,
+                    raw,
+                    code,
+                    line_count: *line_count,
+                    calls,
+                    errors,
+                    elapsed_ms: *elapsed_ms,
+                    streaming_code: *streaming_code,
+                    images: &[],
+                    script_index: 0,
+                    script_total: 1,
+                    source_expanded: props.details_expanded,
+                    expanded_nested: &empty_nested,
+                    running_light_allowed: props.running_light_allowed,
+                    slide_opacity: 1.0,
+                    slide_dx: px(0.0),
+                },
+                mono_family,
+                palette,
+                is_copied_fn,
+                on_toggle_details,
+                Rc::new(|_, _, _| {}),
+                Rc::new(|_, _, _| {}),
+                Rc::new(|_, _, _, _| {}),
+                on_mark_copied,
+                window,
+                cx,
+            )
+        }
     };
     motion::animate_card_enter(enter_key, card_el, animate_enter, window, cx)
 }

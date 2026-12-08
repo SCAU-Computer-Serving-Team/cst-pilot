@@ -1,7 +1,7 @@
 import type { ContentPart, Message } from "../data/web-state";
 
 export type SpecialToolCall = Extract<ContentPart, { type: "toolCall" }>;
-export type SpecialToolKind = "sys-overview" | "runbook" | "web-search" | "bitlocker";
+export type SpecialToolKind = "sys-overview" | "runbook" | "web-search" | "bitlocker" | "codemode";
 
 /** 特殊组件的唯一分类入口；过程分段、工具分组和计数共用。 */
 export function specialToolKind(call: SpecialToolCall): SpecialToolKind | undefined {
@@ -10,6 +10,7 @@ export function specialToolKind(call: SpecialToolCall): SpecialToolKind | undefi
 	if (call.name === "web_search") return "web-search";
 	if (call.name === "bitlocker" && (call.arguments.scope === "unlock" || call.arguments.scope === "decrypt"))
 		return "bitlocker";
+	if (call.name === "codemode") return "codemode";
 	return undefined;
 }
 

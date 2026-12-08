@@ -53,13 +53,16 @@ const commandLabels: Record<string, string> = {
 	"/fork": "派生当前会话",
 	"/tree": "打开分支树",
 	"/skill:bitlocker": "BitLocker 状态、解锁与解密",
+	"/skill:codemode": "只读脚本沙箱",
 	"/skill:disk": "磁盘容量、型号与健康",
 	"/skill:driver": "设备识别与驱动状态",
 	"/skill:eventlog": "崩溃、蓝屏与服务历史",
+	"/skill:files": "查找文件和检索正文",
 	"/skill:ls": "目录索引与文件列表",
 	"/skill:runbook": "手动修复命令清单",
 	"/skill:startup": "开机启动项",
 	"/skill:sys": "系统概览",
+	"/skill:web-search": "联网检索错误码与技术资料",
 };
 const knownCommands = Object.keys(commandLabels);
 

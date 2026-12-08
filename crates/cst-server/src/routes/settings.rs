@@ -252,6 +252,88 @@ pub async fn handle_settings_route(
         return Ok(Some(json_response(StatusCode::OK, &probed, method)));
     }
 
+    if pathname == "/api/settings/codemode" {
+        if *method == Method::GET || *method == Method::HEAD {
+            let path = state.host.kit().config_dir().join("settings.json");
+            let enabled =
+                pi_runtime::SettingsManager::read_codemode_enabled(&path).map_err(|_| {
+                    ApiError::new(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "settings_read_failed",
+                        "无法读取 settings.json，请检查文件权限与格式。",
+                    )
+                })?;
+            return Ok(Some(json_response(
+                StatusCode::OK,
+                &json!({ "enabled": enabled }),
+                method,
+            )));
+        }
+        if *method == Method::PATCH {
+            let body = read_json_body(raw_body, 64 * 1024)?;
+            let Some(obj) = body.as_object() else {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "请求的脚本沙箱配置无效",
+                ));
+            };
+            if obj.len() != 1 || !obj.contains_key("enabled") {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "脚本沙箱配置仅接受 enabled 开关字段",
+                ));
+            }
+            let Some(enabled) = obj.get("enabled").and_then(Value::as_bool) else {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "enabled 必须为布尔值",
+                ));
+            };
+            let result = state
+                .write_once_keyed(
+                    caller,
+                    method.as_str(),
+                    pathname,
+                    &body,
+                    headers,
+                    "settings-codemode",
+                    || async move {
+                        let settings = state.pool.settings_manager();
+                        if !settings.get_errors().is_empty() {
+                            return Err(ApiError::new(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "settings_write_failed",
+                                "settings.json 配置无法解析，原文件已保留，请修正后重试。",
+                            ));
+                        }
+                        settings
+                            .set_codemode_enabled(enabled, pi_runtime::SettingsScope::Global)
+                            .map_err(|msg| {
+                                ApiError::new(
+                                    StatusCode::INTERNAL_SERVER_ERROR,
+                                    "settings_write_failed",
+                                    msg,
+                                )
+                            })?;
+                        state.pool.refresh_tool_availability().await;
+                        state.pool.global_events.publish(
+                            "state",
+                            &json!({
+                                "type": "settings_changed",
+                                "scope": "codemode",
+                            }),
+                        );
+                        Ok(json!({ "enabled": enabled }))
+                    },
+                )
+                .await?;
+            return Ok(Some(json_response(StatusCode::OK, &result, method)));
+        }
+    }
+
     if pathname == "/api/ui-hints" && (*method == Method::GET || *method == Method::HEAD) {
         let hints = state.ui_hints.read().await;
         return Ok(Some(json_response(

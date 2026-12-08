@@ -5,6 +5,24 @@ import { type ToolState, toolState } from "./tool-state.ts";
 export { type SpecialToolCall, type SpecialToolKind, specialToolKind } from "./tool-kind.ts";
 export type SpecialStatus = ToolState | "cancelled" | "unknown";
 export type SpecialField = { label: string; value: string };
+export type CodemodeNestedCallView = {
+	id: string;
+	name: string;
+	argsPreview: string;
+	status: "running" | "ok" | "error" | "cancelled";
+	durationMs: number | null;
+	detail: string;
+	imageIndices: number[];
+};
+export type CodemodeImageView = {
+	mimeType: string;
+	data: string;
+};
+export function unclaimedCodemodeImages(images: CodemodeImageView[], calls: CodemodeNestedCallView[]) {
+	const claimed = new Set(calls.flatMap((call) => call.imageIndices));
+	return images.flatMap((img, idx) => (claimed.has(idx) ? [] : [{ idx, img }]));
+}
+
 export type SpecialVolume = {
 	id: string;
 	drive: string;
@@ -49,7 +67,22 @@ export type SpecialToolView =
 			};
 	  })
 	| (Base & { kind: "web-search"; queries: string[]; successful: number | null; unstructured: boolean })
-	| (Base & { kind: "bitlocker"; scope: "unlock" | "decrypt"; volumes: SpecialVolume[] });
+	| (Base & { kind: "bitlocker"; scope: "unlock" | "decrypt"; volumes: SpecialVolume[] })
+	| (Base & {
+			kind: "codemode";
+			code: string;
+			lineCount: number;
+			calls: CodemodeNestedCallView[];
+			outputTruncated: boolean;
+			imageCount: number;
+			images: CodemodeImageView[];
+			consoleLines: string[];
+			storeKeysWritten: string[];
+			errorKind: string;
+			errorSummary: string;
+			elapsedMs: number | null;
+			streamingCode: boolean;
+	  });
 
 const record = (v: unknown): Record<string, unknown> | undefined =>
 	v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
@@ -286,6 +319,114 @@ export function mapSpecialTool(call: SpecialToolCall, result?: Message, live = f
 					: partial
 						? [`${count - (successful ?? 0)} 项查询未完成`]
 						: [],
+		};
+	}
+	if (kind === "codemode") {
+		const code = string(call.arguments.code);
+		const partial = record(call.execution?.partialDetails);
+		const active = details ?? partial;
+		const firstCommentTitle = (() => {
+			for (const rawLine of code.split(/\r?\n/)) {
+				const trimmed = rawLine.trim();
+				if (!trimmed) continue;
+				if (!trimmed.startsWith("//")) return "";
+				const comment = trimmed.slice(2).trim();
+				if (comment.startsWith("@options")) continue;
+				return comment;
+			}
+			return "";
+		})();
+		const title = string(active?.title) || firstCommentTitle || "脚本沙箱";
+		const computedLines = code ? code.split(/\r?\n/).length : 0;
+		const lineCount = number(active?.lineCount) ?? computedLines;
+		const calls: CodemodeNestedCallView[] = objects(active?.calls).map((item, idx) => {
+			const rawStatus = string(item.status, "ok");
+			const status: CodemodeNestedCallView["status"] =
+				rawStatus === "running" || rawStatus === "error" || rawStatus === "cancelled" ? rawStatus : "ok";
+			const imageIndices = list(item.imageIndices).filter(
+				(n): n is number => typeof n === "number" && Number.isInteger(n) && n >= 0,
+			);
+			return {
+				id: string(item.id, `call-${idx + 1}`),
+				name: string(item.name, "tool"),
+				argsPreview: string(item.argsPreview),
+				status,
+				durationMs: number(item.durationMs),
+				detail: string(item.detail),
+				imageIndices,
+			};
+		});
+		const outputTruncated = active?.outputTruncated === true;
+		const images: CodemodeImageView[] =
+			result && Array.isArray(result.content)
+				? result.content.flatMap((part) =>
+						part.type === "image" &&
+						["image/png", "image/jpeg", "image/gif", "image/webp"].includes(part.mimeType) &&
+						part.data.trim()
+							? [{ mimeType: part.mimeType, data: part.data }]
+							: [],
+					)
+				: [];
+		const imageCount = number(active?.imageCount) ?? images.length;
+		const consoleLines = list(active?.consoleLines).filter((line): line is string => typeof line === "string");
+		const storeKeysWritten = list(active?.storeKeysWritten).filter((k): k is string => typeof k === "string");
+		const errorKind = string(active?.errorKind);
+		const errorSummary = string(active?.errorSummary);
+		const elapsedMs = number(active?.elapsedMs);
+		const hasStarted = call.execution?.startedAt !== undefined || partial !== undefined;
+		let status: SpecialStatus;
+		let summary: string;
+		let streamingCode = false;
+		if (!result) {
+			if (!live) {
+				status = "interrupted";
+				summary = "已中止";
+			} else if (hasStarted) {
+				status = "running";
+				summary = "正在执行沙箱";
+			} else {
+				status = "pending";
+				summary = "正在生成脚本";
+				streamingCode = true;
+			}
+		} else if (errorKind === "aborted") {
+			status = "interrupted";
+			summary = "已中止";
+		} else if (errorKind === "timeout") {
+			status = "error";
+			summary = "执行超时";
+		} else if (result.isError || Boolean(errorKind)) {
+			status = "error";
+			summary = "执行失败";
+		} else if (calls.some((c) => c.status === "error" || c.status === "cancelled") || outputTruncated) {
+			status = "degraded";
+			summary = calls.some((c) => c.status === "error" || c.status === "cancelled") ? "部分失败" : "输出已截断";
+		} else {
+			status = "success";
+			summary = "已完成";
+		}
+		const errors = [...commonErrors, ...(errorSummary ? [errorSummary] : [])].filter(
+			(msg, idx, arr) => msg && arr.indexOf(msg) === idx,
+		);
+		return {
+			...base,
+			kind,
+			status,
+			title,
+			summary,
+			code,
+			lineCount,
+			calls,
+			outputTruncated,
+			imageCount,
+			images,
+			consoleLines,
+			storeKeysWritten,
+			errorKind,
+			errorSummary,
+			elapsedMs,
+			streamingCode,
+			errors,
 		};
 	}
 	const source = record(details?.bitlocker),

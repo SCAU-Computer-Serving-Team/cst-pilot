@@ -2049,6 +2049,7 @@ async fn create_session_distinguishes_omitted_fields_from_explicit_null_and_stat
             "/fork",
             "/tree",
             "/skill:bitlocker",
+            "/skill:codemode",
             "/skill:disk",
             "/skill:driver",
             "/skill:eventlog",

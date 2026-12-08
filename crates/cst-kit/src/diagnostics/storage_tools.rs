@@ -64,6 +64,7 @@ pub fn definitions(root: &Path, source: Arc<dyn DiagnosticSource>) -> Vec<ToolDe
     );
     ls.prompt_snippet =
         Some("按大小浏览目录，仅统计直接子项，未知大小和未完整统计在结果中说明。".into());
+    ls.output_schema = Some(ls_output_schema());
     let disk_filter = filter;
     let mut disk = ToolDefinition::from_typed(
         "disk",
@@ -112,7 +113,104 @@ pub fn definitions(root: &Path, source: Arc<dyn DiagnosticSource>) -> Vec<ToolDe
         "查询磁盘空间、设备、SMART 或整卷/目录树占用；管理员权限下本地 NTFS 卷使用统一只读 $MFT 不可变快照加速根目录及大型目录，其余场景使用标准 Win32 并行目录遍历。"
             .into(),
     );
+    disk.output_schema = Some(disk_output_schema());
     vec![ls, disk]
+}
+
+fn ls_output_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "required": ["path", "totalChildren", "totalSize", "method", "entries"],
+        "properties": {
+            "path": { "type": "string" },
+            "totalChildren": { "type": "integer" },
+            "totalSize": { "type": "string" },
+            "method": { "type": "string" },
+            "entries": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["name", "type"],
+                    "properties": {
+                        "name": { "type": "string" },
+                        "type": { "type": "string" },
+                        "bytes": { "type": ["integer", "null"] },
+                        "size": { "type": ["string", "null"] },
+                        "pct": { "type": ["number", "null"] }
+                    }
+                }
+            },
+            "omitted": { "type": "object" },
+            "notice": { "type": "string" }
+        }
+    })
+}
+
+pub fn disk_output_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "space": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "drive": { "type": "string" },
+                        "totalGB": { "type": "number" },
+                        "freeGB": { "type": "number" },
+                        "usedPct": { "type": ["number", "null"] }
+                    }
+                }
+            },
+            "physicalDisks": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "FriendlyName": { "type": "string" },
+                        "SerialNumber": { "type": "string" },
+                        "MediaType": { "type": "string" },
+                        "BusType": { "type": "string" },
+                        "HealthStatus": { "type": "string" },
+                        "DeviceId": { "type": "string" },
+                        "sizeGB": { "type": ["number", "null"] },
+                        "drives": { "type": "array", "items": { "type": "string" } },
+                        "isSystemDisk": { "type": "boolean" }
+                    }
+                }
+            },
+            "volumes": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "drive": { "type": "string" },
+                        "label": { "type": "string" },
+                        "fs": { "type": "string" },
+                        "totalGB": { "type": ["number", "null"] },
+                        "freeGB": { "type": ["number", "null"] },
+                        "physicalDiskIds": { "type": "array", "items": { "type": "string" } },
+                        "isSystemVolume": { "type": "boolean" }
+                    }
+                }
+            },
+            "smart": { "type": ["array", "null"], "items": { "type": "object" } },
+            "usage": {
+                "type": "object",
+                "properties": {
+                    "method": { "type": "string" },
+                    "root": { "type": "string" },
+                    "totalGB": { "type": "number" },
+                    "topDirs": { "type": "array", "items": { "type": "object" } },
+                    "topFiles": { "type": "array", "items": { "type": "object" } },
+                    "extAgg": { "type": "array", "items": { "type": "object" } },
+                    "staleFiles": { "type": "array", "items": { "type": "object" } },
+                    "notice": { "type": "string" }
+                }
+            },
+            "notice": { "type": "string" }
+        }
+    })
 }
 
 enum MftAttempt {

@@ -44,6 +44,10 @@ type WebSearchSettingsData = {
 	};
 };
 
+type CodemodeSettingsData = {
+	enabled: boolean;
+};
+
 type ProbeResult = {
 	ok: boolean;
 	latencyMs: number;
@@ -97,6 +101,7 @@ function isOfficialDeepSeekUrl(raw: string): boolean {
 
 export default function ToolsSettings() {
 	const state = useSettingsResource<WebSearchSettingsData>("/api/settings/web-search");
+	const codemodeState = useSettingsResource<CodemodeSettingsData>("/api/settings/codemode");
 	const feedback = useSettingsFeedback();
 	const [subpage, setSubpage] = useState<WebSearchProviderId | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -213,6 +218,23 @@ export default function ToolsSettings() {
 			feedback();
 		} catch (cause) {
 			feedback(cause instanceof Error ? cause.message : "保存工具配置失败", "warning");
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	async function patchCodemode(enabled: boolean) {
+		if (busy) return;
+		setBusy(true);
+		try {
+			const saved = await apiJson<CodemodeSettingsData>("/api/settings/codemode", {
+				method: "PATCH",
+				body: { enabled },
+			});
+			cacheSetting("/api/settings/codemode", saved);
+			feedback();
+		} catch (cause) {
+			feedback(cause instanceof Error ? cause.message : "保存脚本沙箱设置失败", "warning");
 		} finally {
 			setBusy(false);
 		}
@@ -688,6 +710,35 @@ export default function ToolsSettings() {
 							</div>
 						);
 					})}
+				</div>
+			</section>
+
+			<section className="settings-section" aria-label="脚本沙箱">
+				<header>
+					<div className="settings-section-title-row">
+						<h3>脚本沙箱</h3>
+					</div>
+				</header>
+				<div className="settings-flat-list">
+					<div className="settings-flat-row">
+						<div className="settings-row-inline">
+							<span>启用只读脚本沙箱</span>
+							<span className="settings-section-count">codemode · QuickJS</span>
+						</div>
+						<SettingsSegment
+							label="启用只读脚本沙箱"
+							value={(codemodeState.data?.enabled ?? true) ? "on" : "off"}
+							items={ON_OFF_ITEMS}
+							busy={busy || codemodeState.loading}
+							disabled={!codemodeState.data}
+							onChange={(val) => void patchCodemode(val === "on")}
+						/>
+					</div>
+					{codemodeState.error && (
+						<p className="settings-load-error" role="alert">
+							{codemodeState.error}
+						</p>
+					)}
 				</div>
 			</section>
 		</div>

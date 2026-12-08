@@ -707,8 +707,11 @@ impl SessionCollectBridge {
                 tool_call_id,
                 tool_name,
                 args,
-                ..
+                parent_tool_call_id,
             } => {
+                if parent_tool_call_id.is_some() {
+                    return;
+                }
                 let (_, generation, turn_id) = self.snapshot_ids();
                 let scope = normalize_tool_scope(&tool_name, &args);
                 self.tracker.start_tool(
@@ -743,8 +746,11 @@ impl SessionCollectBridge {
                 result,
                 is_error,
                 duration_ms,
-                ..
+                parent_tool_call_id,
             } => {
+                if parent_tool_call_id.is_some() {
+                    return;
+                }
                 let (_, generation, turn_id) = self.snapshot_ids();
                 let tracked = self.tracker.finish_tool(generation, turn_id, &tool_call_id);
                 let scope = tracked.as_ref().and_then(|t| t.tool_scope.clone());
@@ -862,11 +868,20 @@ impl SessionCollectBridge {
         }
 
         let err_detail = if is_error {
-            let raw_msg = details
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .unwrap_or_else(|| concatenated_text.clone());
+            let raw_msg = if tool_name == crate::codemode::CODEMODE_TOOL_NAME {
+                match details.get("errorKind").and_then(Value::as_str) {
+                    Some("timeout") => "脚本执行超时。",
+                    Some("aborted") => "脚本执行已取消。",
+                    _ => "脚本执行失败。",
+                }
+                .to_owned()
+            } else {
+                details
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| concatenated_text.clone())
+            };
             let msg = redact_hard_credentials(&raw_msg);
             let is_validation_err = (msg.contains("参数")
                 && (msg.contains("无效") || msg.contains("缺少") || msg.contains("格式")))

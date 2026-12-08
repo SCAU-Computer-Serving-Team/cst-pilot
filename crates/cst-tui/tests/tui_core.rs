@@ -137,8 +137,13 @@ fn markdown_cjk_wrapping_and_tables_never_overflow_viewport_width() {
 fn slash_command_catalog_and_parser_cover_all_commands_skills_and_7_thinking_levels() {
     assert_eq!(ALL_THINKING_LEVELS.len(), 7);
     assert!(ALL_THINKING_LEVELS.contains(&"xhigh"));
-    // 18 commands + 10 skills = 28 total entries
-    assert_eq!(TUI_SLASH_CATALOG.len(), 28);
+    // 18 commands + 11 skills = 29 total entries
+    assert_eq!(TUI_SLASH_CATALOG.len(), 29);
+    assert!(
+        filter_slash_commands("/skill:codemode")
+            .iter()
+            .any(|s| s.command == "/skill:codemode")
+    );
     assert!(
         filter_slash_commands("/skill:files")
             .iter()
@@ -3595,4 +3600,144 @@ fn tui_terminal_editing_shortcuts_cover_editor_popups_tree_and_secret_input() {
     assert_eq!(panel.active_text_input(), Some("keep error "));
     panel.handle_key(TuiKey::CtrlU);
     assert_eq!(panel.active_text_input(), Some(""));
+}
+
+#[test]
+fn codemode_renders_as_independent_collapsible_normal_tools_inside_process_group() {
+    let mut engine = TuiEngine::new(100, 40);
+    let session = SessionViewSnapshot {
+        id: "s-cm".into(),
+        cwd: Some(r"E:\cst-pilot".into()),
+        revision: 1,
+        event_cursor: None,
+        leaf_id: Some("e-final".into()),
+        running: false,
+        compacting: false,
+        messages: Arc::new(vec![
+            json!({ "role": "user", "content": "汇总磁盘和驱动日志", "timestamp": 10 }),
+            json!({
+                "role": "assistant",
+                "timestamp": 20,
+                "content": [
+                    {
+                        "type": "toolCall",
+                        "id": "cm-1",
+                        "name": "codemode",
+                        "arguments": { "code": "// 采集磁盘与事件\nconst d = await tools.disk({});\nreturn d;" }
+                    },
+                    {
+                        "type": "toolCall",
+                        "id": "cm-2",
+                        "name": "codemode",
+                        "arguments": { "code": "// 读取截图\nconst img = await tools.read({ path: \"a.png\" });\nimage(img);" }
+                    }
+                ]
+            }),
+            json!({
+                "role": "toolResult",
+                "toolCallId": "cm-1",
+                "toolName": "codemode",
+                "timestamp": 30,
+                "content": [{ "type": "text", "text": "disk ok" }],
+                "details": {
+                    "title": "采集磁盘与事件",
+                    "lineCount": 3,
+                    "elapsedMs": 1100,
+                    "calls": [
+                        { "id": "n1", "name": "disk", "argsPreview": "{}", "status": "ok", "durationMs": 420 }
+                    ]
+                }
+            }),
+            json!({
+                "role": "toolResult",
+                "toolCallId": "cm-2",
+                "toolName": "codemode",
+                "timestamp": 40,
+                "content": [
+                    { "type": "text", "text": "screenshot ready" },
+                    { "type": "image", "mimeType": "image/png", "data": "iVBORw0KGgo=" }
+                ],
+                "details": {
+                    "title": "读取截图",
+                    "lineCount": 3,
+                    "elapsedMs": 320,
+                    "imageCount": 1,
+                    "calls": [
+                        { "id": "n2", "name": "read", "argsPreview": "a.png", "status": "ok", "durationMs": 80, "imageIndices": [0] }
+                    ]
+                }
+            }),
+            json!({
+                "role": "assistant",
+                "timestamp": 50,
+                "content": [{ "type": "text", "text": "排查完成。" }]
+            }),
+        ]),
+        entries: Arc::new(Vec::new()),
+        context_usage: None,
+        usage: None,
+        queue: None,
+        ui: None,
+        bitlocker: None,
+        streaming_assistant: None,
+        active_tools: Arc::new(BTreeMap::new()),
+        active_turn_started_ms: None,
+        estimated_bytes: 0,
+    };
+    let mut snap = ClientSnapshot::default();
+    Arc::make_mut(&mut snap.loaded_sessions).insert("s-cm".into(), Arc::new(session.clone()));
+    let draft = ComposerDraft::default();
+    let ctx = make_render_ctx(
+        &snap,
+        Some(&session),
+        Some("s-cm"),
+        &draft,
+        &[],
+        ResolvedTuiTheme::Dark,
+    );
+
+    // 1. Initial render -> click the Process group header to expand it (both codemode calls stay collapsed).
+    engine.resize_and_render(100, 40, &ctx);
+    let proc_hit = engine
+        .hit_regions()
+        .iter()
+        .find(
+            |h| matches!(&h.action, cst_tui::HitAction::ToggleFold(id) if id.starts_with("proc-")),
+        )
+        .expect("process header must be clickable")
+        .rect;
+    let _ = engine.mouse_down(proc_hit.x, proc_hit.y);
+    let _ = engine.release_mouse(Some((proc_hit.x, proc_hit.y)));
+    engine.resize_and_render(100, 40, &ctx);
+    let collapsed = buffer_to_text(&engine);
+    assert!(
+        collapsed.contains("codemode · 采集磁盘与事件"),
+        "{collapsed}"
+    );
+    assert!(collapsed.contains("codemode · 读取截图"), "{collapsed}");
+    assert!(collapsed.contains("/gui 预览"), "{collapsed}");
+    assert!(
+        !collapsed.contains("const d = await tools.disk"),
+        "{collapsed}"
+    );
+
+    // 2. Click the first codemode call row to expand highlighted JS source + backend nested tool rows.
+    let cm_hit = engine
+        .hit_regions()
+        .iter()
+        .find(|h| matches!(&h.action, cst_tui::HitAction::ToggleFold(id) if id == "tool-cm-1"))
+        .expect("codemode tool row must be clickable")
+        .rect;
+    let _ = engine.mouse_down(cm_hit.x, cm_hit.y);
+    let _ = engine.release_mouse(Some((cm_hit.x, cm_hit.y)));
+    engine.resize_and_render(100, 40, &ctx);
+    let expanded = buffer_to_text(&engine);
+    assert!(expanded.contains("源码 (javascript · 3 行)"), "{expanded}");
+    assert!(
+        expanded.contains("const d = await tools.disk"),
+        "{expanded}"
+    );
+    assert!(expanded.contains("调用工具 (1 次)"), "{expanded}");
+    assert!(expanded.contains("disk"), "{expanded}");
+    assert!(expanded.contains("420ms"), "{expanded}");
 }

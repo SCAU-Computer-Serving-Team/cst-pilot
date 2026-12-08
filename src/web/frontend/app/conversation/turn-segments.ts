@@ -1,9 +1,56 @@
-import { isStandaloneTool } from "../cards/tool-kind.ts";
+import { isStandaloneTool, specialToolKind } from "../cards/tool-kind.ts";
 import type { ContentPart, Message } from "../data/web-state";
 import type { TurnPart } from "./conversation-parts";
 export type TurnSegment = { kind: "process" | "visible"; parts: TurnPart[]; key: string };
 
 type ToolCall = Extract<ContentPart, { type: "toolCall" }>;
+
+export type VisibleRenderItem =
+	| { kind: "part"; key: string; item: TurnPart; partIndex: number }
+	| { kind: "codemode-group"; key: string; items: (TurnPart & { part: { kind: "special"; call: ToolCall } })[] };
+
+function isCodemodeTurnPart(
+	item: TurnPart | undefined,
+): item is TurnPart & { part: { kind: "special"; call: ToolCall } } {
+	return Boolean(item && item.part.kind === "special" && specialToolKind(item.part.call) === "codemode");
+}
+
+function isThinkingOnlySegment(segment: TurnSegment | undefined): boolean {
+	return Boolean(
+		segment &&
+			segment.kind === "process" &&
+			segment.parts.length > 0 &&
+			segment.parts.every(({ part }) => part.kind === "thinking"),
+	);
+}
+
+/** 将同一 visible 段内相邻的 codemode 合并为单张可翻页大卡，其余元素保持原位。 */
+export function groupVisibleParts(parts: TurnPart[]): VisibleRenderItem[] {
+	const out: VisibleRenderItem[] = [];
+	for (let partIndex = 0; partIndex < parts.length; partIndex++) {
+		const item = parts[partIndex]!;
+		if (isCodemodeTurnPart(item)) {
+			const prev = out.at(-1);
+			if (prev?.kind === "codemode-group") {
+				prev.items.push(item);
+			} else {
+				out.push({
+					kind: "codemode-group",
+					key: `codemode-group-${item.entry.message.timestamp}-${item.part.call.id}`,
+					items: [item],
+				});
+			}
+			continue;
+		}
+		out.push({
+			kind: "part",
+			key: `${item.entry.id ?? item.entry.message.timestamp}-${partIndex}`,
+			item,
+			partIndex,
+		});
+	}
+	return out;
+}
 
 export type RenderedProcessItem =
 	| { kind: "thinking"; key: string; part: Extract<ContentPart, { type: "thinking" }>; final: boolean }
@@ -98,5 +145,35 @@ export function turnSegments(process: TurnPart[]): TurnSegment[] {
 	if (!segments.length || segments[0]?.kind !== "process")
 		segments.unshift({ kind: "process", parts: [], key: "process-start" });
 	segments[0]!.key = "process-start";
-	return segments;
+
+	// 若同轮多条 codemode 之间仅隔纯思考段，将思考归入前序 process 段以保持多脚本同卡合并，不丢弃思考文本。
+	const merged: TurnSegment[] = [];
+	for (let i = 0; i < segments.length; i++) {
+		const current = segments[i]!;
+		const prev = merged.at(-1);
+		const next = segments[i + 1];
+		if (
+			isThinkingOnlySegment(current) &&
+			prev?.kind === "visible" &&
+			isCodemodeTurnPart(prev.parts.at(-1)) &&
+			next?.kind === "visible" &&
+			isCodemodeTurnPart(next.parts[0])
+		) {
+			let targetProcess: TurnSegment | undefined;
+			for (let j = merged.length - 1; j >= 0; j--) {
+				if (merged[j]?.kind === "process") {
+					targetProcess = merged[j];
+					break;
+				}
+			}
+			if (targetProcess) {
+				targetProcess.parts.push(...current.parts);
+				prev.parts.push(...next.parts);
+				i += 1;
+				continue;
+			}
+		}
+		merged.push(current);
+	}
+	return merged;
 }

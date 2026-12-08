@@ -23,9 +23,9 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 #[test]
-fn all_38_builtin_providers_load_and_reject_contradictory_model_types() {
+fn builtin_providers_load_and_reject_contradictory_model_types() {
     let providers = builtin_providers();
-    assert_eq!(providers.len(), 38);
+    assert_eq!(providers.len(), 39);
 
     let models = builtin_models(None);
     let all = models.get_all_models(None);
@@ -80,7 +80,7 @@ fn all_38_builtin_providers_load_and_reject_contradictory_model_types() {
         .expect("typesafe/jev-latest classifier must exist");
     assert_eq!(jev.api, known_classifier_api::TYPESAFE_SYSTEM_ONE);
 
-    // 验证全部 38 份内置目录中保留的每个分类器均使用已注册实现的分类器协议
+    // 验证内置分类器均使用已注册的协议。
     for p in &providers {
         let clf_map = p.to_create_options().classifiers.unwrap_or_default();
         for clf in p.get_classifiers() {
@@ -101,7 +101,15 @@ fn all_38_builtin_providers_load_and_reject_contradictory_model_types() {
         }
     }
 
-    // 1.6.0 alignment checks:
+    let vertex = models
+        .get_model("google-vertex", "gemini-2.5-flash")
+        .unwrap();
+    assert_eq!(vertex.api, known_api::GOOGLE_VERTEX);
+    assert_eq!(
+        pi_ai::get_api_key_env_vars("google-vertex"),
+        &["GOOGLE_CLOUD_API_KEY"]
+    );
+
     // - openai-codex is OAuth-only (`api_key: None`)
     let codex = models.get_provider("openai-codex").unwrap();
     assert!(codex.auth().api_key.is_none());

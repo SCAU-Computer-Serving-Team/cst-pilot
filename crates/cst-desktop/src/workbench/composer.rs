@@ -158,6 +158,13 @@ pub const SLASH_CATALOG: &[SlashEntrySpec] = &[
         nav_target: None,
     },
     SlashEntrySpec {
+        command: "/skill:codemode",
+        short_label: "codemode",
+        description: "在只读脚本沙箱内并发排查与汇总结果",
+        is_skill_or_token: true,
+        nav_target: None,
+    },
+    SlashEntrySpec {
         command: "/compact",
         short_label: "compact",
         description: "压缩当前会话上下文历史",
