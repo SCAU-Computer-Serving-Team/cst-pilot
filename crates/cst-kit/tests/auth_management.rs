@@ -804,3 +804,154 @@ async fn dropping_kit_wrapper_cancels_background_catalog_request() {
     .unwrap();
     created.shutdown().await.unwrap();
 }
+
+async fn spawn_vertex_probe_mock(
+    allowed_model: Option<&'static str>,
+    force_status: Option<u16>,
+) -> (String, Arc<Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let paths_task = paths.clone();
+    let handle = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let paths = paths_task.clone();
+            let mut reader = BufReader::new(stream);
+            let mut request_line = String::new();
+            if reader.read_line(&mut request_line).await.unwrap_or(0) == 0 {
+                continue;
+            }
+            let path = request_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .to_owned();
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).await.unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            if content_len > 0 {
+                let mut body = vec![0u8; content_len];
+                let _ = reader.read_exact(&mut body).await;
+            }
+            paths.lock().unwrap().push(path.clone());
+            let status = if let Some(code) = force_status {
+                code
+            } else if allowed_model
+                .is_some_and(|m| path.ends_with(&format!("/models/{m}:countTokens")))
+            {
+                200
+            } else {
+                404
+            };
+            let reason = match status {
+                200 => "OK",
+                401 => "Unauthorized",
+                _ => "Not Found",
+            };
+            let body = if status == 200 {
+                r#"{"totalTokens":1}"#
+            } else {
+                r#"{"error":{"code":404}}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let mut stream = reader.into_inner();
+            let _ = stream.write_all(resp.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    (base_url, paths, handle)
+}
+
+#[tokio::test]
+async fn vertex_probe_prefers_enabled_models_from_settings_and_falls_back_on_404() {
+    let f = Fixture::new();
+    f.resources();
+    f.write(
+        "settings.json",
+        json!({
+            "enabledModels": ["google-vertex/gemini-4-hydrogen", "google-vertex/gemini-4-neon"]
+        }),
+    );
+    let a = auth(&f, Arc::new(MockHttp::default()), Arc::default()).await;
+
+    let (base_url, paths, server) = spawn_vertex_probe_mock(Some("gemini-4-hydrogen"), None).await;
+    let res = a
+        .probe_api_key_connection(
+            cst_kit::auth::ProviderProbeInput {
+                provider_id: Some("google-vertex".to_owned()),
+                api: Some("google-vertex".to_owned()),
+                base_url: Some(base_url),
+                key: Some(zeroize::Zeroizing::new("AQ.test-vertex-key".to_owned())),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    server.abort();
+    assert_eq!(res["ok"], true, "probe failed: {res}");
+    assert_eq!(
+        paths.lock().unwrap().as_slice(),
+        &["/v1/publishers/google/models/gemini-4-hydrogen:countTokens"]
+    );
+
+    // Without enabled models, 404 on newer models falls back across catalog versions until one succeeds.
+    f.write("settings.json", json!({ "enabledModels": [] }));
+    let (fallback_url, fallback_paths, fallback_server) =
+        spawn_vertex_probe_mock(Some("gemini-2.5-flash"), None).await;
+    let fallback_res = a
+        .probe_api_key_connection(
+            cst_kit::auth::ProviderProbeInput {
+                provider_id: Some("google-vertex".to_owned()),
+                api: Some("google-vertex".to_owned()),
+                base_url: Some(fallback_url),
+                key: Some(zeroize::Zeroizing::new("AQ.test-vertex-key".to_owned())),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    fallback_server.abort();
+    assert_eq!(fallback_res["ok"], true, "fallback failed: {fallback_res}");
+    let seen = fallback_paths.lock().unwrap().clone();
+    assert!(
+        seen.len() >= 2,
+        "expected 404 fallback attempts, got {seen:?}"
+    );
+    assert_eq!(
+        seen.last().map(String::as_str),
+        Some("/v1/publishers/google/models/gemini-2.5-flash:countTokens")
+    );
+
+    // Auth errors (401/403) must fail immediately on the first attempt without trying other models.
+    let (unauth_url, unauth_paths, unauth_server) = spawn_vertex_probe_mock(None, Some(401)).await;
+    let unauth_res = a
+        .probe_api_key_connection(
+            cst_kit::auth::ProviderProbeInput {
+                provider_id: Some("google-vertex".to_owned()),
+                api: Some("google-vertex".to_owned()),
+                base_url: Some(unauth_url),
+                key: Some(zeroize::Zeroizing::new("AQ.bad-vertex-key".to_owned())),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+        )
+        .await;
+    unauth_server.abort();
+    assert_eq!(unauth_res["ok"], false);
+    assert_eq!(unauth_paths.lock().unwrap().len(), 1);
+}

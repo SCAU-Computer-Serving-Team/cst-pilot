@@ -354,26 +354,31 @@ impl AuthRuntime {
             .filter(|s| !s.is_empty());
 
         let provider_meta = pid.and_then(|id| self.runtime.models().get_provider(id));
-        let probe_model = provider_meta.as_ref().and_then(|p| {
-            let models = p.get_models();
-            models
-                .iter()
-                .find(|m| {
+        let provider_models = provider_meta
+            .as_ref()
+            .map(|p| p.get_models())
+            .unwrap_or_default();
+        let probe_model = provider_models
+            .iter()
+            .find(|m| {
+                !m.base_url.trim().is_empty()
+                    && matches!(m.api.as_str(), "openai-completions" | "openai-responses")
+            })
+            .or_else(|| {
+                provider_models.iter().find(|m| {
                     !m.base_url.trim().is_empty()
-                        && matches!(m.api.as_str(), "openai-completions" | "openai-responses")
+                        && matches!(
+                            m.api.as_str(),
+                            "anthropic-messages" | "google-generative-ai" | "google-vertex"
+                        )
                 })
-                .or_else(|| {
-                    models.iter().find(|m| {
-                        !m.base_url.trim().is_empty()
-                            && matches!(
-                                m.api.as_str(),
-                                "anthropic-messages" | "google-generative-ai" | "google-vertex"
-                            )
-                    })
-                })
-                .or_else(|| models.iter().find(|m| !m.base_url.trim().is_empty()))
-                .cloned()
-        });
+            })
+            .or_else(|| {
+                provider_models
+                    .iter()
+                    .find(|m| !m.base_url.trim().is_empty())
+            })
+            .cloned();
         let inferred_api = input
             .api
             .as_deref()
@@ -491,18 +496,63 @@ impl AuthRuntime {
             let Some(base) = candidate_base.or(effective_saved_base) else {
                 return fail("缺少 Vertex AI 服务地址。".into());
             };
-            let model_id = probe_model
-                .as_ref()
-                .map_or("gemini-2.5-flash", |model| model.id.as_str());
-            let url = match build_vertex_count_tokens_url(
-                &base,
-                model_id,
-                target
-                    .as_ref()
-                    .map(|(project, location)| (project.as_str(), location.as_str())),
-            ) {
-                Ok(url) => url,
-                Err(msg) => return fail(msg),
+            let preferred_models = if !input.preferred_models.is_empty() {
+                input.preferred_models
+            } else if let Some(id) = pid {
+                let settings = self.files.read("settings.json").ok().flatten();
+                preferred_probe_models_from_settings(settings.as_ref(), id, &provider_models)
+            } else {
+                Vec::new()
+            };
+            let builtin_vertex_models = if provider_models.is_empty() {
+                self.runtime
+                    .models()
+                    .get_provider("google-vertex")
+                    .map(|p| p.get_models())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let candidate_models = select_vertex_probe_models(
+                &preferred_models,
+                &provider_models,
+                &builtin_vertex_models,
+            );
+            if candidate_models.is_empty() {
+                return fail("缺少可用于测试连接的 Vertex 模型，请先配置模型后再测试。".into());
+            }
+            let mut probe_urls = Vec::with_capacity(candidate_models.len());
+            for model_id in &candidate_models {
+                match build_vertex_count_tokens_url(
+                    &base,
+                    model_id,
+                    target
+                        .as_ref()
+                        .map(|(project, location)| (project.as_str(), location.as_str())),
+                ) {
+                    Ok(url) => probe_urls.push(url),
+                    Err(msg) => return fail(msg),
+                }
+            }
+            enum VertexProbeAuth {
+                ApiKey(zeroize::Zeroizing<String>),
+                Adc {
+                    token: zeroize::Zeroizing<String>,
+                    quota_project: String,
+                },
+            }
+            let probe_auth = if let Some(key) = api_key {
+                VertexProbeAuth::ApiKey(zeroize::Zeroizing::new(key.to_owned()))
+            } else if let Some((project, _)) = target {
+                match resolve_adc_access_token(cf_env.as_ref(), Some(&cancel)).await {
+                    Ok((token, quota_project)) => VertexProbeAuth::Adc {
+                        token: zeroize::Zeroizing::new(token),
+                        quota_project: quota_project.unwrap_or(project),
+                    },
+                    Err(msg) => return fail(msg),
+                }
+            } else {
+                return fail("缺少 Vertex AI 凭据。".into());
             };
             let client = match reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -512,39 +562,56 @@ impl AuthRuntime {
                 Ok(client) => client,
                 Err(_) => return fail("网络探测客户端初始化失败。".into()),
             };
-            let req = client.post(url).json(&json!({
+            let payload = json!({
                 "contents": [{ "role": "user", "parts": [{ "text": "ping" }] }]
-            }));
-            let req = if let Some(key) = api_key {
-                req.header("x-goog-api-key", key)
-            } else if let Some((project, _)) = target {
-                match resolve_adc_access_token(cf_env.as_ref(), Some(&cancel)).await {
-                    Ok((token, quota_project)) => req
-                        .bearer_auth(token)
-                        .header("x-goog-user-project", quota_project.unwrap_or(project)),
-                    Err(msg) => return fail(msg),
+            });
+            let deadline = Instant::now() + Duration::from_secs(VERTEX_PROBE_TOTAL_TIMEOUT_SECS);
+            for (idx, url) in probe_urls.into_iter().enumerate() {
+                if idx > 0 && Instant::now() >= deadline {
+                    return fail("连接超时，请检查网络或代理设置。".into());
                 }
-            } else {
-                return fail("缺少 Vertex AI 凭据。".into());
-            };
-            let resp = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return fail("连接测试已取消。".into()),
-                r = req.send() => r,
-            };
-            return match resp {
-                Ok(r) if r.status().is_success() => ok_res("连接成功。"),
-                Ok(r) if r.status().as_u16() == 401 || r.status().as_u16() == 403 => fail(format!(
-                    "Google Vertex 凭据无效或无权限（HTTP {}）。",
-                    r.status().as_u16()
-                )),
-                Ok(r) => fail(format!(
-                    "Vertex 服务响应异常（HTTP {}）。",
-                    r.status().as_u16()
-                )),
-                Err(err) if err.is_timeout() => fail("连接超时，请检查网络或代理设置。".into()),
-                Err(_) => fail("无法连接到 Google Vertex AI，请检查网络或代理设置。".into()),
-            };
+                let req = client.post(url).json(&payload);
+                let req = match &probe_auth {
+                    VertexProbeAuth::ApiKey(key) => req.header("x-goog-api-key", key.as_str()),
+                    VertexProbeAuth::Adc {
+                        token,
+                        quota_project,
+                    } => req
+                        .bearer_auth(token.as_str())
+                        .header("x-goog-user-project", quota_project.as_str()),
+                };
+                let resp = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return fail("连接测试已取消。".into()),
+                    r = req.send() => r,
+                };
+                match resp {
+                    Ok(r) if r.status().is_success() => return ok_res("连接成功。"),
+                    Ok(r) if r.status().as_u16() == 401 || r.status().as_u16() == 403 => {
+                        return fail(format!(
+                            "Google Vertex 凭据无效或无权限（HTTP {}）。",
+                            r.status().as_u16()
+                        ));
+                    }
+                    Ok(r) if r.status().as_u16() == 404 => continue,
+                    Ok(r) => {
+                        return fail(format!(
+                            "Vertex 服务响应异常（HTTP {}）。",
+                            r.status().as_u16()
+                        ));
+                    }
+                    Err(err) if err.is_timeout() => {
+                        return fail("连接超时，请检查网络或代理设置。".into());
+                    }
+                    Err(_) => {
+                        return fail("无法连接到 Google Vertex AI，请检查网络或代理设置。".into());
+                    }
+                }
+            }
+            return fail(
+                "未找到当前项目/区域可用的 Vertex 模型（HTTP 404），请检查区域、项目权限或已启用模型。"
+                    .into(),
+            );
         }
 
         let Some(api_key) = resolved_key else {
@@ -710,6 +777,129 @@ pub(crate) fn stored_vertex_adc_path(root: &std::path::Path) -> Option<std::path
         .next()
 }
 
+const MAX_VERTEX_PROBE_CANDIDATES: usize = 6;
+const VERTEX_PROBE_TOTAL_TIMEOUT_SECS: u64 = 20;
+
+fn preferred_probe_models_from_settings(
+    settings: Option<&serde_json::Value>,
+    pid: &str,
+    provider_models: &[pi_ai::Model],
+) -> Vec<String> {
+    let Some(obj) = settings.and_then(serde_json::Value::as_object) else {
+        return Vec::new();
+    };
+    let mut preferred = Vec::new();
+    let mut push_unique = |id: &str| {
+        let trimmed = id.trim();
+        if !trimmed.is_empty() && !preferred.iter().any(|existing| existing == trimmed) {
+            preferred.push(trimmed.to_owned());
+        }
+    };
+
+    if obj
+        .get("defaultProvider")
+        .and_then(serde_json::Value::as_str)
+        == Some(pid)
+        && let Some(default_model) = obj.get("defaultModel").and_then(serde_json::Value::as_str)
+    {
+        push_unique(default_model);
+    }
+
+    if let Some(entries) = obj
+        .get("enabledModels")
+        .and_then(serde_json::Value::as_array)
+    {
+        let patterns: Vec<String> = entries
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if !patterns.is_empty() && !provider_models.is_empty() {
+            let scope = pi_runtime::resolve_model_scope_from_models(&patterns, provider_models);
+            for scoped in scope.scoped_models {
+                push_unique(&scoped.model.id);
+            }
+        }
+        let prefix = format!("{pid}/");
+        for pattern in &patterns {
+            if let Some(rest) = pattern.strip_prefix(&prefix) {
+                let model_id = match rest.rsplit_once(':') {
+                    Some((id, suffix))
+                        if pi_runtime::parse_model_thinking_level_cli(suffix).is_some() =>
+                    {
+                        id
+                    }
+                    _ => rest,
+                };
+                if !model_id.contains('*') && !model_id.contains('?') {
+                    push_unique(model_id);
+                }
+            }
+        }
+    }
+
+    preferred
+}
+
+fn select_vertex_probe_models(
+    preferred: &[String],
+    provider_models: &[pi_ai::Model],
+    builtin_vertex_models: &[pi_ai::Model],
+) -> Vec<String> {
+    let mut candidates = Vec::new();
+    let mut push_candidate = |id: &str| {
+        let trimmed = id.trim();
+        if candidates.len() < MAX_VERTEX_PROBE_CANDIDATES
+            && !trimmed.is_empty()
+            && !candidates.iter().any(|existing| existing == trimmed)
+        {
+            candidates.push(trimmed.to_owned());
+        }
+    };
+
+    for id in preferred {
+        push_candidate(id);
+    }
+
+    let vertex_only: Vec<&str> = provider_models
+        .iter()
+        .filter(|m| m.api == "google-vertex")
+        .map(|m| m.id.as_str())
+        .collect();
+    let pool: Vec<&str> = if !vertex_only.is_empty() {
+        vertex_only
+    } else if !provider_models.is_empty() {
+        provider_models.iter().map(|m| m.id.as_str()).collect()
+    } else {
+        builtin_vertex_models
+            .iter()
+            .filter(|m| m.api == "google-vertex")
+            .map(|m| m.id.as_str())
+            .collect()
+    };
+
+    let (primary, secondary): (Vec<&str>, Vec<&str>) = pool
+        .into_iter()
+        .partition(|id| !id.to_ascii_lowercase().contains("robotics"));
+
+    if !primary.is_empty() {
+        let last = primary.len() - 1;
+        for idx in [last, last * 3 / 4, last / 2, last / 4, 0] {
+            push_candidate(primary[idx]);
+        }
+        for id in primary.iter().rev() {
+            push_candidate(id);
+        }
+    }
+    for id in secondary.iter().rev() {
+        push_candidate(id);
+    }
+
+    candidates
+}
+
 #[derive(Clone, Default)]
 pub struct ProviderProbeInput {
     pub provider_id: Option<String>,
@@ -718,6 +908,7 @@ pub struct ProviderProbeInput {
     pub key: Option<zeroize::Zeroizing<String>>,
     pub account_id: Option<String>,
     pub gateway_id: Option<String>,
+    pub preferred_models: Vec<String>,
 }
 
 /// Returns a safe, masked preview of an API key (never exposing the full secret).
@@ -749,7 +940,10 @@ pub fn mask_api_key(raw: &str) -> Option<String> {
 
 #[cfg(test)]
 mod mask_tests {
-    use super::mask_api_key;
+    use super::{
+        MAX_VERTEX_PROBE_CANDIDATES, mask_api_key, preferred_probe_models_from_settings,
+        select_vertex_probe_models,
+    };
 
     #[test]
     fn mask_api_key_keeps_known_prefix_and_tail_only() {
@@ -766,5 +960,38 @@ mod mask_tests {
         assert_eq!(mask_api_key("!get-secret"), None);
         assert_eq!(mask_api_key("$MY_API_KEY"), None);
         assert_eq!(mask_api_key("   "), None);
+    }
+
+    #[test]
+    fn vertex_probe_candidates_prioritize_enabled_models_and_span_catalog() {
+        let builtin_models = pi_ai::builtin_providers()
+            .into_iter()
+            .find(|p| p.id() == "google-vertex")
+            .unwrap()
+            .get_models();
+        let settings = serde_json::json!({
+            "defaultProvider": "cstoa",
+            "defaultModel": "deepseek-flash",
+            "enabledModels": [
+                "cstoa/deepseek-flash",
+                "google-vertex/gemini-4-hydrogen:high",
+                "google-vertex/gemini-4-neon"
+            ]
+        });
+        let preferred =
+            preferred_probe_models_from_settings(Some(&settings), "google-vertex", &builtin_models);
+        assert_eq!(preferred, vec!["gemini-4-hydrogen", "gemini-4-neon"]);
+
+        let with_enabled = select_vertex_probe_models(&preferred, &builtin_models, &[]);
+        assert_eq!(with_enabled.len(), MAX_VERTEX_PROBE_CANDIDATES);
+        assert_eq!(with_enabled[0], "gemini-4-hydrogen");
+        assert_eq!(with_enabled[1], "gemini-4-neon");
+        assert!(with_enabled.iter().any(|id| id == "gemini-2.5-flash"));
+
+        let without_enabled = select_vertex_probe_models(&[], &builtin_models, &[]);
+        assert_eq!(without_enabled.len(), MAX_VERTEX_PROBE_CANDIDATES);
+        assert_eq!(without_enabled[0], "gemini-4-neon");
+        assert!(without_enabled.iter().any(|id| id == "gemini-3.5-flash"));
+        assert!(without_enabled.iter().any(|id| id == "gemini-2.5-flash"));
     }
 }
