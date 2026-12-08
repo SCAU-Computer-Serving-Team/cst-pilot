@@ -768,8 +768,10 @@ async fn bitlocker_verification_projection_and_export_http_routes() {
         .unwrap();
 
     // Each restart updates unresolved calls with the latest verification.
-    let fresh_decorators =
-        cst_server::session::decorators::MessageDecorators::attach(slot.session().clone());
+    let fresh_decorators = cst_server::session::decorators::MessageDecorators::attach(
+        slot.session().clone(),
+        server.state.host.kit().layout().root().to_path_buf(),
+    );
     assert!(
         fresh_decorators
             .verified_bitlocker_result(200, "bl-call-1")

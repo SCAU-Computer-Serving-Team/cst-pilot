@@ -25,7 +25,13 @@ export function ExportDocument({ snapshot, preview = false }: { snapshot: Export
 						<div className="turn export-message" key={key}>
 							{turn.user && <UserMessage message={turn.user.message} format={format} />}
 							{turn.assistants.length > 0 && (
-								<AssistantContent turn={turn} resultsByTurn={results} requests={[]} format={format} />
+								<AssistantContent
+									turn={turn}
+									resultsByTurn={results}
+									requests={[]}
+									runbookExecutions={snapshot.runbookExecutions}
+									format={format}
+								/>
 							)}
 						</div>
 					);

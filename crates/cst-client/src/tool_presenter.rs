@@ -346,6 +346,17 @@ pub struct RunbookDeliveryView {
     pub count: Option<i64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RunbookStepPolicyView {
+    #[serde(default)]
+    pub executable: bool,
+    #[serde(default)]
+    pub requires_confirm: bool,
+    #[serde(default)]
+    pub blocked_reason: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpecialVolumeView {
@@ -406,6 +417,14 @@ pub enum SpecialToolView {
         version: Option<i64>,
         planned: bool,
         delivery: Option<RunbookDeliveryView>,
+        #[serde(default)]
+        runbook_id: Option<String>,
+        #[serde(default)]
+        machine_matched: bool,
+        #[serde(default)]
+        exec_available: bool,
+        #[serde(default)]
+        step_policies: Vec<RunbookStepPolicyView>,
     },
     WebSearch {
         status: SpecialStatus,
@@ -2379,6 +2398,31 @@ pub fn map_special_tool(
                 }
                 .to_owned();
 
+            let runbook_id = source
+                .and_then(|s| s.get("runbookId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let machine_matched = source
+                .and_then(|s| s.get("machineMatched"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let exec_available = source
+                .and_then(|s| s.get("execAvailable"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let step_policies: Vec<RunbookStepPolicyView> = source
+                .and_then(|s| s.get("stepPolicies"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .map(|v| {
+                            serde_json::from_value::<RunbookStepPolicyView>(v.clone())
+                                .unwrap_or_default()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
             Some(SpecialToolView::Runbook {
                 status,
                 title,
@@ -2394,6 +2438,10 @@ pub fn map_special_tool(
                     .and_then(Value::as_i64),
                 planned,
                 delivery,
+                runbook_id,
+                machine_matched,
+                exec_available,
+                step_policies,
             })
         }
         SpecialToolKind::WebSearch => {

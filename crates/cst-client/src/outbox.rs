@@ -587,6 +587,8 @@ pub struct ExitCheckReport {
     pub running_sessions: usize,
     pub pending_server_inbox: usize,
     pub active_exports: usize,
+    #[serde(default)]
+    pub active_runbook_runs: usize,
     pub unresolved_local_outbox: usize,
     pub unsent_drafts: usize,
 }
@@ -603,10 +605,16 @@ impl ExitCheckReport {
             .iter()
             .map(|s| s.pending_inbox_count)
             .sum();
+        let session_runbooks: usize = lifecycle
+            .sessions
+            .iter()
+            .map(|s| s.active_runbook_runs)
+            .sum();
         Self {
             running_sessions,
             pending_server_inbox,
             active_exports: lifecycle.active_exports,
+            active_runbook_runs: lifecycle.active_runbook_runs.max(session_runbooks),
             unresolved_local_outbox,
             unsent_drafts,
         }
@@ -616,6 +624,7 @@ impl ExitCheckReport {
         self.running_sessions > 0
             || self.pending_server_inbox > 0
             || self.active_exports > 0
+            || self.active_runbook_runs > 0
             || self.unresolved_local_outbox > 0
             || self.unsent_drafts > 0
     }

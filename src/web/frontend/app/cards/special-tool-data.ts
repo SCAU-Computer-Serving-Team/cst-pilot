@@ -1,10 +1,42 @@
-import type { Message } from "../data/web-state";
+import type { Message, RunbookExecution } from "../data/types.ts";
 import { type SpecialToolCall, specialToolKind } from "./tool-kind.ts";
 import { type ToolState, toolState } from "./tool-state.ts";
 
 export { type SpecialToolCall, type SpecialToolKind, specialToolKind } from "./tool-kind.ts";
 export type SpecialStatus = ToolState | "cancelled" | "unknown";
 export type SpecialField = { label: string; value: string };
+export type RunbookStepPolicy = {
+	executable: boolean;
+	requiresConfirm: boolean;
+	blockedReason?: string;
+};
+export function runbookExecutionMatchesCard(
+	execution: Pick<RunbookExecution, "entryId" | "toolCallId" | "runbookId" | "version">,
+	card: { entryId?: string; toolCallId: string; runbookId?: string; version: number | null },
+): boolean {
+	if (execution.entryId != null && execution.entryId !== card.entryId) return false;
+	if (execution.toolCallId != null) return execution.toolCallId === card.toolCallId;
+	return execution.runbookId === card.runbookId && execution.version === card.version;
+}
+
+export class RunbookConfirmStack {
+	private entries: { card: symbol; step: number }[] = [];
+
+	open(card: symbol, step: number) {
+		this.close(card, step);
+		this.entries.push({ card, step });
+	}
+
+	close(card: symbol, step?: number) {
+		this.entries = this.entries.filter((entry) => entry.card !== card || (step !== undefined && entry.step !== step));
+	}
+
+	topStep(card: symbol): number | undefined {
+		const top = this.entries.at(-1);
+		return top?.card === card ? top.step : undefined;
+	}
+}
+
 export type CodemodeNestedCallView = {
 	id: string;
 	name: string;
@@ -54,11 +86,15 @@ export type SpecialToolView =
 	  })
 	| (Base & {
 			kind: "runbook";
+			runbookId?: string;
 			commands: { shell: string; admin: boolean; summary: string; command: string }[];
+			stepPolicies: RunbookStepPolicy[];
 			level: string;
 			count: number | null;
 			version: number | null;
 			planned: boolean;
+			machineMatched: boolean;
+			execAvailable: boolean;
 			delivery?: {
 				name: string;
 				file: string;
@@ -248,15 +284,38 @@ export function mapSpecialTool(call: SpecialToolCall, result?: Message, live = f
 			summary: string(i.summary),
 			command: string(i.command),
 		}));
+		const rawPolicies = objects(source?.stepPolicies);
+		const levelRaw = string(source?.level);
+		const levelLabel = string(source?.levelLabel, "风险档未知");
+		const stepPolicies: RunbookStepPolicy[] = commands.map((cmd, idx) => {
+			const policy = rawPolicies[idx];
+			if (policy) {
+				return {
+					executable: policy.executable === true,
+					requiresConfirm: policy.requiresConfirm === true,
+					blockedReason: string(policy.blockedReason) || undefined,
+				};
+			}
+			const shellLower = cmd.shell.trim().toLowerCase();
+			const isPs = shellLower === "powershell" || shellLower === "pwsh";
+			return {
+				executable: isPs,
+				requiresConfirm: levelRaw === "confirm" || levelLabel === "需确认",
+				blockedReason: undefined,
+			};
+		});
 		return {
 			...base,
 			kind,
 			status,
+			runbookId: string(source?.runbookId) || undefined,
 			title: string(source?.title, string(call.arguments.title, "命令清单")),
 			count: number(source?.items) ?? (commands.length || null),
-			level: string(source?.levelLabel, "风险档未知"),
+			level: levelLabel,
 			version: number(source?.version),
 			planned: source?.action === "planned",
+			machineMatched: source?.machineMatched === true,
+			execAvailable: source?.execAvailable === true,
 			summary: !result
 				? base.summary
 				: status === "error"
@@ -267,6 +326,7 @@ export function mapSpecialTool(call: SpecialToolCall, result?: Message, live = f
 							? "已生成"
 							: "交付结果缺失",
 			commands,
+			stepPolicies,
 			delivery,
 			fields: delivery ? [field("文件路径", delivery.file)] : [],
 			errors,

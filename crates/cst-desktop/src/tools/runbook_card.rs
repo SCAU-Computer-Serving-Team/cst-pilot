@@ -1,21 +1,60 @@
+use std::collections::HashMap;
+use std::f32::consts::FRAC_PI_2;
 use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
-use cst_client::tool_presenter::{CommandItem, FieldRow, RunbookDeliveryView, SpecialStatus};
-use gpui::CursorStyle;
+use chrono::{DateTime, Local};
+use cst_client::tool_presenter::{
+    CommandItem, FieldRow, RunbookDeliveryView, RunbookStepPolicyView, SpecialStatus,
+};
+use cst_client::{KeyboardFocusStyleDto, RunbookExecutionDto};
+use gpui::{
+    CursorStyle, FocusHandle, Hsla, KeyDownEvent, Modifiers, MouseMoveEvent, PathBuilder, Point,
+    ScrollHandle, Transformation, canvas, point, rgba, size,
+};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::Icon;
 use gpui_kit::{
-    App, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
+    App, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement, Pixels,
+    SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
 };
 
 use crate::accessibility::A11yElementExt as _;
+use crate::theme::kbd_focus::{
+    KbdDynamicBoundsTracker, KbdDynamicSpec, KbdRailPlacement, KbdTone,
+    pointer_moved_past_threshold, render_gliding_dynamic_indicator,
+    scroll_dynamic_target_into_view,
+};
 use crate::theme::{
     DesktopPalette, apply_scale, cjk_inline_label, height, motion, radius, scale, space,
 };
 use crate::tools::{
-    render_selectable_tool_notice_line, render_special_details_section, selectable_tool_text,
+    DetailsToggleKbd, render_selectable_tool_notice_line, render_special_details_section_with_kbd,
+    selectable_tool_text,
 };
+use crate::workbench::markdown_view::{
+    render_copyable_text_block, render_copyable_text_block_inert,
+};
+
+pub type OpenRunbookFn = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
+pub type ExportRunbookFn = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
+pub type RunRunbookStepFn = Rc<dyn Fn(String, String, usize, bool, &mut Window, &mut App)>;
+pub type CancelRunbookRunFn = Rc<dyn Fn(String, &mut Window, &mut App)>;
+/// `(call_id, step_index, open, restore_focus, window, cx)`
+pub type ToggleRunbookConfirmFn = Rc<dyn Fn(String, usize, bool, bool, &mut Window, &mut App)>;
+pub type ToggleRunbookOutputFn = Rc<dyn Fn(String, usize, bool, &mut Window, &mut App)>;
+
+#[derive(Clone, Default)]
+pub struct RunbookStepUi<'a> {
+    pub policy: Option<&'a RunbookStepPolicyView>,
+    pub execution: Option<&'a RunbookExecutionDto>,
+    pub confirming: bool,
+    pub pending: bool,
+    pub output_expanded: bool,
+    pub play_focus: Option<FocusHandle>,
+}
 
 pub struct RunbookCardProps<'a> {
     pub call_id: &'a str,
@@ -26,86 +65,541 @@ pub struct RunbookCardProps<'a> {
     pub raw: &'a str,
     pub fields: &'a [FieldRow],
     pub commands: &'a [CommandItem],
+    pub step_states: &'a [RunbookStepUi<'a>],
     pub level: &'a str,
-    pub version: Option<i64>,
-    pub planned: bool,
+    pub machine_matched: bool,
+    pub exec_available: bool,
     pub delivery: Option<&'a RunbookDeliveryView>,
     pub errors: &'a [String],
     pub details_expanded: bool,
     pub running_light_allowed: bool,
+    pub export_mode: bool,
+    pub kbd_focus_style: KeyboardFocusStyleDto,
+    pub scroll_handle: Option<&'a ScrollHandle>,
 }
 
-pub type OpenRunbookFn = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
-pub type ExportRunbookFn = Rc<dyn Fn(String, String, &mut Window, &mut App)>;
+#[derive(Default)]
+struct RunbookCardKbdState {
+    tracker: KbdDynamicBoundsTracker,
+    kbd_active: bool,
+    last_pointer: Option<Point<Pixels>>,
+    last_scrolled_key: Option<SharedString>,
+    focuses: HashMap<String, FocusHandle>,
+}
+
+pub struct RunbookCardCallbacks {
+    pub on_toggle_details: crate::tools::ToggleDetailsFn,
+    pub on_open_runbook: OpenRunbookFn,
+    pub on_export_runbook: ExportRunbookFn,
+    pub on_run_step: RunRunbookStepFn,
+    pub on_cancel_run: CancelRunbookRunFn,
+    pub on_toggle_confirm: ToggleRunbookConfirmFn,
+    pub on_toggle_output: ToggleRunbookOutputFn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StepVisualState {
+    Idle,
+    Confirming,
+    Running,
+    Succeeded,
+    Failed,
+    Blocked,
+}
 
 fn risk_tier_plain_label(level: &str) -> &'static str {
-    match level.to_ascii_lowercase().as_str() {
-        "safe" => "安全",
-        "low" => "低风险",
-        "confirm" => "需人工确认",
-        _ => "执行建议",
+    match level.trim().to_ascii_lowercase().as_str() {
+        "safe" | "安全" => "安全",
+        "low" | "低风险" | "较安全" => "较安全",
+        "confirm" | "需确认" | "需人工确认" => "需确认",
+        _ => "安全",
     }
 }
 
-fn format_shell_meta(shell: &str, admin: bool) -> String {
-    let s = match shell.trim().to_ascii_lowercase().as_str() {
-        "" | "powershell" | "pwsh" => "PowerShell",
+fn format_shell_plain(shell: &str) -> &'static str {
+    match shell.trim().to_ascii_lowercase().as_str() {
+        "powershell" | "pwsh" => "PowerShell",
         "cmd" => "cmd",
-        other => {
-            return if admin {
-                format!("{other} · 管理员")
-            } else {
-                other.to_owned()
-            };
-        }
-    };
-    if admin {
-        format!("{s} · 管理员")
-    } else {
-        s.to_owned()
+        _ => "环境未知",
     }
 }
 
-/// Renders the standalone Command Plan & Runbook Delivery card (`command_plan`, `runbook_deliver`, `runbook`,
-/// `cst-pilot-desktop.pen` `s3WzY`).
+fn is_powershell_shell(shell: &str) -> bool {
+    matches!(
+        shell.trim().to_ascii_lowercase().as_str(),
+        "powershell" | "pwsh"
+    )
+}
+
+fn format_duration_short(duration_ms: u64, started_at: &str, is_running: bool) -> String {
+    let ms = if is_running && !started_at.is_empty() {
+        DateTime::parse_from_rfc3339(started_at)
+            .ok()
+            .map(|dt| {
+                let elapsed = chrono::Utc::now().signed_duration_since(dt.to_utc());
+                elapsed.num_milliseconds().max(0) as u64
+            })
+            .unwrap_or(duration_ms)
+    } else {
+        duration_ms
+    };
+    if ms < 1000 {
+        format!("{:.1}s", (ms as f64 / 1000.0).max(0.1))
+    } else if ms < 60_000 {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    } else {
+        let secs = ms / 1000;
+        format!("{}m {}s", secs / 60, secs % 60)
+    }
+}
+
+fn format_local_time(iso: &str) -> String {
+    if iso.trim().is_empty() {
+        return "—".to_owned();
+    }
+    DateTime::parse_from_rfc3339(iso)
+        .ok()
+        .map(|dt| {
+            dt.with_timezone(&Local)
+                .format("%Y/%m/%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| iso.to_owned())
+}
+
+fn danger_border_color(palette: &DesktopPalette) -> Hsla {
+    if palette.mode.is_dark() {
+        rgba(0xE5484D99).into()
+    } else {
+        rgba(0xDC262688).into()
+    }
+}
+
+/// Samples a point along a rounded rectangle's perimeter at arc-length `s` (`0 <= s < perimeter`).
+fn sample_rounded_rect_point(x: f32, y: f32, w: f32, h: f32, r_in: f32, mut s: f32) -> (f32, f32) {
+    let r = r_in.min(w * 0.5).min(h * 0.5).max(0.0);
+    let top_len = (w - 2.0 * r).max(0.0);
+    let side_len = (h - 2.0 * r).max(0.0);
+    let arc_len = FRAC_PI_2 * r;
+    let total = 2.0 * top_len + 2.0 * side_len + 4.0 * arc_len;
+    if total <= 0.001 {
+        return (x, y);
+    }
+    s = s.rem_euclid(total);
+
+    if s <= top_len {
+        return (x + r + s, y);
+    }
+    s -= top_len;
+    if s <= arc_len && r > 0.0 {
+        let a = -FRAC_PI_2 + (s / r);
+        return (x + w - r + r * a.cos(), y + r + r * a.sin());
+    }
+    s -= arc_len;
+    if s <= side_len {
+        return (x + w, y + r + s);
+    }
+    s -= side_len;
+    if s <= arc_len && r > 0.0 {
+        let a = s / r;
+        return (x + w - r + r * a.cos(), y + h - r + r * a.sin());
+    }
+    s -= arc_len;
+    if s <= top_len {
+        return (x + w - r - s, y + h);
+    }
+    s -= top_len;
+    if s <= arc_len && r > 0.0 {
+        let a = FRAC_PI_2 + (s / r);
+        return (x + r + r * a.cos(), y + h - r + r * a.sin());
+    }
+    s -= arc_len;
+    if s <= side_len {
+        return (x, y + h - r - s);
+    }
+    s -= side_len;
+    if r > 0.0 {
+        let a = std::f32::consts::PI + (s / r);
+        (x + r + r * a.cos(), y + r + r * a.sin())
+    } else {
+        (x, y)
+    }
+}
+
+/// Interruptible `180ms --ease-out` border-color transition for command rows (`0ms` in `reduce_motion`).
+fn animated_border_color(
+    id: impl Into<SharedString>,
+    target: Hsla,
+    window: &mut Window,
+    cx: &mut App,
+) -> Hsla {
+    const DUR: Duration = Duration::from_millis(180);
+    let state_id = SharedString::from(format!("rb-border-{}", id.into()));
+    let state = window.use_keyed_state(state_id, cx, |_, _| (target, target, None::<Instant>));
+    if cx.reduce_motion() {
+        state.update(cx, |s, _| *s = (target, target, None));
+        return target;
+    }
+    let now = cx.background_executor().now();
+    let (mut from, mut to, mut started) = *state.read(cx);
+    if to != target {
+        let cur = if let Some(st) = started {
+            let raw = (now.saturating_duration_since(st).as_secs_f32() / DUR.as_secs_f32())
+                .clamp(0.0, 1.0);
+            motion::lerp_hsla(from, to, motion::ease_out()(raw))
+        } else {
+            to
+        };
+        from = cur;
+        to = target;
+        started = Some(now);
+        state.update(cx, |s, _| *s = (from, to, started));
+    }
+    let Some(st) = started else {
+        return to;
+    };
+    let elapsed = now.saturating_duration_since(st);
+    if elapsed >= DUR {
+        state.update(cx, |s, _| *s = (to, to, None));
+        return to;
+    }
+    let vp = window.viewport_size();
+    if window.is_window_active()
+        && window.is_visible()
+        && f32::from(vp.width) > 1.0
+        && f32::from(vp.height) > 1.0
+    {
+        window.request_animation_frame();
+    }
+    let t = motion::ease_out()((elapsed.as_secs_f32() / DUR.as_secs_f32()).clamp(0.0, 1.0));
+    motion::lerp_hsla(from, to, t)
+}
+
+/// Multi-state `160ms --ease-out` icon crossfade (`scale(0.65 -> 1.0)` + opacity, zero blur, `0ms` in `reduce_motion`).
+fn animated_step_icon(
+    id: impl Into<SharedString>,
+    target_icon: IconName,
+    target_color: Hsla,
+    size_px: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::AnyElement {
+    const DUR: Duration = Duration::from_millis(160);
+    let state_id = SharedString::from(format!("rb-ico-{}", id.into()));
+    let state = window.use_keyed_state(state_id, cx, |_, _| {
+        (
+            target_icon,
+            target_color,
+            target_icon,
+            target_color,
+            None::<Instant>,
+        )
+    });
+    if cx.reduce_motion() {
+        state.update(cx, |s, _| {
+            *s = (target_icon, target_color, target_icon, target_color, None)
+        });
+        return Icon::new(target_icon)
+            .size(size_px)
+            .text_color(target_color)
+            .into_any_element();
+    }
+    let now = cx.background_executor().now();
+    let (mut prev_icon, mut prev_color, mut curr_icon, mut curr_color, mut started) =
+        *state.read(cx);
+    if curr_icon != target_icon {
+        prev_icon = curr_icon;
+        prev_color = curr_color;
+        curr_icon = target_icon;
+        curr_color = target_color;
+        started = Some(now);
+        state.update(cx, |s, _| {
+            *s = (prev_icon, prev_color, curr_icon, curr_color, started)
+        });
+    } else if curr_color != target_color {
+        curr_color = target_color;
+        state.update(cx, |s, _| s.3 = target_color);
+    }
+    let Some(st) = started else {
+        return Icon::new(curr_icon)
+            .size(size_px)
+            .text_color(curr_color)
+            .into_any_element();
+    };
+    let elapsed = now.saturating_duration_since(st);
+    if elapsed >= DUR {
+        state.update(cx, |s, _| {
+            *s = (curr_icon, curr_color, curr_icon, curr_color, None)
+        });
+        return Icon::new(curr_icon)
+            .size(size_px)
+            .text_color(curr_color)
+            .into_any_element();
+    }
+    let vp = window.viewport_size();
+    if window.is_window_active()
+        && window.is_visible()
+        && f32::from(vp.width) > 1.0
+        && f32::from(vp.height) > 1.0
+    {
+        window.request_animation_frame();
+    }
+    let t = motion::ease_out()((elapsed.as_secs_f32() / DUR.as_secs_f32()).clamp(0.0, 1.0));
+    let out_scale = (0.65 + 0.35 * (1.0 - t)).clamp(0.65, 1.0);
+    let in_scale = (0.65 + 0.35 * t).clamp(0.65, 1.0);
+    div()
+        .relative()
+        .size(size_px)
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(1.0 - t)
+                .child(
+                    Icon::new(prev_icon)
+                        .size(size_px)
+                        .text_color(prev_color)
+                        .transform(Transformation::scale(size(out_scale, out_scale))),
+                ),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .opacity(t)
+                .child(
+                    Icon::new(curr_icon)
+                        .size(size_px)
+                        .text_color(curr_color)
+                        .transform(Transformation::scale(size(in_scale, in_scale))),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Renders the GPUI `canvas` + `PathBuilder::stroke` rotating dark perimeter line for running steps.
+fn render_running_border_overlay(
+    color: Hsla,
+    running_light_allowed: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::AnyElement {
+    static MONOTONIC_ORIGIN: OnceLock<Instant> = OnceLock::new();
+    let vp = window.viewport_size();
+    let minimized = f32::from(vp.width) <= 1.0 || f32::from(vp.height) <= 1.0;
+    let animate = running_light_allowed
+        && !cx.reduce_motion()
+        && window.is_window_active()
+        && window.is_visible()
+        && !minimized;
+    let now_secs = MONOTONIC_ORIGIN
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_secs_f64();
+    let cycle = ((now_secs % 1.4) / 1.4) as f32;
+    let phase = motion::ease_in_out()(cycle);
+
+    canvas(
+        move |bounds, window, _| {
+            if animate && bounds.intersects(&window.content_mask().bounds) {
+                window.request_animation_frame();
+            }
+        },
+        move |bounds, _, window, _| {
+            let x = f32::from(bounds.origin.x) + 0.5;
+            let y = f32::from(bounds.origin.y) + 0.5;
+            let w = (f32::from(bounds.size.width) - 1.0).max(0.0);
+            let h = (f32::from(bounds.size.height) - 1.0).max(0.0);
+            if w < 4.0 || h < 4.0 {
+                return;
+            }
+            let r = 4.0_f32;
+            let top_len = (w - 2.0 * r).max(0.0);
+            let side_len = (h - 2.0 * r).max(0.0);
+            let perimeter = 2.0 * top_len + 2.0 * side_len + 4.0 * FRAC_PI_2 * r;
+            if perimeter <= 1.0 {
+                return;
+            }
+            if !animate {
+                // Static crisp highlight border when reduced-motion or frame-paused.
+                let mut builder = PathBuilder::stroke(px(1.2));
+                let samples = 48usize;
+                for i in 0..=samples {
+                    let s = perimeter * (i as f32 / samples as f32);
+                    let (px_x, px_y) = sample_rounded_rect_point(x, y, w, h, r, s);
+                    if i == 0 {
+                        builder.move_to(point(px(px_x), px(px_y)));
+                    } else {
+                        builder.line_to(point(px(px_x), px(px_y)));
+                    }
+                }
+                if let Ok(path) = builder.build() {
+                    window.paint_path(path, color);
+                }
+                return;
+            }
+            let head = phase * perimeter;
+            let arc_span = perimeter * 0.22;
+            let samples = 36usize;
+            let mut builder = PathBuilder::stroke(px(1.35));
+            for i in 0..=samples {
+                let t = i as f32 / samples as f32;
+                let s = head + t * arc_span;
+                let (px_x, px_y) = sample_rounded_rect_point(x, y, w, h, r, s);
+                if i == 0 {
+                    builder.move_to(point(px(px_x), px(px_y)));
+                } else {
+                    builder.line_to(point(px(px_x), px(px_y)));
+                }
+            }
+            if let Ok(path) = builder.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
+}
+
+/// Renders the interactive Command Plan & Runbook card (`cst-pilot-desktop.pen` `s3WzY` & `aT4ai`).
 #[allow(clippy::too_many_arguments)]
 pub fn render_runbook_card<V: 'static>(
     props: RunbookCardProps<'_>,
     mono_family: SharedString,
     palette: &DesktopPalette,
     is_copied_fn: &dyn Fn(&str) -> bool,
-    on_toggle_details: crate::tools::ToggleDetailsFn,
-    on_open_runbook: OpenRunbookFn,
-    on_export_runbook: ExportRunbookFn,
+    callbacks: RunbookCardCallbacks,
     on_mark_copied: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
     window: &mut Window,
     cx: &mut Context<V>,
 ) -> gpui_kit::AnyElement {
     let tier_label = risk_tier_plain_label(props.level);
 
-    let (status_icon, status_color, status_text) =
-        if props.planned && props.status == SpecialStatus::Success {
-            (IconName::Clock3, palette.text_secondary, "待核对")
-        } else {
-            match props.status {
-                SpecialStatus::Running | SpecialStatus::Pending => {
-                    (IconName::LoaderCircle, palette.accent_ink, "生成中")
+    // Compute dynamic header status from step execution states (including static guard blocks).
+    let mut running_count = 0usize;
+    let mut executed_count = 0usize;
+    let mut failed_count = 0usize;
+    let mut blocked_count = 0usize;
+    for st in props.step_states {
+        if let Some(exec) = st.execution {
+            match exec.status.as_str() {
+                "running" => running_count += 1,
+                "succeeded" => executed_count += 1,
+                "failed" | "timed_out" | "cancelled" => {
+                    executed_count += 1;
+                    failed_count += 1;
                 }
-                SpecialStatus::Error => (IconName::CircleAlert, palette.status_danger, "生成失败"),
-                SpecialStatus::Degraded | SpecialStatus::Interrupted => {
-                    (IconName::TriangleAlert, palette.status_warning, "部分缺失")
-                }
-                _ => (IconName::CircleCheck, palette.status_success, "已生成"),
+                "blocked" => blocked_count += 1,
+                _ => {}
             }
+        } else if st
+            .policy
+            .and_then(|p| p.blocked_reason.as_deref())
+            .is_some_and(|s| !s.is_empty())
+        {
+            blocked_count += 1;
+        }
+    }
+
+    let (status_icon, status_color, status_text): (IconName, Hsla, String) =
+        if props.status == SpecialStatus::Error {
+            (
+                IconName::CircleAlert,
+                palette.status_danger,
+                "生成失败".to_owned(),
+            )
+        } else if matches!(
+            props.status,
+            SpecialStatus::Running | SpecialStatus::Pending
+        ) {
+            (
+                IconName::LoaderCircle,
+                palette.accent_ink,
+                "生成中".to_owned(),
+            )
+        } else if props.status != SpecialStatus::Success {
+            let label = if props.summary.trim().is_empty() {
+                match props.status {
+                    SpecialStatus::Degraded => "部分状态缺失",
+                    SpecialStatus::Interrupted => "已中断",
+                    SpecialStatus::Cancelled => "已取消",
+                    _ => "状态未确认",
+                }
+                .to_owned()
+            } else {
+                props.summary.to_owned()
+            };
+            let (ico, col) = match props.status {
+                SpecialStatus::Interrupted | SpecialStatus::Cancelled => {
+                    (IconName::Clock3, palette.text_secondary)
+                }
+                _ => (IconName::CircleAlert, palette.status_warning),
+            };
+            (ico, col, label)
+        } else if running_count > 0 {
+            let label = if executed_count > 0 {
+                format!("已执行 {executed_count} / {}", props.commands.len())
+            } else {
+                "运行中".to_owned()
+            };
+            (IconName::LoaderCircle, palette.text_primary, label)
+        } else if blocked_count > 0 && executed_count == 0 {
+            (
+                IconName::ShieldAlert,
+                palette.status_danger,
+                format!("{blocked_count} 拦截"),
+            )
+        } else if executed_count > 0 || blocked_count > 0 {
+            let mut parts = Vec::new();
+            if failed_count > 0 && executed_count == failed_count {
+                parts.push(format!("{failed_count} 失败"));
+            } else if executed_count > 0 {
+                parts.push(format!(
+                    "已执行 {executed_count} / {}",
+                    props.commands.len()
+                ));
+                if failed_count > 0 {
+                    parts.push(format!("{failed_count} 失败"));
+                }
+            }
+            if blocked_count > 0 {
+                parts.push(format!("{blocked_count} 拦截"));
+            }
+            let (ico, col) = if failed_count > 0 {
+                (IconName::CircleAlert, palette.status_danger)
+            } else if blocked_count > 0 {
+                (IconName::ShieldAlert, palette.status_danger)
+            } else {
+                (IconName::CircleCheck, palette.status_success)
+            };
+            (ico, col, parts.join(" · "))
+        } else {
+            (
+                IconName::CircleCheck,
+                palette.status_success,
+                "已生成".to_owned(),
+            )
         };
 
-    let mode_text = if props.planned {
-        match props.version {
-            Some(v) => format!("方案 v{v} · 尚未导出文本"),
-            None => "尚未导出文本".to_owned(),
-        }
+    let mode_text = if props.export_mode {
+        None
+    } else if !props.exec_available {
+        Some("当前环境无 PowerShell 5.1 · 仅支持复制")
+    } else if !props.machine_matched {
+        Some("历史设备清单 · 仅支持复制")
     } else {
-        "手动执行".to_owned()
+        Some("点击右侧图标在管理员终端运行")
     };
 
     let card_title = if props.title.trim().is_empty() {
@@ -113,12 +607,39 @@ pub fn render_runbook_card<V: 'static>(
     } else {
         props.title
     };
+
+    let kbd_state = (!props.export_mode).then(|| {
+        window.use_keyed_state(
+            SharedString::from(format!("rb-kbd-state-{}", props.call_id)),
+            cx,
+            |_, _| RunbookCardKbdState::default(),
+        )
+    });
+    let (kbd_tracker, kbd_active) = if let Some(ref st) = kbd_state {
+        let tracker = st.read(cx).tracker.clone();
+        tracker.clear();
+        (Some(tracker), st.read(cx).kbd_active)
+    } else {
+        (None, false)
+    };
+    let get_kbd_focus = |key: &str, cx: &mut Context<V>| -> Option<FocusHandle> {
+        let st = kbd_state.as_ref()?;
+        Some(st.update(cx, |s, cx| {
+            s.focuses
+                .entry(key.to_owned())
+                .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                .clone()
+        }))
+    };
+    let mut active_kbd_spec: Option<KbdDynamicSpec> = None;
+
     let mut card = div()
         .id(SharedString::from(format!(
             "special-runbook-card-{}",
             props.call_id
         )))
         .test_support()
+        .relative()
         .a11y_region(
             SharedString::from(format!("runbook-card-{}", props.call_id)),
             card_title,
@@ -132,8 +653,51 @@ pub fn render_runbook_card<V: 'static>(
         .shadow(palette.craft_stack_shadows())
         .flex()
         .flex_col()
-        .gap(space::LG)
-        // 1. `28px` Header (`Ymhja`): left `18px` FileTerminal + `16/24 @ 500` title; right `12px` status icon + text
+        .gap(space::LG);
+
+    if let Some(ref st) = kbd_state {
+        let st_move = st.clone();
+        let st_key = st.clone();
+        card = card
+            .on_mouse_move(move |ev: &MouseMoveEvent, w, cx| {
+                let cleared = st_move.update(cx, |s, _| {
+                    if pointer_moved_past_threshold(&mut s.last_pointer, ev.position)
+                        && s.kbd_active
+                    {
+                        s.kbd_active = false;
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if cleared {
+                    w.refresh();
+                }
+            })
+            .capture_key_down(move |ev: &KeyDownEvent, w, cx| {
+                if !ev.is_held
+                    && matches!(
+                        ev.keystroke.key.as_str(),
+                        "tab" | "enter" | "space" | "left" | "right" | "escape"
+                    )
+                {
+                    let activated = st_key.update(cx, |s, _| {
+                        if !s.kbd_active {
+                            s.kbd_active = true;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if activated {
+                        w.refresh();
+                    }
+                }
+            });
+    }
+
+    card = card
+        // 1. 28px Header (`YmsaO`)
         .child(
             div()
                 .h(height::COMPACT)
@@ -190,374 +754,626 @@ pub fn render_runbook_card<V: 'static>(
                         .child(
                             apply_scale(div(), scale::CAPTION)
                                 .text_color(palette.text_secondary)
-                                .child(cjk_inline_label(status_text)),
+                                .child(cjk_inline_label(status_text.clone())),
                         ),
                 ),
-        )
-        // 2. `24px` Plain-text attributes bar (`g5GxvF` — zero colored capsules!)
-        .child({
-            let copy_all_btn = (props.commands.len() > 1).then(|| {
-                let all_copy_id = SharedString::from(format!("runbook-copy-all-{}", props.call_id));
-                let all_copied = is_copied_fn(all_copy_id.as_ref());
-                let all_cmds = props
-                    .commands
-                    .iter()
-                    .map(|c| c.command.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let mark_all = on_mark_copied.clone();
-                let cid_all = all_copy_id.clone();
-                let motion_all = all_copy_id.clone();
-                apply_scale(div(), scale::CAPTION)
-                    .id(all_copy_id.clone())
-                    .test_support()
-                    .a11y_button(all_copy_id, "复制全部命令")
-                    .h(height::INLINE)
-                    .px(space::XS)
-                    .mr(px(-4.0))
-                    .rounded(radius::CONTROL)
-                    .flex()
-                    .items_center()
-                    .gap(space::XS)
-                    .flex_shrink_0()
-                    .text_color(if all_copied {
-                        palette.status_success
-                    } else {
-                        palette.text_secondary
-                    })
-                    .hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary))
-                    .on_click(cx.listener(move |view, _, w, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(all_cmds.clone()));
-                        mark_all(view, cid_all.clone(), w, cx);
-                    }))
-                    .child(motion::animated_copy_icon(
-                        motion_all,
-                        all_copied,
-                        px(12.0),
-                        if all_copied {
-                            palette.status_success
-                        } else {
-                            palette.text_secondary
-                        },
-                        window,
-                        cx,
-                    ))
-                    .child(cjk_inline_label(if all_copied {
-                        "已复制全部"
-                    } else {
-                        "复制全部"
-                    }))
-            });
-            div()
-                .min_h(height::INLINE)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(space::MD)
-                .child(
-                    apply_scale(div(), scale::CAPTION)
-                        .flex()
-                        .items_center()
-                        .flex_wrap()
-                        .gap(space::MD)
-                        .text_color(palette.text_secondary)
-                        .child(SharedString::from(tier_label))
-                        .child(SharedString::from(format!(
-                            "{} 条命令",
-                            props.commands.len()
-                        )))
-                        .child(SharedString::from(mode_text)),
-                )
-                .children(copy_all_btn)
-        });
-
-    let trimmed_summary = props.summary.trim();
-    if !trimmed_summary.is_empty()
-        && trimmed_summary != status_text
-        && !matches!(
-            trimmed_summary,
-            "已生成" | "生成失败" | "待核对" | "方案已保存" | "交付结果缺失"
-        )
-    {
-        card = card.child(
-            apply_scale(div(), scale::CAPTION)
-                .cursor_text()
-                .text_color(palette.text_secondary)
-                .child(selectable_tool_text(
-                    format!("runbook-summary-{}", props.call_id),
-                    trimmed_summary.to_owned(),
-                    palette,
-                )),
         );
+
+    // 2. 20px Plain-text attributes bar (`hUcJu` — only once card succeeded, no colored capsules)
+    if props.status == SpecialStatus::Success {
+        let mut meta_bar = apply_scale(div(), scale::CAPTION)
+            .min_h(px(20.0))
+            .flex()
+            .items_center()
+            .flex_wrap()
+            .gap(space::MD)
+            .text_color(palette.text_secondary)
+            .child(SharedString::from(tier_label))
+            .child(SharedString::from(format!(
+                "{} 条命令",
+                props.commands.len()
+            )));
+        if let Some(mt) = mode_text {
+            meta_bar = meta_bar.child(SharedString::from(mt));
+        }
+        card = card.child(meta_bar);
     }
 
-    // 3. Command entries (`TkDiu`): frameless `24px` description row + `40px` `4px`-radius `DXEuq` command box
+    // 3. Command entries (`ngV3U`)
     if !props.commands.is_empty() {
         let mut cmd_col = div().w_full().flex().flex_col().gap(space::MD);
         for (idx, item) in props.commands.iter().enumerate() {
+            let default_step = RunbookStepUi::default();
+            let step_ui = props.step_states.get(idx).unwrap_or(&default_step);
+            let is_ps = is_powershell_shell(&item.shell);
+            let env_label = format_shell_plain(&item.shell);
+            let exec = step_ui.execution;
+            let static_blocked_reason = step_ui
+                .policy
+                .and_then(|p| p.blocked_reason.as_deref())
+                .filter(|s| !s.is_empty());
+
+            let visual_state = if let Some(ex) = exec {
+                match ex.status.as_str() {
+                    "running" => StepVisualState::Running,
+                    "blocked" => StepVisualState::Blocked,
+                    "succeeded" => {
+                        if step_ui.confirming {
+                            StepVisualState::Confirming
+                        } else {
+                            StepVisualState::Succeeded
+                        }
+                    }
+                    "failed" | "timed_out" | "cancelled" => {
+                        if step_ui.confirming {
+                            StepVisualState::Confirming
+                        } else {
+                            StepVisualState::Failed
+                        }
+                    }
+                    _ => {
+                        if step_ui.confirming {
+                            StepVisualState::Confirming
+                        } else {
+                            StepVisualState::Idle
+                        }
+                    }
+                }
+            } else if static_blocked_reason.is_some() {
+                StepVisualState::Blocked
+            } else if step_ui.confirming {
+                StepVisualState::Confirming
+            } else {
+                StepVisualState::Idle
+            };
+
+            let requires_confirm =
+                step_ui
+                    .policy
+                    .map(|p| p.requires_confirm)
+                    .unwrap_or_else(|| {
+                        props.level.eq_ignore_ascii_case("confirm") || props.level == "需确认"
+                    });
+            let can_execute = is_ps
+                && props.status == SpecialStatus::Success
+                && props.exec_available
+                && props.machine_matched
+                && visual_state != StepVisualState::Blocked
+                && step_ui.policy.map(|p| p.executable).unwrap_or(true);
+
             let copy_id = SharedString::from(format!("runbook-cmd-copy-{}-{}", props.call_id, idx));
             let copied = is_copied_fn(copy_id.as_ref());
-            let cmd_str = item.command.clone();
-            let cid_click = copy_id.clone();
-            let mark_cb = on_mark_copied.clone();
-
             let desc_str = if item.summary.trim().is_empty() {
                 format!("步骤 {}", idx + 1)
             } else {
                 item.summary.clone()
             };
-            let meta_str = format_shell_meta(&item.shell, item.admin);
 
-            let copy_label = SharedString::from(format!("复制命令：{desc_str}"));
-            cmd_col = cmd_col.child(
-                div()
-                    .w_full()
+            let target_border = match visual_state {
+                StepVisualState::Confirming => palette.status_warning,
+                StepVisualState::Running => palette.border_subtle,
+                StepVisualState::Succeeded => palette.status_success,
+                StepVisualState::Failed | StepVisualState::Blocked => danger_border_color(palette),
+                StepVisualState::Idle => palette.border_subtle,
+            };
+            let current_border = if props.export_mode {
+                target_border
+            } else {
+                animated_border_color(
+                    format!("{}-{idx}", props.call_id),
+                    target_border,
+                    window,
+                    cx,
+                )
+            };
+
+            let is_confirming = !props.export_mode && visual_state == StepVisualState::Confirming;
+            let is_running = visual_state == StepVisualState::Running;
+            let is_blocked = visual_state == StepVisualState::Blocked;
+
+            // Build right 32x32 pure-icon actions (`AxUEZ`), omitted in export mode
+            let mut action_row = div().flex().items_center().gap(space::XS).flex_shrink_0();
+
+            if !props.export_mode {
+                let left_bounds_key = SharedString::from(format!("left-{idx}"));
+                let right_bounds_key = SharedString::from(format!("right-{idx}"));
+                let left_fh = get_kbd_focus(left_bounds_key.as_ref(), cx);
+                let right_fh = if is_ps {
+                    step_ui
+                        .play_focus
+                        .clone()
+                        .or_else(|| get_kbd_focus(right_bounds_key.as_ref(), cx))
+                } else {
+                    None
+                };
+
+                // Left action button: `[copy]` normally, morphs smoothly to `[x]` during Confirming
+                let cmd_str = item.command.clone();
+                let cid_click = copy_id.clone();
+                let mark_cb = on_mark_copied.clone();
+                let cancel_confirm_cb = Rc::clone(&callbacks.on_toggle_confirm);
+                let call_id_own = props.call_id.to_owned();
+                let left_btn_id = if is_confirming {
+                    SharedString::from(format!(
+                        "runbook-cmd-cancel-confirm-{}-{idx}",
+                        props.call_id
+                    ))
+                } else {
+                    copy_id.clone()
+                };
+                let left_a11y = if is_confirming {
+                    SharedString::from("取消确认")
+                } else {
+                    SharedString::from(format!("复制命令：{desc_str}"))
+                };
+                let (left_ico_name, left_ico_color) = if is_confirming {
+                    (IconName::X, palette.text_secondary)
+                } else if copied {
+                    (IconName::Check, palette.status_success)
+                } else {
+                    (IconName::Copy, palette.text_secondary)
+                };
+                let left_icon = animated_step_icon(
+                    format!("rb-left-ico-{}-{idx}", props.call_id),
+                    left_ico_name,
+                    left_ico_color,
+                    px(16.0),
+                    window,
+                    cx,
+                );
+                let mut left_btn = div()
+                    .id(left_btn_id.clone())
+                    .test_support()
+                    .a11y_button(left_btn_id, left_a11y)
+                    .w(height::CONTROL)
+                    .h(height::CONTROL)
+                    .flex_shrink_0()
+                    .rounded(radius::CONTROL)
                     .flex()
-                    .flex_col()
-                    .gap(space::XS)
-                    .child(
-                        div()
-                            .min_h(height::INLINE)
-                            .flex()
-                            .items_start()
-                            .justify_between()
-                            .gap(space::MD)
-                            .child(
-                                apply_scale(div(), scale::UI_MEDIUM)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .cursor_text()
-                                    .text_color(palette.text_primary)
-                                    .child(selectable_tool_text(
-                                        format!("runbook-desc-{}-{idx}", props.call_id),
-                                        desc_str,
-                                        palette,
-                                    )),
-                            )
-                            .child(
-                                apply_scale(div(), scale::CAPTION)
-                                    .flex_shrink_0()
-                                    .pt(px(2.0))
-                                    .cursor_text()
-                                    .text_color(palette.text_secondary)
-                                    .child(selectable_tool_text(
-                                        format!("runbook-meta-{}-{idx}", props.call_id),
-                                        meta_str,
-                                        palette,
-                                    )),
-                            ),
-                    )
-                    .child({
-                        let cmd_box_id = SharedString::from(format!(
-                            "runbook-cmd-box-{}-{}",
-                            props.call_id, idx
+                    .items_center()
+                    .justify_center()
+                    .hover(move |s| {
+                        if kbd_active {
+                            s
+                        } else {
+                            s.bg(palette.bg_item_hover)
+                        }
+                    });
+                if let Some(ref fh) = left_fh {
+                    left_btn = left_btn.track_focus(fh).tab_index(0);
+                    if kbd_active && fh.is_focused(window) {
+                        active_kbd_spec = Some(KbdDynamicSpec::control(
+                            left_bounds_key.clone(),
+                            KbdRailPlacement::BottomCenter,
                         ));
-                        let cid_motion = cid_click.clone();
-                        div()
-                            .id(cmd_box_id)
-                            .test_support()
-                            .w_full()
-                            .min_h(height::FIELD)
-                            .pl(space::MD)
-                            .pr(space::XS)
-                            .py(space::XS)
-                            .rounded(radius::CONTROL)
-                            .border_1()
-                            .border_color(if copied {
-                                palette.status_success
-                            } else {
-                                palette.border_subtle
-                            })
-                            .bg(palette.bg_surface)
-                            .hover(|s| s.border_color(palette.border_strong))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(space::SM)
-                            .child(
-                                apply_scale(div(), scale::CAPTION)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .cursor_text()
-                                    .font_family(mono_family.clone())
-                                    .text_color(palette.text_primary)
-                                    .child(selectable_tool_text(
-                                        format!("runbook-cmd-text-{}-{idx}", props.call_id),
-                                        item.command.clone(),
-                                        palette,
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .id(copy_id.clone())
-                                    .test_support()
-                                    .a11y_button(copy_id, copy_label)
-                                    .w(height::CONTROL)
-                                    .h(height::CONTROL)
-                                    .flex_shrink_0()
-                                    .rounded(radius::CONTROL)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .hover(|s| s.bg(palette.bg_item_hover))
-                                    .on_click(cx.listener(move |view, _, w, cx| {
+                    }
+                }
+                if let Some(ref tr) = kbd_tracker {
+                    let tr_l = tr.clone();
+                    let k_l = left_bounds_key.clone();
+                    left_btn = left_btn.on_prepaint(move |b, _, _| tr_l.set(k_l.clone(), b));
+                }
+                if is_confirming {
+                    let cancel_click = Rc::clone(&cancel_confirm_cb);
+                    let cancel_key = Rc::clone(&cancel_confirm_cb);
+                    let call_click = call_id_own.clone();
+                    let call_key = call_id_own.clone();
+                    let st_click = kbd_state.clone();
+                    let st_key = kbd_state.clone();
+                    let right_fh_nav = right_fh.clone();
+                    left_btn = left_btn
+                        .on_click(move |_, w, cx| {
+                            cx.stop_propagation();
+                            if let Some(ref st) = st_click {
+                                st.update(cx, |s, _| s.kbd_active = false);
+                            }
+                            (cancel_click)(call_click.clone(), idx, false, true, w, cx);
+                        })
+                        .on_key_down(move |ev: &KeyDownEvent, w, cx| {
+                            if ev.keystroke.modifiers != Modifiers::default() || ev.is_held {
+                                return;
+                            }
+                            match ev.keystroke.key.as_str() {
+                                "enter" | "space" => {
+                                    cx.stop_propagation();
+                                    if let Some(ref st) = st_key {
+                                        st.update(cx, |s, _| s.kbd_active = true);
+                                    }
+                                    (cancel_key)(call_key.clone(), idx, false, true, w, cx);
+                                }
+                                "right" => {
+                                    if let Some(ref rfh) = right_fh_nav {
                                         cx.stop_propagation();
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            cmd_str.clone(),
-                                        ));
-                                        mark_cb(view, cid_click.clone(), w, cx);
-                                    }))
-                                    .child(motion::animated_copy_icon(
-                                        cid_motion,
-                                        copied,
-                                        px(16.0),
-                                        if copied {
-                                            palette.status_success
-                                        } else {
-                                            palette.text_secondary
-                                        },
-                                        window,
-                                        cx,
-                                    )),
-                            )
-                    }),
-            );
-        }
-        card = card.child(cmd_col);
-    }
+                                        if let Some(ref st) = st_key {
+                                            st.update(cx, |s, _| s.kbd_active = true);
+                                        }
+                                        rfh.focus(w, cx);
+                                        w.refresh();
+                                    }
+                                }
+                                _ => {}
+                            }
+                        });
+                } else {
+                    let cmd_key = cmd_str.clone();
+                    let cid_key = cid_click.clone();
+                    let mark_key = mark_cb.clone();
+                    let st_click = kbd_state.clone();
+                    let st_key = kbd_state.clone();
+                    left_btn = left_btn
+                        .on_click(cx.listener(move |view, _, w, cx| {
+                            cx.stop_propagation();
+                            if let Some(ref st) = st_click {
+                                st.update(cx, |s, _| s.kbd_active = false);
+                            }
+                            cx.write_to_clipboard(ClipboardItem::new_string(cmd_str.clone()));
+                            mark_cb(view, cid_click.clone(), w, cx);
+                        }))
+                        .on_key_down(cx.listener(move |view, ev: &KeyDownEvent, w, cx| {
+                            if ev.keystroke.modifiers == Modifiers::default()
+                                && !ev.is_held
+                                && matches!(ev.keystroke.key.as_str(), "enter" | "space")
+                            {
+                                cx.stop_propagation();
+                                if let Some(ref st) = st_key {
+                                    st.update(cx, |s, _| s.kbd_active = true);
+                                }
+                                cx.write_to_clipboard(ClipboardItem::new_string(cmd_key.clone()));
+                                mark_key(view, cid_key.clone(), w, cx);
+                            }
+                        }));
+                }
+                action_row = action_row.child(left_btn.child(left_icon));
 
-    // 4. File delivery bar (`Yp82l`) below command list
-    if props.status != SpecialStatus::Error
-        && let Some(deliv) = props.delivery
-        && !deliv.file.trim().is_empty()
-    {
-        let eid = props.entry_id.to_owned();
-        let cid = props.call_id.to_owned();
-        let open_fn = Rc::clone(&on_open_runbook);
-        let file_label = if deliv.name.trim().is_empty() {
-            deliv
-                .file
-                .rsplit(['/', '\\'])
-                .next()
-                .unwrap_or(deliv.file.as_str())
-                .to_owned()
-        } else {
-            deliv.name.clone()
-        };
+                // Right action button (PowerShell only under Option A):
+                // `[play]` -> `[check]` (Confirming) -> `[square]` (Running) / disabled `[play]` (Blocked / cross-machine)
+                if is_ps {
+                    let run_btn_id = if is_confirming {
+                        SharedString::from(format!("runbook-cmd-confirm-{}-{idx}", props.call_id))
+                    } else if is_running {
+                        SharedString::from(format!("runbook-cmd-stop-{}-{idx}", props.call_id))
+                    } else {
+                        SharedString::from(format!("runbook-cmd-play-{}-{idx}", props.call_id))
+                    };
+                    let run_a11y = if is_confirming {
+                        "确认运行此命令"
+                    } else if is_running {
+                        "中止运行中的命令"
+                    } else if is_blocked {
+                        "未通过安全审查，已禁止运行"
+                    } else if !can_execute {
+                        "当前不可在本机运行"
+                    } else {
+                        "运行此命令"
+                    };
 
-        card = card.child(
-            div()
+                    let (right_ico_name, right_ico_color, right_ico_size) = if is_confirming {
+                        (IconName::Check, palette.status_warning, px(16.0))
+                    } else if is_running {
+                        (IconName::Square, palette.text_primary, px(15.0))
+                    } else {
+                        (
+                            IconName::Play,
+                            if can_execute {
+                                palette.text_primary
+                            } else {
+                                palette.text_muted
+                            },
+                            px(16.0),
+                        )
+                    };
+                    let right_icon = animated_step_icon(
+                        format!("rb-right-ico-{}-{idx}", props.call_id),
+                        right_ico_name,
+                        right_ico_color,
+                        right_ico_size,
+                        window,
+                        cx,
+                    );
+
+                    let enabled = !step_ui.pending && (is_confirming || is_running || can_execute);
+                    let mut right_btn = div()
+                        .id(run_btn_id.clone())
+                        .test_support()
+                        .a11y_button(run_btn_id, run_a11y)
+                        .w(height::CONTROL)
+                        .h(height::CONTROL)
+                        .flex_shrink_0()
+                        .rounded(radius::CONTROL)
+                        .flex()
+                        .items_center()
+                        .justify_center();
+
+                    if let Some(ref fh) = right_fh {
+                        right_btn = right_btn.track_focus(fh);
+                        if enabled {
+                            right_btn = right_btn.tab_index(0);
+                        }
+                        if kbd_active && fh.is_focused(window) {
+                            let spec = KbdDynamicSpec::control(
+                                right_bounds_key.clone(),
+                                KbdRailPlacement::BottomCenter,
+                            );
+                            active_kbd_spec = Some(if is_confirming {
+                                spec.with_tone(KbdTone::Accent)
+                            } else {
+                                spec
+                            });
+                        }
+                    }
+                    if let Some(ref tr) = kbd_tracker {
+                        let tr_r = tr.clone();
+                        let k_r = right_bounds_key.clone();
+                        right_btn = right_btn.on_prepaint(move |b, _, _| tr_r.set(k_r.clone(), b));
+                    }
+
+                    if enabled {
+                        let run_cb = Rc::clone(&callbacks.on_run_step);
+                        let cancel_run_cb = Rc::clone(&callbacks.on_cancel_run);
+                        let toggle_confirm_cb = Rc::clone(&callbacks.on_toggle_confirm);
+                        let eid = props.entry_id.to_owned();
+                        let cid = props.call_id.to_owned();
+                        let active_run_id = exec.map(|e| e.run_id.clone()).unwrap_or_default();
+                        let trigger_right = Rc::new(move |w: &mut Window, cx: &mut App| {
+                            if is_running {
+                                if !active_run_id.is_empty() {
+                                    (cancel_run_cb)(active_run_id.clone(), w, cx);
+                                }
+                            } else if is_confirming {
+                                (toggle_confirm_cb)(cid.clone(), idx, false, false, w, cx);
+                                (run_cb)(eid.clone(), cid.clone(), idx, true, w, cx);
+                            } else if requires_confirm {
+                                (toggle_confirm_cb)(cid.clone(), idx, true, false, w, cx);
+                            } else {
+                                (run_cb)(eid.clone(), cid.clone(), idx, false, w, cx);
+                            }
+                        });
+                        let trigger_click = Rc::clone(&trigger_right);
+                        let trigger_key = Rc::clone(&trigger_right);
+                        let st_click = kbd_state.clone();
+                        let st_key = kbd_state.clone();
+                        let left_fh_nav = left_fh.clone();
+                        right_btn = right_btn
+                            .hover(move |s| {
+                                if kbd_active {
+                                    s
+                                } else {
+                                    s.bg(palette.bg_item_hover)
+                                }
+                            })
+                            .on_click(move |_, w, cx| {
+                                cx.stop_propagation();
+                                if let Some(ref st) = st_click {
+                                    st.update(cx, |s, _| s.kbd_active = false);
+                                }
+                                (trigger_click)(w, cx);
+                            })
+                            .on_key_down(move |ev: &KeyDownEvent, w, cx| {
+                                if ev.keystroke.modifiers != Modifiers::default() || ev.is_held {
+                                    return;
+                                }
+                                match ev.keystroke.key.as_str() {
+                                    "enter" | "space" => {
+                                        cx.stop_propagation();
+                                        if let Some(ref st) = st_key {
+                                            st.update(cx, |s, _| s.kbd_active = true);
+                                        }
+                                        (trigger_key)(w, cx);
+                                    }
+                                    "left" if is_confirming => {
+                                        if let Some(ref lfh) = left_fh_nav {
+                                            cx.stop_propagation();
+                                            if let Some(ref st) = st_key {
+                                                st.update(cx, |s, _| s.kbd_active = true);
+                                            }
+                                            lfh.focus(w, cx);
+                                            w.refresh();
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            });
+                    } else {
+                        right_btn = right_btn.opacity(0.4);
+                    }
+
+                    action_row = action_row.child(right_btn.child(right_icon));
+                }
+            }
+
+            // Command box (`DXEuq`) with animated border + rotating border overlay when running
+            let cmd_box_id = SharedString::from(format!("runbook-cmd-box-{}-{idx}", props.call_id));
+            let mut cmd_box = div()
+                .id(cmd_box_id)
+                .test_support()
+                .relative()
                 .w_full()
-                .pt(space::MD)
-                .border_t_1()
-                .border_color(palette.border_subtle)
+                .min_h(height::FIELD)
+                .pl(space::MD)
+                .pr(if props.export_mode {
+                    space::MD
+                } else {
+                    space::XS
+                })
+                .py(space::XS)
+                .rounded(radius::CONTROL)
+                .border_1()
+                .border_color(current_border)
+                .bg(palette.bg_surface)
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(space::MD)
+                .gap(space::SM)
+                .child(
+                    apply_scale(div(), scale::CAPTION)
+                        .flex_1()
+                        .min_w_0()
+                        .cursor_text()
+                        .font_family(mono_family.clone())
+                        .text_color(palette.text_primary)
+                        .child(selectable_tool_text(
+                            format!("runbook-cmd-text-{}-{idx}", props.call_id),
+                            item.command.clone(),
+                            palette,
+                        )),
+                );
+            if !props.export_mode {
+                cmd_box = cmd_box.child(action_row);
+            }
+
+            if is_running && !props.export_mode {
+                cmd_box = cmd_box.child(render_running_border_overlay(
+                    palette.text_primary,
+                    props.running_light_allowed,
+                    window,
+                    cx,
+                ));
+            }
+
+            let mut step_container = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(space::XS)
                 .child(
                     div()
+                        .min_h(height::INLINE)
                         .flex()
-                        .items_center()
+                        .items_start()
+                        .justify_between()
                         .gap(space::MD)
-                        .min_w_0()
                         .child(
-                            Icon::new(IconName::FileText)
-                                .size(px(14.0))
-                                .text_color(palette.text_secondary),
-                        )
-                        .child(
-                            apply_scale(div(), scale::CAPTION)
+                            apply_scale(div(), scale::UI_MEDIUM)
+                                .flex_1()
                                 .min_w_0()
-                                .overflow_x_hidden()
-                                .whitespace_nowrap()
                                 .cursor_text()
-                                .text_color(palette.accent_ink)
+                                .text_color(palette.text_primary)
                                 .child(selectable_tool_text(
-                                    format!("runbook-file-label-{}", props.call_id),
-                                    file_label.replace(['\r', '\n'], " "),
+                                    format!("runbook-desc-{}-{idx}", props.call_id),
+                                    desc_str,
                                     palette,
                                 )),
-                        ),
-                )
-                .child({
-                    let open_btn_id =
-                        SharedString::from(format!("runbook-open-file-btn-{}", props.call_id));
-                    apply_scale(div(), scale::CAPTION)
-                        .id(open_btn_id.clone())
-                        .test_support()
-                        .a11y_button(open_btn_id, "打开修复命令文件")
-                        .cursor(CursorStyle::PointingHand)
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .flex_shrink_0()
-                        .text_color(palette.accent_ink)
-                        .hover(|s| s.text_color(palette.accent_hover))
-                        .on_click(move |_, w, cx| (open_fn)(eid.clone(), cid.clone(), w, cx))
-                        .child(cjk_inline_label("打开"))
-                        .child(
-                            Icon::new(IconName::ExternalLink)
-                                .size(px(12.0))
-                                .text_color(palette.accent_ink),
-                        )
-                }),
-        );
-    } else if props.status == SpecialStatus::Success && props.planned {
-        let eid = props.entry_id.to_owned();
-        let cid = props.call_id.to_owned();
-        let export_fn = Rc::clone(&on_export_runbook);
-        let export_btn_id =
-            SharedString::from(format!("runbook-export-file-btn-{}", props.call_id));
-        card = card.child(
-            div()
-                .w_full()
-                .pt(space::MD)
-                .border_t_1()
-                .border_color(palette.border_subtle)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(space::MD)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .min_w_0()
-                        .child(
-                            Icon::new(IconName::FileText)
-                                .size(px(14.0))
-                                .text_color(palette.text_secondary),
                         )
                         .child(
                             apply_scale(div(), scale::CAPTION)
-                                .truncate()
+                                .flex_shrink_0()
+                                .pt(px(2.0))
                                 .text_color(palette.text_secondary)
-                                .child(cjk_inline_label("核对无误后可直接导出纯文本清单")),
+                                .child(cjk_inline_label(env_label)),
                         ),
                 )
-                .child(
-                    apply_scale(div(), scale::CAPTION)
-                        .id(export_btn_id.clone())
-                        .test_support()
-                        .a11y_button(export_btn_id, "导出并用记事本打开 TXT")
-                        .cursor(CursorStyle::PointingHand)
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .flex_shrink_0()
-                        .text_color(palette.accent_ink)
-                        .hover(|s| s.text_color(palette.accent_hover))
-                        .on_click(move |_, w, cx| (export_fn)(eid.clone(), cid.clone(), w, cx))
-                        .child(cjk_inline_label("导出并用记事本打开 TXT"))
-                        .child(
-                            Icon::new(IconName::ExternalLink)
-                                .size(px(12.0))
-                                .text_color(palette.accent_ink),
-                        ),
-                ),
-        );
+                .child(cmd_box);
+
+            if is_confirming {
+                let esc_cb = Rc::clone(&callbacks.on_toggle_confirm);
+                let cid_esc = props.call_id.to_owned();
+                step_container = step_container.on_key_down(move |ev, w, cx| {
+                    if ev.keystroke.key == "escape"
+                        && ev.keystroke.modifiers == Modifiers::default()
+                        && !ev.is_held
+                    {
+                        cx.stop_propagation();
+                        (esc_cb)(cid_esc.clone(), idx, false, true, w, cx);
+                    }
+                });
+            }
+
+            let has_exec_block = exec.is_some() || static_blocked_reason.is_some();
+
+            // Below-command slot: inline confirmation row (animated collapse `200ms`/`150ms`).
+            // When transitioning straight from confirming to running (`has_exec_block`), skip the
+            // exiting confirm row so the 24px running row morphs in-place with zero vertical jump.
+            if !props.export_mode
+                && (is_confirming || !has_exec_block)
+                && let Some(confirm_panel) = motion::animated_collapse_with_exit(
+                    format!("runbook-confirm-row-{}-{idx}", props.call_id),
+                    is_confirming,
+                    window,
+                    cx,
+                    |_interactive, _w, _cx| {
+                        div()
+                            .id(SharedString::from(format!(
+                                "runbook-confirm-notice-{}-{idx}",
+                                props.call_id
+                            )))
+                            .test_support()
+                            .w_full()
+                            .h(height::INLINE)
+                            .pt(px(2.0))
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .child(
+                                Icon::new(IconName::CircleQuestionMark)
+                                    .size(px(14.0))
+                                    .text_color(palette.status_warning),
+                            )
+                            .child(
+                                apply_scale(div(), scale::CAPTION)
+                                    .text_color(palette.text_secondary)
+                                    .child(cjk_inline_label(
+                                        "此命令有不可逆的影响，请确认是否选择运行",
+                                    )),
+                            )
+                            .into_any_element()
+                    },
+                )
+            {
+                step_container = step_container.child(confirm_panel);
+            }
+
+            // Below-command slot: Execution / Blocked result block (`VwO1J` / `RvBpL` / `e8YYp`)
+            if !is_confirming && has_exec_block {
+                let out_bounds_key = SharedString::from(format!("out-{idx}"));
+                let out_fh = get_kbd_focus(out_bounds_key.as_ref(), cx);
+                if kbd_active && out_fh.as_ref().is_some_and(|fh| fh.is_focused(window)) {
+                    active_kbd_spec =
+                        Some(KbdDynamicSpec::row(out_bounds_key.clone()).with_radius(4.0));
+                }
+                let out_kbd = out_fh.zip(kbd_tracker.clone()).map(|(fh, tr)| {
+                    let st_c = kbd_state.clone();
+                    let st_k = kbd_state.clone();
+                    DetailsToggleKbd {
+                        focus: fh,
+                        tracker: tr,
+                        bounds_key: out_bounds_key,
+                        on_kbd_activate: Rc::new(move |w, cx| {
+                            if let Some(ref st) = st_k {
+                                st.update(cx, |s, _| s.kbd_active = true);
+                                w.refresh();
+                            }
+                        }),
+                        on_mouse_click: Rc::new(move |w, cx| {
+                            if let Some(ref st) = st_c {
+                                st.update(cx, |s, _| s.kbd_active = false);
+                                w.refresh();
+                            }
+                        }),
+                    }
+                });
+                let result_block = render_step_execution_block(
+                    props.call_id,
+                    idx,
+                    exec,
+                    static_blocked_reason,
+                    step_ui.output_expanded || props.export_mode,
+                    props.export_mode,
+                    props.running_light_allowed,
+                    mono_family.clone(),
+                    palette,
+                    is_copied_fn,
+                    Rc::clone(&callbacks.on_toggle_output),
+                    on_mark_copied.clone(),
+                    out_kbd,
+                    window,
+                    cx,
+                );
+                step_container = step_container.child(result_block);
+            }
+
+            cmd_col = cmd_col.child(step_container);
+        }
+        card = card.child(cmd_col);
     }
 
     for (err_idx, err) in props.errors.iter().enumerate() {
@@ -570,7 +1386,213 @@ pub fn render_runbook_card<V: 'static>(
         ));
     }
 
-    if let Some(details_section) = render_special_details_section(
+    // 4. Unified single-row footer (`QjDDd`): left frameless `导出 .txt` / `<filename>.txt`, right `详情 >`
+    let footer_file_key = SharedString::from("footer-file");
+    let footer_file_fh = get_kbd_focus(footer_file_key.as_ref(), cx);
+    let left_footer: Option<gpui_kit::AnyElement> = if props.export_mode {
+        None
+    } else if props.status != SpecialStatus::Error
+        && let Some(deliv) = props.delivery
+        && !deliv.file.trim().is_empty()
+    {
+        if kbd_active
+            && footer_file_fh
+                .as_ref()
+                .is_some_and(|fh| fh.is_focused(window))
+        {
+            active_kbd_spec = Some(
+                KbdDynamicSpec::row(footer_file_key.clone())
+                    .with_radius(4.0)
+                    .with_tone(KbdTone::Accent),
+            );
+        }
+        let eid = props.entry_id.to_owned();
+        let cid = props.call_id.to_owned();
+        let open_fn = Rc::clone(&callbacks.on_open_runbook);
+        let open_key_fn = Rc::clone(&callbacks.on_open_runbook);
+        let eid_k = eid.clone();
+        let cid_k = cid.clone();
+        let st_c = kbd_state.clone();
+        let st_k = kbd_state.clone();
+        let file_label = if deliv.name.trim().is_empty() {
+            deliv
+                .file
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(deliv.file.as_str())
+                .to_owned()
+        } else {
+            deliv.name.clone()
+        };
+        let open_btn_id = SharedString::from(format!("runbook-open-file-btn-{}", props.call_id));
+        let mut btn = apply_scale(div(), scale::CAPTION)
+            .id(open_btn_id.clone())
+            .test_support()
+            .a11y_button(open_btn_id, format!("打开 {file_label}"))
+            .h(height::INLINE)
+            .flex_1()
+            .min_w_0()
+            .cursor(CursorStyle::PointingHand)
+            .flex()
+            .items_center()
+            .gap(space::XS)
+            .text_color(palette.accent_ink)
+            .hover(|s| s.text_color(palette.accent_hover))
+            .on_click(move |_, w, cx| {
+                if let Some(ref st) = st_c {
+                    st.update(cx, |s, _| s.kbd_active = false);
+                }
+                (open_fn)(eid.clone(), cid.clone(), w, cx);
+            })
+            .on_key_down(move |ev: &KeyDownEvent, w, cx| {
+                if ev.keystroke.modifiers == Modifiers::default()
+                    && !ev.is_held
+                    && matches!(ev.keystroke.key.as_str(), "enter" | "space")
+                {
+                    cx.stop_propagation();
+                    if let Some(ref st) = st_k {
+                        st.update(cx, |s, _| s.kbd_active = true);
+                    }
+                    (open_key_fn)(eid_k.clone(), cid_k.clone(), w, cx);
+                }
+            });
+        if let Some(ref fh) = footer_file_fh {
+            btn = btn.track_focus(fh).tab_index(0);
+        }
+        if let Some(ref tr) = kbd_tracker {
+            let tr_f = tr.clone();
+            let k_f = footer_file_key.clone();
+            btn = btn.on_prepaint(move |b, _, _| tr_f.set(k_f.clone(), b));
+        }
+        Some(
+            btn.child(
+                Icon::new(IconName::FileText)
+                    .size(px(14.0))
+                    .text_color(palette.text_secondary),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .overflow_hidden()
+                    .child(cjk_inline_label(file_label.replace(['\r', '\n'], " "))),
+            )
+            .child(
+                Icon::new(IconName::ExternalLink)
+                    .size(px(12.0))
+                    .text_color(palette.accent_ink),
+            )
+            .into_any_element(),
+        )
+    } else if props.status == SpecialStatus::Success {
+        if kbd_active
+            && footer_file_fh
+                .as_ref()
+                .is_some_and(|fh| fh.is_focused(window))
+        {
+            active_kbd_spec = Some(
+                KbdDynamicSpec::row(footer_file_key.clone())
+                    .with_radius(4.0)
+                    .with_tone(KbdTone::Accent),
+            );
+        }
+        let eid = props.entry_id.to_owned();
+        let cid = props.call_id.to_owned();
+        let export_fn = Rc::clone(&callbacks.on_export_runbook);
+        let export_key_fn = Rc::clone(&callbacks.on_export_runbook);
+        let eid_k = eid.clone();
+        let cid_k = cid.clone();
+        let st_c = kbd_state.clone();
+        let st_k = kbd_state.clone();
+        let export_btn_id =
+            SharedString::from(format!("runbook-export-file-btn-{}", props.call_id));
+        let mut btn = apply_scale(div(), scale::CAPTION)
+            .id(export_btn_id.clone())
+            .test_support()
+            .a11y_button(export_btn_id, "导出 .txt")
+            .h(height::INLINE)
+            .cursor(CursorStyle::PointingHand)
+            .flex()
+            .items_center()
+            .gap(space::XS)
+            .text_color(palette.accent_ink)
+            .hover(|s| s.text_color(palette.accent_hover))
+            .on_click(move |_, w, cx| {
+                if let Some(ref st) = st_c {
+                    st.update(cx, |s, _| s.kbd_active = false);
+                }
+                (export_fn)(eid.clone(), cid.clone(), w, cx);
+            })
+            .on_key_down(move |ev: &KeyDownEvent, w, cx| {
+                if ev.keystroke.modifiers == Modifiers::default()
+                    && !ev.is_held
+                    && matches!(ev.keystroke.key.as_str(), "enter" | "space")
+                {
+                    cx.stop_propagation();
+                    if let Some(ref st) = st_k {
+                        st.update(cx, |s, _| s.kbd_active = true);
+                    }
+                    (export_key_fn)(eid_k.clone(), cid_k.clone(), w, cx);
+                }
+            });
+        if let Some(ref fh) = footer_file_fh {
+            btn = btn.track_focus(fh).tab_index(0);
+        }
+        if let Some(ref tr) = kbd_tracker {
+            let tr_f = tr.clone();
+            let k_f = footer_file_key.clone();
+            btn = btn.on_prepaint(move |b, _, _| tr_f.set(k_f.clone(), b));
+        }
+        Some(
+            btn.child(
+                Icon::new(IconName::FileText)
+                    .size(px(14.0))
+                    .text_color(palette.text_secondary),
+            )
+            .child(cjk_inline_label("导出 .txt"))
+            .child(
+                Icon::new(IconName::ExternalLink)
+                    .size(px(12.0))
+                    .text_color(palette.accent_ink),
+            )
+            .into_any_element(),
+        )
+    } else {
+        None
+    };
+
+    let footer_details_key = SharedString::from("footer-details");
+    let footer_details_fh = get_kbd_focus(footer_details_key.as_ref(), cx);
+    if kbd_active
+        && footer_details_fh
+            .as_ref()
+            .is_some_and(|fh| fh.is_focused(window))
+    {
+        active_kbd_spec = Some(KbdDynamicSpec::row(footer_details_key.clone()).with_radius(4.0));
+    }
+    let details_kbd = footer_details_fh.zip(kbd_tracker.clone()).map(|(fh, tr)| {
+        let st_c = kbd_state.clone();
+        let st_k = kbd_state.clone();
+        DetailsToggleKbd {
+            focus: fh,
+            tracker: tr,
+            bounds_key: footer_details_key,
+            on_kbd_activate: Rc::new(move |w, cx| {
+                if let Some(ref st) = st_k {
+                    st.update(cx, |s, _| s.kbd_active = true);
+                    w.refresh();
+                }
+            }),
+            on_mouse_click: Rc::new(move |w, cx| {
+                if let Some(ref st) = st_c {
+                    st.update(cx, |s, _| s.kbd_active = false);
+                    w.refresh();
+                }
+            }),
+        }
+    });
+
+    if let Some(details_section) = render_special_details_section_with_kbd(
         SharedString::from(format!("runbook-detail-toggle-{}", props.call_id)),
         "命令清单详情",
         props.details_expanded,
@@ -580,11 +1602,12 @@ pub fn render_runbook_card<V: 'static>(
         false,
         SharedString::from(format!("runbook-raw-{}", props.call_id)),
         props.raw,
-        None,
+        left_footer,
+        details_kbd,
         mono_family,
         palette,
         is_copied_fn,
-        on_toggle_details,
+        callbacks.on_toggle_details,
         on_mark_copied,
         window,
         cx,
@@ -592,5 +1615,474 @@ pub fn render_runbook_card<V: 'static>(
         card = card.child(details_section);
     }
 
+    if let (Some(st), Some(tracker)) = (kbd_state, kbd_tracker) {
+        if let (Some(scroll), Some(spec)) = (props.scroll_handle, active_kbd_spec.as_ref()) {
+            let key = spec.key.clone();
+            let should_scroll = st.update(cx, |s, _| {
+                if s.last_scrolled_key.as_ref() != Some(&key) {
+                    s.last_scrolled_key = Some(key.clone());
+                    true
+                } else {
+                    false
+                }
+            });
+            if should_scroll {
+                scroll_dynamic_target_into_view(scroll, &tracker, key, 24.0, window);
+            }
+        } else if active_kbd_spec.is_none() {
+            st.update(cx, |s, _| s.last_scrolled_key = None);
+        }
+        card = card.child(render_gliding_dynamic_indicator(
+            format!("runbook-{}", props.call_id),
+            props.kbd_focus_style,
+            active_kbd_spec,
+            tracker,
+            palette,
+            window,
+            cx,
+        ));
+    }
+
     card.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_step_execution_block<V: 'static>(
+    call_id: &str,
+    step_index: usize,
+    exec: Option<&RunbookExecutionDto>,
+    static_blocked_reason: Option<&str>,
+    expanded: bool,
+    export_mode: bool,
+    running_light_allowed: bool,
+    mono_family: SharedString,
+    palette: &DesktopPalette,
+    is_copied_fn: &dyn Fn(&str) -> bool,
+    on_toggle_output: ToggleRunbookOutputFn,
+    on_mark_copied: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
+    toggle_kbd: Option<DetailsToggleKbd>,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> gpui_kit::AnyElement {
+    let status = exec.map(|e| e.status.as_str()).unwrap_or("blocked");
+    let is_running = status == "running";
+    let is_blocked = status == "blocked";
+
+    let (status_icon, icon_color, collapsed_title, expanded_title, right_meta) = match status {
+        "running" => (
+            IconName::LoaderCircle,
+            palette.text_primary,
+            "PowerShell · 运行中".to_owned(),
+            "PowerShell · 运行中".to_owned(),
+            exec.map(|e| format_duration_short(e.duration_ms, &e.started_at, true))
+                .unwrap_or_else(|| "0.1s".to_owned()),
+        ),
+        "succeeded" => {
+            let code = exec.and_then(|e| e.exit_code).unwrap_or(0);
+            (
+                IconName::CircleCheck,
+                palette.status_success,
+                format!("PowerShell · 已完成 · 退出码 {code}"),
+                "PowerShell · 已完成".to_owned(),
+                exec.map(|e| format_duration_short(e.duration_ms, &e.started_at, false))
+                    .unwrap_or_default(),
+            )
+        }
+        "blocked" => (
+            IconName::ShieldAlert,
+            palette.status_danger,
+            "PowerShell · 未通过安全审查".to_owned(),
+            "PowerShell · 未通过安全审查".to_owned(),
+            "已拦截".to_owned(),
+        ),
+        "timed_out" => (
+            IconName::CircleX,
+            palette.status_danger,
+            "PowerShell · 执行超时".to_owned(),
+            "PowerShell · 执行超时".to_owned(),
+            exec.map(|e| format_duration_short(e.duration_ms, &e.started_at, false))
+                .unwrap_or_default(),
+        ),
+        "cancelled" => (
+            IconName::CircleX,
+            palette.status_danger,
+            "PowerShell · 已中止".to_owned(),
+            "PowerShell · 已中止".to_owned(),
+            exec.map(|e| format_duration_short(e.duration_ms, &e.started_at, false))
+                .unwrap_or_default(),
+        ),
+        _ => {
+            let code_suffix = exec
+                .and_then(|e| e.exit_code)
+                .map(|c| format!(" · 退出码 {c}"))
+                .unwrap_or_default();
+            (
+                IconName::CircleX,
+                palette.status_danger,
+                format!("PowerShell · 执行失败{code_suffix}"),
+                "PowerShell · 执行失败".to_owned(),
+                exec.map(|e| format_duration_short(e.duration_ms, &e.started_at, false))
+                    .unwrap_or_default(),
+            )
+        }
+    };
+
+    let toggle_id =
+        SharedString::from(format!("runbook-step-output-toggle-{call_id}-{step_index}"));
+    let cid_toggle = call_id.to_owned();
+    let toggle_cb_hdr = Rc::clone(&on_toggle_output);
+
+    // Header row: collapsed single-line (`24px`) vs expanded (`22px`) inside guide-rail layout
+    let build_details_body = |interactive: bool, window: &mut Window, cx: &mut Context<V>| {
+        let mut body_col = div().w_full().flex().flex_col().gap(space::SM);
+
+        // Scalar key-value fields (56px fixed key column); omit completely while running non-blocked
+        let time_display = exec
+            .map(|e| {
+                let t = if e.finished_at.is_empty() {
+                    &e.started_at
+                } else {
+                    &e.finished_at
+                };
+                format_local_time(t)
+            })
+            .unwrap_or_else(|| "—".to_owned());
+
+        if is_blocked {
+            body_col = body_col.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(space::XS)
+                    .child(scalar_row(
+                        "状态",
+                        "已拦截（未执行）".to_owned(),
+                        palette.status_danger,
+                        palette,
+                    ))
+                    .child(scalar_row(
+                        "时间",
+                        time_display,
+                        palette.text_secondary,
+                        palette,
+                    )),
+            );
+        } else if !is_running {
+            let mut fields_col = div().w_full().flex().flex_col().gap(space::XS);
+            if let Some(code) = exec.and_then(|e| e.exit_code) {
+                let code_color = if status == "succeeded" {
+                    palette.text_primary
+                } else {
+                    palette.status_danger
+                };
+                fields_col =
+                    fields_col.child(scalar_row("退出码", code.to_string(), code_color, palette));
+            }
+            fields_col = fields_col.child(scalar_row(
+                "时间",
+                time_display,
+                palette.text_secondary,
+                palette,
+            ));
+            body_col = body_col.child(fields_col);
+        }
+
+        // Error / blocked reason / status note line
+        let reason_text = exec
+            .and_then(|e| e.error_summary.as_deref())
+            .or(static_blocked_reason)
+            .filter(|s| !s.is_empty());
+        if let Some(reason) = reason_text {
+            let alert_icon = if is_blocked {
+                IconName::ShieldAlert
+            } else {
+                IconName::CircleX
+            };
+            body_col = body_col.child(
+                div()
+                    .id(SharedString::from(format!(
+                        "runbook-step-reason-box-{call_id}-{step_index}"
+                    )))
+                    .test_support()
+                    .w_full()
+                    .child(render_selectable_tool_notice_line(
+                        format!("runbook-step-reason-{call_id}-{step_index}"),
+                        alert_icon,
+                        palette.status_danger,
+                        reason.to_owned(),
+                        palette,
+                    )),
+            );
+        }
+        if let Some(note) = exec
+            .and_then(|e| e.status_note.as_deref())
+            .filter(|s| !s.is_empty())
+        {
+            body_col = body_col.child(render_selectable_tool_notice_line(
+                format!("runbook-step-note-{call_id}-{step_index}"),
+                IconName::Info,
+                palette.text_secondary,
+                note.to_owned(),
+                palette,
+            ));
+        }
+
+        // Raw output block (never rendered for blocked steps since command was not spawned)
+        if !is_blocked
+            && let Some(output) = exec.map(|e| e.output.as_str()).filter(|s| !s.is_empty())
+        {
+            if export_mode || !interactive {
+                body_col = body_col.child(render_copyable_text_block_inert(
+                    output.to_owned(),
+                    true,
+                    mono_family.clone(),
+                    palette,
+                ));
+            } else {
+                let out_copy_id =
+                    SharedString::from(format!("runbook-step-out-copy-{call_id}-{step_index}"));
+                let out_copied = is_copied_fn(out_copy_id.as_ref());
+                body_col = body_col.child(render_copyable_text_block(
+                    out_copy_id,
+                    output.to_owned(),
+                    true,
+                    mono_family.clone(),
+                    out_copied,
+                    palette,
+                    on_mark_copied.clone(),
+                    window,
+                    cx,
+                ));
+            }
+        } else if !is_blocked && is_running {
+            body_col = body_col.child(render_copyable_text_block_inert(
+                "等待终端输出…",
+                true,
+                mono_family.clone(),
+                palette,
+            ));
+        }
+
+        // Context sync hint line: ONLY when an actual execution/attempt record was written (`exec.is_some()`).
+        if !is_running && exec.is_some() {
+            let hint = if is_blocked {
+                "拦截结果已写入下次对话上下文（不触发模型调用）。"
+            } else {
+                "结果已写入下次对话上下文（不触发模型调用）。"
+            };
+            body_col = body_col.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        Icon::new(IconName::Info)
+                            .size(px(14.0))
+                            .text_color(palette.text_secondary),
+                    )
+                    .child(
+                        apply_scale(div(), scale::CAPTION)
+                            .text_color(palette.text_secondary)
+                            .child(cjk_inline_label(hint)),
+                    ),
+            );
+        }
+
+        body_col.into_any_element()
+    };
+
+    let collapsible_body = if export_mode {
+        expanded.then(|| build_details_body(false, window, cx))
+    } else {
+        motion::animated_collapse_with_exit(
+            format!("runbook-step-body-{call_id}-{step_index}"),
+            expanded,
+            window,
+            cx,
+            |interactive, w, cx| build_details_body(interactive, w, cx),
+        )
+    };
+
+    let show_rail = collapsible_body.is_some();
+    let icon_size = if show_rail { px(16.0) } else { px(14.0) };
+    let left_icon_el = if is_running && !export_mode {
+        motion::animated_spinner(
+            format!("rb-step-spin-{call_id}-{step_index}"),
+            icon_size,
+            icon_color,
+            running_light_allowed,
+            window,
+            cx,
+        )
+    } else {
+        Icon::new(status_icon)
+            .size(icon_size)
+            .text_color(icon_color)
+            .into_any_element()
+    };
+
+    let header_title = if show_rail {
+        expanded_title
+    } else {
+        collapsed_title
+    };
+    let mut header_right = div()
+        .flex()
+        .items_center()
+        .gap(space::SM)
+        .flex_shrink_0()
+        .child(
+            apply_scale(div(), scale::CAPTION)
+                .text_color(palette.text_muted)
+                .child(SharedString::from(right_meta)),
+        );
+    if !export_mode {
+        header_right = header_right.child(motion::animated_chevron(
+            format!("rb-step-chev-{call_id}-{step_index}"),
+            expanded,
+            false,
+            px(14.0),
+            palette.text_secondary,
+            window,
+            cx,
+        ));
+    }
+
+    let mut header_row = div()
+        .id(toggle_id.clone())
+        .test_support()
+        .w_full()
+        .h(if show_rail { px(22.0) } else { height::INLINE })
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(space::SM);
+    if !export_mode {
+        header_row = header_row.a11y_toggle_button(toggle_id, header_title.clone(), expanded);
+        if let Some(kbd) = toggle_kbd {
+            let tr = kbd.tracker;
+            let key = kbd.bounds_key;
+            let on_kbd = kbd.on_kbd_activate;
+            let on_mouse = kbd.on_mouse_click;
+            let cid_k = cid_toggle.clone();
+            let toggle_cb_k = Rc::clone(&toggle_cb_hdr);
+            header_row = header_row
+                .track_focus(&kbd.focus)
+                .tab_index(0)
+                .on_prepaint(move |b, _, _| tr.set(key.clone(), b))
+                .on_click(move |_, w, cx| {
+                    (on_mouse)(w, cx);
+                    (toggle_cb_hdr)(cid_toggle.clone(), step_index, !expanded, w, cx);
+                })
+                .on_key_down(move |ev: &KeyDownEvent, w, cx| {
+                    if ev.keystroke.modifiers == Modifiers::default()
+                        && !ev.is_held
+                        && matches!(ev.keystroke.key.as_str(), "enter" | "space")
+                    {
+                        cx.stop_propagation();
+                        (on_kbd)(w, cx);
+                        (toggle_cb_k)(cid_k.clone(), step_index, !expanded, w, cx);
+                    }
+                });
+        } else {
+            header_row = header_row.on_click(move |_, w, cx| {
+                (toggle_cb_hdr)(cid_toggle.clone(), step_index, !expanded, w, cx)
+            });
+        }
+    }
+
+    if !show_rail {
+        return header_row
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .min_w_0()
+                    .child(left_icon_el)
+                    .child(
+                        apply_scale(div(), scale::CAPTION)
+                            .truncate()
+                            .text_color(palette.text_secondary)
+                            .child(cjk_inline_label(header_title)),
+                    ),
+            )
+            .child(header_right)
+            .into_any_element();
+    }
+
+    let mut right_col = div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(space::SM)
+        .child(
+            header_row
+                .child(
+                    apply_scale(div(), scale::UI)
+                        .text_color(palette.text_secondary)
+                        .child(cjk_inline_label(header_title)),
+                )
+                .child(header_right),
+        );
+    if let Some(body) = collapsible_body {
+        right_col = right_col.child(body);
+    }
+
+    div()
+        .w_full()
+        .pt(px(4.0))
+        .flex()
+        .items_stretch()
+        .gap(space::SM)
+        .child(
+            div()
+                .w(px(16.0))
+                .flex_shrink_0()
+                .pt(px(3.0))
+                .pb(px(2.0))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(space::XS)
+                .child(left_icon_el)
+                .child(
+                    div()
+                        .w(px(2.0))
+                        .flex_1()
+                        .rounded(radius::FULL)
+                        .bg(palette.border_subtle),
+                ),
+        )
+        .child(right_col)
+        .into_any_element()
+}
+
+fn scalar_row(
+    key: &'static str,
+    val: String,
+    val_color: Hsla,
+    palette: &DesktopPalette,
+) -> gpui_kit::Div {
+    div()
+        .w_full()
+        .min_h(px(20.0))
+        .flex()
+        .items_center()
+        .gap(space::MD)
+        .child(
+            apply_scale(div(), scale::CAPTION)
+                .w(px(56.0))
+                .flex_shrink_0()
+                .text_color(palette.text_secondary)
+                .child(cjk_inline_label(key)),
+        )
+        .child(
+            apply_scale(div(), scale::CAPTION)
+                .text_color(val_color)
+                .child(SharedString::from(val)),
+        )
 }

@@ -360,6 +360,12 @@ impl WorkbenchView {
         {
             return true;
         }
+        if self
+            .message_list
+            .update(cx, |ml, cx| ml.dismiss_runbook_confirm(window, cx))
+        {
+            return true;
+        }
         if self.active_session_id.is_some() {
             self.session_composer
                 .update(cx, |comp, cx| comp.dismiss_topmost_popover(window, cx))

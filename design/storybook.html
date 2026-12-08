@@ -4231,6 +4231,82 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   @keyframes spin-linear { to { transform: rotate(360deg); } }
   .spin-icon { animation: spin-linear 850ms linear infinite; }
 
+  @property --rb-angle {
+    syntax: "<angle>";
+    inherits: false;
+    initial-value: 0deg;
+  }
+  @keyframes rb-border-orbit {
+    from { --rb-angle: 0deg; }
+    to { --rb-angle: 360deg; }
+  }
+  .rb-cmd-box {
+    min-height: 40px;
+    padding: 4px 4px 4px 12px;
+    border-radius: var(--radius-control);
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    transition: border-color 180ms var(--ease-out);
+  }
+  .rb-cmd-box[data-state="confirming"] {
+    border-color: var(--status-warning);
+  }
+  .rb-cmd-box[data-state="running"] {
+    border-color: transparent;
+    background:
+      linear-gradient(var(--bg-surface), var(--bg-surface)) padding-box,
+      conic-gradient(from var(--rb-angle), var(--text-primary) 0deg 52deg, var(--border-subtle) 108deg 360deg) border-box;
+    animation: rb-border-orbit 1.4s var(--ease-in-out) infinite;
+  }
+  .rb-cmd-box[data-state="succeeded"] {
+    border-color: var(--status-success);
+  }
+  .rb-cmd-box[data-state="failed"],
+  .rb-cmd-box[data-state="cancelled"],
+  .rb-cmd-box[data-state="blocked"] {
+    border-color: color-mix(in srgb, var(--status-danger) 55%, transparent);
+  }
+  [data-reduced-motion="true"] .rb-cmd-box[data-state="running"] {
+    animation: none;
+    background: var(--bg-surface);
+    border-color: var(--text-primary);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .rb-cmd-box[data-state="running"] {
+      animation: none;
+      background: var(--bg-surface);
+      border-color: var(--text-primary);
+    }
+  }
+  .rb-slot-wrap {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transform: translateY(-4px);
+    transition: grid-template-rows 150ms var(--ease-out), opacity 150ms var(--ease-out), transform 150ms var(--ease-out);
+  }
+  .rb-slot-wrap[data-open="true"] {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    transform: translateY(0);
+    transition: grid-template-rows 200ms var(--ease-out), opacity 200ms var(--ease-out), transform 200ms var(--ease-out);
+  }
+  .rb-slot-inner {
+    overflow: hidden;
+  }
+  .rb-icon-swap {
+    transition: transform 160ms var(--ease-out), opacity 160ms var(--ease-out);
+  }
+  .rb-icon-swap[data-disabled="true"] {
+    opacity: 0.4;
+    color: var(--text-muted);
+    cursor: default;
+  }
+
   /* 00H · Markdown 富文本 (HmEJM · 正文 Source Han Sans CN / 代码 JetBrainsMonoNL Nerd Font Mono) */
   .md-prose {
     width: 100%;
@@ -5317,7 +5393,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "tool-output-card":     ["iconSwap", "hover"],
     "sys-overview":         ["collapse", "chevron"],
     "web-search":           ["collapse", "chevron"],
-    "runbook-card":         ["iconSwap", "hover"],
+    "runbook-card":         ["iconSwap", "hover", "collapse", "chevron", "runningLight"],
     "bitlocker-card":       ["focus", "progressSmooth"],
     "codemode-card":        ["streamAppend", "runningLight", "collapse", "chevron", "pageSlide", "iconSwap", "hover", "press"],
     "glass-surfaces":       [],
@@ -5470,8 +5546,9 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       ["标题与收展", "标题栏左侧地球图标使用主色 $accent-ink，点击标题栏平滑折展检索词列表"]
     ],
     "runbook-card": [
-      ["卡片材质", "特殊卡片底色 $bg-special、圆角 12px、内边距 16px"],
-      ["安全交付", "写操作仅交付可审阅命令清单不自动代跑，外链使用手型光标，命令支持一键复制"]
+      ["卡片材质与边界", "特殊卡片底色 $bg-special、圆角 12px、内边距 16px；仅 PowerShell 5.1 步骤开放卡片内运行，cmd 仅留复制"],
+      ["状态边框与确认", "单行命令框右侧仅留 copy 与 play；高风险步点 play 展开黄色问号二次确认行并切为 x / check；运行中黑线沿边框按 --ease-in-out 旋转；成功常驻绿、失败与安全拦截常驻半透红（拦截锁定 play 且图标用 shield-alert）"],
+      ["静默回流上下文", "执行结果与安全拦截统一经 Hook 静默写入下次对话上下文（不触发模型调用），底栏左置无框「导出 .txt」链接"]
     ],
     "bitlocker-card": [
       ["卡片材质", "特殊卡片底色 $bg-special、圆角 12px、内边距 16px"],
@@ -5606,6 +5683,8 @@ const LUCIDE_PATHS = {
   "code-xml": '<path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/>',
   "arrow-right": '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
   "circle-x": '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/>',
+  "circle-question-mark": '<circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+  "shield-alert": '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/>',
   "image": '<rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>'
 };
 
@@ -9882,94 +9961,262 @@ Next: 核对开机自启项与后台高负载进程。</div>
     penIds: ["s3WzY"],
     meta: [
       ["母版尺寸", "宽 816px · 圆角 12px · 内边距 16px · 单行命令框高 40px"],
-      ["交付底栏", "file-text 14px + $accent-ink 文件名 | 打开 + external-link 12px"]
+      ["五态边框", "待运行 $border-subtle · 确认 $status-warning · 运行 黑线缓动旋转 · 成功 $status-success · 失败/拦截 半透红"],
+      ["交付底栏", "左侧无框 导出 .txt 轻文字链接（已导出切为文件名外链） | 右侧 详情 >"]
     ],
     mount(stageEl, controlsEl) {
-      controlsEl.innerHTML = "";
+      const steps = [
+        {
+          id: "s1",
+          summary: "永久清空本机回收站文件（清空后无法恢复）",
+          shell: "PowerShell",
+          cmd: "Clear-RecycleBin -Force",
+          requiresConfirm: true,
+          outcome: "succeeded",
+          exitCode: 0,
+          duration: "0.8s",
+          output: "已清空本机回收站（释放 2.41 GB）。",
+          state: "idle",
+          expanded: false
+        },
+        {
+          id: "s2",
+          summary: "清除本机 DNS 缓存",
+          shell: "PowerShell",
+          cmd: "Clear-DnsClientCache",
+          requiresConfirm: false,
+          outcome: "succeeded",
+          exitCode: 0,
+          duration: "1.4s",
+          output: "DNS 缓存已清除。",
+          state: "idle",
+          expanded: false
+        },
+        {
+          id: "s3",
+          summary: "清理系统组件核心目录",
+          shell: "PowerShell",
+          cmd: 'Remove-Item -Path "C:\\Windows\\WinSxS\\*" -Recurse -Force',
+          requiresConfirm: false,
+          outcome: "blocked",
+          reason: "命中系统核心目录删除红线（C:\\Windows\\WinSxS），已跳过执行",
+          state: "idle",
+          expanded: true
+        },
+        {
+          id: "s4",
+          summary: "为应用缓存目录建立目录联接至 D 盘",
+          shell: "cmd",
+          cmd: 'mklink /J "C:\\Users\\Owner\\AppData\\Local\\AppCache" "D:\\AppCache"',
+          requiresConfirm: false,
+          state: "idle",
+          expanded: false
+        }
+      ];
+      const timers = new Map();
+      const confirming = [];
+      let exported = false;
+
+      controlsEl.innerHTML = `<button type="button" class="tier-1-btn-outline" id="rb-reset" style="height:28px;font-size:12px;">重置全部步骤</button>`;
       stageEl.classList.add("stretch");
-      stageEl.innerHTML = `
-        <div class="special-card" data-pen-id="s3WzY" style="max-width:816px;margin:0 auto;">
-          <!-- Ymhja 清单头部 · 28px -->
-          <div style="height:28px;display:flex;align-items:center;justify-content:space-between;">
-            <span style="display:inline-flex;align-items:center;gap:8px;">
-              <span style="color:var(--text-primary);display:inline-flex;">${icon("file-terminal", 18)}</span>
-              <span class="cjk" style="font-size:16px;font-weight:500;color:var(--text-primary);">清理休眠文件与系统临时缓存</span>
-            </span>
-            <span style="display:inline-flex;align-items:center;gap:4px;">
-              <span style="color:var(--status-success);display:inline-flex;">${icon("circle-check", 12)}</span>
-              <span class="cjk" style="font-size:12px;color:var(--text-secondary);">已生成</span>
-            </span>
-          </div>
 
-          <!-- g5GxvF 清单属性栏 · 24px -->
-          <div style="height:24px;display:flex;align-items:center;gap:12px;font-size:12px;color:var(--text-secondary);">
-            <span>安全</span>
-            <span>2 条命令</span>
-            <span>手动执行</span>
-          </div>
-
-          <!-- TkDiu 命令条目组 -->
-          <div style="display:flex;flex-direction:column;gap:12px;">
-            <div style="display:flex;flex-direction:column;gap:4px;">
-              <div style="height:24px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
-                <span style="font-size:14px;font-weight:500;">关闭系统休眠并删除 C:\\hiberfil.sys（释放约 31.8 GB，关闭快速启动）</span>
-                <span style="font-size:12px;color:var(--text-secondary);white-space:nowrap;">cmd · 管理员</span>
-              </div>
-              <div style="height:40px;padding:0 4px 0 12px;border-radius:4px;background:var(--bg-surface);border:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                <span class="mono" style="font-size:12px;">powercfg /hibernate off</span>
-                <button type="button" class="btn-icon" data-cp="1" title="复制命令">${icon("copy", 16)}</button>
-              </div>
+      function render() {
+        const doneCount = steps.filter(s => ["succeeded", "failed", "cancelled"].includes(s.state)).length;
+        const blockedCount = steps.filter(s => s.state === "blocked").length;
+        const headText = blockedCount > 0 ? `已执行 ${doneCount} / ${steps.length} · ${blockedCount} 拦截` : (doneCount > 0 ? `已执行 ${doneCount} / ${steps.length}` : "已生成");
+        stageEl.innerHTML = `
+          <div class="special-card" data-pen-id="s3WzY" style="max-width:816px;margin:0 auto;">
+            <div style="height:28px;display:flex;align-items:center;justify-content:space-between;">
+              <span style="display:inline-flex;align-items:center;gap:8px;">
+                <span style="color:var(--text-primary);display:inline-flex;">${icon("file-terminal", 18)}</span>
+                <span class="cjk" style="font-size:16px;font-weight:500;color:var(--text-primary);">清理临时缓存与回收站空间</span>
+              </span>
+              <span style="display:inline-flex;align-items:center;gap:4px;">
+                <span style="color:${blockedCount > 0 ? "var(--status-danger)" : "var(--status-success)"};display:inline-flex;">${icon(blockedCount > 0 ? "shield-alert" : "circle-check", 12)}</span>
+                <span class="cjk" style="font-size:12px;color:var(--text-secondary);">${headText}</span>
+              </span>
             </div>
-
-            <div style="display:flex;flex-direction:column;gap:4px;">
-              <div style="height:24px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
-                <span style="font-size:14px;font-weight:500;">清理当前用户与系统 Temp 目录下未被占用的临时缓存文件</span>
-                <span style="font-size:12px;color:var(--text-secondary);white-space:nowrap;">PowerShell · 管理员</span>
-              </div>
-              <div style="height:40px;padding:0 4px 0 12px;border-radius:4px;background:var(--bg-surface);border:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                <span class="mono" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Remove-Item -Path $env:TEMP\\*,C:\\Windows\\Temp\\* -Recurse -Force -ErrorAction SilentlyContinue</span>
-                <button type="button" class="btn-icon" data-cp="2" title="复制命令">${icon("copy", 16)}</button>
-              </div>
+            <div style="height:20px;display:flex;align-items:center;gap:12px;font-size:12px;color:var(--text-secondary);">
+              <span>需确认</span>
+              <span>${steps.length} 条命令</span>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:12px;">
+              ${steps.map(s => {
+                const isPs = s.shell === "PowerShell";
+                const rightBtns = !isPs
+                  ? `<button type="button" class="btn-icon rb-icon-swap" data-cp="${s.id}" title="复制命令">${icon("copy", 16)}</button>`
+                  : s.state === "confirming"
+                    ? `<button type="button" class="btn-icon rb-icon-swap" data-cancel-confirm="${s.id}" title="取消运行">${icon("x", 16)}</button>
+                       <button type="button" class="btn-icon rb-icon-swap" data-confirm="${s.id}" style="color:var(--status-warning);" title="确认运行">${icon("check", 16)}</button>`
+                    : s.state === "running"
+                      ? `<button type="button" class="btn-icon rb-icon-swap" data-cp="${s.id}" title="复制命令">${icon("copy", 16)}</button>
+                         <button type="button" class="btn-icon rb-icon-swap" data-stop="${s.id}" style="color:var(--text-primary);" title="停止运行">${icon("square", 16)}</button>`
+                      : s.state === "blocked"
+                        ? `<button type="button" class="btn-icon rb-icon-swap" data-cp="${s.id}" title="复制命令">${icon("copy", 16)}</button>
+                           <button type="button" class="btn-icon rb-icon-swap" data-disabled="true" disabled title="未通过安全审查，已锁定">${icon("play", 16)}</button>`
+                        : `<button type="button" class="btn-icon rb-icon-swap" data-cp="${s.id}" title="复制命令">${icon("copy", 16)}</button>
+                           <button type="button" class="btn-icon rb-icon-swap" data-run="${s.id}" style="color:var(--text-primary);" title="运行命令">${icon("play", 16)}</button>`;
+                const hasSlot = s.state !== "idle";
+                let slotBody = "";
+                if (s.state === "confirming") {
+                  slotBody = `<div style="height:24px;padding-top:2px;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-secondary);">
+                    <span style="color:var(--status-warning);display:inline-flex;">${icon("circle-question-mark", 14)}</span>
+                    <span class="cjk">此命令有不可逆的影响，请确认是否选择运行</span>
+                  </div>`;
+                } else if (s.state === "running") {
+                  slotBody = `<div style="height:24px;padding-top:2px;display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--text-secondary);">
+                    <span style="display:inline-flex;align-items:center;gap:8px;"><span style="color:var(--text-primary);display:inline-flex;">${icon("loader-circle", 14, "spin-icon")}</span><span class="cjk">PowerShell · 运行中</span></span>
+                    <span style="display:inline-flex;align-items:center;gap:8px;color:var(--text-muted);"><span>1.2s</span>${icon("chevron-right", 14)}</span>
+                  </div>`;
+                } else if (s.state === "succeeded" || s.state === "blocked" || s.state === "cancelled") {
+                  const isBlocked = s.state === "blocked";
+                  const isCancelled = s.state === "cancelled";
+                  const ic = isBlocked ? "shield-alert" : isCancelled ? "circle-x" : "circle-check";
+                  const icColor = isBlocked || isCancelled ? "var(--status-danger)" : "var(--status-success)";
+                  const label = isBlocked ? "PowerShell · 未通过安全审查" : isCancelled ? "PowerShell · 已中止" : (s.expanded ? "PowerShell · 已完成" : `PowerShell · 已完成 · 退出码 ${s.exitCode}`);
+                  const meta = isBlocked ? "已拦截" : isCancelled ? "—" : s.duration;
+                  slotBody = s.expanded
+                    ? `<div style="display:flex;gap:8px;padding-top:4px;">
+                        <div style="width:16px;display:flex;flex-direction:column;align-items:center;gap:4px;padding:3px 0 2px;">
+                          <span style="color:${icColor};display:inline-flex;">${icon(ic, 16)}</span>
+                          <span style="width:2px;flex:1;background:var(--border-subtle);border-radius:9999px;"></span>
+                        </div>
+                        <div style="flex:1;display:flex;flex-direction:column;gap:8px;min-width:0;">
+                          <button type="button" data-toggle="${s.id}" style="height:22px;padding:0;border:0;background:none;display:flex;align-items:center;justify-content:space-between;width:100%;color:var(--text-secondary);font-size:14px;">
+                            <span class="cjk">${label}</span>
+                            <span style="display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted);"><span>${meta}</span>${icon("chevron-down", 16)}</span>
+                          </button>
+                          <div style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
+                            <div style="display:flex;gap:12px;"><span style="width:56px;color:var(--text-secondary);">${isBlocked || isCancelled ? "状态" : "退出码"}</span><span style="font-weight:500;color:${isBlocked || isCancelled ? "var(--status-danger)" : "var(--text-primary)"};">${isBlocked ? "已拦截（未执行）" : isCancelled ? "已中止" : s.exitCode}</span></div>
+                            <div style="display:flex;gap:12px;"><span style="width:56px;color:var(--text-secondary);">时间</span><span style="font-weight:500;color:var(--text-secondary);">2026/12/08 16:36</span></div>
+                          </div>
+                          ${isBlocked
+                            ? `<div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-secondary);"><span style="color:var(--status-danger);display:inline-flex;">${icon("shield-alert", 14)}</span><span>${s.reason}</span></div>`
+                            : `<div style="padding:12px;border-radius:4px;background:var(--bg-surface);display:flex;justify-content:space-between;gap:12px;"><span class="mono" style="font-size:12px;color:var(--text-secondary);">${isCancelled ? "执行已由用户中止" : s.output}</span></div>`}
+                          <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-secondary);">
+                            ${icon("info", 14)}<span>${isBlocked ? "拦截结果已写入下次对话上下文（不触发模型调用）。" : "结果已写入下次对话上下文（不触发模型调用）。"}</span>
+                          </div>
+                        </div>
+                      </div>`
+                    : `<button type="button" data-toggle="${s.id}" style="height:24px;width:100%;padding:2px 0 0;border:0;background:none;display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--text-secondary);">
+                        <span style="display:inline-flex;align-items:center;gap:8px;"><span style="color:${icColor};display:inline-flex;">${icon(ic, 14)}</span><span class="cjk">${label}</span></span>
+                        <span style="display:inline-flex;align-items:center;gap:8px;color:var(--text-muted);"><span>${meta}</span>${icon("chevron-right", 14)}</span>
+                      </button>`;
+                }
+                return `<div style="display:flex;flex-direction:column;gap:4px;">
+                  <div style="height:24px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                    <span style="font-size:14px;font-weight:500;">${s.summary}</span>
+                    <span style="font-size:12px;color:var(--text-secondary);white-space:nowrap;">${s.shell}</span>
+                  </div>
+                  <div class="rb-cmd-box" data-state="${s.state}">
+                    <span class="mono" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${s.cmd}</span>
+                    <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">${rightBtns}</div>
+                  </div>
+                  <div class="rb-slot-wrap" data-open="${hasSlot ? "true" : "false"}"><div class="rb-slot-inner">${slotBody}</div></div>
+                </div>`;
+              }).join("")}
+            </div>
+            <div style="border-top:1px solid var(--border-subtle);padding-top:12px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
+              <button type="button" class="ext-link" id="rb-export" style="font-size:12px;gap:6px;color:var(--accent-ink);">
+                <span style="color:var(--text-secondary);display:inline-flex;">${icon("file-text", 14)}</span>
+                <span>${exported ? "01-需确认-清理临时缓存与回收站空间-v1.txt" : "导出 .txt"}</span>
+                ${icon("external-link", 12)}
+              </button>
+              <button type="button" class="inline-disclosure" style="height:24px;gap:8px;font-size:12px;">
+                <span>详情</span>${icon("chevron-right", 12)}
+              </button>
             </div>
           </div>
-
-          <!-- Yp82l 清单文件交付栏 -->
-          <div style="border-top:1px solid var(--border-subtle);padding-top:12px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
-            <span style="display:inline-flex;align-items:center;gap:12px;">
-              <span style="color:var(--text-secondary);display:inline-flex;">${icon("file-text", 14)}</span>
-              <span style="font-size:12px;color:var(--accent-ink);">01-安全-清理休眠文件与系统临时缓存.txt</span>
-            </span>
-            <button type="button" class="ext-link" id="rb-open" style="font-size:12px;gap:8px;">
-              <span>打开</span>${icon("external-link", 12)}
-            </button>
-          </div>
-
-          <!-- ctR8B 底栏详情区 -->
-          <div style="border-top:1px solid var(--border-subtle);padding-top:12px;display:flex;justify-content:flex-end;">
-            <button type="button" class="inline-disclosure" style="height:24px;gap:8px;font-size:12px;">
-              <span>详情</span>${icon("chevron-right", 12)}
-            </button>
-          </div>
-        </div>
-      `;
-      stageEl.querySelectorAll("[data-cp]").forEach(b => {
-        b.addEventListener("click", () => {
+        `;
+        stageEl.querySelector(".special-card").addEventListener("keydown", event => {
+          const step = confirming.at(-1);
+          if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || !step) return;
+          event.preventDefault();
+          event.stopPropagation();
+          cancelConfirm(step);
+        });
+        stageEl.querySelectorAll("[data-cp]").forEach(b => b.addEventListener("click", () => {
           b.innerHTML = `<span style="color:var(--status-success);display:inline-flex;">${icon("check", 16)}</span>`;
           setTimeout(() => { b.innerHTML = icon("copy", 16); }, 1200);
+        }));
+        const startRun = (s) => {
+          forgetConfirm(s);
+          if (s.outcome === "blocked") { s.state = "blocked"; s.expanded = true; render(); return; }
+          s.state = "running"; render();
+          timers.set(s.id, setTimeout(() => {
+            timers.delete(s.id);
+            s.state = s.outcome;
+            s.expanded = true;
+            render();
+          }, 1200));
+        };
+        stageEl.querySelectorAll("[data-run]").forEach(b => b.addEventListener("click", () => {
+          const s = steps.find(x => x.id === b.dataset.run);
+          if (!s) return;
+          if (s.requiresConfirm) {
+            s.previousState = s.state;
+            s.state = "confirming";
+            confirming.push(s);
+            render();
+            stageEl.querySelector(`[data-confirm="${s.id}"]`)?.focus();
+          } else { startRun(s); }
+        }));
+        stageEl.querySelectorAll("[data-cancel-confirm]").forEach(b => b.addEventListener("click", () => {
+          const s = steps.find(x => x.id === b.dataset.cancelConfirm);
+          if (s) cancelConfirm(s);
+        }));
+        stageEl.querySelectorAll("[data-confirm]").forEach(b => b.addEventListener("click", () => {
+          const s = steps.find(x => x.id === b.dataset.confirm);
+          if (s) startRun(s);
+        }));
+        stageEl.querySelectorAll("[data-stop]").forEach(b => b.addEventListener("click", () => {
+          const s = steps.find(x => x.id === b.dataset.stop);
+          if (!s) return;
+          clearTimeout(timers.get(s.id));
+          timers.delete(s.id);
+          s.state = "cancelled";
+          s.expanded = false;
+          render();
+        }));
+        stageEl.querySelectorAll("[data-toggle]").forEach(b => b.addEventListener("click", () => {
+          const s = steps.find(x => x.id === b.dataset.toggle);
+          if (s) { s.expanded = !s.expanded; render(); }
+        }));
+        stageEl.querySelector("#rb-export").addEventListener("click", () => {
+          exported = true; render();
+          showToast({ text: "已导出命令清单文本并调用系统记事本打开" });
         });
+      }
+      function forgetConfirm(s) {
+        const index = confirming.indexOf(s);
+        if (index >= 0) confirming.splice(index, 1);
+      }
+      function cancelConfirm(s) {
+        forgetConfirm(s);
+        s.state = s.previousState;
+        render();
+        stageEl.querySelector(`[data-run="${s.id}"]`)?.focus();
+      }
+      controlsEl.querySelector("#rb-reset").addEventListener("click", () => {
+        timers.forEach(t => clearTimeout(t)); timers.clear();
+        confirming.length = 0;
+        steps.forEach(s => { s.state = "idle"; s.expanded = false; });
+        exported = false; render();
       });
-      stageEl.querySelector("#rb-open").addEventListener("click", () => showToast({ text: "调用系统默认程序打开清单文件" }));
+      render();
     },
     states: [
-      { name: "单行命令框", sub: "DXEuq (40px)", html: `<div style="height:36px;padding:0 8px 0 10px;border-radius:4px;background:var(--bg-surface);border:1px solid var(--border-subtle);display:inline-flex;align-items:center;gap:12px;"><span class="mono" style="font-size:11.5px;">powercfg /hibernate off</span>${icon("copy",14)}</div>` },
-      { name: "文件交付链接", sub: "Pointer Link", html: `<span class="ext-link" style="font-size:12px;"><span>打开</span>${icon("external-link",12)}</span>` }
+      { name: "待运行", sub: "$border-subtle", html: `<div class="rb-cmd-box" data-state="idle" style="min-height:36px;"><span class="mono" style="font-size:11.5px;">Clear-RecycleBin -Force</span><span style="display:inline-flex;gap:4px;">${icon("copy",14)}${icon("play",14)}</span></div>` },
+      { name: "二次确认态", sub: "$status-warning", html: `<div class="rb-cmd-box" data-state="confirming" style="min-height:36px;"><span class="mono" style="font-size:11.5px;">Clear-RecycleBin -Force</span><span style="display:inline-flex;gap:4px;">${icon("x",14)}<span style="color:var(--status-warning);display:inline-flex;">${icon("check",14)}</span></span></div>` },
+      { name: "运行中", sub: "黑线旋转", html: `<div class="rb-cmd-box" data-state="running" style="min-height:36px;"><span class="mono" style="font-size:11.5px;">DISM /Online /Cleanup-Image</span><span style="display:inline-flex;gap:4px;">${icon("copy",14)}${icon("square",14)}</span></div>` },
+      { name: "成功 / 被拦截", sub: "绿 / 半透红", html: `<div class="rb-cmd-box" data-state="blocked" style="min-height:36px;"><span class="mono" style="font-size:11.5px;">Remove-Item WinSxS\\*</span><span style="display:inline-flex;gap:4px;">${icon("copy",14)}<span style="opacity:0.4;display:inline-flex;">${icon("play",14)}</span></span></div>` }
     ],
     hosts: {
-      gpui: { note: "40px 单行命令框右侧复用 32×32 AxUEZ 复制钮；文件交付栏「打开」采用 pointer 手型唤起外部编辑器。", html: `<span class="mono" style="font-size:12px;">s3WzY · 人工核对交付清单</span>` },
-      web: { note: "提供逐条命令复制与清单文本下载，不提供静默代执行按钮。", html: `<span class="mono" style="font-size:12px;">逐条复制 + 文件下载</span>` }
+      gpui: { note: "GPUI 桌面端用 canvas + PathBuilder 绘旋转黑线边框（受 running_light_allowed 停帧门控），确认态按 Esc 1 帧归还焦点至 play 钮。", html: `<span class="mono" style="font-size:12px;">s3WzY · GPUI canvas 边框旋转</span>` },
+      web: { note: "Web 端用 CSS @property --rb-angle + conic-gradient 实现运行旋转边框，高风险步点击 play 展开黄色问号二次确认行。", html: `<span class="mono" style="font-size:12px;">@property + 200ms ease-out 折叠</span>` }
     },
     contracts: [
-      ["只交付不越权代跑", "写操作一律生成可审阅命令清单交付给用户手动执行，外部打开链接使用 pointer 手型", "写入失败时原位保留可复制命令"]
+      ["生成权与触发权分离", "仅 PowerShell 5.1 步骤开放卡片内点击运行，cmd 仅留复制；高风险不可逆步先进入行内二次确认态", "纯 Rust 默认拒绝审查拦截红线并锁定 play，所有结果静默写入上下文不触发模型调用"]
     ]
   },
 

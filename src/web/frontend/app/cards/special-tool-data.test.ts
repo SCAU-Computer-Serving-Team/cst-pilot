@@ -2,7 +2,37 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Message } from "../data/types.ts";
 import { tokenizeJsLines } from "./codemode-highlight.ts";
-import { mapSpecialTool, type SpecialToolCall, specialToolKind, unclaimedCodemodeImages } from "./special-tool-data.ts";
+import {
+	mapSpecialTool,
+	RunbookConfirmStack,
+	runbookExecutionMatchesCard,
+	type SpecialToolCall,
+	specialToolKind,
+	unclaimedCodemodeImages,
+} from "./special-tool-data.ts";
+
+test("同一清单版本的不同卡片不共享执行状态", () => {
+	const run = { entryId: "e1", toolCallId: "c1", runbookId: "rb", version: 1 };
+	assert.equal(runbookExecutionMatchesCard(run, run), true);
+	assert.equal(runbookExecutionMatchesCard(run, { ...run, toolCallId: "c2" }), false);
+	assert.equal(runbookExecutionMatchesCard(run, { ...run, entryId: "e2" }), false);
+	assert.equal(runbookExecutionMatchesCard({ ...run, entryId: undefined, toolCallId: undefined }, run), true);
+});
+
+test("Esc 按不同卡片上各步打开确认的顺序退栈", () => {
+	const stack = new RunbookConfirmStack();
+	const first = Symbol();
+	const second = Symbol();
+	stack.open(first, 0);
+	stack.open(second, 2);
+	stack.open(first, 1);
+	assert.equal(stack.topStep(first), 1);
+	assert.equal(stack.topStep(second), undefined);
+	stack.close(first, 1);
+	assert.equal(stack.topStep(second), 2);
+	stack.close(second);
+	assert.equal(stack.topStep(first), 0);
+});
 
 test("有嵌套调用时仍保留未关联的脚本附图", () => {
 	const images = [
@@ -186,6 +216,59 @@ test("方案和交付使用相同命令卡，文本结果也能独立恢复", ()
 		assert.deepEqual(view.commands, commands);
 		assert.equal(view.summary, name === "command_plan" ? "方案已保存" : "已生成");
 	}
+});
+
+test("清单映射执行策略、本机校验与环境可用标记", () => {
+	const commands = [
+		{ shell: "powershell", admin: true, summary: "清空回收站", command: "Clear-RecycleBin -Force" },
+		{ shell: "cmd", admin: false, summary: "查看 IP", command: "ipconfig /all" },
+	];
+	const view = mapSpecialTool(
+		call("command_plan"),
+		result({
+			runbook: {
+				runbookId: "rb-1",
+				title: "系统清理",
+				version: 1,
+				level: "low",
+				levelLabel: "低风险",
+				action: "planned",
+				commands,
+				items: 2,
+				machineMatched: false,
+				execAvailable: true,
+				stepPolicies: [
+					{ executable: true, requiresConfirm: true },
+					{ executable: false, requiresConfirm: false },
+				],
+			},
+		}),
+	);
+	assert.equal(view?.kind, "runbook");
+	if (view?.kind !== "runbook") throw new Error("命令卡缺失");
+	assert.equal(view.runbookId, "rb-1");
+	assert.equal(view.machineMatched, false);
+	assert.equal(view.execAvailable, true);
+	assert.deepEqual(view.stepPolicies, [
+		{ executable: true, requiresConfirm: true, blockedReason: undefined },
+		{ executable: false, requiresConfirm: false, blockedReason: undefined },
+	]);
+
+	// 缺省字段按 fail-closed 收敛：未提供 machineMatched / execAvailable 或 shell 缺失时默认不可直接运行
+	const fallback = mapSpecialTool(
+		call("command_plan"),
+		result({
+			runbook: {
+				title: "旧记录",
+				level: "safe",
+				commands: [{ shell: "", admin: false, summary: "未知环境", command: "echo hi" }],
+			},
+		}),
+	);
+	assert.ok(fallback && fallback.kind === "runbook");
+	assert.equal(fallback.machineMatched, false);
+	assert.equal(fallback.execAvailable, false);
+	assert.equal(fallback.stepPolicies[0]?.executable, false);
 });
 
 test("BitLocker 请求、实际状态、取消与复查缺失独立映射", () => {

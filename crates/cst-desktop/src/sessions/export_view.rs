@@ -553,6 +553,10 @@ impl ExportView {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
+            let runbook_executions: Vec<cst_client::RunbookExecutionDto> = snap
+                .get("runbookExecutions")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
             let (turns, tool_results) = group_turns_and_results(&entries);
 
             let mut doc_col = div()
@@ -663,14 +667,55 @@ impl ExportView {
                                 if let Some(special) =
                                     map_special_tool(&input, parsed.as_ref(), false)
                                 {
+                                    let entry_id = part.entry_key.as_str();
+                                    let runbook_steps: Vec<
+                                        crate::tools::runbook_card::RunbookStepUi<'_>,
+                                    > = if let cst_client::tool_presenter::SpecialToolView::Runbook {
+                                        commands,
+                                        step_policies,
+                                        runbook_id,
+                                        version,
+                                        ..
+                                    } = &special
+                                    {
+                                        let version_u64 =
+                                            version.and_then(|v| u64::try_from(v).ok());
+                                        (0..commands.len())
+                                            .map(|idx| {
+                                                let policy = step_policies.get(idx);
+                                                let latest_exec = runbook_executions
+                                                    .iter()
+                                                    .filter(|ex| {
+                                                        ex.step_index == idx
+                                                            && ex.matches_card(entry_id, &tc.id, runbook_id.as_deref(), version_u64)
+                                                    })
+                                                    .max_by(|a, b| a.started_at.cmp(&b.started_at));
+                                                let has_static_block = policy
+                                                    .and_then(|p| p.blocked_reason.as_deref())
+                                                    .is_some_and(|s| !s.is_empty());
+                                                crate::tools::runbook_card::RunbookStepUi {
+                                                    policy,
+                                                    execution: latest_exec,
+                                                    confirming: false,
+                                                    pending: false,
+                                                    output_expanded: latest_exec.is_some()
+                                                        || has_static_block,
+                                                    play_focus: None,
+                                                }
+                                            })
+                                            .collect()
+                                    } else {
+                                        Vec::new()
+                                    };
                                     turn_box = turn_box.child(render_special_tool_component(
                                         SpecialToolDispatchProps {
                                             session_id: &self.session_id,
-                                            entry_id: "export-preview",
+                                            entry_id,
                                             call_id: &tc.id,
                                             view: &special,
                                             pending_bitlocker: None,
                                             secret_input: None,
+                                            runbook_steps: &runbook_steps,
                                             details_expanded: true,
                                             warning_hovered: false,
                                             transparency_enabled: false,
@@ -678,6 +723,10 @@ impl ExportView {
                                             running_light_allowed: false,
                                             started_at: None,
                                             animate_enter: false,
+                                            export_mode: true,
+                                            kbd_focus_style:
+                                                cst_client::KeyboardFocusStyleDto::Brackets,
+                                            scroll_handle: None,
                                         },
                                         self.client.clone(),
                                         mono_family.clone(),
@@ -687,6 +736,10 @@ impl ExportView {
                                         Rc::new(|_, _, _, _| {}),
                                         Rc::new(|_, _, _, _| {}),
                                         Rc::new(|_, _, _, _| {}),
+                                        Rc::new(|_, _, _, _, _, _| {}),
+                                        Rc::new(|_, _, _| {}),
+                                        Rc::new(|_, _, _, _, _, _| {}),
+                                        Rc::new(|_, _, _, _, _| {}),
                                         |_, _, _, _| {},
                                         |_, _| {},
                                         window,

@@ -908,10 +908,10 @@ fn present_tree_row(
                 .get("customType")
                 .and_then(Value::as_str)
                 .unwrap_or("custom");
-            let tag = if ctype == "cst-env-snapshot" {
-                "环境信息"
-            } else {
-                ctype
+            let tag = match ctype {
+                "cst-env-snapshot" => "环境信息",
+                "cst-runbook-exec" => "命令执行",
+                _ => ctype,
             };
             let txt = shorten_line(&extract_message_text(entry), 120);
             TreeRowPresentation {

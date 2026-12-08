@@ -426,7 +426,10 @@ pub struct SplitTurnOutput {
     pub assistant_error: Option<AssistantErrorPresentation>,
 }
 
-pub use cst_client::conversation::{AssistantErrorPresentation, format_assistant_error};
+pub use cst_client::conversation::{
+    AssistantErrorPresentation, AutoRetryState, format_assistant_error,
+    format_assistant_error_with_retry,
+};
 
 /// Splits an assistant chain into collapsible `process` items + standalone items vs trailing `final_text`.
 pub fn split_turn(assistants: &[TurnEntry]) -> SplitTurnOutput {

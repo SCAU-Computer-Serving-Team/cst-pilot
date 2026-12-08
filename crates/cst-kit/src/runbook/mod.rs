@@ -1,3 +1,5 @@
+pub mod exec;
+pub mod guard;
 pub mod model;
 mod plan_store;
 pub(crate) mod storage;
@@ -113,7 +115,7 @@ pub fn definitions(root: &Path) -> Result<Vec<ToolDefinition>, String> {
     let mut runbook = ToolDefinition::from_typed(
         "runbook",
         "Runbook",
-        "唯一命令清单工具，管理手动修复命令方案并按需导出 UTF-8 BOM + CRLF 纯文本清单。action=\"plan\"（默认）保存版本化方案至 data/plans（修订传 runbookId+baseVersion，传 exportTxt=true 可同步导出）；action=\"export\" 按 runbookId 与 version 导出至 artifacts/<日期>/runbook/<序号>-<风险档>-<标题>-v<版本>.txt。只写清单不执行命令。",
+        "唯一命令清单工具，管理修复命令方案并按需导出 UTF-8 BOM + CRLF 纯文本清单。action=\"plan\"（默认）保存版本化方案至 data/plans（修订传 runbookId+baseVersion，传 exportTxt=true 可同步导出）；action=\"export\" 按 runbookId 与 version 导出至 artifacts/<日期>/runbook/<序号>-<风险档>-<标题>-v<版本>.txt。命令须严格兼容 Windows PowerShell 5.1（禁 &&/||/??/三元等 7+ 语法与动态求值，仅 cmd 专属内置命令用 cmd）。本工具只写方案不执行命令，只读诊断须继续调用原生诊断工具。",
         move |_, input: RunbookToolInput, cancel, _, _| {
             let store = store.clone();
             async move { diagnostic_result(store.execute(input, cancel.unwrap_or_default()).await?) }
@@ -124,8 +126,8 @@ pub fn definitions(root: &Path) -> Result<Vec<ToolDefinition>, String> {
             .into(),
     );
     runbook.prompt_guidelines = Some(vec![
-        "生成或修订修复命令前先按 <available_skills> 中 runbook 的 <location> 绝对路径调用 read 阅读技能规范；命令优先采用 PowerShell（pwsh）语法并设 shell=\"powershell\"，避免默认使用 cmd；合并同风险档命令，不写入诊断采集或破坏系统的操作，工具绝不自动执行命令。".into(),
-        "统一通过唯一工具 runbook 管理方案：新增或修订用 action=\"plan\"（修订须传 runbookId、baseVersion 与完整 items，默认 exportTxt=false 便于队员先核对并在卡片一键导出 TXT）；需立即导出时传 exportTxt=true 或调用 action=\"export\"（传 runbookId 与 version）。".into(),
+        "生成或修订修复命令前先按 <available_skills> 中 runbook 的 <location> 绝对路径调用 read 阅读技能规范；命令优先采用 Windows PowerShell 5.1 语法并设 shell=\"powershell\"（禁 &&/||/??/三元等 7+ 语法与动态求值，仅 cmd 专属内置命令用 cmd）；合并同风险档命令，不写入诊断采集或破坏系统的操作，工具绝不自动执行命令。".into(),
+        "统一通过唯一工具 runbook 管理方案：新增或修订用 action=\"plan\"（修订须传 runbookId、baseVersion 与完整 items，默认 exportTxt=false 便于队员在卡片核对、运行或一键导出 TXT）；需立即导出时传 exportTxt=true 或调用 action=\"export\"（传 runbookId 与 version）。".into(),
     ]);
     Ok(vec![runbook])
 }

@@ -504,6 +504,7 @@ pub struct MessageListView {
     client: ClientHandle,
     session_id: Option<String>,
     last_observed_revision: u64,
+    last_observed_leaf_id: Option<String>,
     scroll_handle: ScrollHandle,
     smooth_scroll: SmoothWheelController,
     auto_follow_bottom: bool,
@@ -525,6 +526,10 @@ pub struct MessageListView {
     codemode_page_slides: BTreeMap<String, motion::PageSlide>,
     codemode_last_totals: BTreeMap<String, usize>,
     exported_runbooks: BTreeMap<String, cst_client::tool_presenter::RunbookDeliveryView>,
+    runbook_confirming_order: Vec<(String, usize)>,
+    runbook_pending_steps: BTreeSet<(String, usize)>,
+    runbook_expanded_outputs: BTreeMap<(String, usize), bool>,
+    runbook_play_focuses: BTreeMap<(String, usize), gpui::FocusHandle>,
     hovered_warnings: BTreeSet<String>,
     secret_inputs: BTreeMap<String, PendingSecretInput>,
     markdown_store: MarkdownStreamStore,
@@ -553,6 +558,7 @@ impl MessageListView {
             client,
             session_id: None,
             last_observed_revision: 0,
+            last_observed_leaf_id: None,
             scroll_handle: ScrollHandle::new(),
             smooth_scroll: SmoothWheelController::new(),
             auto_follow_bottom: true,
@@ -574,6 +580,10 @@ impl MessageListView {
             codemode_page_slides: BTreeMap::new(),
             codemode_last_totals: BTreeMap::new(),
             exported_runbooks: BTreeMap::new(),
+            runbook_confirming_order: Vec::new(),
+            runbook_pending_steps: BTreeSet::new(),
+            runbook_expanded_outputs: BTreeMap::new(),
+            runbook_play_focuses: BTreeMap::new(),
             hovered_warnings: BTreeSet::new(),
             secret_inputs: BTreeMap::new(),
             markdown_store: MarkdownStreamStore::default(),
@@ -628,6 +638,17 @@ impl MessageListView {
         false
     }
 
+    pub fn dismiss_runbook_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(key) = self.runbook_confirming_order.pop() else {
+            return false;
+        };
+        if let Some(fh) = self.runbook_play_focuses.get(&key) {
+            window.focus(fh, cx);
+        }
+        cx.notify();
+        true
+    }
+
     pub fn inline_edit_textarea(&self) -> Option<Entity<TextareaState>> {
         self.inline_edit.as_ref().map(|e| e.textarea.clone())
     }
@@ -661,6 +682,7 @@ impl MessageListView {
         self.suppress_immediate_reveal = !was_in_session;
         self.content_reveal.clear();
         self.last_observed_revision = 0;
+        self.last_observed_leaf_id = None;
         let keep_locate = self
             .locate_highlight
             .as_ref()
@@ -688,6 +710,10 @@ impl MessageListView {
         self.codemode_page_slides.clear();
         self.codemode_last_totals.clear();
         self.exported_runbooks.clear();
+        self.runbook_confirming_order.clear();
+        self.runbook_pending_steps.clear();
+        self.runbook_expanded_outputs.clear();
+        self.runbook_play_focuses.clear();
         self.hovered_warnings.clear();
         self.retain_seen_secret_inputs(false, cx);
         self.copy_tracker = CopyFeedbackTracker::default();
@@ -1970,10 +1996,78 @@ impl MessageListView {
         let ent_hover = entity.clone();
         let ent_runbook = entity.clone();
         let ent_export_runbook = entity.clone();
+        let ent_run_step = entity.clone();
+        let ent_cancel_run = entity.clone();
+        let ent_confirm_step = entity.clone();
+        let ent_output_toggle = entity.clone();
         let sid_runbook = session.id.clone();
         let sid_export_runbook = session.id.clone();
+        let sid_run_step = session.id.clone();
+        let sid_cancel_run = session.id.clone();
         let copy_ref = &self.copy_tracker;
 
+        // Project per-step interactive UI state & latest execution record from the authoritative session snapshot.
+        let runbook_steps: Vec<crate::tools::runbook_card::RunbookStepUi<'_>> =
+            if let SpecialToolView::Runbook {
+                commands,
+                step_policies,
+                runbook_id,
+                version,
+                ..
+            } = special.as_ref()
+            {
+                let version_u64 = version.and_then(|v| u64::try_from(v).ok());
+                (0..commands.len())
+                    .map(|idx| {
+                        let policy = step_policies.get(idx);
+                        let latest_exec = session
+                            .runbook_executions
+                            .iter()
+                            .filter(|ex| {
+                                ex.step_index == idx
+                                    && ex.matches_card(
+                                        entry_id,
+                                        &call.id,
+                                        runbook_id.as_deref(),
+                                        version_u64,
+                                    )
+                            })
+                            .max_by(|a, b| a.started_at.cmp(&b.started_at));
+                        let key = (call.id.clone(), idx);
+                        let confirming = self.runbook_confirming_order.contains(&key);
+                        let pending = self.runbook_pending_steps.contains(&key);
+                        let default_expanded = latest_exec.is_some_and(|e| {
+                            matches!(e.status.as_str(), "blocked" | "failed" | "timed_out")
+                        }) || policy
+                            .and_then(|p| p.blocked_reason.as_deref())
+                            .is_some_and(|s| !s.is_empty());
+                        let output_expanded = self
+                            .runbook_expanded_outputs
+                            .get(&key)
+                            .copied()
+                            .unwrap_or(default_expanded);
+                        let play_focus = Some(
+                            self.runbook_play_focuses
+                                .entry(key.clone())
+                                .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                                .clone(),
+                        );
+                        crate::tools::runbook_card::RunbookStepUi {
+                            policy,
+                            execution: latest_exec,
+                            confirming,
+                            pending,
+                            output_expanded,
+                            play_focus,
+                        }
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
+        let kbd_focus_style = self.client.snapshot().desktop_settings.keyboard_focus_style;
+        let scroll_handle = &self.scroll_handle;
         render_special_tool_component(
             SpecialToolDispatchProps {
                 session_id: &session.id,
@@ -1982,6 +2076,7 @@ impl MessageListView {
                 view: &special,
                 pending_bitlocker,
                 secret_input,
+                runbook_steps: &runbook_steps,
                 details_expanded,
                 warning_hovered,
                 transparency_enabled,
@@ -1989,6 +2084,9 @@ impl MessageListView {
                 running_light_allowed,
                 started_at: Some(started_at),
                 animate_enter: live,
+                export_mode: false,
+                kbd_focus_style,
+                scroll_handle: Some(scroll_handle),
             },
             self.client.clone(),
             mono_family,
@@ -2018,6 +2116,7 @@ impl MessageListView {
                 ent_runbook.update(cx, |this, cx| {
                     let c = this.client.clone();
                     let was_ui_exported = this.exported_runbooks.contains_key(&c_id);
+                    let expected_sid = s_id.clone();
                     cx.spawn(async move |weak, cx| {
                         let res = if was_ui_exported {
                             c.export_session_runbook(s_id, e_id, c_id, true).await
@@ -2031,14 +2130,19 @@ impl MessageListView {
                                         val.get("launchError").and_then(Value::as_str)
                                 {
                                     let msg = msg.to_owned();
-                                    let _ = weak.update(cx, |_, cx| {
-                                        cx.emit(MessageListEvent::ErrorMessage(msg));
+                                    let _ = weak.update(cx, |this, cx| {
+                                        if this.session_id.as_deref() == Some(expected_sid.as_str())
+                                        {
+                                            cx.emit(MessageListEvent::ErrorMessage(msg));
+                                        }
                                     });
                                 }
                             }
                             Err(err) => {
-                                let _ = weak.update(cx, |_, cx| {
-                                    cx.emit(MessageListEvent::ErrorMessage(err.to_string()));
+                                let _ = weak.update(cx, |this, cx| {
+                                    if this.session_id.as_deref() == Some(expected_sid.as_str()) {
+                                        cx.emit(MessageListEvent::ErrorMessage(err.to_string()));
+                                    }
                                 });
                             }
                         }
@@ -2051,6 +2155,7 @@ impl MessageListView {
                 ent_export_runbook.update(cx, |this, cx| {
                     let c = this.client.clone();
                     let call_key = c_id.clone();
+                    let expected_sid = s_id.clone();
                     cx.spawn(async move |weak, cx| {
                         match c.export_session_runbook(s_id, e_id, c_id, true).await {
                             Ok(val) => {
@@ -2072,8 +2177,11 @@ impl MessageListView {
                                         count: rb.get("items").and_then(Value::as_i64),
                                     };
                                     let _ = weak.update(cx, |this, cx| {
-                                        this.exported_runbooks.insert(call_key, deliv);
-                                        cx.notify();
+                                        if this.session_id.as_deref() == Some(expected_sid.as_str())
+                                        {
+                                            this.exported_runbooks.insert(call_key, deliv);
+                                            cx.notify();
+                                        }
                                     });
                                 }
                                 if val.get("launched") == Some(&Value::Bool(false))
@@ -2081,14 +2189,19 @@ impl MessageListView {
                                         val.get("launchError").and_then(Value::as_str)
                                 {
                                     let msg = msg.to_owned();
-                                    let _ = weak.update(cx, |_, cx| {
-                                        cx.emit(MessageListEvent::ErrorMessage(msg));
+                                    let _ = weak.update(cx, |this, cx| {
+                                        if this.session_id.as_deref() == Some(expected_sid.as_str())
+                                        {
+                                            cx.emit(MessageListEvent::ErrorMessage(msg));
+                                        }
                                     });
                                 }
                             }
                             Err(err) => {
-                                let _ = weak.update(cx, |_, cx| {
-                                    cx.emit(MessageListEvent::ErrorMessage(err.to_string()));
+                                let _ = weak.update(cx, |this, cx| {
+                                    if this.session_id.as_deref() == Some(expected_sid.as_str()) {
+                                        cx.emit(MessageListEvent::ErrorMessage(err.to_string()));
+                                    }
                                 });
                             }
                         }
@@ -2096,12 +2209,121 @@ impl MessageListView {
                     .detach();
                 });
             }),
+            Rc::new(move |e_id, c_id, step_idx, confirmed, _, cx| {
+                let s_id = sid_run_step.clone();
+                ent_run_step.update(cx, |this, cx| {
+                    let key = (c_id.clone(), step_idx);
+                    if !this.runbook_pending_steps.insert(key.clone()) {
+                        return;
+                    }
+                    cx.notify();
+                    let c = this.client.clone();
+                    let expected_sid = s_id.clone();
+                    cx.spawn(async move |weak, cx| {
+                        let result = c
+                            .run_session_runbook_step(s_id, e_id, c_id, step_idx, confirmed)
+                            .await;
+                        match result {
+                            Ok(val) => {
+                                let is_blocked = val
+                                    .get("execution")
+                                    .and_then(|e| e.get("status"))
+                                    .and_then(Value::as_str)
+                                    == Some("blocked");
+                                let _ = weak.update(cx, |this, cx| {
+                                    if this.session_id.as_deref() != Some(expected_sid.as_str()) {
+                                        return;
+                                    }
+                                    this.runbook_pending_steps.remove(&key);
+                                    if is_blocked {
+                                        this.runbook_expanded_outputs.insert(key.clone(), true);
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                            Err(ClientError::Conflict { ref code, .. })
+                                if code == "confirmation_required" =>
+                            {
+                                let _ = weak.update(cx, |this, cx| {
+                                    if this.session_id.as_deref() != Some(expected_sid.as_str()) {
+                                        return;
+                                    }
+                                    this.runbook_pending_steps.remove(&key);
+                                    this.runbook_play_focuses
+                                        .entry(key.clone())
+                                        .or_insert_with(|| cx.focus_handle().tab_stop(true));
+                                    if !this.runbook_confirming_order.contains(&key) {
+                                        this.runbook_confirming_order.push(key.clone());
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                            Err(err) => {
+                                let _ = weak.update(cx, |this, cx| {
+                                    if this.session_id.as_deref() != Some(expected_sid.as_str()) {
+                                        return;
+                                    }
+                                    this.runbook_pending_steps.remove(&key);
+                                    cx.emit(MessageListEvent::ErrorMessage(err.to_string()));
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    })
+                    .detach();
+                });
+            }),
+            Rc::new(move |run_id, _, cx| {
+                let s_id = sid_cancel_run.clone();
+                ent_cancel_run.update(cx, |this, cx| {
+                    let c = this.client.clone();
+                    let expected_sid = s_id.clone();
+                    cx.spawn(async move |weak, cx| {
+                        if let Err(err) = c.cancel_session_runbook_run(s_id, run_id).await {
+                            let _ = weak.update(cx, |this, cx| {
+                                if this.session_id.as_deref() == Some(expected_sid.as_str()) {
+                                    cx.emit(MessageListEvent::ErrorMessage(err.to_string()));
+                                }
+                            });
+                        }
+                    })
+                    .detach();
+                });
+            }),
+            Rc::new(move |c_id, step_idx, open, restore_focus, window, cx| {
+                ent_confirm_step.update(cx, |this, cx| {
+                    let key = (c_id, step_idx);
+                    let focus_handle = this
+                        .runbook_play_focuses
+                        .entry(key.clone())
+                        .or_insert_with(|| cx.focus_handle().tab_stop(true))
+                        .clone();
+                    if open {
+                        this.runbook_confirming_order.retain(|k| k != &key);
+                        this.runbook_confirming_order.push(key);
+                        // Arm keyboard Esc immediately even when opened via mouse click.
+                        window.focus(&focus_handle, cx);
+                    } else {
+                        this.runbook_confirming_order.retain(|k| k != &key);
+                        if restore_focus {
+                            // Restore focus to that step's play button within 1 frame per focus-stack contract.
+                            window.focus(&focus_handle, cx);
+                        }
+                    }
+                    cx.notify();
+                });
+            }),
+            Rc::new(move |c_id, step_idx, open, _, cx| {
+                ent_output_toggle.update(cx, |this, cx| {
+                    this.auto_follow_bottom = false;
+                    this.runbook_expanded_outputs.insert((c_id, step_idx), open);
+                    cx.notify();
+                });
+            }),
             |this, cid, _, cx| {
                 let notice = if cid.as_ref().contains("bitlocker") || cid.as_ref().contains("key") {
                     "已复制密钥 ID"
-                } else if cid.as_ref().contains("copy-all") {
-                    "已复制全部命令"
-                } else if cid.as_ref().contains("runbook") {
+                } else if cid.as_ref().starts_with("runbook-cmd-copy-") {
                     "已复制命令"
                 } else {
                     "已复制内容"
@@ -2729,6 +2951,18 @@ impl MessageListView {
                 TurnSegmentKind::Process => {
                     let sub_label =
                         process_segment_label(&segment.parts, tool_results, is_live_turn);
+                    let sub_label = if seg_idx == 0
+                        && is_live_turn
+                        && let Some(ref retry) = session.auto_retry
+                    {
+                        let badge = retry.progress_badge();
+                        match sub_label {
+                            Some(sub) => Some(format!("{sub} · {badge}")),
+                            None => Some(badge),
+                        }
+                    } else {
+                        sub_label
+                    };
                     if seg_idx > 0 && sub_label.is_none() {
                         continue;
                     }
@@ -3123,8 +3357,33 @@ impl MessageListView {
             );
         }
 
+        let effective_error = if is_live_turn
+            && let Some(ref retry) = session.auto_retry
+            && split.final_text.trim().is_empty()
+        {
+            let provider = turn
+                .assistants
+                .iter()
+                .rev()
+                .find_map(|entry| entry.provider.as_deref().filter(|s| !s.is_empty()))
+                .or(retry.provider.as_deref());
+            let raw_err = split
+                .assistant_error
+                .as_ref()
+                .and_then(|err| err.raw_detail.as_deref())
+                .unwrap_or(retry.error_message.as_str());
+            Some(super::turn_segments::format_assistant_error_with_retry(
+                provider,
+                raw_err,
+                Some(retry),
+                now_epoch_ms(),
+            ))
+        } else {
+            split.assistant_error.clone()
+        };
+
         // Standard assistant error prose (`{服务名} {故障现象}，{处理指引}。` + single collapsed `详情` block)
-        if let Some(ref err_pres) = split.assistant_error {
+        if let Some(ref err_pres) = effective_error {
             let mut err_col = div()
                 .id(SharedString::from(format!("assistant-error-{turn_key}")))
                 .test_support()
@@ -3231,7 +3490,7 @@ impl MessageListView {
         if is_live_turn || !turn.assistants.is_empty() {
             let copy_text = if !split.final_text.trim().is_empty() {
                 split.final_text.clone()
-            } else if let Some(ref e) = split.assistant_error {
+            } else if let Some(ref e) = effective_error {
                 e.headline.clone()
             } else {
                 String::new()
@@ -3978,6 +4237,29 @@ impl Render for MessageListView {
         if revision_changed {
             self.last_observed_revision = session.revision;
         }
+        let current_last_entry_id = session
+            .entries
+            .last()
+            .and_then(|e| e.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if let Some(ref prev_id) = self.last_observed_leaf_id
+            && Some(prev_id.as_str()) != current_last_entry_id.as_deref()
+            && !session
+                .entries
+                .iter()
+                .any(|e| e.get("id").and_then(Value::as_str) == Some(prev_id.as_str()))
+        {
+            // Branch rewind or sibling switch: drop transient per-step UI state from the old branch.
+            self.runbook_confirming_order.clear();
+            self.runbook_pending_steps.clear();
+            self.runbook_expanded_outputs.clear();
+            self.runbook_play_focuses.clear();
+            self.exported_runbooks.clear();
+        }
+        if current_last_entry_id.is_some() {
+            self.last_observed_leaf_id = current_last_entry_id;
+        }
 
         // Cache prepared turns (grouping + split_turn + segments) across animation frames AND
         // incremental streaming deltas so 60-120fps frames skip cloning and reparsing history.
@@ -4092,7 +4374,11 @@ impl Render for MessageListView {
         }
 
         let live_turn_idx = active_prepared_turn_index(turns, session.running);
-        if live_turn_idx.is_some() {
+        let has_running_runbook = session
+            .runbook_executions
+            .iter()
+            .any(|e| e.status == "running");
+        if live_turn_idx.is_some() || has_running_runbook {
             if self.live_elapsed_timer_task.is_none() {
                 let win_handle = window.window_handle();
                 self.live_elapsed_timer_task = Some(cx.spawn(async move |weak, cx| {
@@ -4104,12 +4390,15 @@ impl Render for MessageListView {
                                     this.live_elapsed_timer_task = None;
                                     return false;
                                 };
-                                let still_running = this
-                                    .client
-                                    .snapshot()
-                                    .loaded_sessions
-                                    .get(sid)
-                                    .is_some_and(|s| s.running);
+                                let still_running =
+                                    this.client.snapshot().loaded_sessions.get(sid).is_some_and(
+                                        |s| {
+                                            s.running
+                                                || s.runbook_executions
+                                                    .iter()
+                                                    .any(|e| e.status == "running")
+                                        },
+                                    );
                                 if !still_running {
                                     this.live_elapsed_timer_task = None;
                                     return false;
@@ -4920,6 +5209,7 @@ mod tests {
             leaf_id: None,
             running: true,
             compacting: false,
+            auto_retry: None,
             messages: Arc::clone(&messages),
             entries: Arc::new(Vec::new()),
             context_usage: None,
@@ -4934,6 +5224,8 @@ mod tests {
             })),
             active_tools: Arc::new(BTreeMap::new()),
             active_turn_started_ms: Some(1000),
+            runbook_executions: Arc::new(Vec::new()),
+            runbook_exec_available: true,
             estimated_bytes: 256,
         };
 
@@ -4999,6 +5291,7 @@ mod tests {
             leaf_id: Some("u2".into()),
             running: false,
             compacting: false,
+            auto_retry: None,
             messages: Arc::new(vec![
                 serde_json::json!({"role": "compactionSummary", "summary": "已完成历史总结", "tokensBefore": 148000, "timestamp": 1200}),
                 serde_json::json!({"role": "user", "content": "压缩后继续", "timestamp": 1300}),
@@ -5012,6 +5305,8 @@ mod tests {
             streaming_assistant: None,
             active_tools: Arc::new(BTreeMap::new()),
             active_turn_started_ms: None,
+            runbook_executions: Arc::new(Vec::new()),
+            runbook_exec_available: true,
             estimated_bytes: 512,
         };
         let mut grouped_cache = None;

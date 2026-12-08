@@ -1,7 +1,39 @@
+export type AutoRetryState = {
+	attempt: number;
+	maxAttempts: number;
+	delayMs: number;
+	errorMessage: string;
+	provider?: string | null;
+	scheduledAt: number;
+	inFlight: boolean;
+};
+
+export function formatAutoRetryBadge(retry: AutoRetryState): string {
+	return retry.maxAttempts > 0 ? `自动重试 ${retry.attempt}/${retry.maxAttempts}` : `自动重试第 ${retry.attempt} 次`;
+}
+
+export function formatAutoRetryDescription(retry: AutoRetryState, nowMs = Date.now()): string {
+	const attemptTag = retry.maxAttempts > 0 ? `第 ${retry.attempt}/${retry.maxAttempts} 次` : `第 ${retry.attempt} 次`;
+	if (!retry.inFlight) {
+		const remainingMs = retry.scheduledAt + retry.delayMs - nowMs;
+		if (remainingMs > 0) {
+			const secs = Math.max(1, Math.ceil(remainingMs / 1000));
+			return `将在 ${secs}s 后自动重试（${attemptTag}）。`;
+		}
+	}
+	return `正在自动重试（${attemptTag}）。`;
+}
+
 export function presentError(
 	message: string,
-	{ model = false, input = false }: { model?: boolean; input?: boolean } = {},
+	{
+		model = false,
+		input = false,
+		autoRetry = null,
+		nowMs = Date.now(),
+	}: { model?: boolean; input?: boolean; autoRetry?: AutoRetryState | null; nowMs?: number } = {},
 ) {
+	const retryDescription = autoRetry ? formatAutoRetryDescription(autoRetry, nowMs) : null;
 	const detail = message
 		.replace(/(Bearer\s+)[^\s"',}]+/gi, "$1[已隐藏]")
 		.replace(/((?:api[_-]?key|token|secret|password)["']?\s*[:=]\s*["']?)[^\s"',}]+/gi, "$1[已隐藏]")
@@ -99,18 +131,18 @@ export function presentError(
 			action: "",
 			detail,
 		};
-	if (/\b429\b|rate.limit/i.test(message))
+	if (/\b429\b|rate.limit|resource.exhausted/i.test(message))
 		return {
 			kind: "rate",
 			title: "请求过于频繁",
-			description: "请稍后重试或切换模型。",
+			description: retryDescription ?? "请稍后重试或切换模型。",
 			action: "模型设置",
 			detail,
 		};
 	return {
 		kind: "general",
 		title: model ? "请求失败" : "操作未完成",
-		description: model ? "消息已保存。" : "请检查设置后重试。",
+		description: retryDescription ?? (model ? "消息已保存。" : "请检查设置后重试。"),
 		action: "模型设置",
 		detail,
 	};

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { CodemodeGroupCard } from "../cards/codemode-card";
 import { SpecialTool } from "../cards/special-tool";
 import type { PendingBitLocker } from "../data/bitlocker-state";
-import type { Message } from "../data/web-state";
+import type { AutoRetryState, Message, RunbookExecution } from "../data/web-state";
 import { ErrorNotice } from "../shell/error-notice";
 import { assistantErrors, splitTurn, type Turn } from "./conversation-parts";
 import { Markdown } from "./markdown";
@@ -18,7 +18,11 @@ export function AssistantContent({
 	live = false,
 	resultsByTurn,
 	requests,
+	runbookExecutions,
+	onRunbookExecution,
 	firstProcessLabel = "已完成",
+	autoRetry = null,
+	nowMs,
 	format,
 	locateEntryId,
 	locateToolCallId,
@@ -29,7 +33,11 @@ export function AssistantContent({
 	live?: boolean;
 	resultsByTurn: Map<string, Map<string, Message>>;
 	requests: PendingBitLocker[];
+	runbookExecutions?: RunbookExecution[];
+	onRunbookExecution?: (execution: RunbookExecution) => void;
 	firstProcessLabel?: string;
+	autoRetry?: AutoRetryState | null;
+	nowMs?: number;
 	format?: TranscriptFormat;
 	locateEntryId?: string;
 	locateToolCallId?: string;
@@ -37,6 +45,8 @@ export function AssistantContent({
 }) {
 	const { process, finalText } = splitTurn(turn.assistants);
 	const last = turn.assistants.at(-1);
+	const errors = assistantErrors(turn, Boolean(format));
+	const activeRetry = live && !format && !finalText.trim() ? autoRetry : null;
 	return (
 		<article className="assistant-block assistant-turn" data-live={live || undefined}>
 			{turnSegments(process).map((segment, index) => {
@@ -68,6 +78,8 @@ export function AssistantContent({
 										sessionId={id}
 										entryId={entry.id}
 										requests={requests}
+										runbookExecutions={runbookExecutions}
+										onRunbookExecution={onRunbookExecution}
 										result={resultsByTurn
 											.get(entry.id ?? `stamp:${entry.message.timestamp}`)
 											?.get(part.call.id)}
@@ -110,14 +122,26 @@ export function AssistantContent({
 				) : null;
 			})}
 			{finalText && <Markdown text={finalText} live={live} />}
-			{assistantErrors(turn, Boolean(format)).map(({ id: entryId, message }) => (
-				<ErrorNotice
-					key={entryId ?? message.timestamp}
-					model
-					format={format}
-					message={message.errorMessage || "模型调用失败，请检查登录状态和模型设置。"}
-				/>
-			))}
+			{errors.length > 0
+				? errors.map(({ id: entryId, message }, idx) => (
+						<ErrorNotice
+							key={entryId ?? message.timestamp}
+							model
+							autoRetry={idx + 1 === errors.length ? activeRetry : null}
+							nowMs={nowMs}
+							format={format}
+							message={message.errorMessage || "模型调用失败，请检查登录状态和模型设置。"}
+						/>
+					))
+				: activeRetry && (
+						<ErrorNotice
+							key={`auto-retry-${activeRetry.attempt}`}
+							model
+							autoRetry={activeRetry}
+							nowMs={nowMs}
+							message={activeRetry.errorMessage || "模型调用失败，正在自动重试。"}
+						/>
+					)}
 			{last?.message.stopReason === "aborted" && <p className="message-warning">已停止生成</p>}
 			{children}
 		</article>

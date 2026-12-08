@@ -3,11 +3,50 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+pub use crate::conversation::AutoRetryState;
 use crate::sse::{SessionCursor, parse_single_cursor};
 
 pub const DEFAULT_MAX_CACHED_SESSIONS: usize = 16;
 pub const DEFAULT_MAX_CACHED_BYTES: usize = 32 * 1024 * 1024;
 pub const DEFAULT_MAX_LOADING_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+
+fn parse_auto_retry(val: &Value) -> Option<AutoRetryState> {
+    let obj = val.as_object()?;
+    let attempt = obj.get("attempt").and_then(Value::as_u64)? as u32;
+    if attempt == 0 {
+        return None;
+    }
+    let max_attempts = obj.get("maxAttempts").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let delay_ms = obj.get("delayMs").and_then(Value::as_u64).unwrap_or(0);
+    let error_message = obj
+        .get("errorMessage")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let provider = obj
+        .get("provider")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let scheduled_at_ms = obj
+        .get("scheduledAt")
+        .and_then(Value::as_u64)
+        .unwrap_or_else(now_epoch_ms);
+    let in_flight = obj
+        .get("inFlight")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    Some(AutoRetryState {
+        attempt,
+        max_attempts,
+        delay_ms,
+        error_message,
+        provider,
+        scheduled_at_ms,
+        in_flight,
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct SessionViewSnapshot {
@@ -18,6 +57,7 @@ pub struct SessionViewSnapshot {
     pub leaf_id: Option<String>,
     pub running: bool,
     pub compacting: bool,
+    pub auto_retry: Option<AutoRetryState>,
     pub messages: Arc<Vec<Value>>,
     pub entries: Arc<Vec<Value>>,
     pub context_usage: Option<Value>,
@@ -25,6 +65,8 @@ pub struct SessionViewSnapshot {
     pub queue: Option<Value>,
     pub ui: Option<Value>,
     pub bitlocker: Option<Value>,
+    pub runbook_executions: Arc<Vec<crate::state::RunbookExecutionDto>>,
+    pub runbook_exec_available: bool,
     pub streaming_assistant: Option<Value>,
     pub active_tools: Arc<BTreeMap<String, Value>>,
     pub active_turn_started_ms: Option<u64>,
@@ -40,7 +82,9 @@ impl SessionViewSnapshot {
             .and_then(Value::as_str)
             .and_then(parse_single_cursor);
         let leaf_id = obj.get("leafId").and_then(Value::as_str).map(str::to_owned);
-        let running = obj.get("running").and_then(Value::as_bool).unwrap_or(false);
+        let auto_retry = obj.get("autoRetry").and_then(parse_auto_retry);
+        let running =
+            obj.get("running").and_then(Value::as_bool).unwrap_or(false) || auto_retry.is_some();
         let compacting = obj
             .get("compacting")
             .and_then(Value::as_bool)
@@ -61,6 +105,14 @@ impl SessionViewSnapshot {
             + serde_json::to_vec(&entries_vec)
                 .map(|b| b.len())
                 .unwrap_or(512);
+        let runbook_executions: Vec<crate::state::RunbookExecutionDto> = obj
+            .get("runbookExecutions")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let runbook_exec_available = obj
+            .get("runbookExecAvailable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         Some(Self {
             id,
             cwd: obj.get("cwd").and_then(Value::as_str).map(str::to_owned),
@@ -69,6 +121,7 @@ impl SessionViewSnapshot {
             leaf_id,
             running,
             compacting,
+            auto_retry,
             messages: Arc::new(messages_vec),
             entries: Arc::new(entries_vec),
             context_usage: obj.get("contextUsage").filter(|v| !v.is_null()).cloned(),
@@ -76,6 +129,8 @@ impl SessionViewSnapshot {
             queue: obj.get("queue").cloned(),
             ui: obj.get("ui").cloned(),
             bitlocker: obj.get("bitlocker").cloned(),
+            runbook_executions: Arc::new(runbook_executions),
+            runbook_exec_available,
             streaming_assistant: None,
             active_tools: Arc::new(BTreeMap::new()),
             active_turn_started_ms: running.then(now_epoch_ms),
@@ -375,6 +430,7 @@ impl SessionStore {
         let Some(SlotState::Loading {
             buffered,
             overflowed,
+            previous,
             ..
         }) = self.slots.get_mut(session_id)
         else {
@@ -382,6 +438,12 @@ impl SessionStore {
         };
         if *overflowed {
             return FinishLoadingOutcome::BufferOverflowNeedsReload;
+        }
+        if snap.running
+            && let Some((prev_snap, _)) = previous.as_ref()
+            && let Some(prev_start) = prev_snap.active_turn_started_ms
+        {
+            snap.active_turn_started_ms = Some(prev_start);
         }
         let buffered = std::mem::take(buffered);
 
@@ -443,6 +505,39 @@ impl SessionStore {
             BufferedSessionFrame::QueueSnapshot { cursor, queue },
             approx_bytes,
         )
+    }
+
+    /// Upserts a Runbook step execution record from an HTTP response directly into the
+    /// authoritative session snapshot so views never need a separate local execution mirror.
+    pub fn upsert_runbook_execution(
+        &mut self,
+        session_id: &str,
+        exec: crate::state::RunbookExecutionDto,
+    ) -> bool {
+        let (snapshot, last_touched) = match self.slots.get_mut(session_id) {
+            Some(SlotState::Ready {
+                snapshot,
+                last_touched,
+                ..
+            }) => (snapshot, last_touched),
+            Some(SlotState::Loading {
+                previous: Some((snapshot, last_touched)),
+                ..
+            }) => (snapshot, last_touched),
+            _ => return false,
+        };
+        let mut list = (*snapshot.runbook_executions).clone();
+        if !upsert_runbook_execution_in_list(&mut list, exec) {
+            return false;
+        }
+        let mut updated = (**snapshot).clone();
+        updated.runbook_executions = Arc::new(list);
+        updated.revision = self.next_revision;
+        self.next_revision = self.next_revision.wrapping_add(1);
+        *last_touched = self.next_touch;
+        self.next_touch = self.next_touch.wrapping_add(1);
+        *snapshot = Arc::new(updated);
+        true
     }
 
     fn apply_frame(
@@ -629,11 +724,45 @@ fn apply_frame_to_snapshot(snap: &mut SessionViewSnapshot, frame: BufferedSessio
                     if snap.active_turn_started_ms.is_none() {
                         snap.active_turn_started_ms = Some(now_epoch_ms());
                     }
+                    if let Some(retry) = snap.auto_retry.as_mut() {
+                        retry.in_flight = true;
+                    }
                 }
                 "agent_end" => {
+                    let will_retry = ev
+                        .get("willRetry")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    snap.streaming_assistant = None;
+                    if !snap.active_tools.is_empty() {
+                        snap.active_tools = Arc::new(BTreeMap::new());
+                    }
+                    if will_retry {
+                        snap.running = true;
+                        if snap.active_turn_started_ms.is_none() {
+                            snap.active_turn_started_ms = Some(now_epoch_ms());
+                        }
+                    } else {
+                        snap.running = false;
+                        snap.active_turn_started_ms = None;
+                        snap.auto_retry = None;
+                    }
+                }
+                "auto_retry_start" => {
+                    snap.running = true;
+                    if snap.active_turn_started_ms.is_none() {
+                        snap.active_turn_started_ms = Some(now_epoch_ms());
+                    }
+                    snap.auto_retry = parse_auto_retry(&ev);
+                }
+                "auto_retry_end" => {
+                    snap.auto_retry = None;
+                }
+                "agent_settled" => {
                     snap.running = false;
                     snap.streaming_assistant = None;
                     snap.active_turn_started_ms = None;
+                    snap.auto_retry = None;
                     if !snap.active_tools.is_empty() {
                         snap.active_tools = Arc::new(BTreeMap::new());
                     }
@@ -664,6 +793,9 @@ fn apply_frame_to_snapshot(snap: &mut SessionViewSnapshot, frame: BufferedSessio
                     if let Some(msg) = ev.get("message") {
                         if msg.get("role").and_then(Value::as_str) == Some("assistant") {
                             snap.streaming_assistant = None;
+                            if msg.get("stopReason").and_then(Value::as_str) != Some("error") {
+                                snap.auto_retry = None;
+                            }
                         }
                         if msg.get("role").and_then(Value::as_str) != Some("system") {
                             let added_bytes = serde_json::to_vec(msg).map(|b| b.len()).unwrap_or(0);
@@ -773,9 +905,57 @@ fn apply_frame_to_snapshot(snap: &mut SessionViewSnapshot, frame: BufferedSessio
                         snap.bitlocker = Some(candidate.clone());
                     }
                 }
+                "runbook_exec_start" | "runbook_exec_end" => {
+                    if let Some(exec_val) = ev.get("execution")
+                        && let Ok(exec) = serde_json::from_value::<crate::state::RunbookExecutionDto>(
+                            exec_val.clone(),
+                        )
+                    {
+                        let mut list = (*snap.runbook_executions).clone();
+                        if upsert_runbook_execution_in_list(&mut list, exec) {
+                            snap.runbook_executions = Arc::new(list);
+                        }
+                    }
+                }
+                "runbook_exec_update" => {
+                    if let (Some(run_id), Some(output)) = (
+                        ev.get("runId").and_then(Value::as_str),
+                        ev.get("output").and_then(Value::as_str),
+                    ) {
+                        let mut list = (*snap.runbook_executions).clone();
+                        if let Some(existing) = list.iter_mut().find(|r| r.run_id == run_id)
+                            && existing.status == "running"
+                            && existing.output != output
+                        {
+                            existing.output = output.to_owned();
+                            snap.runbook_executions = Arc::new(list);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
+    }
+}
+
+fn upsert_runbook_execution_in_list(
+    list: &mut Vec<crate::state::RunbookExecutionDto>,
+    exec: crate::state::RunbookExecutionDto,
+) -> bool {
+    if let Some(existing) = list.iter_mut().find(|r| r.run_id == exec.run_id) {
+        // Start events and POST receipts are initial snapshots. Replays must not
+        // replace live output, elapsed time or a terminal result for the same run.
+        if exec.status == "running" {
+            return false;
+        }
+        if *existing == exec {
+            return false;
+        }
+        *existing = exec;
+        true
+    } else {
+        list.push(exec);
+        true
     }
 }
 
@@ -1264,5 +1444,160 @@ mod tests {
         assert_eq!(final_b.entries[0]["id"], "u-real-1");
         assert_eq!(final_b.entries[1]["id"], "a-real-1");
         assert_eq!(final_b.entries[1]["parentId"], "u-real-1");
+    }
+
+    #[test]
+    fn auto_retry_keeps_turn_running_timer_monotonic_and_clears_on_end() {
+        let mut store = SessionStore::default();
+        let load_gen = store.begin_loading_if_absent("s-retry").unwrap();
+        assert!(matches!(
+            store.finish_loading_snapshot(
+                "s-retry",
+                load_gen,
+                json!({"id": "s-retry", "eventCursor": "ep:1", "messages": [], "entries": []}),
+            ),
+            FinishLoadingOutcome::Installed(_)
+        ));
+
+        store.apply_session_event(
+            "s-retry",
+            Some(("ep".into(), 2)),
+            json!({"type": "agent_start"}),
+            64,
+        );
+        let started_ms = store.export_ready_map()["s-retry"]
+            .active_turn_started_ms
+            .expect("turn start timestamp");
+
+        // Retryable failure emits agent_end(willRetry: true) + auto_retry_start.
+        store.apply_session_event(
+            "s-retry",
+            Some(("ep".into(), 3)),
+            json!({"type": "agent_end", "messages": [], "willRetry": true}),
+            64,
+        );
+        store.apply_session_event(
+            "s-retry",
+            Some(("ep".into(), 4)),
+            json!({
+                "type": "auto_retry_start",
+                "attempt": 1,
+                "maxAttempts": 3,
+                "delayMs": 2000,
+                "errorMessage": "HTTP 429: Resource exhausted",
+                "provider": "google-vertex",
+                "scheduledAt": started_ms + 500
+            }),
+            128,
+        );
+        let waiting = store.export_ready_map()["s-retry"].clone();
+        assert!(waiting.running);
+        assert_eq!(waiting.active_turn_started_ms, Some(started_ms));
+        let retry = waiting.auto_retry.as_ref().expect("auto_retry present");
+        assert_eq!(retry.attempt, 1);
+        assert_eq!(retry.max_attempts, 3);
+        assert_eq!(retry.delay_ms, 2000);
+        assert!(!retry.in_flight);
+
+        // Next attempt starts -> timer stays monotonic, retry switches to in_flight.
+        store.apply_session_event(
+            "s-retry",
+            Some(("ep".into(), 5)),
+            json!({"type": "agent_start"}),
+            64,
+        );
+        let retrying = store.export_ready_map()["s-retry"].clone();
+        assert!(retrying.running);
+        assert_eq!(retrying.active_turn_started_ms, Some(started_ms));
+        assert!(retrying.auto_retry.as_ref().unwrap().in_flight);
+
+        // Retries exhausted -> clears auto_retry and running.
+        store.apply_session_event(
+            "s-retry",
+            Some(("ep".into(), 6)),
+            json!({"type": "agent_end", "messages": [], "willRetry": false}),
+            64,
+        );
+        store.apply_session_event(
+            "s-retry",
+            Some(("ep".into(), 7)),
+            json!({"type": "auto_retry_end", "success": false, "attempt": 3}),
+            64,
+        );
+        let settled = store.export_ready_map()["s-retry"].clone();
+        assert!(!settled.running);
+        assert!(settled.active_turn_started_ms.is_none());
+        assert!(settled.auto_retry.is_none());
+    }
+
+    #[test]
+    fn runbook_execution_upsert_does_not_regress_terminal_status() {
+        let mut store = SessionStore::default();
+        let g = store.begin_loading_if_absent("s-rb").unwrap();
+        store.finish_loading_snapshot("s-rb", g, json!({"id": "s-rb"}));
+
+        let running = crate::state::RunbookExecutionDto {
+            run_id: "run-1".into(),
+            runbook_id: "rb-1".into(),
+            version: 1,
+            step_index: 0,
+            entry_id: Some("e1".into()),
+            tool_call_id: Some("c1".into()),
+            shell: "powershell".into(),
+            command: "Write-Output ok".into(),
+            status: "running".into(),
+            exit_code: None,
+            duration_ms: 0,
+            started_at: "2026-12-08T10:00:00Z".into(),
+            finished_at: String::new(),
+            output: String::new(),
+            truncated: false,
+            full_output_path: None,
+            error_summary: None,
+            status_note: None,
+        };
+        assert!(store.upsert_runbook_execution("s-rb", running.clone()));
+        assert_eq!(store.export_ready_map()["s-rb"].runbook_executions.len(), 1);
+        assert!(running.matches_card("e1", "c1", Some("rb-1"), Some(1)));
+        assert!(!running.matches_card("other-entry", "c1", Some("rb-1"), Some(1)));
+        assert!(!running.matches_card("e1", "other-call", Some("rb-1"), Some(1)));
+        assert!(store.apply_session_event(
+            "s-rb",
+            Some(("ep".into(), 1)),
+            json!({"type": "runbook_exec_update", "runId": "run-1", "output": "preview"}),
+            64,
+        ));
+        assert!(!store.upsert_runbook_execution("s-rb", running.clone()));
+        assert_eq!(
+            store.export_ready_map()["s-rb"].runbook_executions[0].output,
+            "preview"
+        );
+
+        let mut succeeded = running.clone();
+        succeeded.status = "succeeded".into();
+        succeeded.exit_code = Some(0);
+        succeeded.output = "ok".into();
+        assert!(store.apply_session_event(
+            "s-rb",
+            Some(("ep".into(), 2)),
+            json!({"type": "runbook_exec_end", "execution": succeeded}),
+            128,
+        ));
+        assert_eq!(
+            store.export_ready_map()["s-rb"].runbook_executions[0].status,
+            "succeeded"
+        );
+
+        // Out-of-order HTTP/SSE `running` or `runbook_exec_update` must never clobber terminal state.
+        assert!(!store.upsert_runbook_execution("s-rb", running));
+        store.apply_session_event(
+            "s-rb",
+            Some(("ep".into(), 3)),
+            json!({"type": "runbook_exec_update", "runId": "run-1", "output": "stale"}),
+            64,
+        );
+        let final_exec = &store.export_ready_map()["s-rb"].runbook_executions[0];
+        assert_eq!(final_exec.status, "succeeded");
+        assert_eq!(final_exec.output, "ok");
     }
 }

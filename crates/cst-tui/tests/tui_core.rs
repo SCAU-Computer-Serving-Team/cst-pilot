@@ -260,6 +260,7 @@ fn bitlocker_secret_buffer_zeroizes_and_never_leaks_plaintext_into_ratatui_buffe
         leaf_id: Some("e1".to_owned()),
         running: false,
         compacting: false,
+        auto_retry: None,
         messages: Arc::new(vec![json!({
             "role": "assistant",
             "content": [{"type": "toolCall", "id": "call-bl-1", "name": "bitlocker", "arguments": {"scope": "unlock"}}]
@@ -281,6 +282,8 @@ fn bitlocker_secret_buffer_zeroizes_and_never_leaks_plaintext_into_ratatui_buffe
         streaming_assistant: None,
         active_tools: Arc::new(BTreeMap::new()),
         active_turn_started_ms: None,
+        runbook_executions: Arc::new(Vec::new()),
+        runbook_exec_available: true,
         estimated_bytes: 0,
     };
     let mut snap = ClientSnapshot::default();
@@ -346,6 +349,7 @@ fn engine_preserves_scroll_anchor_on_resize_and_renders_outbox_uncertain_and_hom
         leaf_id: Some("leaf-1".to_owned()),
         running: false,
         compacting: false,
+        auto_retry: None,
         messages: Arc::new(msgs),
         entries: Arc::new(vec![]),
         context_usage: Some(json!({"tokens": 18000, "contextWindow": 1000000})),
@@ -356,6 +360,8 @@ fn engine_preserves_scroll_anchor_on_resize_and_renders_outbox_uncertain_and_hom
         streaming_assistant: None,
         active_tools: Arc::new(BTreeMap::new()),
         active_turn_started_ms: None,
+        runbook_executions: Arc::new(Vec::new()),
+        runbook_exec_available: true,
         estimated_bytes: 0,
     };
 
@@ -594,6 +600,7 @@ fn all_special_and_batch_tools_render_and_expand_without_utf8_panic() {
         leaf_id: Some("u-1".to_owned()),
         running: true,
         compacting: false,
+        auto_retry: None,
         messages: Arc::new(vec![json!({"role": "user", "content": "所有工具都用一遍"})]),
         entries: Arc::new(vec![]),
         context_usage: None,
@@ -604,6 +611,8 @@ fn all_special_and_batch_tools_render_and_expand_without_utf8_panic() {
         streaming_assistant: Some(assistant_batch.clone()),
         active_tools: Arc::new(BTreeMap::new()),
         active_turn_started_ms: Some(1_000),
+        runbook_executions: Arc::new(Vec::new()),
+        runbook_exec_available: true,
         estimated_bytes: 0,
     };
     for width in [20u16, 40, 80, 120, 160] {
@@ -715,6 +724,7 @@ fn all_special_and_batch_tools_render_and_expand_without_utf8_panic() {
         leaf_id: Some("asst-batch".to_owned()),
         running: false,
         compacting: false,
+        auto_retry: None,
         messages: Arc::new(msgs),
         entries: Arc::new(vec![]),
         context_usage: None,
@@ -725,6 +735,8 @@ fn all_special_and_batch_tools_render_and_expand_without_utf8_panic() {
         streaming_assistant: None,
         active_tools: Arc::new(BTreeMap::new()),
         active_turn_started_ms: None,
+        runbook_executions: Arc::new(Vec::new()),
+        runbook_exec_available: true,
         estimated_bytes: 0,
     };
 
@@ -882,6 +894,7 @@ fn attached_queue_dock_ctrl_nav_alt_edit_reorder_steer_and_below_composer_comple
         leaf_id: Some("e1".to_owned()),
         running: true,
         compacting: false,
+        auto_retry: None,
         messages: Arc::new(vec![json!({"role": "user", "content": "检查 C 盘"})]),
         entries: Arc::new(vec![]),
         context_usage: Some(json!({"tokens": 18_000, "contextWindow": 1_000_000})),
@@ -900,6 +913,8 @@ fn attached_queue_dock_ctrl_nav_alt_edit_reorder_steer_and_below_composer_comple
         streaming_assistant: None,
         active_tools: Arc::new(BTreeMap::new()),
         active_turn_started_ms: None,
+        runbook_executions: Arc::new(Vec::new()),
+        runbook_exec_available: true,
         estimated_bytes: 0,
     };
 
@@ -1125,6 +1140,7 @@ fn single_tool_folds_into_process_group_and_font_reset_uses_16px() {
         leaf_id: Some("e1".to_owned()),
         running: false,
         compacting: false,
+        auto_retry: None,
         messages: Arc::new(vec![
             json!({"role": "user", "content": "查一下 C 盘"}),
             json!({
@@ -1152,6 +1168,8 @@ fn single_tool_folds_into_process_group_and_font_reset_uses_16px() {
         streaming_assistant: None,
         active_tools: Arc::new(BTreeMap::new()),
         active_turn_started_ms: None,
+        runbook_executions: Arc::new(Vec::new()),
+        runbook_exec_available: true,
         estimated_bytes: 0,
     };
 
@@ -1244,6 +1262,7 @@ fn scroll_is_strictly_monotonic_across_markdown_and_multi_turn_summaries() {
         leaf_id: Some("a-4".to_owned()),
         running: false,
         compacting: false,
+        auto_retry: None,
         messages: Arc::new(vec![]),
         entries: Arc::new(entries),
         context_usage: None,
@@ -1254,6 +1273,8 @@ fn scroll_is_strictly_monotonic_across_markdown_and_multi_turn_summaries() {
         streaming_assistant: None,
         active_tools: Arc::new(BTreeMap::new()),
         active_turn_started_ms: None,
+        runbook_executions: Arc::new(Vec::new()),
+        runbook_exec_available: true,
         estimated_bytes: 0,
     };
 
@@ -1317,6 +1338,7 @@ fn compaction_running_and_summary_render_as_tool_fold_with_braille_spinner() {
         leaf_id: Some("a-2".to_owned()),
         running: false,
         compacting: true,
+        auto_retry: None,
         messages: Arc::new(vec![]),
         entries: Arc::new(vec![
             json!({
@@ -1345,6 +1367,8 @@ fn compaction_running_and_summary_render_as_tool_fold_with_braille_spinner() {
         streaming_assistant: None,
         active_tools: Arc::new(BTreeMap::new()),
         active_turn_started_ms: None,
+        runbook_executions: Arc::new(Vec::new()),
+        runbook_exec_available: true,
         estimated_bytes: 0,
     };
 
@@ -1455,6 +1479,7 @@ fn running_process_group_defaults_collapsed_survives_custom_leaf_and_tool_row_cl
         leaf_id: Some("custom-exec-start-1".to_owned()),
         running: true,
         compacting: false,
+        auto_retry: None,
         messages: Arc::new(vec![]),
         entries: Arc::new(vec![
             json!({
@@ -1483,6 +1508,8 @@ fn running_process_group_defaults_collapsed_survives_custom_leaf_and_tool_row_cl
             json!({"type": "tool_execution_start", "toolCallId": "tc-1"}),
         )])),
         active_turn_started_ms: Some(1_000),
+        runbook_executions: Arc::new(Vec::new()),
+        runbook_exec_available: true,
         estimated_bytes: 0,
     };
 
@@ -2354,6 +2381,7 @@ fn tui_optimistic_echo_compact_spacers_completion_gap_and_standalone_runbook() {
         leaf_id: Some("e2".to_owned()),
         running: false,
         compacting: false,
+        auto_retry: None,
         messages: Arc::new(vec![]),
         entries: Arc::new(vec![
             json!({
@@ -2424,6 +2452,8 @@ fn tui_optimistic_echo_compact_spacers_completion_gap_and_standalone_runbook() {
         streaming_assistant: None,
         active_tools: Arc::new(BTreeMap::new()),
         active_turn_started_ms: None,
+        runbook_executions: Arc::new(Vec::new()),
+        runbook_exec_available: true,
         estimated_bytes: 0,
     };
     let live_ctx = make_render_ctx(
@@ -2568,6 +2598,7 @@ fn tui_visual_scroll_fills_full_viewport_at_top_and_keeps_badge_outside_rows() {
         leaf_id: Some("a-13".to_owned()),
         running: false,
         compacting: false,
+        auto_retry: None,
         messages: Arc::new(Vec::new()),
         entries: Arc::new(entries),
         streaming_assistant: None,
@@ -2578,6 +2609,8 @@ fn tui_visual_scroll_fills_full_viewport_at_top_and_keeps_badge_outside_rows() {
         context_usage: None,
         usage: None,
         active_turn_started_ms: None,
+        runbook_executions: Arc::new(Vec::new()),
+        runbook_exec_available: true,
         estimated_bytes: 0,
     };
     let snap = ClientSnapshot::default();
@@ -2722,6 +2755,7 @@ fn runbook_all_safety_tiers_and_monochrome_slots_match_pen_contract() {
             leaf_id: Some("e2".to_owned()),
             running,
             compacting: false,
+            auto_retry: None,
             messages: Arc::new(vec![]),
             entries: Arc::new(entries),
             context_usage: None,
@@ -2732,6 +2766,8 @@ fn runbook_all_safety_tiers_and_monochrome_slots_match_pen_contract() {
             streaming_assistant: None,
             active_tools: Arc::new(BTreeMap::new()),
             active_turn_started_ms: None,
+            runbook_executions: Arc::new(Vec::new()),
+            runbook_exec_available: true,
             estimated_bytes: 0,
         };
         let mut engine = TuiEngine::new(92, 34);
@@ -2909,6 +2945,7 @@ fn tui_tree_short_viewport_out_of_order_load_and_key_fold_priority() {
         leaf_id: Some("a2".to_owned()),
         running: true,
         compacting: false,
+        auto_retry: None,
         messages: Arc::new(Vec::new()),
         entries: Arc::new(vec![
             serde_json::json!({
@@ -2930,6 +2967,8 @@ fn tui_tree_short_viewport_out_of_order_load_and_key_fold_priority() {
         context_usage: None,
         usage: None,
         active_turn_started_ms: None,
+        runbook_executions: Arc::new(Vec::new()),
+        runbook_exec_available: true,
         estimated_bytes: 0,
     };
 
@@ -3100,6 +3139,7 @@ fn tui_copy_conv_selection_preserves_trailing_space_before_soft_wrap() {
         leaf_id: Some("a1".to_owned()),
         running: false,
         compacting: false,
+        auto_retry: None,
         messages: Arc::new(Vec::new()),
         entries: Arc::new(vec![serde_json::json!({
             "id": "a1",
@@ -3117,6 +3157,8 @@ fn tui_copy_conv_selection_preserves_trailing_space_before_soft_wrap() {
         context_usage: None,
         usage: None,
         active_turn_started_ms: None,
+        runbook_executions: Arc::new(Vec::new()),
+        runbook_exec_available: true,
         estimated_bytes: 0,
     };
     let snap = ClientSnapshot::default();
@@ -3235,6 +3277,7 @@ fn tui_pinned_scroll_near_tall_runbook_stays_anchored_on_streaming_rebuild() {
         leaf_id: Some("tr-rb".to_owned()),
         running: true,
         compacting: false,
+        auto_retry: None,
         messages: Arc::new(Vec::new()),
         entries: Arc::new(entries),
         streaming_assistant: Some(serde_json::json!({
@@ -3248,6 +3291,8 @@ fn tui_pinned_scroll_near_tall_runbook_stays_anchored_on_streaming_rebuild() {
         context_usage: None,
         usage: None,
         active_turn_started_ms: None,
+        runbook_executions: Arc::new(Vec::new()),
+        runbook_exec_available: true,
         estimated_bytes: 0,
     };
     let snap = ClientSnapshot::default();
@@ -3303,6 +3348,7 @@ fn tui_selection_copy_supports_tables_tools_thinking_help_errors_and_code_fences
         leaf_id: Some("a1".to_owned()),
         running: false,
         compacting: false,
+        auto_retry: None,
         messages: Arc::new(Vec::new()),
         entries: Arc::new(vec![
             serde_json::json!({
@@ -3343,6 +3389,8 @@ fn tui_selection_copy_supports_tables_tools_thinking_help_errors_and_code_fences
         context_usage: None,
         usage: None,
         active_turn_started_ms: None,
+        runbook_executions: Arc::new(Vec::new()),
+        runbook_exec_available: true,
         estimated_bytes: 0,
     };
     let snap = ClientSnapshot::default();
@@ -3613,6 +3661,7 @@ fn codemode_renders_as_independent_collapsible_normal_tools_inside_process_group
         leaf_id: Some("e-final".into()),
         running: false,
         compacting: false,
+        auto_retry: None,
         messages: Arc::new(vec![
             json!({ "role": "user", "content": "汇总磁盘和驱动日志", "timestamp": 10 }),
             json!({
@@ -3682,6 +3731,8 @@ fn codemode_renders_as_independent_collapsible_normal_tools_inside_process_group
         streaming_assistant: None,
         active_tools: Arc::new(BTreeMap::new()),
         active_turn_started_ms: None,
+        runbook_executions: Arc::new(Vec::new()),
+        runbook_exec_available: true,
         estimated_bytes: 0,
     };
     let mut snap = ClientSnapshot::default();

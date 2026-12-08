@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { TreeNode } from "../tree/branch-tree";
 import { apiJson } from "./api";
 import { type BitLockerSnapshot, newestBitLocker } from "./bitlocker-state";
+import type { AutoRetryState } from "./error-presenter";
 import {
 	type GlobalEventHandler,
 	type GlobalEventName,
@@ -16,9 +17,10 @@ import { applyCodemodeProgress, commitMessage, containsAssistant } from "./sessi
 import { StreamHealth } from "./stream-health";
 import { StreamPacer } from "./stream-player";
 import { scalarSpansToUtf16 } from "./text-spans";
-import type { Message } from "./types";
+import type { Message, RunbookExecution } from "./types";
 
-export type { ContentPart, Message } from "./types";
+export type { AutoRetryState } from "./error-presenter";
+export type { ContentPart, Message, RunbookExecution } from "./types";
 export type { GlobalEventHandler, GlobalEventName };
 
 export type SessionRow = { id: string; title: string; updatedAt?: string; running: boolean };
@@ -50,10 +52,40 @@ export type SessionDetail = {
 	messages: Message[];
 	entries: { id: string; parentId?: string | null; message: Message }[];
 	running: boolean;
+	autoRetry?: AutoRetryState | null;
 	contextUsage?: { tokens: number | null; contextWindow: number; percent: number | null } | null;
 	queue: InboxSnapshot;
 	ui: Question[];
+	runbookExecutions?: RunbookExecution[];
+	runbookExecAvailable?: boolean;
 };
+
+function upsertRunbookExecution(list: RunbookExecution[] | undefined, execution: RunbookExecution): RunbookExecution[] {
+	const current = list ?? [];
+	const idx = current.findIndex((item) => item.runId === execution.runId);
+	if (idx >= 0) {
+		if (execution.status === "running") {
+			return current;
+		}
+		const copy = current.slice();
+		copy[idx] = execution;
+		return copy;
+	}
+	return [...current, execution];
+}
+
+function updateRunbookExecutionOutput(
+	list: RunbookExecution[] | undefined,
+	runId: string,
+	output: string,
+): RunbookExecution[] | undefined {
+	if (!list?.length) return undefined;
+	const idx = list.findIndex((item) => item.runId === runId);
+	if (idx < 0 || list[idx].status !== "running") return undefined;
+	const copy = list.slice();
+	copy[idx] = { ...copy[idx], output };
+	return copy;
+}
 
 const sessionDetails = new SessionDetailCache((id) =>
 	apiJson<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`),
@@ -438,14 +470,60 @@ export function useSessionDetail(id: string | undefined) {
 						++requestSequence.current;
 						setDetail((state) => {
 							if (!state) return state;
-							const next = commitMessage(state, change.message);
+							const committed = commitMessage(state, change.message);
+							const next =
+								change.message.role === "assistant" && change.message.stopReason !== "error"
+									? { ...committed, autoRetry: null }
+									: committed;
 							sessionDetails.put(next);
 							return next;
 						});
 						if (change.message.role === "assistant") setStreaming(undefined);
 					}
 					if (change.type === "agent_start") {
-						setDetail((state) => (state ? { ...state, running: true } : state));
+						setDetail((state) =>
+							state
+								? {
+										...state,
+										running: true,
+										autoRetry: state.autoRetry ? { ...state.autoRetry, inFlight: true } : state.autoRetry,
+									}
+								: state,
+						);
+					}
+					if (change.type === "auto_retry_start") {
+						const attempt = typeof change.attempt === "number" ? change.attempt : 1;
+						const maxAttempts = typeof change.maxAttempts === "number" ? change.maxAttempts : 0;
+						const delayMs = typeof change.delayMs === "number" ? change.delayMs : 0;
+						const errorMessage = typeof change.errorMessage === "string" ? change.errorMessage : "";
+						const provider = typeof change.provider === "string" ? change.provider : null;
+						const scheduledAt = typeof change.scheduledAt === "number" ? change.scheduledAt : Date.now();
+						setDetail((state) =>
+							state
+								? {
+										...state,
+										running: true,
+										autoRetry: {
+											attempt,
+											maxAttempts,
+											delayMs,
+											errorMessage,
+											provider,
+											scheduledAt,
+											inFlight: false,
+										},
+									}
+								: state,
+						);
+					}
+					if (change.type === "auto_retry_end") {
+						setDetail((state) => (state ? { ...state, autoRetry: null } : state));
+					}
+					if (change.type === "agent_settled") {
+						setDetail((state) => (state ? { ...state, running: false, autoRetry: null } : state));
+					}
+					if (change.type === "agent_end" && !change.willRetry) {
+						setDetail((state) => (state ? { ...state, running: false, autoRetry: null } : state));
 					}
 					if (change.type === "bitlocker_requests_changed") {
 						bitlockerState.current = newestBitLocker(bitlockerState.current, change);
@@ -453,6 +531,40 @@ export function useSessionDetail(id: string | undefined) {
 					}
 					if (change.type === "ui_requests")
 						setDetail((state) => (state ? { ...state, ui: change.questions } : state));
+					if (
+						(change.type === "runbook_exec_start" || change.type === "runbook_exec_end") &&
+						change.execution &&
+						typeof change.execution.runId === "string"
+					) {
+						++requestSequence.current;
+						const execution = change.execution as RunbookExecution;
+						setDetail((state) => {
+							if (!state) return state;
+							const next = {
+								...state,
+								runbookExecutions: upsertRunbookExecution(state.runbookExecutions, execution),
+							};
+							sessionDetails.put(next);
+							return next;
+						});
+						scheduleRefresh();
+					}
+					if (
+						change.type === "runbook_exec_update" &&
+						typeof change.runId === "string" &&
+						typeof change.output === "string"
+					) {
+						const runId = change.runId as string;
+						const output = change.output as string;
+						setDetail((state) => {
+							if (!state) return state;
+							const nextList = updateRunbookExecutionOutput(state.runbookExecutions, runId, output);
+							if (!nextList) return state;
+							const next = { ...state, runbookExecutions: nextList };
+							sessionDetails.put(next);
+							return next;
+						});
+					}
 					if (
 						(change.type === "tool_execution_start" || change.type === "tool_execution_update") &&
 						!change.parentToolCallId &&
@@ -527,6 +639,30 @@ export function useSessionDetail(id: string | undefined) {
 			sub = undefined;
 		};
 	}, [id, refresh]);
+	const recordRunbookExecution = useCallback(
+		(execution: RunbookExecution) => {
+			if (!id || activeId.current !== id) return;
+			++requestSequence.current;
+			setDetail((state) => {
+				if (!state || state.id !== id) return state;
+				const next = {
+					...state,
+					runbookExecutions: upsertRunbookExecution(state.runbookExecutions, execution),
+				};
+				sessionDetails.put(next);
+				return next;
+			});
+			void refresh();
+		},
+		[id, refresh],
+	);
 	const currentDetail = detail?.id === id ? detail : sessionDetails.peek(id);
-	return { detail: currentDetail, streaming: currentDetail ? streaming : undefined, error, refresh, setDetail };
+	return {
+		detail: currentDetail,
+		streaming: currentDetail ? streaming : undefined,
+		error,
+		refresh,
+		setDetail,
+		recordRunbookExecution,
+	};
 }

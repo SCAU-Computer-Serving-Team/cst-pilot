@@ -3158,12 +3158,20 @@ impl AppShell {
                 .await;
 
             let report = check_res.unwrap_or_else(|_| {
-                // A failed lifecycle query must not bypass confirmation for local drafts.
+                // A failed lifecycle query must not bypass confirmation for local drafts or active runbook steps.
                 let local = client.check_web_switch();
+                let active_runbook_runs = client
+                    .snapshot()
+                    .loaded_sessions
+                    .values()
+                    .flat_map(|s| s.runbook_executions.iter())
+                    .filter(|e| e.status == "running")
+                    .count();
                 ExitCheckReport {
                     running_sessions: 0,
                     pending_server_inbox: 0,
                     active_exports: 0,
+                    active_runbook_runs,
                     unresolved_local_outbox: local.unresolved_local_outbox,
                     unsent_drafts: local.unsent_drafts,
                 }

@@ -2518,3 +2518,523 @@ async fn create_session_distinguishes_omitted_fields_from_explicit_null_and_stat
 
     server.shutdown().await;
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
+    let fixture = ContractFixture::new();
+    let server = fixture.start_server(true).await;
+    let client = reqwest::Client::new();
+    let host_header = format!("127.0.0.1:{}", server.addr.port());
+    let origin_header = format!("http://{host_header}");
+
+    let created: Value = client
+        .post(format!("{}/api/sessions", server.base_url()))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "rb-run-create-session")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let session_id = created["id"].as_str().unwrap().to_owned();
+
+    let store = cst_kit::runbook::RunbookStore::new(&fixture.root).unwrap();
+    let planned = store
+        .plan(
+            cst_kit::runbook::model::PlanInput {
+                title: "交互执行测试清单".into(),
+                level: cst_kit::runbook::model::Level::Safe,
+                items: vec![
+                    cst_kit::runbook::model::RunbookItem {
+                        summary: "输出中文测试".into(),
+                        command: r#"Write-Output "中文交互运行成功""#.into(),
+                        shell: cst_kit::runbook::model::Shell::Powershell,
+                        admin: false,
+                    },
+                    cst_kit::runbook::model::RunbookItem {
+                        summary: "清理临时目录（需确认）".into(),
+                        command: r#"Remove-Item -Path "$env:TEMP\__cst_nonexistent_test_file__" -Force -ErrorAction Ignore"#.into(),
+                        shell: cst_kit::runbook::model::Shell::Powershell,
+                        admin: false,
+                    },
+                    cst_kit::runbook::model::RunbookItem {
+                        summary: "长时等待用于取消与并发测试".into(),
+                        command: "Start-Sleep -Seconds 25".into(),
+                        shell: cst_kit::runbook::model::Shell::Powershell,
+                        admin: false,
+                    },
+                    cst_kit::runbook::model::RunbookItem {
+                        summary: "cmd 仅复制步骤".into(),
+                        command: "ipconfig /flushdns".into(),
+                        shell: cst_kit::runbook::model::Shell::Cmd,
+                        admin: false,
+                    },
+                ],
+                date: Some("2026-12-08".into()),
+                runbook_id: None,
+                base_version: None,
+                export_txt: false,
+            },
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    let slot = server.state.pool.open_saved(&session_id).await.unwrap();
+    let entry_id = slot
+        .session()
+        .with_session_manager_mut(|sm| {
+            sm.append_message(AgentMessage::User(pi_ai::UserMessage {
+                content: pi_ai::UserContent::Text("生成测试用命令清单".into()),
+                timestamp: now_ms(),
+            }))?;
+            let msg = faux_assistant_message(
+                vec![faux_tool_call(
+                    "runbook",
+                    json!({"title": "交互执行测试清单"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    Some("tc-rb-exec".to_owned()),
+                )],
+                Some(StopReason::ToolUse),
+            );
+            let eid = sm.append_message(AgentMessage::Assistant(msg)).unwrap();
+            sm.append_message(AgentMessage::ToolResult(ToolResultMessage {
+                tool_call_id: "tc-rb-exec".to_owned(),
+                tool_name: "runbook".to_owned(),
+                content: vec![UserContentBlock::Text(TextContent::new("{}"))],
+                details: Some(planned.clone()),
+                is_error: false,
+                timestamp: now_ms(),
+                usage: None,
+                nested_calls: None,
+                duration_ms: Some(4),
+            }))
+            .unwrap();
+            Ok(eid)
+        })
+        .unwrap();
+
+    let snap0: Value = client
+        .get(format!("{}/api/sessions/{session_id}", server.base_url()))
+        .header("Host", &host_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(snap0["runbookExecAvailable"], true);
+    let rb_tr = snap0["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|e| {
+            let m = &e["message"];
+            (m["role"] == "toolResult" && m["toolCallId"] == "tc-rb-exec")
+                .then(|| &m["details"]["runbook"])
+        })
+        .expect("runbook tool result in snapshot");
+    assert_eq!(rb_tr["machineMatched"], true);
+    let policies = rb_tr["stepPolicies"].as_array().unwrap();
+    assert_eq!(policies.len(), 4);
+    assert_eq!(policies[0]["executable"], true);
+    assert_eq!(policies[0]["requiresConfirm"], false);
+    assert_eq!(policies[1]["executable"], true);
+    assert_eq!(policies[1]["requiresConfirm"], true);
+    assert_eq!(policies[3]["executable"], false);
+
+    // Option A: cmd step rejected
+    let cmd_res = client
+        .post(format!(
+            "{}/api/sessions/{session_id}/runbook/run",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "rb-run-cmd")
+        .json(&json!({ "entryId": entry_id, "toolCallId": "tc-rb-exec", "stepIndex": 3 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cmd_res.status().as_u16(), 400);
+
+    // High-risk step requires confirmed=true
+    let unconfirmed_res = client
+        .post(format!(
+            "{}/api/sessions/{session_id}/runbook/run",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "rb-run-unconfirmed")
+        .json(&json!({ "entryId": entry_id, "toolCallId": "tc-rb-exec", "stepIndex": 1 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unconfirmed_res.status().as_u16(), 409);
+    let unconfirmed_json: Value = unconfirmed_res.json().await.unwrap();
+    assert_eq!(unconfirmed_json["requiresConfirm"], true);
+
+    // Start long step 2 -> single-flight 409 on same step -> free concurrent step 0 -> lifecycle & compact 409 -> cancel
+    let run_path = format!(
+        "{}/api/sessions/{session_id}/runbook/run",
+        server.base_url()
+    );
+    let long_body = json!({ "entryId": entry_id, "toolCallId": "tc-rb-exec", "stepIndex": 2 });
+    let request_long = || {
+        client
+            .post(&run_path)
+            .header("Host", &host_header)
+            .header("Origin", &origin_header)
+            .header("X-CST-Web-Request", "1")
+            .json(&long_body)
+    };
+    let no_key = request_long().send().await.unwrap();
+    assert_eq!(no_key.status().as_u16(), 400);
+    let no_csrf = client
+        .post(&run_path)
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("Idempotency-Key", "rb-run-no-csrf")
+        .json(&long_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_csrf.status().as_u16(), 403);
+    let start_long: Value = client
+        .post(format!(
+            "{}/api/sessions/{session_id}/runbook/run",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "rb-run-long")
+        .json(&long_body)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(start_long["status"], "running");
+    let long_run_id = start_long["runId"].as_str().unwrap().to_owned();
+
+    let replay = request_long()
+        .header("Idempotency-Key", "rb-run-long")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay.status().as_u16(), 200);
+    assert_eq!(replay.json::<Value>().await.unwrap()["runId"], long_run_id);
+
+    let dup_res = request_long()
+        .header("Idempotency-Key", "rb-run-long-duplicate")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dup_res.status().as_u16(), 409);
+
+    let start_fast = client
+        .post(format!(
+            "{}/api/sessions/{session_id}/runbook/run",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "rb-run-fast")
+        .json(&json!({ "entryId": entry_id, "toolCallId": "tc-rb-exec", "stepIndex": 0 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(start_fast.status().as_u16(), 200);
+    let fast_json: Value = start_fast.json().await.unwrap();
+    let fast_run_id = fast_json["runId"].as_str().unwrap().to_owned();
+
+    let lifecycle: Value = client
+        .get(format!("{}/api/lifecycle", server.base_url()))
+        .header("Host", &host_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(lifecycle["activeRunbookRuns"].as_u64().unwrap_or(0) >= 1);
+
+    let compact_res = client
+        .post(format!(
+            "{}/api/sessions/{session_id}/compact",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "compact-while-rb-run")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(compact_res.status().as_u16(), 409);
+
+    let delete_res = client
+        .delete(format!("{}/api/sessions/{session_id}", server.base_url()))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "delete-while-rb-run")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(delete_res.status().as_u16(), 409);
+
+    let cancel_res: Value = client
+        .post(format!(
+            "{}/api/sessions/{session_id}/runbook/cancel",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "rb-run-cancel")
+        .json(&json!({ "runId": long_run_id }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cancel_res["cancelled"], true);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut final_execs = Vec::new();
+    while std::time::Instant::now() < deadline {
+        let snap: Value = client
+            .get(format!("{}/api/sessions/{session_id}", server.base_url()))
+            .header("Host", &host_header)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let execs = snap["runbookExecutions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let fast_done = execs
+            .iter()
+            .any(|e| e["runId"] == fast_run_id && e["status"] == "succeeded");
+        let long_done = execs
+            .iter()
+            .any(|e| e["runId"] == long_run_id && e["status"] == "cancelled");
+        if fast_done && long_done && !slot.runbook_execs.has_active() {
+            final_execs = execs;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let fast_rec = final_execs
+        .iter()
+        .find(|e| e["runId"] == fast_run_id)
+        .expect("step 0 execution persisted");
+    assert_eq!(fast_rec["exitCode"], 0);
+    assert!(
+        fast_rec["output"]
+            .as_str()
+            .unwrap()
+            .contains("中文交互运行成功")
+    );
+    let long_rec = final_execs
+        .iter()
+        .find(|e| e["runId"] == long_run_id)
+        .expect("step 2 cancelled execution persisted");
+    assert_eq!(long_rec["status"], "cancelled");
+
+    assert!(slot.session().is_idle());
+    let custom_count = slot.session().with_session_manager(|sm| {
+        sm.get_branch(None)
+            .into_iter()
+            .filter(|e| matches!(e, pi_session::SessionEntry::CustomMessage(cm) if cm.custom_type == cst_kit::runbook::exec::RUNBOOK_EXEC_CUSTOM_TYPE && !cm.display))
+            .count()
+    });
+    assert_eq!(custom_count, 2);
+
+    let replay = request_long()
+        .header("Idempotency-Key", "rb-run-long")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(replay.status().as_u16(), 200);
+    assert_eq!(replay.json::<Value>().await.unwrap()["runId"], long_run_id);
+    assert!(!slot.runbook_execs.has_active());
+
+    for include_tools in [false, true] {
+        let options =
+            cst_server::exports::parse_export_options(&json!({ "includeTools": include_tools }))
+                .unwrap();
+        let export =
+            cst_server::exports::build_export_preview_snapshot(&slot, "命令清单", &options)
+                .unwrap();
+        assert_eq!(export.get("runbookExecutions").is_some(), include_tools);
+        if include_tools {
+            let records = export["runbookExecutions"].as_array().unwrap();
+            assert_eq!(records.len(), 2);
+            assert!(
+                records
+                    .iter()
+                    .any(|record| record["runId"] == fast_run_id && record["entryId"] == entry_id)
+            );
+        }
+    }
+
+    // Tree-model idempotency: rewinding `/tree` back to the toolResult before the hidden
+    // `cst-runbook-exec` leaves without sending a chat message must still preserve machine
+    // execution state via the plan ledger and reconcile it before the next LLM turn; clicking
+    // a hidden `cst-runbook-exec` entry in `/tree` must never leak Spotlighting text to editor.
+    let (tr_entry_id, first_exec_entry_id) = slot.session().with_session_manager(|sm| {
+        let branch = sm.get_branch(None);
+        let tr_id = branch
+            .iter()
+            .find_map(|e| match e {
+                pi_session::SessionEntry::Message(m)
+                    if matches!(&m.message, pi_agent::AgentMessage::ToolResult(tr) if tr.tool_call_id == "tc-rb-exec") =>
+                {
+                    Some(m.id.clone())
+                }
+                _ => None,
+            })
+            .expect("toolResult entry id");
+        let exec_id = branch
+            .iter()
+            .find_map(|e| match e {
+                pi_session::SessionEntry::CustomMessage(cm)
+                    if cm.custom_type == cst_kit::runbook::exec::RUNBOOK_EXEC_CUSTOM_TYPE =>
+                {
+                    Some(cm.id.clone())
+                }
+                _ => None,
+            })
+            .expect("first cst-runbook-exec entry id");
+        (tr_id, exec_id)
+    });
+    let hidden_nav = slot
+        .session()
+        .navigate_tree(
+            &first_exec_entry_id,
+            pi_session::NavigateTreeOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        hidden_nav.editor_text.is_none(),
+        "navigating hidden cst-runbook-exec must not rewind into editor"
+    );
+    let _ = slot
+        .session()
+        .navigate_tree(&tr_entry_id, pi_session::NavigateTreeOptions::default())
+        .await
+        .unwrap();
+    let rewound_branch = slot
+        .session()
+        .with_session_manager(|sm| sm.get_branch(None));
+    assert_eq!(
+        rewound_branch
+            .iter()
+            .filter(|e| matches!(e, pi_session::SessionEntry::CustomMessage(cm) if cm.custom_type == cst_kit::runbook::exec::RUNBOOK_EXEC_CUSTOM_TYPE))
+            .count(),
+        0
+    );
+    let snap_after_rewind: Value = client
+        .get(format!("{}/api/sessions/{session_id}", server.base_url()))
+        .header("Host", &host_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let rewound_execs = snap_after_rewind["runbookExecutions"].as_array().unwrap();
+    assert!(
+        rewound_execs
+            .iter()
+            .any(|e| e["runId"] == fast_run_id && e["status"] == "succeeded"),
+        "ledger must keep succeeded execution visible after branch rewind"
+    );
+    let reconcile = cst_kit::runbook::exec::build_runbook_ledger_reconcile_result(
+        slot.kit_root(),
+        &rewound_branch,
+    )
+    .expect("before_agent_start hook must reconcile unrecorded ledger runs on rewound branch");
+    let rec_details = reconcile
+        .message
+        .as_ref()
+        .and_then(|m| m.details.as_ref())
+        .expect("reconciled details");
+    let rec_ids: Vec<&str> = rec_details["reconciledRunIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(rec_ids.contains(&fast_run_id.as_str()));
+    assert!(rec_ids.contains(&long_run_id.as_str()));
+
+    let rb_id = planned["runbook"]["runbookId"].as_str().unwrap();
+    let plan_file = fixture.root.join(format!("data/plans/{rb_id}/v1.json"));
+    let mut plan_doc: Value = serde_json::from_slice(&fs::read(&plan_file).unwrap()).unwrap();
+    plan_doc["commands"][0]["command"] = json!("Write-Output different");
+    fs::write(&plan_file, serde_json::to_vec(&plan_doc).unwrap()).unwrap();
+    let changed = client.post(&run_path)
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "rb-run-plan-changed")
+        .json(&json!({ "entryId": entry_id, "toolCallId": "tc-rb-exec", "stepIndex": 0, "confirmed": true }))
+        .send().await.unwrap();
+    assert_eq!(changed.status().as_u16(), 409);
+    assert_eq!(
+        changed.json::<Value>().await.unwrap()["error"]["code"],
+        "runbook_plan_changed"
+    );
+    assert!(!slot.runbook_execs.has_active());
+
+    // Second-stage runtime `blocked` state
+    plan_doc["commands"][0]["command"] =
+        json!(r#"Remove-Item -Path "C:\Windows\WinSxS\*" -Recurse -Force"#);
+    fs::write(&plan_file, serde_json::to_vec(&plan_doc).unwrap()).unwrap();
+
+    let blocked_res: Value = client
+        .post(format!("{}/api/sessions/{session_id}/runbook/run", server.base_url()))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "rb-run-blocked")
+        .json(&json!({ "entryId": entry_id, "toolCallId": "tc-rb-exec", "stepIndex": 0, "confirmed": true }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(blocked_res["status"], "blocked");
+    assert!(blocked_res["execution"]["exitCode"].is_null());
+    assert!(
+        blocked_res["execution"]["errorSummary"]
+            .as_str()
+            .unwrap()
+            .contains("WinSxS")
+    );
+
+    server.shutdown().await;
+}

@@ -74,12 +74,13 @@ type UnsubscribeBox = Box<dyn FnOnce() + Send + Sync>;
 #[derive(Clone)]
 pub struct MessageDecorators {
     session: AgentSession,
+    kit_root: std::path::PathBuf,
     inner: Arc<Mutex<DecoratorsInner>>,
     _unsubscribe: Arc<Mutex<Option<UnsubscribeBox>>>,
 }
 
 impl MessageDecorators {
-    pub fn attach(session: AgentSession) -> Self {
+    pub fn attach(session: AgentSession, kit_root: std::path::PathBuf) -> Self {
         let mut inner = DecoratorsInner {
             input_ids: HashMap::new(),
             pending_inputs: VecDeque::new(),
@@ -190,6 +191,7 @@ impl MessageDecorators {
         let shared_inner = Arc::new(Mutex::new(inner));
         let decorator = Self {
             session: session.clone(),
+            kit_root,
             inner: shared_inner.clone(),
             _unsubscribe: Arc::new(Mutex::new(None)),
         };
@@ -385,11 +387,13 @@ impl MessageDecorators {
                     sm.append_custom_entry(TOOL_EXECUTION_CUSTOM_TYPE, persisted)
                 });
             }
-            AgentSessionEvent::AgentEnd { .. } => {
+            AgentSessionEvent::AgentEnd { will_retry, .. } => {
                 let to_persist: Vec<Value> = {
                     let mut guard = self.inner.lock().expect("decorators lock");
-                    guard.pending_inputs.clear();
-                    guard.current_work_started_at = None;
+                    if !*will_retry {
+                        guard.pending_inputs.clear();
+                        guard.current_work_started_at = None;
+                    }
                     let active_keys: Vec<String> =
                         guard.active_tools.drain().map(|(_, k)| k).collect();
                     let now = now_ms();
@@ -557,13 +561,31 @@ impl MessageDecorators {
         if let Some(results) = value.get_mut("toolResults").and_then(Value::as_array_mut) {
             for result in results {
                 strip_inline_codemode_images(result);
+                enrich_runbook_tool_result_value(result, &self.kit_root);
             }
+        }
+        if matches!(event, AgentSessionEvent::AutoRetryStart { .. })
+            && let Some(obj) = value.as_object_mut()
+        {
+            let provider = self.session.model().provider;
+            if !provider.trim().is_empty() {
+                obj.insert("provider".to_owned(), Value::String(provider));
+            }
+            obj.insert("scheduledAt".to_owned(), Value::from(now_ms()));
         }
         if value.get("toolName").and_then(Value::as_str)
             == Some(cst_kit::codemode::CODEMODE_TOOL_NAME)
             && let Some(result) = value.get_mut("result")
         {
             omit_image_blocks(result);
+        }
+        if value
+            .get("toolName")
+            .and_then(Value::as_str)
+            .is_some_and(cst_kit::runbook::is_runbook_tool)
+            && let Some(result) = value.get_mut("result")
+        {
+            enrich_runbook_details_in_object(result, &self.kit_root);
         }
         value
     }
@@ -572,6 +594,10 @@ impl MessageDecorators {
         let Some(role) = msg.get("role").and_then(Value::as_str).map(str::to_owned) else {
             return;
         };
+        if role == "toolResult" {
+            enrich_runbook_tool_result_value(msg, &self.kit_root);
+            return;
+        }
         let Some(ts) = msg.get("timestamp").and_then(Value::as_u64) else {
             return;
         };
@@ -620,9 +646,10 @@ impl MessageDecorators {
                             exec.insert("partialDetails".to_owned(), partial.clone());
                         }
                         if let Some(result) = &rec.result
-                            && let Ok(res_val) =
+                            && let Ok(mut res_val) =
                                 serde_json::to_value(AgentMessage::ToolResult(result.clone()))
                         {
+                            enrich_runbook_tool_result_value(&mut res_val, &self.kit_root);
                             exec.insert("result".to_owned(), res_val);
                         }
                         part_obj.insert("execution".to_owned(), Value::Object(exec));
@@ -660,6 +687,98 @@ fn omit_image_blocks(result: &mut Value) {
             obj.insert("contentPending".to_owned(), Value::Bool(true));
         }
     }
+}
+
+fn enrich_runbook_tool_result_value(msg: &mut Value, kit_root: &std::path::Path) {
+    if msg
+        .get("toolName")
+        .and_then(Value::as_str)
+        .is_some_and(cst_kit::runbook::is_runbook_tool)
+    {
+        enrich_runbook_details_in_object(msg, kit_root);
+    }
+}
+
+/// Attaches server-authoritative `machineMatched`, `execAvailable`, and per-step `stepPolicies`
+/// (`executable`, `requiresConfirm`, optional `blockedReason`) onto outgoing runbook projections
+/// without mutating stored JSONL or `data/plans/` files.
+fn enrich_runbook_details_in_object(container: &mut Value, kit_root: &std::path::Path) {
+    let Some(rb) = container
+        .get_mut("details")
+        .and_then(|d| d.get_mut("runbook"))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    let level = match rb.get("level").and_then(Value::as_str) {
+        Some("safe") => cst_kit::runbook::model::Level::Safe,
+        Some("low") => cst_kit::runbook::model::Level::Low,
+        _ => cst_kit::runbook::model::Level::Confirm,
+    };
+    let exec_available = cst_kit::runbook::exec::runbook_exec_available();
+    let machine_matched = cst_kit::runbook::exec::plan_matches_current_machine(
+        rb.get("machineFingerprint").and_then(Value::as_str),
+    );
+    let policies: Vec<Value> = rb
+        .get("commands")
+        .and_then(Value::as_array)
+        .map(|cmds| {
+            cmds.iter()
+                .map(|cmd| {
+                    let shell_str = cmd.get("shell").and_then(Value::as_str).unwrap_or("cmd");
+                    let shell = if shell_str.eq_ignore_ascii_case("powershell") {
+                        cst_kit::runbook::model::Shell::Powershell
+                    } else {
+                        cst_kit::runbook::model::Shell::Cmd
+                    };
+                    let command = cmd
+                        .get("command")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let summary = cmd
+                        .get("summary")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let admin = cmd.get("admin").and_then(Value::as_bool).unwrap_or(false);
+                    if shell != cst_kit::runbook::model::Shell::Powershell {
+                        return json!({
+                            "executable": false,
+                            "requiresConfirm": false,
+                        });
+                    }
+                    let item = cst_kit::runbook::model::RunbookItem {
+                        summary,
+                        command,
+                        shell,
+                        admin,
+                    };
+                    match cst_kit::runbook::guard::inspect_for_execution(
+                        &item,
+                        level,
+                        Some(kit_root),
+                    ) {
+                        cst_kit::runbook::guard::GuardDecision::Allow {
+                            requires_confirm, ..
+                        } => json!({
+                            "executable": exec_available && machine_matched,
+                            "requiresConfirm": requires_confirm,
+                        }),
+                        cst_kit::runbook::guard::GuardDecision::Block { reason } => json!({
+                            "executable": false,
+                            "requiresConfirm": false,
+                            "blockedReason": reason,
+                        }),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    rb.insert("execAvailable".to_owned(), json!(exec_available));
+    rb.insert("machineMatched".to_owned(), json!(machine_matched));
+    rb.insert("stepPolicies".to_owned(), Value::Array(policies));
 }
 
 #[cfg(test)]

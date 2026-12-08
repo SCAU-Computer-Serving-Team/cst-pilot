@@ -22,6 +22,7 @@ pub fn summarize_exit_message(report: &ExitCheckReport) -> &'static str {
     let has_tasks = report.running_sessions > 0
         || report.pending_server_inbox > 0
         || report.active_exports > 0
+        || report.active_runbook_runs > 0
         || report.unresolved_local_outbox > 0;
     let has_drafts = report.unsent_drafts > 0;
     match (has_tasks, has_drafts) {

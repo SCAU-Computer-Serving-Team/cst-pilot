@@ -1399,10 +1399,10 @@ impl TuiTreePanel {
                     .get("customType")
                     .and_then(Value::as_str)
                     .unwrap_or("custom");
-                let tag = if ct == "cst-env-snapshot" {
-                    "环境信息"
-                } else {
-                    ct
+                let tag = match ct {
+                    "cst-env-snapshot" => "环境信息",
+                    "cst-runbook-exec" => "命令执行",
+                    _ => ct,
                 };
                 let text = normalize_inline(&extract_text_content(entry.raw.get("content")), 160);
                 out.push((format!("[{tag}]: "), palette.accent_ink, false));

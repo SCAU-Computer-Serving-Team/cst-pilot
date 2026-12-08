@@ -142,6 +142,10 @@ enum WorkerCommand {
     RefreshSessionUsage {
         session_id: String,
     },
+    UpsertRunbookExecution {
+        session_id: String,
+        execution: crate::state::RunbookExecutionDto,
+    },
     RefreshGlobals {
         op_revision: u64,
         reply: oneshot::Sender<Result<OpReceipt<()>, ClientError>>,
@@ -1381,6 +1385,51 @@ impl ClientHandle {
                 .await
         })
         .await
+    }
+
+    pub async fn run_session_runbook_step(
+        &self,
+        session_id: String,
+        entry_id: String,
+        tool_call_id: String,
+        step_index: usize,
+        confirmed: bool,
+    ) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        let cmd_tx = self.core.cmd_tx.clone();
+        let sid_for_store = session_id.clone();
+        self.spawn_tokio(async move {
+            let res = http
+                .run_session_runbook_step(
+                    &session_id,
+                    &entry_id,
+                    &tool_call_id,
+                    step_index,
+                    confirmed,
+                )
+                .await?;
+            if let Some(exec_val) = res.get("execution")
+                && let Ok(execution) =
+                    serde_json::from_value::<crate::state::RunbookExecutionDto>(exec_val.clone())
+            {
+                let _ = cmd_tx.send(WorkerCommand::UpsertRunbookExecution {
+                    session_id: sid_for_store,
+                    execution,
+                });
+            }
+            Ok(res)
+        })
+        .await
+    }
+
+    pub async fn cancel_session_runbook_run(
+        &self,
+        session_id: String,
+        run_id: String,
+    ) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.cancel_session_runbook_run(&session_id, &run_id).await })
+            .await
     }
 
     pub async fn respond_bitlocker_password(
@@ -3150,6 +3199,17 @@ async fn run_state_reducer_loop(
                     WorkerCommand::RefreshSessionUsage { session_id } => {
                         pending_usage_sessions.remove(&session_id);
                         usage_fetches.start(&core, &done_tx, &session_store, session_id);
+                    }
+                    WorkerCommand::UpsertRunbookExecution {
+                        session_id,
+                        execution,
+                    } => {
+                        if session_store.upsert_runbook_execution(&session_id, execution) {
+                            let map = Arc::new(session_store.export_ready_map());
+                            publish(&core, &revision_tx, &mut |snap| {
+                                snap.loaded_sessions = Arc::clone(&map);
+                            });
+                        }
                     }
                     WorkerCommand::RefreshGlobals { op_revision, reply } => {
                         let http = core.http.clone();
