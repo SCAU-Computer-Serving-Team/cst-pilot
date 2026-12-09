@@ -573,6 +573,109 @@ async fn runbook_open_validates_delivered_artifact_and_launches_opener() {
     assert!(std::path::Path::new(exported_file).is_file());
     assert_eq!(fixture.opened_runbooks.lock().unwrap().len(), 2);
 
+    let (origin, sibling) = slot
+        .session()
+        .with_session_manager_mut(|sm| {
+            let shared = sm.get_leaf_id().unwrap().to_owned();
+            let origin = sm.append_custom_entry("test-origin", None)?;
+            sm.branch(&shared)?;
+            let sibling = sm.append_custom_entry("test-sibling", None)?;
+            Ok((origin, sibling))
+        })
+        .unwrap();
+    let receipt = cst_kit::runbook::exec::build_blocked_details(
+        "receipt-on-origin".into(),
+        runbook_id.clone(),
+        1,
+        0,
+        Some(export_entry_id.clone()),
+        Some("tc-rb-export".into()),
+        "powershell".into(),
+        "Write-Output ok".into(),
+        "测试记录".into(),
+    );
+    cst_server::session::runbook_exec::finish_and_record_execution(
+        &slot,
+        server.state.host.collection_hub(),
+        &origin,
+        &receipt,
+    )
+    .await;
+    slot.session().with_session_manager_mut(|sm| {
+        assert_eq!(sm.get_leaf_id(), Some(sibling.as_str()));
+        let kind = cst_kit::runbook::exec::RUNBOOK_EXEC_CUSTOM_TYPE;
+        let is_receipt = |entry: &pi_session::SessionEntry| {
+            matches!(entry, pi_session::SessionEntry::CustomMessage(record) if record.custom_type == kind)
+        };
+        assert!(!sm.get_branch(None).iter().any(is_receipt));
+        let children = sm.get_children(&origin);
+        let receipt_entry = children.iter().find(|entry| is_receipt(entry)).unwrap();
+        let fork = sm.fork_branch_to_new_manager(receipt_entry.id())?;
+        assert!(fork.get_branch(None).iter().any(is_receipt));
+        sm.branch(receipt_entry.id())?;
+        sm.append_message(AgentMessage::Assistant(faux_assistant_message(
+            vec![faux_tool_call("runbook", json!({"action":"deprecate", "runbookId":runbook_id}).as_object().unwrap().clone(), Some("deprecate-export".into()))],
+            Some(StopReason::ToolUse),
+        )))?;
+        sm.append_message(AgentMessage::ToolResult(ToolResultMessage {
+            tool_call_id: "deprecate-export".into(), tool_name: "runbook".into(), content: vec![],
+            details: Some(json!({ "runbook": { "action": "deprecated", "runbookId": runbook_id } })),
+            is_error: false, timestamp: now_ms(), usage: None, nested_calls: None, duration_ms: None,
+        }))?;
+        Ok(())
+    }).unwrap();
+    for (action, body) in [
+        (
+            "run",
+            json!({ "entryId": export_entry_id, "toolCallId": "tc-rb-export", "stepIndex": 0 }),
+        ),
+        (
+            "export",
+            json!({ "entryId": export_entry_id, "toolCallId": "tc-rb-export", "open": false }),
+        ),
+        (
+            "open",
+            json!({ "entryId": export_entry_id, "toolCallId": "tc-rb-export" }),
+        ),
+    ] {
+        let res = client
+            .post(format!(
+                "{}/api/sessions/{session_id}/runbook/{action}",
+                server.base_url()
+            ))
+            .header("Host", &host_header)
+            .header("Origin", &origin_header)
+            .header("X-CST-Web-Request", "1")
+            .header("Idempotency-Key", format!("deprecated-{action}"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 409, "{action}");
+        assert_eq!(
+            res.json::<Value>().await.unwrap()["error"]["code"],
+            "runbook_deprecated"
+        );
+    }
+    slot.session()
+        .with_session_manager_mut(|sm| sm.branch(&sibling))
+        .unwrap();
+    let reopened = client
+        .post(format!(
+            "{}/api/sessions/{session_id}/runbook/open",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "reopen-sibling")
+        .json(&json!({"entryId": export_entry_id, "toolCallId": "tc-rb-export"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reopened.status(), 200);
+    assert!(!fixture.root.join("data/plans").exists());
+
     // Verify `GET/PATCH /api/settings/web-search` returns v2 defaults and masks secrets on patch.
     let ws_get: Value = client
         .get(format!("{}/api/settings/web-search", server.base_url()))

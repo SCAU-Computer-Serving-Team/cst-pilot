@@ -1806,6 +1806,31 @@ impl MessageListView {
         outer.into_any_element()
     }
 
+    fn normal_tool_view(
+        &self,
+        call: &ToolCallPart,
+        result: &Value,
+        revision: u64,
+    ) -> Arc<cst_client::ToolCardView> {
+        let map = || {
+            (
+                to_tool_call_input(call),
+                ToolResultInput::from_message_json(result),
+            )
+        };
+        if call.name == "runbook" {
+            let (input, result) = map();
+            return Arc::new(cst_client::map_tool(&input, &result));
+        }
+        self.client.with_presenter_cache(|cache| {
+            if let Some(view) = cache.get_cached_normal(&call.id, revision) {
+                return view;
+            }
+            let (input, result) = map();
+            cache.get_or_map_normal(&input, &result, revision)
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_normal_tool_row(
         &mut self,
@@ -1826,16 +1851,8 @@ impl MessageListView {
             .and_then(|v| v.get("isError"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let card_view = tool_result_val.map(|res_val| {
-            self.client.with_presenter_cache(|cache| {
-                if let Some(hit) = cache.get_cached_normal(&call.id, result_revision) {
-                    return hit;
-                }
-                let input = to_tool_call_input(call);
-                let parsed_res = ToolResultInput::from_message_json(res_val);
-                cache.get_or_map_normal(&input, &parsed_res, result_revision)
-            })
-        });
+        let card_view =
+            tool_result_val.map(|result| self.normal_tool_view(call, result, result_revision));
 
         let duration_ms = tool_result_val
             .and_then(|v| {
@@ -2004,9 +2021,13 @@ impl MessageListView {
                 .and_then(|rid| deprecated_runbooks.get(rid))
             {
                 *deprecated = true;
-                if deprecated_reason.is_none() {
-                    *deprecated_reason = reason_opt.clone();
-                }
+                *deprecated_reason = reason_opt.clone();
+            }
+            if *deprecated {
+                self.runbook_confirming_order
+                    .retain(|(entry, id, _)| entry != entry_id || id != &call.id);
+                self.runbook_play_focuses
+                    .retain(|(entry, id, _), _| entry != entry_id || id != &call.id);
             }
         }
 
@@ -2033,6 +2054,7 @@ impl MessageListView {
                 step_policies,
                 runbook_id,
                 version,
+                deprecated,
                 ..
             } = special.as_ref()
             {
@@ -2066,12 +2088,12 @@ impl MessageListView {
                             .get(&key)
                             .copied()
                             .unwrap_or(default_expanded);
-                        let play_focus = Some(
+                        let play_focus = (!deprecated).then(|| {
                             self.runbook_play_focuses
                                 .entry(key.clone())
                                 .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                                .clone(),
-                        );
+                                .clone()
+                        });
                         crate::tools::runbook_card::RunbookStepUi {
                             policy,
                             execution: latest_exec,
@@ -3187,7 +3209,7 @@ impl MessageListView {
                                                 part_idx,
                                                 part_idx + 1 == part_count && !has_final_text,
                                                 tp,
-                                                tool_results,
+                                                all_tool_results,
                                                 messages_generation,
                                                 is_live_turn,
                                                 reduce_motion,
@@ -3211,7 +3233,7 @@ impl MessageListView {
                                                 &segment_id,
                                                 part_idx,
                                                 tp,
-                                                tool_results,
+                                                all_tool_results,
                                                 messages_generation,
                                                 is_live_turn,
                                                 mono_family.clone(),
@@ -3349,7 +3371,7 @@ impl MessageListView {
                                         visible_tools =
                                             visible_tools.child(self.render_normal_tool_row(
                                                 call,
-                                                tool_results.get(&call.id),
+                                                all_tool_results.for_normal(&tp.entry_key, call),
                                                 messages_generation,
                                                 is_live_turn,
                                                 running_light_allowed,
@@ -3689,7 +3711,7 @@ impl MessageListView {
         part_idx: usize,
         is_trailing_live_part: bool,
         tp: &TurnPart,
-        tool_results: &BTreeMap<String, Value>,
+        tool_results: &ToolResults,
         messages_generation: u64,
         live: bool,
         reduce_motion: bool,
@@ -3840,7 +3862,7 @@ impl MessageListView {
                     for call in calls {
                         group_col = group_col.child(self.render_normal_tool_row(
                             call,
-                            tool_results.get(&call.id),
+                            tool_results.for_normal(&tp.entry_key, call),
                             messages_generation,
                             live,
                             running_light_allowed,
@@ -3856,7 +3878,7 @@ impl MessageListView {
                 } else {
                     self.render_collapsed_tool_group(
                         calls,
-                        tool_results,
+                        (tool_results, &tp.entry_key),
                         messages_generation,
                         live,
                         running_light_allowed,
@@ -3876,7 +3898,7 @@ impl MessageListView {
     fn summarize_tool_group_status(
         &self,
         calls: &[ToolCallPart],
-        tool_results: &BTreeMap<String, Value>,
+        (tool_results, entry_id): (&ToolResults, &str),
         result_revision: u64,
         live: bool,
         palette: &DesktopPalette,
@@ -3885,7 +3907,7 @@ impl MessageListView {
         let mut any_failed = false;
         let mut any_degraded = false;
         for call in calls {
-            let Some(res_val) = tool_results.get(&call.id) else {
+            let Some(res_val) = tool_results.for_normal(entry_id, call) else {
                 all_finished = false;
                 continue;
             };
@@ -3897,16 +3919,7 @@ impl MessageListView {
                 any_failed = true;
                 continue;
             }
-            let status = self.client.with_presenter_cache(|cache| {
-                if let Some(hit) = cache.get_cached_normal(&call.id, result_revision) {
-                    return hit.status;
-                }
-                let input = to_tool_call_input(call);
-                let parsed_res = ToolResultInput::from_message_json(res_val);
-                cache
-                    .get_or_map_normal(&input, &parsed_res, result_revision)
-                    .status
-            });
+            let status = self.normal_tool_view(call, res_val, result_revision).status;
             match status {
                 cst_client::tool_presenter::CardStatus::Error => any_failed = true,
                 cst_client::tool_presenter::CardStatus::Degraded => any_degraded = true,
@@ -3958,7 +3971,7 @@ impl MessageListView {
     fn render_collapsed_tool_group(
         &mut self,
         calls: &[ToolCallPart],
-        tool_results: &BTreeMap<String, Value>,
+        (tool_results, entry_id): (&ToolResults, &str),
         messages_generation: u64,
         live: bool,
         running_light_allowed: bool,
@@ -3973,7 +3986,13 @@ impl MessageListView {
         let group_key = format!("tool-group-{first_id}");
         let is_open = self.expanded_tool_groups.contains(&group_key);
         let (status_icon, status_color, status_title, is_running) = self
-            .summarize_tool_group_status(calls, tool_results, messages_generation, live, palette);
+            .summarize_tool_group_status(
+                calls,
+                (tool_results, entry_id),
+                messages_generation,
+                live,
+                palette,
+            );
         let count_suffix = format!(" · {} 次工具调用", calls.len());
         let full_label = format!("{status_title}{count_suffix}");
 
@@ -4109,7 +4128,7 @@ impl MessageListView {
                     for call in calls {
                         children_col = children_col.child(self.render_normal_tool_row(
                             call,
-                            tool_results.get(&call.id),
+                            tool_results.for_normal(entry_id, call),
                             messages_generation,
                             live,
                             running_light_allowed,
@@ -4125,7 +4144,7 @@ impl MessageListView {
                     for call in calls {
                         children_col = children_col.child(self.render_normal_tool_row_inert_item(
                             call,
-                            tool_results.get(&call.id),
+                            tool_results.for_normal(entry_id, call),
                             messages_generation,
                             live,
                             mono_family.clone(),
@@ -4196,16 +4215,7 @@ impl MessageListView {
             .expanded_tool_raw
             .contains(&format!("tool-raw-{}", call.id));
         let card_view = if is_expanded {
-            tool_result_val.map(|res_val| {
-                self.client.with_presenter_cache(|cache| {
-                    if let Some(hit) = cache.get_cached_normal(&call.id, result_revision) {
-                        return hit;
-                    }
-                    let input = to_tool_call_input(call);
-                    let parsed_res = ToolResultInput::from_message_json(res_val);
-                    cache.get_or_map_normal(&input, &parsed_res, result_revision)
-                })
-            })
+            tool_result_val.map(|result| self.normal_tool_view(call, result, result_revision))
         } else {
             None
         };
@@ -4813,7 +4823,7 @@ impl MessageListView {
         seg_key: &str,
         part_idx: usize,
         tp: &TurnPart,
-        tool_results: &BTreeMap<String, Value>,
+        tool_results: &ToolResults,
         result_revision: u64,
         live: bool,
         mono_family: SharedString,
@@ -4880,7 +4890,7 @@ impl MessageListView {
                     for call in calls {
                         group_col = group_col.child(self.render_normal_tool_row_inert_item(
                             call,
-                            tool_results.get(&call.id),
+                            tool_results.for_normal(&tp.entry_key, call),
                             result_revision,
                             live,
                             mono_family.clone(),
@@ -4895,7 +4905,7 @@ impl MessageListView {
                     let (status_icon, status_color, status_title, _) = self
                         .summarize_tool_group_status(
                             calls,
-                            tool_results,
+                            (tool_results, &tp.entry_key),
                             result_revision,
                             live,
                             palette,
@@ -4945,7 +4955,7 @@ impl MessageListView {
                             children_col =
                                 children_col.child(self.render_normal_tool_row_inert_item(
                                     call,
-                                    tool_results.get(&call.id),
+                                    tool_results.for_normal(&tp.entry_key, call),
                                     result_revision,
                                     live,
                                     mono_family.clone(),

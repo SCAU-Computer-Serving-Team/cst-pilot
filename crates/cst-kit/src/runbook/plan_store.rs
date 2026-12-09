@@ -1,20 +1,22 @@
 use chrono::{DateTime, Local, NaiveDateTime, SecondsFormat, Utc};
-use pi_agent::AgentMessage;
 use pi_session::SessionEntry;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::RunbookStore;
 use super::exec::{RUNBOOK_EXEC_CUSTOM_TYPE, RunbookExecutionDetails};
 use super::model::{
     DeliverInput, Plan, PlanInput, RunbookAction, RunbookToolInput, artifact_date, build_body,
     validate, validate_reason,
 };
 use super::storage::{Storage, StorageAtomicExt, cancelled, io_error};
+use super::{
+    DirectoryLock, RunbookStore, extract_runbook_plan_ref, extract_runbook_plan_snapshot,
+    paired_runbook_results,
+};
 
 const MAX_VERSION: u64 = 9_007_199_254_740_991;
 const MAX_SEQUENCE: u16 = 999;
@@ -36,7 +38,9 @@ impl RunbookStore {
     ) -> Result<Value, String> {
         match input.action {
             RunbookAction::Plan => {
-                if input.runbook_id.is_some() || input.reason.is_some() || input.include_deprecated
+                if input.runbook_id.is_some()
+                    || input.reason.is_some()
+                    || input.include_deprecated.is_some()
                 {
                     return Err(
                         "action=plan 总是新建命令清单，不支持 runbookId、reason 或 includeDeprecated。"
@@ -51,7 +55,7 @@ impl RunbookStore {
                         title,
                         level,
                         items,
-                        export: input.export,
+                        export: input.export.unwrap_or_default(),
                     },
                     cancel,
                 )
@@ -61,8 +65,8 @@ impl RunbookStore {
                 if input.title.is_some()
                     || input.level.is_some()
                     || input.items.is_some()
-                    || input.export
-                    || input.include_deprecated
+                    || input.export.is_some()
+                    || input.include_deprecated.is_some()
                 {
                     return Err(
                         "action=deprecate 仅接受 runbookId 与可选 reason，不能同时传方案编辑或导出字段。"
@@ -76,16 +80,9 @@ impl RunbookStore {
                 let reason = input.reason.as_deref().map(validate_reason).transpose()?;
                 let _activity = self.root_state.gate.enter()?;
                 cancelled(&cancel)?;
-                let target = match super::find_branch_runbook_plan(branch, &runbook_id) {
-                    Some(plan) => plan,
-                    None => self
-                        .load_latest_legacy_plan(runbook_id.clone(), cancel.clone())
-                        .await
-                        .map_err(|_| {
-                            "当前会话分支中未找到该 runbookId 的命令清单，请先用 action=\"list\" 核对。"
-                                .to_owned()
-                        })?,
-                };
+                let target = self
+                    .resolve_branch_plan(branch, &runbook_id, cancel)
+                    .await?;
                 let mut payload = json!({
                     "action": "deprecated",
                     "runbookId": runbook_id,
@@ -103,7 +100,7 @@ impl RunbookStore {
                     || input.items.is_some()
                     || input.runbook_id.is_some()
                     || input.reason.is_some()
-                    || input.export
+                    || input.export.is_some()
                 {
                     return Err(
                         "action=list 仅支持可选字段 includeDeprecated，不能同时传其他参数。".into(),
@@ -111,11 +108,29 @@ impl RunbookStore {
                 }
                 let _activity = self.root_state.gate.enter()?;
                 cancelled(&cancel)?;
-                let items = list_branch_runbooks(branch, input.include_deprecated);
+                let mut plans = Vec::new();
+                for result in branch_plan_results(branch) {
+                    let Some((id, version)) = extract_runbook_plan_ref(result) else {
+                        continue;
+                    };
+                    let plan = match extract_runbook_plan_snapshot(result) {
+                        Some(plan) => Some(plan),
+                        None => self
+                            .load_plan_version(id, version, cancel.clone())
+                            .await
+                            .ok(),
+                    };
+                    cancelled(&cancel)?;
+                    if let Some(plan) = plan {
+                        plans.push(plan);
+                    }
+                }
+                let include_deprecated = input.include_deprecated.unwrap_or_default();
+                let items = list_branch_runbooks(branch, plans, include_deprecated);
                 Ok(json!({
                     "runbook": {
                         "action": "listed",
-                        "includeDeprecated": input.include_deprecated,
+                        "includeDeprecated": include_deprecated,
                         "count": items.len(),
                         "items": items,
                     }
@@ -126,8 +141,8 @@ impl RunbookStore {
                     || input.level.is_some()
                     || input.items.is_some()
                     || input.reason.is_some()
-                    || input.export
-                    || input.include_deprecated
+                    || input.export.is_some()
+                    || input.include_deprecated.is_some()
                 {
                     return Err(
                         "action=export 仅接受 runbookId，不能同时传方案编辑或废弃字段。".into(),
@@ -173,7 +188,7 @@ impl RunbookStore {
             commands,
         };
         if input.export {
-            return self.export_plan_snapshot_inner(plan, true, cancel).await;
+            return self.export_plan_snapshot(plan, cancel).await;
         }
         let mut value = plan_value(&plan)?;
         value["action"] = json!("planned");
@@ -197,34 +212,54 @@ impl RunbookStore {
         branch: &[SessionEntry],
         cancel: CancellationToken,
     ) -> Result<Value, String> {
-        valid_id(&input.runbook_id)?;
-        if let Some(mut plan) = super::find_branch_runbook_plan(branch, &input.runbook_id) {
-            plan.day = Local::now().format("%Y-%m-%d").to_string();
-            return self.export_plan_snapshot(plan, cancel).await;
+        let plan = self
+            .resolve_branch_plan(branch, &input.runbook_id, cancel.clone())
+            .await?;
+        self.export_plan_today(plan, cancel).await
+    }
+
+    async fn resolve_branch_plan(
+        &self,
+        branch: &[SessionEntry],
+        runbook_id: &str,
+        cancel: CancellationToken,
+    ) -> Result<Plan, String> {
+        valid_id(runbook_id)?;
+        let mut result = None;
+        for candidate in branch_plan_results(branch) {
+            if let Some((id, version)) = extract_runbook_plan_ref(candidate)
+                && id == runbook_id
+            {
+                result = Some((candidate, version));
+            }
         }
-        let mut legacy = self
-            .load_latest_legacy_plan(input.runbook_id, cancel.clone())
-            .await
-            .map_err(|_| {
-                "当前会话分支中未找到该 runbookId 的命令清单，请先用 action=\"list\" 核对。"
-                    .to_owned()
-            })?;
-        legacy.day = Local::now().format("%Y-%m-%d").to_string();
-        self.export_plan_snapshot(legacy, cancel).await
+        let (result, version) = result
+            .ok_or("当前会话分支中未找到该 runbookId 的命令清单，请先用 action=\"list\" 核对。")?;
+        match extract_runbook_plan_snapshot(result) {
+            Some(plan) => Ok(plan),
+            None => {
+                self.load_plan_version(runbook_id.to_owned(), version, cancel)
+                    .await
+            }
+        }
+    }
+
+    pub async fn export_plan_today(
+        &self,
+        mut plan: Plan,
+        cancel: CancellationToken,
+    ) -> Result<Value, String> {
+        let today = artifact_date(None)?;
+        if plan.day != today {
+            plan.day = today;
+            plan.sequence = None;
+        }
+        self.export_plan_snapshot(plan, cancel).await
     }
 
     pub async fn export_plan_snapshot(
         &self,
-        plan: Plan,
-        cancel: CancellationToken,
-    ) -> Result<Value, String> {
-        self.export_plan_snapshot_inner(plan, false, cancel).await
-    }
-
-    async fn export_plan_snapshot_inner(
-        &self,
         mut plan: Plan,
-        always_allocate_new_sequence: bool,
         cancel: CancellationToken,
     ) -> Result<Value, String> {
         valid_id(&plan.runbook_id)?;
@@ -240,57 +275,39 @@ impl RunbookStore {
         plan.commands = commands;
         plan.level_label = plan.level.label().into();
 
-        if !always_allocate_new_sequence && plan.sequence.is_none() {
-            let key = (plan.runbook_id.clone(), plan.version);
-            if let Some((cached_day, cached_seq)) = self
-                .root_state
-                .runbook_exported
-                .lock()
-                .expect("runbook_exported lock")
-                .get(&key)
-                .cloned()
-            {
-                plan.day = cached_day;
-                plan.sequence = Some(cached_seq);
-            }
-        }
-
         let exported_cache = self.root_state.runbook_exported.clone();
         self.locked_exports(cancel, move |root_storage, legacy_plans_dir, cancel| {
+            let relative = artifact_directory(&plan.day);
+            let _lease = root_storage.pin_directory(&relative, true)?;
+            let dir = root_storage.directory(&relative, false)?;
+            let _directory_lock = DirectoryLock::acquire(&dir)?;
+            let key = (plan.runbook_id.clone(), plan.version, plan.day.clone());
             if plan.sequence.is_none() {
-                let body = build_body(&plan.title, plan.level, &plan.commands, &plan.time_text);
-                let existing_seq = if always_allocate_new_sequence {
-                    None
-                } else {
-                    find_existing_exported_sequence(
-                        root_storage,
-                        &plan.day,
-                        &plan.level_label,
-                        &plan.title,
-                        plan.version,
-                        &body,
-                        cancel,
-                    )?
-                };
-                plan.sequence = Some(match existing_seq {
-                    Some(seq) => seq,
-                    None => next_sequence_for_artifacts_day(
-                        root_storage,
-                        legacy_plans_dir,
-                        &plan.day,
-                        cancel,
-                    )?,
-                });
+                plan.sequence = exported_cache
+                    .lock()
+                    .expect("runbook_exported lock")
+                    .get(&key)
+                    .copied();
             }
-            let result = write_exported_txt(&plan, root_storage, cancel)?;
+            if plan.sequence.is_none() {
+                plan.sequence = Some(
+                    match find_existing_exported_sequence(root_storage, &dir, &plan, cancel)? {
+                        Some(seq) => seq,
+                        None => next_sequence_for_artifacts_day(
+                            root_storage,
+                            legacy_plans_dir,
+                            &plan.day,
+                            cancel,
+                        )?,
+                    },
+                );
+            }
+            let result = write_exported_txt(&plan, root_storage, &dir, cancel)?;
             if let Some(seq) = plan.sequence {
                 exported_cache
                     .lock()
                     .expect("runbook_exported lock")
-                    .insert(
-                        (plan.runbook_id.clone(), plan.version),
-                        (plan.day.clone(), seq),
-                    );
+                    .insert(key, seq);
             }
             Ok(result)
         })
@@ -321,27 +338,7 @@ impl RunbookStore {
         .map_err(|_| "命令读取工作线程异常退出。".to_string())?
     }
 
-    async fn load_latest_legacy_plan(
-        &self,
-        runbook_id: String,
-        cancel: CancellationToken,
-    ) -> Result<Plan, String> {
-        valid_id(&runbook_id)?;
-        let activity = self.root_state.gate.enter()?;
-        let layout = self.layout.clone();
-        tokio::task::spawn_blocking(move || {
-            let _activity = activity;
-            cancelled(&cancel)?;
-            let (plan_storage, data_rel) = crate::kit::open_data_storage(&layout, false)?;
-            let plans_rel = data_rel.join("plans");
-            latest(&plan_storage, &plans_rel, &runbook_id, &cancel)
-        })
-        .await
-        .map_err(|_| "命令读取工作线程异常退出。".to_string())?
-    }
-
-    /// Resolves an already-exported `.txt` file for a `Plan` snapshot across today's or the plan's
-    /// artifact folder without modifying user-edited contents.
+    /// Resolves an already-exported `.txt` without modifying user-edited contents.
     pub async fn find_exported_file_for_plan(
         &self,
         mut plan: Plan,
@@ -351,67 +348,58 @@ impl RunbookStore {
         if plan.version == 0 || plan.version > MAX_VERSION {
             return Err("version 必须是正整数。".into());
         }
-        if plan.sequence.is_none()
-            && let Some((cached_day, cached_seq)) = self
-                .root_state
-                .runbook_exported
-                .lock()
-                .expect("runbook_exported lock")
-                .get(&(plan.runbook_id.clone(), plan.version))
-                .cloned()
-        {
-            plan.day = cached_day;
-            plan.sequence = Some(cached_seq);
-        }
-        let today = Local::now().format("%Y-%m-%d").to_string();
+        (plan.title, plan.commands) = validate(&plan.title, &plan.commands)?;
+        plan.level_label = plan.level.label().into();
+        let cache = self.root_state.runbook_exported.clone();
         self.locked_exports(cancel, move |root_storage, _legacy_plans_dir, cancel| {
-            let mut candidate_days = Vec::new();
-            if !plan.day.trim().is_empty() && artifact_date(Some(&plan.day)).is_ok() {
+            let today = artifact_date(None)?;
+            let mut candidate_days = vec![today];
+            if artifact_date(Some(&plan.day)).is_ok() {
                 candidate_days.push(plan.day.clone());
             }
-            if !candidate_days.contains(&today) {
-                candidate_days.push(today);
+            if let Ok(artifacts) = root_storage.directory(Path::new("artifacts"), false)
+                && let Ok(entries) = fs::read_dir(artifacts)
+            {
+                for entry in entries.flatten() {
+                    cancelled(cancel)?;
+                    if let Some(name) = entry.file_name().to_str()
+                        && let Ok(day) = artifact_date(Some(name))
+                    {
+                        candidate_days.push(day);
+                    }
+                }
             }
+            candidate_days.sort_unstable_by(|a, b| b.cmp(a));
+            candidate_days.dedup();
             for day in candidate_days {
-                let relative = PathBuf::from("artifacts").join(&day).join("runbook");
+                cancelled(cancel)?;
+                let relative = artifact_directory(&day);
                 let Ok(_lease) = root_storage.pin_directory(&relative, false) else {
                     continue;
                 };
                 let Ok(dir) = root_storage.directory(&relative, false) else {
                     continue;
                 };
-                if let Some(seq) = plan.sequence {
-                    let seq = seq.max(1);
-                    let name = format!(
-                        "{seq:02}-{}-{}-v{}.txt",
-                        plan.level_label, plan.title, plan.version
-                    );
-                    let file = dir.join(&name);
-                    if root_storage.read(&file)?.is_some() {
-                        return Ok(Some(file));
+                let known_seq = (day == plan.day)
+                    .then_some(plan.sequence)
+                    .flatten()
+                    .or_else(|| {
+                        cache
+                            .lock()
+                            .expect("runbook_exported lock")
+                            .get(&(plan.runbook_id.clone(), plan.version, day))
+                            .copied()
+                    });
+                if let Some(seq) = known_seq {
+                    let candidate = dir.join(export_name(&plan, seq));
+                    if root_storage.read(&candidate)?.is_some() {
+                        return Ok(Some(candidate));
                     }
                 }
-                let suffix = format!("-{}-{}-v{}.txt", plan.level_label, plan.title, plan.version);
-                let mut matched = Vec::new();
-                if let Ok(entries) = fs::read_dir(&dir) {
-                    for entry in entries.flatten() {
-                        cancelled(cancel)?;
-                        let name = entry.file_name().to_string_lossy().into_owned();
-                        if let Some(num) = name.strip_suffix(&suffix)
-                            && (2..=3).contains(&num.len())
-                            && num.bytes().all(|b| b.is_ascii_digit())
-                            && let Ok(seq) = num.parse::<u16>()
-                            && seq >= 1
-                        {
-                            let candidate = dir.join(&name);
-                            if root_storage.read(&candidate)?.is_some() {
-                                matched.push(candidate);
-                            }
-                        }
-                    }
-                }
-                if matched.len() == 1 {
-                    return Ok(matched.into_iter().next());
+                if let Some(seq) =
+                    find_existing_exported_sequence(root_storage, &dir, &plan, cancel)?
+                {
+                    return Ok(Some(dir.join(export_name(&plan, seq))));
                 }
             }
             Ok(None)
@@ -445,39 +433,30 @@ impl RunbookStore {
     }
 }
 
-fn list_branch_runbooks(entries: &[SessionEntry], include_deprecated: bool) -> Vec<Value> {
+fn branch_plan_results(
+    entries: &[SessionEntry],
+) -> impl Iterator<Item = &pi_ai::ToolResultMessage> {
+    paired_runbook_results(entries)
+        .filter(|(call, _)| super::is_branch_runbook_reference(call))
+        .map(|(_, result)| result)
+}
+
+fn artifact_directory(day: &str) -> PathBuf {
+    PathBuf::from("artifacts").join(day).join("runbook")
+}
+
+fn list_branch_runbooks(
+    entries: &[SessionEntry],
+    plans: Vec<Plan>,
+    include_deprecated: bool,
+) -> Vec<Value> {
     let mut plans_order: Vec<String> = Vec::new();
     let mut plans_by_id: HashMap<String, Plan> = HashMap::new();
-    let mut calls = HashSet::new();
-
-    for entry in entries {
-        let SessionEntry::Message(msg) = entry else {
-            continue;
-        };
-        match &msg.message {
-            AgentMessage::Assistant(assistant) => {
-                calls.clear();
-                calls.extend(
-                    assistant
-                        .tool_calls()
-                        .into_iter()
-                        .filter(|call| super::is_runbook_tool(&call.name))
-                        .map(|call| (call.id.as_str(), call.name.as_str())),
-                );
-            }
-            AgentMessage::User(_) => calls.clear(),
-            AgentMessage::ToolResult(result) => {
-                let paired =
-                    calls.remove(&(result.tool_call_id.as_str(), result.tool_name.as_str()));
-                if paired && let Some(plan) = super::extract_runbook_plan_snapshot(result) {
-                    if !plans_by_id.contains_key(&plan.runbook_id) {
-                        plans_order.push(plan.runbook_id.clone());
-                    }
-                    plans_by_id.insert(plan.runbook_id.clone(), plan);
-                }
-            }
-            _ => {}
+    for plan in plans {
+        if !plans_by_id.contains_key(&plan.runbook_id) {
+            plans_order.push(plan.runbook_id.clone());
         }
+        plans_by_id.insert(plan.runbook_id.clone(), plan);
     }
 
     let deprecated_map = super::collect_branch_deprecated_runbooks(entries);
@@ -619,35 +598,54 @@ fn next_sequence_for_artifacts_day(
     Ok(next)
 }
 
+fn export_name(plan: &Plan, sequence: u16) -> String {
+    format!(
+        "{sequence:02}-{}-{}-v{}.txt",
+        plan.level_label, plan.title, plan.version
+    )
+}
+
+fn export_marker(plan: &Plan) -> String {
+    format!("清单 ID：{}\r\n", plan.runbook_id)
+}
+
 fn write_exported_txt(
     plan: &Plan,
     root_storage: &Storage,
+    dir: &Path,
     cancel: &CancellationToken,
 ) -> Result<Value, String> {
-    let relative = PathBuf::from("artifacts").join(&plan.day).join("runbook");
-    let _lease = root_storage.pin_directory(&relative, true)?;
-    let dir = root_storage.directory(&relative, false)?;
-    let seq = plan.sequence.unwrap_or(1).max(1);
-    let name = format!(
-        "{seq:02}-{}-{}-v{}.txt",
-        plan.level_label, plan.title, plan.version
-    );
+    cancelled(cancel)?;
+    let seq = plan
+        .sequence
+        .filter(|seq| (1..=MAX_SEQUENCE).contains(seq))
+        .ok_or("命令清单序号无效。")?;
+    let name = export_name(plan, seq);
     let file = dir.join(&name);
-    let body = build_body(&plan.title, plan.level, &plan.commands, &plan.time_text);
-    match root_storage.read(&file)? {
-        Some(existing) if existing != body => {
-            return Err("已导出文件被修改，请核对后修订方案，避免覆盖现场内容。".into());
+    let legacy_body = build_body(&plan.title, plan.level, &plan.commands, &plan.time_text);
+    let mut body = legacy_body.clone();
+    let insert_at = body
+        .windows(2)
+        .position(|pair| pair == b"\r\n")
+        .map_or(body.len(), |i| i + 2);
+    body.splice(insert_at..insert_at, export_marker(plan).bytes());
+    let bytes = match root_storage.read(&file)? {
+        Some(existing) if existing != body && existing != legacy_body => {
+            return Err("已导出文件被修改，请核对后重新生成清单，避免覆盖现场内容。".into());
         }
-        Some(_) => (),
-        None => root_storage.atomic(&file, &body, false, cancel)?,
-    }
+        Some(existing) => existing.len(),
+        None => {
+            root_storage.atomic(&file, &body, false, cancel)?;
+            body.len()
+        }
+    };
     let mut value = plan_value(plan)?;
     for (key, field) in [
         ("action", json!("exported")),
         ("file", json!(file)),
         ("dir", json!(dir)),
         ("name", json!(name)),
-        ("bytes", json!(body.len())),
+        ("bytes", json!(bytes)),
         ("encoding", json!("utf-8-bom")),
         (
             "notice",
@@ -663,38 +661,28 @@ fn write_exported_txt(
 
 fn find_existing_exported_sequence(
     root_storage: &Storage,
-    day: &str,
-    level_label: &str,
-    title: &str,
-    version: u64,
-    expected_body: &[u8],
+    dir: &Path,
+    plan: &Plan,
     cancel: &CancellationToken,
 ) -> Result<Option<u16>, String> {
-    let art_rel = PathBuf::from("artifacts").join(day).join("runbook");
-    let Ok(_lease) = root_storage.pin_directory(&art_rel, false) else {
-        return Ok(None);
-    };
-    let Ok(art_dir) = root_storage.directory(&art_rel, false) else {
-        return Ok(None);
-    };
-    let suffix = format!("-{level_label}-{title}-v{version}.txt");
-    if let Ok(entries) = fs::read_dir(&art_dir) {
+    let marker = export_marker(plan);
+    let mut sequence = None;
+    if let Ok(entries) = fs::read_dir(dir) {
         for entry in entries.flatten() {
             cancelled(cancel)?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if let Some(num) = name.strip_suffix(&suffix)
-                && (2..=3).contains(&num.len())
-                && num.bytes().all(|b| b.is_ascii_digit())
-                && let Ok(seq) = num.parse::<u16>()
-                && seq >= 1
-                && let Ok(Some(bytes)) = root_storage.read(&art_dir.join(&name))
-                && bytes == expected_body
+            let file_name = entry.file_name();
+            let name = file_name.to_string_lossy();
+            if let Some(seq) = parse_filename_sequence(&name)
+                && name == export_name(plan, seq)
+                && let Ok(Some(bytes)) = root_storage.read(&dir.join(file_name))
+                && let Ok(text) = std::str::from_utf8(&bytes)
+                && text.lines().nth(1) == Some(marker.trim_end())
             {
-                return Ok(Some(seq));
+                sequence = Some(sequence.map_or(seq, |previous: u16| previous.min(seq)));
             }
         }
     }
-    Ok(None)
+    Ok(sequence)
 }
 
 fn parse_filename_sequence(name: &str) -> Option<u16> {
@@ -813,6 +801,7 @@ fn plan_value(plan: &Plan) -> Result<Value, String> {
 mod tests {
     use super::*;
     use crate::runbook::model::{Level, RunbookItem, Shell};
+    use pi_agent::AgentMessage;
     use pi_ai::{
         AssistantMessage, ContentBlock, StopReason, TextContent, ToolCall, ToolResultMessage,
         UserContentBlock,
@@ -836,7 +825,7 @@ mod tests {
         assistant.content = vec![ContentBlock::ToolCall(ToolCall {
             id: call_id.to_owned(),
             name: "runbook".to_owned(),
-            arguments: json!({ "action": "plan" }).as_object().unwrap().clone(),
+            arguments: json!({ "action": if plan_payload["runbook"]["action"] == "deprecated" { "deprecate" } else { "plan" } }).as_object().unwrap().clone(),
             thought_signature: None,
             namespace: None,
             arguments_error: None,
@@ -1062,14 +1051,15 @@ mod tests {
             .expect("must resolve existing user-edited txt file");
         assert_eq!(found.file_name(), file.file_name());
 
-        // P2-05: Schema descriptions must match Level enum (`safe`/`low`/`confirm`) and not claim `"high"` or Notepad opening.
-        let schema_json = serde_json::to_string(&schemars::schema_for!(
-            crate::runbook::model::RunbookToolInput
-        ))
-        .unwrap();
-        assert!(schema_json.contains("\\\"low\\\""));
-        assert!(!schema_json.contains("\\\"high\\\""));
-        assert!(!schema_json.contains("记事本"));
+        let schema = schemars::schema_for!(RunbookToolInput).to_value();
+        assert_eq!(
+            schema["$defs"]["Level"]["enum"],
+            json!(["safe", "low", "confirm"])
+        );
+        assert_eq!(
+            schema["$defs"]["RunbookAction"]["enum"],
+            json!(["plan", "deprecate", "list", "export"])
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -439,10 +439,21 @@ pub fn build_export_preview_snapshot(
 
     let mut snapshot =
         build_export_snapshot_from_entries(&slot.id, title, &raw_entries, options, Local::now())?;
-    if options.include_tools && !runbook_executions.is_empty() {
-        let safe_execs = browser_json_value(&json!(runbook_executions));
+    if options.include_tools && (!runbook_executions.is_empty() || !deprecated_runbooks.is_empty())
+    {
         if let Some(obj) = snapshot.as_object_mut() {
-            obj.insert("runbookExecutions".to_owned(), safe_execs);
+            if !runbook_executions.is_empty() {
+                obj.insert(
+                    "runbookExecutions".to_owned(),
+                    browser_json_value(&json!(runbook_executions)),
+                );
+            }
+            if !deprecated_runbooks.is_empty() {
+                obj.insert(
+                    "deprecatedRunbooks".to_owned(),
+                    browser_json_value(&json!(deprecated_runbooks)),
+                );
+            }
         }
         let encoded_len = serde_json::to_vec(&snapshot).map_or(0, |v| v.len());
         if encoded_len > MAX_EXPORT_SNAPSHOT_BYTES {

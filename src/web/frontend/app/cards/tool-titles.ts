@@ -204,6 +204,7 @@ export const titles: Record<string, string> = {
 	failedCount: "失败数",
 	blockedCount: "拦截数",
 	runbookId: "清单 ID",
+	action: "操作",
 	matchCount: "命中数",
 	returnedMatches: "返回命中",
 	matches: "匹配结果",

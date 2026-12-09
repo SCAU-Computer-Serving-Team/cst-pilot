@@ -136,6 +136,11 @@ function fluentOrbitWindow(phase: number): { head: number; span: number } {
 	return { head: ((headLead % 1) + 1) % 1, span };
 }
 
+const orbitSlices = Array.from({ length: 18 }, (_, index) => ({
+	index,
+	opacity: (((index + 0.5) / 18) ** 1.8 * 0.92).toFixed(3),
+}));
+
 function RunbookOrbitBorder({ boxRef }: { boxRef: RefObject<HTMLDivElement | null> }) {
 	const svgRef = useRef<SVGSVGElement | null>(null);
 
@@ -147,63 +152,69 @@ function RunbookOrbitBorder({ boxRef }: { boxRef: RefObject<HTMLDivElement | nul
 		const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
 		let phase = 0;
 		let lastMs = performance.now();
-		let raf = 0;
-
+		let frame: number | undefined;
+		let timer: number | undefined;
+		let visible = false;
+		let disposed = false;
+		let perim = 0;
+		const rects = Array.from(svg.querySelectorAll("rect"));
+		const canAnimate = () => !disposed && visible && !document.hidden && !mq.matches;
 		const paint = () => {
+			if (!perim) return;
+			const { head, span } = fluentOrbitWindow(phase);
+			const arc = Math.min(0.45, Math.min(260, Math.max(48, perim * span)) / perim);
+			const dash = (arc / rects.length + 0.8 / perim).toFixed(5);
+			const pattern = `${dash} ${(1 - Number(dash)).toFixed(5)}`;
+			for (const [index, rect] of rects.entries()) {
+				const start = head - (1 - index / rects.length) * arc;
+				rect.setAttribute("stroke-dasharray", pattern);
+				rect.setAttribute("stroke-dashoffset", (-start).toFixed(5));
+			}
+		};
+		const resize = () => {
 			const w = box.clientWidth + 2;
 			const h = box.clientHeight + 2;
-			if (w < 8 || h < 8) return;
+			perim = w >= 8 && h >= 8 ? 2 * (w + h - 17) + 2 * Math.PI * 3.5 : 0;
+			if (!perim) return;
 			svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-			const { head, span } = fluentOrbitWindow(phase);
-			const r = 4.0;
-			const perim = 2 * Math.max(0, w - 2 * r - 1) + 2 * Math.max(0, h - 2 * r - 1) + 2 * Math.PI * r;
-			const arcLen = Math.min(perim * 0.45, Math.max(48, perim * span));
-			const headDist = head * perim;
-			const slices = 18;
-			const strokeW = Math.max(1, w - 1.5);
-			const strokeH = Math.max(1, h - 1.5);
-			let html = "";
-			for (let i = 0; i < slices; i++) {
-				const t = (i + 0.5) / slices;
-				const alpha = t ** 1.8 * 0.92;
-				const segLen = arcLen / slices + 0.8;
-				const segStart = headDist - (1 - i / slices) * arcLen;
-				const offset = -(((segStart % perim) + perim) % perim);
-				const cls = i >= slices - 2 ? ' class="rb-orbit-head-glow"' : "";
-				html += `<rect x="0.75" y="0.75" width="${strokeW}" height="${strokeH}" rx="3.5" ry="3.5" fill="none" stroke="var(--text-primary)" stroke-width="1.25" stroke-linecap="round"${cls} opacity="${alpha.toFixed(3)}" stroke-dasharray="${segLen.toFixed(2)} ${perim.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}"/>`;
+			for (const rect of rects) {
+				rect.setAttribute("width", String(w - 1.5));
+				rect.setAttribute("height", String(h - 1.5));
 			}
-			svg.innerHTML = html;
-		};
-
-		const step = (now: number) => {
-			if (document.hidden || mq.matches) {
-				raf = 0;
-				return;
-			}
-			const minStepMs = document.hasFocus() ? 0 : 80;
-			const elapsed = now - lastMs;
-			if (elapsed >= minStepMs) {
-				lastMs = now;
-				phase = (phase + Math.min(elapsed, 120) / 1450) % 1;
-				paint();
-			}
-			raf = requestAnimationFrame(step);
-		};
-
-		const syncLoop = () => {
-			if (document.hidden || mq.matches) {
-				if (raf) {
-					cancelAnimationFrame(raf);
-					raf = 0;
-				}
-				return;
-			}
-			lastMs = performance.now();
 			paint();
-			if (!raf) raf = requestAnimationFrame(step);
 		};
-
-		const ro = new ResizeObserver(() => paint());
+		const stop = () => {
+			if (frame !== undefined) cancelAnimationFrame(frame);
+			if (timer !== undefined) window.clearTimeout(timer);
+			frame = timer = undefined;
+		};
+		const schedule = () => {
+			if (document.hasFocus()) frame = requestAnimationFrame(step);
+			else timer = window.setTimeout(() => step(performance.now()), 80);
+		};
+		const step = (now: number) => {
+			frame = timer = undefined;
+			if (!canAnimate()) return;
+			phase = (phase + Math.max(0, now - lastMs) / 1450) % 1;
+			lastMs = now;
+			paint();
+			schedule();
+		};
+		const syncLoop = () => {
+			stop();
+			if (!canAnimate()) return;
+			lastMs = performance.now();
+			resize();
+			schedule();
+		};
+		const io = new IntersectionObserver(([entry]) => {
+			visible = entry?.isIntersecting === true;
+			syncLoop();
+		});
+		const ro = new ResizeObserver(() => {
+			if (canAnimate()) resize();
+		});
+		io.observe(box);
 		ro.observe(box);
 		window.addEventListener("focus", syncLoop);
 		window.addEventListener("blur", syncLoop);
@@ -212,7 +223,9 @@ function RunbookOrbitBorder({ boxRef }: { boxRef: RefObject<HTMLDivElement | nul
 		syncLoop();
 
 		return () => {
-			if (raf) cancelAnimationFrame(raf);
+			disposed = true;
+			stop();
+			io.disconnect();
 			ro.disconnect();
 			window.removeEventListener("focus", syncLoop);
 			window.removeEventListener("blur", syncLoop);
@@ -221,7 +234,26 @@ function RunbookOrbitBorder({ boxRef }: { boxRef: RefObject<HTMLDivElement | nul
 		};
 	}, [boxRef]);
 
-	return <svg ref={svgRef} className="rb-orbit-svg" aria-hidden="true" />;
+	return (
+		<svg ref={svgRef} className="rb-orbit-svg" aria-hidden="true">
+			{orbitSlices.map(({ index, opacity }) => (
+				<rect
+					key={index}
+					x="0.75"
+					y="0.75"
+					rx="3.5"
+					pathLength="1"
+					strokeDasharray="0 1"
+					strokeLinecap="butt"
+					strokeWidth="1.25"
+					stroke="var(--text-primary)"
+					fill="none"
+					opacity={opacity}
+					className={index >= orbitSlices.length - 2 ? "rb-orbit-head-glow" : undefined}
+				/>
+			))}
+		</svg>
+	);
 }
 
 function RunbookCommandLine({
@@ -414,7 +446,7 @@ export function RunbookCard({
 				if (event.target === event.currentTarget) onAnimationEnd();
 			}}
 		>
-			<RunningCorner active={view.status === "running" || view.status === "pending"} />
+			<RunningCorner active={!format && !isDeprecated && (view.status === "running" || view.status === "pending")} />
 			<header className="special-tool-heading">
 				<FileTerminal size={18} aria-hidden="true" />
 				<h3>{view.title || "修复命令清单"}</h3>
@@ -821,7 +853,7 @@ export function RunbookCard({
 				)}
 			<footer className="special-tool-footer">
 				{isDeprecated ? (
-					<small className="rb-deprecated-reason">
+					<small className="rb-deprecated-reason" title={view.deprecatedReason}>
 						<Archive size={14} aria-hidden="true" />
 						<span>{view.deprecatedReason || "该清单已废弃"}</span>
 					</small>

@@ -77,15 +77,11 @@ pub(crate) fn annotate_deprecated_runbook_message(
     }
 }
 
-fn find_runbook_result_in_slot(
-    slot: &SessionSlot,
+pub(crate) fn resolve_runbook_card(
+    branch: &[SessionEntry],
     entry_id: &str,
     tool_call_id: &str,
-    allow_plan_tools: bool,
 ) -> Result<ToolResultMessage, ServiceError> {
-    let branch = slot
-        .session()
-        .with_session_manager(|sm| sm.get_branch(None));
     let Some(index) = branch.iter().position(|e| e.id() == entry_id) else {
         return Err(ServiceError::new(
             ServiceErrorKind::InvalidInput,
@@ -109,14 +105,9 @@ fn find_runbook_result_in_slot(
     };
     let Some(call_name) = assistant.content.iter().find_map(|part| match part {
         ContentBlock::ToolCall(tc)
-            if tc.id == tool_call_id
-                && (if allow_plan_tools {
-                    cst_kit::runbook::is_runbook_tool(&tc.name)
-                } else {
-                    cst_kit::runbook::is_runbook_delivery_tool(&tc.name)
-                }) =>
+            if tc.id == tool_call_id && cst_kit::runbook::is_runbook_plan_call(tc) =>
         {
-            Some(tc.name.clone())
+            Some(tc.name.as_str())
         }
         _ => None,
     }) else {
@@ -127,7 +118,6 @@ fn find_runbook_result_in_slot(
         ));
     };
 
-    let mut delivered: Option<ToolResultMessage> = None;
     for candidate in &branch[index + 1..] {
         let SessionEntry::Message(cand_msg) = candidate else {
             continue;
@@ -137,53 +127,26 @@ fn find_runbook_result_in_slot(
             AgentMessage::ToolResult(tr)
                 if tr.tool_call_id == tool_call_id && tr.tool_name == call_name =>
             {
-                delivered = Some(tr.clone());
-                break;
+                if let Some((id, _)) = extract_runbook_plan_ref(tr) {
+                    ensure_runbook_not_deprecated(branch, &id)?;
+                }
+                return Ok(tr.clone());
             }
             _ => {}
         }
     }
 
-    if delivered.is_none()
-        && let Some(early) = slot
-            .decorators
-            .early_tool_result(assistant.timestamp, tool_call_id)
-        && early.tool_name == call_name
-    {
-        delivered = Some(early);
-    }
-
-    delivered.ok_or_else(|| {
-        ServiceError::new(
-            ServiceErrorKind::InvalidInput,
-            "invalid_request",
-            "请求对应的清单尚未完成或已失效",
-        )
-    })
+    Err(ServiceError::new(
+        ServiceErrorKind::InvalidInput,
+        "invalid_request",
+        "请求对应的清单尚未完成或已失效",
+    ))
 }
 
-pub fn resolve_runbook_file_from_slot(
-    slot: &SessionSlot,
-    entry_id: &str,
-    tool_call_id: &str,
-) -> Result<String, ServiceError> {
-    let result = find_runbook_result_in_slot(slot, entry_id, tool_call_id, false)?;
-    extract_delivered_runbook_file(&result).ok_or_else(|| {
-        ServiceError::new(
-            ServiceErrorKind::InvalidInput,
-            "invalid_request",
-            "请求对应的清单尚未交付或已失效",
-        )
-    })
-}
-
-pub fn resolve_runbook_plan_from_slot(
-    slot: &SessionSlot,
-    entry_id: &str,
-    tool_call_id: &str,
+pub(crate) fn require_runbook_plan_ref(
+    result: &ToolResultMessage,
 ) -> Result<(String, u64), ServiceError> {
-    let result = find_runbook_result_in_slot(slot, entry_id, tool_call_id, true)?;
-    extract_runbook_plan_ref(&result).ok_or_else(|| {
+    extract_runbook_plan_ref(result).ok_or_else(|| {
         ServiceError::new(
             ServiceErrorKind::InvalidInput,
             "invalid_request",
@@ -192,23 +155,11 @@ pub fn resolve_runbook_plan_from_slot(
     })
 }
 
-pub fn resolve_runbook_plan_snapshot_from_slot(
-    slot: &SessionSlot,
-    entry_id: &str,
-    tool_call_id: &str,
-) -> Result<Option<cst_kit::runbook::model::Plan>, ServiceError> {
-    let result = find_runbook_result_in_slot(slot, entry_id, tool_call_id, true)?;
-    Ok(extract_runbook_plan_snapshot(&result))
-}
-
-pub fn ensure_runbook_not_deprecated_in_slot(
-    slot: &SessionSlot,
+fn ensure_runbook_not_deprecated(
+    branch: &[SessionEntry],
     runbook_id: &str,
 ) -> Result<(), ServiceError> {
-    let branch = slot
-        .session()
-        .with_session_manager(|sm| sm.get_branch(None));
-    let deprecated = cst_kit::runbook::collect_branch_deprecated_runbooks(&branch);
+    let deprecated = cst_kit::runbook::collect_branch_deprecated_runbooks(branch);
     if let Some(reason) = deprecated.get(runbook_id) {
         let message = match reason {
             Some(r) if !r.trim().is_empty() => {
@@ -235,20 +186,21 @@ pub async fn resolve_or_find_exported_runbook_file(
     entry_id: &str,
     tool_call_id: &str,
 ) -> Result<String, ServiceError> {
-    if let Ok(file) = resolve_runbook_file_from_slot(slot, entry_id, tool_call_id) {
+    let result = slot.session().with_session_manager(|sm| {
+        resolve_runbook_card(&sm.get_branch(None), entry_id, tool_call_id)
+    })?;
+    if let Some(file) = extract_delivered_runbook_file(&result) {
         return Ok(file);
     }
     let store = cst_kit::runbook::RunbookStore::new(kit_root).map_err(|msg| {
         ServiceError::new(ServiceErrorKind::Unavailable, "runbook_unavailable", msg)
     })?;
-    let found = if let Some(plan) =
-        resolve_runbook_plan_snapshot_from_slot(slot, entry_id, tool_call_id)?
-    {
+    let found = if let Some(plan) = extract_runbook_plan_snapshot(&result) {
         store
             .find_exported_file_for_plan(plan, tokio_util::sync::CancellationToken::new())
             .await
     } else {
-        let (runbook_id, version) = resolve_runbook_plan_from_slot(slot, entry_id, tool_call_id)?;
+        let (runbook_id, version) = require_runbook_plan_ref(&result)?;
         store
             .find_exported_file(
                 runbook_id,
@@ -284,29 +236,28 @@ pub async fn export_from_slot_and_maybe_open(
     let store = cst_kit::runbook::RunbookStore::new(kit_root).map_err(|msg| {
         ServiceError::new(ServiceErrorKind::Unavailable, "runbook_unavailable", msg)
     })?;
-    let mut exported = if let Some(mut plan) =
-        resolve_runbook_plan_snapshot_from_slot(slot, entry_id, tool_call_id)?
-    {
-        plan.day = chrono::Local::now().format("%Y-%m-%d").to_string();
-        store
-            .export_plan_snapshot(plan, tokio_util::sync::CancellationToken::new())
-            .await
-            .map_err(|msg| {
-                ServiceError::new(ServiceErrorKind::InvalidInput, "runbook_export_failed", msg)
-            })?
+    let result = slot.session().with_session_manager(|sm| {
+        resolve_runbook_card(&sm.get_branch(None), entry_id, tool_call_id)
+    })?;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let export_error =
+        |msg| ServiceError::new(ServiceErrorKind::InvalidInput, "runbook_export_failed", msg);
+    let plan = if let Some(plan) = extract_runbook_plan_snapshot(&result) {
+        plan
     } else {
-        let (runbook_id, version) = resolve_runbook_plan_from_slot(slot, entry_id, tool_call_id)?;
+        let (runbook_id, version) = require_runbook_plan_ref(&result)?;
         store
-            .export_version(
-                runbook_id,
-                version,
-                tokio_util::sync::CancellationToken::new(),
-            )
+            .load_plan_version(runbook_id, version, cancel.clone())
             .await
-            .map_err(|msg| {
-                ServiceError::new(ServiceErrorKind::InvalidInput, "runbook_export_failed", msg)
-            })?
+            .map_err(export_error)?
     };
+    slot.session().with_session_manager(|sm| {
+        resolve_runbook_card(&sm.get_branch(None), entry_id, tool_call_id)
+    })?;
+    let mut exported = store
+        .export_plan_today(plan, cancel)
+        .await
+        .map_err(export_error)?;
     let mut launched = false;
     let mut launch_error: Option<String> = None;
     if open

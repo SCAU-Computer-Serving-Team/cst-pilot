@@ -6397,6 +6397,63 @@ document.addEventListener("pointerdown", (e) => {
 }, true);
 
 /* (@section:stories:start) */
+function mountRunbookOrbitClock(stage, { paint, running = () => true, blurred, speed = () => 1 }) {
+  const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let visible = false;
+  let disposed = false;
+  let phase = 0;
+  let lastMs = 0;
+  let frame;
+  let timer;
+  const active = () => !disposed && visible && stage.isConnected && !document.hidden && !reduced.matches && !AppState.reducedMotion && running();
+  function stop() {
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    if (timer !== undefined) clearTimeout(timer);
+    frame = timer = undefined;
+  }
+  function schedule() {
+    if (blurred() || !document.hasFocus()) timer = setTimeout(() => tick(performance.now()), 80);
+    else frame = requestAnimationFrame(tick);
+  }
+  function tick(now) {
+    frame = timer = undefined;
+    if (!active()) return;
+    phase = (phase + Math.max(0, now - lastMs) * speed() / 1450) % 1;
+    lastMs = now;
+    paint(phase);
+    schedule();
+  }
+  function sync() {
+    stop();
+    if (!active()) return;
+    lastMs = performance.now();
+    paint(phase);
+    schedule();
+  }
+  const intersection = new IntersectionObserver(([entry]) => {
+    visible = entry?.isIntersecting === true;
+    sync();
+  });
+  intersection.observe(stage);
+  const setting = new MutationObserver(sync);
+  setting.observe(document.documentElement, { attributes: true, attributeFilter: ["data-reduced-motion"] });
+  window.addEventListener("focus", sync);
+  window.addEventListener("blur", sync);
+  document.addEventListener("visibilitychange", sync);
+  reduced.addEventListener("change", sync);
+  AppState.cleanups.push(() => {
+    disposed = true;
+    stop();
+    intersection.disconnect();
+    setting.disconnect();
+    window.removeEventListener("focus", sync);
+    window.removeEventListener("blur", sync);
+    document.removeEventListener("visibilitychange", sync);
+    reduced.removeEventListener("change", sync);
+  });
+  return sync;
+}
+
 const STORIES = [
   
   /* @story:sidebar | pen:L081M1,h5AY3 | cat:layout */
@@ -10026,9 +10083,6 @@ Next: 核对开机自启项与后台高负载进程。</div>
       let exported = false;
       let blurMode = false;
       let deprecated = false;
-      let orbitPhase = 0;
-      let orbitLastMs = performance.now();
-      let orbitRaf = 0;
 
       controlsEl.innerHTML = `
         <button type="button" class="tier-1-btn-outline" id="rb-blur" style="height:28px;font-size:12px;">聚焦帧率：满帧</button>
@@ -10050,10 +10104,9 @@ Next: 核对开机自启项与后台高负载进程。</div>
         return { head: headLead % 1, span };
       }
 
-      function paintRunningBoxes() {
+      function paintRunningBoxes(phase) {
         const svgs = stageEl.querySelectorAll(".rb-orbit-svg[data-live='1']");
-        if (!svgs.length) return;
-        const { head, span } = fluentOrbitWindow(orbitPhase);
+        const { head, span } = fluentOrbitWindow(phase);
         const slices = 18;
         svgs.forEach(svg => {
           const box = svg.parentElement;
@@ -10080,17 +10133,15 @@ Next: 核对开机自启项与后台高负载进程。</div>
         });
       }
 
-      function orbitTick(now) {
-        if (!stageEl.isConnected) return;
-        const minStepMs = blurMode ? 80 : 0;
-        const elapsed = now - orbitLastMs;
-        if (elapsed >= minStepMs) {
-          orbitLastMs = now;
-          orbitPhase = (orbitPhase + Math.min(elapsed, 120) / 1450) % 1;
-          paintRunningBoxes();
-        }
-        orbitRaf = requestAnimationFrame(orbitTick);
-      }
+      const syncOrbit = mountRunbookOrbitClock(stageEl, {
+        paint: paintRunningBoxes,
+        running: () => !deprecated && steps.some(step => step.state === "running"),
+        blurred: () => blurMode
+      });
+      AppState.cleanups.push(() => {
+        timers.forEach(clearTimeout);
+        timers.clear();
+      });
 
       function render() {
         const doneCount = steps.filter(s => ["succeeded", "failed", "cancelled"].includes(s.state)).length;
@@ -10208,7 +10259,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
             </div>
           </div>
         `;
-        paintRunningBoxes();
+        syncOrbit();
         stageEl.querySelector(".special-card").addEventListener("keydown", event => {
           const step = confirming.at(-1);
           if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || !step) return;
@@ -10285,6 +10336,10 @@ Next: 核对开机自启项与后台高负载进程。</div>
       });
       controlsEl.querySelector("#rb-deprecate").addEventListener("click", (e) => {
         deprecated = !deprecated;
+        if (deprecated) {
+          for (const step of confirming) step.state = step.previousState ?? "idle";
+          confirming.length = 0;
+        }
         e.currentTarget.textContent = deprecated ? "状态：已废弃 (Deprecated)" : "状态：有效清单";
         render();
       });
@@ -10297,7 +10352,6 @@ Next: 核对开机自启项与后台高负载进程。</div>
         render();
       });
       render();
-      orbitRaf = requestAnimationFrame(orbitTick);
     },
     states: [
       { name: "待运行", sub: "$border-subtle", html: `<div class="rb-cmd-box" data-state="idle" style="min-height:36px;"><span class="mono" style="font-size:11.5px;">Clear-RecycleBin -Force</span><span style="display:inline-flex;gap:4px;">${icon("copy",14)}${icon("play",14)}</span></div>` },
@@ -12526,9 +12580,6 @@ Next: 核对开机自启项与后台高负载进程。</div>
     mount(stageEl, controlsEl) {
       let blurred = false;
       let slowMo = false;
-      let phase = 0;
-      let lastMs = performance.now();
-      let rafId = 0;
 
       controlsEl.innerHTML = `
         <button type="button" class="tier-1-btn-outline" id="orb-blur" style="height:28px;font-size:12px;">模式：聚焦满帧</button>
@@ -12591,7 +12642,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
       const cursor = stageEl.querySelector("#orb-cursor");
       const metaEl = controlsEl.querySelector("#orb-meta");
 
-      const paint = () => {
+      const paint = (phase) => {
         const { head, span } = evalOrbit(phase);
         const w = box.clientWidth + 2;
         const h = box.clientHeight + 2;
@@ -12617,34 +12668,20 @@ Next: 核对开机自启项与后台高负载进程。</div>
         }
         cursor.setAttribute("cx", (8 + phase * 224).toFixed(1));
         cursor.setAttribute("cy", (48 - head * 38).toFixed(1));
-        metaEl.textContent = `${blurred ? "~12 FPS (失焦节流)" : "60–240 Hz (满帧)"} · 弧长 ${Math.round(span * 100)}%`;
+        metaEl.textContent = `${blurred || !document.hasFocus() ? "~12 FPS (失焦节流)" : "60–240 Hz (满帧)"} · 弧长 ${Math.round(span * 100)}%`;
       };
-
-      const tick = (now) => {
-        if (!stageEl.isConnected) return;
-        const stepMs = blurred ? 80 : 0;
-        const dt = now - lastMs;
-        if (dt >= stepMs) {
-          lastMs = now;
-          const speed = slowMo ? 0.25 : 1.0;
-          phase = (phase + (Math.min(dt, 140) * speed) / 1450) % 1;
-          paint();
-        }
-        rafId = requestAnimationFrame(tick);
-      };
+      const syncOrbit = mountRunbookOrbitClock(stageEl, { paint, blurred: () => blurred, speed: () => slowMo ? 0.25 : 1 });
 
       controlsEl.querySelector("#orb-blur").addEventListener("click", (e) => {
         blurred = !blurred;
         e.currentTarget.textContent = blurred ? "模式：失焦降帧 (~12 FPS)" : "模式：聚焦满帧";
-        paint();
+        syncOrbit();
       });
       controlsEl.querySelector("#orb-slow").addEventListener("click", (e) => {
         slowMo = !slowMo;
         e.currentTarget.textContent = slowMo ? "倍率：0.25× 慢放" : "倍率：1.0×";
       });
-      AppState.cleanups.push(() => { if (rafId) cancelAnimationFrame(rafId); });
-      paint();
-      rafId = requestAnimationFrame(tick);
+      syncOrbit();
     },
     hosts: {
       gpui: { note: "GPUI 桌面端均匀线宽分段 PathBuilder + 低透明度渐隐，失焦走 ~80ms 定时器不降透明度、不变实线。", html: "" },

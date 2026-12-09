@@ -73,16 +73,14 @@ pub struct RunbookToolInput {
     #[schemars(length(min = 1, max = 20))]
     pub items: Option<Vec<RunbookItem>>,
     /// 置 true 时在 plan 生成后顺带导出 .txt 文本文件至 artifacts/<日期>/runbook/，默认 false（不落盘）。
-    #[serde(default)]
-    pub export: bool,
+    pub export: Option<bool>,
     /// 目标清单 UUID，仅 deprecate 与 export 模式必填（plan 模式禁传）。
     pub runbook_id: Option<String>,
     /// 废弃原因短句（1–80 字符），仅 deprecate 模式可选传入，将直接展示在卡片底栏。
     #[schemars(length(min = 1, max = 80))]
     pub reason: Option<String>,
     /// 置 true 时在 list 结果中包含已废弃清单，默认 false。
-    #[serde(default)]
-    pub include_deprecated: bool,
+    pub include_deprecated: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -170,6 +168,9 @@ pub fn validate(title: &str, items: &[RunbookItem]) -> Result<(String, Vec<Runbo
 }
 
 pub fn validate_reason(value: &str) -> Result<String, String> {
+    if value.contains('\t') {
+        return Err("废弃原因不能包含制表符。".into());
+    }
     text(value, "废弃原因", 80)
 }
 

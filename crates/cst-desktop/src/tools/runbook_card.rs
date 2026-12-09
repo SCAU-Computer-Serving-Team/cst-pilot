@@ -487,11 +487,11 @@ fn animated_step_icon(
         .into_any_element()
 }
 
-#[derive(Default)]
 struct OrbitAnimState {
     phase: f32,
     last_tick: Option<Instant>,
     blur_tick_task: Option<gpui::Task<()>>,
+    _visibility: gpui::Subscription,
 }
 
 /// Evaluates the dual-phase Fluent orbit curve (`head` lead + `tail` follow, `0.13..=0.28` span).
@@ -528,59 +528,66 @@ fn render_running_border_overlay(
         running_light_allowed && !cx.reduce_motion() && window.is_visible() && !minimized;
 
     let state_id = SharedString::from(format!("rb-orbit-{}", id.into()));
-    let state = window.use_keyed_state(state_id, cx, |_, _| OrbitAnimState::default());
-    let now = cx.background_executor().now();
-    let mut phase = state.read(cx).phase;
-    let last_tick = state.read(cx).last_tick;
-
-    if should_animate {
-        if let Some(prev) = last_tick {
-            let dt = now.saturating_duration_since(prev).as_secs_f32().min(0.12);
-            phase = (phase + dt / CYCLE_SECS).rem_euclid(1.0);
+    let state = window.use_keyed_state(state_id, cx, |window, cx| {
+        let visibility =
+            cx.observe_window_visibility(window, |st: &mut OrbitAnimState, _, window, _| {
+                st.last_tick = None;
+                st.blur_tick_task = None;
+                if window.is_visible() {
+                    window.refresh();
+                }
+            });
+        OrbitAnimState {
+            phase: 0.0,
+            last_tick: None,
+            blur_tick_task: None,
+            _visibility: visibility,
         }
-        state.update(cx, |s, _| {
-            s.phase = phase;
-            s.last_tick = Some(now);
-            if window_active {
-                s.blur_tick_task = None;
-            }
-        });
-    } else if last_tick.is_some() || state.read(cx).blur_tick_task.is_some() {
-        state.update(cx, |s, _| {
-            s.last_tick = None;
-            s.blur_tick_task = None;
-        });
-    }
-
+    });
     let base_border_r = f32::from(radius::CONTROL);
-    let state_prepaint = state.clone();
-
     canvas(
         move |bounds, window, cx| {
             if !should_animate || !bounds.intersects(&window.content_mask().bounds) {
-                return;
+                state.update(cx, |st, _| {
+                    st.last_tick = None;
+                    st.blur_tick_task = None;
+                });
+                return None;
             }
+            let now = cx.background_executor().now();
+            let interval = Duration::from_millis(BLUR_TICK_MS);
+            let phase = state.update(cx, |st, cx| {
+                let elapsed = st.last_tick.map(|last| now.saturating_duration_since(last));
+                if window_active || elapsed.is_none_or(|dt| dt >= interval) {
+                    if let Some(dt) = elapsed {
+                        st.phase = (st.phase + dt.as_secs_f32() / CYCLE_SECS).rem_euclid(1.0);
+                    }
+                    st.last_tick = Some(now);
+                }
+                if window_active {
+                    st.blur_tick_task = None;
+                } else if st.blur_tick_task.is_none() {
+                    let delay = interval
+                        .saturating_sub(now.saturating_duration_since(st.last_tick.unwrap_or(now)));
+                    st.blur_tick_task = Some(cx.spawn_in(window, async move |weak, cx| {
+                        cx.background_executor().timer(delay).await;
+                        let _ = weak.update_in(cx, |st, window, _| {
+                            st.blur_tick_task = None;
+                            if window.is_visible() {
+                                window.refresh();
+                            }
+                        });
+                    }));
+                }
+                st.phase
+            });
             if window_active {
                 window.request_animation_frame();
-            } else {
-                state_prepaint.update(cx, |st, cx| {
-                    if st.blur_tick_task.is_none() {
-                        st.blur_tick_task = Some(cx.spawn_in(window, async move |weak, cx| {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(BLUR_TICK_MS))
-                                .await;
-                            let _ = weak.update_in(cx, |st, window, _| {
-                                st.blur_tick_task = None;
-                                if window.is_visible() {
-                                    window.refresh();
-                                }
-                            });
-                        }));
-                    }
-                });
             }
+            Some(phase)
         },
-        move |bounds, _, window, _| {
+        move |bounds, phase, window, _| {
+            let Some(phase) = phase else { return };
             let x = f32::from(bounds.origin.x) + 0.5;
             let y = f32::from(bounds.origin.y) + 0.5;
             let w = (f32::from(bounds.size.width) - 1.0).max(0.0);
@@ -1444,13 +1451,9 @@ pub fn render_runbook_card<V: 'static>(
                 cmd_box = cmd_box.child(action_row);
             }
 
-            if is_running
-                && !props.export_mode
-                && props.running_light_allowed
-                && !cx.reduce_motion()
-            {
+            if is_running && !props.export_mode {
                 cmd_box = cmd_box.child(render_running_border_overlay(
-                    format!("{}-{idx}", props.call_id),
+                    format!("{}-{}-{idx}", props.entry_id, props.call_id),
                     palette.text_primary,
                     props.running_light_allowed,
                     window,
@@ -1595,7 +1598,7 @@ pub fn render_runbook_card<V: 'static>(
                     static_blocked_reason,
                     step_ui.output_expanded || props.export_mode,
                     props.export_mode,
-                    props.running_light_allowed,
+                    props.running_light_allowed && !deprecated,
                     mono_family.clone(),
                     palette,
                     is_copied_fn,
@@ -1625,7 +1628,11 @@ pub fn render_runbook_card<V: 'static>(
 
     // 4. Unified single-row footer (`QjDDd`): left frameless `导出 .txt` / `<filename>.txt`, right `详情 >`
     let footer_file_key = SharedString::from("footer-file");
-    let footer_file_fh = get_kbd_focus(footer_file_key.as_ref(), cx);
+    let footer_file_fh = if deprecated {
+        None
+    } else {
+        get_kbd_focus(footer_file_key.as_ref(), cx)
+    };
     let left_footer: Option<gpui_kit::AnyElement> = if deprecated {
         let reason_text = props
             .deprecated_reason

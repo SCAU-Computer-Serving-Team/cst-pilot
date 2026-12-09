@@ -42,6 +42,20 @@ for (const [name, scope, details, expected] of fixtures) {
 	});
 }
 
+test("普通清单列表展示风险档、统计和废弃原因", () => {
+	const view = mapTool(
+		{ ...call("runbook"), arguments: { action: "list", includeDeprecated: true } },
+		result({ runbook: { items: [{ title: "旧清单", level: "low", executedCount: 2, reason: "目录已变更" }] } }),
+	);
+	const fields = view.blocks.flatMap((block) => (block.kind === "fields" ? block.rows : []));
+	assert.deepEqual(fields, [
+		{ label: "标题", value: "旧清单" },
+		{ label: "风险档", value: "low" },
+		{ label: "已执行", value: "2" },
+		{ label: "废弃原因", value: "目录已变更" },
+	]);
+});
+
 test("diagnostic object lists use grouped field rows, while rankings stay compact", () => {
 	const disk = mapTool(call("disk", "space"), result({ space: [{ drive: "C:", freeGB: 40, fileSystem: "NTFS" }] }));
 	assert.deepEqual(

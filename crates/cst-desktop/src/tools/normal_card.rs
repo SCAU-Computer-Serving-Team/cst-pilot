@@ -67,6 +67,17 @@ fn format_call_arg_value(val: &Value) -> String {
     }
 }
 
+fn call_scope<'a>(tool_name: &str, call_args: Option<&'a Value>) -> Option<&'a str> {
+    let args = call_args?;
+    args.get(if tool_name == "runbook" {
+        "action"
+    } else {
+        "scope"
+    })?
+    .as_str()
+    .filter(|s| !s.is_empty())
+}
+
 fn format_call_capsule(tool_name: &str, call_args: Option<&Value>) -> String {
     let Some(obj) = call_args.and_then(Value::as_object) else {
         return format!("{tool_name}()");
@@ -218,10 +229,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
         (IconName::CircleCheck, palette.status_success, "已完成")
     };
 
-    let scope_opt = call_args
-        .and_then(|v| v.get("scope"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
+    let scope_opt = call_scope(tool_name, call_args);
     let summary_text = match scope_opt {
         Some(sc) => format!("{tool_name}({sc}) · {status_word}"),
         None => format!(
@@ -982,10 +990,7 @@ pub fn render_normal_tool_row_inert(
         (IconName::CircleCheck, palette.status_success, "已完成")
     };
 
-    let scope_opt = call_args
-        .and_then(|v| v.get("scope"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
+    let scope_opt = call_scope(tool_name, call_args);
     let summary_text = match scope_opt {
         Some(sc) => format!("{tool_name}({sc}) · {status_word}"),
         None => format!(

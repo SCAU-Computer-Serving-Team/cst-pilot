@@ -123,9 +123,10 @@
 .special-tool--runbook[data-deprecated="true"] .special-tool-command-line code {
   color: var(--text-secondary);
 }
-.rb-deprecated-reason {
-  color: var(--text-muted) !important;
-}
+.special-tool-footer > small.rb-deprecated-reason { color: var(--text-muted); }
+.rb-deprecated-reason > svg { flex: none; }
+.rb-deprecated-reason > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.special-tool--runbook[data-deprecated="true"] .rb-exec-ico--running { animation: none; }
 .special-tool-runbook-meta {
   display: flex;
   flex-wrap: wrap;

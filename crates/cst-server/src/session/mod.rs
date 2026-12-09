@@ -1545,9 +1545,6 @@ impl SessionPool {
             return Err("会话尚未停止，未关闭程序。请稍后重试。".to_owned());
         }
 
-        cst_kit::runbook::exec::flush_pending_execution_ledger(self.host.kit().layout().root())
-            .await;
-
         self.host.shutdown_with_reason("quit").await;
 
         let drained: Vec<Arc<SessionSlot>> = {

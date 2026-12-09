@@ -231,12 +231,39 @@ async fn legacy_plan_in_data_plans_remains_readonly_exportable_while_outbox_is_i
         format!("data/plans/{id}/v7.json"),
         serde_json::to_vec(&raw).unwrap(),
     );
-    let delivered = fixture
-        .store()
-        .deliver(decode(json!({"runbookId":id})), CancellationToken::new())
+    let mut newer = raw.clone();
+    newer["runbookId"] = json!(id);
+    newer["version"] = json!(8);
+    newer["title"] = json!("其他分支的版本");
+    fixture.put(
+        format!("data/plans/{id}/v8.json"),
+        serde_json::to_vec(&newer).unwrap(),
+    );
+    let store = fixture.store();
+    let request = || decode(json!({"runbookId":id}));
+    assert!(
+        store
+            .deliver(request(), CancellationToken::new())
+            .await
+            .is_err()
+    );
+    let branch = make_branch_with_plan(&json!({ "runbook": {"runbookId": id, "version": 7} }));
+    let delivered = store
+        .deliver_in_branch(request(), &branch, CancellationToken::new())
         .await
         .unwrap();
     assert_eq!(delivered["runbook"]["commands"][0]["admin"], false);
+    assert_eq!(delivered["runbook"]["version"], 7);
+    assert_eq!(delivered["runbook"]["title"], "已有方案");
+    let listed = store
+        .execute_in_branch(
+            decode(json!({"action": "list"})),
+            &branch,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed["runbook"]["items"][0]["title"], "已有方案");
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(legacy).unwrap()).unwrap(),
         raw
@@ -376,17 +403,30 @@ async fn foreign_ids_and_overlong_deprecate_reasons_are_rejected() {
                 .is_err()
         );
     }
-    let bad_dep: RunbookToolInput = serde_json::from_value(json!({
-        "action": "deprecate",
-        "runbookId": uuid::Uuid::new_v4().to_string(),
-        "reason": "因".repeat(81)
-    }))
-    .unwrap();
-    assert!(
-        store
-            .execute(bad_dep, CancellationToken::new())
+    let plan = store
+        .plan(decode(input()), CancellationToken::new())
+        .await
+        .unwrap();
+    let id = &plan["runbook"]["runbookId"];
+    let branch = make_branch_with_plan(&plan);
+    for reason in ["因".repeat(81), " \t ".into(), "旧\n新".into()] {
+        let err = store
+            .execute_in_branch(
+                decode(json!({"action": "deprecate", "runbookId": id, "reason": reason})),
+                &branch,
+                CancellationToken::new(),
+            )
             .await
-            .is_err()
+            .unwrap_err();
+        assert!(err.contains("废弃原因"));
+    }
+    let dep = decode(json!({"action": "deprecate", "runbookId": id, "reason": "因".repeat(80)}));
+    assert_eq!(
+        store
+            .execute_in_branch(dep, &branch, CancellationToken::new())
+            .await
+            .unwrap()["runbook"]["deprecated"],
+        true
     );
 }
 
@@ -416,7 +456,14 @@ async fn unified_runbook_encoding_sequence_and_version_naming() {
     assert!(!text.replace("\r\n", "").contains(['\r', '\n']));
     let lines: Vec<_> = text.split("\r\n").collect();
     assert_eq!(
-        &lines[2..6],
+        lines[1],
+        format!(
+            "清单 ID：{}",
+            first["runbook"]["runbookId"].as_str().unwrap()
+        )
+    );
+    assert_eq!(
+        &lines[3..7],
         [
             "环境：PowerShell（管理员）",
             "说明：清理指定测试目录的缓存，已打开的文件可能无法删除。",
@@ -465,6 +512,99 @@ async fn parallel_export_allocations_assign_unique_daily_sequences() {
     numbers.sort();
     assert_eq!(numbers, (1..=8).collect::<Vec<_>>());
     assert_eq!(entries(&fixture.today_dir()).len(), 8);
+}
+
+#[tokio::test]
+async fn concurrent_requests_reuse_only_the_same_runbook_and_reopen_edited_exports() {
+    let fixture = Fixture::new();
+    let cancel = CancellationToken::new();
+    let plan = {
+        let store = fixture.store();
+        let result = store.plan(decode(input()), cancel.clone()).await.unwrap();
+        let plan: Plan = decode(result["runbook"].clone());
+        let (first, second) = tokio::join!(
+            store.export_plan_snapshot(plan.clone(), cancel.clone()),
+            store.export_plan_snapshot(plan.clone(), cancel.clone()),
+        );
+        assert_eq!(file(&first.unwrap()), file(&second.unwrap()));
+        plan
+    };
+    // A fresh store finds the previous export on disk; identical content with another ID is distinct.
+    let store = fixture.store();
+    let original = store
+        .find_exported_file_for_plan(plan.clone(), cancel.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut other = plan.clone();
+    other.runbook_id = uuid::Uuid::new_v4().to_string();
+    assert!(
+        store
+            .find_exported_file_for_plan(other.clone(), cancel.clone())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let exported = store
+        .export_plan_snapshot(other, cancel.clone())
+        .await
+        .unwrap();
+    assert_eq!(exported["runbook"]["sequence"], 2);
+    assert_ne!(file(&exported), original);
+    let edited = format!("{}\r\n现场备注", fs::read_to_string(&original).unwrap());
+    fs::write(&original, &edited).unwrap();
+    drop(store);
+    let store = fixture.store();
+    assert_eq!(
+        store
+            .find_exported_file_for_plan(plan.clone(), cancel.clone())
+            .await
+            .unwrap(),
+        Some(original.clone())
+    );
+    assert!(
+        store
+            .export_plan_snapshot(plan, cancel)
+            .await
+            .unwrap_err()
+            .contains("被修改")
+    );
+    assert_eq!(fs::read_to_string(original).unwrap(), edited);
+}
+
+#[tokio::test]
+async fn export_today_does_not_reuse_the_sequence_of_an_older_day() {
+    let fixture = Fixture::new();
+    let store = fixture.store();
+    let cancel = CancellationToken::new();
+    let planned = store.plan(decode(input()), cancel.clone()).await.unwrap();
+    let mut plan: Plan = decode(planned["runbook"].clone());
+    plan.day = "2024-02-29".into();
+    let old = store
+        .export_plan_snapshot(plan.clone(), cancel.clone())
+        .await
+        .unwrap();
+    let mut other = plan.clone();
+    other.runbook_id = uuid::Uuid::new_v4().to_string();
+    let first_today = store
+        .export_plan_today(other, cancel.clone())
+        .await
+        .unwrap();
+    assert_eq!(first_today["runbook"]["sequence"], 1);
+    let today = store
+        .export_plan_today(decode(old["runbook"].clone()), cancel.clone())
+        .await
+        .unwrap();
+    let new_file = file(&today);
+    assert_eq!(today["runbook"]["sequence"], 2);
+    assert_ne!(new_file, file(&old));
+    assert_eq!(
+        store
+            .find_exported_file_for_plan(plan, cancel)
+            .await
+            .unwrap(),
+        Some(new_file)
+    );
 }
 
 #[tokio::test]

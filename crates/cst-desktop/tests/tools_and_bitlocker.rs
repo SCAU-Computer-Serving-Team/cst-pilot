@@ -1437,7 +1437,9 @@ async fn runbook_export_mode_hides_interactive_controls_and_preserves_results(
     .unwrap();
 }
 
-struct RunbookDeprecatedFixture;
+struct RunbookDeprecatedFixture {
+    running: bool,
+}
 
 impl gpui::Render for RunbookDeprecatedFixture {
     fn render(
@@ -1465,8 +1467,8 @@ impl gpui::Render for RunbookDeprecatedFixture {
             tool_call_id: Some("rb-dep".into()),
             shell: "powershell".into(),
             command: commands[0].command.clone(),
-            status: "succeeded".into(),
-            exit_code: Some(0),
+            status: if self.running { "running" } else { "succeeded" }.into(),
+            exit_code: (!self.running).then_some(0),
             duration_ms: 210,
             started_at: "2026-12-09T10:00:00Z".into(),
             finished_at: "2026-12-09T10:00:01Z".into(),
@@ -1484,7 +1486,7 @@ impl gpui::Render for RunbookDeprecatedFixture {
         let step_states = [RunbookStepUi {
             policy: Some(&policy),
             execution: Some(&exec_ok),
-            confirming: false,
+            confirming: !self.running,
             pending: false,
             output_expanded: false,
             play_focus: None,
@@ -1537,19 +1539,26 @@ async fn runbook_deprecated_card_removes_run_and_export_controls_while_preservin
     cx: &mut gpui_kit::TestAppContext,
 ) {
     cx.update(gpui_kit::init);
-    let win = cx.add_window(|_, _| RunbookDeprecatedFixture);
-    cx.update_window(win.into(), |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.find("runbook-cmd-copy-rb-dep-0").visible());
-        assert!(window.try_find("runbook-cmd-play-rb-dep-0").is_none());
-        assert!(window.try_find("runbook-cmd-confirm-rb-dep-0").is_none());
-        assert!(window.try_find("runbook-cmd-stop-rb-dep-0").is_none());
-        assert!(window.try_find("runbook-export-file-btn-rb-dep").is_none());
-        assert!(window.find("runbook-step-output-toggle-rb-dep-0").visible());
-        assert!(window.find("runbook-deprecated-reason-rb-dep").visible());
-        assert!(window.find("runbook-detail-toggle-rb-dep").visible());
-    })
-    .unwrap();
+    for running in [false, true] {
+        let win = cx.add_window(move |_, _| RunbookDeprecatedFixture { running });
+        cx.update_window(win.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("runbook-cmd-copy-rb-dep-0").visible());
+            assert!(window.try_find("runbook-cmd-play-rb-dep-0").is_none());
+            assert!(window.try_find("runbook-cmd-confirm-rb-dep-0").is_none());
+            assert!(
+                window
+                    .try_find("runbook-cmd-cancel-confirm-rb-dep-0")
+                    .is_none()
+            );
+            assert!(window.try_find("runbook-cmd-stop-rb-dep-0").is_none());
+            assert!(window.try_find("runbook-export-file-btn-rb-dep").is_none());
+            assert!(window.find("runbook-step-output-toggle-rb-dep-0").visible());
+            assert!(window.find("runbook-deprecated-reason-rb-dep").visible());
+            assert!(window.find("runbook-detail-toggle-rb-dep").visible());
+        })
+        .unwrap();
+    }
 }
 
 struct SelectableToolCardsFixture {

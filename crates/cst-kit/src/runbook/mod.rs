@@ -7,8 +7,9 @@ pub(crate) mod storage;
 use crate::diagnostics::result::diagnostic_result;
 use model::RunbookToolInput;
 use pi_agent::AgentMessage;
+use pi_ai::{ToolCall, ToolResultMessage};
 use pi_session::{SessionEntry, ToolDefinition};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 use storage::{Storage, cancelled};
@@ -107,10 +108,7 @@ pub fn extract_runbook_plan_ref(message: &pi_ai::ToolResultMessage) -> Option<(S
         return None;
     }
     let id = rb.get("runbookId")?.as_str()?.to_owned();
-    let version = rb
-        .get("version")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(1);
+    let version = rb.get("version")?.as_u64().filter(|version| *version > 0)?;
     Some((id, version))
 }
 
@@ -134,99 +132,88 @@ pub fn extract_runbook_deprecated_action(
 
 /// Parses an embedded `Plan` snapshot directly from a `runbook` tool result's `details.runbook`.
 pub fn extract_runbook_plan_snapshot(message: &pi_ai::ToolResultMessage) -> Option<model::Plan> {
-    let mut rb = extract_runbook_object(message)?;
+    let rb = extract_runbook_object(message)?;
     if matches!(
         rb.get("action").and_then(serde_json::Value::as_str),
         Some("deprecated" | "listed")
     ) {
         return None;
     }
-    let obj = rb.as_object_mut()?;
-    obj.get("runbookId")?.as_str()?;
-    obj.get("commands")?.as_array()?;
-    let mut plan: model::Plan =
-        serde_json::from_value(serde_json::Value::Object(obj.clone())).ok()?;
+    let mut plan: model::Plan = serde_json::from_value(rb).ok()?;
     if plan.level_label.is_empty() {
         plan.level_label = plan.level.label().into();
     }
-    if plan.version == 0 {
-        plan.version = 1;
-    }
-    if plan.commands.is_empty() {
+    if plan.version == 0 || plan.commands.is_empty() {
         return None;
     }
     Some(plan)
+}
+
+/// Only plan invocations and legacy tool names represent standalone cards.
+pub fn is_runbook_plan_call(call: &ToolCall) -> bool {
+    is_runbook_tool(&call.name)
+        && (call.name != "runbook"
+            || call
+                .arguments
+                .get("action")
+                .is_none_or(|action| action == "plan"))
+}
+
+pub(crate) fn is_branch_runbook_reference(call: &ToolCall) -> bool {
+    is_runbook_plan_call(call)
+        || (call.name == "runbook"
+            && call
+                .arguments
+                .get("action")
+                .is_some_and(|action| action == "export")
+            && call
+                .arguments
+                .get("version")
+                .is_some_and(serde_json::Value::is_u64))
+}
+
+pub(crate) fn paired_runbook_results(
+    entries: &[SessionEntry],
+) -> impl Iterator<Item = (&ToolCall, &ToolResultMessage)> {
+    let mut calls = HashMap::new();
+    entries.iter().filter_map(move |entry| {
+        let SessionEntry::Message(msg) = entry else {
+            return None;
+        };
+        match &msg.message {
+            AgentMessage::Assistant(assistant) => {
+                calls.clear();
+                calls.extend(assistant.tool_calls().into_iter().filter_map(|call| {
+                    is_runbook_tool(&call.name)
+                        .then_some(((call.id.as_str(), call.name.as_str()), call))
+                }));
+            }
+            AgentMessage::User(_) => calls.clear(),
+            AgentMessage::ToolResult(result) => {
+                return calls
+                    .remove(&(result.tool_call_id.as_str(), result.tool_name.as_str()))
+                    .map(|call| (call, result));
+            }
+            _ => {}
+        }
+        None
+    })
 }
 
 /// Scans a session branch in chronological order and collects deprecated `runbookId -> reason`.
 pub fn collect_branch_deprecated_runbooks(
     entries: &[SessionEntry],
 ) -> BTreeMap<String, Option<String>> {
-    let mut deprecated = BTreeMap::new();
-    let mut calls = HashSet::new();
-    for entry in entries {
-        let SessionEntry::Message(msg) = entry else {
-            continue;
-        };
-        match &msg.message {
-            AgentMessage::Assistant(assistant) => {
-                calls.clear();
-                calls.extend(
-                    assistant
-                        .tool_calls()
-                        .into_iter()
-                        .filter(|call| is_runbook_tool(&call.name))
-                        .map(|call| (call.id.as_str(), call.name.as_str())),
-                );
-            }
-            AgentMessage::User(_) => calls.clear(),
-            AgentMessage::ToolResult(result) => {
-                let paired =
-                    calls.remove(&(result.tool_call_id.as_str(), result.tool_name.as_str()));
-                if paired && let Some((id, reason)) = extract_runbook_deprecated_action(result) {
-                    deprecated.insert(id, reason);
-                }
-            }
-            _ => {}
-        }
-    }
-    deprecated
-}
-
-/// Finds the latest embedded `Plan` snapshot for `runbook_id` on the session branch.
-pub fn find_branch_runbook_plan(entries: &[SessionEntry], runbook_id: &str) -> Option<model::Plan> {
-    let mut found = None;
-    let mut calls = HashSet::new();
-    for entry in entries {
-        let SessionEntry::Message(msg) = entry else {
-            continue;
-        };
-        match &msg.message {
-            AgentMessage::Assistant(assistant) => {
-                calls.clear();
-                calls.extend(
-                    assistant
-                        .tool_calls()
-                        .into_iter()
-                        .filter(|call| is_runbook_tool(&call.name))
-                        .map(|call| (call.id.as_str(), call.name.as_str())),
-                );
-            }
-            AgentMessage::User(_) => calls.clear(),
-            AgentMessage::ToolResult(result) => {
-                let paired =
-                    calls.remove(&(result.tool_call_id.as_str(), result.tool_name.as_str()));
-                if paired
-                    && let Some(plan) = extract_runbook_plan_snapshot(result)
-                    && plan.runbook_id == runbook_id
-                {
-                    found = Some(plan);
-                }
-            }
-            _ => {}
-        }
-    }
-    found
+    paired_runbook_results(entries)
+        .filter(|(call, _)| {
+            call.name == "runbook"
+                && call
+                    .arguments
+                    .get("action")
+                    .is_some_and(|a| a == "deprecate")
+        })
+        .filter_map(|(_, result)| extract_runbook_deprecated_action(result))
+        .collect()
 }
 
 pub fn definitions(root: &Path) -> Result<Vec<ToolDefinition>, String> {
@@ -237,7 +224,8 @@ pub fn definitions(root: &Path) -> Result<Vec<ToolDefinition>, String> {
         "唯一命令清单工具，默认仅随会话树保存且不写入 data/plans/。action=\"plan\"（默认）总是新建一份清单并签发新 runbookId（传 export=true 可同步导出 .txt）；action=\"deprecate\" 按 runbookId 标记既有清单为已废弃（可选 reason 短句显示于卡片底栏，前端置灰并禁用全部运行按钮）；action=\"list\" 列举当前会话分支中有效的命令清单与执行统计；action=\"export\" 按 runbookId 导出 UTF-8 BOM + CRLF 纯文本至 artifacts/<日期>/runbook/。命令须严格兼容 Windows PowerShell 5.1（禁 &&/||/??/三元等 7+ 语法与动态求值，仅 cmd 专属内置命令用 cmd）。本工具只写方案不执行命令，只读诊断须继续调用原生诊断工具。",
         move |_, input: RunbookToolInput, cancel, _, ctx| {
             let store = store.clone();
-            let branch = if ctx.check_active().is_ok() {
+            let branch = if input.action != model::RunbookAction::Plan && ctx.check_active().is_ok()
+            {
                 ctx.session_branch()
             } else {
                 Vec::new()

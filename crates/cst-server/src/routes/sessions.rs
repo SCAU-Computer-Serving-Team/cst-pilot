@@ -13,9 +13,8 @@ use crate::routes::{
     sse_response,
 };
 use crate::runbook::{
-    ensure_runbook_not_deprecated_in_slot, export_from_slot_and_maybe_open,
-    resolve_or_find_exported_runbook_file, resolve_runbook_plan_from_slot,
-    resolve_runbook_plan_snapshot_from_slot, validate_and_open_runbook,
+    export_from_slot_and_maybe_open, extract_runbook_plan_snapshot, require_runbook_plan_ref,
+    resolve_or_find_exported_runbook_file, resolve_runbook_card, validate_and_open_runbook,
 };
 use crate::session::attachments::{is_valid_session_id_key, is_valid_sha256_hex};
 use crate::session::events::browser_json_value;
@@ -544,15 +543,16 @@ pub async fn handle_sessions_route(
                 .await
                 .map_err(ApiError::from)?;
 
-            let plan = if let Some(snapshot) =
-                resolve_runbook_plan_snapshot_from_slot(&slot, &entry_id, &tool_call_id)
-                    .map_err(ApiError::from)?
-            {
+            let session = slot.session();
+            let card = session.with_session_manager(|sm| {
+                resolve_runbook_card(&sm.get_branch(None), &entry_id, &tool_call_id)
+            })?;
+            let snapshot = extract_runbook_plan_snapshot(&card);
+            let legacy = snapshot.is_none();
+            let plan = if let Some(snapshot) = snapshot {
                 snapshot
             } else {
-                let (legacy_id, legacy_ver) =
-                    resolve_runbook_plan_from_slot(&slot, &entry_id, &tool_call_id)
-                        .map_err(ApiError::from)?;
+                let (legacy_id, legacy_ver) = require_runbook_plan_ref(&card)?;
                 let store =
                     cst_kit::runbook::RunbookStore::new(state.kit_root()).map_err(|msg| {
                         ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "runbook_unavailable", msg)
@@ -570,7 +570,6 @@ pub async fn handle_sessions_route(
             };
             let runbook_id = plan.runbook_id.clone();
             let version = plan.version;
-            ensure_runbook_not_deprecated_in_slot(&slot, &runbook_id).map_err(ApiError::from)?;
             let Some(step) = plan.commands.get(step_index).cloned() else {
                 return Err(ApiError::new(
                     StatusCode::BAD_REQUEST,
@@ -614,10 +613,19 @@ pub async fn handle_sessions_route(
                             reason,
                         ));
                     }
-                    let _receipt = slot
-                        .runbook_execs
-                        .track_blocked_receipt()
-                        .map_err(ApiError::from)?;
+                    let (branch_anchor, _receipt) = session.with_session_manager(|sm| {
+                        let branch = sm.get_branch(None);
+                        resolve_runbook_card(&branch, &entry_id, &tool_call_id)?;
+                        let branch_anchor = branch
+                            .last()
+                            .map(pi_session::SessionEntry::id)
+                            .unwrap_or(&entry_id)
+                            .to_owned();
+                        Ok::<_, crate::error::ServiceError>((
+                            branch_anchor,
+                            slot.runbook_execs.track_blocked_receipt()?,
+                        ))
+                    })?;
                     let blocked = cst_kit::runbook::exec::build_blocked_details(
                         uuid::Uuid::new_v4().to_string(),
                         runbook_id,
@@ -633,7 +641,7 @@ pub async fn handle_sessions_route(
                     let published = crate::session::runbook_exec::finish_and_record_execution(
                         &slot,
                         state.host.collection_hub(),
-                        &entry_id,
+                        &branch_anchor,
                         &blocked,
                     )
                     .await;
@@ -645,13 +653,11 @@ pub async fn handle_sessions_route(
                     requires_confirm,
                     heavy_timeout,
                 } => {
-                    if !crate::session::runbook_exec::matches_card_step(
-                        &slot,
-                        &entry_id,
-                        &tool_call_id,
-                        &plan,
-                        step_index,
-                    ) {
+                    if legacy
+                        && !crate::session::runbook_exec::matches_card_step(
+                            &card, &plan, step_index,
+                        )
+                    {
                         return Err(ApiError::new(
                             StatusCode::CONFLICT,
                             "runbook_plan_changed",
@@ -665,17 +671,25 @@ pub async fn handle_sessions_route(
                             "此命令有不可逆的影响，请确认是否选择运行",
                         ));
                     }
-                    let (initial_snap, run_lease) = slot
-                        .runbook_execs
-                        .try_register(
-                            entry_id.clone(),
-                            tool_call_id.clone(),
-                            step_index,
-                            runbook_id.clone(),
-                            version,
-                            step.command.clone(),
-                        )
-                        .map_err(ApiError::from)?;
+                    let (branch_anchor, (initial_snap, run_lease)) =
+                        session.with_session_manager(|sm| {
+                            let branch = sm.get_branch(None);
+                            resolve_runbook_card(&branch, &entry_id, &tool_call_id)?;
+                            let branch_anchor = branch
+                                .last()
+                                .map(pi_session::SessionEntry::id)
+                                .unwrap_or(&entry_id)
+                                .to_owned();
+                            let registration = slot.runbook_execs.try_register_on_branch(
+                                (entry_id.clone(), &branch_anchor),
+                                tool_call_id.clone(),
+                                step_index,
+                                runbook_id.clone(),
+                                version,
+                                step.command.clone(),
+                            )?;
+                            Ok::<_, crate::error::ServiceError>((branch_anchor, registration))
+                        })?;
                     drop(acceptance);
 
                     slot.events.publish(
@@ -790,8 +804,9 @@ pub async fn handle_sessions_route(
                         };
 
                         let _mutation = locks.lock(format!("session:{}", slot.id)).await;
+                        let origin = run_lease.branch_anchor().unwrap_or(branch_anchor);
                         crate::session::runbook_exec::finish_and_record_execution(
-                            &slot, &hub, &entry_id, &details,
+                            &slot, &hub, &origin, &details,
                         )
                         .await;
                         drop(run_lease);
@@ -1185,6 +1200,11 @@ pub async fn handle_sessions_route(
                             "请求的分支节点不存在",
                         ));
                     }
+                    slot.session().with_session_manager(|sm| {
+                        sm.with_branch_refs(None, |branch| {
+                            slot.runbook_execs.pin_running_to_branch_tip(branch)
+                        });
+                    });
                     let nav = match expected_leaf {
                         Some(expected) => {
                             slot.session()

@@ -9,8 +9,7 @@ use cst_kit::runbook::exec::{
     format_context_message, load_execution_ledger_with_pending_ids,
 };
 use cst_kit::runbook::model::Plan;
-use pi_agent::AgentMessage;
-use pi_ai::{ContentBlock, ToolResultMessage};
+use pi_ai::ToolResultMessage;
 use pi_session::{
     BeforeAgentStartCustomMessageDraft, CustomMessageContent, SendMessageOptions, SessionEntry,
 };
@@ -42,6 +41,7 @@ struct ActiveRun {
     plan_step_key: PlanStepKey,
     cancel: CancellationToken,
     started_instant: Instant,
+    branch_anchor: String,
     snapshot: RunbookExecutionDetails,
 }
 
@@ -73,6 +73,16 @@ pub struct RunLease {
 impl RunLease {
     pub fn cancellation_token(&self) -> CancellationToken {
         self.cancel.clone()
+    }
+
+    pub(crate) fn branch_anchor(&self) -> Option<String> {
+        self.registry
+            .inner
+            .lock()
+            .expect("runbook_execs lock")
+            .active
+            .get(&self.run_id)
+            .map(|run| run.branch_anchor.clone())
     }
 }
 
@@ -122,9 +132,29 @@ impl RunbookExecRegistry {
         }
     }
 
-    pub fn try_register(
+    #[cfg(test)]
+    fn try_register(
         &self,
         entry_id: String,
+        tool_call_id: String,
+        step_index: usize,
+        runbook_id: String,
+        version: u64,
+        command: String,
+    ) -> Result<(RunbookExecutionDetails, RunLease), ServiceError> {
+        self.try_register_on_branch(
+            (entry_id.clone(), &entry_id),
+            tool_call_id,
+            step_index,
+            runbook_id,
+            version,
+            command,
+        )
+    }
+
+    pub(crate) fn try_register_on_branch(
+        &self,
+        (entry_id, branch_anchor): (String, &str),
         tool_call_id: String,
         step_index: usize,
         runbook_id: String,
@@ -186,6 +216,7 @@ impl RunbookExecRegistry {
                 plan_step_key: plan_key,
                 cancel: cancel.clone(),
                 started_instant: Instant::now(),
+                branch_anchor: branch_anchor.to_owned(),
                 snapshot: snapshot.clone(),
             },
         );
@@ -285,6 +316,18 @@ impl RunbookExecRegistry {
         self.inner.lock().expect("runbook_execs lock").paused = false;
     }
 
+    /// Freeze each visible run's origin at the departing branch tip before tree navigation.
+    pub(crate) fn pin_running_to_branch_tip(&self, branch: &[&SessionEntry]) {
+        let Some(tip) = branch.last() else { return };
+        let ids: HashSet<_> = branch.iter().map(|entry| entry.id()).collect();
+        let mut state = self.inner.lock().expect("runbook_execs lock");
+        for run in state.active.values_mut() {
+            if ids.contains(run.branch_anchor.as_str()) {
+                tip.id().clone_into(&mut run.branch_anchor);
+            }
+        }
+    }
+
     pub fn active_count(&self) -> usize {
         self.inner.lock().expect("runbook_execs lock").active.len()
     }
@@ -293,11 +336,12 @@ impl RunbookExecRegistry {
         self.active_count() > 0
     }
 
-    pub fn active_snapshots(&self) -> Vec<RunbookExecutionDetails> {
+    fn active_snapshots(&self, branch_entry_ids: &HashSet<&str>) -> Vec<RunbookExecutionDetails> {
         let guard = self.inner.lock().expect("runbook_execs lock");
         let mut list: Vec<RunbookExecutionDetails> = guard
             .active
             .values()
+            .filter(|run| branch_entry_ids.contains(run.branch_anchor.as_str()))
             .map(|run| {
                 let mut snap = run.snapshot.clone();
                 snap.duration_ms = run
@@ -382,7 +426,7 @@ pub fn build_runbook_executions_snapshot(
     }
 
     // Read-only compatibility merge for legacy `data/plans/` ledgers when that directory exists.
-    if kit_root.join("data").join("plans").is_dir() {
+    if cst_os::KitLayout::new(kit_root).is_ok_and(|layout| layout.plans_dir().is_dir()) {
         for (runbook_id, version) in &branch_plans {
             let (records, pending_ids) =
                 load_execution_ledger_with_pending_ids(kit_root, runbook_id, *version);
@@ -408,12 +452,8 @@ pub fn build_runbook_executions_snapshot(
         }
     }
 
-    for active in registry.active_snapshots() {
-        let on_branch = active
-            .entry_id
-            .as_deref()
-            .is_none_or(|eid| branch_entry_ids.contains(eid));
-        if on_branch && !run_indices.contains_key(&active.run_id) {
+    for active in registry.active_snapshots(&branch_entry_ids) {
+        if !run_indices.contains_key(&active.run_id) {
             out.push(active);
         }
     }
@@ -421,106 +461,49 @@ pub fn build_runbook_executions_snapshot(
     out
 }
 
-/// Verifies the loaded step still matches the immutable result the user reviewed.
-/// The route resolves the plan reference first, then rechecks the loaded file before spawn.
-pub fn matches_card_step(
-    slot: &SessionSlot,
-    entry_id: &str,
-    tool_call_id: &str,
+/// Only execute a legacy file step if the matching step is visible on the saved card.
+pub(crate) fn matches_card_step(
+    result: &ToolResultMessage,
     plan: &Plan,
     step_index: usize,
 ) -> bool {
-    let branch = slot
-        .session()
-        .with_session_manager(|sm| sm.get_branch(None));
-    let Some(index) = branch.iter().position(|entry| entry.id() == entry_id) else {
+    let Some(card) = cst_kit::runbook::extract_runbook_object(result) else {
         return false;
     };
-    let SessionEntry::Message(entry) = &branch[index] else {
+    let Some(step) = plan.commands.get(step_index) else {
         return false;
     };
-    let AgentMessage::Assistant(assistant) = &entry.message else {
-        return false;
-    };
-    let Some(tool_name) = assistant.content.iter().find_map(|part| match part {
-        ContentBlock::ToolCall(call)
-            if call.id == tool_call_id && cst_kit::runbook::is_runbook_tool(&call.name) =>
-        {
-            Some(call.name.as_str())
-        }
-        _ => None,
-    }) else {
-        return false;
-    };
-    let matches_result = |result: &ToolResultMessage| {
-        if result.is_error {
-            return false;
-        }
-        let Some(card) = result
-            .details
-            .as_ref()
-            .and_then(|details| details.get("runbook"))
-        else {
-            return false;
-        };
-        let Some(step) = plan.commands.get(step_index) else {
-            return false;
-        };
-        card["runbookId"].as_str() == Some(plan.runbook_id.as_str())
-            && card["version"].as_u64() == Some(plan.version)
-            && card["machineFingerprint"].as_str() == plan.machine_fingerprint.as_deref()
-            && card["level"] == json!(plan.level)
-            && card["commands"]
-                .get(step_index)
-                .is_some_and(|item| item == &json!(step))
-    };
-    for entry in &branch[index + 1..] {
-        let SessionEntry::Message(entry) = entry else {
-            continue;
-        };
-        match &entry.message {
-            AgentMessage::User(_) | AgentMessage::Assistant(_) => break,
-            AgentMessage::ToolResult(result)
-                if result.tool_call_id == tool_call_id && result.tool_name == tool_name =>
-            {
-                return matches_result(result);
-            }
-            _ => {}
-        }
-    }
-    slot.decorators
-        .early_tool_result(assistant.timestamp, tool_call_id)
-        .is_some_and(|result| result.tool_name == tool_name && matches_result(&result))
+    card["runbookId"].as_str() == Some(plan.runbook_id.as_str())
+        && card["version"].as_u64() == Some(plan.version)
+        && card["machineFingerprint"].as_str() == plan.machine_fingerprint.as_deref()
+        && card["level"] == json!(plan.level)
+        && card["commands"]
+            .get(step_index)
+            .is_some_and(|item| item == &json!(step))
 }
 
-/// Persists a terminal Runbook execution record silently into session context
-/// (`trigger_turn: false`, `display: false`) if the originating card entry is still on the active branch,
-/// THEN publishes `runbook_exec_end` on the `"session"` SSE channel, and emits a `cst-collect` audit record.
+/// Persists a terminal receipt on the originating branch, without starting a model turn.
 pub async fn finish_and_record_execution(
     slot: &SessionSlot,
     collection_hub: &Arc<cst_collect::CollectionHub>,
-    entry_id: &str,
+    branch_anchor: &str,
     details: &RunbookExecutionDetails,
 ) -> RunbookExecutionDetails {
-    let published = details.clone();
-
-    // Guard against `/tree` branch switches while the command was running:
-    // only append into session context if the card's `entryId` is still on the current branch.
-    let still_on_branch = published.tool_call_id.as_deref().is_some_and(|call_id| {
-        crate::runbook::resolve_runbook_plan_from_slot(slot, entry_id, call_id)
-            .is_ok_and(|(id, version)| id == published.runbook_id && version == published.version)
+    let mut published = details.clone();
+    let session = slot.session();
+    let still_on_branch = session.with_session_manager(|sm| {
+        sm.with_branch_refs(None, |branch| {
+            branch.iter().any(|entry| entry.id() == branch_anchor)
+        })
     });
-    if still_on_branch {
-        slot.runbook_execs
-            .stash_completed(entry_id.to_owned(), published.clone());
-        let draft = BeforeAgentStartCustomMessageDraft {
-            custom_type: RUNBOOK_EXEC_CUSTOM_TYPE.to_owned(),
-            content: CustomMessageContent::Text(format_context_message(details)),
-            display: false,
-            details: serde_json::to_value(&published).ok(),
-        };
-        if let Err(error) = slot
-            .session()
+    let draft = BeforeAgentStartCustomMessageDraft {
+        custom_type: RUNBOOK_EXEC_CUSTOM_TYPE.to_owned(),
+        content: CustomMessageContent::Text(format_context_message(details)),
+        display: false,
+        details: serde_json::to_value(details).ok(),
+    };
+    let result = if still_on_branch {
+        session
             .send_custom_message(
                 draft,
                 SendMessageOptions {
@@ -529,24 +512,44 @@ pub async fn finish_and_record_execution(
                 },
             )
             .await
-        {
-            cst_collect::emit_collected!(
-                collection_hub,
-                cst_collect::EventDomain::Session,
-                cst_collect::SeverityLevel::Error,
-                "runbook.context_write_failed",
-                format!("命令清单上下文写入失败：{error}") => |d| d.with_session_id(Some(slot.id.clone()))
-            );
+    } else {
+        session.with_session_manager_mut(|sm| {
+            let mut parent = branch_anchor.to_owned();
+            while let Some(child) = sm.get_children(&parent).into_iter().find(|entry| {
+                matches!(entry, SessionEntry::CustomMessage(cm) if cm.custom_type == RUNBOOK_EXEC_CUSTOM_TYPE)
+            }) {
+                parent = child.id().to_owned();
+            }
+            sm.append_detached_custom_message(&parent, draft).map(|_| ())
+        }).map_err(|err| err.to_string())
+    };
+    if let Err(error) = result {
+        let note = "执行记录未能保存到会话";
+        if let Some(existing) = &mut published.status_note {
+            existing.push('；');
+            existing.push_str(note);
+        } else {
+            published.status_note = Some(note.to_owned());
         }
+        cst_collect::emit_collected!(
+            collection_hub,
+            cst_collect::EventDomain::Session,
+            cst_collect::SeverityLevel::Error,
+            "runbook.context_write_failed",
+            format!("命令清单上下文写入失败：{error}") => |d| d.with_session_id(Some(slot.id.clone()))
+        );
     }
-
-    slot.events.publish(
-        "session",
-        &json!({
-            "type": "runbook_exec_end",
-            "execution": published,
-        }),
-    );
+    if still_on_branch {
+        slot.runbook_execs
+            .stash_completed(branch_anchor.to_owned(), published.clone());
+        slot.events.publish(
+            "session",
+            &json!({ "type": "runbook_exec_end", "execution": published }),
+        );
+    } else {
+        slot.events
+            .publish("session", &json!({ "type": "session_tree" }));
+    }
 
     let severity = match details.status.as_str() {
         "succeeded" => cst_collect::SeverityLevel::Info,
@@ -572,6 +575,8 @@ pub async fn finish_and_record_execution(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pi_agent::AgentMessage;
+    use pi_ai::ContentBlock;
 
     #[test]
     fn persisted_receipts_without_a_branch_card_do_not_enter_the_snapshot() {

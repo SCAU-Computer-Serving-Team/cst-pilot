@@ -45,6 +45,8 @@ pub const OPEN_TOOL_NAMES: &[&str] = &[
 
 pub const SKILL_NAMES: &[&str] = cst_updater::layout::REQUIRED_SKILL_NAMES;
 
+type RunbookExportCache = Mutex<BTreeMap<(String, u64, String), u16>>;
+
 /// Per-normalized-`kit_root` coordination primitives owned at the composition root.
 /// Guarantees that every handle targeting the same canonical kit directory shares one
 /// `ActivityGate` and per-root write serialization locks, while distinct kit roots stay isolated.
@@ -52,7 +54,7 @@ pub(crate) struct KitRootState {
     pub(crate) gate: Arc<ActivityGate>,
     pub(crate) auth_writes: Arc<tokio::sync::Mutex<()>>,
     pub(crate) runbook_writes: Arc<tokio::sync::Mutex<()>>,
-    pub(crate) runbook_exported: Arc<Mutex<BTreeMap<(String, u64), (String, u16)>>>,
+    pub(crate) runbook_exported: Arc<RunbookExportCache>,
     pub(crate) telemetry_file_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) update_sessions: Arc<Mutex<Vec<Weak<crate::update::service::SessionRegistration>>>>,
 }
@@ -61,7 +63,7 @@ struct WeakRootState {
     gate: Weak<ActivityGate>,
     auth_writes: Weak<tokio::sync::Mutex<()>>,
     runbook_writes: Weak<tokio::sync::Mutex<()>>,
-    runbook_exported: Weak<Mutex<BTreeMap<(String, u64), (String, u16)>>>,
+    runbook_exported: Weak<RunbookExportCache>,
     telemetry_file_lock: Weak<tokio::sync::Mutex<()>>,
     update_sessions: Weak<Mutex<Vec<Weak<crate::update::service::SessionRegistration>>>>,
 }

@@ -181,6 +181,7 @@ const hiddenKeys: Record<string, Set<string>> = {
 };
 // 同名字段在不同工具里的叫法。
 const toolTitles: Record<string, Record<string, string>> = {
+	runbook: { level: "风险档", reason: "废弃原因" },
 	get_search_content: {
 		type: "结果类型",
 		offset: "当前偏移",

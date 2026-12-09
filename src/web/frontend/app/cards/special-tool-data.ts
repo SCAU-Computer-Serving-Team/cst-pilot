@@ -180,26 +180,28 @@ export function collectDeprecatedRunbooks(
 	entries: readonly { message?: Message }[],
 	snapshotMap?: Record<string, string | null>,
 ): Record<string, string | undefined> {
-	const out: Record<string, string | undefined> = {};
-	if (snapshotMap) {
-		for (const [id, reason] of Object.entries(snapshotMap)) {
-			out[id] = typeof reason === "string" && reason.trim() ? reason.trim() : undefined;
+	const deprecated = new Map<string, string | undefined>();
+	for (const [id, reason] of Object.entries(snapshotMap ?? {})) {
+		deprecated.set(id, reason?.trim() || undefined);
+	}
+	const pending = new Set<string>();
+	for (const { message } of entries) {
+		if (message?.role === "assistant" || message?.role === "user") pending.clear();
+		if (message?.role === "assistant" && Array.isArray(message.content)) {
+			for (const part of message.content) {
+				if (part.type === "toolCall" && part.name === "runbook" && part.arguments.action === "deprecate") {
+					pending.add(part.id);
+				}
+			}
 		}
-	}
-	for (const entry of entries) {
-		const msg = entry.message;
-		if (!msg || msg.role !== "toolResult" || msg.isError) continue;
-		const details = "details" in msg ? record((msg as Message & { details?: unknown }).details) : undefined;
-		const rb = record(details?.runbook);
-		if (!rb) continue;
-		const isDeprecated = rb.action === "deprecated" || rb.deprecated === true;
-		if (!isDeprecated) continue;
+		if (message?.role !== "toolResult" || message.toolName !== "runbook" || !message.toolCallId) continue;
+		if (!pending.delete(message.toolCallId) || message.isError) continue;
+		const rb = record(record(message.details)?.runbook);
+		if (rb?.action !== "deprecated") continue;
 		const id = string(rb.runbookId).trim();
-		if (!id) continue;
-		const reason = string(rb.deprecatedReason).trim() || string(rb.reason).trim() || undefined;
-		out[id] = reason;
+		if (id) deprecated.set(id, string(rb.reason).trim() || undefined);
 	}
-	return out;
+	return Object.fromEntries(deprecated);
 }
 
 export function mapSpecialTool(call: SpecialToolCall, result?: Message, live = false): SpecialToolView | undefined {

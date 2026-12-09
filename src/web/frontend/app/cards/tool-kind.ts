@@ -7,11 +7,7 @@ export type SpecialToolKind = "sys-overview" | "runbook" | "web-search" | "bitlo
 export function specialToolKind(call: SpecialToolCall): SpecialToolKind | undefined {
 	if (call.name === "sys" && (call.arguments.scope ?? "overview") === "overview") return "sys-overview";
 	if (["runbook", "command_plan", "runbook_deliver"].includes(call.name)) {
-		if (
-			call.name === "runbook" &&
-			typeof call.arguments.action === "string" &&
-			call.arguments.action.toLowerCase() !== "plan"
-		) {
+		if (call.name === "runbook" && call.arguments.action !== undefined && call.arguments.action !== "plan") {
 			return undefined;
 		}
 		return "runbook";

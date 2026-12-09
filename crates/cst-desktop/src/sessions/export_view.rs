@@ -680,9 +680,7 @@ impl ExportView {
                                             })
                                     {
                                         *deprecated = true;
-                                        if deprecated_reason.is_none() {
-                                            *deprecated_reason = reason_opt.clone();
-                                        }
+                                        *deprecated_reason = reason_opt.clone();
                                     }
                                     let entry_id = part.entry_key.as_str();
                                     let runbook_steps: Vec<
@@ -766,7 +764,7 @@ impl ExportView {
                             }
                             ConversationPart::Tools(calls) => {
                                 for tc in calls {
-                                    let res_val = tool_results.by_call_id().get(&tc.id);
+                                    let res_val = tool_results.for_normal(&part.entry_key, &tc);
                                     let input = ToolCallInput {
                                         id: tc.id.clone(),
                                         name: tc.name.clone(),

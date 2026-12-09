@@ -68,7 +68,9 @@ export function useRunbookCard({
 	);
 
 	const delivery = view.delivery ?? exportedDelivery;
-	const wasUiExported = !view.delivery && !!exportedDelivery;
+	const deprecated = view.deprecated === true;
+	const deprecatedRef = useRef(deprecated);
+	deprecatedRef.current = deprecated;
 	const callId = call.id;
 
 	const confirmCard = useRef(Symbol()).current;
@@ -80,6 +82,12 @@ export function useRunbookCard({
 			runbookConfirmStack.close(confirmCard);
 		};
 	}, [confirmCard]);
+	useEffect(() => {
+		if (!deprecated) return;
+		runbookConfirmStack.close(confirmCard);
+		setConfirmingOrder([]);
+		setKbdTarget((target) => (target && !kbdItemRefs.current.get(target.id)?.isConnected ? null : target));
+	}, [deprecated, confirmCard]);
 	// 匹配每条命令的最新执行记录（单一真值来源：session detail 的 runbookExecutions）
 	const stepExecs = useMemo(() => {
 		const matched = (runbookExecutions ?? []).filter((execution) =>
@@ -132,6 +140,7 @@ export function useRunbookCard({
 
 	const openConfirm = useCallback(
 		(stepIndex: number) => {
+			if (deprecatedRef.current) return;
 			runbookConfirmStack.open(confirmCard, stepIndex);
 			setConfirmingOrder((prev) => [...prev.filter((idx) => idx !== stepIndex), stepIndex]);
 		},
@@ -146,7 +155,7 @@ export function useRunbookCard({
 				const keepKbd = kbdActiveRef.current;
 				requestAnimationFrame(() => {
 					const playEl = playBtnRefs.current.get(stepIndex);
-					if (playEl) {
+					if (!deprecatedRef.current && playEl?.isConnected) {
 						if (keepKbd) {
 							kbdItemRefs.current.set(`right-${stepIndex}`, playEl);
 							setKbdTarget({ id: `right-${stepIndex}`, tone: "neutral", rail: "bottom" });
@@ -170,11 +179,12 @@ export function useRunbookCard({
 
 	// 二次确认态按 Esc 仅取消栈顶确认并在 1 帧内将焦点交回该步的 play 按钮；让位给弹窗/浮层/输入法
 	useEffect(() => {
-		if (confirmingOrder.length === 0 || format) return;
+		if (confirmingOrder.length === 0 || format || deprecated) return;
 		const onKeyDown = (event: KeyboardEvent) => {
 			const topStepIdx = runbookConfirmStack.topStep(confirmCard);
 			if (
 				topStepIdx === undefined ||
+				deprecatedRef.current ||
 				event.key !== "Escape" ||
 				event.defaultPrevented ||
 				event.isComposing ||
@@ -196,10 +206,10 @@ export function useRunbookCard({
 		};
 		window.addEventListener("keydown", onKeyDown);
 		return () => window.removeEventListener("keydown", onKeyDown);
-	}, [confirmingOrder, format, cancelConfirm, confirmCard]);
+	}, [confirmingOrder, format, deprecated, cancelConfirm, confirmCard]);
 
 	async function runStep(stepIndex: number, confirmed: boolean) {
-		if (!sessionId || !entryId || pendingStep[stepIndex]) return;
+		if (deprecated || !sessionId || !entryId || pendingStep[stepIndex]) return;
 		setPendingStep((prev) => ({ ...prev, [stepIndex]: true }));
 		cancelConfirm(stepIndex, false);
 		setFeedback("");
@@ -235,7 +245,7 @@ export function useRunbookCard({
 	}
 
 	async function cancelRun(runId: string) {
-		if (!sessionId || !runId) return;
+		if (deprecated || !sessionId || !runId) return;
 		setFeedback("");
 		try {
 			await apiJson(sessionPath(sessionId, "/runbook/cancel"), {
@@ -249,31 +259,17 @@ export function useRunbookCard({
 	}
 
 	async function openFile() {
-		if (!sessionId || !entryId || busy) return;
+		if (deprecated || !sessionId || !entryId || busy) return;
 		setBusy(true);
 		setFeedback("");
 		key.current ??= crypto.randomUUID();
 		try {
-			if (wasUiExported) {
-				const res = await apiJson<{ launched?: boolean; launchError?: string }>(
-					sessionPath(sessionId, "/runbook/export"),
-					{
-						method: "POST",
-						body: { entryId, toolCallId: callId, open: true },
-						idempotencyKey: key.current,
-					},
-				);
-				setFeedback(
-					res.launched === false ? (res.launchError ?? "无法启动记事本，请手动打开清单。") : "已发起打开",
-				);
-			} else {
-				await apiJson(sessionPath(sessionId, "/runbook/open"), {
-					method: "POST",
-					body: { entryId, toolCallId: callId },
-					idempotencyKey: key.current,
-				});
-				setFeedback("已发起打开");
-			}
+			await apiJson(sessionPath(sessionId, "/runbook/open"), {
+				method: "POST",
+				body: { entryId, toolCallId: callId },
+				idempotencyKey: key.current,
+			});
+			setFeedback("已发起打开");
 			key.current = undefined;
 		} catch (cause) {
 			if (cause instanceof ApiFailure && cause.code?.startsWith("runbook_")) {
@@ -289,7 +285,7 @@ export function useRunbookCard({
 	}
 
 	async function exportAndOpen() {
-		if (!sessionId || !entryId || busy) return;
+		if (deprecated || !sessionId || !entryId || busy) return;
 		setBusy(true);
 		setFeedback("");
 		key.current ??= crypto.randomUUID();

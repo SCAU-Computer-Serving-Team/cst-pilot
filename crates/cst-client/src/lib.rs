@@ -50,8 +50,7 @@ pub use tool_presenter::{
     CardStatus, CodemodeNestedCallView, CommandItem, FieldRow, ListingItem, NoticeStatus,
     RunbookStepPolicyView, SpecialStatus, SpecialToolKind, SpecialToolView, ToolBlock,
     ToolCallInput, ToolCardView, ToolPresenterCache, ToolResultInput, ToolRunState,
-    collect_deprecated_runbooks_from_entries, is_standalone_tool, map_special_tool, map_tool,
-    special_tool_kind, split_tool_calls,
+    is_standalone_tool, map_special_tool, map_tool, special_tool_kind, split_tool_calls,
 };
 pub use workspace::{
     ComposerDraft, DEFAULT_GLOBAL_IMAGE_BUDGET_BYTES, DraftKey, ImageBudgetPool, InlineToken,

@@ -279,11 +279,32 @@ test("清单映射执行策略、本机校验与环境可用标记", () => {
 	assert.equal(specialToolKind(call("runbook", { action: "list" })), undefined);
 	assert.equal(specialToolKind(call("runbook", { action: "export" })), undefined);
 
-	const depMap = collectDeprecatedRunbooks(
-		[{ message: result({ runbook: { action: "deprecated", runbookId: "rb-old", reason: "目录权限已变更" } }) }],
-		{ "rb-snap": null },
+	assert.equal(specialToolKind(call("runbook", { action: null })), undefined);
+});
+
+test("废弃仅匹配本分支内的成功调用，重复废弃使用最新原因", () => {
+	const depCall: Message = {
+		role: "assistant",
+		timestamp: 1,
+		content: [call("runbook", { action: "deprecate" })],
+	};
+	const depResult = (runbookId: string, reason?: string): Message => ({
+		...result({ runbook: { action: "deprecated", runbookId, reason } }),
+		toolName: "runbook",
+		toolCallId: call("runbook").id,
+	});
+	const orphan = depResult("orphan", "不应显示");
+	const paired = depResult("rb-old", "目录权限已变更");
+	assert.deepEqual(collectDeprecatedRunbooks([{ message: orphan }, { message: depCall }, { message: paired }]), {
+		"rb-old": "目录权限已变更",
+	});
+	assert.deepEqual(
+		collectDeprecatedRunbooks([{ message: depCall }, { message: depResult("rb-old") }], {
+			"rb-old": "旧原因",
+			"rb-snap": null,
+		}),
+		{ "rb-snap": undefined, "rb-old": undefined },
 	);
-	assert.deepEqual(depMap, { "rb-snap": undefined, "rb-old": "目录权限已变更" });
 });
 
 test("BitLocker 请求、实际状态、取消与复查缺失独立映射", () => {
