@@ -331,6 +331,7 @@ fn live_sys_all_five_scopes() {
         sys::SysInput {
             scope: sys::SysScope::Overview,
             top: None,
+            ports: None,
         },
         &control(30),
     )
@@ -366,6 +367,7 @@ fn live_sys_all_five_scopes() {
         sys::SysInput {
             scope: sys::SysScope::Proc,
             top: Some(15),
+            ports: None,
         },
         &control(30),
     )
@@ -395,6 +397,7 @@ fn live_sys_all_five_scopes() {
         sys::SysInput {
             scope: sys::SysScope::Io,
             top: Some(10),
+            ports: None,
         },
         &control(30),
     )
@@ -423,6 +426,7 @@ fn live_sys_all_five_scopes() {
         sys::SysInput {
             scope: sys::SysScope::Gpu,
             top: Some(10),
+            ports: None,
         },
         &control(30),
     )
@@ -452,6 +456,7 @@ fn live_sys_all_five_scopes() {
         sys::SysInput {
             scope: sys::SysScope::Sensor,
             top: None,
+            ports: None,
         },
         &control(30),
     )
@@ -483,6 +488,7 @@ fn live_sys_all_five_scopes() {
         sys::SysInput {
             scope: sys::SysScope::Io,
             top: Some(10),
+            ports: None,
         },
         &control(30),
     )
@@ -510,6 +516,8 @@ fn live_startup_and_driver_all_scopes() {
     let s = &st["startup"];
     assert!(s["regItems"].is_array());
     assert!(s["startupFolders"].is_array());
+    assert!(s["scheduledTasks"].is_array());
+    assert!(s["windowsBuiltinTasksSkipped"].as_u64().is_some());
     let services = s["services"].as_array().unwrap();
     assert!(!services.is_empty());
     // Verify Running services appear before non-Running services
@@ -531,12 +539,36 @@ fn live_startup_and_driver_all_scopes() {
         }
     }
     println!(
-        "[live] startup: {}ms, regItems={}, folders={}, services={}, degraded={:?}",
+        "[live] startup: {}ms, regItems={}, folders={}, services={}, tasks={} (skipped={}), degraded={:?}",
         st_ms,
         s["regItems"].as_array().unwrap().len(),
         s["startupFolders"].as_array().unwrap().len(),
         services.len(),
+        s["scheduledTasks"].as_array().unwrap().len(),
+        s["windowsBuiltinTasksSkipped"],
         s.get("degraded")
+    );
+
+    // 1b. sys(ports)
+    let tp = Instant::now();
+    let ports = sys::run(
+        &source,
+        sys::SysInput {
+            scope: sys::SysScope::Ports,
+            top: Some(50),
+            ports: None,
+        },
+        &control(30),
+    )
+    .expect("sys(ports)");
+    let p_obj = &ports["ports"];
+    assert!(p_obj["total"].as_u64().unwrap_or(0) > 0);
+    assert!(!p_obj["listeners"].as_array().unwrap().is_empty());
+    println!(
+        "[live] sys(ports): {}ms, total={}, returned={}",
+        tp.elapsed().as_millis(),
+        p_obj["total"],
+        p_obj["listeners"].as_array().unwrap().len()
     );
 
     // 2. driver(problem / core / external / find)
@@ -1322,6 +1354,7 @@ async fn live_diagnostics_concurrency_and_cancellation() {
         sys::SysInput {
             scope: sys::SysScope::Proc,
             top: Some(5),
+            ports: None,
         },
         cancel_soon.clone(),
         Duration::from_secs(30),

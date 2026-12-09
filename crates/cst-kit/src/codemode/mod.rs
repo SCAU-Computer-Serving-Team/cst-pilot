@@ -27,7 +27,7 @@ use crate::update::activity::ActivityGate;
 pub const CODEMODE_TOOL_NAME: &str = "codemode";
 pub const CODEMODE_STORE_ENTRY_TYPE: &str = "codemode-store";
 
-pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+pub const DEFAULT_TIMEOUT_MS: u64 = 90_000;
 pub const MIN_TIMEOUT_MS: u64 = 1_000;
 pub const MAX_TIMEOUT_MS: u64 = 120_000;
 pub const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 6_000;
@@ -60,7 +60,7 @@ pub const ALLOWED_NESTED_TOOLS: &[&str] = &[
 const CODEMODE_DESCRIPTION: &str = "在只读 QuickJS 沙箱中执行 JavaScript 异步脚本体（直接传原始 JS 代码，不包裹 Markdown 代码块，支持顶层 await 与 return）。沙箱无原生文件系统、网络与定时器，可用于纯 JS 运算、并发调用只读诊断/检索/联网工具、聚合大日志或读取本机图片。
 - 调用子工具：`await tools.<name>({ ...args })`，JSON 输出自动解包为 JS 对象；`tools.read` 读文本上限放宽至 2 MiB / 20,000 行，读图片返回 `{ type: \"image\", data, mimeType, path, bytes, ... }` 可直接传给 `image()`。
 - 禁用子工具：`runbook`、`bitlocker`、`codemode` 不可在沙箱内调用。
-- 首行可选配置：`// @options: {\"max_output_tokens\": 6000, \"timeout_ms\": 30000}`（超时 1000–120000 ms，输出上限 0–12000 tokens）。
+- 首行可选配置：`// @options: {\"max_output_tokens\": 6000, \"timeout_ms\": 90000}`（超时 1000–120000 ms，输出上限 0–12000 tokens）。
 - 全局辅助：`text(value)`、`image(imgOrDataUri)`、`console.log(...)`、`exit()`、`store(key, value)` / `load(key)`（跨调用持久化，分支隔离）、`ALL_TOOLS`、`await searchTools(query)`、`await describeTool(name)`。";
 
 tokio::task_local! {

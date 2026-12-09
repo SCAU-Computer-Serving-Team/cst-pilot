@@ -644,11 +644,10 @@ fn inspect_stage(
             ));
         }
 
-        // Nested shells & script hosts
-        "powershell" | "powershell_ise" | "pwsh" | "cmd" | "conhost" | "wsl" | "bash"
-        | "wscript" | "cscript" | "mshta" | "rundll32" | "regsvr32" | "forfiles" | "pcalua"
-        | "cmstp" | "installutil" | "regasm" | "regsvcs" | "msbuild" | "csc" | "vbc" | "hh"
-        | "regedit" => {
+        // Nested shells & script hosts (`wsl` is handled separately so official management commands pass)
+        "powershell" | "powershell_ise" | "pwsh" | "cmd" | "conhost" | "bash" | "wscript"
+        | "cscript" | "mshta" | "rundll32" | "regsvr32" | "forfiles" | "pcalua" | "cmstp"
+        | "installutil" | "regasm" | "regsvcs" | "msbuild" | "csc" | "vbc" | "hh" | "regedit" => {
             return Err(format!("禁止嵌套调用外部解释器或脚本宿主（{head_val}）"));
         }
 
@@ -688,11 +687,10 @@ fn inspect_stage(
             );
         }
 
-        // Account / privilege persistence & scheduled task persistence
+        // Account / privilege persistence (`schtasks` handled below so read-only `/query` is allowed)
         "add-localgroupmember"
         | "new-localuser"
         | "register-scheduledtask"
-        | "schtasks"
         | "at"
         | "ntdsutil"
         | "procdump" => {
@@ -792,12 +790,82 @@ fn inspect_stage(
                 *requires_confirm = true;
             }
         }
-        "manage-bde" => {
-            if arg_lowers.iter().any(|a| {
-                a == "-off" || a == "-forcerecovery" || a == "-delete" || a == "-protectors"
-            }) {
+        "wsl" => {
+            let has_exec = arg_lowers
+                .iter()
+                .any(|a| matches!(a.as_str(), "-e" | "--exec" | "--"));
+            let has_readonly = arg_lowers.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "-l" | "--list" | "--status" | "-v" | "--version" | "-h" | "--help"
+                )
+            });
+            let has_manage = arg_lowers.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "--shutdown"
+                        | "-t"
+                        | "--terminate"
+                        | "--manage"
+                        | "--export"
+                        | "--import"
+                        | "--import-in-place"
+                        | "--update"
+                        | "-s"
+                        | "--set-default"
+                        | "--set-default-version"
+                        | "--set-version"
+                        | "--unregister"
+                        | "--mount"
+                        | "--unmount"
+                )
+            });
+            if has_exec || (!has_readonly && !has_manage) {
                 return Err(
-                    "BitLocker 解锁与密钥管理请使用内置 bitlocker 工具，禁止通过 Runbook 修改保护器"
+                    "禁止通过 wsl 直接派生任意 Linux 命令，请使用 wsl --shutdown / --manage / --list 等官方管理命令"
+                        .into(),
+                );
+            }
+            if has_manage {
+                *requires_confirm = true;
+            }
+            if arg_lowers.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "--manage" | "--export" | "--import" | "--import-in-place" | "--update"
+                )
+            }) {
+                *heavy_timeout = true;
+            }
+        }
+        "schtasks" => {
+            let is_query = arg_lowers.iter().any(|a| a == "/query")
+                && !arg_lowers.iter().any(|a| {
+                    matches!(
+                        a.as_str(),
+                        "/create" | "/delete" | "/change" | "/run" | "/end"
+                    )
+                });
+            if !is_query {
+                return Err(
+                    "禁止通过 schtasks 创建或变更计划任务，仅允许 schtasks /query 只读查询或改用 Disable-ScheduledTask"
+                        .into(),
+                );
+            }
+        }
+        "manage-bde" => {
+            let mutates_protectors = arg_lowers.iter().any(|a| a == "-protectors")
+                && (!arg_lowers.iter().any(|a| a == "-get")
+                    || arg_lowers.iter().any(|a| {
+                        matches!(a.as_str(), "-add" | "-delete" | "-disable" | "-enable")
+                    }));
+            if mutates_protectors
+                || arg_lowers
+                    .iter()
+                    .any(|a| a == "-off" || a == "-forcerecovery" || a == "-delete")
+            {
+                return Err(
+                    "BitLocker 解锁、解密与保护器修改请使用内置 bitlocker 工具，Runbook 仅支持 manage-bde -status / -protectors -get 等只读备份"
                         .into(),
                 );
             }
@@ -832,15 +900,9 @@ fn inspect_stage(
         }
         "reg" => {
             if arg_lowers.iter().any(|a| a == "save" || a == "export")
-                && arg_lowers.iter().any(|a| {
-                    a.contains("\\sam")
-                        || a.contains("\\security")
-                        || a.contains("\\system")
-                        || a.ends_with("sam")
-                        || a.ends_with("security")
-                })
+                && arg_lowers.iter().any(|a| is_sensitive_hive_backup_key(a))
             {
-                return Err("禁止导出系统 SAM / SECURITY / SYSTEM 注册表凭据配置单元".into());
+                return Err("禁止导出系统 SAM / SECURITY / SYSTEM 凭据根配置单元".into());
             }
             if arg_lowers
                 .iter()
@@ -860,8 +922,8 @@ fn inspect_stage(
             }
             *requires_confirm = true;
         }
-        "remove-item" | "clear-content" | "set-content" | "add-content" | "out-file"
-        | "move-item" | "rename-item" | "set-item" | "clear-item" => {
+        "remove-item" | "clear-content" | "set-content" | "move-item" | "rename-item"
+        | "set-item" | "clear-item" => {
             let is_rename = stem == "rename-item";
             let targets = extract_path_arguments(args);
             if is_piped_in {
@@ -882,6 +944,16 @@ fn inspect_stage(
             }
             *requires_confirm = true;
         }
+        "out-file" | "add-content" | "tee-object" | "tee" => {
+            let targets = extract_path_arguments(args);
+            if targets.is_empty() {
+                return Err(format!("{head_val} 必须显式指定输出文件路径"));
+            }
+            for (target, q) in &targets {
+                check_backup_write_target_path(target, *q, kit_root)?;
+            }
+            *requires_confirm = true;
+        }
         "clear-recyclebin" => {
             *requires_confirm = true;
         }
@@ -895,7 +967,7 @@ fn inspect_stage(
             // Also guard copy destination (second positional or explicit -Destination) against protected dirs.
             if paths.len() >= 2 {
                 let (dst, dq) = &paths[paths.len() - 1];
-                check_destructive_target_path(dst, *dq, kit_root, false)?;
+                check_backup_write_target_path(dst, *dq, kit_root)?;
                 *requires_confirm = true;
             }
         }
@@ -1438,7 +1510,7 @@ fn inspect_and_strip_redirections<'a>(
                 return Err("重定向目标必须是明确的路径或 $null".into());
             };
             if !value.eq_ignore_ascii_case("$null") {
-                check_destructive_target_path(value, *quoted, kit_root, false)?;
+                check_backup_write_target_path(value, *quoted, kit_root)?;
                 *requires_confirm = true;
             }
             i += 2;
@@ -1619,6 +1691,24 @@ fn check_destructive_target_path(
     kit_root: Option<&Path>,
     is_rename: bool,
 ) -> Result<(), String> {
+    check_target_path_inner(raw, quoted, kit_root, is_rename, false)
+}
+
+fn check_backup_write_target_path(
+    raw: &str,
+    quoted: QuoteKind,
+    kit_root: Option<&Path>,
+) -> Result<(), String> {
+    check_target_path_inner(raw, quoted, kit_root, false, true)
+}
+
+fn check_target_path_inner(
+    raw: &str,
+    quoted: QuoteKind,
+    kit_root: Option<&Path>,
+    is_rename: bool,
+    allow_kit_artifacts: bool,
+) -> Result<(), String> {
     let trimmed = raw.trim().trim_matches(['"', '\'']);
     if trimmed.is_empty() {
         return Err("删除或修改目标路径不能为空".into());
@@ -1629,7 +1719,9 @@ fn check_destructive_target_path(
         return Err(format!("命中盘根或空路径删除红线（{trimmed}）"));
     }
 
-    if is_kit_secret_path(&norm, kit_root, quoted) || is_inside_kit_root(&norm, kit_root) {
+    let blocked_in_kit = is_inside_kit_root(&norm, kit_root)
+        && !(allow_kit_artifacts && is_inside_kit_artifacts(&norm, kit_root));
+    if is_kit_secret_path(&norm, kit_root, quoted) || blocked_in_kit {
         return Err("禁止删除或修改工具包自身目录与凭据文件".into());
     }
 
@@ -1649,7 +1741,9 @@ fn check_destructive_target_path(
 
     // Re-canonicalize after env expansion and re-check kit root!
     norm = canonicalize_windows_path(&norm)?;
-    if is_kit_secret_path(&norm, kit_root, quoted) || is_inside_kit_root(&norm, kit_root) {
+    let blocked_in_kit = is_inside_kit_root(&norm, kit_root)
+        && !(allow_kit_artifacts && is_inside_kit_artifacts(&norm, kit_root));
+    if is_kit_secret_path(&norm, kit_root, quoted) || blocked_in_kit {
         return Err("禁止删除或修改工具包自身目录与凭据文件".into());
     }
 
@@ -1990,6 +2084,41 @@ fn is_inside_kit_root(candidate: &str, kit_root: Option<&Path>) -> bool {
         .trim_end_matches(['\\', '*'])
         .to_ascii_lowercase();
     norm == root_str || norm.starts_with(&format!("{root_str}\\"))
+}
+
+fn is_inside_kit_artifacts(candidate: &str, kit_root: Option<&Path>) -> bool {
+    let Some(root) = kit_root else {
+        return false;
+    };
+    let root_str = cst_os::strip_windows_verbatim_prefix(root)
+        .to_string_lossy()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    if root_str.is_empty() {
+        return false;
+    }
+    let Ok(norm) = canonicalize_windows_path(candidate) else {
+        return false;
+    };
+    let lower = norm.trim_end_matches('\\').to_ascii_lowercase();
+    lower.starts_with(&format!("{root_str}\\artifacts\\"))
+}
+
+fn is_sensitive_hive_backup_key(raw: &str) -> bool {
+    let trimmed = raw
+        .trim()
+        .trim_matches(['"', '\''])
+        .trim_end_matches('\\')
+        .to_ascii_lowercase();
+    let stripped = trimmed
+        .strip_prefix("hklm\\")
+        .or_else(|| trimmed.strip_prefix("hkey_local_machine\\"))
+        .unwrap_or(trimmed.as_str());
+    matches!(stripped, "sam" | "security" | "system")
+        || stripped.starts_with("sam\\")
+        || stripped.starts_with("security\\")
+        || stripped.starts_with("system\\currentcontrolset\\control\\lsa")
 }
 
 /// Tokenized plan-time redline validation for copy-only `cmd` steps.
@@ -2475,6 +2604,132 @@ mod tests {
                 validate_plan_item(&item, Level::Confirm, Some(Path::new(r"D:\CST-Pilot")))
                     .is_err(),
                 "expected cmd redline blocked: {bad_cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn allows_readonly_queries_wsl_management_and_non_credential_reg_export() {
+        assert_eq!(
+            ps("schtasks /query /xml ONE", Level::Safe),
+            GuardDecision::Allow {
+                requires_confirm: false,
+                heavy_timeout: false,
+            }
+        );
+        assert_eq!(
+            ps(
+                r#"schtasks /query /xml ONE | Out-File -Encoding UTF8 "$env:USERPROFILE\Desktop\tasks-backup.xml""#,
+                Level::Safe
+            ),
+            GuardDecision::Allow {
+                requires_confirm: true,
+                heavy_timeout: false,
+            }
+        );
+        assert_eq!(
+            ps("wsl --list --verbose", Level::Safe),
+            GuardDecision::Allow {
+                requires_confirm: false,
+                heavy_timeout: false,
+            }
+        );
+        assert_eq!(
+            ps("wsl --shutdown", Level::Low),
+            GuardDecision::Allow {
+                requires_confirm: true,
+                heavy_timeout: false,
+            }
+        );
+        assert_eq!(
+            ps("wsl --manage Ubuntu --set-sparse true", Level::Low),
+            GuardDecision::Allow {
+                requires_confirm: true,
+                heavy_timeout: true,
+            }
+        );
+        assert_eq!(
+            ps("manage-bde -protectors -get C:", Level::Safe),
+            GuardDecision::Allow {
+                requires_confirm: false,
+                heavy_timeout: false,
+            }
+        );
+        assert_eq!(
+            ps(
+                r#"manage-bde -protectors -get C: | Out-File "$env:USERPROFILE\Desktop\bitlocker-C.txt""#,
+                Level::Safe
+            ),
+            GuardDecision::Allow {
+                requires_confirm: true,
+                heavy_timeout: false,
+            }
+        );
+        assert_eq!(
+            ps(
+                r#"reg.exe export "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" "$env:USERPROFILE\Desktop\PATH-system-backup.reg" /y"#,
+                Level::Safe
+            ),
+            GuardDecision::Allow {
+                requires_confirm: false,
+                heavy_timeout: false,
+            }
+        );
+        // Additive backups into <kit_root>\artifacts\... are allowed, while deleting inside kit_root stays blocked.
+        assert!(
+            validate_plan_item(
+                &RunbookItem {
+                    summary: "双份备份到桌面与 U 盘 artifacts 目录".into(),
+                    command: r#"manage-bde -protectors -get C: | Tee-Object -FilePath "$env:USERPROFILE\Desktop\bitlocker-C.txt" | Out-File -Encoding UTF8 "D:\CST-Pilot\artifacts\2026-12-09\backups\bitlocker-C.txt""#.into(),
+                    shell: Shell::Powershell,
+                    admin: true,
+                },
+                Level::Safe,
+                Some(Path::new(r"D:\CST-Pilot"))
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_plan_item(
+                &RunbookItem {
+                    summary: "复制备份到 U 盘 artifacts 目录".into(),
+                    command: r#"Copy-Item "$env:USERPROFILE\Desktop\hosts.bak" -Destination "D:\CST-Pilot\artifacts\2026-12-09\backups\hosts.bak" -Force"#.into(),
+                    shell: Shell::Powershell,
+                    admin: false,
+                },
+                Level::Safe,
+                Some(Path::new(r"D:\CST-Pilot"))
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_plan_item(
+                &RunbookItem {
+                    summary: "禁止删除 U 盘 artifacts 目录".into(),
+                    command: r#"Remove-Item "D:\CST-Pilot\artifacts\2026-12-09\backups\*" -Force"#
+                        .into(),
+                    shell: Shell::Powershell,
+                    admin: false,
+                },
+                Level::Confirm,
+                Some(Path::new(r"D:\CST-Pilot"))
+            )
+            .is_err()
+        );
+
+        for bad in [
+            "wsl -d Ubuntu -e bash -c id",
+            "wsl bash",
+            "schtasks /create /tn evil /tr calc.exe /sc onlogon",
+            "manage-bde -off C:",
+            "manage-bde -protectors -delete C:",
+            "reg save HKLM\\SYSTEM C:\\Temp\\system.hiv",
+            "reg export HKLM\\SAM C:\\Temp\\sam.reg",
+            "reg save HKLM\\SECURITY C:\\Temp\\sec.hiv",
+        ] {
+            assert!(
+                !ps(bad, Level::Confirm).is_allowed(),
+                "expected blocked: {bad}"
             );
         }
     }

@@ -46,10 +46,35 @@ pub fn run(
             .cmp(&(a["State"] == "Running"))
             .then_with(|| a["Name"].as_str().cmp(&b["Name"].as_str()))
     });
-    let mut result = json!({"regItems":snapshot.reg_items,"startupFolders":snapshot.folders,"services":services.iter().map(|r|{
-        let mut row=selected(r,&[("name","Name"),("display","DisplayName"),("state","State")]);
-        row["path"]=json!(r["PathName"].as_str().map(|s|if s.chars().count()>140{format!("{}…",s.chars().take(140).collect::<String>())}else{s.into()}));row
-    }).collect::<Vec<_>>(),"notice":"只读盘点当前运行系统的注册表 Run/RunOnce、启动文件夹与自动启动服务。disabled 为 true/false/null 三态；RunOnce 不套用 Run 禁用记录。未采集计划任务或 WMI 事件订阅。"});
+    let (scheduled_tasks, builtin_skipped) = match source.native_scheduled_tasks(control) {
+        Ok(Some(mut st)) => {
+            errors.append(&mut st.errors);
+            (st.tasks, Some(st.builtin_skipped))
+        }
+        Ok(None) => (Vec::new(), None),
+        Err(e) => {
+            errors.push(e);
+            (Vec::new(), None)
+        }
+    };
+    let mut result = json!({
+        "regItems": snapshot.reg_items,
+        "startupFolders": snapshot.folders,
+        "services": services.iter().map(|r| {
+            let mut row = selected(r, &[("name", "Name"), ("display", "DisplayName"), ("state", "State")]);
+            row["path"] = json!(r["PathName"].as_str().map(|s| if s.chars().count() > 140 {
+                format!("{}…", s.chars().take(140).collect::<String>())
+            } else {
+                s.into()
+            }));
+            row
+        }).collect::<Vec<_>>(),
+        "scheduledTasks": scheduled_tasks,
+        "notice": "只读盘点当前运行系统的注册表 Run/RunOnce、启动文件夹、自动启动服务与非 Windows 内置计划任务。disabled 为 true/false/null 三态；RunOnce 不套用 Run 禁用记录；\\Microsoft\\Windows 内置系统任务默认略过（见 windowsBuiltinTasksSkipped），WMI 事件订阅未采集。"
+    });
+    if let Some(skipped) = builtin_skipped {
+        result["windowsBuiltinTasksSkipped"] = json!(skipped);
+    }
     control.check()?;
     add_errors(&mut result, errors);
     Ok(json!({"startup":result}))
