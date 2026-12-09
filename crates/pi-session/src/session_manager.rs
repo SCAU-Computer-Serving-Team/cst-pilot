@@ -2274,6 +2274,40 @@ impl SessionManager {
         self.commit_single_entry(entry)
     }
 
+    /// Adds a custom message to an inactive branch without selecting it in the live session.
+    pub fn append_detached_custom_message(
+        &mut self,
+        parent_id: &str,
+        draft: crate::BeforeAgentStartCustomMessageDraft,
+    ) -> Result<String, SessionStoreError> {
+        let parent_index = self
+            .state
+            .file_entries
+            .iter()
+            .position(|entry| matches!(entry, FileEntry::Entry(entry) if entry.id() == parent_id))
+            .ok_or_else(|| {
+                SessionStoreError::InvalidOperation(format!("Entry {parent_id} not found"))
+            })?;
+        let entry = SessionEntry::CustomMessage(CustomMessageEntry {
+            id: self.state.next_id(),
+            parent_id: Some(parent_id.to_owned()),
+            timestamp: now_iso_timestamp(),
+            custom_type: draft.custom_type,
+            content: draft.content,
+            details: draft.details,
+            display: draft.display,
+        });
+        let id = entry.id().to_owned();
+        // Reopen selects the last entry in file order. Keep a later sibling branch at the end.
+        let mut entries = self.state.file_entries.clone();
+        entries.insert(parent_index + 1, FileEntry::Entry(entry.clone()));
+        self.store.rewrite_all(&entries, !self.state.flushed)?;
+        self.state.flushed = true;
+        self.state.by_id.insert(id.clone(), entry);
+        self.state.file_entries = entries;
+        Ok(id)
+    }
+
     pub fn append_context_edit(
         &mut self,
         target_id: &str,

@@ -816,17 +816,23 @@ impl SessionSlot {
         let event_cursor = format!("{}:{pre_seq}", self.events.epoch());
         let session = self.session();
         let state = session.state();
-        let messages: Vec<Value> = state
-            .messages
-            .iter()
-            .filter(|msg| is_browser_visible_message(msg))
-            .map(|msg| self.decorators.decorate_message_for_snapshot(msg))
-            .collect();
 
         let (branch_entries, leaf_id, context_usage) =
             session.with_context_branch(|leaf, branch, context| {
                 (branch, leaf.map(str::to_owned), context)
             });
+        let deprecated_runbooks =
+            cst_kit::runbook::collect_branch_deprecated_runbooks(&branch_entries);
+        let messages: Vec<Value> = state
+            .messages
+            .iter()
+            .filter(|msg| is_browser_visible_message(msg))
+            .map(|msg| {
+                let mut val = self.decorators.decorate_message_for_snapshot(msg);
+                crate::runbook::annotate_deprecated_runbook_message(&mut val, &deprecated_runbooks);
+                val
+            })
+            .collect();
         let usage = crate::session::usage::compute_branch_usage(&branch_entries);
         let runbook_executions = build_runbook_executions_snapshot(
             self.kit_root(),
@@ -840,10 +846,15 @@ impl SessionSlot {
                     if !is_browser_visible_message(&m.message) {
                         continue;
                     }
+                    let mut decorated = self.decorators.decorate_message_for_snapshot(&m.message);
+                    crate::runbook::annotate_deprecated_runbook_message(
+                        &mut decorated,
+                        &deprecated_runbooks,
+                    );
                     entries_json.push(json!({
                         "id": m.id,
                         "parentId": m.parent_id,
-                        "message": self.decorators.decorate_message_for_snapshot(&m.message),
+                        "message": decorated,
                     }));
                 }
                 SessionEntry::BranchSummary(bs) => {
@@ -887,6 +898,7 @@ impl SessionSlot {
             "leafId": leaf_id,
             "bitlocker": self.bitlocker.snapshot(),
             "runbookExecutions": runbook_executions,
+            "deprecatedRunbooks": deprecated_runbooks,
             "runbookExecAvailable": cst_kit::runbook::exec::runbook_exec_available(),
             "machineFingerprint": cst_kit::runbook::exec::current_machine_fingerprint(),
             "messages": messages,

@@ -1022,10 +1022,7 @@ async fn same_root_activity_gate_is_shared_isolated_across_roots_and_blocks_writ
                         shell: cst_kit::runbook::model::Shell::Cmd,
                         admin: false,
                     }],
-                    date: None,
-                    runbook_id: None,
-                    base_version: None,
-                    export_txt: true,
+                    export: true,
                 },
                 CancellationToken::new(),
             )

@@ -5,7 +5,6 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use chrono::{Local, NaiveDate, SecondsFormat, Utc};
-use pi_agent::AgentMessage;
 use pi_ai::{TextContent, UserContentBlock};
 use pi_session::{
     BeforeAgentStartCustomMessageDraft, BeforeAgentStartEventResult, CustomMessageContent,
@@ -1975,38 +1974,10 @@ pub fn collect_recorded_run_ids(entries: &[SessionEntry]) -> HashSet<String> {
 
 /// Extracts plan references from successfully paired Runbook card calls on this branch.
 pub fn collect_branch_runbook_plans(entries: &[SessionEntry]) -> BTreeSet<(String, u64)> {
-    let mut plans = BTreeSet::new();
-    let mut calls = HashSet::new();
-    for entry in entries {
-        let SessionEntry::Message(msg) = entry else {
-            continue;
-        };
-        match &msg.message {
-            AgentMessage::Assistant(assistant) => {
-                calls.clear();
-                calls.extend(
-                    assistant
-                        .tool_calls()
-                        .into_iter()
-                        .filter(|call| super::is_runbook_tool(&call.name))
-                        .map(|call| (call.id.as_str(), call.name.as_str())),
-                );
-            }
-            AgentMessage::User(_) => calls.clear(),
-            AgentMessage::ToolResult(result) => {
-                let paired =
-                    calls.remove(&(result.tool_call_id.as_str(), result.tool_name.as_str()));
-                if paired
-                    && !result.is_error
-                    && let Some(plan_ref) = super::extract_runbook_plan_ref(result)
-                {
-                    plans.insert(plan_ref);
-                }
-            }
-            _ => {}
-        }
-    }
-    plans
+    super::paired_runbook_results(entries)
+        .filter(|(call, _)| super::is_branch_runbook_reference(call))
+        .filter_map(|(_, result)| super::extract_runbook_plan_ref(result))
+        .collect()
 }
 
 /// `before_agent_start` Hook：当用户在会话树中回退、切换分支或派生会话且此前命令已在本机
@@ -2029,7 +2000,6 @@ impl RunbookLedgerHook {
         api.on_before_agent_start(Arc::new(move |_ev, ctx| {
             let kit_root = kit_root.clone();
             Box::pin(async move {
-                flush_pending_execution_ledger(&kit_root).await;
                 let branch = ctx.session_branch();
                 tokio::task::spawn_blocking(move || {
                     build_runbook_ledger_reconcile_result(&kit_root, &branch)
@@ -2111,6 +2081,7 @@ pub fn build_runbook_ledger_reconcile_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pi_agent::AgentMessage;
 
     #[test]
     fn decodes_utf16le_utf8_and_gb18030_cleanly() {

@@ -139,6 +139,14 @@ pub fn special_tool_kind(call: &ToolCallPart) -> Option<SpecialToolKind> {
         return Some(SpecialToolKind::SysOverview);
     }
     if is_runbook_tool(&call.name) {
+        if call.name == "runbook"
+            && call
+                .arguments
+                .get("action")
+                .is_some_and(|action| action != "plan")
+        {
+            return None;
+        }
         return Some(SpecialToolKind::Runbook);
     }
     if call.name == "web_search" {
@@ -336,11 +344,23 @@ pub fn is_conversation_role(role: &str) -> bool {
 pub struct ToolResults {
     by_call_id: BTreeMap<String, Value>,
     runbooks_by_entry: BTreeMap<String, BTreeMap<String, Value>>,
+    deprecated_runbooks: BTreeMap<String, Option<String>>,
 }
 
 impl ToolResults {
     pub fn by_call_id(&self) -> &BTreeMap<String, Value> {
         &self.by_call_id
+    }
+
+    pub fn deprecated_runbooks(&self) -> &BTreeMap<String, Option<String>> {
+        &self.deprecated_runbooks
+    }
+
+    pub fn for_normal(&self, entry_id: &str, call: &ToolCallPart) -> Option<&Value> {
+        if is_runbook_tool(&call.name) {
+            return self.runbooks_by_entry.get(entry_id)?.get(&call.id);
+        }
+        self.by_call_id.get(&call.id)
     }
 
     pub fn for_special(
@@ -368,10 +388,31 @@ pub fn group_turns_and_results(raw_entries: &[Value]) -> (Vec<Turn>, ToolResults
         if entry.role == "toolResult" {
             if let Some(call_id) = entry.raw["toolCallId"].as_str().filter(|s| !s.is_empty()) {
                 if let Some(key) = &assistant_key
-                    && let Some(name) = runbook_calls.get(call_id)
-                    && entry.raw["toolName"].as_str() == Some(*name)
+                    && let Some(&(name, deprecate)) = runbook_calls.get(call_id)
+                    && entry.raw["toolName"].as_str() == Some(name)
                 {
                     runbook_calls.remove(call_id);
+                    if deprecate
+                        && entry.raw.get("isError").and_then(Value::as_bool) != Some(true)
+                        && let Some(rb) = entry
+                            .raw
+                            .get("details")
+                            .and_then(|d| d.get("runbook"))
+                            .and_then(Value::as_object)
+                        && rb.get("action").and_then(Value::as_str) == Some("deprecated")
+                        && let Some(rid) = rb.get("runbookId").and_then(Value::as_str)
+                    {
+                        let reason = rb
+                            .get("deprecatedReason")
+                            .or_else(|| rb.get("reason"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        tool_results
+                            .deprecated_runbooks
+                            .insert(rid.to_owned(), reason);
+                    }
                     tool_results
                         .runbooks_by_entry
                         .entry(key.clone())
@@ -396,7 +437,10 @@ pub fn group_turns_and_results(raw_entries: &[Value]) -> (Vec<Turn>, ToolResults
                     && let Some(name) = part["name"].as_str().filter(|name| is_runbook_tool(name))
                     && let Some(call_id) = part["id"].as_str()
                 {
-                    runbook_calls.insert(call_id, name);
+                    let deprecate = name == "runbook"
+                        && part.pointer("/arguments/action").and_then(Value::as_str)
+                            == Some("deprecate");
+                    runbook_calls.insert(call_id, (name, deprecate));
                 }
             }
         }

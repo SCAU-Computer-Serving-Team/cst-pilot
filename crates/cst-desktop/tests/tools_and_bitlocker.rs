@@ -948,6 +948,8 @@ impl gpui::Render for RunbookCopyFixture {
                 export_mode: false,
                 kbd_focus_style: cst_client::KeyboardFocusStyleDto::Brackets,
                 scroll_handle: None,
+                deprecated: false,
+                deprecated_reason: None,
             },
             "monospace".into(),
             &palette,
@@ -1141,6 +1143,8 @@ impl gpui::Render for RunbookInteractiveFixture {
                 export_mode: false,
                 kbd_focus_style: cst_client::KeyboardFocusStyleDto::Brackets,
                 scroll_handle: None,
+                deprecated: false,
+                deprecated_reason: None,
             },
             "monospace".into(),
             &palette,
@@ -1394,6 +1398,8 @@ impl gpui::Render for RunbookExportModeFixture {
                 export_mode: true,
                 kbd_focus_style: cst_client::KeyboardFocusStyleDto::Brackets,
                 scroll_handle: None,
+                deprecated: false,
+                deprecated_reason: None,
             },
             "monospace".into(),
             &palette,
@@ -1429,6 +1435,130 @@ async fn runbook_export_mode_hides_interactive_controls_and_preserves_results(
         assert!(window.find("runbook-step-reason-box-rb-exp-1").visible());
     })
     .unwrap();
+}
+
+struct RunbookDeprecatedFixture {
+    running: bool,
+}
+
+impl gpui::Render for RunbookDeprecatedFixture {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        use cst_client::tool_presenter::{CommandItem, RunbookStepPolicyView, SpecialStatus};
+        use cst_desktop::tools::runbook_card::{
+            RunbookCardCallbacks, RunbookCardProps, RunbookStepUi, render_runbook_card,
+        };
+        let palette = cst_desktop::theme::DesktopPalette::light();
+        let commands = [CommandItem {
+            summary: "清理临时目录".into(),
+            shell: "powershell".into(),
+            admin: false,
+            command: "Write-Output ok".into(),
+        }];
+        let exec_ok = cst_client::RunbookExecutionDto {
+            run_id: "rb-dep-1".into(),
+            runbook_id: "rb-dep".into(),
+            version: 1,
+            step_index: 0,
+            entry_id: Some("e-dep".into()),
+            tool_call_id: Some("rb-dep".into()),
+            shell: "powershell".into(),
+            command: commands[0].command.clone(),
+            status: if self.running { "running" } else { "succeeded" }.into(),
+            exit_code: (!self.running).then_some(0),
+            duration_ms: 210,
+            started_at: "2026-12-09T10:00:00Z".into(),
+            finished_at: "2026-12-09T10:00:01Z".into(),
+            output: "ok".into(),
+            truncated: false,
+            full_output_path: None,
+            error_summary: None,
+            status_note: None,
+        };
+        let policy = RunbookStepPolicyView {
+            executable: true,
+            requires_confirm: false,
+            blocked_reason: None,
+        };
+        let step_states = [RunbookStepUi {
+            policy: Some(&policy),
+            execution: Some(&exec_ok),
+            confirming: !self.running,
+            pending: false,
+            output_expanded: false,
+            play_focus: None,
+        }];
+        render_runbook_card(
+            RunbookCardProps {
+                call_id: "rb-dep",
+                entry_id: "e-dep",
+                status: SpecialStatus::Success,
+                title: "已废弃方案测试",
+                summary: "已生成",
+                raw: "{}",
+                fields: &[],
+                commands: &commands,
+                step_states: &step_states,
+                level: "safe",
+                machine_matched: true,
+                exec_available: true,
+                delivery: None,
+                errors: &[],
+                details_expanded: false,
+                running_light_allowed: false,
+                export_mode: false,
+                kbd_focus_style: cst_client::KeyboardFocusStyleDto::Brackets,
+                scroll_handle: None,
+                deprecated: true,
+                deprecated_reason: Some("目录权限已变更，请改用新清单"),
+            },
+            "monospace".into(),
+            &palette,
+            &|_| false,
+            RunbookCardCallbacks {
+                on_toggle_details: std::rc::Rc::new(|_, _| {}),
+                on_open_runbook: std::rc::Rc::new(|_, _, _, _| {}),
+                on_export_runbook: std::rc::Rc::new(|_, _, _, _| {}),
+                on_run_step: std::rc::Rc::new(|_, _, _, _, _, _| {}),
+                on_cancel_run: std::rc::Rc::new(|_, _, _| {}),
+                on_toggle_confirm: std::rc::Rc::new(|_, _, _, _, _, _| {}),
+                on_toggle_output: std::rc::Rc::new(|_, _, _, _, _| {}),
+            },
+            |_, _, _, _| {},
+            window,
+            cx,
+        )
+    }
+}
+
+#[gpui_kit::test]
+async fn runbook_deprecated_card_removes_run_and_export_controls_while_preserving_copy_outputs_and_reason(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    for running in [false, true] {
+        let win = cx.add_window(move |_, _| RunbookDeprecatedFixture { running });
+        cx.update_window(win.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("runbook-cmd-copy-rb-dep-0").visible());
+            assert!(window.try_find("runbook-cmd-play-rb-dep-0").is_none());
+            assert!(window.try_find("runbook-cmd-confirm-rb-dep-0").is_none());
+            assert!(
+                window
+                    .try_find("runbook-cmd-cancel-confirm-rb-dep-0")
+                    .is_none()
+            );
+            assert!(window.try_find("runbook-cmd-stop-rb-dep-0").is_none());
+            assert!(window.try_find("runbook-export-file-btn-rb-dep").is_none());
+            assert!(window.find("runbook-step-output-toggle-rb-dep-0").visible());
+            assert!(window.find("runbook-deprecated-reason-rb-dep").visible());
+            assert!(window.find("runbook-detail-toggle-rb-dep").visible());
+        })
+        .unwrap();
+    }
 }
 
 struct SelectableToolCardsFixture {
@@ -1519,6 +1649,8 @@ impl gpui::Render for SelectableToolCardsFixture {
                             export_mode: false,
                             kbd_focus_style: cst_client::KeyboardFocusStyleDto::Brackets,
                             scroll_handle: None,
+                            deprecated: false,
+                            deprecated_reason: None,
                         },
                         "monospace".into(),
                         &palette,

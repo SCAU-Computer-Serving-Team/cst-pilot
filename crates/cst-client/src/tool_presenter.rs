@@ -138,6 +138,14 @@ pub fn special_tool_kind(call: &ToolCallInput) -> Option<SpecialToolKind> {
         call.name.as_str(),
         "runbook" | "command_plan" | "runbook_deliver"
     ) {
+        if call.name == "runbook"
+            && call
+                .arguments
+                .get("action")
+                .is_some_and(|action| action != "plan")
+        {
+            return None;
+        }
         return Some(SpecialToolKind::Runbook);
     }
     if call.name == "web_search" {
@@ -425,6 +433,10 @@ pub enum SpecialToolView {
         exec_available: bool,
         #[serde(default)]
         step_policies: Vec<RunbookStepPolicyView>,
+        #[serde(default)]
+        deprecated: bool,
+        #[serde(default)]
+        deprecated_reason: Option<String>,
     },
     WebSearch {
         status: SpecialStatus,
@@ -713,6 +725,15 @@ fn base_field_title(key: &str) -> Option<&'static str> {
         "offset" => "当前偏移",
         "returnedChars" | "returnedCharacters" => "返回字符",
         "findMode" => "匹配模式",
+        "deprecated" => "已废弃",
+        "deprecatedReason" => "废弃原因",
+        "includeDeprecated" => "包含已废弃",
+        "stepCount" => "命令数",
+        "executedCount" => "已执行",
+        "failedCount" => "失败数",
+        "blockedCount" => "拦截数",
+        "runbookId" => "清单 ID",
+        "action" => "操作",
         "matchCount" => "命中数",
         "returnedMatches" => "返回命中",
         "matches" => "匹配结果",
@@ -739,6 +760,13 @@ fn base_field_title(key: &str) -> Option<&'static str> {
 }
 
 fn resolve_label(tool_name: &str, scope: Option<&str>, key: &str) -> String {
+    if tool_name == "runbook" {
+        match key {
+            "level" => return "风险档".into(),
+            "reason" => return "废弃原因".into(),
+            _ => {}
+        }
+    }
     if tool_name == "get_search_content" {
         match key {
             "type" => return "结果类型".into(),
@@ -1076,12 +1104,16 @@ pub fn map_tool(call: &ToolCallInput, result: &ToolResultInput) -> ToolCardView 
         detail
             .and_then(|d| d.get("bitlocker"))
             .and_then(Value::as_object)
+    } else if call.name == "runbook" {
+        detail
+            .and_then(|d| d.get("runbook"))
+            .and_then(Value::as_object)
     } else if let (Some(sc), Some(d)) = (scope.as_deref(), detail) {
         d.get(sc).and_then(Value::as_object)
     } else {
         None
     };
-    let source = if is_diagnostic_tool(&call.name) && nested.is_some() {
+    let source = if (is_diagnostic_tool(&call.name) || call.name == "runbook") && nested.is_some() {
         nested
     } else {
         detail
@@ -1401,7 +1433,7 @@ pub fn map_tool(call: &ToolCallInput, result: &ToolResultInput) -> ToolCardView 
             push_notices(&call.name, scope_ref, d, &mut blocks);
         }
     } else {
-        if let Some(d) = detail {
+        if let Some(d) = source.or(detail) {
             append_group(&call.name, scope_ref, d, "result", None, 0, &mut blocks);
         }
         if !raw.is_empty() {
@@ -2422,6 +2454,17 @@ pub fn map_special_tool(
                         .collect()
                 })
                 .unwrap_or_default();
+            let deprecated = source
+                .and_then(|s| s.get("deprecated"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let deprecated_reason = source
+                .and_then(|s| s.get("deprecatedReason"))
+                .or_else(|| source.and_then(|s| s.get("reason")))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
 
             Some(SpecialToolView::Runbook {
                 status,
@@ -2442,6 +2485,8 @@ pub fn map_special_tool(
                 machine_matched,
                 exec_available,
                 step_policies,
+                deprecated,
+                deprecated_reason,
             })
         }
         SpecialToolKind::WebSearch => {
@@ -3154,6 +3199,53 @@ mod tests {
         assert_eq!(status, SpecialStatus::Degraded);
         assert!(delivery.is_none());
         assert!(commands.is_empty());
+    }
+
+    #[test]
+    fn runbook_uses_special_cards_only_for_plan_and_projects_deprecation() {
+        let make_call = |action: Option<&str>| ToolCallInput {
+            name: "runbook".into(),
+            id: "c1".into(),
+            arguments: match action {
+                Some(a) => json!({ "action": a }).as_object().unwrap().clone(),
+                None => Default::default(),
+            },
+            execution: None,
+        };
+        assert_eq!(
+            special_tool_kind(&make_call(None)),
+            Some(SpecialToolKind::Runbook)
+        );
+        assert_eq!(
+            special_tool_kind(&make_call(Some("plan"))),
+            Some(SpecialToolKind::Runbook)
+        );
+        assert_eq!(special_tool_kind(&make_call(Some("deprecate"))), None);
+        assert_eq!(special_tool_kind(&make_call(Some("list"))), None);
+        assert_eq!(special_tool_kind(&make_call(Some("export"))), None);
+
+        let result = ToolResultInput::from_message_json(&json!({
+            "role": "toolResult",
+            "toolName": "runbook",
+            "isError": false,
+            "details": { "runbook": {
+                "action": "planned", "runbookId": "rb-deprecated-1",
+                "deprecated": true, "deprecatedReason": "目录权限已变更，请改用新清单"
+            } }
+        }));
+        let Some(SpecialToolView::Runbook {
+            deprecated,
+            deprecated_reason,
+            ..
+        }) = map_special_tool(&make_call(None), Some(&result), false)
+        else {
+            panic!("expected Runbook card")
+        };
+        assert!(deprecated);
+        assert_eq!(
+            deprecated_reason.as_deref(),
+            Some("目录权限已变更，请改用新清单")
+        );
     }
 
     #[test]

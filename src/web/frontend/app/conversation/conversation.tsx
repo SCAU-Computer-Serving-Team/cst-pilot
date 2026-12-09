@@ -2,6 +2,7 @@ import { Button } from "@heroui/react";
 import { ArrowDown, Check, Copy, GitBranch, GitFork, RotateCcw, X } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { matchToolResults } from "../cards/match-results";
+import { collectDeprecatedRunbooks } from "../cards/special-tool-data";
 import type { PendingBitLocker } from "../data/bitlocker-state";
 import { formatAutoRetryBadge } from "../data/error-presenter";
 import type { OutgoingMessage } from "../data/message-outbox";
@@ -36,6 +37,7 @@ function AssistantTurnImpl({
 	resultsByTurn,
 	requests,
 	runbookExecutions,
+	deprecatedRunbooks,
 	onRunbookExecution,
 	locateEntryId,
 	locateToolCallId,
@@ -52,6 +54,7 @@ function AssistantTurnImpl({
 	resultsByTurn: Map<string, Map<string, Message>>;
 	requests: PendingBitLocker[];
 	runbookExecutions?: RunbookExecution[];
+	deprecatedRunbooks?: Record<string, string | undefined>;
 	onRunbookExecution?: (execution: RunbookExecution) => void;
 	locateEntryId?: string;
 	locateToolCallId?: string;
@@ -119,6 +122,7 @@ function AssistantTurnImpl({
 			resultsByTurn={resultsByTurn}
 			requests={requests}
 			runbookExecutions={runbookExecutions}
+			deprecatedRunbooks={deprecatedRunbooks}
 			onRunbookExecution={onRunbookExecution}
 			locateEntryId={locateEntryId}
 			locateToolCallId={locateToolCallId}
@@ -190,6 +194,7 @@ const AssistantTurn = memo(
 		prev.resultsByTurn === next.resultsByTurn &&
 		prev.requests === next.requests &&
 		prev.runbookExecutions === next.runbookExecutions &&
+		prev.deprecatedRunbooks === next.deprecatedRunbooks &&
 		prev.onRunbookExecution === next.onRunbookExecution &&
 		prev.locateEntryId === next.locateEntryId &&
 		prev.locateToolCallId === next.locateToolCallId &&
@@ -214,6 +219,7 @@ export function Conversation({
 	streaming,
 	requests,
 	runbookExecutions,
+	deprecatedRunbooks: snapshotDeprecatedRunbooks,
 	onRunbookExecution,
 	running,
 	autoRetry = null,
@@ -233,6 +239,7 @@ export function Conversation({
 	streaming?: Message;
 	requests: PendingBitLocker[];
 	runbookExecutions?: RunbookExecution[];
+	deprecatedRunbooks?: Record<string, string | null>;
 	onRunbookExecution?: (execution: RunbookExecution) => void;
 	running: boolean;
 	autoRetry?: AutoRetryState | null;
@@ -261,6 +268,10 @@ export function Conversation({
 	const prependAnchor = useRef<{ key: string; top: number } | null>(null);
 	const [mountedAt] = useState(() => Date.now());
 	const resultsByTurn = useMemo(() => matchToolResults(entries), [entries]);
+	const deprecatedRunbooks = useMemo(
+		() => collectDeprecatedRunbooks(entries, snapshotDeprecatedRunbooks),
+		[entries, snapshotDeprecatedRunbooks],
+	);
 	const history = useMemo(() => entries.filter(({ message }) => isConversationMessage(message)), [entries]);
 
 	// 解析搜索命中定位：若命中工具输出，先映射回对应的 assistant toolCall 所在轮次。
@@ -587,6 +598,7 @@ export function Conversation({
 									resultsByTurn={resultsByTurn}
 									requests={requests}
 									runbookExecutions={runbookExecutions}
+									deprecatedRunbooks={deprecatedRunbooks}
 									onRunbookExecution={onRunbookExecution}
 									locateEntryId={isLocatedAssistant ? activeLocate?.entryId : undefined}
 									locateToolCallId={isLocatedAssistant ? activeLocate?.toolCallId : undefined}

@@ -100,6 +100,7 @@ export const SpecialTool = memo(function SpecialTool({
 	entryId,
 	requests = [],
 	runbookExecutions,
+	deprecatedRunbooks,
 	onRunbookExecution,
 	format,
 }: {
@@ -110,6 +111,7 @@ export const SpecialTool = memo(function SpecialTool({
 	entryId?: string;
 	requests?: PendingBitLocker[];
 	runbookExecutions?: RunbookExecution[];
+	deprecatedRunbooks?: Record<string, string | undefined>;
 	onRunbookExecution?: (execution: RunbookExecution) => void;
 	format?: TranscriptFormat;
 }) {
@@ -129,10 +131,14 @@ export const SpecialTool = memo(function SpecialTool({
 		return <CodemodeGroupCard items={[{ call, result, live }]} format={format} />;
 	}
 	if (view.kind === "runbook") {
+		const effectiveView =
+			view.runbookId && deprecatedRunbooks && Object.hasOwn(deprecatedRunbooks, view.runbookId)
+				? { ...view, deprecated: true, deprecatedReason: deprecatedRunbooks[view.runbookId] }
+				: view;
 		return (
 			<RunbookCard
 				key={JSON.stringify([sessionId, entryId, call.id, format])}
-				view={view}
+				view={effectiveView}
 				call={call}
 				sessionId={sessionId}
 				entryId={entryId}

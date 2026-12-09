@@ -1,4 +1,5 @@
 import { matchToolResults } from "../cards/match-results";
+import { collectDeprecatedRunbooks } from "../cards/special-tool-data";
 import { AssistantContent } from "../conversation/assistant-content";
 import { groupTurns, isConversationMessage } from "../conversation/conversation-parts";
 import { SummaryEntry } from "../conversation/summary-entry";
@@ -8,6 +9,7 @@ import type { ExportSnapshot } from "../data/types";
 /** 导出与聊天共用轮次、过程、正文和附图；只调整文档宽度、初始折叠层级与动作。 */
 export function ExportDocument({ snapshot, preview = false }: { snapshot: ExportSnapshot; preview?: boolean }) {
 	const results = matchToolResults(snapshot.entries);
+	const deprecatedRunbooks = collectDeprecatedRunbooks(snapshot.entries, snapshot.deprecatedRunbooks);
 	const turns = groupTurns(snapshot.entries.filter(({ message }) => isConversationMessage(message)));
 	const format = snapshot.options.format;
 	return (
@@ -30,6 +32,7 @@ export function ExportDocument({ snapshot, preview = false }: { snapshot: Export
 									resultsByTurn={results}
 									requests={[]}
 									runbookExecutions={snapshot.runbookExecutions}
+									deprecatedRunbooks={deprecatedRunbooks}
 									format={format}
 								/>
 							)}

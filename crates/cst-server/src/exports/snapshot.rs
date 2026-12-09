@@ -342,6 +342,11 @@ pub fn build_export_preview_snapshot(
     let branch = slot
         .session()
         .with_session_manager(|sm| sm.get_branch(None));
+    let deprecated_runbooks = if options.include_tools {
+        cst_kit::runbook::collect_branch_deprecated_runbooks(&branch)
+    } else {
+        std::collections::BTreeMap::new()
+    };
 
     let runbook_executions = if options.include_tools {
         crate::session::runbook_exec::build_runbook_executions_snapshot(
@@ -388,7 +393,13 @@ pub fn build_export_preview_snapshot(
                     | AgentMessage::ToolResult(_) => {}
                     _ => continue,
                 }
-                let decorated = slot.decorators.decorate_message_for_snapshot(&m.message);
+                let mut decorated = slot.decorators.decorate_message_for_snapshot(&m.message);
+                if options.include_tools {
+                    crate::runbook::annotate_deprecated_runbook_message(
+                        &mut decorated,
+                        &deprecated_runbooks,
+                    );
+                }
                 raw_entries.push(json!({
                     "id": m.id,
                     "parentId": m.parent_id,
@@ -428,10 +439,21 @@ pub fn build_export_preview_snapshot(
 
     let mut snapshot =
         build_export_snapshot_from_entries(&slot.id, title, &raw_entries, options, Local::now())?;
-    if options.include_tools && !runbook_executions.is_empty() {
-        let safe_execs = browser_json_value(&json!(runbook_executions));
+    if options.include_tools && (!runbook_executions.is_empty() || !deprecated_runbooks.is_empty())
+    {
         if let Some(obj) = snapshot.as_object_mut() {
-            obj.insert("runbookExecutions".to_owned(), safe_execs);
+            if !runbook_executions.is_empty() {
+                obj.insert(
+                    "runbookExecutions".to_owned(),
+                    browser_json_value(&json!(runbook_executions)),
+                );
+            }
+            if !deprecated_runbooks.is_empty() {
+                obj.insert(
+                    "deprecatedRunbooks".to_owned(),
+                    browser_json_value(&json!(deprecated_runbooks)),
+                );
+            }
         }
         let encoded_len = serde_json::to_vec(&snapshot).map_or(0, |v| v.len());
         if encoded_len > MAX_EXPORT_SNAPSHOT_BYTES {

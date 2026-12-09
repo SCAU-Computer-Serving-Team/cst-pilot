@@ -259,7 +259,12 @@ export const ToolCard = memo(function ToolCard({
 	const details = result && "details" in result ? (result as Message & { details?: unknown }).details : undefined;
 	const state = toolState(result, view?.status, live && endedAt === undefined, startedAt !== undefined);
 	const status = stateLabels[state];
-	const scope = typeof call.arguments.scope === "string" ? call.arguments.scope : undefined;
+	const scope =
+		typeof call.arguments.scope === "string"
+			? call.arguments.scope
+			: call.name === "runbook" && typeof call.arguments.action === "string"
+				? call.arguments.action
+				: undefined;
 	const invocation = `${call.name}${scope ? `(${scope})` : ""}`;
 	const argumentSummary = Object.fromEntries(
 		Object.entries(call.arguments).filter(([key]) => key !== "items" && key !== "data"),

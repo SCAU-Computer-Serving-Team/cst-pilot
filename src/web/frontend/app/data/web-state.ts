@@ -63,6 +63,7 @@ export type SessionDetail = {
 	queue: InboxSnapshot;
 	ui: Question[];
 	runbookExecutions?: RunbookExecution[];
+	deprecatedRunbooks?: Record<string, string | null>;
 	runbookExecAvailable?: boolean;
 };
 

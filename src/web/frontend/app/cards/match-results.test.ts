@@ -40,6 +40,18 @@ test("独立工具结束事件结果立即对应当前调用，后续落盘结�
 	assert.equal(done.get("turn")?.get("reused"), persisted);
 });
 
+test("未完成的旧调用不占用新轮次复用的 ID，其他工具的结果不匹配", () => {
+	const matched = { ...result(4, "current"), toolName: "disk" };
+	const matches = matchToolResults([
+		{ id: "old", message: call(1) },
+		{ id: "current", message: call(2) },
+		{ message: { ...result(3, "unrelated"), toolName: "runbook" } },
+		{ message: matched },
+	]);
+	assert.equal(matches.get("old")?.size, 0);
+	assert.equal(matches.get("current")?.get("reused"), matched);
+});
+
 test("unmatched results do not attach to an unrelated later turn", () => {
 	const matches = matchToolResults([{ message: result(1, "orphan") }, { id: "turn", message: call(2) }]);
 	assert.equal(matches.get("turn")?.size, 0);

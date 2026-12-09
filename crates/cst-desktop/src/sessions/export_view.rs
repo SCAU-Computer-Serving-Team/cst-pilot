@@ -665,9 +665,23 @@ impl ExportView {
                                     execution: None,
                                 };
                                 let parsed = res_val.map(ToolResultInput::from_message_json);
-                                if let Some(special) =
+                                if let Some(mut special) =
                                     map_special_tool(&input, parsed.as_ref(), false)
                                 {
+                                    if let cst_client::tool_presenter::SpecialToolView::Runbook {
+                                        runbook_id,
+                                        deprecated,
+                                        deprecated_reason,
+                                        ..
+                                    } = &mut special
+                                        && let Some(reason_opt) =
+                                            runbook_id.as_deref().and_then(|rid| {
+                                                tool_results.deprecated_runbooks().get(rid)
+                                            })
+                                    {
+                                        *deprecated = true;
+                                        *deprecated_reason = reason_opt.clone();
+                                    }
                                     let entry_id = part.entry_key.as_str();
                                     let runbook_steps: Vec<
                                         crate::tools::runbook_card::RunbookStepUi<'_>,
@@ -750,7 +764,7 @@ impl ExportView {
                             }
                             ConversationPart::Tools(calls) => {
                                 for tc in calls {
-                                    let res_val = tool_results.by_call_id().get(&tc.id);
+                                    let res_val = tool_results.for_normal(&part.entry_key, &tc);
                                     let input = ToolCallInput {
                                         id: tc.id.clone(),
                                         name: tc.name.clone(),

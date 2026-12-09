@@ -82,43 +82,90 @@ async fn real_sdk_session_plans_and_exports_two_revisions_using_complete_tool_re
     let calls = count.clone();
     let response = FauxResponseStep::Dynamic(Arc::new(move |context, _, _| {
         let index = calls.fetch_add(1, Ordering::SeqCst);
-        let previous = context.messages().iter().rev().find_map(|message| {
-            let Message::ToolResult(result) = message else {
-                return None;
-            };
-            assert!(!result.is_error);
-            result.content.iter().find_map(|block| {
-                let UserContentBlock::Text(text) = block else {
+        let runbooks: Vec<Value> = context
+            .messages()
+            .iter()
+            .filter_map(|message| {
+                let Message::ToolResult(result) = message else {
                     return None;
                 };
-                serde_json::from_str::<Value>(&text.text)
-                    .ok()
-                    .map(|v| v["runbook"].clone())
+                assert!(!result.is_error, "unexpected tool error: {result:?}");
+                result.content.iter().find_map(|block| {
+                    let UserContentBlock::Text(text) = block else {
+                        return None;
+                    };
+                    serde_json::from_str::<Value>(&text.text)
+                        .ok()
+                        .map(|v| v["runbook"].clone())
+                })
             })
-        });
-        if index % 3 == 2 {
-            let previous = previous.unwrap();
-            assert!(previous["commands"][0]["command"].is_string());
-            collected.lock().unwrap().push(previous);
-            return faux_text_message("请打开文本，逐条复制执行。");
-        }
-        let (name, params) = if index.is_multiple_of(3) {
-            let mut params = json!({"title":"测试命令","level":"safe","date":"2026-11-08","items":[{
-                "summary":"输出测试文字，无系统改动。","command":if index==0{"echo first"}else{"echo second"},"shell":"cmd"
-            }]});
-            if let Some(previous) = previous {
-                params["runbookId"] = previous["runbookId"].clone();
-                params["baseVersion"] = previous["version"].clone();
-            }
-            ("runbook", params)
-        } else {
-            let previous = previous.unwrap();
-            assert_eq!(previous["action"], "planned");
-            assert_eq!(previous["commands"][0]["admin"], false);
-            (
+            .collect();
+        let latest = runbooks.last().cloned();
+        let first_plan_id = runbooks
+            .iter()
+            .find(|r| r["action"] == "planned" || r["action"] == "exported")
+            .and_then(|r| r["runbookId"].as_str())
+            .map(str::to_owned);
+
+        let (name, params) = match index {
+            0 => (
                 "runbook",
-                json!({"action":"export","runbookId":previous["runbookId"],"version":previous["version"]}),
-            )
+                json!({
+                    "title": "测试命令第一批",
+                    "level": "safe",
+                    "items": [{"summary": "输出测试文字，无系统改动。", "command": "echo first", "shell": "cmd"}]
+                }),
+            ),
+            1 => {
+                let prev = latest.unwrap();
+                assert_eq!(prev["action"], "planned");
+                assert_eq!(prev["commands"][0]["admin"], false);
+                (
+                    "runbook",
+                    json!({"action": "export", "runbookId": prev["runbookId"]}),
+                )
+            }
+            2 => {
+                let prev = latest.unwrap();
+                assert_eq!(prev["action"], "exported");
+                collected.lock().unwrap().push(prev);
+                return faux_text_message("第一批清单已导出，请打开文本核对。");
+            }
+            3 => (
+                "runbook",
+                json!({
+                    "action": "deprecate",
+                    "runbookId": first_plan_id.unwrap(),
+                    "reason": "目录权限已变更，请改用新清单"
+                }),
+            ),
+            4 => {
+                let prev = latest.unwrap();
+                assert_eq!(prev["action"], "deprecated");
+                assert_eq!(prev["reason"], "目录权限已变更，请改用新清单");
+                (
+                    "runbook",
+                    json!({
+                        "title": "测试命令第二批",
+                        "level": "safe",
+                        "export": true,
+                        "items": [{"summary": "输出第二批测试文字。", "command": "echo second", "shell": "cmd"}]
+                    }),
+                )
+            }
+            5 => {
+                let prev = latest.unwrap();
+                assert_eq!(prev["action"], "exported");
+                collected.lock().unwrap().push(prev);
+                ("runbook", json!({ "action": "list" }))
+            }
+            _ => {
+                let prev = latest.unwrap();
+                assert_eq!(prev["action"], "listed");
+                assert_eq!(prev["count"], 1);
+                assert_eq!(prev["items"][0]["title"], "测试命令第二批");
+                return faux_text_message("已废弃第一批并生成第二批清单。");
+            }
         };
         faux_assistant_message(
             vec![faux_tool_call(
@@ -129,7 +176,7 @@ async fn real_sdk_session_plans_and_exports_two_revisions_using_complete_tool_re
             Some(StopReason::ToolUse),
         )
     }));
-    faux.set_responses(vec![response; 6]);
+    faux.set_responses(vec![response; 7]);
     created
         .session
         .prompt("准备并交付第一批命令，已核对。", None)
@@ -137,15 +184,14 @@ async fn real_sdk_session_plans_and_exports_two_revisions_using_complete_tool_re
         .unwrap();
     created
         .session
-        .prompt("修订第二版并交付，已核对。", None)
+        .prompt("废弃旧清单并另起第二批命令。", None)
         .await
         .unwrap();
-    assert_eq!(count.load(Ordering::SeqCst), 6);
+    assert_eq!(count.load(Ordering::SeqCst), 7);
     let results = exported.lock().unwrap().clone();
     assert_eq!(results.len(), 2);
-    assert_eq!(results[0]["runbookId"], results[1]["runbookId"]);
-    assert_eq!(results[0]["version"], 1);
-    assert_eq!(results[1]["version"], 2);
+    assert_ne!(results[0]["runbookId"], results[1]["runbookId"]);
+    assert!(!fixture.0.join("data/plans").exists());
     for (plan, expected) in results.iter().zip(["echo first", "echo second"]) {
         let file = PathBuf::from(plan["file"].as_str().unwrap());
         assert!(file.starts_with(&fixture.0));

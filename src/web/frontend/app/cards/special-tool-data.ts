@@ -98,6 +98,8 @@ export type SpecialToolView =
 			planned: boolean;
 			machineMatched: boolean;
 			execAvailable: boolean;
+			deprecated?: boolean;
+			deprecatedReason?: string;
 			delivery?: {
 				name: string;
 				file: string;
@@ -172,6 +174,35 @@ export const conversionLabel = (v: number | null) =>
 				>
 			)[v] ?? `未知状态 (${v})`);
 export const lockLabel = (v: number | null) => (v === 0 ? "已解锁" : v === 1 ? "已锁定" : "锁定状态未确认");
+
+/** 扫描当前会话分支条目与快照标记，汇总所有已废弃的 runbookId → 原因。 */
+export function collectDeprecatedRunbooks(
+	entries: readonly { message?: Message }[],
+	snapshotMap?: Record<string, string | null>,
+): Record<string, string | undefined> {
+	const deprecated = new Map<string, string | undefined>();
+	for (const [id, reason] of Object.entries(snapshotMap ?? {})) {
+		deprecated.set(id, reason?.trim() || undefined);
+	}
+	const pending = new Set<string>();
+	for (const { message } of entries) {
+		if (message?.role === "assistant" || message?.role === "user") pending.clear();
+		if (message?.role === "assistant" && Array.isArray(message.content)) {
+			for (const part of message.content) {
+				if (part.type === "toolCall" && part.name === "runbook" && part.arguments.action === "deprecate") {
+					pending.add(part.id);
+				}
+			}
+		}
+		if (message?.role !== "toolResult" || message.toolName !== "runbook" || !message.toolCallId) continue;
+		if (!pending.delete(message.toolCallId) || message.isError) continue;
+		const rb = record(record(message.details)?.runbook);
+		if (rb?.action !== "deprecated") continue;
+		const id = string(rb.runbookId).trim();
+		if (id) deprecated.set(id, string(rb.reason).trim() || undefined);
+	}
+	return Object.fromEntries(deprecated);
+}
 
 export function mapSpecialTool(call: SpecialToolCall, result?: Message, live = false): SpecialToolView | undefined {
 	const kind = specialToolKind(call);
@@ -319,6 +350,8 @@ export function mapSpecialTool(call: SpecialToolCall, result?: Message, live = f
 			planned: source?.action === "planned",
 			machineMatched: source?.machineMatched === true,
 			execAvailable: source?.execAvailable === true,
+			deprecated: source?.deprecated === true || undefined,
+			deprecatedReason: string(source?.deprecatedReason).trim() || string(source?.reason).trim() || undefined,
 			summary: !result
 				? base.summary
 				: status === "error"

@@ -19,6 +19,7 @@ export function AssistantContent({
 	resultsByTurn,
 	requests,
 	runbookExecutions,
+	deprecatedRunbooks,
 	onRunbookExecution,
 	firstProcessLabel = "已完成",
 	autoRetry = null,
@@ -34,6 +35,7 @@ export function AssistantContent({
 	resultsByTurn: Map<string, Map<string, Message>>;
 	requests: PendingBitLocker[];
 	runbookExecutions?: RunbookExecution[];
+	deprecatedRunbooks?: Record<string, string | undefined>;
 	onRunbookExecution?: (execution: RunbookExecution) => void;
 	firstProcessLabel?: string;
 	autoRetry?: AutoRetryState | null;
@@ -79,6 +81,7 @@ export function AssistantContent({
 										entryId={entry.id}
 										requests={requests}
 										runbookExecutions={runbookExecutions}
+										deprecatedRunbooks={deprecatedRunbooks}
 										onRunbookExecution={onRunbookExecution}
 										result={resultsByTurn
 											.get(entry.id ?? `stamp:${entry.message.timestamp}`)

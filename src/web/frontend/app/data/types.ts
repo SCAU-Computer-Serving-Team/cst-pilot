@@ -76,6 +76,7 @@ export type ExportSnapshot = {
 	options: ExportOptions & { date: string };
 	entries: ConversationEntry[];
 	runbookExecutions?: RunbookExecution[];
+	deprecatedRunbooks?: Record<string, string | null>;
 };
 
 export type ExportDocumentSource = { body: string; styles: { css: string; base: string }[] };

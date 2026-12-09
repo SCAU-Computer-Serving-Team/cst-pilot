@@ -33,6 +33,7 @@ pub fn localized_normal_tool_title(tool_name: &str) -> &'static str {
         "startup" => "开机自启审查",
         "sys" => "硬件与进程采样",
         "bitlocker" => "BitLocker 卷状态",
+        "runbook" => "命令清单管理",
         "read" => "读取文件内容",
         "fffind" => "按名查找文件",
         "ffgrep" => "内容全文检索",
@@ -64,6 +65,17 @@ fn format_call_arg_value(val: &Value) -> String {
         Value::Array(arr) => format!("[…{}]", arr.len()),
         Value::Object(_) => "{…}".to_owned(),
     }
+}
+
+fn call_scope<'a>(tool_name: &str, call_args: Option<&'a Value>) -> Option<&'a str> {
+    let args = call_args?;
+    args.get(if tool_name == "runbook" {
+        "action"
+    } else {
+        "scope"
+    })?
+    .as_str()
+    .filter(|s| !s.is_empty())
 }
 
 fn format_call_capsule(tool_name: &str, call_args: Option<&Value>) -> String {
@@ -217,10 +229,7 @@ pub fn render_normal_tool_card_with_args<V: 'static>(
         (IconName::CircleCheck, palette.status_success, "已完成")
     };
 
-    let scope_opt = call_args
-        .and_then(|v| v.get("scope"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
+    let scope_opt = call_scope(tool_name, call_args);
     let summary_text = match scope_opt {
         Some(sc) => format!("{tool_name}({sc}) · {status_word}"),
         None => format!(
@@ -981,10 +990,7 @@ pub fn render_normal_tool_row_inert(
         (IconName::CircleCheck, palette.status_success, "已完成")
     };
 
-    let scope_opt = call_args
-        .and_then(|v| v.get("scope"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
+    let scope_opt = call_scope(tool_name, call_args);
     let summary_text = match scope_opt {
         Some(sc) => format!("{tool_name}({sc}) · {status_word}"),
         None => format!(

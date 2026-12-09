@@ -509,10 +509,7 @@ async fn runbook_open_validates_delivered_artifact_and_launches_opener() {
                     shell: cst_kit::runbook::model::Shell::Cmd,
                     admin: false,
                 }],
-                date: Some("2026-11-26".into()),
-                runbook_id: None,
-                base_version: None,
-                export_txt: false,
+                export: false,
             },
             CancellationToken::new(),
         )
@@ -575,6 +572,109 @@ async fn runbook_open_validates_delivered_artifact_and_launches_opener() {
     assert!(exported_file.ends_with("-v1.txt"));
     assert!(std::path::Path::new(exported_file).is_file());
     assert_eq!(fixture.opened_runbooks.lock().unwrap().len(), 2);
+
+    let (origin, sibling) = slot
+        .session()
+        .with_session_manager_mut(|sm| {
+            let shared = sm.get_leaf_id().unwrap().to_owned();
+            let origin = sm.append_custom_entry("test-origin", None)?;
+            sm.branch(&shared)?;
+            let sibling = sm.append_custom_entry("test-sibling", None)?;
+            Ok((origin, sibling))
+        })
+        .unwrap();
+    let receipt = cst_kit::runbook::exec::build_blocked_details(
+        "receipt-on-origin".into(),
+        runbook_id.clone(),
+        1,
+        0,
+        Some(export_entry_id.clone()),
+        Some("tc-rb-export".into()),
+        "powershell".into(),
+        "Write-Output ok".into(),
+        "测试记录".into(),
+    );
+    cst_server::session::runbook_exec::finish_and_record_execution(
+        &slot,
+        server.state.host.collection_hub(),
+        &origin,
+        &receipt,
+    )
+    .await;
+    slot.session().with_session_manager_mut(|sm| {
+        assert_eq!(sm.get_leaf_id(), Some(sibling.as_str()));
+        let kind = cst_kit::runbook::exec::RUNBOOK_EXEC_CUSTOM_TYPE;
+        let is_receipt = |entry: &pi_session::SessionEntry| {
+            matches!(entry, pi_session::SessionEntry::CustomMessage(record) if record.custom_type == kind)
+        };
+        assert!(!sm.get_branch(None).iter().any(is_receipt));
+        let children = sm.get_children(&origin);
+        let receipt_entry = children.iter().find(|entry| is_receipt(entry)).unwrap();
+        let fork = sm.fork_branch_to_new_manager(receipt_entry.id())?;
+        assert!(fork.get_branch(None).iter().any(is_receipt));
+        sm.branch(receipt_entry.id())?;
+        sm.append_message(AgentMessage::Assistant(faux_assistant_message(
+            vec![faux_tool_call("runbook", json!({"action":"deprecate", "runbookId":runbook_id}).as_object().unwrap().clone(), Some("deprecate-export".into()))],
+            Some(StopReason::ToolUse),
+        )))?;
+        sm.append_message(AgentMessage::ToolResult(ToolResultMessage {
+            tool_call_id: "deprecate-export".into(), tool_name: "runbook".into(), content: vec![],
+            details: Some(json!({ "runbook": { "action": "deprecated", "runbookId": runbook_id } })),
+            is_error: false, timestamp: now_ms(), usage: None, nested_calls: None, duration_ms: None,
+        }))?;
+        Ok(())
+    }).unwrap();
+    for (action, body) in [
+        (
+            "run",
+            json!({ "entryId": export_entry_id, "toolCallId": "tc-rb-export", "stepIndex": 0 }),
+        ),
+        (
+            "export",
+            json!({ "entryId": export_entry_id, "toolCallId": "tc-rb-export", "open": false }),
+        ),
+        (
+            "open",
+            json!({ "entryId": export_entry_id, "toolCallId": "tc-rb-export" }),
+        ),
+    ] {
+        let res = client
+            .post(format!(
+                "{}/api/sessions/{session_id}/runbook/{action}",
+                server.base_url()
+            ))
+            .header("Host", &host_header)
+            .header("Origin", &origin_header)
+            .header("X-CST-Web-Request", "1")
+            .header("Idempotency-Key", format!("deprecated-{action}"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 409, "{action}");
+        assert_eq!(
+            res.json::<Value>().await.unwrap()["error"]["code"],
+            "runbook_deprecated"
+        );
+    }
+    slot.session()
+        .with_session_manager_mut(|sm| sm.branch(&sibling))
+        .unwrap();
+    let reopened = client
+        .post(format!(
+            "{}/api/sessions/{session_id}/runbook/open",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "reopen-sibling")
+        .json(&json!({"entryId": export_entry_id, "toolCallId": "tc-rb-export"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reopened.status(), 200);
+    assert!(!fixture.root.join("data/plans").exists());
 
     // Verify `GET/PATCH /api/settings/web-search` returns v2 defaults and masks secrets on patch.
     let ws_get: Value = client
@@ -2575,10 +2675,7 @@ async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
                         admin: false,
                     },
                 ],
-                date: Some("2026-12-08".into()),
-                runbook_id: None,
-                base_version: None,
-                export_txt: false,
+                export: false,
             },
             tokio_util::sync::CancellationToken::new(),
         )
@@ -2898,10 +2995,10 @@ async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
         }
     }
 
-    // Tree-model idempotency: rewinding `/tree` back to the toolResult before the hidden
-    // `cst-runbook-exec` leaves without sending a chat message must still preserve machine
-    // execution state via the plan ledger and reconcile it before the next LLM turn; clicking
-    // a hidden `cst-runbook-exec` entry in `/tree` must never leak Spotlighting text to editor.
+    // Verify no `data/plans/` artifacts are created by default runbook plans/runs.
+    assert!(!fixture.root.join("data/plans").exists());
+
+    // Branch rewind clears hidden `cst-runbook-exec` entries on the rewound branch.
     let (tr_entry_id, first_exec_entry_id) = slot.session().with_session_manager(|sm| {
         let branch = sm.get_branch(None);
         let tr_id = branch
@@ -2955,7 +3052,52 @@ async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
             .count(),
         0
     );
-    let snap_after_rewind: Value = client
+
+    // Deprecating a runbook on the active branch annotates snapshot cards and blocks `POST /runbook/run` with 409 `runbook_deprecated`.
+    let rb_id = planned["runbook"]["runbookId"].as_str().unwrap().to_owned();
+    let dep_res = store
+        .execute_in_branch(
+            serde_json::from_value(json!({
+                "action": "deprecate",
+                "runbookId": rb_id,
+                "reason": "目录权限已变更，请改用新清单"
+            }))
+            .unwrap(),
+            &rewound_branch,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    slot.session()
+        .with_session_manager_mut(|sm| {
+            let msg = faux_assistant_message(
+                vec![faux_tool_call(
+                    "runbook",
+                    json!({ "action": "deprecate", "runbookId": rb_id })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    Some("tc-rb-dep".to_owned()),
+                )],
+                Some(StopReason::ToolUse),
+            );
+            sm.append_message(AgentMessage::Assistant(msg))?;
+            sm.append_message(AgentMessage::ToolResult(ToolResultMessage {
+                tool_call_id: "tc-rb-dep".to_owned(),
+                tool_name: "runbook".to_owned(),
+                content: vec![UserContentBlock::Text(TextContent::new("{}"))],
+                details: Some(dep_res),
+                is_error: false,
+                timestamp: now_ms(),
+                usage: None,
+                nested_calls: None,
+                duration_ms: Some(2),
+            }))?;
+            Ok(())
+        })
+        .unwrap();
+
+    let snap_dep: Value = client
         .get(format!("{}/api/sessions/{session_id}", server.base_url()))
         .header("Host", &host_header)
         .send()
@@ -2964,96 +3106,40 @@ async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
         .json()
         .await
         .unwrap();
-    let rewound_execs = snap_after_rewind["runbookExecutions"].as_array().unwrap();
-    assert!(
-        rewound_execs
-            .iter()
-            .any(|e| e["runId"] == fast_run_id && e["status"] == "succeeded"),
-        "ledger must keep succeeded execution visible after branch rewind"
+    assert_eq!(
+        snap_dep["deprecatedRunbooks"][&rb_id],
+        "目录权限已变更，请改用新清单"
     );
-    let reconcile = cst_kit::runbook::exec::build_runbook_ledger_reconcile_result(
-        slot.kit_root(),
-        &rewound_branch,
-    )
-    .expect("before_agent_start hook must reconcile unrecorded ledger runs on rewound branch");
-    let rec_details = reconcile
-        .message
-        .as_ref()
-        .and_then(|m| m.details.as_ref())
-        .expect("reconciled details");
-    let rec_ids: Vec<&str> = rec_details["reconciledRunIds"]
+    let dep_card = snap_dep["entries"]
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    assert!(rec_ids.contains(&fast_run_id.as_str()));
-    assert!(rec_ids.contains(&long_run_id.as_str()));
+        .find_map(|e| {
+            let m = &e["message"];
+            (m["role"] == "toolResult" && m["toolCallId"] == "tc-rb-exec")
+                .then(|| &m["details"]["runbook"])
+        })
+        .expect("annotated runbook card in snapshot");
+    assert_eq!(dep_card["deprecated"], true);
+    assert_eq!(dep_card["deprecatedReason"], "目录权限已变更，请改用新清单");
 
-    let rb_id = planned["runbook"]["runbookId"].as_str().unwrap();
-    let plan_file = fixture.root.join(format!("data/plans/{rb_id}/v1.json"));
-    let mut plan_doc: Value = serde_json::from_slice(&fs::read(&plan_file).unwrap()).unwrap();
-    plan_doc["commands"][0]["command"] = json!("Write-Output different");
-    fs::write(&plan_file, serde_json::to_vec(&plan_doc).unwrap()).unwrap();
-    let changed = client.post(&run_path)
+    let rejected_dep = client
+        .post(&run_path)
         .header("Host", &host_header)
         .header("Origin", &origin_header)
         .header("X-CST-Web-Request", "1")
-        .header("Idempotency-Key", "rb-run-plan-changed")
-        .json(&json!({ "entryId": entry_id, "toolCallId": "tc-rb-exec", "stepIndex": 0, "confirmed": true }))
-        .send().await.unwrap();
-    assert_eq!(changed.status().as_u16(), 409);
-    assert_eq!(
-        changed.json::<Value>().await.unwrap()["error"]["code"],
-        "runbook_plan_changed"
-    );
-    assert!(!slot.runbook_execs.has_active());
-
-    // Second-stage runtime `blocked` state
-    plan_doc["commands"][0]["command"] =
-        json!(r#"Remove-Item -Path "C:\Windows\WinSxS\*" -Recurse -Force"#);
-    fs::write(&plan_file, serde_json::to_vec(&plan_doc).unwrap()).unwrap();
-
-    let ledger_lock =
-        cst_os::locks::RunbookDirectoryLock::acquire(&fixture.root.join("data/plans")).unwrap();
-    let blocked_res: Value = client
-        .post(format!("{}/api/sessions/{session_id}/runbook/run", server.base_url()))
-        .header("Host", &host_header)
-        .header("Origin", &origin_header)
-        .header("X-CST-Web-Request", "1")
-        .header("Idempotency-Key", "rb-run-blocked")
+        .header("Idempotency-Key", "rb-run-deprecated")
         .json(&json!({ "entryId": entry_id, "toolCallId": "tc-rb-exec", "stepIndex": 0, "confirmed": true }))
         .send()
         .await
-        .unwrap()
-        .json()
-        .await
         .unwrap();
-    assert_eq!(blocked_res["status"], "blocked");
-    assert!(blocked_res["execution"]["exitCode"].is_null());
-    assert!(
-        blocked_res["execution"]["errorSummary"]
-            .as_str()
-            .unwrap()
-            .contains("WinSxS")
-    );
+    assert_eq!(rejected_dep.status().as_u16(), 409);
     assert_eq!(
-        blocked_res["execution"]["statusNote"],
-        "本机执行记录暂未写入磁盘，重启后可能无法自动同步"
+        rejected_dep.json::<Value>().await.unwrap()["error"]["code"],
+        "runbook_deprecated"
     );
-    let blocked_id = blocked_res["runId"].as_str().unwrap();
-    let (_, pending) =
-        cst_kit::runbook::exec::load_execution_ledger_with_pending_ids(&fixture.root, rb_id, 1);
-    assert!(pending.contains(blocked_id));
-    drop(ledger_lock);
+    assert!(!slot.runbook_execs.has_active());
+    assert!(!fixture.root.join("data/plans").exists());
 
     server.shutdown().await;
-    let (records, pending) =
-        cst_kit::runbook::exec::load_execution_ledger_with_pending_ids(&fixture.root, rb_id, 1);
-    assert!(pending.is_empty());
-    assert!(
-        records
-            .iter()
-            .any(|r| r.run_id == blocked_id && r.status == "blocked" && r.status_note.is_none())
-    );
 }

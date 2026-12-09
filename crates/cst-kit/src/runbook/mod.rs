@@ -6,7 +6,10 @@ pub(crate) mod storage;
 
 use crate::diagnostics::result::diagnostic_result;
 use model::RunbookToolInput;
-use pi_session::ToolDefinition;
+use pi_agent::AgentMessage;
+use pi_ai::{ToolCall, ToolResultMessage};
+use pi_session::{SessionEntry, ToolDefinition};
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 use storage::{Storage, cancelled};
@@ -32,12 +35,10 @@ impl RunbookStore {
         })
     }
 
-    async fn locked_plans<T, F>(&self, cancel: CancellationToken, task: F) -> Result<T, String>
+    async fn locked_exports<T, F>(&self, cancel: CancellationToken, task: F) -> Result<T, String>
     where
         T: Send + 'static,
-        F: FnOnce(&Storage, &Path, &Storage, &CancellationToken) -> Result<T, String>
-            + Send
-            + 'static,
+        F: FnOnce(&Storage, &Path, &CancellationToken) -> Result<T, String> + Send + 'static,
     {
         let activity = self.root_state.gate.enter()?;
         let writers = self.root_state.runbook_writes.clone();
@@ -45,7 +46,7 @@ impl RunbookStore {
         let _cancel_on_drop = child.clone().drop_guard();
         let permit = tokio::select! {
             biased;
-            _ = cancel.cancelled() => return Err("命令交付已取消。".into()),
+            _ = cancel.cancelled() => return Err("命令导出已取消。".into()),
             permit = writers.lock_owned() => permit,
         };
         let layout = self.layout.clone();
@@ -54,16 +55,11 @@ impl RunbookStore {
             let _permit = permit;
             let _activity = activity;
             cancelled(&child)?;
-            let (plan_storage, data_rel) = crate::kit::open_data_storage(&layout, true)?;
-            let plans_rel = data_rel.join("plans");
-            let _lease = plan_storage.pin_directory(&plans_rel, true)?;
-            let dir = plan_storage.directory(&plans_rel, false)?;
-            let _lock = DirectoryLock::acquire(&dir)?;
-            cancelled(&child)?;
-            task(&plan_storage, &plans_rel, &root_storage, &child)
+            let legacy_plans_dir = layout.plans_dir();
+            task(&root_storage, &legacy_plans_dir, &child)
         })
         .await
-        .map_err(|_| "命令交付工作线程异常退出。".to_string())?
+        .map_err(|_| "命令导出工作线程异常退出。".to_string())?
     }
 }
 
@@ -75,7 +71,7 @@ pub fn is_runbook_delivery_tool(name: &str) -> bool {
     matches!(name, "runbook" | "runbook_deliver")
 }
 
-fn extract_runbook_object(message: &pi_ai::ToolResultMessage) -> Option<serde_json::Value> {
+pub fn extract_runbook_object(message: &pi_ai::ToolResultMessage) -> Option<serde_json::Value> {
     if message.is_error {
         return None;
     }
@@ -105,9 +101,119 @@ pub fn extract_delivered_runbook_file(message: &pi_ai::ToolResultMessage) -> Opt
 /// Extracts `(runbookId, version)` from a saved `runbook` or legacy `command_plan` tool result.
 pub fn extract_runbook_plan_ref(message: &pi_ai::ToolResultMessage) -> Option<(String, u64)> {
     let rb = extract_runbook_object(message)?;
+    if matches!(
+        rb.get("action").and_then(serde_json::Value::as_str),
+        Some("deprecated" | "listed")
+    ) {
+        return None;
+    }
     let id = rb.get("runbookId")?.as_str()?.to_owned();
-    let version = rb.get("version")?.as_u64()?;
+    let version = rb.get("version")?.as_u64().filter(|version| *version > 0)?;
     Some((id, version))
+}
+
+/// Extracts `(runbookId, reason)` when a paired `runbook(action="deprecate")` result succeeded.
+pub fn extract_runbook_deprecated_action(
+    message: &pi_ai::ToolResultMessage,
+) -> Option<(String, Option<String>)> {
+    let rb = extract_runbook_object(message)?;
+    if rb.get("action").and_then(serde_json::Value::as_str) != Some("deprecated") {
+        return None;
+    }
+    let id = rb.get("runbookId")?.as_str()?.to_owned();
+    let reason = rb
+        .get("reason")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Some((id, reason))
+}
+
+/// Parses an embedded `Plan` snapshot directly from a `runbook` tool result's `details.runbook`.
+pub fn extract_runbook_plan_snapshot(message: &pi_ai::ToolResultMessage) -> Option<model::Plan> {
+    let rb = extract_runbook_object(message)?;
+    if matches!(
+        rb.get("action").and_then(serde_json::Value::as_str),
+        Some("deprecated" | "listed")
+    ) {
+        return None;
+    }
+    let mut plan: model::Plan = serde_json::from_value(rb).ok()?;
+    if plan.level_label.is_empty() {
+        plan.level_label = plan.level.label().into();
+    }
+    if plan.version == 0 || plan.commands.is_empty() {
+        return None;
+    }
+    Some(plan)
+}
+
+/// Only plan invocations and legacy tool names represent standalone cards.
+pub fn is_runbook_plan_call(call: &ToolCall) -> bool {
+    is_runbook_tool(&call.name)
+        && (call.name != "runbook"
+            || call
+                .arguments
+                .get("action")
+                .is_none_or(|action| action == "plan"))
+}
+
+pub(crate) fn is_branch_runbook_reference(call: &ToolCall) -> bool {
+    is_runbook_plan_call(call)
+        || (call.name == "runbook"
+            && call
+                .arguments
+                .get("action")
+                .is_some_and(|action| action == "export")
+            && call
+                .arguments
+                .get("version")
+                .is_some_and(serde_json::Value::is_u64))
+}
+
+pub(crate) fn paired_runbook_results(
+    entries: &[SessionEntry],
+) -> impl Iterator<Item = (&ToolCall, &ToolResultMessage)> {
+    let mut calls = HashMap::new();
+    entries.iter().filter_map(move |entry| {
+        let SessionEntry::Message(msg) = entry else {
+            return None;
+        };
+        match &msg.message {
+            AgentMessage::Assistant(assistant) => {
+                calls.clear();
+                calls.extend(assistant.tool_calls().into_iter().filter_map(|call| {
+                    is_runbook_tool(&call.name)
+                        .then_some(((call.id.as_str(), call.name.as_str()), call))
+                }));
+            }
+            AgentMessage::User(_) => calls.clear(),
+            AgentMessage::ToolResult(result) => {
+                return calls
+                    .remove(&(result.tool_call_id.as_str(), result.tool_name.as_str()))
+                    .map(|call| (call, result));
+            }
+            _ => {}
+        }
+        None
+    })
+}
+
+/// Scans a session branch in chronological order and collects deprecated `runbookId -> reason`.
+pub fn collect_branch_deprecated_runbooks(
+    entries: &[SessionEntry],
+) -> BTreeMap<String, Option<String>> {
+    paired_runbook_results(entries)
+        .filter(|(call, _)| {
+            call.name == "runbook"
+                && call
+                    .arguments
+                    .get("action")
+                    .is_some_and(|a| a == "deprecate")
+        })
+        .filter_map(|(_, result)| extract_runbook_deprecated_action(result))
+        .collect()
 }
 
 pub fn definitions(root: &Path) -> Result<Vec<ToolDefinition>, String> {
@@ -115,19 +221,31 @@ pub fn definitions(root: &Path) -> Result<Vec<ToolDefinition>, String> {
     let mut runbook = ToolDefinition::from_typed(
         "runbook",
         "Runbook",
-        "唯一命令清单工具，管理修复命令方案并按需导出 UTF-8 BOM + CRLF 纯文本清单。action=\"plan\"（默认）保存版本化方案至 data/plans（修订传 runbookId+baseVersion，传 exportTxt=true 可同步导出）；action=\"export\" 按 runbookId 与 version 导出至 artifacts/<日期>/runbook/<序号>-<风险档>-<标题>-v<版本>.txt。命令须严格兼容 Windows PowerShell 5.1（禁 &&/||/??/三元等 7+ 语法与动态求值，仅 cmd 专属内置命令用 cmd）。本工具只写方案不执行命令，只读诊断须继续调用原生诊断工具。",
-        move |_, input: RunbookToolInput, cancel, _, _| {
+        "唯一命令清单工具，默认仅随会话树保存且不写入 data/plans/。action=\"plan\"（默认）总是新建一份清单并签发新 runbookId（传 export=true 可同步导出 .txt）；action=\"deprecate\" 按 runbookId 标记既有清单为已废弃（可选 reason 短句显示于卡片底栏，前端置灰并禁用全部运行按钮）；action=\"list\" 列举当前会话分支中有效的命令清单与执行统计；action=\"export\" 按 runbookId 导出 UTF-8 BOM + CRLF 纯文本至 artifacts/<日期>/runbook/。命令须严格兼容 Windows PowerShell 5.1（禁 &&/||/??/三元等 7+ 语法与动态求值，仅 cmd 专属内置命令用 cmd）。本工具只写方案不执行命令，只读诊断须继续调用原生诊断工具。",
+        move |_, input: RunbookToolInput, cancel, _, ctx| {
             let store = store.clone();
-            async move { diagnostic_result(store.execute(input, cancel.unwrap_or_default()).await?) }
+            let branch = if input.action != model::RunbookAction::Plan && ctx.check_active().is_ok()
+            {
+                ctx.session_branch()
+            } else {
+                Vec::new()
+            };
+            async move {
+                diagnostic_result(
+                    store
+                        .execute_in_branch(input, &branch, cancel.unwrap_or_default())
+                        .await?,
+                )
+            }
         },
     );
     runbook.prompt_snippet = Some(
-        "管理手动修复命令方案并按需导出纯文本清单：action=\"plan\"（默认，传 exportTxt=true 可同步导出）与 action=\"export\"（传 runbookId+version）。只写清单不执行命令。"
+        "管理手动修复命令清单（默认不写盘，随会话保存）：action=\"plan\"（默认，总是新建清单；export=true 同步导出）、\"deprecate\"（废弃旧清单）、\"list\"（列举有效清单）与 \"export\"（按 runbookId 导出）。"
             .into(),
     );
     runbook.prompt_guidelines = Some(vec![
-        "生成或修订修复命令前先按 <available_skills> 中 runbook 的 <location> 绝对路径调用 read 阅读技能规范；命令优先采用 Windows PowerShell 5.1 语法并设 shell=\"powershell\"（禁 &&/||/??/三元等 7+ 语法与动态求值，仅 cmd 专属内置命令用 cmd）；合并同风险档命令，不写入诊断采集或破坏系统的操作，工具绝不自动执行命令。".into(),
-        "统一通过唯一工具 runbook 管理方案：新增或修订用 action=\"plan\"（修订须传 runbookId、baseVersion 与完整 items，默认 exportTxt=false 便于队员在卡片核对、运行或一键导出 TXT）；需立即导出时传 exportTxt=true 或调用 action=\"export\"（传 runbookId 与 version）。".into(),
+        "生成新命令清单前先按 <available_skills> 中 runbook 的 <location> 绝对路径调用 read 阅读技能规范；命令优先采用 Windows PowerShell 5.1 语法并设 shell=\"powershell\"（禁 &&/||/??/三元等 7+ 语法与动态求值，仅 cmd 专属内置命令用 cmd）；合并同风险档命令，不写入诊断采集或破坏系统的操作，工具绝不自动执行命令。".into(),
+        "每次调整或补充命令都直接通过 action=\"plan\" 新建一份独立清单；若已有清单已运行完成或不再适用，先调用 action=\"deprecate\"（传 runbookId 与可选短句 reason）将其置灰废弃；需要查看本分支已有清单状态时用 action=\"list\"；仅在明确需要纯文本文件时设 export=true 或调用 action=\"export\"（传 runbookId）。".into(),
     ]);
     Ok(vec![runbook])
 }
