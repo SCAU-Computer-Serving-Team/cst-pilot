@@ -52,6 +52,7 @@ pub(crate) struct KitRootState {
     pub(crate) gate: Arc<ActivityGate>,
     pub(crate) auth_writes: Arc<tokio::sync::Mutex<()>>,
     pub(crate) runbook_writes: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) runbook_exported: Arc<Mutex<BTreeMap<(String, u64), (String, u16)>>>,
     pub(crate) telemetry_file_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) update_sessions: Arc<Mutex<Vec<Weak<crate::update::service::SessionRegistration>>>>,
 }
@@ -60,6 +61,7 @@ struct WeakRootState {
     gate: Weak<ActivityGate>,
     auth_writes: Weak<tokio::sync::Mutex<()>>,
     runbook_writes: Weak<tokio::sync::Mutex<()>>,
+    runbook_exported: Weak<Mutex<BTreeMap<(String, u64), (String, u16)>>>,
     telemetry_file_lock: Weak<tokio::sync::Mutex<()>>,
     update_sessions: Weak<Mutex<Vec<Weak<crate::update::service::SessionRegistration>>>>,
 }
@@ -69,6 +71,7 @@ impl WeakRootState {
         self.gate.strong_count() > 0
             || self.auth_writes.strong_count() > 0
             || self.runbook_writes.strong_count() > 0
+            || self.runbook_exported.strong_count() > 0
             || self.telemetry_file_lock.strong_count() > 0
             || self.update_sessions.strong_count() > 0
     }
@@ -87,6 +90,7 @@ pub(crate) fn root_state_for(root: &Path) -> Result<Arc<KitRootState>, String> {
         gate: Weak::new(),
         auth_writes: Weak::new(),
         runbook_writes: Weak::new(),
+        runbook_exported: Weak::new(),
         telemetry_file_lock: Weak::new(),
         update_sessions: Weak::new(),
     });
@@ -105,6 +109,11 @@ pub(crate) fn root_state_for(root: &Path) -> Result<Arc<KitRootState>, String> {
         entry.runbook_writes = Arc::downgrade(&created);
         created
     });
+    let runbook_exported = entry.runbook_exported.upgrade().unwrap_or_else(|| {
+        let created = Arc::new(Mutex::default());
+        entry.runbook_exported = Arc::downgrade(&created);
+        created
+    });
     let telemetry_file_lock = entry.telemetry_file_lock.upgrade().unwrap_or_else(|| {
         let created = Arc::new(tokio::sync::Mutex::new(()));
         entry.telemetry_file_lock = Arc::downgrade(&created);
@@ -119,6 +128,7 @@ pub(crate) fn root_state_for(root: &Path) -> Result<Arc<KitRootState>, String> {
         gate,
         auth_writes,
         runbook_writes,
+        runbook_exported,
         telemetry_file_lock,
         update_sessions,
     }))

@@ -230,10 +230,12 @@ export function mapTool(call: Call, result: Message): CardView {
 	const nested =
 		detail && call.name === "bitlocker"
 			? record(detail.bitlocker)
-			: scope && detail
-				? record(detail[scope])
-				: undefined;
-	const source = diagnostics.has(call.name) && nested ? nested : detail;
+			: detail && call.name === "runbook"
+				? record(detail.runbook)
+				: scope && detail
+					? record(detail[scope])
+					: undefined;
+	const source = (diagnostics.has(call.name) || call.name === "runbook") && nested ? nested : detail;
 	const isNonEmptyError = (value: unknown): boolean => {
 		if (Array.isArray(value)) return value.length > 0;
 		const obj = record(value);
@@ -582,7 +584,8 @@ export function mapTool(call: Call, result: Message): CardView {
 		pushNotices(source);
 		if (source !== detail) pushNotices(detail);
 	} else {
-		if (detail) appendGroup(detail, "result", undefined);
+		const fallbackObj = source ?? detail;
+		if (fallbackObj) appendGroup(fallbackObj, "result", undefined);
 		if (raw) push({ kind: "text", id: "content", text: raw });
 		pushNotices(detail);
 	}

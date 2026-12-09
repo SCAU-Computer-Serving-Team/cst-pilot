@@ -98,6 +98,8 @@ export type SpecialToolView =
 			planned: boolean;
 			machineMatched: boolean;
 			execAvailable: boolean;
+			deprecated?: boolean;
+			deprecatedReason?: string;
 			delivery?: {
 				name: string;
 				file: string;
@@ -172,6 +174,33 @@ export const conversionLabel = (v: number | null) =>
 				>
 			)[v] ?? `未知状态 (${v})`);
 export const lockLabel = (v: number | null) => (v === 0 ? "已解锁" : v === 1 ? "已锁定" : "锁定状态未确认");
+
+/** 扫描当前会话分支条目与快照标记，汇总所有已废弃的 runbookId → 原因。 */
+export function collectDeprecatedRunbooks(
+	entries: readonly { message?: Message }[],
+	snapshotMap?: Record<string, string | null>,
+): Record<string, string | undefined> {
+	const out: Record<string, string | undefined> = {};
+	if (snapshotMap) {
+		for (const [id, reason] of Object.entries(snapshotMap)) {
+			out[id] = typeof reason === "string" && reason.trim() ? reason.trim() : undefined;
+		}
+	}
+	for (const entry of entries) {
+		const msg = entry.message;
+		if (!msg || msg.role !== "toolResult" || msg.isError) continue;
+		const details = "details" in msg ? record((msg as Message & { details?: unknown }).details) : undefined;
+		const rb = record(details?.runbook);
+		if (!rb) continue;
+		const isDeprecated = rb.action === "deprecated" || rb.deprecated === true;
+		if (!isDeprecated) continue;
+		const id = string(rb.runbookId).trim();
+		if (!id) continue;
+		const reason = string(rb.deprecatedReason).trim() || string(rb.reason).trim() || undefined;
+		out[id] = reason;
+	}
+	return out;
+}
 
 export function mapSpecialTool(call: SpecialToolCall, result?: Message, live = false): SpecialToolView | undefined {
 	const kind = specialToolKind(call);
@@ -319,6 +348,8 @@ export function mapSpecialTool(call: SpecialToolCall, result?: Message, live = f
 			planned: source?.action === "planned",
 			machineMatched: source?.machineMatched === true,
 			execAvailable: source?.execAvailable === true,
+			deprecated: source?.deprecated === true || undefined,
+			deprecatedReason: string(source?.deprecatedReason).trim() || string(source?.reason).trim() || undefined,
 			summary: !result
 				? base.summary
 				: status === "error"

@@ -1,4 +1,5 @@
 import {
+	Archive,
 	Check,
 	ChevronRight,
 	CircleAlert,
@@ -16,6 +17,7 @@ import {
 	Square,
 	X,
 } from "lucide-react";
+import { type RefObject, useEffect, useRef } from "react";
 import { RunningCorner } from "../conversation/running-light";
 import type { TranscriptFormat } from "../conversation/transcript-disclosure";
 import type { RunbookExecution } from "../data/web-state";
@@ -122,6 +124,127 @@ function formatRunbookLocalTime(iso: string): string {
 	return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function fluentOrbitWindow(phase: number): { head: number; span: number } {
+	const p = ((phase % 1) + 1) % 1;
+	const ease = (() => {
+		const u = Math.max(0, Math.min(1, p));
+		return u * u * (3 - 2 * u);
+	})();
+	const headLead = p + 0.14 * Math.sin(2 * Math.PI * p) + 0.08 * ease - 0.08 * p;
+	const tailFollow = p - 0.14 - 0.06 * Math.cos(2 * Math.PI * p);
+	const span = Math.max(0.13, Math.min(0.28, headLead - tailFollow));
+	return { head: ((headLead % 1) + 1) % 1, span };
+}
+
+function RunbookOrbitBorder({ boxRef }: { boxRef: RefObject<HTMLDivElement | null> }) {
+	const svgRef = useRef<SVGSVGElement | null>(null);
+
+	useEffect(() => {
+		const svg = svgRef.current;
+		const box = boxRef.current;
+		if (!svg || !box) return;
+
+		const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+		let phase = 0;
+		let lastMs = performance.now();
+		let raf = 0;
+
+		const paint = () => {
+			const w = box.clientWidth + 2;
+			const h = box.clientHeight + 2;
+			if (w < 8 || h < 8) return;
+			svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+			const { head, span } = fluentOrbitWindow(phase);
+			const r = 4.0;
+			const perim = 2 * Math.max(0, w - 2 * r - 1) + 2 * Math.max(0, h - 2 * r - 1) + 2 * Math.PI * r;
+			const arcLen = Math.min(perim * 0.45, Math.max(48, perim * span));
+			const headDist = head * perim;
+			const slices = 18;
+			const strokeW = Math.max(1, w - 1.5);
+			const strokeH = Math.max(1, h - 1.5);
+			let html = "";
+			for (let i = 0; i < slices; i++) {
+				const t = (i + 0.5) / slices;
+				const alpha = t ** 1.8 * 0.92;
+				const segLen = arcLen / slices + 0.8;
+				const segStart = headDist - (1 - i / slices) * arcLen;
+				const offset = -(((segStart % perim) + perim) % perim);
+				const cls = i >= slices - 2 ? ' class="rb-orbit-head-glow"' : "";
+				html += `<rect x="0.75" y="0.75" width="${strokeW}" height="${strokeH}" rx="3.5" ry="3.5" fill="none" stroke="var(--text-primary)" stroke-width="1.25" stroke-linecap="round"${cls} opacity="${alpha.toFixed(3)}" stroke-dasharray="${segLen.toFixed(2)} ${perim.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}"/>`;
+			}
+			svg.innerHTML = html;
+		};
+
+		const step = (now: number) => {
+			if (document.hidden || mq.matches) {
+				raf = 0;
+				return;
+			}
+			const minStepMs = document.hasFocus() ? 0 : 80;
+			const elapsed = now - lastMs;
+			if (elapsed >= minStepMs) {
+				lastMs = now;
+				phase = (phase + Math.min(elapsed, 120) / 1450) % 1;
+				paint();
+			}
+			raf = requestAnimationFrame(step);
+		};
+
+		const syncLoop = () => {
+			if (document.hidden || mq.matches) {
+				if (raf) {
+					cancelAnimationFrame(raf);
+					raf = 0;
+				}
+				return;
+			}
+			lastMs = performance.now();
+			paint();
+			if (!raf) raf = requestAnimationFrame(step);
+		};
+
+		const ro = new ResizeObserver(() => paint());
+		ro.observe(box);
+		window.addEventListener("focus", syncLoop);
+		window.addEventListener("blur", syncLoop);
+		document.addEventListener("visibilitychange", syncLoop);
+		mq.addEventListener("change", syncLoop);
+		syncLoop();
+
+		return () => {
+			if (raf) cancelAnimationFrame(raf);
+			ro.disconnect();
+			window.removeEventListener("focus", syncLoop);
+			window.removeEventListener("blur", syncLoop);
+			document.removeEventListener("visibilitychange", syncLoop);
+			mq.removeEventListener("change", syncLoop);
+		};
+	}, [boxRef]);
+
+	return <svg ref={svgRef} className="rb-orbit-svg" aria-hidden="true" />;
+}
+
+function RunbookCommandLine({
+	command,
+	stepState,
+	runningOrbit,
+	children,
+}: {
+	command: string;
+	stepState: RunbookVisualState;
+	runningOrbit: boolean;
+	children?: React.ReactNode;
+}) {
+	const boxRef = useRef<HTMLDivElement | null>(null);
+	return (
+		<div ref={boxRef} className="special-tool-command-line" data-step-state={stepState}>
+			{runningOrbit && <RunbookOrbitBorder boxRef={boxRef} />}
+			<code>{command}</code>
+			{children}
+		</div>
+	);
+}
+
 export function RunbookCard({
 	view,
 	call,
@@ -171,6 +294,8 @@ export function RunbookCard({
 		exportAndOpen,
 	} = useRunbookCard({ view, call, sessionId, entryId, runbookExecutions, onRunbookExecution, format });
 
+	const isDeprecated = Boolean(view.deprecated);
+
 	// 计算卡片顶栏状态摘要
 	let runningCount = 0;
 	let executedCount = 0;
@@ -195,7 +320,10 @@ export function RunbookCard({
 	let headerStatus: SpecialStatus = view.status;
 	let headerSummary = view.summary;
 	let headerBlockedIcon = false;
-	if (view.status === "error") {
+	if (isDeprecated) {
+		headerStatus = view.status;
+		headerSummary = "已废弃";
+	} else if (view.status === "error") {
 		headerStatus = "error";
 		headerSummary = "生成失败";
 	} else if (view.status === "running" || view.status === "pending") {
@@ -234,13 +362,14 @@ export function RunbookCard({
 		headerSummary = "已生成";
 	}
 
-	const modeText = format
-		? null
-		: !view.execAvailable
-			? "当前环境无 PowerShell 5.1 · 仅支持复制"
-			: !view.machineMatched
-				? "历史设备清单 · 仅支持复制"
-				: "点击右侧图标在管理员终端运行";
+	const modeText =
+		format || isDeprecated
+			? null
+			: !view.execAvailable
+				? "当前环境无 PowerShell 5.1 · 仅支持复制"
+				: !view.machineMatched
+					? "历史设备清单 · 仅支持复制"
+					: "点击右侧图标在管理员终端运行";
 
 	const footerFileLabel = delivery
 		? delivery.name?.trim() || delivery.file.split(/[/\\]/).pop() || "命令清单.txt"
@@ -251,6 +380,7 @@ export function RunbookCard({
 			ref={cardRef}
 			className={`special-tool special-tool--runbook${format ? "" : " kbd-focus-scope"}`}
 			data-state={headerStatus}
+			data-deprecated={isDeprecated || undefined}
 			data-fresh={freshEnter || undefined}
 			data-tool-call-id={callId}
 			data-kbd-active={!format && kbdTarget !== null ? "true" : undefined}
@@ -289,7 +419,9 @@ export function RunbookCard({
 				<FileTerminal size={18} aria-hidden="true" />
 				<h3>{view.title || "修复命令清单"}</h3>
 				<output className="special-tool-status" key={`${headerStatus}-${headerSummary}`}>
-					{headerBlockedIcon ? (
+					{isDeprecated ? (
+						<Archive size={12} className="special-tool-state rb-deprecated-state" aria-hidden="true" />
+					) : headerBlockedIcon ? (
 						<ShieldAlert size={12} className="special-tool-state special-tool-state--error" aria-hidden="true" />
 					) : (
 						<StateIcon status={headerStatus} />
@@ -312,12 +444,14 @@ export function RunbookCard({
 					const staticBlockedReason = policy?.blockedReason;
 					const isConfirming =
 						!format &&
+						!isDeprecated &&
 						policy?.executable === true &&
 						confirmingOrder.includes(index) &&
 						exec?.status !== "running";
 
 					let visualState: RunbookVisualState = "idle";
-					if (exec?.status === "running") visualState = "running";
+					if (isDeprecated) visualState = "idle";
+					else if (exec?.status === "running") visualState = "running";
 					else if (exec?.status === "blocked" || (!exec && staticBlockedReason)) visualState = "blocked";
 					else if (isConfirming) visualState = "confirming";
 					else if (exec?.status === "succeeded") visualState = "succeeded";
@@ -327,6 +461,7 @@ export function RunbookCard({
 						policy?.requiresConfirm ?? (view.level.toLowerCase() === "confirm" || view.level === "需确认");
 					const canExecute =
 						!format &&
+						!isDeprecated &&
 						isPs &&
 						view.status === "success" &&
 						view.execAvailable &&
@@ -335,8 +470,10 @@ export function RunbookCard({
 						policy?.executable === true &&
 						Boolean(sessionId && entryId);
 
-					const isRunning = visualState === "running";
-					const isBlocked = visualState === "blocked";
+					const isRunning = !isDeprecated && visualState === "running";
+					const isBlocked = !isDeprecated
+						? visualState === "blocked"
+						: exec?.status === "blocked" || (!exec && Boolean(staticBlockedReason));
 					const hasExecRecordOrStaticBlock = Boolean(exec) || Boolean(staticBlockedReason);
 					const hasExecBlock = !isConfirming && hasExecRecordOrStaticBlock;
 					const defaultExpanded =
@@ -403,8 +540,11 @@ export function RunbookCard({
 								<strong>{command.summary || `步骤 ${index + 1}`}</strong>
 								<small>{plainShellLabel(command.shell)}</small>
 							</div>
-							<div className="special-tool-command-line" data-step-state={visualState}>
-								<code>{command.command}</code>
+							<RunbookCommandLine
+								command={command.command}
+								stepState={visualState}
+								runningOrbit={!format && !isDeprecated && isRunning}
+							>
 								{!format && (
 									<div className="rb-cmd-actions">
 										<RunbookStepLeftAction
@@ -430,7 +570,7 @@ export function RunbookCard({
 												);
 											}}
 										/>
-										{isPs && (
+										{isPs && !isDeprecated && (
 											<button
 												ref={(el) => {
 													if (el) {
@@ -500,8 +640,8 @@ export function RunbookCard({
 										)}
 									</div>
 								)}
-							</div>
-							{!format && (isConfirming || !hasExecRecordOrStaticBlock) && (
+							</RunbookCommandLine>
+							{!format && !isDeprecated && (isConfirming || !hasExecRecordOrStaticBlock) && (
 								<div className="rb-slot-wrap" data-open={isConfirming ? "true" : "false"}>
 									<div className="rb-slot-inner">
 										<div
@@ -680,24 +820,32 @@ export function RunbookCard({
 					</p>
 				)}
 			<footer className="special-tool-footer">
-				{!format && view.status === "success" && (
-					<button
-						ref={(el) => {
-							if (el) kbdItemRefs.current.set("footer-file", el);
-							else kbdItemRefs.current.delete("footer-file");
-						}}
-						type="button"
-						className="special-tool-footer-action"
-						data-rb-kbd-id="footer-file"
-						data-rb-kbd-tone="accent"
-						data-rb-kbd-rail="bottom"
-						disabled={!sessionId || !entryId || busy}
-						onClick={() => void (delivery ? openFile() : exportAndOpen())}
-					>
-						<FileText size={14} aria-hidden="true" />
-						<span>{busy ? (delivery ? "打开中" : "导出中") : footerFileLabel}</span>
-						<ExternalLink size={12} aria-hidden="true" />
-					</button>
+				{isDeprecated ? (
+					<small className="rb-deprecated-reason">
+						<Archive size={14} aria-hidden="true" />
+						<span>{view.deprecatedReason || "该清单已废弃"}</span>
+					</small>
+				) : (
+					!format &&
+					view.status === "success" && (
+						<button
+							ref={(el) => {
+								if (el) kbdItemRefs.current.set("footer-file", el);
+								else kbdItemRefs.current.delete("footer-file");
+							}}
+							type="button"
+							className="special-tool-footer-action"
+							data-rb-kbd-id="footer-file"
+							data-rb-kbd-tone="accent"
+							data-rb-kbd-rail="bottom"
+							disabled={!sessionId || !entryId || busy}
+							onClick={() => void (delivery ? openFile() : exportAndOpen())}
+						>
+							<FileText size={14} aria-hidden="true" />
+							<span>{busy ? (delivery ? "打开中" : "导出中") : footerFileLabel}</span>
+							<ExternalLink size={12} aria-hidden="true" />
+						</button>
+					)
 				)}
 				<ToolDetails view={view} call={call} format={format} />
 			</footer>

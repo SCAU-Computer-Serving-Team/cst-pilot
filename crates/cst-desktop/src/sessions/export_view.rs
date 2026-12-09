@@ -665,9 +665,25 @@ impl ExportView {
                                     execution: None,
                                 };
                                 let parsed = res_val.map(ToolResultInput::from_message_json);
-                                if let Some(special) =
+                                if let Some(mut special) =
                                     map_special_tool(&input, parsed.as_ref(), false)
                                 {
+                                    if let cst_client::tool_presenter::SpecialToolView::Runbook {
+                                        runbook_id,
+                                        deprecated,
+                                        deprecated_reason,
+                                        ..
+                                    } = &mut special
+                                        && let Some(reason_opt) =
+                                            runbook_id.as_deref().and_then(|rid| {
+                                                tool_results.deprecated_runbooks().get(rid)
+                                            })
+                                    {
+                                        *deprecated = true;
+                                        if deprecated_reason.is_none() {
+                                            *deprecated_reason = reason_opt.clone();
+                                        }
+                                    }
                                     let entry_id = part.entry_key.as_str();
                                     let runbook_steps: Vec<
                                         crate::tools::runbook_card::RunbookStepUi<'_>,

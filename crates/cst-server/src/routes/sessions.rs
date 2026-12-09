@@ -13,8 +13,9 @@ use crate::routes::{
     sse_response,
 };
 use crate::runbook::{
-    export_and_maybe_open_runbook, resolve_or_find_exported_runbook_file,
-    resolve_runbook_plan_from_slot, validate_and_open_runbook,
+    ensure_runbook_not_deprecated_in_slot, export_from_slot_and_maybe_open,
+    resolve_or_find_exported_runbook_file, resolve_runbook_plan_from_slot,
+    resolve_runbook_plan_snapshot_from_slot, validate_and_open_runbook,
 };
 use crate::session::attachments::{is_valid_session_id_key, is_valid_sha256_hex};
 use crate::session::events::browser_json_value;
@@ -375,13 +376,12 @@ pub async fn handle_sessions_route(
                         .open_saved(&id_owned)
                         .await
                         .map_err(ApiError::from)?;
-                    let (runbook_id, version) =
-                        resolve_runbook_plan_from_slot(&slot, &entry_id, &tool_call_id)?;
-                    export_and_maybe_open_runbook(
+                    export_from_slot_and_maybe_open(
+                        &slot,
                         state.kit_root(),
                         state.artifacts_root(),
-                        runbook_id,
-                        version,
+                        &entry_id,
+                        &tool_call_id,
                         open,
                         &state.open_runbook,
                     )
@@ -544,22 +544,33 @@ pub async fn handle_sessions_route(
                 .await
                 .map_err(ApiError::from)?;
 
-            let (runbook_id, version) =
-                resolve_runbook_plan_from_slot(&slot, &entry_id, &tool_call_id)
-                    .map_err(ApiError::from)?;
-            let store = cst_kit::runbook::RunbookStore::new(state.kit_root()).map_err(|msg| {
-                ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "runbook_unavailable", msg)
-            })?;
-            let plan = store
-                .load_plan_version(
-                    runbook_id.clone(),
-                    version,
-                    tokio_util::sync::CancellationToken::new(),
-                )
-                .await
-                .map_err(|msg| {
-                    ApiError::new(StatusCode::BAD_REQUEST, "runbook_plan_unavailable", msg)
-                })?;
+            let plan = if let Some(snapshot) =
+                resolve_runbook_plan_snapshot_from_slot(&slot, &entry_id, &tool_call_id)
+                    .map_err(ApiError::from)?
+            {
+                snapshot
+            } else {
+                let (legacy_id, legacy_ver) =
+                    resolve_runbook_plan_from_slot(&slot, &entry_id, &tool_call_id)
+                        .map_err(ApiError::from)?;
+                let store =
+                    cst_kit::runbook::RunbookStore::new(state.kit_root()).map_err(|msg| {
+                        ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "runbook_unavailable", msg)
+                    })?;
+                store
+                    .load_plan_version(
+                        legacy_id,
+                        legacy_ver,
+                        tokio_util::sync::CancellationToken::new(),
+                    )
+                    .await
+                    .map_err(|msg| {
+                        ApiError::new(StatusCode::BAD_REQUEST, "runbook_plan_unavailable", msg)
+                    })?
+            };
+            let runbook_id = plan.runbook_id.clone();
+            let version = plan.version;
+            ensure_runbook_not_deprecated_in_slot(&slot, &runbook_id).map_err(ApiError::from)?;
             let Some(step) = plan.commands.get(step_index).cloned() else {
                 return Err(ApiError::new(
                     StatusCode::BAD_REQUEST,

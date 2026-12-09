@@ -138,6 +138,8 @@ pub fn render_special_tool_component<V: 'static>(
             machine_matched,
             exec_available,
             errors,
+            deprecated,
+            deprecated_reason,
             ..
         } => render_runbook_card(
             RunbookCardProps {
@@ -160,6 +162,8 @@ pub fn render_special_tool_component<V: 'static>(
                 export_mode: props.export_mode,
                 kbd_focus_style: props.kbd_focus_style,
                 scroll_handle: props.scroll_handle,
+                deprecated: *deprecated,
+                deprecated_reason: deprecated_reason.as_deref(),
             },
             mono_family,
             palette,

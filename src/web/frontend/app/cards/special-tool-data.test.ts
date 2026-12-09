@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { Message } from "../data/types.ts";
 import { tokenizeJsLines } from "./codemode-highlight.ts";
 import {
+	collectDeprecatedRunbooks,
 	mapSpecialTool,
 	RunbookConfirmStack,
 	runbookExecutionMatchesCard,
@@ -271,6 +272,18 @@ test("清单映射执行策略、本机校验与环境可用标记", () => {
 	assert.equal(fallback.machineMatched, false);
 	assert.equal(fallback.execAvailable, false);
 	assert.equal(fallback.stepPolicies[0]?.executable, false);
+
+	assert.equal(specialToolKind(call("runbook")), "runbook");
+	assert.equal(specialToolKind(call("runbook", { action: "plan" })), "runbook");
+	assert.equal(specialToolKind(call("runbook", { action: "deprecate" })), undefined);
+	assert.equal(specialToolKind(call("runbook", { action: "list" })), undefined);
+	assert.equal(specialToolKind(call("runbook", { action: "export" })), undefined);
+
+	const depMap = collectDeprecatedRunbooks(
+		[{ message: result({ runbook: { action: "deprecated", runbookId: "rb-old", reason: "目录权限已变更" } }) }],
+		{ "rb-snap": null },
+	);
+	assert.deepEqual(depMap, { "rb-snap": undefined, "rb-old": "目录权限已变更" });
 });
 
 test("BitLocker 请求、实际状态、取消与复查缺失独立映射", () => {

@@ -1920,6 +1920,7 @@ impl MessageListView {
         kind: SpecialToolKind,
         call: &ToolCallPart,
         tool_result_val: Option<&Value>,
+        deprecated_runbooks: &std::collections::BTreeMap<String, Option<String>>,
         result_revision: u64,
         live: bool,
         running_light_allowed: bool,
@@ -1979,20 +1980,34 @@ impl MessageListView {
             delivery,
             summary,
             fields,
+            runbook_id,
+            deprecated,
+            deprecated_reason,
             ..
         } = Arc::make_mut(&mut special)
-            && delivery.is_none()
-            && let Some(local) = self.exported_runbooks.get(&details_key)
         {
-            *planned = false;
-            *summary = "已生成".to_owned();
-            if fields.is_empty() {
-                fields.push(cst_client::tool_presenter::FieldRow {
-                    label: "文件路径".into(),
-                    value: local.file.clone(),
-                });
+            if delivery.is_none()
+                && let Some(local) = self.exported_runbooks.get(&details_key)
+            {
+                *planned = false;
+                *summary = "已生成".to_owned();
+                if fields.is_empty() {
+                    fields.push(cst_client::tool_presenter::FieldRow {
+                        label: "文件路径".into(),
+                        value: local.file.clone(),
+                    });
+                }
+                *delivery = Some(local.clone());
             }
-            *delivery = Some(local.clone());
+            if let Some(reason_opt) = runbook_id
+                .as_deref()
+                .and_then(|rid| deprecated_runbooks.get(rid))
+            {
+                *deprecated = true;
+                if deprecated_reason.is_none() {
+                    *deprecated_reason = reason_opt.clone();
+                }
+            }
         }
 
         let ent_toggle = entity.clone();
@@ -3269,6 +3284,7 @@ impl MessageListView {
                                                 &tp.entry_key,
                                                 &call.id,
                                             ),
+                                            all_tool_results.deprecated_runbooks(),
                                             messages_generation,
                                             is_live_turn
                                                 && (*kind != SpecialToolKind::Runbook

@@ -33,6 +33,7 @@ pub fn localized_normal_tool_title(tool_name: &str) -> &'static str {
         "startup" => "开机自启审查",
         "sys" => "硬件与进程采样",
         "bitlocker" => "BitLocker 卷状态",
+        "runbook" => "命令清单管理",
         "read" => "读取文件内容",
         "fffind" => "按名查找文件",
         "ffgrep" => "内容全文检索",

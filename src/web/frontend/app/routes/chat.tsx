@@ -516,6 +516,7 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 							outgoing={outgoing}
 							requests={detail.bitlocker?.requests ?? EMPTY_REQUESTS}
 							runbookExecutions={detail.runbookExecutions}
+							deprecatedRunbooks={detail.deprecatedRunbooks}
 							onRunbookExecution={example ? undefined : recordRunbookExecution}
 							streaming={streaming}
 							running={runningNow}

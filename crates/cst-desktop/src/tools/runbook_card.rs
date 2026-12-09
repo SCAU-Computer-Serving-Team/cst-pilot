@@ -1,7 +1,6 @@
 use std::collections::HashMap;
-use std::f32::consts::FRAC_PI_2;
+use std::f32::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
@@ -76,6 +75,8 @@ pub struct RunbookCardProps<'a> {
     pub export_mode: bool,
     pub kbd_focus_style: KeyboardFocusStyleDto,
     pub scroll_handle: Option<&'a ScrollHandle>,
+    pub deprecated: bool,
+    pub deprecated_reason: Option<&'a str>,
 }
 
 #[derive(Default)]
@@ -175,55 +176,154 @@ fn danger_border_color(palette: &DesktopPalette) -> Hsla {
     }
 }
 
-/// Samples a point along a rounded rectangle's perimeter at arc-length `s` (`0 <= s < perimeter`).
-fn sample_rounded_rect_point(x: f32, y: f32, w: f32, h: f32, r_in: f32, mut s: f32) -> (f32, f32) {
+/// Emits exact corner-aware points along a rounded rectangle's centerline perimeter for `s in [s0, s1]`
+/// (where `s0 <= s1`, `s1 - s0 <= total`, and wrap-around beyond `total` is handled seamlessly).
+/// Straight edges emit only endpoints; every corner arc gets up to 8 angular subdivisions so
+/// rounded corners never collapse into diagonal chords at any aspect ratio.
+fn collect_rounded_rect_arc_points(
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r_in: f32,
+    s0: f32,
+    s1: f32,
+) -> Vec<(f32, f32)> {
     let r = r_in.min(w * 0.5).min(h * 0.5).max(0.0);
     let top_len = (w - 2.0 * r).max(0.0);
     let side_len = (h - 2.0 * r).max(0.0);
     let arc_len = FRAC_PI_2 * r;
     let total = 2.0 * top_len + 2.0 * side_len + 4.0 * arc_len;
-    if total <= 0.001 {
-        return (x, y);
+    if total <= 0.001 || s1 <= s0 {
+        return Vec::new();
     }
-    s = s.rem_euclid(total);
 
-    if s <= top_len {
-        return (x + r + s, y);
+    let span = (s1 - s0).min(total);
+    let a0 = s0.rem_euclid(total);
+    let a1 = a0 + span;
+
+    #[derive(Clone, Copy)]
+    enum Piece {
+        Line {
+            len: f32,
+            p0: (f32, f32),
+            p1: (f32, f32),
+        },
+        Arc {
+            len: f32,
+            cx: f32,
+            cy: f32,
+            start_a: f32,
+        },
     }
-    s -= top_len;
-    if s <= arc_len && r > 0.0 {
-        let a = -FRAC_PI_2 + (s / r);
-        return (x + w - r + r * a.cos(), y + r + r * a.sin());
-    }
-    s -= arc_len;
-    if s <= side_len {
-        return (x + w, y + r + s);
-    }
-    s -= side_len;
-    if s <= arc_len && r > 0.0 {
-        let a = s / r;
-        return (x + w - r + r * a.cos(), y + h - r + r * a.sin());
-    }
-    s -= arc_len;
-    if s <= top_len {
-        return (x + w - r - s, y + h);
-    }
-    s -= top_len;
-    if s <= arc_len && r > 0.0 {
-        let a = FRAC_PI_2 + (s / r);
-        return (x + r + r * a.cos(), y + h - r + r * a.sin());
-    }
-    s -= arc_len;
-    if s <= side_len {
-        return (x, y + h - r - s);
-    }
-    s -= side_len;
-    if r > 0.0 {
-        let a = std::f32::consts::PI + (s / r);
-        (x + r + r * a.cos(), y + r + r * a.sin())
+
+    let pieces = [
+        Piece::Line {
+            len: top_len,
+            p0: (x + r, y),
+            p1: (x + w - r, y),
+        },
+        Piece::Arc {
+            len: arc_len,
+            cx: x + w - r,
+            cy: y + r,
+            start_a: -FRAC_PI_2,
+        },
+        Piece::Line {
+            len: side_len,
+            p0: (x + w, y + r),
+            p1: (x + w, y + h - r),
+        },
+        Piece::Arc {
+            len: arc_len,
+            cx: x + w - r,
+            cy: y + h - r,
+            start_a: 0.0,
+        },
+        Piece::Line {
+            len: top_len,
+            p0: (x + w - r, y + h),
+            p1: (x + r, y + h),
+        },
+        Piece::Arc {
+            len: arc_len,
+            cx: x + r,
+            cy: y + h - r,
+            start_a: FRAC_PI_2,
+        },
+        Piece::Line {
+            len: side_len,
+            p0: (x, y + h - r),
+            p1: (x, y + r),
+        },
+        Piece::Arc {
+            len: arc_len,
+            cx: x + r,
+            cy: y + r,
+            start_a: std::f32::consts::PI,
+        },
+    ];
+
+    let mut pts = Vec::with_capacity(24);
+    let push_pt = |pts: &mut Vec<(f32, f32)>, pt: (f32, f32)| {
+        if let Some(last) = pts.last()
+            && (last.0 - pt.0).abs() < 1e-3
+            && (last.1 - pt.1).abs() < 1e-3
+        {
+            return;
+        }
+        pts.push(pt);
+    };
+
+    let mut append_range = |lo: f32, hi: f32| {
+        let mut cursor = 0.0_f32;
+        for piece in pieces {
+            let len = match piece {
+                Piece::Line { len, .. } | Piece::Arc { len, .. } => len,
+            };
+            let p_start = cursor;
+            let p_end = cursor + len;
+            cursor = p_end;
+            if len <= 1e-4 || hi <= p_start || lo >= p_end {
+                continue;
+            }
+            let u0 = ((lo.max(p_start) - p_start) / len).clamp(0.0, 1.0);
+            let u1 = ((hi.min(p_end) - p_start) / len).clamp(0.0, 1.0);
+            if u1 <= u0 + 1e-5 {
+                continue;
+            }
+            match piece {
+                Piece::Line { p0, p1, .. } => {
+                    push_pt(
+                        &mut pts,
+                        (p0.0 + (p1.0 - p0.0) * u0, p0.1 + (p1.1 - p0.1) * u0),
+                    );
+                    push_pt(
+                        &mut pts,
+                        (p0.0 + (p1.0 - p0.0) * u1, p0.1 + (p1.1 - p0.1) * u1),
+                    );
+                }
+                Piece::Arc {
+                    cx, cy, start_a, ..
+                } => {
+                    let steps = (((u1 - u0) * 8.0).ceil() as usize).max(2);
+                    for i in 0..=steps {
+                        let u = u0 + (u1 - u0) * (i as f32 / steps as f32);
+                        let a = start_a + FRAC_PI_2 * u;
+                        push_pt(&mut pts, (cx + r * a.cos(), cy + r * a.sin()));
+                    }
+                }
+            }
+        }
+    };
+
+    if a1 <= total {
+        append_range(a0, a1);
     } else {
-        (x, y)
+        append_range(a0, total);
+        append_range(0.0, a1 - total);
     }
+    pts
 }
 
 /// Interruptible `180ms --ease-out` border-color transition for command rows (`0ms` in `reduce_motion`).
@@ -387,32 +487,97 @@ fn animated_step_icon(
         .into_any_element()
 }
 
-/// Renders the GPUI `canvas` + `PathBuilder::stroke` rotating dark perimeter line for running steps.
+#[derive(Default)]
+struct OrbitAnimState {
+    phase: f32,
+    last_tick: Option<Instant>,
+    blur_tick_task: Option<gpui::Task<()>>,
+}
+
+/// Evaluates the dual-phase Fluent orbit curve (`head` lead + `tail` follow, `0.13..=0.28` span).
+fn fluent_orbit_window(phase: f32) -> (f32, f32) {
+    let p = phase.rem_euclid(1.0);
+    let smoothstep = |t: f32| {
+        let u = t.clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    };
+    let head_lead = p + 0.14 * (2.0 * PI * p).sin() + 0.08 * smoothstep(p) - 0.08 * p;
+    let tail_follow = p - 0.14 - 0.06 * (2.0 * PI * p).cos();
+    let span = (head_lead - tail_follow).clamp(0.13, 0.28);
+    (head_lead.rem_euclid(1.0), span)
+}
+
+/// Renders a uniform-width corner-accurate perimeter comet highlight (`1.25px` tail fade + subtle
+/// neutral leading-tip glow) following the dual-phase Fluent curve. Full VSync when focused; throttles
+/// only frame rate to `~12 FPS` (`80ms`) when visible+unfocused without changing visual appearance.
 fn render_running_border_overlay(
+    id: impl Into<SharedString>,
     color: Hsla,
     running_light_allowed: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> gpui_kit::AnyElement {
-    static MONOTONIC_ORIGIN: OnceLock<Instant> = OnceLock::new();
+    const CYCLE_SECS: f32 = 1.45;
+    const BLUR_TICK_MS: u64 = 80;
+    const SLICES: usize = 18;
+
     let vp = window.viewport_size();
     let minimized = f32::from(vp.width) <= 1.0 || f32::from(vp.height) <= 1.0;
-    let animate = running_light_allowed
-        && !cx.reduce_motion()
-        && window.is_window_active()
-        && window.is_visible()
-        && !minimized;
-    let now_secs = MONOTONIC_ORIGIN
-        .get_or_init(Instant::now)
-        .elapsed()
-        .as_secs_f64();
-    let cycle = ((now_secs % 1.4) / 1.4) as f32;
-    let phase = motion::ease_in_out()(cycle);
+    let window_active = window.is_window_active();
+    let should_animate =
+        running_light_allowed && !cx.reduce_motion() && window.is_visible() && !minimized;
+
+    let state_id = SharedString::from(format!("rb-orbit-{}", id.into()));
+    let state = window.use_keyed_state(state_id, cx, |_, _| OrbitAnimState::default());
+    let now = cx.background_executor().now();
+    let mut phase = state.read(cx).phase;
+    let last_tick = state.read(cx).last_tick;
+
+    if should_animate {
+        if let Some(prev) = last_tick {
+            let dt = now.saturating_duration_since(prev).as_secs_f32().min(0.12);
+            phase = (phase + dt / CYCLE_SECS).rem_euclid(1.0);
+        }
+        state.update(cx, |s, _| {
+            s.phase = phase;
+            s.last_tick = Some(now);
+            if window_active {
+                s.blur_tick_task = None;
+            }
+        });
+    } else if last_tick.is_some() || state.read(cx).blur_tick_task.is_some() {
+        state.update(cx, |s, _| {
+            s.last_tick = None;
+            s.blur_tick_task = None;
+        });
+    }
+
+    let base_border_r = f32::from(radius::CONTROL);
+    let state_prepaint = state.clone();
 
     canvas(
-        move |bounds, window, _| {
-            if animate && bounds.intersects(&window.content_mask().bounds) {
+        move |bounds, window, cx| {
+            if !should_animate || !bounds.intersects(&window.content_mask().bounds) {
+                return;
+            }
+            if window_active {
                 window.request_animation_frame();
+            } else {
+                state_prepaint.update(cx, |st, cx| {
+                    if st.blur_tick_task.is_none() {
+                        st.blur_tick_task = Some(cx.spawn_in(window, async move |weak, cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(BLUR_TICK_MS))
+                                .await;
+                            let _ = weak.update_in(cx, |st, window, _| {
+                                st.blur_tick_task = None;
+                                if window.is_visible() {
+                                    window.refresh();
+                                }
+                            });
+                        }));
+                    }
+                });
             }
         },
         move |bounds, _, window, _| {
@@ -423,20 +588,57 @@ fn render_running_border_overlay(
             if w < 4.0 || h < 4.0 {
                 return;
             }
-            let r = 4.0_f32;
+            let r = (base_border_r - 0.5).min(w * 0.5).min(h * 0.5).max(0.0);
             let top_len = (w - 2.0 * r).max(0.0);
             let side_len = (h - 2.0 * r).max(0.0);
             let perimeter = 2.0 * top_len + 2.0 * side_len + 4.0 * FRAC_PI_2 * r;
             if perimeter <= 1.0 {
                 return;
             }
-            if !animate {
-                // Static crisp highlight border when reduced-motion or frame-paused.
-                let mut builder = PathBuilder::stroke(px(1.2));
-                let samples = 48usize;
-                for i in 0..=samples {
-                    let s = perimeter * (i as f32 / samples as f32);
-                    let (px_x, px_y) = sample_rounded_rect_point(x, y, w, h, r, s);
+
+            let (head_phase, span) = fluent_orbit_window(phase);
+            let arc_span = (perimeter * span).clamp(48.0, 260.0).min(perimeter * 0.45);
+            let head = top_len * 0.5 + head_phase * perimeter;
+            let tail = head - arc_span;
+
+            // Subtle neutral halo along the leading 22% tip (`3px` + `5px` soft translucent passes).
+            for (glow_width, glow_alpha) in [(5.0_f32, 0.08_f32), (3.0_f32, 0.18_f32)] {
+                let gs0 = tail + 0.78 * arc_span;
+                let gpts = collect_rounded_rect_arc_points(x, y, w, h, r, gs0, head);
+                if gpts.len() >= 2 {
+                    let mut gb = PathBuilder::stroke(px(glow_width));
+                    for (i, &(px_x, px_y)) in gpts.iter().enumerate() {
+                        if i == 0 {
+                            gb.move_to(point(px(px_x), px(px_y)));
+                        } else {
+                            gb.line_to(point(px(px_x), px(px_y)));
+                        }
+                    }
+                    if let Ok(path) = gb.build() {
+                        let glow_color =
+                            motion::lerp_hsla(gpui_kit::transparent_black(), color, glow_alpha);
+                        window.paint_path(path, glow_color);
+                    }
+                }
+            }
+
+            // Uniform-width 1.25px trailing comet with smooth power-law opacity falloff.
+            for slice in 0..SLICES {
+                let t0 = slice as f32 / SLICES as f32;
+                let t1 = (slice + 1) as f32 / SLICES as f32;
+                let t_mid = (t0 + t1) * 0.5;
+                let slice_alpha = (t_mid.powf(1.8) * 0.92).clamp(0.0, 1.0);
+                if slice_alpha <= 0.02 {
+                    continue;
+                }
+                let s0 = tail + t0 * arc_span;
+                let s1 = tail + t1 * arc_span;
+                let pts = collect_rounded_rect_arc_points(x, y, w, h, r, s0, s1);
+                if pts.len() < 2 {
+                    continue;
+                }
+                let mut builder = PathBuilder::stroke(px(1.25));
+                for (i, &(px_x, px_y)) in pts.iter().enumerate() {
                     if i == 0 {
                         builder.move_to(point(px(px_x), px(px_y)));
                     } else {
@@ -444,26 +646,10 @@ fn render_running_border_overlay(
                     }
                 }
                 if let Ok(path) = builder.build() {
-                    window.paint_path(path, color);
+                    let slice_color =
+                        motion::lerp_hsla(gpui_kit::transparent_black(), color, slice_alpha);
+                    window.paint_path(path, slice_color);
                 }
-                return;
-            }
-            let head = phase * perimeter;
-            let arc_span = perimeter * 0.22;
-            let samples = 36usize;
-            let mut builder = PathBuilder::stroke(px(1.35));
-            for i in 0..=samples {
-                let t = i as f32 / samples as f32;
-                let s = head + t * arc_span;
-                let (px_x, px_y) = sample_rounded_rect_point(x, y, w, h, r, s);
-                if i == 0 {
-                    builder.move_to(point(px(px_x), px(px_y)));
-                } else {
-                    builder.line_to(point(px(px_x), px(px_y)));
-                }
-            }
-            if let Ok(path) = builder.build() {
-                window.paint_path(path, color);
             }
         },
     )
@@ -512,87 +698,89 @@ pub fn render_runbook_card<V: 'static>(
         }
     }
 
-    let (status_icon, status_color, status_text): (IconName, Hsla, String) =
-        if props.status == SpecialStatus::Error {
-            (
-                IconName::CircleAlert,
-                palette.status_danger,
-                "生成失败".to_owned(),
-            )
-        } else if matches!(
-            props.status,
-            SpecialStatus::Running | SpecialStatus::Pending
-        ) {
-            (
-                IconName::LoaderCircle,
-                palette.accent_ink,
-                "生成中".to_owned(),
-            )
-        } else if props.status != SpecialStatus::Success {
-            let label = if props.summary.trim().is_empty() {
-                match props.status {
-                    SpecialStatus::Degraded => "部分状态缺失",
-                    SpecialStatus::Interrupted => "已中断",
-                    SpecialStatus::Cancelled => "已取消",
-                    _ => "状态未确认",
-                }
-                .to_owned()
-            } else {
-                props.summary.to_owned()
-            };
-            let (ico, col) = match props.status {
-                SpecialStatus::Interrupted | SpecialStatus::Cancelled => {
-                    (IconName::Clock3, palette.text_secondary)
-                }
-                _ => (IconName::CircleAlert, palette.status_warning),
-            };
-            (ico, col, label)
-        } else if running_count > 0 {
-            let label = if executed_count > 0 {
-                format!("已执行 {executed_count} / {}", props.commands.len())
-            } else {
-                "运行中".to_owned()
-            };
-            (IconName::LoaderCircle, palette.text_primary, label)
-        } else if blocked_count > 0 && executed_count == 0 {
-            (
-                IconName::ShieldAlert,
-                palette.status_danger,
-                format!("{blocked_count} 拦截"),
-            )
-        } else if executed_count > 0 || blocked_count > 0 {
-            let mut parts = Vec::new();
-            if failed_count > 0 && executed_count == failed_count {
-                parts.push(format!("{failed_count} 失败"));
-            } else if executed_count > 0 {
-                parts.push(format!(
-                    "已执行 {executed_count} / {}",
-                    props.commands.len()
-                ));
-                if failed_count > 0 {
-                    parts.push(format!("{failed_count} 失败"));
-                }
+    let deprecated = props.deprecated;
+    let (status_icon, status_color, status_text): (IconName, Hsla, String) = if deprecated {
+        (IconName::Archive, palette.text_muted, "已废弃".to_owned())
+    } else if props.status == SpecialStatus::Error {
+        (
+            IconName::CircleAlert,
+            palette.status_danger,
+            "生成失败".to_owned(),
+        )
+    } else if matches!(
+        props.status,
+        SpecialStatus::Running | SpecialStatus::Pending
+    ) {
+        (
+            IconName::LoaderCircle,
+            palette.accent_ink,
+            "生成中".to_owned(),
+        )
+    } else if props.status != SpecialStatus::Success {
+        let label = if props.summary.trim().is_empty() {
+            match props.status {
+                SpecialStatus::Degraded => "部分状态缺失",
+                SpecialStatus::Interrupted => "已中断",
+                SpecialStatus::Cancelled => "已取消",
+                _ => "状态未确认",
             }
-            if blocked_count > 0 {
-                parts.push(format!("{blocked_count} 拦截"));
-            }
-            let (ico, col) = if failed_count > 0 {
-                (IconName::CircleAlert, palette.status_danger)
-            } else if blocked_count > 0 {
-                (IconName::ShieldAlert, palette.status_danger)
-            } else {
-                (IconName::CircleCheck, palette.status_success)
-            };
-            (ico, col, parts.join(" · "))
+            .to_owned()
         } else {
-            (
-                IconName::CircleCheck,
-                palette.status_success,
-                "已生成".to_owned(),
-            )
+            props.summary.to_owned()
         };
+        let (ico, col) = match props.status {
+            SpecialStatus::Interrupted | SpecialStatus::Cancelled => {
+                (IconName::Clock3, palette.text_secondary)
+            }
+            _ => (IconName::CircleAlert, palette.status_warning),
+        };
+        (ico, col, label)
+    } else if running_count > 0 {
+        let label = if executed_count > 0 {
+            format!("已执行 {executed_count} / {}", props.commands.len())
+        } else {
+            "运行中".to_owned()
+        };
+        (IconName::LoaderCircle, palette.text_primary, label)
+    } else if blocked_count > 0 && executed_count == 0 {
+        (
+            IconName::ShieldAlert,
+            palette.status_danger,
+            format!("{blocked_count} 拦截"),
+        )
+    } else if executed_count > 0 || blocked_count > 0 {
+        let mut parts = Vec::new();
+        if failed_count > 0 && executed_count == failed_count {
+            parts.push(format!("{failed_count} 失败"));
+        } else if executed_count > 0 {
+            parts.push(format!(
+                "已执行 {executed_count} / {}",
+                props.commands.len()
+            ));
+            if failed_count > 0 {
+                parts.push(format!("{failed_count} 失败"));
+            }
+        }
+        if blocked_count > 0 {
+            parts.push(format!("{blocked_count} 拦截"));
+        }
+        let (ico, col) = if failed_count > 0 {
+            (IconName::CircleAlert, palette.status_danger)
+        } else if blocked_count > 0 {
+            (IconName::ShieldAlert, palette.status_danger)
+        } else {
+            (IconName::CircleCheck, palette.status_success)
+        };
+        (ico, col, parts.join(" · "))
+    } else {
+        (
+            IconName::CircleCheck,
+            palette.status_success,
+            "已生成".to_owned(),
+        )
+    };
 
-    let mode_text = if props.export_mode {
+    let mode_text = if props.export_mode || deprecated {
         None
     } else if !props.exec_available {
         Some("当前环境无 PowerShell 5.1 · 仅支持复制")
@@ -633,6 +821,11 @@ pub fn render_runbook_card<V: 'static>(
     };
     let mut active_kbd_spec: Option<KbdDynamicSpec> = None;
 
+    let card_bg = if deprecated {
+        palette.bg_track_recess
+    } else {
+        palette.bg_special
+    };
     let mut card = div()
         .id(SharedString::from(format!(
             "special-runbook-card-{}",
@@ -649,7 +842,7 @@ pub fn render_runbook_card<V: 'static>(
         .rounded(radius::SPECIAL)
         .border_1()
         .border_color(palette.border_subtle)
-        .bg(palette.bg_special)
+        .bg(card_bg)
         .shadow(palette.craft_stack_shadows())
         .flex()
         .flex_col()
@@ -711,18 +904,24 @@ pub fn render_runbook_card<V: 'static>(
                         .items_center()
                         .gap(space::SM)
                         .min_w_0()
-                        .child(
-                            Icon::new(IconName::FileTerminal)
-                                .size(px(18.0))
-                                .text_color(palette.text_primary),
-                        )
+                        .child(Icon::new(IconName::FileTerminal).size(px(18.0)).text_color(
+                            if deprecated {
+                                palette.text_muted
+                            } else {
+                                palette.text_primary
+                            },
+                        ))
                         .child(
                             apply_scale(div(), scale::BODY_MEDIUM)
                                 .min_w_0()
                                 .overflow_x_hidden()
                                 .whitespace_nowrap()
                                 .cursor_text()
-                                .text_color(palette.text_primary)
+                                .text_color(if deprecated {
+                                    palette.text_secondary
+                                } else {
+                                    palette.text_primary
+                                })
                                 .child(selectable_tool_text(
                                     format!("runbook-title-{}", props.call_id),
                                     card_title.replace(['\r', '\n'], " "),
@@ -753,7 +952,11 @@ pub fn render_runbook_card<V: 'static>(
                         })
                         .child(
                             apply_scale(div(), scale::CAPTION)
-                                .text_color(palette.text_secondary)
+                                .text_color(if deprecated {
+                                    palette.text_muted
+                                } else {
+                                    palette.text_secondary
+                                })
                                 .child(cjk_inline_label(status_text.clone())),
                         ),
                 ),
@@ -767,7 +970,11 @@ pub fn render_runbook_card<V: 'static>(
             .items_center()
             .flex_wrap()
             .gap(space::MD)
-            .text_color(palette.text_secondary)
+            .text_color(if deprecated {
+                palette.text_muted
+            } else {
+                palette.text_secondary
+            })
             .child(SharedString::from(tier_label))
             .child(SharedString::from(format!(
                 "{} 条命令",
@@ -849,12 +1056,24 @@ pub fn render_runbook_card<V: 'static>(
                 item.summary.clone()
             };
 
-            let target_border = match visual_state {
-                StepVisualState::Confirming => palette.status_warning,
-                StepVisualState::Running => palette.border_subtle,
-                StepVisualState::Succeeded => palette.status_success,
-                StepVisualState::Failed | StepVisualState::Blocked => danger_border_color(palette),
-                StepVisualState::Idle => palette.border_subtle,
+            let target_border = if deprecated {
+                palette.border_subtle
+            } else {
+                match visual_state {
+                    StepVisualState::Confirming => palette.status_warning,
+                    StepVisualState::Running => {
+                        if props.running_light_allowed && !cx.reduce_motion() {
+                            palette.border_subtle
+                        } else {
+                            palette.text_primary
+                        }
+                    }
+                    StepVisualState::Succeeded => palette.status_success,
+                    StepVisualState::Failed | StepVisualState::Blocked => {
+                        danger_border_color(palette)
+                    }
+                    StepVisualState::Idle => palette.border_subtle,
+                }
             };
             let current_border = if props.export_mode {
                 target_border
@@ -867,18 +1086,20 @@ pub fn render_runbook_card<V: 'static>(
                 )
             };
 
-            let is_confirming = !props.export_mode && visual_state == StepVisualState::Confirming;
-            let is_running = visual_state == StepVisualState::Running;
+            let is_confirming =
+                !props.export_mode && !deprecated && visual_state == StepVisualState::Confirming;
+            let is_running = !deprecated && visual_state == StepVisualState::Running;
             let is_blocked = visual_state == StepVisualState::Blocked;
 
-            // Build right 32x32 pure-icon actions (`AxUEZ`), omitted in export mode
+            // Build right 32x32 pure-icon actions (`AxUEZ`), omitted in export mode.
+            // Deprecated cards remove all run/confirm/stop buttons and retain only copy.
             let mut action_row = div().flex().items_center().gap(space::XS).flex_shrink_0();
 
             if !props.export_mode {
                 let left_bounds_key = SharedString::from(format!("left-{idx}"));
                 let right_bounds_key = SharedString::from(format!("right-{idx}"));
                 let left_fh = get_kbd_focus(left_bounds_key.as_ref(), cx);
-                let right_fh = if is_ps {
+                let right_fh = if is_ps && !deprecated {
                     step_ui
                         .play_focus
                         .clone()
@@ -1025,9 +1246,9 @@ pub fn render_runbook_card<V: 'static>(
                 }
                 action_row = action_row.child(left_btn.child(left_icon));
 
-                // Right action button (PowerShell only under Option A):
+                // Right action button (PowerShell only under Option A; omitted on deprecated cards):
                 // `[play]` -> `[check]` (Confirming) -> `[square]` (Running) / disabled `[play]` (Blocked / cross-machine)
-                if is_ps {
+                if is_ps && !deprecated {
                     let run_btn_id = if is_confirming {
                         SharedString::from(format!("runbook-cmd-confirm-{}-{idx}", props.call_id))
                     } else if is_running {
@@ -1208,7 +1429,11 @@ pub fn render_runbook_card<V: 'static>(
                         .min_w_0()
                         .cursor_text()
                         .font_family(mono_family.clone())
-                        .text_color(palette.text_primary)
+                        .text_color(if deprecated {
+                            palette.text_secondary
+                        } else {
+                            palette.text_primary
+                        })
                         .child(selectable_tool_text(
                             format!("runbook-cmd-text-{}-{idx}", props.call_id),
                             item.command.clone(),
@@ -1219,8 +1444,13 @@ pub fn render_runbook_card<V: 'static>(
                 cmd_box = cmd_box.child(action_row);
             }
 
-            if is_running && !props.export_mode {
+            if is_running
+                && !props.export_mode
+                && props.running_light_allowed
+                && !cx.reduce_motion()
+            {
                 cmd_box = cmd_box.child(render_running_border_overlay(
+                    format!("{}-{idx}", props.call_id),
                     palette.text_primary,
                     props.running_light_allowed,
                     window,
@@ -1245,7 +1475,11 @@ pub fn render_runbook_card<V: 'static>(
                                 .flex_1()
                                 .min_w_0()
                                 .cursor_text()
-                                .text_color(palette.text_primary)
+                                .text_color(if deprecated {
+                                    palette.text_muted
+                                } else {
+                                    palette.text_primary
+                                })
                                 .child(selectable_tool_text(
                                     format!("runbook-desc-{}-{idx}", props.call_id),
                                     desc_str,
@@ -1256,7 +1490,11 @@ pub fn render_runbook_card<V: 'static>(
                             apply_scale(div(), scale::CAPTION)
                                 .flex_shrink_0()
                                 .pt(px(2.0))
-                                .text_color(palette.text_secondary)
+                                .text_color(if deprecated {
+                                    palette.text_muted
+                                } else {
+                                    palette.text_secondary
+                                })
                                 .child(cjk_inline_label(env_label)),
                         ),
                 )
@@ -1282,6 +1520,7 @@ pub fn render_runbook_card<V: 'static>(
             // When transitioning straight from confirming to running (`has_exec_block`), skip the
             // exiting confirm row so the 24px running row morphs in-place with zero vertical jump.
             if !props.export_mode
+                && !deprecated
                 && (is_confirming || !has_exec_block)
                 && let Some(confirm_panel) = motion::animated_collapse_with_exit(
                     format!("runbook-confirm-row-{}-{idx}", props.call_id),
@@ -1387,7 +1626,40 @@ pub fn render_runbook_card<V: 'static>(
     // 4. Unified single-row footer (`QjDDd`): left frameless `导出 .txt` / `<filename>.txt`, right `详情 >`
     let footer_file_key = SharedString::from("footer-file");
     let footer_file_fh = get_kbd_focus(footer_file_key.as_ref(), cx);
-    let left_footer: Option<gpui_kit::AnyElement> = if props.export_mode {
+    let left_footer: Option<gpui_kit::AnyElement> = if deprecated {
+        let reason_text = props
+            .deprecated_reason
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("该清单已废弃");
+        Some(
+            div()
+                .id(SharedString::from(format!(
+                    "runbook-deprecated-reason-{}",
+                    props.call_id
+                )))
+                .test_support()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(space::XS)
+                .text_color(palette.text_muted)
+                .child(
+                    Icon::new(IconName::Archive)
+                        .size(px(14.0))
+                        .text_color(palette.text_muted),
+                )
+                .child(
+                    apply_scale(div(), scale::CAPTION)
+                        .min_w_0()
+                        .truncate()
+                        .overflow_hidden()
+                        .child(cjk_inline_label(reason_text.replace(['\r', '\n'], " "))),
+                )
+                .into_any_element(),
+        )
+    } else if props.export_mode {
         None
     } else if props.status != SpecialStatus::Error
         && let Some(deliv) = props.delivery
@@ -2083,4 +2355,66 @@ fn scalar_row(
                 .text_color(val_color)
                 .child(SharedString::from(val)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounded_rect_arc_points_subdivide_corners_and_wrap() {
+        let (x, y, w, h, r) = (0.5_f32, 0.5_f32, 700.0_f32, 43.0_f32, 3.5_f32);
+        let top_len = w - 2.0 * r;
+        let side_len = h - 2.0 * r;
+        let arc_len = FRAC_PI_2 * r;
+        let total = 2.0 * top_len + 2.0 * side_len + 4.0 * arc_len;
+
+        // Span across the top-right corner.
+        let pts = collect_rounded_rect_arc_points(
+            x,
+            y,
+            w,
+            h,
+            r,
+            top_len - 10.0,
+            top_len + arc_len + 10.0,
+        );
+        assert!(
+            pts.len() >= 10,
+            "corner must be subdivided smoothly: {pts:?}"
+        );
+        let cx = x + w - r;
+        let cy = y + r;
+        let corner_pts: Vec<_> = pts
+            .iter()
+            .filter(|&&(px, py)| px >= cx && py <= cy)
+            .collect();
+        assert!(
+            corner_pts.len() >= 7,
+            "expected dense corner points, got {corner_pts:?}"
+        );
+        for &&(px, py) in &corner_pts {
+            let dist = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
+            assert!(
+                (dist - r).abs() < 0.01,
+                "point ({px}, {py}) deviates from corner radius {r}: {dist}"
+            );
+        }
+
+        // Span wrapping past `total` across the top-left corner.
+        let wrap_pts =
+            collect_rounded_rect_arc_points(x, y, w, h, r, total - arc_len - 8.0, total + 12.0);
+        assert!(
+            wrap_pts.len() >= 10,
+            "wrapped corner must stay subdivided: {wrap_pts:?}"
+        );
+        let tl_cx = x + r;
+        let tl_cy = y + r;
+        assert!(
+            wrap_pts.iter().any(|&(px, py)| px < tl_cx
+                && py < tl_cy
+                && (((px - tl_cx).powi(2) + (py - tl_cy).powi(2)).sqrt() - r).abs() < 0.01),
+            "wrapped slice missed top-left corner arc: {wrap_pts:?}"
+        );
+    }
 }

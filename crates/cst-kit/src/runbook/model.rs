@@ -42,6 +42,8 @@ impl Shell {
 pub enum RunbookAction {
     #[default]
     Plan,
+    Deprecate,
+    List,
     Export,
 }
 
@@ -59,30 +61,28 @@ pub struct RunbookItem {
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunbookToolInput {
-    /// 操作类型："plan" 创建或修订命令清单（默认）；"export" 将既有版本导出为 .txt 文本文件。
+    /// 操作类型："plan" 新建命令清单（默认，总是生成新 runbookId）；"deprecate" 废弃已有清单；"list" 列举当前会话分支清单；"export" 按 runbookId 导出为 .txt。
     #[serde(default)]
     pub action: RunbookAction,
-    /// 清单标题（1–48 字符），plan 模式必填。
+    /// 清单标题（1–48 字符），仅 plan 模式必填。
     #[schemars(length(min = 1, max = 48))]
     pub title: Option<String>,
-    /// 风险等级："safe" 安全（仅清理可再生缓存、刷新无害状态）、"low" 较安全（可回退配置或软件调整）、"confirm" 需确认（删除文件、修改服务/注册表/网络等不可逆操作；高危破坏系统或只读诊断采集禁止写入清单），plan 模式必填。
+    /// 风险等级："safe" 安全（仅清理可再生缓存、刷新无害状态）、"low" 较安全（可回退配置或软件调整）、"confirm" 需确认（删除文件、修改服务/注册表/网络等不可逆操作；高危破坏系统或只读诊断采集禁止写入清单），仅 plan 模式必填。
     pub level: Option<Level>,
-    /// 命令步骤列表（1–20 项），plan 模式必填。
+    /// 命令步骤列表（1–20 项），仅 plan 模式必填。
     #[schemars(length(min = 1, max = 20))]
     pub items: Option<Vec<RunbookItem>>,
-    /// 可选日期标记（YYYY-MM-DD），仅 plan 模式使用。
-    pub date: Option<String>,
-    /// 既有清单 ID：plan 修订时与 baseVersion 成对传入，export 时与 version 成对传入。
-    pub runbook_id: Option<String>,
-    /// 修订基准版本号，仅 plan 修订既有清单时与 runbookId 成对传入。
-    #[schemars(range(min = 1, max = 9_007_199_254_740_990_u64))]
-    pub base_version: Option<u64>,
-    /// 目标导出版本号，仅 export 模式与 runbookId 成对传入。
-    #[schemars(range(min = 1, max = 9_007_199_254_740_991_u64))]
-    pub version: Option<u64>,
-    /// 置 true 时在 plan 保存后顺带导出 .txt 文本文件，默认 false。
+    /// 置 true 时在 plan 生成后顺带导出 .txt 文本文件至 artifacts/<日期>/runbook/，默认 false（不落盘）。
     #[serde(default)]
-    pub export_txt: bool,
+    pub export: bool,
+    /// 目标清单 UUID，仅 deprecate 与 export 模式必填（plan 模式禁传）。
+    pub runbook_id: Option<String>,
+    /// 废弃原因短句（1–80 字符），仅 deprecate 模式可选传入，将直接展示在卡片底栏。
+    #[schemars(length(min = 1, max = 80))]
+    pub reason: Option<String>,
+    /// 置 true 时在 list 结果中包含已废弃清单，默认 false。
+    #[serde(default)]
+    pub include_deprecated: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -93,20 +93,14 @@ pub struct PlanInput {
     pub level: Level,
     #[schemars(length(min = 1, max = 20))]
     pub items: Vec<RunbookItem>,
-    pub date: Option<String>,
-    pub runbook_id: Option<String>,
-    #[schemars(range(min = 1, max = 9_007_199_254_740_990_u64))]
-    pub base_version: Option<u64>,
     #[serde(default)]
-    pub export_txt: bool,
+    pub export: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeliverInput {
     pub runbook_id: String,
-    #[schemars(range(min = 1, max = 9_007_199_254_740_991_u64))]
-    pub version: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -173,6 +167,10 @@ pub fn validate(title: &str, items: &[RunbookItem]) -> Result<(String, Vec<Runbo
         })
         .collect::<Result<_, String>>()?;
     Ok((title, items))
+}
+
+pub fn validate_reason(value: &str) -> Result<String, String> {
+    text(value, "废弃原因", 80)
 }
 
 fn text(value: &str, field: &str, max: usize) -> Result<String, String> {

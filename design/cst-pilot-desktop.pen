@@ -70649,7 +70649,7 @@
             "mode": "dark"
           },
           "width": 4128,
-          "height": 8766,
+          "height": 9946,
           "cornerRadius": "$radius-row",
           "stroke": "$border-subtle",
           "strokeWidth": 2,
@@ -78230,7 +78230,7 @@
               "y": 4808,
               "name": "命令清单",
               "width": 4000,
-              "height": 1524,
+              "height": 2704,
               "layout": "none",
               "children": [
                 {
@@ -78822,35 +78822,8 @@
                                       "width": "fill_container",
                                       "fill": "$bg-surface",
                                       "cornerRadius": "$radius-control",
-                                      "stroke": {
-                                        "type": "gradient",
-                                        "gradientType": "angular",
-                                        "enabled": true,
-                                        "rotation": 35,
-                                        "size": {
-                                          "width": 1,
-                                          "height": 1
-                                        },
-                                        "colors": [
-                                          {
-                                            "color": "$text-primary",
-                                            "position": 0
-                                          },
-                                          {
-                                            "color": "$text-primary",
-                                            "position": 0.14
-                                          },
-                                          {
-                                            "color": "$border-subtle",
-                                            "position": 0.3
-                                          },
-                                          {
-                                            "color": "$border-subtle",
-                                            "position": 1
-                                          }
-                                        ]
-                                      },
-                                      "strokeWidth": 1.5,
+                                      "stroke": "$border-subtle",
+                                      "strokeWidth": 1,
                                       "strokeAlignment": "inner",
                                       "gap": "$space-inline",
                                       "padding": [
@@ -78907,6 +78880,50 @@
                                               }
                                             }
                                           ]
+                                        },
+                                        {
+                                          "type": "rectangle",
+                                          "cornerRadius": "$radius-full",
+                                          "id": "AhS0x",
+                                          "layoutPosition": "absolute",
+                                          "x": 112,
+                                          "y": 0,
+                                          "name": "运行光轨拖尾",
+                                          "fill": {
+                                            "type": "gradient",
+                                            "gradientType": "linear",
+                                            "enabled": true,
+                                            "rotation": 270,
+                                            "size": {
+                                              "height": 1
+                                            },
+                                            "colors": [
+                                              {
+                                                "color": "#00000000",
+                                                "position": 0
+                                              },
+                                              {
+                                                "color": "$text-muted",
+                                                "position": 0.42
+                                              },
+                                              {
+                                                "color": "$text-secondary",
+                                                "position": 0.78
+                                              },
+                                              {
+                                                "color": "$text-primary",
+                                                "position": 1
+                                              }
+                                            ]
+                                          },
+                                          "width": 176,
+                                          "height": 1.5,
+                                          "effect": {
+                                            "type": "shadow",
+                                            "shadowType": "outer",
+                                            "color": "$text-primary",
+                                            "blur": 4
+                                          }
                                         }
                                       ]
                                     },
@@ -83038,35 +83055,8 @@
                                       "width": "fill_container",
                                       "fill": "$bg-surface",
                                       "cornerRadius": "$radius-control",
-                                      "stroke": {
-                                        "type": "gradient",
-                                        "gradientType": "angular",
-                                        "enabled": true,
-                                        "rotation": 35,
-                                        "size": {
-                                          "width": 1,
-                                          "height": 1
-                                        },
-                                        "colors": [
-                                          {
-                                            "color": "$text-primary",
-                                            "position": 0
-                                          },
-                                          {
-                                            "color": "$text-primary",
-                                            "position": 0.14
-                                          },
-                                          {
-                                            "color": "$border-subtle",
-                                            "position": 0.3
-                                          },
-                                          {
-                                            "color": "$border-subtle",
-                                            "position": 1
-                                          }
-                                        ]
-                                      },
-                                      "strokeWidth": 1.5,
+                                      "stroke": "$border-subtle",
+                                      "strokeWidth": 1,
                                       "strokeAlignment": "inner",
                                       "gap": "$space-inline",
                                       "padding": [
@@ -83123,6 +83113,50 @@
                                               }
                                             }
                                           ]
+                                        },
+                                        {
+                                          "type": "rectangle",
+                                          "cornerRadius": "$radius-full",
+                                          "id": "Ee54k",
+                                          "layoutPosition": "absolute",
+                                          "x": 112,
+                                          "y": 0,
+                                          "name": "运行光轨拖尾",
+                                          "fill": {
+                                            "type": "gradient",
+                                            "gradientType": "linear",
+                                            "enabled": true,
+                                            "rotation": 270,
+                                            "size": {
+                                              "height": 1
+                                            },
+                                            "colors": [
+                                              {
+                                                "color": "#00000000",
+                                                "position": 0
+                                              },
+                                              {
+                                                "color": "$text-muted",
+                                                "position": 0.42
+                                              },
+                                              {
+                                                "color": "$text-secondary",
+                                                "position": 0.78
+                                              },
+                                              {
+                                                "color": "$text-primary",
+                                                "position": 1
+                                              }
+                                            ]
+                                          },
+                                          "width": 176,
+                                          "height": 1.5,
+                                          "effect": {
+                                            "type": "shadow",
+                                            "shadowType": "outer",
+                                            "color": "$text-primary",
+                                            "blur": 4
+                                          }
                                         }
                                       ]
                                     },
@@ -84184,6 +84218,2628 @@
                       ]
                     }
                   ]
+                },
+                {
+                  "type": "frame",
+                  "id": "RONfF",
+                  "x": 0,
+                  "y": 1604,
+                  "name": "命令清单 · 已废弃（Deprecated）态与可读展开",
+                  "theme": {
+                    "mode": "light"
+                  },
+                  "clip": true,
+                  "width": 1280,
+                  "height": 1000,
+                  "fill": "$bg-workspace",
+                  "cornerRadius": "$radius-row",
+                  "stroke": "$border-strong",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "layout": "vertical",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "oY2mv",
+                      "name": "画板标题栏",
+                      "width": "fill_container",
+                      "height": 44,
+                      "fill": "$bg-shell",
+                      "stroke": "$border-subtle",
+                      "strokeWidth": {
+                        "bottom": 1
+                      },
+                      "padding": [
+                        0,
+                        "$space-group"
+                      ],
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "K2N45",
+                          "name": "画板名称槽",
+                          "padding": [
+                            0,
+                            0,
+                            "$space-micro",
+                            0
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "oIQ2t",
+                              "name": "画板名称",
+                              "fill": "$text-primary",
+                              "content": "命令清单 · 已废弃（Deprecated）态与可读展开",
+                              "lineHeight": 1.4286,
+                              "fontFamily": "Source Han Sans CN",
+                              "fontSize": "$font-ui",
+                              "fontWeight": "600"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "NhvV7",
+                      "name": "工具陈列列",
+                      "width": 816,
+                      "layout": "vertical",
+                      "gap": "$space-group",
+                      "padding": [
+                        24,
+                        0
+                      ],
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "vsyfg",
+                          "name": "命令清单 · 已废弃卡片",
+                          "width": "fill_container",
+                          "fill": "$bg-track-recess",
+                          "cornerRadius": "$radius-special",
+                          "stroke": "$border-subtle",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "effect": {
+                            "type": "shadow",
+                            "shadowType": "outer",
+                            "color": "$shadow-panel-sm",
+                            "offset": {
+                              "x": 0,
+                              "y": 1
+                            },
+                            "blur": 2
+                          },
+                          "layout": "vertical",
+                          "gap": "$space-section",
+                          "padding": "$space-section",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "tNDP0",
+                              "name": "清单头部",
+                              "width": "fill_container",
+                              "height": 28,
+                              "justifyContent": "space_between",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "fN7lY",
+                                  "name": "标题组",
+                                  "gap": "$space-inline",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "icon",
+                                      "id": "PVn9u",
+                                      "name": "清单图标",
+                                      "width": 18,
+                                      "height": 18,
+                                      "icon": "file-terminal",
+                                      "library": "lucide",
+                                      "fill": "$text-muted"
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "O2HfL",
+                                      "name": "清单标题槽",
+                                      "padding": [
+                                        0,
+                                        0,
+                                        "$space-micro",
+                                        0
+                                      ],
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "gYzHm",
+                                          "name": "清单标题",
+                                          "fill": "$text-secondary",
+                                          "content": "清理系统临时文件与缩略图缓存",
+                                          "lineHeight": 1.5,
+                                          "fontFamily": "Source Han Sans CN",
+                                          "fontSize": "$font-body",
+                                          "fontWeight": "500"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "RRE6n",
+                                  "name": "已废弃状态组",
+                                  "gap": "$space-tight",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "icon",
+                                      "id": "bGcCO",
+                                      "name": "已废弃图标",
+                                      "width": 12,
+                                      "height": 12,
+                                      "icon": "archive",
+                                      "library": "lucide",
+                                      "fill": "$text-muted"
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "t3DS4S",
+                                      "name": "状态槽",
+                                      "padding": [
+                                        0,
+                                        0,
+                                        "$space-micro",
+                                        0
+                                      ],
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "rYvCU",
+                                          "name": "状态文字",
+                                          "fill": "$text-muted",
+                                          "content": "已废弃",
+                                          "lineHeight": 1.3333,
+                                          "fontFamily": "Source Han Sans CN",
+                                          "fontSize": "$font-caption",
+                                          "fontWeight": "normal"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "qmD9g",
+                              "name": "清单属性栏",
+                              "width": "fill_container",
+                              "height": 20,
+                              "gap": "$space-component",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "VN9tm",
+                                  "name": "分档槽",
+                                  "padding": [
+                                    0,
+                                    0,
+                                    "$space-micro",
+                                    0
+                                  ],
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "q9EOFf",
+                                      "name": "风险分档",
+                                      "fill": "$text-muted",
+                                      "content": "安全",
+                                      "lineHeight": 1.3333,
+                                      "fontFamily": "Source Han Sans CN",
+                                      "fontSize": "$font-caption",
+                                      "fontWeight": "normal"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "GFSd8",
+                                  "name": "条数槽",
+                                  "padding": [
+                                    0,
+                                    0,
+                                    "$space-micro",
+                                    0
+                                  ],
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "Vk5sR",
+                                      "name": "命令条数",
+                                      "fill": "$text-muted",
+                                      "content": "2 条命令",
+                                      "lineHeight": 1.3333,
+                                      "fontFamily": "Source Han Sans CN",
+                                      "fontSize": "$font-caption",
+                                      "fontWeight": "normal"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "lJcoY",
+                              "name": "命令条目组",
+                              "width": "fill_container",
+                              "layout": "vertical",
+                              "gap": "$space-component",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "B2Qzr",
+                                  "name": "已废弃命令条目",
+                                  "width": "fill_container",
+                                  "layout": "vertical",
+                                  "gap": "$space-tight",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "sfmek",
+                                      "name": "说明与环境行",
+                                      "width": "fill_container",
+                                      "height": 24,
+                                      "gap": "$space-component",
+                                      "justifyContent": "space_between",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "UdaOB",
+                                          "name": "说明槽",
+                                          "padding": [
+                                            0,
+                                            0,
+                                            "$space-micro",
+                                            0
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "fxi4G",
+                                              "name": "功能说明",
+                                              "fill": "$text-muted",
+                                              "content": "清理当前用户临时目录（已执行历史仍可展开）",
+                                              "lineHeight": 1.4286,
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-ui",
+                                              "fontWeight": "500"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "pveF6",
+                                          "name": "环境槽",
+                                          "padding": [
+                                            0,
+                                            0,
+                                            "$space-micro",
+                                            0
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "YvUvb",
+                                              "name": "执行环境",
+                                              "fill": "$text-muted",
+                                              "content": "PowerShell",
+                                              "lineHeight": 1.3333,
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-caption",
+                                              "fontWeight": "normal"
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "dWwnS",
+                                      "name": "单行命令框 · 已废弃",
+                                      "width": "fill_container",
+                                      "fill": "$bg-surface",
+                                      "cornerRadius": "$radius-control",
+                                      "stroke": "$border-subtle",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "gap": "$space-inline",
+                                      "padding": [
+                                        4,
+                                        4,
+                                        4,
+                                        12
+                                      ],
+                                      "justifyContent": "space_between",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "SwbmM",
+                                          "name": "命令正文",
+                                          "fill": "$text-secondary",
+                                          "textGrowth": "fixed-width",
+                                          "width": "fill_container",
+                                          "content": "Remove-Item -Path \"$env:TEMP\\*\" -Recurse -Force -ErrorAction Ignore",
+                                          "lineHeight": 1.5,
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                          "fontSize": "$font-caption",
+                                          "fontWeight": "normal"
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "RVkst",
+                                          "name": "仅保留复制操作",
+                                          "gap": "$space-tight",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "id": "aWqqu",
+                                              "type": "ref",
+                                              "ref": "AxUEZ",
+                                              "name": "复制命令按钮",
+                                              "descendants": {
+                                                "DfvN3": {
+                                                  "icon": "copy",
+                                                  "fill": "$text-muted"
+                                                }
+                                              }
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "jbnGX",
+                                      "name": "历史执行结果行",
+                                      "width": "fill_container",
+                                      "height": 24,
+                                      "padding": [
+                                        2,
+                                        0,
+                                        0,
+                                        0
+                                      ],
+                                      "justifyContent": "space_between",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "KLlpO",
+                                          "name": "结果左组",
+                                          "gap": "$space-inline",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "icon",
+                                              "id": "vvvcC",
+                                              "name": "结果图标",
+                                              "width": 14,
+                                              "height": 14,
+                                              "icon": "circle-check",
+                                              "library": "lucide",
+                                              "fill": "$text-muted"
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "bGDaz",
+                                              "name": "结果槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "F0eMf",
+                                                  "name": "结果文案",
+                                                  "fill": "$text-muted",
+                                                  "content": "PowerShell · 已完成",
+                                                  "lineHeight": 1.3333,
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "p0kY9Y",
+                                          "name": "耗时箭头组",
+                                          "gap": "$space-inline",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "R0Tai",
+                                              "name": "耗时",
+                                              "fill": "$text-muted",
+                                              "content": "1.4s",
+                                              "lineHeight": 1.3333,
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-caption",
+                                              "fontWeight": "normal"
+                                            },
+                                            {
+                                              "type": "icon",
+                                              "id": "Qr8IG",
+                                              "name": "展开箭头",
+                                              "width": 14,
+                                              "height": 14,
+                                              "icon": "chevron-right",
+                                              "library": "lucide",
+                                              "fill": "$text-muted"
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "aMkDU",
+                                  "name": "已废弃命令条目",
+                                  "width": "fill_container",
+                                  "layout": "vertical",
+                                  "gap": "$space-tight",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "MC10S",
+                                      "name": "说明与环境行",
+                                      "width": "fill_container",
+                                      "height": 24,
+                                      "gap": "$space-component",
+                                      "justifyContent": "space_between",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "JPbGZ",
+                                          "name": "说明槽",
+                                          "padding": [
+                                            0,
+                                            0,
+                                            "$space-micro",
+                                            0
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "UcfQL",
+                                              "name": "功能说明",
+                                              "fill": "$text-muted",
+                                              "content": "清理资源管理器缩略图缓存（未执行项仅留复制）",
+                                              "lineHeight": 1.4286,
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-ui",
+                                              "fontWeight": "500"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "fufkT",
+                                          "name": "环境槽",
+                                          "padding": [
+                                            0,
+                                            0,
+                                            "$space-micro",
+                                            0
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "o48h0",
+                                              "name": "执行环境",
+                                              "fill": "$text-muted",
+                                              "content": "PowerShell",
+                                              "lineHeight": 1.3333,
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-caption",
+                                              "fontWeight": "normal"
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "A9opnB",
+                                      "name": "单行命令框 · 已废弃",
+                                      "width": "fill_container",
+                                      "fill": "$bg-surface",
+                                      "cornerRadius": "$radius-control",
+                                      "stroke": "$border-subtle",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "gap": "$space-inline",
+                                      "padding": [
+                                        4,
+                                        4,
+                                        4,
+                                        12
+                                      ],
+                                      "justifyContent": "space_between",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "sDkcL",
+                                          "name": "命令正文",
+                                          "fill": "$text-secondary",
+                                          "textGrowth": "fixed-width",
+                                          "width": "fill_container",
+                                          "content": "Remove-Item \"$env:LOCALAPPDATA\\Microsoft\\Windows\\Explorer\\thumbcache_*.db\" -Force",
+                                          "lineHeight": 1.5,
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                          "fontSize": "$font-caption",
+                                          "fontWeight": "normal"
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "eAwCg",
+                                          "name": "仅保留复制操作",
+                                          "gap": "$space-tight",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "id": "BbSu8",
+                                              "type": "ref",
+                                              "ref": "AxUEZ",
+                                              "name": "复制命令按钮",
+                                              "descendants": {
+                                                "DfvN3": {
+                                                  "icon": "copy",
+                                                  "fill": "$text-muted"
+                                                }
+                                              }
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "N8tFn",
+                              "name": "交付与详情底栏",
+                              "width": "fill_container",
+                              "stroke": "$border-subtle",
+                              "strokeWidth": {
+                                "top": 1
+                              },
+                              "layout": "vertical",
+                              "gap": "$space-component",
+                              "padding": [
+                                "$space-component",
+                                0,
+                                0,
+                                0
+                              ],
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "Nr5I7",
+                                  "name": "底栏触发行",
+                                  "width": "fill_container",
+                                  "height": 24,
+                                  "justifyContent": "space_between",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "NEnTt",
+                                      "name": "只读存档左组",
+                                      "gap": "$space-tight",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "icon",
+                                          "id": "fdrZx",
+                                          "name": "锁止图标",
+                                          "width": 14,
+                                          "height": 14,
+                                          "icon": "archive",
+                                          "library": "lucide",
+                                          "fill": "$text-muted"
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "qePC2",
+                                          "name": "存档提示槽",
+                                          "padding": [
+                                            0,
+                                            0,
+                                            "$space-micro",
+                                            0
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "LaPAI",
+                                              "name": "存档提示",
+                                              "fill": "$text-muted",
+                                              "content": "目录权限已变更，请改用新清单",
+                                              "lineHeight": 1.3333,
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-caption",
+                                              "fontWeight": "normal"
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "vdtQj",
+                                      "name": "详情展开按钮",
+                                      "height": 24,
+                                      "gap": "$space-tight",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "cc0mY",
+                                          "name": "详情文字槽",
+                                          "padding": [
+                                            0,
+                                            0,
+                                            "$space-micro",
+                                            0
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "fpaTX",
+                                              "name": "详情文字",
+                                              "fill": "$text-secondary",
+                                              "content": "详情",
+                                              "lineHeight": 1.3333,
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-caption",
+                                              "fontWeight": "normal"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "icon",
+                                          "id": "p1JsX5",
+                                          "name": "详情箭头",
+                                          "width": 12,
+                                          "height": 12,
+                                          "icon": "chevron-right",
+                                          "library": "lucide",
+                                          "fill": "$text-secondary"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "MtrhZ",
+                          "name": "命令清单 · 已废弃卡片",
+                          "width": "fill_container",
+                          "fill": "$bg-track-recess",
+                          "cornerRadius": "$radius-special",
+                          "stroke": "$border-subtle",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "effect": {
+                            "type": "shadow",
+                            "shadowType": "outer",
+                            "color": "$shadow-panel-sm",
+                            "offset": {
+                              "x": 0,
+                              "y": 1
+                            },
+                            "blur": 2
+                          },
+                          "layout": "vertical",
+                          "gap": "$space-section",
+                          "padding": "$space-section",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "QPofT",
+                              "name": "清单头部",
+                              "width": "fill_container",
+                              "height": 28,
+                              "justifyContent": "space_between",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "f7VKh",
+                                  "name": "标题组",
+                                  "gap": "$space-inline",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "icon",
+                                      "id": "MqxQJ",
+                                      "name": "清单图标",
+                                      "width": 18,
+                                      "height": 18,
+                                      "icon": "file-terminal",
+                                      "library": "lucide",
+                                      "fill": "$text-muted"
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "ehz5w",
+                                      "name": "清单标题槽",
+                                      "padding": [
+                                        0,
+                                        0,
+                                        "$space-micro",
+                                        0
+                                      ],
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "dNiTB",
+                                          "name": "清单标题",
+                                          "fill": "$text-secondary",
+                                          "content": "清理 Windows 组件存储与容器日志",
+                                          "lineHeight": 1.5,
+                                          "fontFamily": "Source Han Sans CN",
+                                          "fontSize": "$font-body",
+                                          "fontWeight": "500"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "V8lx8",
+                                  "name": "已废弃状态组",
+                                  "gap": "$space-tight",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "icon",
+                                      "id": "biMpU",
+                                      "name": "已废弃图标",
+                                      "width": 12,
+                                      "height": 12,
+                                      "icon": "archive",
+                                      "library": "lucide",
+                                      "fill": "$text-muted"
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "rxNPa",
+                                      "name": "状态槽",
+                                      "padding": [
+                                        0,
+                                        0,
+                                        "$space-micro",
+                                        0
+                                      ],
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "yNmU5",
+                                          "name": "状态文字",
+                                          "fill": "$text-muted",
+                                          "content": "已废弃",
+                                          "lineHeight": 1.3333,
+                                          "fontFamily": "Source Han Sans CN",
+                                          "fontSize": "$font-caption",
+                                          "fontWeight": "normal"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "x0nYKd",
+                              "name": "清单属性栏",
+                              "width": "fill_container",
+                              "height": 20,
+                              "gap": "$space-component",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "Bfulk",
+                                  "name": "分档槽",
+                                  "padding": [
+                                    0,
+                                    0,
+                                    "$space-micro",
+                                    0
+                                  ],
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "p56vtL",
+                                      "name": "风险分档",
+                                      "fill": "$text-muted",
+                                      "content": "安全",
+                                      "lineHeight": 1.3333,
+                                      "fontFamily": "Source Han Sans CN",
+                                      "fontSize": "$font-caption",
+                                      "fontWeight": "normal"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "rEjb3",
+                                  "name": "条数槽",
+                                  "padding": [
+                                    0,
+                                    0,
+                                    "$space-micro",
+                                    0
+                                  ],
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "T5R1m",
+                                      "name": "命令条数",
+                                      "fill": "$text-muted",
+                                      "content": "1 条命令",
+                                      "lineHeight": 1.3333,
+                                      "fontFamily": "Source Han Sans CN",
+                                      "fontSize": "$font-caption",
+                                      "fontWeight": "normal"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "P2o2pT",
+                              "name": "命令条目组",
+                              "width": "fill_container",
+                              "layout": "vertical",
+                              "gap": "$space-component",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "Yn0Ga",
+                                  "name": "已废弃命令条目",
+                                  "width": "fill_container",
+                                  "layout": "vertical",
+                                  "gap": "$space-tight",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "YfYBn",
+                                      "name": "说明与环境行",
+                                      "width": "fill_container",
+                                      "height": 24,
+                                      "gap": "$space-component",
+                                      "justifyContent": "space_between",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "PddpJ",
+                                          "name": "说明槽",
+                                          "padding": [
+                                            0,
+                                            0,
+                                            "$space-micro",
+                                            0
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "ITYNq",
+                                              "name": "功能说明",
+                                              "fill": "$text-muted",
+                                              "content": "清理用户临时目录缓存（历史输出保留可复制）",
+                                              "lineHeight": 1.4286,
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-ui",
+                                              "fontWeight": "500"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "y7TMMT",
+                                          "name": "环境槽",
+                                          "padding": [
+                                            0,
+                                            0,
+                                            "$space-micro",
+                                            0
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "SWCZ2",
+                                              "name": "执行环境",
+                                              "fill": "$text-muted",
+                                              "content": "PowerShell",
+                                              "lineHeight": 1.3333,
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-caption",
+                                              "fontWeight": "normal"
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "VNMQh",
+                                      "name": "单行命令框 · 已废弃",
+                                      "width": "fill_container",
+                                      "fill": "$bg-surface",
+                                      "cornerRadius": "$radius-control",
+                                      "stroke": "$border-subtle",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "gap": "$space-inline",
+                                      "padding": [
+                                        4,
+                                        4,
+                                        4,
+                                        12
+                                      ],
+                                      "justifyContent": "space_between",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "r9OBD",
+                                          "name": "命令正文",
+                                          "fill": "$text-secondary",
+                                          "textGrowth": "fixed-width",
+                                          "width": "fill_container",
+                                          "content": "Remove-Item -Path \"$env:TEMP\\*\" -Recurse -Force -ErrorAction Ignore",
+                                          "lineHeight": 1.5,
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                          "fontSize": "$font-caption",
+                                          "fontWeight": "normal"
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "ViCOJ",
+                                          "name": "仅保留复制操作",
+                                          "gap": "$space-tight",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "id": "hAagQ",
+                                              "type": "ref",
+                                              "ref": "AxUEZ",
+                                              "name": "复制命令按钮",
+                                              "descendants": {
+                                                "DfvN3": {
+                                                  "icon": "copy",
+                                                  "fill": "$text-muted"
+                                                }
+                                              }
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "EnakD",
+                                      "name": "历史执行结果行",
+                                      "width": "fill_container",
+                                      "height": 24,
+                                      "padding": [
+                                        2,
+                                        0,
+                                        0,
+                                        0
+                                      ],
+                                      "justifyContent": "space_between",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "YzM7S",
+                                          "name": "结果左组",
+                                          "gap": "$space-inline",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "icon",
+                                              "id": "vxEof",
+                                              "name": "结果图标",
+                                              "width": 14,
+                                              "height": 14,
+                                              "icon": "circle-check",
+                                              "library": "lucide",
+                                              "fill": "$text-muted"
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "mctG5",
+                                              "name": "结果槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "vZhHh",
+                                                  "name": "结果文案",
+                                                  "fill": "$text-muted",
+                                                  "content": "PowerShell · 已完成",
+                                                  "lineHeight": 1.3333,
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "u4nrUD",
+                                          "name": "耗时箭头组",
+                                          "gap": "$space-inline",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "YNmzy",
+                                              "name": "耗时",
+                                              "fill": "$text-muted",
+                                              "content": "1.4s",
+                                              "lineHeight": 1.3333,
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-caption",
+                                              "fontWeight": "normal"
+                                            },
+                                            {
+                                              "type": "icon",
+                                              "id": "Yg2b3",
+                                              "name": "展开箭头",
+                                              "width": 14,
+                                              "height": 14,
+                                              "icon": "chevron-down",
+                                              "library": "lucide",
+                                              "fill": "$text-muted"
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "m9aTF",
+                                      "name": "历史输出只读框",
+                                      "width": "fill_container",
+                                      "fill": "$bg-surface",
+                                      "cornerRadius": "$radius-control",
+                                      "stroke": "$border-subtle",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "padding": "$space-inline",
+                                      "justifyContent": "space_between",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "ceZkA",
+                                          "name": "输出文本",
+                                          "fill": "$text-secondary",
+                                          "textGrowth": "fixed-width",
+                                          "width": "fill_container",
+                                          "content": "已清理 142 个缓存项（释放 1.84 GB），跳过 3 个正在占用的文件。",
+                                          "lineHeight": 1.4,
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                          "fontSize": "$font-caption",
+                                          "fontWeight": "normal"
+                                        },
+                                        {
+                                          "type": "icon",
+                                          "id": "koQXx",
+                                          "name": "复制输出图标",
+                                          "width": 14,
+                                          "height": 14,
+                                          "icon": "copy",
+                                          "library": "lucide",
+                                          "fill": "$text-muted"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "dMbGB",
+                              "name": "交付与详情底栏",
+                              "width": "fill_container",
+                              "stroke": "$border-subtle",
+                              "strokeWidth": {
+                                "top": 1
+                              },
+                              "layout": "vertical",
+                              "gap": "$space-component",
+                              "padding": [
+                                "$space-component",
+                                0,
+                                0,
+                                0
+                              ],
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "oS7XC",
+                                  "name": "底栏触发行",
+                                  "width": "fill_container",
+                                  "height": 24,
+                                  "justifyContent": "space_between",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "t0AfY9",
+                                      "name": "只读存档左组",
+                                      "gap": "$space-tight",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "icon",
+                                          "id": "jXu5A",
+                                          "name": "锁止图标",
+                                          "width": 14,
+                                          "height": 14,
+                                          "icon": "archive",
+                                          "library": "lucide",
+                                          "fill": "$text-muted"
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "fFsur",
+                                          "name": "存档提示槽",
+                                          "padding": [
+                                            0,
+                                            0,
+                                            "$space-micro",
+                                            0
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "oyWsA",
+                                              "name": "存档提示",
+                                              "fill": "$text-muted",
+                                              "content": "目录权限已变更，请改用新清单",
+                                              "lineHeight": 1.3333,
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-caption",
+                                              "fontWeight": "normal"
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "EI6b4",
+                                      "name": "详情展开按钮",
+                                      "height": 24,
+                                      "gap": "$space-tight",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "ZDxYS",
+                                          "name": "详情文字槽",
+                                          "padding": [
+                                            0,
+                                            0,
+                                            "$space-micro",
+                                            0
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "CzN7V",
+                                              "name": "详情文字",
+                                              "fill": "$text-secondary",
+                                              "content": "详情",
+                                              "lineHeight": 1.3333,
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-caption",
+                                              "fontWeight": "normal"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "icon",
+                                          "id": "Ie25S",
+                                          "name": "详情箭头",
+                                          "width": 12,
+                                          "height": 12,
+                                          "icon": "chevron-down",
+                                          "library": "lucide",
+                                          "fill": "$text-secondary"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "VKSwG",
+                                  "name": "工具详情展开面板",
+                                  "width": "fill_container",
+                                  "layout": "vertical",
+                                  "gap": "$space-inline",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "ikZ6q",
+                                      "name": "详情键值列表",
+                                      "width": "fill_container",
+                                      "layout": "vertical",
+                                      "gap": 4,
+                                      "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "ykP7r",
+                                          "name": "详情行 · runbookId",
+                                          "width": "fill_container",
+                                          "height": 20,
+                                          "gap": "$space-component",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "CtkjQ",
+                                              "name": "字段名列",
+                                              "width": 88,
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "ybXMp",
+                                                  "name": "键名",
+                                                  "fill": "$text-muted",
+                                                  "content": "runbookId",
+                                                  "lineHeight": 1.3333,
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal"
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "DrIDj",
+                                              "name": "值槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "ya7jB",
+                                                  "name": "键值",
+                                                  "fill": "$text-secondary",
+                                                  "content": "78f021f7-d345-4816-a9e5-a9ecc1a25ccd (v1)",
+                                                  "lineHeight": 1.3333,
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "YTMMH",
+                                          "name": "详情行 · 生命周期",
+                                          "width": "fill_container",
+                                          "height": 20,
+                                          "gap": "$space-component",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "MXspJ",
+                                              "name": "字段名列",
+                                              "width": 88,
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "eFYdL",
+                                                  "name": "键名",
+                                                  "fill": "$text-muted",
+                                                  "content": "生命周期",
+                                                  "lineHeight": 1.3333,
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal"
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "yryhp",
+                                              "name": "值槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "LEZYg",
+                                                  "name": "键值",
+                                                  "fill": "$text-secondary",
+                                                  "content": "deprecated · 2026/12/09 22:18 由 AI 标记废弃",
+                                                  "lineHeight": 1.3333,
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "KXELT",
+                                          "name": "详情行 · 废弃原因",
+                                          "width": "fill_container",
+                                          "height": 20,
+                                          "gap": "$space-component",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "V9Ka6",
+                                              "name": "字段名列",
+                                              "width": 88,
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "WkZYu",
+                                                  "name": "键名",
+                                                  "fill": "$text-muted",
+                                                  "content": "废弃原因",
+                                                  "lineHeight": 1.3333,
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal"
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "ZeKs2",
+                                              "name": "值槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "nblCb",
+                                                  "name": "键值",
+                                                  "fill": "$text-secondary",
+                                                  "content": "目标目录权限已变更，请改用新生成的方案卡片",
+                                                  "lineHeight": 1.3333,
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "oHhHX",
+                                      "name": "原始工具数据块",
+                                      "width": "fill_container",
+                                      "fill": "$bg-surface",
+                                      "cornerRadius": "$radius-control",
+                                      "stroke": "$border-subtle",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "padding": "$space-inline",
+                                      "justifyContent": "space_between",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "sFdsN",
+                                          "name": "原始 JSON",
+                                          "fill": "$text-secondary",
+                                          "textGrowth": "fixed-width",
+                                          "width": "fill_container",
+                                          "content": "{\"runbookId\":\"78f021f7...\",\"deprecated\":true,\"reason\":\"目录权限已变更，请改用新清单\"}",
+                                          "lineHeight": 1.3333,
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                          "fontSize": "$font-caption",
+                                          "fontWeight": "normal"
+                                        },
+                                        {
+                                          "type": "icon",
+                                          "id": "mT7EB",
+                                          "name": "复制 JSON",
+                                          "width": 14,
+                                          "height": 14,
+                                          "icon": "copy",
+                                          "library": "lucide",
+                                          "fill": "$text-muted"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "mQGqC",
+                  "x": 1360,
+                  "y": 1604,
+                  "name": "命令清单 · 已废弃（Deprecated）· 深色",
+                  "theme": {
+                    "mode": "dark"
+                  },
+                  "clip": true,
+                  "width": 1280,
+                  "height": 1000,
+                  "fill": "$bg-workspace",
+                  "cornerRadius": "$radius-row",
+                  "stroke": "$border-strong",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "layout": "vertical",
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "mNFZt",
+                      "name": "画板标题栏",
+                      "width": "fill_container",
+                      "height": 44,
+                      "fill": "$bg-shell",
+                      "stroke": "$border-subtle",
+                      "strokeWidth": {
+                        "bottom": 1
+                      },
+                      "padding": [
+                        0,
+                        "$space-group"
+                      ],
+                      "justifyContent": "space_between",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "jTKPg",
+                          "name": "画板名称槽",
+                          "padding": [
+                            0,
+                            0,
+                            "$space-micro",
+                            0
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "w6ASU",
+                              "name": "画板名称",
+                              "fill": "$text-primary",
+                              "content": "命令清单 · 已废弃（Deprecated）· 深色",
+                              "lineHeight": 1.4286,
+                              "fontFamily": "Source Han Sans CN",
+                              "fontSize": "$font-ui",
+                              "fontWeight": "600"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "b0ZcO",
+                      "name": "工具陈列列",
+                      "width": 816,
+                      "layout": "vertical",
+                      "gap": "$space-group",
+                      "padding": [
+                        24,
+                        0
+                      ],
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "r2FkH3",
+                          "name": "命令清单 · 已废弃卡片",
+                          "width": "fill_container",
+                          "fill": "$bg-track-recess",
+                          "cornerRadius": "$radius-special",
+                          "stroke": "$border-subtle",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "effect": {
+                            "type": "shadow",
+                            "shadowType": "outer",
+                            "color": "$shadow-panel-sm",
+                            "offset": {
+                              "x": 0,
+                              "y": 1
+                            },
+                            "blur": 2
+                          },
+                          "layout": "vertical",
+                          "gap": "$space-section",
+                          "padding": "$space-section",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "bKpX5",
+                              "name": "清单头部",
+                              "width": "fill_container",
+                              "height": 28,
+                              "justifyContent": "space_between",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "omLLI",
+                                  "name": "标题组",
+                                  "gap": "$space-inline",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "icon",
+                                      "id": "txHQt",
+                                      "name": "清单图标",
+                                      "width": 18,
+                                      "height": 18,
+                                      "icon": "file-terminal",
+                                      "library": "lucide",
+                                      "fill": "$text-muted"
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "o2ABP",
+                                      "name": "清单标题槽",
+                                      "padding": [
+                                        0,
+                                        0,
+                                        "$space-micro",
+                                        0
+                                      ],
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "A0CRAq",
+                                          "name": "清单标题",
+                                          "fill": "$text-secondary",
+                                          "content": "清理系统临时文件与缩略图缓存",
+                                          "lineHeight": 1.5,
+                                          "fontFamily": "Source Han Sans CN",
+                                          "fontSize": "$font-body",
+                                          "fontWeight": "500"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "kGvRf",
+                                  "name": "已废弃状态组",
+                                  "gap": "$space-tight",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "icon",
+                                      "id": "Irlt9",
+                                      "name": "已废弃图标",
+                                      "width": 12,
+                                      "height": 12,
+                                      "icon": "archive",
+                                      "library": "lucide",
+                                      "fill": "$text-muted"
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "lKj92",
+                                      "name": "状态槽",
+                                      "padding": [
+                                        0,
+                                        0,
+                                        "$space-micro",
+                                        0
+                                      ],
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "j1kTg",
+                                          "name": "状态文字",
+                                          "fill": "$text-muted",
+                                          "content": "已废弃",
+                                          "lineHeight": 1.3333,
+                                          "fontFamily": "Source Han Sans CN",
+                                          "fontSize": "$font-caption",
+                                          "fontWeight": "normal"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "Eil2i",
+                              "name": "清单属性栏",
+                              "width": "fill_container",
+                              "height": 20,
+                              "gap": "$space-component",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "l1FG74",
+                                  "name": "分档槽",
+                                  "padding": [
+                                    0,
+                                    0,
+                                    "$space-micro",
+                                    0
+                                  ],
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "unExO",
+                                      "name": "风险分档",
+                                      "fill": "$text-muted",
+                                      "content": "安全",
+                                      "lineHeight": 1.3333,
+                                      "fontFamily": "Source Han Sans CN",
+                                      "fontSize": "$font-caption",
+                                      "fontWeight": "normal"
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "YetsL",
+                                  "name": "条数槽",
+                                  "padding": [
+                                    0,
+                                    0,
+                                    "$space-micro",
+                                    0
+                                  ],
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "MZNvt",
+                                      "name": "命令条数",
+                                      "fill": "$text-muted",
+                                      "content": "1 条命令",
+                                      "lineHeight": 1.3333,
+                                      "fontFamily": "Source Han Sans CN",
+                                      "fontSize": "$font-caption",
+                                      "fontWeight": "normal"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "sWTyX",
+                              "name": "命令条目组",
+                              "width": "fill_container",
+                              "layout": "vertical",
+                              "gap": "$space-component",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "ZpjGj",
+                                  "name": "已废弃命令条目",
+                                  "width": "fill_container",
+                                  "layout": "vertical",
+                                  "gap": "$space-tight",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "qJ20r",
+                                      "name": "说明与环境行",
+                                      "width": "fill_container",
+                                      "height": 24,
+                                      "gap": "$space-component",
+                                      "justifyContent": "space_between",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "HbOpZ",
+                                          "name": "说明槽",
+                                          "padding": [
+                                            0,
+                                            0,
+                                            "$space-micro",
+                                            0
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "I4wopd",
+                                              "name": "功能说明",
+                                              "fill": "$text-muted",
+                                              "content": "清理当前用户临时目录（已移除运行按钮，仅留复制）",
+                                              "lineHeight": 1.4286,
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-ui",
+                                              "fontWeight": "500"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "sGwXb",
+                                          "name": "环境槽",
+                                          "padding": [
+                                            0,
+                                            0,
+                                            "$space-micro",
+                                            0
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "m8XHR7",
+                                              "name": "执行环境",
+                                              "fill": "$text-muted",
+                                              "content": "PowerShell",
+                                              "lineHeight": 1.3333,
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-caption",
+                                              "fontWeight": "normal"
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "F4eZPD",
+                                      "name": "单行命令框 · 已废弃",
+                                      "width": "fill_container",
+                                      "fill": "$bg-surface",
+                                      "cornerRadius": "$radius-control",
+                                      "stroke": "$border-subtle",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "gap": "$space-inline",
+                                      "padding": [
+                                        4,
+                                        4,
+                                        4,
+                                        12
+                                      ],
+                                      "justifyContent": "space_between",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "otVF4",
+                                          "name": "命令正文",
+                                          "fill": "$text-secondary",
+                                          "textGrowth": "fixed-width",
+                                          "width": "fill_container",
+                                          "content": "Remove-Item -Path \"$env:TEMP\\*\" -Recurse -Force -ErrorAction Ignore",
+                                          "lineHeight": 1.5,
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                          "fontSize": "$font-caption",
+                                          "fontWeight": "normal"
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "r0w1iS",
+                                          "name": "仅保留复制操作",
+                                          "gap": "$space-tight",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "id": "i1tyCJ",
+                                              "type": "ref",
+                                              "ref": "AxUEZ",
+                                              "name": "复制命令按钮",
+                                              "descendants": {
+                                                "DfvN3": {
+                                                  "icon": "copy",
+                                                  "fill": "$text-muted"
+                                                }
+                                              }
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "ZibUV",
+                                      "name": "历史执行结果行",
+                                      "width": "fill_container",
+                                      "height": 24,
+                                      "padding": [
+                                        2,
+                                        0,
+                                        0,
+                                        0
+                                      ],
+                                      "justifyContent": "space_between",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "poH0b",
+                                          "name": "结果左组",
+                                          "gap": "$space-inline",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "icon",
+                                              "id": "lq9Fj",
+                                              "name": "结果图标",
+                                              "width": 14,
+                                              "height": 14,
+                                              "icon": "circle-check",
+                                              "library": "lucide",
+                                              "fill": "$text-muted"
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "XIXKQ",
+                                              "name": "结果槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "KzJtu",
+                                                  "name": "结果文案",
+                                                  "fill": "$text-muted",
+                                                  "content": "PowerShell · 已完成",
+                                                  "lineHeight": 1.3333,
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "zXf3N",
+                                          "name": "耗时箭头组",
+                                          "gap": "$space-inline",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "FLUKg",
+                                              "name": "耗时",
+                                              "fill": "$text-muted",
+                                              "content": "1.4s",
+                                              "lineHeight": 1.3333,
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-caption",
+                                              "fontWeight": "normal"
+                                            },
+                                            {
+                                              "type": "icon",
+                                              "id": "nOmei",
+                                              "name": "展开箭头",
+                                              "width": 14,
+                                              "height": 14,
+                                              "icon": "chevron-right",
+                                              "library": "lucide",
+                                              "fill": "$text-muted"
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "CrYzS",
+                              "name": "交付与详情底栏",
+                              "width": "fill_container",
+                              "stroke": "$border-subtle",
+                              "strokeWidth": {
+                                "top": 1
+                              },
+                              "layout": "vertical",
+                              "gap": "$space-component",
+                              "padding": [
+                                "$space-component",
+                                0,
+                                0,
+                                0
+                              ],
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "RDhVU",
+                                  "name": "底栏触发行",
+                                  "width": "fill_container",
+                                  "height": 24,
+                                  "justifyContent": "space_between",
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "CrozI",
+                                      "name": "只读存档左组",
+                                      "gap": "$space-tight",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "icon",
+                                          "id": "gHRm3",
+                                          "name": "锁止图标",
+                                          "width": 14,
+                                          "height": 14,
+                                          "icon": "archive",
+                                          "library": "lucide",
+                                          "fill": "$text-muted"
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "CdbwF",
+                                          "name": "存档提示槽",
+                                          "padding": [
+                                            0,
+                                            0,
+                                            "$space-micro",
+                                            0
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "MPzr6",
+                                              "name": "存档提示",
+                                              "fill": "$text-muted",
+                                              "content": "目录权限已变更，请改用新清单",
+                                              "lineHeight": 1.3333,
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-caption",
+                                              "fontWeight": "normal"
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "Amdno",
+                                      "name": "详情展开按钮",
+                                      "height": 24,
+                                      "gap": "$space-tight",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "EXo9V",
+                                          "name": "详情文字槽",
+                                          "padding": [
+                                            0,
+                                            0,
+                                            "$space-micro",
+                                            0
+                                          ],
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "text",
+                                              "id": "OTrCM",
+                                              "name": "详情文字",
+                                              "fill": "$text-secondary",
+                                              "content": "详情",
+                                              "lineHeight": 1.3333,
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-caption",
+                                              "fontWeight": "normal"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "icon",
+                                          "id": "tqaLA",
+                                          "name": "详情箭头",
+                                          "width": 12,
+                                          "height": 12,
+                                          "icon": "chevron-down",
+                                          "library": "lucide",
+                                          "fill": "$text-secondary"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "h8u5Y",
+                                  "name": "工具详情展开面板",
+                                  "width": "fill_container",
+                                  "layout": "vertical",
+                                  "gap": "$space-inline",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "zvREA",
+                                      "name": "详情键值列表",
+                                      "width": "fill_container",
+                                      "layout": "vertical",
+                                      "gap": 4,
+                                      "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "hEsvA",
+                                          "name": "详情行 · runbookId",
+                                          "width": "fill_container",
+                                          "height": 20,
+                                          "gap": "$space-component",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "wDrQL",
+                                              "name": "字段名列",
+                                              "width": 88,
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "D9VmM",
+                                                  "name": "键名",
+                                                  "fill": "$text-muted",
+                                                  "content": "runbookId",
+                                                  "lineHeight": 1.3333,
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal"
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "X9ajzw",
+                                              "name": "值槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "qbsz8",
+                                                  "name": "键值",
+                                                  "fill": "$text-secondary",
+                                                  "content": "78f021f7-d345-4816-a9e5-a9ecc1a25ccd (v1)",
+                                                  "lineHeight": 1.3333,
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "gUlt7",
+                                          "name": "详情行 · 生命周期",
+                                          "width": "fill_container",
+                                          "height": 20,
+                                          "gap": "$space-component",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "K9R0i",
+                                              "name": "字段名列",
+                                              "width": 88,
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "RYcDt",
+                                                  "name": "键名",
+                                                  "fill": "$text-muted",
+                                                  "content": "生命周期",
+                                                  "lineHeight": 1.3333,
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal"
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "F35le6",
+                                              "name": "值槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "oT58H",
+                                                  "name": "键值",
+                                                  "fill": "$text-secondary",
+                                                  "content": "deprecated · 2026/12/09 22:18 由 AI 标记废弃",
+                                                  "lineHeight": 1.3333,
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "dGepg",
+                                          "name": "详情行 · 废弃原因",
+                                          "width": "fill_container",
+                                          "height": 20,
+                                          "gap": "$space-component",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "j7esx",
+                                              "name": "字段名列",
+                                              "width": 88,
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "kG139",
+                                                  "name": "键名",
+                                                  "fill": "$text-muted",
+                                                  "content": "废弃原因",
+                                                  "lineHeight": 1.3333,
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal"
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "c56UZA",
+                                              "name": "值槽",
+                                              "padding": [
+                                                0,
+                                                0,
+                                                "$space-micro",
+                                                0
+                                              ],
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "TIxQQ",
+                                                  "name": "键值",
+                                                  "fill": "$text-secondary",
+                                                  "content": "目标目录权限已变更，请改用新生成的方案卡片",
+                                                  "lineHeight": 1.3333,
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal"
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "type": "frame",
+                                      "id": "ehXi8",
+                                      "name": "原始工具数据块",
+                                      "width": "fill_container",
+                                      "fill": "$bg-surface",
+                                      "cornerRadius": "$radius-control",
+                                      "stroke": "$border-subtle",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "padding": "$space-inline",
+                                      "justifyContent": "space_between",
+                                      "alignItems": "center",
+                                      "children": [
+                                        {
+                                          "type": "text",
+                                          "id": "Y73OhO",
+                                          "name": "原始 JSON",
+                                          "fill": "$text-secondary",
+                                          "textGrowth": "fixed-width",
+                                          "width": "fill_container",
+                                          "content": "{\"runbookId\":\"78f021f7...\",\"deprecated\":true,\"reason\":\"目录权限已变更，请改用新清单\"}",
+                                          "lineHeight": 1.3333,
+                                          "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                          "fontSize": "$font-caption",
+                                          "fontWeight": "normal"
+                                        },
+                                        {
+                                          "type": "icon",
+                                          "id": "CK6pj",
+                                          "name": "复制 JSON",
+                                          "width": 14,
+                                          "height": 14,
+                                          "icon": "copy",
+                                          "library": "lucide",
+                                          "fill": "$text-muted"
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "CNITZ",
+                  "x": 0,
+                  "y": 2624,
+                  "name": "画板图注 · 已废弃（Deprecated）态与可读展开",
+                  "width": 1280,
+                  "fill": "$bg-surface",
+                  "cornerRadius": "$radius-row",
+                  "stroke": "$border-subtle",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "layout": "vertical",
+                  "gap": "$space-inline",
+                  "padding": [
+                    "$space-component",
+                    "$space-section"
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "p15RgI",
+                      "name": "图注条目 · 卡片 1",
+                      "width": "fill_container",
+                      "height": 24,
+                      "gap": "$space-component",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "Lvr86",
+                          "name": "序号徽标",
+                          "height": 20,
+                          "fill": "$bg-elevated",
+                          "cornerRadius": "$radius-control",
+                          "stroke": "$border-subtle",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "padding": [
+                            0,
+                            "$space-inline"
+                          ],
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "t296oN",
+                              "name": "序号文字",
+                              "fill": "$text-secondary",
+                              "content": "卡片 1",
+                              "lineHeight": 1.3333,
+                              "fontFamily": "Source Han Sans CN",
+                              "fontSize": "$font-caption",
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "k2nbh",
+                          "name": "状态说明",
+                          "fill": "$text-secondary",
+                          "content": "已废弃卡片整卡置灰（archive + 已废弃状态），移除全部运行按钮仅保留复制，已执行历史结果仍可阅读与展开",
+                          "lineHeight": 1.3333,
+                          "fontFamily": "Source Han Sans CN",
+                          "fontSize": "$font-caption",
+                          "fontWeight": "500"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "HGmut",
+                      "name": "图注条目 · 卡片 2",
+                      "width": "fill_container",
+                      "height": 24,
+                      "gap": "$space-component",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "ezviu",
+                          "name": "序号徽标",
+                          "height": 20,
+                          "fill": "$bg-elevated",
+                          "cornerRadius": "$radius-control",
+                          "stroke": "$border-subtle",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "padding": [
+                            0,
+                            "$space-inline"
+                          ],
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "U7mUw",
+                              "name": "序号文字",
+                              "fill": "$text-secondary",
+                              "content": "卡片 2",
+                              "lineHeight": 1.3333,
+                              "fontFamily": "Source Han Sans CN",
+                              "fontSize": "$font-caption",
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "R5IBz",
+                          "name": "状态说明",
+                          "fill": "$text-secondary",
+                          "content": "展开工具详情与历史输出；deprecated 的 reason 直接展示在底栏左侧（LaPAI 槽位）",
+                          "lineHeight": 1.3333,
+                          "fontFamily": "Source Han Sans CN",
+                          "fontSize": "$font-caption",
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "YLd0u",
+                  "x": 1360,
+                  "y": 2624,
+                  "name": "画板图注 · 已废弃深色态",
+                  "width": 1280,
+                  "fill": "$bg-surface",
+                  "cornerRadius": "$radius-row",
+                  "stroke": "$border-subtle",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "layout": "vertical",
+                  "gap": "$space-inline",
+                  "padding": [
+                    "$space-component",
+                    "$space-section"
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "si03i",
+                      "name": "图注条目 · 深色对照",
+                      "width": "fill_container",
+                      "height": 24,
+                      "gap": "$space-component",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "nbyhv",
+                          "name": "序号徽标",
+                          "height": 20,
+                          "fill": "$bg-elevated",
+                          "cornerRadius": "$radius-control",
+                          "stroke": "$border-subtle",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "padding": [
+                            0,
+                            "$space-inline"
+                          ],
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "nYfkw",
+                              "name": "序号文字",
+                              "fill": "$text-secondary",
+                              "content": "深色态",
+                              "lineHeight": 1.3333,
+                              "fontFamily": "Source Han Sans CN",
+                              "fontSize": "$font-caption",
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "w343Si",
+                          "name": "状态说明",
+                          "fill": "$text-secondary",
+                          "content": "深色已废弃置灰卡片：去掉全部运行按钮，保留复制、reason 与工具详情展开",
+                          "lineHeight": 1.3333,
+                          "fontFamily": "Source Han Sans CN",
+                          "fontSize": "$font-caption",
+                          "fontWeight": "500"
+                        }
+                      ]
+                    }
+                  ]
                 }
               ]
             },
@@ -84191,7 +86847,7 @@
               "type": "frame",
               "id": "Y5236",
               "x": 64,
-              "y": 6452,
+              "y": 7632,
               "name": "联网检索",
               "width": 4000,
               "height": 654,
@@ -85152,7 +87808,7 @@
               "type": "frame",
               "id": "W0xHfs",
               "x": 64,
-              "y": 7226,
+              "y": 8406,
               "name": "脚本沙箱",
               "width": 2640,
               "height": 1476,

@@ -6,7 +6,7 @@ use std::time::Instant;
 use chrono::{SecondsFormat, Utc};
 use cst_kit::runbook::exec::{
     RUNBOOK_EXEC_CUSTOM_TYPE, RunbookExecutionDetails, collect_branch_runbook_plans,
-    format_context_message, load_execution_ledger_with_pending_ids, record_execution_ledger,
+    format_context_message, load_execution_ledger_with_pending_ids,
 };
 use cst_kit::runbook::model::Plan;
 use pi_agent::AgentMessage;
@@ -22,7 +22,6 @@ use crate::error::{ServiceError, ServiceErrorKind};
 use crate::session::slot::SessionSlot;
 
 const MAX_RECENT_COMPLETED: usize = 64;
-const LEDGER_UNSAVED_NOTE: &str = "本机执行记录暂未写入磁盘，重启后可能无法自动同步";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct PlanStepKey {
@@ -382,30 +381,30 @@ pub fn build_runbook_executions_snapshot(
         }
     }
 
-    // Merge machine-level plan ledger entries for all Runbook plans visible on this branch.
-    // Preserves `entry_id`/`tool_call_id` when the originating card is on this branch (keeping
-    // cross-card isolation), and falls back to `(runbookId, version)` on remapped forks.
-    for (runbook_id, version) in &branch_plans {
-        let (records, pending_ids) =
-            load_execution_ledger_with_pending_ids(kit_root, runbook_id, *version);
-        for mut rec in records {
-            if let Some(&index) = run_indices.get(&rec.run_id) {
-                if !pending_ids.contains(&rec.run_id) {
-                    // A durable receipt carries the original note without the temporary warning.
-                    out[index].status_note = rec.status_note;
+    // Read-only compatibility merge for legacy `data/plans/` ledgers when that directory exists.
+    if kit_root.join("data").join("plans").is_dir() {
+        for (runbook_id, version) in &branch_plans {
+            let (records, pending_ids) =
+                load_execution_ledger_with_pending_ids(kit_root, runbook_id, *version);
+            for mut rec in records {
+                if let Some(&index) = run_indices.get(&rec.run_id) {
+                    if !pending_ids.contains(&rec.run_id) {
+                        // A durable receipt carries the original note without the temporary warning.
+                        out[index].status_note = rec.status_note;
+                    }
+                    continue;
                 }
-                continue;
+                run_indices.insert(rec.run_id.clone(), out.len());
+                if rec
+                    .entry_id
+                    .as_deref()
+                    .is_some_and(|id| !branch_entry_ids.contains(id))
+                {
+                    rec.entry_id = None;
+                    rec.tool_call_id = None;
+                }
+                out.push(rec);
             }
-            run_indices.insert(rec.run_id.clone(), out.len());
-            if rec
-                .entry_id
-                .as_deref()
-                .is_some_and(|id| !branch_entry_ids.contains(id))
-            {
-                rec.entry_id = None;
-                rec.tool_call_id = None;
-            }
-            out.push(rec);
         }
     }
 
@@ -503,25 +502,7 @@ pub async fn finish_and_record_execution(
     entry_id: &str,
     details: &RunbookExecutionDetails,
 ) -> RunbookExecutionDetails {
-    // Always record terminal executions in the plan-scoped machine ledger first so branch rewinds,
-    // mid-run branch switches, forks, or reloads without sending a message never lose real OS state.
-    let mut published = details.clone();
-    if let Err(error) = record_execution_ledger(slot.kit_root(), details).await {
-        cst_collect::emit_collected!(
-            collection_hub,
-            cst_collect::EventDomain::Session,
-            cst_collect::SeverityLevel::Error,
-            "runbook.ledger_write_failed",
-            format!("命令清单本机执行台账写入失败：{error}") => |d| d.with_session_id(Some(slot.id.clone()))
-        );
-        match &mut published.status_note {
-            Some(existing) if !existing.trim().is_empty() => {
-                existing.push('；');
-                existing.push_str(LEDGER_UNSAVED_NOTE);
-            }
-            slot_note => *slot_note = Some(LEDGER_UNSAVED_NOTE.to_owned()),
-        }
-    }
+    let published = details.clone();
 
     // Guard against `/tree` branch switches while the command was running:
     // only append into session context if the card's `entryId` is still on the current branch.
@@ -649,7 +630,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn snapshot_keeps_warning_while_queued_and_restores_original_note_after_flush() {
+    async fn snapshot_merges_legacy_plan_ledger_and_recent_completions() {
         let root = std::env::temp_dir().join(format!("cst-rb-snapshot-{}", Uuid::new_v4()));
         let plans = root.join("data/plans");
         std::fs::create_dir_all(&plans).unwrap();
@@ -669,7 +650,7 @@ mod tests {
         details.status_note = Some("原执行说明".into());
         drop(lease);
         let mut published = details.clone();
-        published.status_note = Some(format!("原执行说明；{LEDGER_UNSAVED_NOTE}"));
+        published.status_note = Some("原执行说明；暂未落盘".into());
         registry.stash_completed("card".into(), published.clone());
 
         let model = pi_ai::builtin_providers()
@@ -713,7 +694,11 @@ mod tests {
             }),
         ];
         let lock = cst_os::locks::RunbookDirectoryLock::acquire(&plans).unwrap();
-        assert!(record_execution_ledger(&root, &details).await.is_err());
+        assert!(
+            cst_kit::runbook::exec::record_execution_ledger(&root, &details)
+                .await
+                .is_err()
+        );
         let snapshot = build_runbook_executions_snapshot(&root, &branch, &registry);
         assert_eq!(snapshot.len(), 1);
         assert_eq!(snapshot[0].status_note, published.status_note);

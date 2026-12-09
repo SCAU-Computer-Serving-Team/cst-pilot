@@ -342,6 +342,11 @@ pub fn build_export_preview_snapshot(
     let branch = slot
         .session()
         .with_session_manager(|sm| sm.get_branch(None));
+    let deprecated_runbooks = if options.include_tools {
+        cst_kit::runbook::collect_branch_deprecated_runbooks(&branch)
+    } else {
+        std::collections::BTreeMap::new()
+    };
 
     let runbook_executions = if options.include_tools {
         crate::session::runbook_exec::build_runbook_executions_snapshot(
@@ -388,7 +393,13 @@ pub fn build_export_preview_snapshot(
                     | AgentMessage::ToolResult(_) => {}
                     _ => continue,
                 }
-                let decorated = slot.decorators.decorate_message_for_snapshot(&m.message);
+                let mut decorated = slot.decorators.decorate_message_for_snapshot(&m.message);
+                if options.include_tools {
+                    crate::runbook::annotate_deprecated_runbook_message(
+                        &mut decorated,
+                        &deprecated_runbooks,
+                    );
+                }
                 raw_entries.push(json!({
                     "id": m.id,
                     "parentId": m.parent_id,

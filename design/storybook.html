@@ -50,6 +50,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     motion-instant        | 瞬时零延迟       | (interactive spec) | motion-stage  | 0ms + tooltipGroup skip-delay
     motion-interruptible  | 可中断与快关慢开 | (interactive spec) | motion-stage  | asymmetric open/close + reversal
     motion-rhythm         | 编排、流式与停帧 | (interactive spec) | motion-stage  | stagger<=300ms + stream + 0 FPS
+    motion-runbook-orbit  | 流光加载光轨     | (interactive spec) | motion-stage  | Fluent dual-phase + uniform trail + 12 FPS blur
   [feedback · 浮层与反馈]
     toast             | 顶部通知         | h1BufF             | auto × 40     | toast
     error-banner      | 顶部报错提示     | X2gAh              | auto × 40     | toast
@@ -4231,16 +4232,8 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   @keyframes spin-linear { to { transform: rotate(360deg); } }
   .spin-icon { animation: spin-linear 850ms linear infinite; }
 
-  @property --rb-angle {
-    syntax: "<angle>";
-    inherits: false;
-    initial-value: 0deg;
-  }
-  @keyframes rb-border-orbit {
-    from { --rb-angle: 0deg; }
-    to { --rb-angle: 360deg; }
-  }
   .rb-cmd-box {
+    position: relative;
     min-height: 40px;
     padding: 4px 4px 4px 12px;
     border-radius: var(--radius-control);
@@ -4256,11 +4249,18 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     border-color: var(--status-warning);
   }
   .rb-cmd-box[data-state="running"] {
-    border-color: transparent;
-    background:
-      linear-gradient(var(--bg-surface), var(--bg-surface)) padding-box,
-      conic-gradient(from var(--rb-angle), var(--text-primary) 0deg 52deg, var(--border-subtle) 108deg 360deg) border-box;
-    animation: rb-border-orbit 1.4s var(--ease-in-out) infinite;
+    border-color: var(--border-subtle);
+  }
+  .rb-orbit-svg {
+    position: absolute;
+    inset: -1px;
+    width: calc(100% + 2px);
+    height: calc(100% + 2px);
+    pointer-events: none;
+    overflow: visible;
+  }
+  .rb-orbit-head-glow {
+    filter: drop-shadow(0 0 2.5px color-mix(in srgb, var(--text-primary) 32%, transparent));
   }
   .rb-cmd-box[data-state="succeeded"] {
     border-color: var(--status-success);
@@ -4271,15 +4271,17 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     border-color: color-mix(in srgb, var(--status-danger) 55%, transparent);
   }
   [data-reduced-motion="true"] .rb-cmd-box[data-state="running"] {
-    animation: none;
-    background: var(--bg-surface);
     border-color: var(--text-primary);
+  }
+  [data-reduced-motion="true"] .rb-orbit-svg {
+    display: none;
   }
   @media (prefers-reduced-motion: reduce) {
     .rb-cmd-box[data-state="running"] {
-      animation: none;
-      background: var(--bg-surface);
       border-color: var(--text-primary);
+    }
+    .rb-orbit-svg {
+      display: none;
     }
   }
   .rb-slot-wrap {
@@ -5196,6 +5198,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       "streamAppend": { "containerReplay": false, "preserveSelection": true, "noBlur": true, "reducedMotion": "static" },
       "specialCardEnter": { "duration": "240ms", "easing": "--ease-out", "props": ["transform", "opacity"], "from": "translateY(14px)", "oneShotPerCard": true, "reducedMotion": "0ms" },
       "runningLight": { "cycleMs": 2000, "easing": "linear", "props": ["--running-glyph-strength"], "window": "5 glyphs", "pauseOnHidden": true, "digitOnlyRoll": "仅变更十进制位垂直滚动(180ms ease-out ±6px)，静态前缀与未变位保持静止", "reducedMotion": "freeze static" },
+      "runbookOrbit": { "cycleMs": 1450, "curve": "Fluent indeterminate dual-phase (cubic-bezier(0.4, 0.0, 0.2, 1.0) head-lead / tail-lag stretch 14%->26% with continuous corner drift)", "trailStyle": "uniform 1.25px perimeter stroke + multi-stop alpha trailing tail + subtle neutral leading-tip glow (no wedge/triangle cutoff)", "activeFps": "vsync 60-240Hz", "blurredFps": "~12 FPS (80ms step, identical visual rendering)", "freezeFps": 0, "freezeTriggers": ["minimized", "hidden", "reduced-motion"] },
       "shaderFreeze": { "activeFps": "vsync 60-240Hz", "freezeFps": 0, "freezeTriggers": ["leave-page", "window-blur", "reduced-motion", "sys(gpu)/sys(sensor) sampling"] }
     },
     "primitiveToStory": {
@@ -5223,6 +5226,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       "welcomeStagger": "motion-rhythm",
       "streamAppend": "motion-rhythm",
       "runningLight": "motion-rhythm",
+      "runbookOrbit": "runbook-card",
       "shaderFreeze": "motion-rhythm"
     },
     "gpuiMapping": {
@@ -5321,6 +5325,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "motion-interruptible": { "category": "motion",   "order": 5, "kind": "motion" },
     "motion-rhythm":        { "category": "motion",   "order": 6, "kind": "motion" },
     "motion-keyboard-nav":  { "category": "motion",   "order": 7, "kind": "motion", "zh": "方向键选中态", "en": "Keyboard Selection", "keywords": "方向键 键盘 选中态 淡阴影 导出 分支树 Ctrl+P focus kbd" },
+    "motion-runbook-orbit": { "category": "motion",   "order": 8, "kind": "motion", "zh": "流光加载光轨", "en": "Runbook Orbit Light", "keywords": "流光 加载 光轨 边框 缓急 失焦 降帧 拖尾 runbook" },
     "toast":                { "category": "feedback", "order": 1 },
     "error-banner":         { "category": "feedback", "order": 2 },
     "alert-dialog":         { "category": "feedback", "order": 3 },
@@ -5369,6 +5374,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "motion-interruptible": ["collapse", "chevron", "toast", "drawer", "gestureDismiss", "scrollSpring"],
     "motion-rhythm":        ["welcomeStagger", "streamAppend", "runningLight", "shaderFreeze"],
     "motion-keyboard-nav":  ["kbdNav", "focus", "press"],
+    "motion-runbook-orbit": ["runbookOrbit"],
     "sidebar":              ["flip", "sidebarShift", "drawer", "gestureDismiss", "popover", "modal", "kbdNav"],
     "topbar":               ["segPill", "modal"],
     "caption-buttons":      ["hover", "modal"],
@@ -5644,6 +5650,7 @@ const LUCIDE_PATHS = {
   "git-fork": '<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>',
   "git-branch": '<line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
   "circle-check": '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+  "archive": '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
   "circle-alert": '<circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/>',
   "triangle-alert": '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
   "info": '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
@@ -9961,8 +9968,9 @@ Next: 核对开机自启项与后台高负载进程。</div>
     penIds: ["s3WzY"],
     meta: [
       ["母版尺寸", "宽 816px · 圆角 12px · 内边距 16px · 单行命令框高 40px"],
-      ["五态边框", "待运行 $border-subtle · 确认 $status-warning · 运行 黑线缓动旋转 · 成功 $status-success · 失败/拦截 半透红"],
-      ["交付底栏", "左侧无框 导出 .txt 轻文字链接（已导出切为文件名外链） | 右侧 详情 >"]
+      ["运行光轨", "均匀线宽 1.25px · Fluent 缓急曲线（14%→26% 弹性拖尾）· 低透明度渐隐 + 线条头微光影 · 失焦仅降帧至 ~12 FPS 不改画面"],
+      ["五态边框", "待运行 $border-subtle · 确认 $status-warning · 运行 均匀光轨拖尾 · 成功 $status-success · 失败/拦截 半透红"],
+      ["交付底栏", "左侧无框 导出 .txt 或 deprecated 原因 | 右侧 详情 >"]
     ],
     mount(stageEl, controlsEl) {
       const steps = [
@@ -9989,7 +9997,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
           exitCode: 0,
           duration: "1.4s",
           output: "DNS 缓存已清除。",
-          state: "idle",
+          state: "running",
           expanded: false
         },
         {
@@ -10016,34 +10024,103 @@ Next: 核对开机自启项与后台高负载进程。</div>
       const timers = new Map();
       const confirming = [];
       let exported = false;
+      let blurMode = false;
+      let deprecated = false;
+      let orbitPhase = 0;
+      let orbitLastMs = performance.now();
+      let orbitRaf = 0;
 
-      controlsEl.innerHTML = `<button type="button" class="tier-1-btn-outline" id="rb-reset" style="height:28px;font-size:12px;">重置全部步骤</button>`;
+      controlsEl.innerHTML = `
+        <button type="button" class="tier-1-btn-outline" id="rb-blur" style="height:28px;font-size:12px;">聚焦帧率：满帧</button>
+        <button type="button" class="tier-1-btn-outline" id="rb-deprecate" style="height:28px;font-size:12px;">状态：有效清单</button>
+        <button type="button" class="tier-1-btn-outline" id="rb-reset" style="height:28px;font-size:12px;">重置全部步骤</button>
+      `;
       stageEl.classList.add("stretch");
+
+      function cubicBezierEase(t) {
+        const u = Math.max(0, Math.min(1, t));
+        return u * u * (3 - 2 * u);
+      }
+
+      function fluentOrbitWindow(phase) {
+        const p = ((phase % 1) + 1) % 1;
+        const headLead = p + 0.14 * Math.sin(2 * Math.PI * p) + 0.08 * cubicBezierEase(p) - 0.08 * p;
+        const tailFollow = p - 0.14 - 0.06 * Math.cos(2 * Math.PI * p);
+        const span = Math.max(0.13, Math.min(0.28, headLead - tailFollow));
+        return { head: headLead % 1, span };
+      }
+
+      function paintRunningBoxes() {
+        const svgs = stageEl.querySelectorAll(".rb-orbit-svg[data-live='1']");
+        if (!svgs.length) return;
+        const { head, span } = fluentOrbitWindow(orbitPhase);
+        const slices = 18;
+        svgs.forEach(svg => {
+          const box = svg.parentElement;
+          const w = box.clientWidth + 2;
+          const h = box.clientHeight + 2;
+          if (w < 8 || h < 8) return;
+          svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+          const r = 4.0;
+          const perim = 2 * Math.max(0, w - 2 * r - 1) + 2 * Math.max(0, h - 2 * r - 1) + 2 * Math.PI * r;
+          const arcLen = Math.min(perim * 0.45, Math.max(48, perim * span));
+          const headDist = head * perim;
+          const rectAttr = `x="0.75" y="0.75" width="${Math.max(1, w - 1.5)}" height="${Math.max(1, h - 1.5)}" rx="3.5" ry="3.5" fill="none" stroke="var(--text-primary)" stroke-width="1.25" stroke-linecap="round"`;
+          let segs = "";
+          for (let i = 0; i < slices; i++) {
+            const t = (i + 0.5) / slices;
+            const alpha = Math.pow(t, 1.8) * 0.92;
+            const segLen = arcLen / slices + 0.8;
+            const segStart = headDist - (1 - i / slices) * arcLen;
+            const offset = -((segStart % perim + perim) % perim);
+            const cls = i >= slices - 2 ? ` class="rb-orbit-head-glow"` : "";
+            segs += `<rect ${rectAttr}${cls} opacity="${alpha.toFixed(3)}" stroke-dasharray="${segLen.toFixed(2)} ${perim.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}"/>`;
+          }
+          svg.innerHTML = segs;
+        });
+      }
+
+      function orbitTick(now) {
+        if (!stageEl.isConnected) return;
+        const minStepMs = blurMode ? 80 : 0;
+        const elapsed = now - orbitLastMs;
+        if (elapsed >= minStepMs) {
+          orbitLastMs = now;
+          orbitPhase = (orbitPhase + Math.min(elapsed, 120) / 1450) % 1;
+          paintRunningBoxes();
+        }
+        orbitRaf = requestAnimationFrame(orbitTick);
+      }
 
       function render() {
         const doneCount = steps.filter(s => ["succeeded", "failed", "cancelled"].includes(s.state)).length;
         const blockedCount = steps.filter(s => s.state === "blocked").length;
-        const headText = blockedCount > 0 ? `已执行 ${doneCount} / ${steps.length} · ${blockedCount} 拦截` : (doneCount > 0 ? `已执行 ${doneCount} / ${steps.length}` : "已生成");
+        const headText = deprecated
+          ? "已废弃"
+          : blockedCount > 0 ? `已执行 ${doneCount} / ${steps.length} · ${blockedCount} 拦截` : (doneCount > 0 ? `已执行 ${doneCount} / ${steps.length}` : "已生成");
+        const headIcon = deprecated ? "archive" : blockedCount > 0 ? "shield-alert" : "circle-check";
+        const headColor = deprecated ? "var(--text-muted)" : blockedCount > 0 ? "var(--status-danger)" : "var(--status-success)";
         stageEl.innerHTML = `
-          <div class="special-card" data-pen-id="s3WzY" style="max-width:816px;margin:0 auto;">
+          <div class="special-card" data-pen-id="${deprecated ? "MtrhZ" : "s3WzY"}" style="max-width:816px;margin:0 auto;${deprecated ? "background:var(--bg-track-recess);box-shadow:var(--shadow-panel-sm);" : ""}">
             <div style="height:28px;display:flex;align-items:center;justify-content:space-between;">
               <span style="display:inline-flex;align-items:center;gap:8px;">
-                <span style="color:var(--text-primary);display:inline-flex;">${icon("file-terminal", 18)}</span>
-                <span class="cjk" style="font-size:16px;font-weight:500;color:var(--text-primary);">清理临时缓存与回收站空间</span>
+                <span style="color:${deprecated ? "var(--text-muted)" : "var(--text-primary)"};display:inline-flex;">${icon("file-terminal", 18)}</span>
+                <span class="cjk" style="font-size:16px;font-weight:500;color:${deprecated ? "var(--text-secondary)" : "var(--text-primary)"};">清理临时缓存与回收站空间</span>
               </span>
               <span style="display:inline-flex;align-items:center;gap:4px;">
-                <span style="color:${blockedCount > 0 ? "var(--status-danger)" : "var(--status-success)"};display:inline-flex;">${icon(blockedCount > 0 ? "shield-alert" : "circle-check", 12)}</span>
-                <span class="cjk" style="font-size:12px;color:var(--text-secondary);">${headText}</span>
+                <span style="color:${headColor};display:inline-flex;">${icon(headIcon, 12)}</span>
+                <span class="cjk" style="font-size:12px;color:${deprecated ? "var(--text-muted)" : "var(--text-secondary)"};">${headText}</span>
               </span>
             </div>
-            <div style="height:20px;display:flex;align-items:center;gap:12px;font-size:12px;color:var(--text-secondary);">
+            <div style="height:20px;display:flex;align-items:center;gap:12px;font-size:12px;color:${deprecated ? "var(--text-muted)" : "var(--text-secondary)"};">
               <span>需确认</span>
               <span>${steps.length} 条命令</span>
             </div>
             <div style="display:flex;flex-direction:column;gap:12px;">
               ${steps.map(s => {
                 const isPs = s.shell === "PowerShell";
-                const rightBtns = !isPs
+                const boxState = deprecated ? "idle" : s.state;
+                const rightBtns = deprecated || !isPs
                   ? `<button type="button" class="btn-icon rb-icon-swap" data-cp="${s.id}" title="复制命令">${icon("copy", 16)}</button>`
                   : s.state === "confirming"
                     ? `<button type="button" class="btn-icon rb-icon-swap" data-cancel-confirm="${s.id}" title="取消运行">${icon("x", 16)}</button>
@@ -10058,21 +10135,21 @@ Next: 核对开机自启项与后台高负载进程。</div>
                            <button type="button" class="btn-icon rb-icon-swap" data-run="${s.id}" style="color:var(--text-primary);" title="运行命令">${icon("play", 16)}</button>`;
                 const hasSlot = s.state !== "idle";
                 let slotBody = "";
-                if (s.state === "confirming") {
+                if (!deprecated && s.state === "confirming") {
                   slotBody = `<div style="height:24px;padding-top:2px;display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-secondary);">
                     <span style="color:var(--status-warning);display:inline-flex;">${icon("circle-question-mark", 14)}</span>
                     <span class="cjk">此命令有不可逆的影响，请确认是否选择运行</span>
                   </div>`;
-                } else if (s.state === "running") {
+                } else if (!deprecated && s.state === "running") {
                   slotBody = `<div style="height:24px;padding-top:2px;display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--text-secondary);">
-                    <span style="display:inline-flex;align-items:center;gap:8px;"><span style="color:var(--text-primary);display:inline-flex;">${icon("loader-circle", 14, "spin-icon")}</span><span class="cjk">PowerShell · 运行中</span></span>
+                    <span style="display:inline-flex;align-items:center;gap:8px;"><span style="color:var(--text-primary);display:inline-flex;">${icon("loader-circle", 14, "spin-icon")}</span><span class="cjk">PowerShell · 运行中${blurMode ? "（失焦 ~12 FPS 降帧）" : "（聚焦满帧）"}</span></span>
                     <span style="display:inline-flex;align-items:center;gap:8px;color:var(--text-muted);"><span>1.2s</span>${icon("chevron-right", 14)}</span>
                   </div>`;
                 } else if (s.state === "succeeded" || s.state === "blocked" || s.state === "cancelled") {
                   const isBlocked = s.state === "blocked";
                   const isCancelled = s.state === "cancelled";
                   const ic = isBlocked ? "shield-alert" : isCancelled ? "circle-x" : "circle-check";
-                  const icColor = isBlocked || isCancelled ? "var(--status-danger)" : "var(--status-success)";
+                  const icColor = deprecated ? "var(--text-muted)" : (isBlocked || isCancelled ? "var(--status-danger)" : "var(--status-success)");
                   const label = isBlocked ? "PowerShell · 未通过安全审查" : isCancelled ? "PowerShell · 已中止" : (s.expanded ? "PowerShell · 已完成" : `PowerShell · 已完成 · 退出码 ${s.exitCode}`);
                   const meta = isBlocked ? "已拦截" : isCancelled ? "—" : s.duration;
                   slotBody = s.expanded
@@ -10087,11 +10164,11 @@ Next: 核对开机自启项与后台高负载进程。</div>
                             <span style="display:inline-flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted);"><span>${meta}</span>${icon("chevron-down", 16)}</span>
                           </button>
                           <div style="display:flex;flex-direction:column;gap:4px;font-size:12px;">
-                            <div style="display:flex;gap:12px;"><span style="width:56px;color:var(--text-secondary);">${isBlocked || isCancelled ? "状态" : "退出码"}</span><span style="font-weight:500;color:${isBlocked || isCancelled ? "var(--status-danger)" : "var(--text-primary)"};">${isBlocked ? "已拦截（未执行）" : isCancelled ? "已中止" : s.exitCode}</span></div>
+                            <div style="display:flex;gap:12px;"><span style="width:56px;color:var(--text-secondary);">${isBlocked || isCancelled ? "状态" : "退出码"}</span><span style="font-weight:500;color:${deprecated ? "var(--text-secondary)" : (isBlocked || isCancelled ? "var(--status-danger)" : "var(--text-primary)")};">${isBlocked ? "已拦截（未执行）" : isCancelled ? "已中止" : s.exitCode}</span></div>
                             <div style="display:flex;gap:12px;"><span style="width:56px;color:var(--text-secondary);">时间</span><span style="font-weight:500;color:var(--text-secondary);">2026/12/08 16:36</span></div>
                           </div>
                           ${isBlocked
-                            ? `<div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-secondary);"><span style="color:var(--status-danger);display:inline-flex;">${icon("shield-alert", 14)}</span><span>${s.reason}</span></div>`
+                            ? `<div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-secondary);"><span style="color:${deprecated ? "var(--text-muted)" : "var(--status-danger)"};display:inline-flex;">${icon("shield-alert", 14)}</span><span>${s.reason}</span></div>`
                             : `<div style="padding:12px;border-radius:4px;background:var(--bg-surface);display:flex;justify-content:space-between;gap:12px;"><span class="mono" style="font-size:12px;color:var(--text-secondary);">${isCancelled ? "执行已由用户中止" : s.output}</span></div>`}
                           <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-secondary);">
                             ${icon("info", 14)}<span>${isBlocked ? "拦截结果已写入下次对话上下文（不触发模型调用）。" : "结果已写入下次对话上下文（不触发模型调用）。"}</span>
@@ -10105,29 +10182,33 @@ Next: 核对开机自启项与后台高负载进程。</div>
                 }
                 return `<div style="display:flex;flex-direction:column;gap:4px;">
                   <div style="height:24px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
-                    <span style="font-size:14px;font-weight:500;">${s.summary}</span>
-                    <span style="font-size:12px;color:var(--text-secondary);white-space:nowrap;">${s.shell}</span>
+                    <span style="font-size:14px;font-weight:500;color:${deprecated ? "var(--text-muted)" : "var(--text-primary)"};">${s.summary}</span>
+                    <span style="font-size:12px;color:${deprecated ? "var(--text-muted)" : "var(--text-secondary)"};white-space:nowrap;">${s.shell}</span>
                   </div>
-                  <div class="rb-cmd-box" data-state="${s.state}">
-                    <span class="mono" style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${s.cmd}</span>
+                  <div class="rb-cmd-box" data-state="${boxState}">
+                    ${boxState === "running" ? `<svg class="rb-orbit-svg" data-live="1" aria-hidden="true"></svg>` : ""}
+                    <span class="mono" style="font-size:12px;color:${deprecated ? "var(--text-secondary)" : "var(--text-primary)"};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${s.cmd}</span>
                     <div style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">${rightBtns}</div>
                   </div>
-                  <div class="rb-slot-wrap" data-open="${hasSlot ? "true" : "false"}"><div class="rb-slot-inner">${slotBody}</div></div>
+                  <div class="rb-slot-wrap" data-open="${!deprecated && hasSlot || (deprecated && (s.state === "succeeded" || s.state === "blocked" || s.state === "cancelled")) ? "true" : "false"}"><div class="rb-slot-inner">${slotBody}</div></div>
                 </div>`;
               }).join("")}
             </div>
             <div style="border-top:1px solid var(--border-subtle);padding-top:12px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
-              <button type="button" class="ext-link" id="rb-export" style="font-size:12px;gap:6px;color:var(--accent-ink);">
-                <span style="color:var(--text-secondary);display:inline-flex;">${icon("file-text", 14)}</span>
-                <span>${exported ? "01-需确认-清理临时缓存与回收站空间-v1.txt" : "导出 .txt"}</span>
-                ${icon("external-link", 12)}
-              </button>
+              ${deprecated
+                ? `<span style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);">${icon("archive", 14)}<span class="cjk">目录权限已变更，请改用新清单</span></span>`
+                : `<button type="button" class="ext-link" id="rb-export" style="font-size:12px;gap:6px;color:var(--accent-ink);">
+                    <span style="color:var(--text-secondary);display:inline-flex;">${icon("file-text", 14)}</span>
+                    <span>${exported ? "01-需确认-清理临时缓存与回收站空间-v1.txt" : "导出 .txt"}</span>
+                    ${icon("external-link", 12)}
+                  </button>`}
               <button type="button" class="inline-disclosure" style="height:24px;gap:8px;font-size:12px;">
                 <span>详情</span>${icon("chevron-right", 12)}
               </button>
             </div>
           </div>
         `;
+        paintRunningBoxes();
         stageEl.querySelector(".special-card").addEventListener("keydown", event => {
           const step = confirming.at(-1);
           if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229 || !step) return;
@@ -10148,7 +10229,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
             s.state = s.outcome;
             s.expanded = true;
             render();
-          }, 1200));
+          }, 2600));
         };
         stageEl.querySelectorAll("[data-run]").forEach(b => b.addEventListener("click", () => {
           const s = steps.find(x => x.id === b.dataset.run);
@@ -10182,7 +10263,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
           const s = steps.find(x => x.id === b.dataset.toggle);
           if (s) { s.expanded = !s.expanded; render(); }
         }));
-        stageEl.querySelector("#rb-export").addEventListener("click", () => {
+        stageEl.querySelector("#rb-export")?.addEventListener("click", () => {
           exported = true; render();
           showToast({ text: "已导出命令清单文本并调用系统记事本打开" });
         });
@@ -10197,23 +10278,36 @@ Next: 核对开机自启项与后台高负载进程。</div>
         render();
         stageEl.querySelector(`[data-run="${s.id}"]`)?.focus();
       }
+      controlsEl.querySelector("#rb-blur").addEventListener("click", (e) => {
+        blurMode = !blurMode;
+        e.currentTarget.textContent = blurMode ? "聚焦帧率：失焦 ~12 FPS" : "聚焦帧率：满帧";
+        render();
+      });
+      controlsEl.querySelector("#rb-deprecate").addEventListener("click", (e) => {
+        deprecated = !deprecated;
+        e.currentTarget.textContent = deprecated ? "状态：已废弃 (Deprecated)" : "状态：有效清单";
+        render();
+      });
       controlsEl.querySelector("#rb-reset").addEventListener("click", () => {
         timers.forEach(t => clearTimeout(t)); timers.clear();
         confirming.length = 0;
-        steps.forEach(s => { s.state = "idle"; s.expanded = false; });
-        exported = false; render();
+        steps.forEach((s, idx) => { s.state = idx === 1 ? "running" : "idle"; s.expanded = false; });
+        exported = false; deprecated = false;
+        controlsEl.querySelector("#rb-deprecate").textContent = "状态：有效清单";
+        render();
       });
       render();
+      orbitRaf = requestAnimationFrame(orbitTick);
     },
     states: [
       { name: "待运行", sub: "$border-subtle", html: `<div class="rb-cmd-box" data-state="idle" style="min-height:36px;"><span class="mono" style="font-size:11.5px;">Clear-RecycleBin -Force</span><span style="display:inline-flex;gap:4px;">${icon("copy",14)}${icon("play",14)}</span></div>` },
       { name: "二次确认态", sub: "$status-warning", html: `<div class="rb-cmd-box" data-state="confirming" style="min-height:36px;"><span class="mono" style="font-size:11.5px;">Clear-RecycleBin -Force</span><span style="display:inline-flex;gap:4px;">${icon("x",14)}<span style="color:var(--status-warning);display:inline-flex;">${icon("check",14)}</span></span></div>` },
-      { name: "运行中", sub: "黑线旋转", html: `<div class="rb-cmd-box" data-state="running" style="min-height:36px;"><span class="mono" style="font-size:11.5px;">DISM /Online /Cleanup-Image</span><span style="display:inline-flex;gap:4px;">${icon("copy",14)}${icon("square",14)}</span></div>` },
+      { name: "运行中", sub: "均匀光轨拖尾", html: `<div class="rb-cmd-box" data-state="running" style="min-height:36px;"><svg class="rb-orbit-svg" viewBox="0 0 220 36" aria-hidden="true"><rect x="0.75" y="0.75" width="218.5" height="34.5" rx="3.5" ry="3.5" fill="none" stroke="var(--text-primary)" stroke-width="1.25" opacity="0.24" stroke-dasharray="18 500" stroke-dashoffset="-14"/><rect x="0.75" y="0.75" width="218.5" height="34.5" rx="3.5" ry="3.5" fill="none" stroke="var(--text-primary)" stroke-width="1.25" opacity="0.58" stroke-dasharray="18 500" stroke-dashoffset="-32"/><rect class="rb-orbit-head-glow" x="0.75" y="0.75" width="218.5" height="34.5" rx="3.5" ry="3.5" fill="none" stroke="var(--text-primary)" stroke-width="1.25" opacity="0.92" stroke-dasharray="16 500" stroke-dashoffset="-50"/></svg><span class="mono" style="font-size:11.5px;">DISM /Online /Cleanup-Image</span><span style="display:inline-flex;gap:4px;">${icon("copy",14)}${icon("square",14)}</span></div>` },
       { name: "成功 / 被拦截", sub: "绿 / 半透红", html: `<div class="rb-cmd-box" data-state="blocked" style="min-height:36px;"><span class="mono" style="font-size:11.5px;">Remove-Item WinSxS\\*</span><span style="display:inline-flex;gap:4px;">${icon("copy",14)}<span style="opacity:0.4;display:inline-flex;">${icon("play",14)}</span></span></div>` }
     ],
     hosts: {
-      gpui: { note: "GPUI 桌面端用 canvas + PathBuilder 绘旋转黑线边框（受 running_light_allowed 停帧门控），确认态按 Esc 1 帧归还焦点至 play 钮。", html: `<span class="mono" style="font-size:12px;">s3WzY · GPUI canvas 边框旋转</span>` },
-      web: { note: "Web 端用 CSS @property --rb-angle + conic-gradient 实现运行旋转边框，高风险步点击 play 展开黄色问号二次确认行。", html: `<span class="mono" style="font-size:12px;">@property + 200ms ease-out 折叠</span>` }
+      gpui: { note: "GPUI 桌面端用 canvas + PathBuilder 绘均匀 1.25px 渐隐光轨与头光晕：聚焦 VSync 满帧，失焦降至 ~12 FPS 不改画面，确认态按 Esc 1 帧归还焦点至 play 钮。", html: `<span class="mono" style="font-size:12px;">s3WzY · Fluent 曲线 + 失焦降帧</span>` },
+      web: { note: "Web 端用均匀线宽 SVG 渐隐拖尾与 Fluent 双相位曲线替代斜切角渐变，避免宽盒三角切角，同步支持已废弃置灰展示。", html: `<span class="mono" style="font-size:12px;">SVG 均匀拖尾 + ~12 FPS 失焦</span>` }
     },
     contracts: [
       ["生成权与触发权分离", "仅 PowerShell 5.1 步骤开放卡片内点击运行，cmd 仅留复制；高风险不可逆步先进入行内二次确认态", "纯 Rust 默认拒绝审查拦截红线并锁定 play，所有结果静默写入上下文不触发模型调用"]
@@ -12417,6 +12511,148 @@ Next: 核对开机自启项与后台高负载进程。</div>
       ["默认四角与常规切换", "全应用默认采用外扩 3px 四角取景标 $kbd-bracket-color；在「设置 · 常规 · 外观」提供「四角 / 游标」二段开关切换 $kbd-rail-color", "两种形态均严禁修改控件内部底色"],
       ["高动效平滑滑移", "方向键切换时指示器按 180ms ease-out 沿位置、宽高与圆角连续滑移，高频连按支持中途折返", "支持 0.25× 慢放核验；减少动态回退 0ms 瞬切"],
       ["场景键位闭环", "导出页 ↑↓ 纵移、←→ 切换格式/主题、Enter/Space 勾选与保存；分支树支持搜索框 ↓ 落入列表、←→ 折展与 Enter 开切换弹窗", "鼠标位移自动淡出指示器交回悬停态"]
+    ]
+  },
+
+  /* @story:motion-runbook-orbit | kind:motion | cat:motion */
+  {
+    id: "motion-runbook-orbit",
+    kind: "motion",
+    zh: "流光加载光轨",
+    en: "Runbook Orbit Light",
+    keywords: "流光 加载 光轨 边框 缓急 失焦 降帧 拖尾 runbook",
+    penIds: [],
+    thumb: `<svg width="156" height="68" viewBox="0 0 156 68" fill="none"><rect x="18" y="20" width="120" height="28" rx="4" fill="var(--bg-surface)" stroke="var(--border-subtle)"/><path d="M 32 20 H 92" stroke="var(--text-primary)" stroke-width="1.6" stroke-linecap="round" opacity="0.22"/><path d="M 52 20 H 108" stroke="var(--text-primary)" stroke-width="1.6" stroke-linecap="round" opacity="0.55"/><path d="M 80 20 H 124" stroke="var(--text-primary)" stroke-width="1.6" stroke-linecap="round" opacity="0.95"/></svg>`,
+    mount(stageEl, controlsEl) {
+      let blurred = false;
+      let slowMo = false;
+      let phase = 0;
+      let lastMs = performance.now();
+      let rafId = 0;
+
+      controlsEl.innerHTML = `
+        <button type="button" class="tier-1-btn-outline" id="orb-blur" style="height:28px;font-size:12px;">模式：聚焦满帧</button>
+        <button type="button" class="tier-1-btn-outline" id="orb-slow" style="height:28px;font-size:12px;">倍率：1.0×</button>
+        <span class="tabular" id="orb-meta" style="font-size:12px;color:var(--text-secondary);">60–240 Hz · 弧长 13%→28%</span>
+      `;
+      stageEl.classList.add("stretch");
+
+      const easeSmooth = t => {
+        const u = Math.max(0, Math.min(1, t));
+        return u * u * (3 - 2 * u);
+      };
+      const evalOrbit = p => {
+        const n = ((p % 1) + 1) % 1;
+        const headLead = n + 0.14 * Math.sin(2 * Math.PI * n) + 0.08 * easeSmooth(n) - 0.08 * n;
+        const tailFollow = n - 0.14 - 0.06 * Math.cos(2 * Math.PI * n);
+        const span = Math.max(0.13, Math.min(0.28, headLead - tailFollow));
+        return { head: ((headLead % 1) + 1) % 1, span };
+      };
+
+      stageEl.innerHTML = `
+        <div style="max-width:816px;margin:0 auto;display:flex;flex-direction:column;gap:16px;">
+          <div class="rb-cmd-box" data-state="running" id="orb-live-box" style="height:40px;">
+            <svg class="rb-orbit-svg" id="orb-live-svg" aria-hidden="true"></svg>
+            <span class="mono" style="font-size:12px;color:var(--text-primary);">DISM /Online /Cleanup-Image /StartComponentCleanup</span>
+            <span style="display:inline-flex;align-items:center;gap:4px;color:var(--text-secondary);">
+              ${icon("copy", 16)}
+              <span style="color:var(--text-primary);display:inline-flex;">${icon("square", 16)}</span>
+            </span>
+          </div>
+          <div style="padding:14px 16px;border-radius:var(--radius-control);background:var(--bg-surface);border:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;">
+            <div style="display:flex;flex-direction:column;gap:4px;">
+              <span style="font-size:12px;font-weight:500;color:var(--text-primary);">Fluent 双相位缓急曲线（Head 领跑 + Tail 追赶 · 1450ms / 圈）</span>
+              <span style="font-size:12px;color:var(--text-secondary);">等宽 1.25px 低透明度拖尾 + 前端中性微光影；失焦仅降帧至 ~12 FPS，视觉完全一致</span>
+            </div>
+            <svg width="240" height="56" viewBox="0 0 240 56" id="orb-curve-svg" style="flex-shrink:0;">
+              <line x1="8" y1="48" x2="232" y2="48" stroke="var(--border-subtle)" stroke-width="1"/>
+              <path id="orb-head-path" fill="none" stroke="var(--text-primary)" stroke-width="1.6" stroke-linecap="round"/>
+              <path id="orb-span-path" fill="none" stroke="var(--text-secondary)" stroke-width="1.2" stroke-dasharray="3 3" stroke-linecap="round"/>
+              <circle id="orb-cursor" cx="8" cy="48" r="3.2" fill="var(--text-primary)"/>
+            </svg>
+          </div>
+        </div>
+      `;
+
+      const headPts = [];
+      const spanPts = [];
+      for (let i = 0; i <= 48; i++) {
+        const t = i / 48;
+        const { head, span } = evalOrbit(t);
+        const x = 8 + t * 224;
+        headPts.push(`${i === 0 ? "M" : "L"}${x.toFixed(1)} ${(48 - head * 38).toFixed(1)}`);
+        spanPts.push(`${i === 0 ? "M" : "L"}${x.toFixed(1)} ${(48 - ((span - 0.13) / 0.15) * 34).toFixed(1)}`);
+      }
+      stageEl.querySelector("#orb-head-path").setAttribute("d", headPts.join(" "));
+      stageEl.querySelector("#orb-span-path").setAttribute("d", spanPts.join(" "));
+
+      const svg = stageEl.querySelector("#orb-live-svg");
+      const box = stageEl.querySelector("#orb-live-box");
+      const cursor = stageEl.querySelector("#orb-cursor");
+      const metaEl = controlsEl.querySelector("#orb-meta");
+
+      const paint = () => {
+        const { head, span } = evalOrbit(phase);
+        const w = box.clientWidth + 2;
+        const h = box.clientHeight + 2;
+        if (w >= 8 && h >= 8) {
+          svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+          const r = 4.0;
+          const perim = 2 * Math.max(0, w - 2 * r - 1) + 2 * Math.max(0, h - 2 * r - 1) + 2 * Math.PI * r;
+          const arcLen = Math.min(perim * 0.45, Math.max(48, perim * span));
+          const headDist = head * perim;
+          const slices = 18;
+          const rectAttr = `x="0.75" y="0.75" width="${Math.max(1, w - 1.5)}" height="${Math.max(1, h - 1.5)}" rx="3.5" ry="3.5" fill="none" stroke="var(--text-primary)" stroke-width="1.25" stroke-linecap="round"`;
+          let segs = "";
+          for (let i = 0; i < slices; i++) {
+            const t = (i + 0.5) / slices;
+            const alpha = Math.pow(t, 1.8) * 0.92;
+            const segLen = arcLen / slices + 0.8;
+            const segStart = headDist - (1 - i / slices) * arcLen;
+            const offset = -((segStart % perim + perim) % perim);
+            const cls = i >= slices - 2 ? ` class="rb-orbit-head-glow"` : "";
+            segs += `<rect ${rectAttr}${cls} opacity="${alpha.toFixed(3)}" stroke-dasharray="${segLen.toFixed(2)} ${perim.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}"/>`;
+          }
+          svg.innerHTML = segs;
+        }
+        cursor.setAttribute("cx", (8 + phase * 224).toFixed(1));
+        cursor.setAttribute("cy", (48 - head * 38).toFixed(1));
+        metaEl.textContent = `${blurred ? "~12 FPS (失焦节流)" : "60–240 Hz (满帧)"} · 弧长 ${Math.round(span * 100)}%`;
+      };
+
+      const tick = (now) => {
+        if (!stageEl.isConnected) return;
+        const stepMs = blurred ? 80 : 0;
+        const dt = now - lastMs;
+        if (dt >= stepMs) {
+          lastMs = now;
+          const speed = slowMo ? 0.25 : 1.0;
+          phase = (phase + (Math.min(dt, 140) * speed) / 1450) % 1;
+          paint();
+        }
+        rafId = requestAnimationFrame(tick);
+      };
+
+      controlsEl.querySelector("#orb-blur").addEventListener("click", (e) => {
+        blurred = !blurred;
+        e.currentTarget.textContent = blurred ? "模式：失焦降帧 (~12 FPS)" : "模式：聚焦满帧";
+        paint();
+      });
+      controlsEl.querySelector("#orb-slow").addEventListener("click", (e) => {
+        slowMo = !slowMo;
+        e.currentTarget.textContent = slowMo ? "倍率：0.25× 慢放" : "倍率：1.0×";
+      });
+      AppState.cleanups.push(() => { if (rafId) cancelAnimationFrame(rafId); });
+      paint();
+      rafId = requestAnimationFrame(tick);
+    },
+    hosts: {
+      gpui: { note: "GPUI 桌面端均匀线宽分段 PathBuilder + 低透明度渐隐，失焦走 ~80ms 定时器不降透明度、不变实线。", html: "" },
+      web: { note: "Web 端采用均匀线宽 SVG 分段透明度拖尾与中性前端微晕，彻底消除宽框角度渐变斜切三角。", html: "" }
+    },
+    contracts: [
+      ["均匀拖尾与头光影", "全周维持 1.25px 均匀线宽，通过 18 段透明度曲线生成低透明拖尾与前端 2.5px 中性光晕", "严禁线性锥形三角切角与彩色霓虹发光"],
+      ["失焦仅降帧", "窗口可见但失焦时降至 ~12 FPS，透明度、光轨长度与缓急曲线保持 100% 一致", "仅在最小化、完全遮挡或减少动态开启时停在 0 FPS"]
     ]
   }
 

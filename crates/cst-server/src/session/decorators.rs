@@ -710,6 +710,12 @@ fn enrich_runbook_details_in_object(container: &mut Value, kit_root: &std::path:
     else {
         return;
     };
+    if matches!(
+        rb.get("action").and_then(Value::as_str),
+        Some("deprecated" | "listed")
+    ) {
+        return;
+    }
     let level = match rb.get("level").and_then(Value::as_str) {
         Some("safe") => cst_kit::runbook::model::Level::Safe,
         Some("low") => cst_kit::runbook::model::Level::Low,

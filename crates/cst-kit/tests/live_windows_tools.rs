@@ -25,7 +25,7 @@ use cst_kit::diagnostics::walk::WalkLimits;
 use cst_kit::diagnostics::win_native::{Control, WindowsSource};
 use cst_kit::diagnostics::{disk, driver, eventlog, ls, startup, sys};
 use cst_kit::runbook::RunbookStore;
-use cst_kit::runbook::model::{DeliverInput, Level, PlanInput, RunbookItem, Shell};
+use cst_kit::runbook::model::{Level, PlanInput, RunbookItem, Shell};
 use cst_kit::tools::fff::{FffindInput, FfgrepInput, find_paths, grep_files};
 use cst_kit::tools::path_guard::{GuardedReadOperations, PathGuard};
 use cst_kit::tools::ssrf::{HttpRequest, HttpResponse, HttpTransport};
@@ -1136,10 +1136,7 @@ async fn live_runbook_bitlocker_status_and_web_contract() {
             PlanInput {
                 title: "网卡重置方案".into(),
                 level: Level::Low,
-                date: Some("2026-11-23".into()),
-                runbook_id: None,
-                base_version: None,
-                export_txt: false,
+                export: false,
                 items: vec![RunbookItem {
                     summary: "刷新 DNS 缓存".into(),
                     command: "ipconfig /flushdns".into(),
@@ -1153,16 +1150,11 @@ async fn live_runbook_bitlocker_status_and_web_contract() {
         .expect("runbook plan v1");
     let rb_id = v1["runbook"]["runbookId"].as_str().unwrap().to_owned();
     assert_eq!(v1["runbook"]["version"].as_u64(), Some(1));
-    assert_eq!(v1["runbook"]["sequence"].as_u64(), Some(1));
 
+    let plan_snap: cst_kit::runbook::model::Plan =
+        serde_json::from_value(v1["runbook"].clone()).unwrap();
     let delivered = store
-        .deliver(
-            DeliverInput {
-                runbook_id: rb_id.clone(),
-                version: 1,
-            },
-            cancel.clone(),
-        )
+        .export_plan_snapshot(plan_snap, cancel.clone())
         .await
         .expect("runbook export v1");
     let file_path = PathBuf::from(delivered["runbook"]["file"].as_str().unwrap());
@@ -1176,10 +1168,7 @@ async fn live_runbook_bitlocker_status_and_web_contract() {
             PlanInput {
                 title: "即时清理".into(),
                 level: Level::Safe,
-                date: Some("2026-11-23".into()),
-                runbook_id: None,
-                base_version: None,
-                export_txt: true,
+                export: true,
                 items: vec![RunbookItem {
                     summary: "查看当前目录".into(),
                     command: "Get-Location".into(),
@@ -1190,8 +1179,9 @@ async fn live_runbook_bitlocker_status_and_web_contract() {
             cancel.clone(),
         )
         .await
-        .expect("runbook exportTxt=true");
-    assert_eq!(standalone["runbook"]["sequence"].as_u64(), Some(2));
+        .expect("runbook export=true");
+    assert!(standalone["runbook"]["sequence"].as_u64().is_some());
+    assert!(!rb_id.is_empty());
     assert_eq!(
         standalone["runbook"]["commands"][0]["shell"].as_str(),
         Some("powershell")

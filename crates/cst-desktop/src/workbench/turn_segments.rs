@@ -139,6 +139,12 @@ pub fn special_tool_kind(call: &ToolCallPart) -> Option<SpecialToolKind> {
         return Some(SpecialToolKind::SysOverview);
     }
     if is_runbook_tool(&call.name) {
+        if call.name == "runbook"
+            && let Some(action) = call.arguments.get("action").and_then(Value::as_str)
+            && !action.eq_ignore_ascii_case("plan")
+        {
+            return None;
+        }
         return Some(SpecialToolKind::Runbook);
     }
     if call.name == "web_search" {
@@ -336,11 +342,16 @@ pub fn is_conversation_role(role: &str) -> bool {
 pub struct ToolResults {
     by_call_id: BTreeMap<String, Value>,
     runbooks_by_entry: BTreeMap<String, BTreeMap<String, Value>>,
+    deprecated_runbooks: BTreeMap<String, Option<String>>,
 }
 
 impl ToolResults {
     pub fn by_call_id(&self) -> &BTreeMap<String, Value> {
         &self.by_call_id
+    }
+
+    pub fn deprecated_runbooks(&self) -> &BTreeMap<String, Option<String>> {
+        &self.deprecated_runbooks
     }
 
     pub fn for_special(
@@ -372,6 +383,27 @@ pub fn group_turns_and_results(raw_entries: &[Value]) -> (Vec<Turn>, ToolResults
                     && entry.raw["toolName"].as_str() == Some(*name)
                 {
                     runbook_calls.remove(call_id);
+                    if entry.raw.get("isError").and_then(Value::as_bool) != Some(true)
+                        && let Some(rb) = entry
+                            .raw
+                            .get("details")
+                            .and_then(|d| d.get("runbook"))
+                            .and_then(Value::as_object)
+                        && (rb.get("action").and_then(Value::as_str) == Some("deprecated")
+                            || rb.get("deprecated").and_then(Value::as_bool) == Some(true))
+                        && let Some(rid) = rb.get("runbookId").and_then(Value::as_str)
+                    {
+                        let reason = rb
+                            .get("deprecatedReason")
+                            .or_else(|| rb.get("reason"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        tool_results
+                            .deprecated_runbooks
+                            .insert(rid.to_owned(), reason);
+                    }
                     tool_results
                         .runbooks_by_entry
                         .entry(key.clone())

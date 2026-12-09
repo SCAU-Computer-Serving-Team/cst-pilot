@@ -6,7 +6,16 @@ export type SpecialToolKind = "sys-overview" | "runbook" | "web-search" | "bitlo
 /** 特殊组件的唯一分类入口；过程分段、工具分组和计数共用。 */
 export function specialToolKind(call: SpecialToolCall): SpecialToolKind | undefined {
 	if (call.name === "sys" && (call.arguments.scope ?? "overview") === "overview") return "sys-overview";
-	if (["runbook", "command_plan", "runbook_deliver"].includes(call.name)) return "runbook";
+	if (["runbook", "command_plan", "runbook_deliver"].includes(call.name)) {
+		if (
+			call.name === "runbook" &&
+			typeof call.arguments.action === "string" &&
+			call.arguments.action.toLowerCase() !== "plan"
+		) {
+			return undefined;
+		}
+		return "runbook";
+	}
 	if (call.name === "web_search") return "web-search";
 	if (call.name === "bitlocker" && (call.arguments.scope === "unlock" || call.arguments.scope === "decrypt"))
 		return "bitlocker";
