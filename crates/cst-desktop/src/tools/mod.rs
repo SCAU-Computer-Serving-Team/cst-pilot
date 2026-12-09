@@ -386,12 +386,14 @@ pub(crate) fn aligned_label_col_px<'a>(rows: impl IntoIterator<Item = &'a FieldR
     }
 }
 
+pub(crate) type DetailsToggleCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
 pub(crate) struct DetailsToggleKbd {
     pub focus: FocusHandle,
     pub tracker: KbdDynamicBoundsTracker,
     pub bounds_key: SharedString,
-    pub on_kbd_activate: Rc<dyn Fn(&mut Window, &mut App)>,
-    pub on_mouse_click: Rc<dyn Fn(&mut Window, &mut App)>,
+    pub on_kbd_activate: DetailsToggleCallback,
+    pub on_mouse_click: DetailsToggleCallback,
 }
 
 /// Shared bottom `"详情"` toggle + fixed-label-aligned expanded body (`BMZLr` / `ctR8B`) for special tool cards.

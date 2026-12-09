@@ -204,8 +204,10 @@ fn read_windows_machine_guid() -> Option<String> {
         return None;
     }
     let wide: Vec<u16> = buf[..size as usize]
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| u16::from_le_bytes(c))
         .take_while(|&u| u != 0)
         .collect();
     String::from_utf16(&wide)
@@ -492,6 +494,7 @@ pub async fn execute_powershell_step(
     })
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProcessOutcome {
     Exited(i32),
@@ -600,6 +603,7 @@ fn summarize_failure(code: i32, output: &str) -> String {
 /// Extracts a boundary-safe tail preview from raw captured bytes so neither UTF-16LE pairs,
 /// UTF-8 codepoints, nor secrets (`Bearer`, `Key Content`, BitLocker keys) are split across
 /// the preview window start.
+#[cfg(any(windows, test))]
 fn build_streaming_preview(raw: &[u8]) -> String {
     let redacted = redact_output(
         &normalize_console_output(&decode_console_bytes(raw), true),
@@ -1030,6 +1034,7 @@ fn run_windows_ps51_blocking(
 
 /// Appends `chunk` into `buf` while keeping total size <= `cap` by trimming oldest bytes from the front
 /// along an even/newline boundary, ensuring the true tail is always retained for large outputs.
+#[cfg(any(windows, test))]
 fn append_tail_bounded(buf: &mut Vec<u8>, chunk: &[u8], cap: usize, overflow: &mut bool) {
     if chunk.len() >= cap {
         let needed = chunk.len() - cap;
@@ -1134,7 +1139,7 @@ fn build_sanitized_env_block(system_dir: &Path) -> Vec<u16> {
             system_dir.join("cmd.exe").into_os_string(),
         ),
     ]);
-    entries.sort_by(|a, b| a.0.to_ascii_uppercase().cmp(&b.0.to_ascii_uppercase()));
+    entries.sort_by_key(|a| a.0.to_ascii_uppercase());
 
     let mut block = Vec::new();
     for (k, v) in entries {
