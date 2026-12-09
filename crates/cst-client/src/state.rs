@@ -376,6 +376,8 @@ pub struct LifecycleSessionDto {
     pub running: bool,
     #[serde(default)]
     pub pending_inbox_count: usize,
+    #[serde(default)]
+    pub active_runbook_runs: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -388,7 +390,60 @@ pub struct LifecycleReportDto {
     #[serde(default)]
     pub active_exports: usize,
     #[serde(default)]
+    pub active_runbook_runs: usize,
+    #[serde(default)]
     pub sessions: Vec<LifecycleSessionDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunbookExecutionDto {
+    pub run_id: String,
+    pub runbook_id: String,
+    pub version: u64,
+    pub step_index: usize,
+    #[serde(default)]
+    pub entry_id: Option<String>,
+    #[serde(default)]
+    pub tool_call_id: Option<String>,
+    #[serde(default)]
+    pub shell: String,
+    #[serde(default)]
+    pub command: String,
+    pub status: String,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub started_at: String,
+    #[serde(default)]
+    pub finished_at: String,
+    #[serde(default)]
+    pub output: String,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default)]
+    pub full_output_path: Option<String>,
+    #[serde(default)]
+    pub error_summary: Option<String>,
+    #[serde(default)]
+    pub status_note: Option<String>,
+}
+
+impl RunbookExecutionDto {
+    pub fn matches_card(
+        &self,
+        entry_id: &str,
+        call_id: &str,
+        plan_id: Option<&str>,
+        version: Option<u64>,
+    ) -> bool {
+        plan_id == Some(self.runbook_id.as_str())
+            && version == Some(self.version)
+            && self.entry_id.as_deref().is_none_or(|id| id == entry_id)
+            && self.tool_call_id.as_deref().is_none_or(|id| id == call_id)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

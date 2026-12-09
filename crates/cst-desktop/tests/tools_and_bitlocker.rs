@@ -885,8 +885,10 @@ impl gpui::Render for RunbookCopyFixture {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
-        use cst_client::tool_presenter::{CommandItem, SpecialStatus};
-        use cst_desktop::tools::runbook_card::{RunbookCardProps, render_runbook_card};
+        use cst_client::tool_presenter::{CommandItem, RunbookStepPolicyView, SpecialStatus};
+        use cst_desktop::tools::runbook_card::{
+            RunbookCardCallbacks, RunbookCardProps, RunbookStepUi, render_runbook_card,
+        };
         let palette = cst_desktop::theme::DesktopThemeGlobal::current(cx).palette;
         let commands = vec![
             CommandItem {
@@ -897,9 +899,31 @@ impl gpui::Render for RunbookCopyFixture {
             },
             CommandItem {
                 summary: "清理 pip 缓存".into(),
-                shell: "cmd".into(),
+                shell: "powershell".into(),
                 admin: false,
                 command: "pip cache purge".into(),
+            },
+        ];
+        let policies = [
+            RunbookStepPolicyView {
+                executable: false,
+                requires_confirm: false,
+                blocked_reason: None,
+            },
+            RunbookStepPolicyView {
+                executable: true,
+                requires_confirm: false,
+                blocked_reason: None,
+            },
+        ];
+        let step_states = [
+            RunbookStepUi {
+                policy: Some(&policies[0]),
+                ..Default::default()
+            },
+            RunbookStepUi {
+                policy: Some(&policies[1]),
+                ..Default::default()
             },
         ];
         let copied_list = self.copied.clone();
@@ -909,24 +933,34 @@ impl gpui::Render for RunbookCopyFixture {
                 entry_id: "e1",
                 status: SpecialStatus::Success,
                 title: "C盘清理-开发缓存",
-                summary: "待核对",
+                summary: "已生成",
                 raw: "",
                 fields: &[],
                 commands: &commands,
+                step_states: &step_states,
                 level: "low",
-                version: Some(1),
-                planned: true,
+                machine_matched: true,
+                exec_available: true,
                 delivery: None,
                 errors: &[],
                 details_expanded: false,
                 running_light_allowed: false,
+                export_mode: false,
+                kbd_focus_style: cst_client::KeyboardFocusStyleDto::Brackets,
+                scroll_handle: None,
             },
             "monospace".into(),
             &palette,
             &|id| copied_list.iter().any(|c| c == id),
-            std::rc::Rc::new(|_, _| {}),
-            std::rc::Rc::new(|_, _, _, _| {}),
-            std::rc::Rc::new(|_, _, _, _| {}),
+            RunbookCardCallbacks {
+                on_toggle_details: std::rc::Rc::new(|_, _| {}),
+                on_open_runbook: std::rc::Rc::new(|_, _, _, _| {}),
+                on_export_runbook: std::rc::Rc::new(|_, _, _, _| {}),
+                on_run_step: std::rc::Rc::new(|_, _, _, _, _, _| {}),
+                on_cancel_run: std::rc::Rc::new(|_, _, _| {}),
+                on_toggle_confirm: std::rc::Rc::new(|_, _, _, _, _, _| {}),
+                on_toggle_output: std::rc::Rc::new(|_, _, _, _, _| {}),
+            },
             |this: &mut Self, cid, _, cx| {
                 this.copied.push(cid.to_string());
                 cx.notify();
@@ -945,7 +979,7 @@ async fn runbook_copy_buttons_write_clipboard_without_reentrant_panic(
     let win = cx.add_window(|_, _| RunbookCopyFixture { copied: Vec::new() });
     let root = win.root(cx).unwrap();
 
-    // Click copy button on command 0
+    // Click copy button on command 0 (cmd, copy-only under Option A)
     cx.update_window(win.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("runbook-cmd-copy-rb1-0", cx);
@@ -959,15 +993,15 @@ async fn runbook_copy_buttons_write_clipboard_without_reentrant_panic(
     })
     .unwrap();
 
-    // Click copy-all button
+    // Click copy button on command 1 (PowerShell)
     cx.update_window(win.into(), |_, window, cx| {
-        window.click("runbook-copy-all-rb1", cx);
+        window.click("runbook-cmd-copy-rb1-1", cx);
         window.render_frame(cx);
         assert_eq!(
             cx.read_from_clipboard()
                 .and_then(|item| item.text())
                 .as_deref(),
-            Some("npm cache clean --force\npip cache purge")
+            Some("pip cache purge")
         );
     })
     .unwrap();
@@ -975,8 +1009,426 @@ async fn runbook_copy_buttons_write_clipboard_without_reentrant_panic(
     cx.update(|cx| {
         let copied = &root.read(cx).copied;
         assert!(copied.iter().any(|id| id == "runbook-cmd-copy-rb1-0"));
-        assert!(copied.iter().any(|id| id == "runbook-copy-all-rb1"));
+        assert!(copied.iter().any(|id| id == "runbook-cmd-copy-rb1-1"));
     });
+}
+
+struct RunbookInteractiveFixture {
+    confirming_step: Option<usize>,
+    play_focus: gpui::FocusHandle,
+    blocked_play_focus: gpui::FocusHandle,
+    ran_steps: Vec<(usize, bool)>,
+    exported: bool,
+}
+
+impl gpui::Render for RunbookInteractiveFixture {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use cst_client::RunbookExecutionDto;
+        use cst_client::tool_presenter::{CommandItem, RunbookStepPolicyView, SpecialStatus};
+        use cst_desktop::tools::runbook_card::{
+            RunbookCardCallbacks, RunbookCardProps, RunbookStepUi, render_runbook_card,
+        };
+
+        let palette = cst_desktop::theme::DesktopThemeGlobal::current(cx).palette;
+        let commands = vec![
+            CommandItem {
+                summary: "清空回收站".into(),
+                shell: "powershell".into(),
+                admin: true,
+                command: "Clear-RecycleBin -Force".into(),
+            },
+            CommandItem {
+                summary: "高危拦截步骤".into(),
+                shell: "powershell".into(),
+                admin: true,
+                command: "Remove-Item C:\\Windows\\WinSxS\\*".into(),
+            },
+            CommandItem {
+                summary: "查看网络配置".into(),
+                shell: "cmd".into(),
+                admin: false,
+                command: "ipconfig /all".into(),
+            },
+        ];
+        let policies = [
+            RunbookStepPolicyView {
+                executable: true,
+                requires_confirm: true,
+                blocked_reason: None,
+            },
+            RunbookStepPolicyView {
+                executable: false,
+                requires_confirm: false,
+                blocked_reason: Some("该命令命中高危系统破坏红线，已拦截。".into()),
+            },
+            RunbookStepPolicyView {
+                executable: false,
+                requires_confirm: false,
+                blocked_reason: None,
+            },
+        ];
+        let blocked_exec = RunbookExecutionDto {
+            run_id: "rb-blocked-1".into(),
+            runbook_id: "rb2".into(),
+            version: 1,
+            step_index: 1,
+            entry_id: Some("e2".into()),
+            tool_call_id: Some("rb2".into()),
+            shell: "powershell".into(),
+            command: commands[1].command.clone(),
+            status: "blocked".into(),
+            exit_code: None,
+            duration_ms: 0,
+            started_at: "2026-12-08T10:00:00Z".into(),
+            finished_at: "2026-12-08T10:00:00Z".into(),
+            output: String::new(),
+            truncated: false,
+            full_output_path: None,
+            error_summary: Some("该命令命中高危系统破坏红线，已拦截。".into()),
+            status_note: None,
+        };
+        let step_states = [
+            RunbookStepUi {
+                policy: Some(&policies[0]),
+                execution: None,
+                confirming: self.confirming_step == Some(0),
+                pending: false,
+                output_expanded: false,
+                play_focus: Some(self.play_focus.clone()),
+            },
+            RunbookStepUi {
+                policy: Some(&policies[1]),
+                execution: Some(&blocked_exec),
+                confirming: false,
+                pending: false,
+                output_expanded: true,
+                play_focus: Some(self.blocked_play_focus.clone()),
+            },
+            RunbookStepUi {
+                policy: Some(&policies[2]),
+                execution: None,
+                confirming: false,
+                pending: false,
+                output_expanded: false,
+                play_focus: None,
+            },
+        ];
+        let entity = cx.entity();
+        let entity_run = entity.clone();
+        let entity_exp = entity.clone();
+        render_runbook_card(
+            RunbookCardProps {
+                call_id: "rb2",
+                entry_id: "e2",
+                status: SpecialStatus::Success,
+                title: "系统维护方案",
+                summary: "已生成",
+                raw: "",
+                fields: &[],
+                commands: &commands,
+                step_states: &step_states,
+                level: "confirm",
+                machine_matched: true,
+                exec_available: true,
+                delivery: None,
+                errors: &[],
+                details_expanded: false,
+                running_light_allowed: false,
+                export_mode: false,
+                kbd_focus_style: cst_client::KeyboardFocusStyleDto::Brackets,
+                scroll_handle: None,
+            },
+            "monospace".into(),
+            &palette,
+            &|_| false,
+            RunbookCardCallbacks {
+                on_toggle_details: std::rc::Rc::new(|_, _| {}),
+                on_open_runbook: std::rc::Rc::new(|_, _, _, _| {}),
+                on_export_runbook: std::rc::Rc::new(move |_, _, _, cx| {
+                    entity_exp.update(cx, |this, cx| {
+                        this.exported = true;
+                        cx.notify();
+                    });
+                }),
+                on_run_step: std::rc::Rc::new(move |_, _, step_idx, confirmed, _, cx| {
+                    entity_run.update(cx, |this, cx| {
+                        this.ran_steps.push((step_idx, confirmed));
+                        cx.notify();
+                    });
+                }),
+                on_cancel_run: std::rc::Rc::new(|_, _, _| {}),
+                on_toggle_confirm: std::rc::Rc::new(
+                    move |_, step_idx, open, restore_focus, w, cx| {
+                        entity.update(cx, |this, cx| {
+                            this.confirming_step = if open { Some(step_idx) } else { None };
+                            if !open && restore_focus {
+                                this.play_focus.focus(w, cx);
+                            }
+                            cx.notify();
+                        });
+                    },
+                ),
+                on_toggle_output: std::rc::Rc::new(|_, _, _, _, _| {}),
+            },
+            |_, _, _, _| {},
+            window,
+            cx,
+        )
+    }
+}
+
+#[gpui_kit::test]
+async fn runbook_interactive_confirm_esc_blocked_and_option_a(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(gpui_kit::init);
+    let win = cx.add_window(|_, cx| RunbookInteractiveFixture {
+        confirming_step: None,
+        play_focus: cx.focus_handle().tab_stop(true),
+        blocked_play_focus: cx.focus_handle().tab_stop(true),
+        ran_steps: Vec::new(),
+        exported: false,
+    });
+    let root = win.root(cx).unwrap();
+
+    // 1. Option A: cmd step (index 2) has copy button and NO play button;
+    //    blocked step (index 1) shows blocked reason and clicking disabled play does not run it.
+    cx.update_window(win.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("runbook-cmd-copy-rb2-2").visible());
+        assert!(window.try_find("runbook-cmd-play-rb2-2").is_none());
+        assert!(window.find("runbook-step-output-toggle-rb2-1").visible());
+        assert!(window.find("runbook-step-reason-box-rb2-1").visible());
+        assert!(window.find("runbook-export-file-btn-rb2").visible());
+        let play_focus = root.read(cx).play_focus.clone();
+        let blocked_focus = root.read(cx).blocked_play_focus.clone();
+        play_focus.focus(window, cx);
+        let mut cycled_to_play = false;
+        for _ in 0..12 {
+            window.focus_next(cx);
+            assert!(!blocked_focus.is_focused(window));
+            if play_focus.is_focused(window) {
+                cycled_to_play = true;
+                break;
+            }
+        }
+        assert!(cycled_to_play);
+
+        // Clicking disabled play on blocked step 1 must NOT trigger execution
+        window.click("runbook-cmd-play-rb2-1", cx);
+        window.render_frame(cx);
+        assert!(root.read(cx).ran_steps.is_empty());
+
+        // Click play on confirm-required step 0 -> enters confirming state without running yet
+        window.click("runbook-cmd-play-rb2-0", cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(260));
+
+    // 2. Confirming state shows inline notice + [x] / [check]; pressing Escape cancels and restores focus to play
+    cx.update_window(win.into(), |_, window, cx| {
+        window.refresh();
+        window.render_frame(cx);
+        assert!(window.find("runbook-confirm-notice-rb2-0").visible());
+        assert!(window.find("runbook-cmd-cancel-confirm-rb2-0").visible());
+        assert!(window.find("runbook-cmd-confirm-rb2-0").visible());
+        assert!(root.read(cx).ran_steps.is_empty());
+
+        let pf = root.read(cx).play_focus.clone();
+        pf.focus(window, cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(root.read(cx).confirming_step.is_none());
+        assert!(root.read(cx).play_focus.is_focused(window));
+    })
+    .unwrap();
+
+    // 3. Re-enter confirming state and click [x] cancel button -> must dismiss without re-entrant entity panic and restore focus
+    cx.update_window(win.into(), |_, window, cx| {
+        window.click("runbook-cmd-play-rb2-0", cx);
+        window.render_frame(cx);
+        assert!(root.read(cx).confirming_step == Some(0));
+        window.click("runbook-cmd-cancel-confirm-rb2-0", cx);
+        window.render_frame(cx);
+        assert!(root.read(cx).confirming_step.is_none());
+        assert!(root.read(cx).play_focus.is_focused(window));
+        assert!(root.read(cx).ran_steps.is_empty());
+
+        // 4. Re-enter confirming state and click [check] -> invokes on_run_step(0, confirmed = true)
+        window.click("runbook-cmd-play-rb2-0", cx);
+        window.render_frame(cx);
+        window.click("runbook-cmd-confirm-rb2-0", cx);
+        window.render_frame(cx);
+        assert_eq!(root.read(cx).ran_steps, vec![(0, true)]);
+
+        // 5. Unified footer `导出 .txt` triggers export callback
+        window.click("runbook-export-file-btn-rb2", cx);
+        window.render_frame(cx);
+        assert!(root.read(cx).exported);
+
+        // 6. Full shared keyboard focus flow: Enter opens confirming + activates gliding kbd indicator,
+        //    Left moves focus to [x], Enter cancels and restores focus to play, Right returns to [check], Enter executes.
+        let pf = root.read(cx).play_focus.clone();
+        pf.focus(window, cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(root.read(cx).confirming_step, Some(0));
+        assert!(window.try_find("kbd-dyn-active-runbook-rb2").is_some());
+
+        window.press("left", cx);
+        window.render_frame(cx);
+        assert!(!root.read(cx).play_focus.is_focused(window));
+        assert!(window.try_find("kbd-dyn-active-runbook-rb2").is_some());
+
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(root.read(cx).confirming_step.is_none());
+        assert!(root.read(cx).play_focus.is_focused(window));
+
+        window.press("enter", cx);
+        window.render_frame(cx);
+        window.press("left", cx);
+        window.render_frame(cx);
+        window.press("right", cx);
+        window.render_frame(cx);
+        assert!(root.read(cx).play_focus.is_focused(window));
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(root.read(cx).ran_steps, vec![(0, true), (0, true)]);
+    })
+    .unwrap();
+}
+
+struct RunbookExportModeFixture;
+
+impl gpui::Render for RunbookExportModeFixture {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use cst_client::RunbookExecutionDto;
+        use cst_client::tool_presenter::{CommandItem, RunbookStepPolicyView, SpecialStatus};
+        use cst_desktop::tools::runbook_card::{
+            RunbookCardCallbacks, RunbookCardProps, RunbookStepUi, render_runbook_card,
+        };
+
+        let palette = cst_desktop::theme::DesktopThemeGlobal::current(cx).palette;
+        let commands = vec![
+            CommandItem {
+                summary: "清理临时目录".into(),
+                shell: "powershell".into(),
+                admin: true,
+                command: "Write-Output ok".into(),
+            },
+            CommandItem {
+                summary: "静态拦截命令".into(),
+                shell: "powershell".into(),
+                admin: true,
+                command: "Remove-Item C:\\Windows\\WinSxS\\*".into(),
+            },
+        ];
+        let exec_ok = RunbookExecutionDto {
+            run_id: "rb-exp-1".into(),
+            runbook_id: "rb-exp".into(),
+            version: 1,
+            step_index: 0,
+            entry_id: Some("e-exp".into()),
+            tool_call_id: Some("rb-exp".into()),
+            shell: "powershell".into(),
+            command: commands[0].command.clone(),
+            status: "succeeded".into(),
+            exit_code: Some(0),
+            duration_ms: 420,
+            started_at: "2026-12-08T10:00:00Z".into(),
+            finished_at: "2026-12-08T10:00:01Z".into(),
+            output: "ok".into(),
+            truncated: false,
+            full_output_path: None,
+            error_summary: None,
+            status_note: None,
+        };
+        let static_policy = RunbookStepPolicyView {
+            executable: false,
+            requires_confirm: false,
+            blocked_reason: Some("该命令命中受保护系统目录，已拦截。".into()),
+        };
+        let step_states = [
+            RunbookStepUi {
+                policy: None,
+                execution: Some(&exec_ok),
+                confirming: false,
+                pending: false,
+                output_expanded: true,
+                play_focus: None,
+            },
+            RunbookStepUi {
+                policy: Some(&static_policy),
+                execution: None,
+                confirming: false,
+                pending: false,
+                output_expanded: true,
+                play_focus: None,
+            },
+        ];
+        render_runbook_card(
+            RunbookCardProps {
+                call_id: "rb-exp",
+                entry_id: "e-exp",
+                status: SpecialStatus::Success,
+                title: "导出快照测试",
+                summary: "已生成",
+                raw: "",
+                fields: &[],
+                commands: &commands,
+                step_states: &step_states,
+                level: "safe",
+                machine_matched: true,
+                exec_available: true,
+                delivery: None,
+                errors: &[],
+                details_expanded: true,
+                running_light_allowed: false,
+                export_mode: true,
+                kbd_focus_style: cst_client::KeyboardFocusStyleDto::Brackets,
+                scroll_handle: None,
+            },
+            "monospace".into(),
+            &palette,
+            &|_| false,
+            RunbookCardCallbacks {
+                on_toggle_details: std::rc::Rc::new(|_, _| {}),
+                on_open_runbook: std::rc::Rc::new(|_, _, _, _| {}),
+                on_export_runbook: std::rc::Rc::new(|_, _, _, _| {}),
+                on_run_step: std::rc::Rc::new(|_, _, _, _, _, _| {}),
+                on_cancel_run: std::rc::Rc::new(|_, _, _| {}),
+                on_toggle_confirm: std::rc::Rc::new(|_, _, _, _, _, _| {}),
+                on_toggle_output: std::rc::Rc::new(|_, _, _, _, _| {}),
+            },
+            |_, _, _, _| {},
+            window,
+            cx,
+        )
+    }
+}
+
+#[gpui_kit::test]
+async fn runbook_export_mode_hides_interactive_controls_and_preserves_results(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let win = cx.add_window(|_, _| RunbookExportModeFixture);
+    cx.update_window(win.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("runbook-cmd-copy-rb-exp-0").is_none());
+        assert!(window.try_find("runbook-cmd-play-rb-exp-0").is_none());
+        assert!(window.try_find("runbook-export-file-btn-rb-exp").is_none());
+        assert!(window.find("runbook-step-output-toggle-rb-exp-0").visible());
+        assert!(window.find("runbook-step-reason-box-rb-exp-1").visible());
+    })
+    .unwrap();
 }
 
 struct SelectableToolCardsFixture {
@@ -991,7 +1443,9 @@ impl gpui::Render for SelectableToolCardsFixture {
     ) -> impl gpui::IntoElement {
         use cst_client::tool_presenter::{CommandItem, SpecialStatus};
         use cst_desktop::tools::normal_card::render_normal_tool_card_with_args;
-        use cst_desktop::tools::runbook_card::{RunbookCardProps, render_runbook_card};
+        use cst_desktop::tools::runbook_card::{
+            RunbookCardCallbacks, RunbookCardProps, render_runbook_card,
+        };
         use gpui::{InteractiveElement as _, ParentElement as _, Styled as _, px};
         use gpui_kit::TestSupportExt as _;
 
@@ -1050,24 +1504,34 @@ impl gpui::Render for SelectableToolCardsFixture {
                             entry_id: "e-drag",
                             status: SpecialStatus::Success,
                             title: "C盘清理方案",
-                            summary: "待核对",
+                            summary: "已生成",
                             raw: "",
                             fields: &[],
                             commands: &commands,
+                            step_states: &[],
                             level: "safe",
-                            version: Some(1),
-                            planned: true,
+                            machine_matched: true,
+                            exec_available: true,
                             delivery: None,
                             errors: &[],
                             details_expanded: false,
                             running_light_allowed: false,
+                            export_mode: false,
+                            kbd_focus_style: cst_client::KeyboardFocusStyleDto::Brackets,
+                            scroll_handle: None,
                         },
                         "monospace".into(),
                         &palette,
                         &|_| false,
-                        std::rc::Rc::new(|_, _| {}),
-                        std::rc::Rc::new(|_, _, _, _| {}),
-                        std::rc::Rc::new(|_, _, _, _| {}),
+                        RunbookCardCallbacks {
+                            on_toggle_details: std::rc::Rc::new(|_, _| {}),
+                            on_open_runbook: std::rc::Rc::new(|_, _, _, _| {}),
+                            on_export_runbook: std::rc::Rc::new(|_, _, _, _| {}),
+                            on_run_step: std::rc::Rc::new(|_, _, _, _, _, _| {}),
+                            on_cancel_run: std::rc::Rc::new(|_, _, _| {}),
+                            on_toggle_confirm: std::rc::Rc::new(|_, _, _, _, _, _| {}),
+                            on_toggle_output: std::rc::Rc::new(|_, _, _, _, _| {}),
+                        },
                         |_, _, _, _| {},
                         window,
                         cx,

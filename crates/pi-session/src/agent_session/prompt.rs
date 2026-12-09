@@ -596,6 +596,10 @@ impl AgentSession {
                 .lock()
                 .expect("lock")
                 .push(custom_msg);
+            // 双重检查：若入队瞬间流式恰好结束且已错过 settle 刷盘，立即刷入会话树防止挂起丢失。
+            if !self.is_streaming() {
+                self.flush_pending_custom_messages();
+            }
         } else {
             self.append_custom_message_now(&custom_msg)?;
         }
@@ -1225,6 +1229,9 @@ impl AgentSession {
         self.inner
             .is_agent_run_active
             .store(false, Ordering::SeqCst);
+        // 在清除流式运行标记之后再做一次收尾刷盘，彻底关闭 `is_streaming()` 检查与入队之间的并发窗口。
+        self.flush_pending_bash_messages();
+        self.flush_pending_custom_messages();
         self.inner
             .is_emitting_agent_settled
             .store(true, Ordering::SeqCst);

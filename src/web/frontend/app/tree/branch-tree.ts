@@ -378,7 +378,12 @@ export function rowText(
 		return { kind: "info", text: `[${message.role}]` };
 	}
 	if (entry.type === "custom_message") {
-		const tag = entry.customType === "cst-env-snapshot" ? "环境信息" : (entry.customType ?? "custom");
+		const tag =
+			entry.customType === "cst-env-snapshot"
+				? "环境信息"
+				: entry.customType === "cst-runbook-exec"
+					? "命令执行"
+					: (entry.customType ?? "custom");
 		return { kind: "info", text: `[${tag}] ${shorten(textContent(entry.content))}` };
 	}
 	if (entry.type === "compaction")

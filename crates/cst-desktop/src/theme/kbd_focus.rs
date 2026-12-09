@@ -1043,7 +1043,7 @@ pub fn render_gliding_control_indicator<const N: usize>(
 /// Renders a `180ms ease-out` gliding keyboard focus indicator (`四角` or `游标`) over arbitrary
 /// dynamically keyed rows or controls inside a container.
 pub fn render_gliding_dynamic_indicator(
-    id_prefix: &'static str,
+    id_prefix: impl Into<SharedString>,
     style: KeyboardFocusStyleDto,
     target: Option<KbdDynamicSpec>,
     tracker: KbdDynamicBoundsTracker,
@@ -1051,6 +1051,7 @@ pub fn render_gliding_dynamic_indicator(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let id_prefix: SharedString = id_prefix.into();
     let reduce_motion = cx.reduce_motion();
     let anim_state = window.use_keyed_state(
         SharedString::from(format!("{id_prefix}-kbd-dyn-anim")),

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::{File, Metadata};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -37,9 +37,51 @@ struct HandleMeta {
     modified_secs: Option<i64>,
 }
 
+/// Canonical path inspected by `PathGuard`. Use a verified handle when reading
+/// file contents; a path alone does not pin the filesystem object.
+///
+/// ```compile_fail
+/// use cst_kit::tools::path_guard::VerifiedReadPath;
+/// use std::path::PathBuf;
+/// let path = VerifiedReadPath(PathBuf::from("notes.txt"));
+/// ```
+#[derive(Clone, Debug)]
+pub struct VerifiedReadPath(PathBuf);
+
+impl AsRef<Path> for VerifiedReadPath {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+/// Read-only handle and size checked together by `PathGuardSession::open_file`.
+#[derive(Debug)]
+pub struct VerifiedReadFile {
+    file: File,
+    size_bytes: u64,
+}
+
+impl VerifiedReadFile {
+    pub fn size_bytes(&self) -> u64 {
+        self.size_bytes
+    }
+}
+
+impl Read for VerifiedReadFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.file.read(buf)
+    }
+}
+
+impl Seek for VerifiedReadFile {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.file.seek(position)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct VerifiedSearchEntry {
-    pub canonical_path: PathBuf,
+    canonical_path: VerifiedReadPath,
     pub is_dir: bool,
     pub size_bytes: Option<u64>,
     pub modified_secs: Option<i64>,
@@ -54,6 +96,12 @@ pub(crate) struct VerifiedSearchEntry {
     #[cfg(windows)]
     #[allow(dead_code)]
     pub pinned_handle: Option<Arc<File>>,
+}
+
+impl VerifiedSearchEntry {
+    pub(crate) fn path(&self) -> &VerifiedReadPath {
+        &self.canonical_path
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,13 +289,13 @@ impl PathGuard {
     }
 
     /// Resolve aliases before comparing; creates a fresh baseline on every access.
-    pub fn check(&self, path: impl AsRef<Path>) -> Result<PathBuf, String> {
+    pub fn check(&self, path: impl AsRef<Path>) -> Result<VerifiedReadPath, String> {
         self.session().check_path(path)
     }
 
     /// Open and verify using a single handle to prevent TOCTOU and hard-link bypasses.
-    pub fn open(&self, path: impl AsRef<Path>) -> Result<File, String> {
-        self.session().open_file(path).map(|(file, _)| file)
+    pub fn open(&self, path: impl AsRef<Path>) -> Result<VerifiedReadFile, String> {
+        self.session().open_file(path)
     }
 }
 
@@ -350,7 +398,7 @@ impl PathGuardSession {
                 None
             };
             Ok(VerifiedSearchEntry {
-                canonical_path: resolved,
+                canonical_path: VerifiedReadPath(resolved),
                 is_dir: meta.is_dir,
                 size_bytes: meta.is_file.then_some(meta.file_size),
                 modified_secs: meta.modified_secs,
@@ -378,7 +426,7 @@ impl PathGuardSession {
             }
             self.verify_resolved_strict(&resolved, meta)?;
             Ok(VerifiedSearchEntry {
-                canonical_path: resolved,
+                canonical_path: VerifiedReadPath(resolved),
                 is_dir: meta.is_dir,
                 size_bytes: meta.is_file.then_some(meta.file_size),
                 modified_secs: meta.modified_secs,
@@ -406,7 +454,7 @@ impl PathGuardSession {
             return Err(SearchGuardError::PolicyDenied);
         }
 
-        let root_key = path_key(&expected_root.canonical_path);
+        let root_key = path_key(expected_root.path().as_ref());
 
         #[cfg(windows)]
         {
@@ -444,7 +492,7 @@ impl PathGuardSession {
             self.verify_resolved_strict(&resolved, meta)
                 .map_err(|_| SearchGuardError::PolicyDenied)?;
             Ok(VerifiedSearchEntry {
-                canonical_path: resolved,
+                canonical_path: VerifiedReadPath(resolved),
                 is_dir: meta.is_dir,
                 size_bytes: meta.is_file.then_some(meta.file_size),
                 modified_secs: meta.modified_secs,
@@ -476,7 +524,7 @@ impl PathGuardSession {
             self.verify_resolved_strict(&resolved, meta)
                 .map_err(|_| SearchGuardError::PolicyDenied)?;
             Ok(VerifiedSearchEntry {
-                canonical_path: resolved,
+                canonical_path: VerifiedReadPath(resolved),
                 is_dir: meta.is_dir,
                 size_bytes: meta.is_file.then_some(meta.file_size),
                 modified_secs: meta.modified_secs,
@@ -509,7 +557,7 @@ impl PathGuardSession {
         if is_unc_or_network_path(&resolved) || has_git_component(&resolved) {
             return Err(SearchGuardError::PolicyDenied);
         }
-        let root_key = path_key(&expected_root.canonical_path);
+        let root_key = path_key(expected_root.path().as_ref());
         let resolved_key = path_key(&resolved);
         if !is_within_root_key(&resolved_key, &root_key) {
             return Err(SearchGuardError::PolicyDenied);
@@ -586,7 +634,7 @@ impl PathGuardSession {
         if is_unc_or_network_path(&resolved) || has_git_component(&resolved) {
             return Err(SearchGuardError::PolicyDenied);
         }
-        let root_key = path_key(&expected_root.canonical_path);
+        let root_key = path_key(expected_root.path().as_ref());
         let resolved_key = path_key(&resolved);
         if !is_within_root_key(&resolved_key, &root_key) {
             return Err(SearchGuardError::PolicyDenied);
@@ -604,7 +652,7 @@ impl PathGuardSession {
         Ok((
             file,
             VerifiedSearchEntry {
-                canonical_path: resolved,
+                canonical_path: VerifiedReadPath(resolved),
                 is_dir: false,
                 size_bytes: Some(meta.file_size),
                 modified_secs: meta.modified_secs,
@@ -633,7 +681,7 @@ impl PathGuardSession {
     }
 
     /// Check an arbitrary path (file or directory) against all protected targets.
-    pub fn check_path(&self, path: impl AsRef<Path>) -> Result<PathBuf, String> {
+    pub fn check_path(&self, path: impl AsRef<Path>) -> Result<VerifiedReadPath, String> {
         self.record_check();
         let path = path.as_ref();
         if let Err(err) = self.verify_requested(path) {
@@ -645,11 +693,11 @@ impl PathGuardSession {
             self.emit_rejection(path, "resolved_identity", &err);
             return Err(err);
         }
-        Ok(resolved)
+        Ok(VerifiedReadPath(resolved))
     }
 
     /// Open a regular file once and verify identity, canonical path, and hard links on that handle.
-    pub fn open_file(&self, path: impl AsRef<Path>) -> Result<(File, u64), String> {
+    pub fn open_file(&self, path: impl AsRef<Path>) -> Result<VerifiedReadFile, String> {
         self.record_check();
         let path = path.as_ref();
         if let Err(err) = self.verify_requested(path) {
@@ -672,7 +720,10 @@ impl PathGuardSession {
             self.emit_rejection(path, "resolved_identity", &err);
             return Err(err);
         }
-        Ok((file, meta.file_size))
+        Ok(VerifiedReadFile {
+            file,
+            size_bytes: meta.file_size,
+        })
     }
 
     fn emit_rejection(&self, path: &Path, policy: &str, message: &str) {

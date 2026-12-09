@@ -1,8 +1,9 @@
 use cst_kit::diagnostics::result::diagnostic_result;
 use cst_kit::diagnostics::win_native::{
     CIMV2, Control, DiagnosticSource, EventQuery, EventRead, EventRecord, EventVisitor,
-    LazyEventVisitor, NativeError, NativeHealthRow, ProcessSample, STORAGE, SpaceSample,
-    SpaceSnapshot, StartupSnapshot, VolumeSnapshot,
+    LazyEventVisitor, NativeError, NativeHealthRow, PortListenerSample, PortsSnapshot,
+    ProcessSample, STORAGE, ScheduledTasksSnapshot, SpaceSample, SpaceSnapshot, StartupSnapshot,
+    VolumeSnapshot,
 };
 use cst_kit::diagnostics::{self, disk, driver, eventlog, startup, sys};
 use pi_ai::UserContentBlock;
@@ -39,6 +40,9 @@ struct MockSource {
     native_health: HashMap<u32, Result<Option<NativeHealthRow>, NativeError>>,
     expected_serial_checks: Mutex<Vec<(u32, Option<String>)>>,
     oldest_events: HashMap<String, (u64, String)>,
+    native_ports: Option<PortsSnapshot>,
+    native_tasks: Option<(Vec<Value>, usize)>,
+    native_task_errors: Vec<NativeError>,
 }
 impl MockSource {
     fn rows(&mut self, class: &str, rows: Vec<Value>) {
@@ -122,6 +126,22 @@ impl DiagnosticSource for MockSource {
             folders: self.folders.clone(),
             errors: vec![],
         })
+    }
+    fn native_listening_ports(&self, _: &Control) -> Result<Option<PortsSnapshot>, NativeError> {
+        Ok(self.native_ports.clone())
+    }
+    fn native_scheduled_tasks(
+        &self,
+        _: &Control,
+    ) -> Result<Option<ScheduledTasksSnapshot>, NativeError> {
+        Ok(self
+            .native_tasks
+            .as_ref()
+            .map(|(tasks, skipped)| ScheduledTasksSnapshot {
+                tasks: tasks.clone(),
+                builtin_skipped: *skipped,
+                errors: self.native_task_errors.clone(),
+            }))
     }
     fn admin(&self) -> Result<bool, NativeError> {
         self.admin_error.clone().map_or(Ok(self.admin), Err)
@@ -1245,4 +1265,125 @@ fn eventlog_flags_short_ring_buffer_retention_and_suppresses_nomatch() {
             .unwrap()
             .contains("环形日志覆盖或清空")
     );
+}
+
+#[test]
+fn sys_ports_joins_process_names_paths_and_respects_top() {
+    let source = MockSource {
+        process: Mutex::new(VecDeque::from([vec![
+            ProcessSample {
+                pid: 4120,
+                name: "mysqld.exe".into(),
+                created: 100,
+                cpu_100ns: 0,
+                working_set: None,
+                path: Some(r"C:\Program Files\MySQL\bin\mysqld.exe".into()),
+                read_bytes: None,
+                write_bytes: None,
+            },
+            ProcessSample {
+                pid: 5100,
+                name: "node.exe".into(),
+                created: 200,
+                cpu_100ns: 0,
+                working_set: None,
+                path: None,
+                read_bytes: None,
+                write_bytes: None,
+            },
+        ]])),
+        native_ports: Some(PortsSnapshot {
+            rows: vec![
+                PortListenerSample {
+                    proto: "TCP".into(),
+                    local_addr: "0.0.0.0".into(),
+                    local_port: 3306,
+                    pid: 4120,
+                },
+                PortListenerSample {
+                    proto: "TCP".into(),
+                    local_addr: "::".into(),
+                    local_port: 3306,
+                    pid: 4120,
+                },
+                PortListenerSample {
+                    proto: "UDP".into(),
+                    local_addr: "127.0.0.1".into(),
+                    local_port: 5353,
+                    pid: 5100,
+                },
+            ],
+            errors: vec![error("GetExtendedUdpTable:IPv6", 5)],
+        }),
+        ..Default::default()
+    };
+
+    let res = sys::run(&source, input(json!({"scope":"ports","top":1})), &control()).unwrap();
+    let ports = &res["ports"];
+    assert_eq!(ports["total"], 2);
+    assert_eq!(ports["truncated"], true);
+    assert_eq!(ports["degraded"], true);
+    assert_eq!(
+        ports["collectionErrors"][0]["source"],
+        "GetExtendedUdpTable:IPv6"
+    );
+    let listeners = ports["listeners"].as_array().unwrap();
+    assert_eq!(listeners.len(), 1);
+    assert_eq!(listeners[0]["proto"], "TCP");
+    assert_eq!(listeners[0]["localAddr"], "0.0.0.0, ::");
+    assert_eq!(listeners[0]["localPort"], 3306);
+    assert_eq!(listeners[0]["process"], "mysqld.exe");
+    assert_eq!(
+        listeners[0]["path"],
+        r"C:\Program Files\MySQL\bin\mysqld.exe"
+    );
+
+    let filtered = sys::run(
+        &source,
+        input(json!({"scope":"ports","ports":[5353]})),
+        &control(),
+    )
+    .unwrap();
+    let f_list = filtered["ports"]["listeners"].as_array().unwrap();
+    assert_eq!(f_list.len(), 1);
+    assert_eq!(f_list[0]["localPort"], 5353);
+    assert_eq!(f_list[0]["proto"], "UDP");
+    assert!(
+        sys::run(
+            &source,
+            input(json!({"scope":"overview","ports":[5353]})),
+            &control()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn startup_includes_scheduled_tasks_and_builtin_skip_count() {
+    let source = MockSource {
+        native_tasks: Some((
+            vec![json!({
+                "name": "OneDriveUpdate",
+                "path": "\\Microsoft\\OneDrive\\OneDriveUpdate",
+                "enabled": true,
+                "state": "Ready",
+                "lastRun": "2026-12-09 08:00:00",
+                "nextRun": "2026-12-10 08:00:00",
+                "action": "C:\\Users\\demo\\OneDriveStandaloneUpdater.exe"
+            })],
+            142,
+        )),
+        native_task_errors: vec![error("TaskScheduler:Count", 5)],
+        ..Default::default()
+    };
+
+    let res = startup::run(&source, input(json!({})), &control()).unwrap();
+    let s = &res["startup"];
+    assert_eq!(s["windowsBuiltinTasksSkipped"], 142);
+    assert_eq!(s["degraded"], true);
+    assert_eq!(s["collectionErrors"][0]["source"], "TaskScheduler:Count");
+    let tasks = s["scheduledTasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["name"], "OneDriveUpdate");
+    assert_eq!(tasks[0]["enabled"], true);
 }

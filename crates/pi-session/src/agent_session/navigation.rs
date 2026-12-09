@@ -98,10 +98,12 @@ impl AgentSession {
         let target_entry = self
             .with_session_manager(|sm| sm.get_entry(target_id).cloned())
             .ok_or_else(|| format!("Entry {target_id} not found"))?;
-        // Editing a user/custom message at the current leaf still rewinds to its parent.
+        // Editing a user/visible custom message at the current leaf still rewinds to its parent.
+        // Hidden internal custom messages (`!cm.display`, e.g. `cst-runbook-exec`) stay as leaf
+        // nodes and never leak raw internal payloads into the user editor.
         let rewinds_to_parent = !exact_leaf
             && (matches!(&target_entry, SessionEntry::Message(m) if m.message.role() == "user")
-                || matches!(&target_entry, SessionEntry::CustomMessage(_)));
+                || matches!(&target_entry, SessionEntry::CustomMessage(cm) if cm.display));
         if old_leaf_id.as_deref() == Some(target_id) && !rewinds_to_parent {
             return Ok(NavigateTreeResult::default());
         }
@@ -223,7 +225,7 @@ impl AgentSession {
                 };
                 (m.parent_id.clone(), Some(text))
             }
-            SessionEntry::CustomMessage(cm) => {
+            SessionEntry::CustomMessage(cm) if cm.display => {
                 (cm.parent_id.clone(), Some(cm.content.text_summary()))
             }
             _ => (Some(target_id.to_owned()), None),

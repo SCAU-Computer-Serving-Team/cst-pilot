@@ -1,5 +1,7 @@
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -15,13 +17,223 @@ use tokio_util::sync::CancellationToken;
 
 use crate::diagnostics::result::diagnostic_result;
 use crate::tools::MAX_OUTPUT_BYTES;
-use crate::tools::path_guard::PathGuard;
+use crate::tools::path_guard::{PathGuard, VerifiedReadFile};
 
 const JSON_META_RESERVE_BYTES: usize = 1024;
 const MAX_IMAGE_FILE_BYTES: usize = 20 * 1024 * 1024;
 const IMAGE_CHUNK_BYTES: usize = 64 * 1024;
+const ENCODING_PROBE_BYTES: usize = 512;
 const NESTED_MAX_LINES: usize = 20_000;
 const NESTED_MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextEncoding {
+    Utf8OrLossy,
+    Utf16Le,
+    Utf16Be,
+}
+
+impl TextEncoding {
+    fn as_label(self) -> Option<&'static str> {
+        match self {
+            Self::Utf8OrLossy => None,
+            Self::Utf16Le => Some("utf-16le"),
+            Self::Utf16Be => Some("utf-16be"),
+        }
+    }
+}
+
+fn is_utf16_ascii_text_byte(b: u8) -> bool {
+    matches!(b, b'\r' | b'\n' | b'\t' | 0x20..=0x7E)
+}
+
+fn detect_text_encoding(head: &[u8]) -> Result<(TextEncoding, u64), String> {
+    if head.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) || head.starts_with(&[0x00, 0x00, 0xFE, 0xFF]) {
+        return Err("目标文件包含二进制空字节，不支持按文本读取。".into());
+    }
+    if head.starts_with(&[0xFF, 0xFE]) {
+        return Ok((TextEncoding::Utf16Le, 2));
+    }
+    if head.starts_with(&[0xFE, 0xFF]) {
+        return Ok((TextEncoding::Utf16Be, 2));
+    }
+
+    let sample_len = head.len() & !1;
+    if sample_len >= 4 {
+        let mut even_nuls = 0usize;
+        let mut odd_nuls = 0usize;
+        let mut double_nuls = 0usize;
+        let mut ascii_nul_le = 0usize;
+        let mut ascii_nul_be = 0usize;
+        let mut controls_le = false;
+        let mut controls_be = false;
+        let is_binary_control = |b| matches!(b, 0x01..=0x1F | 0x7F) && !is_utf16_ascii_text_byte(b);
+
+        for pair in head[..sample_len].as_chunks::<2>().0 {
+            match (pair[0] == 0, pair[1] == 0) {
+                (true, true) => double_nuls += 1,
+                (false, true) => {
+                    odd_nuls += 1;
+                    controls_le |= is_binary_control(pair[0]);
+                    if is_utf16_ascii_text_byte(pair[0]) {
+                        ascii_nul_le += 1;
+                    }
+                }
+                (true, false) => {
+                    even_nuls += 1;
+                    controls_be |= is_binary_control(pair[1]);
+                    if is_utf16_ascii_text_byte(pair[1]) {
+                        ascii_nul_be += 1;
+                    }
+                }
+                (false, false) => {}
+            }
+        }
+
+        if double_nuls == 0 {
+            if ascii_nul_le >= 2 && !controls_le && odd_nuls > even_nuls {
+                return Ok((TextEncoding::Utf16Le, 0));
+            }
+            if ascii_nul_be >= 2 && !controls_be && even_nuls > odd_nuls {
+                return Ok((TextEncoding::Utf16Be, 0));
+            }
+        }
+    }
+
+    if memchr::memchr(0, head).is_some() {
+        return Err("目标文件包含二进制空字节，不支持按文本读取。".into());
+    }
+    Ok((TextEncoding::Utf8OrLossy, 0))
+}
+
+struct Utf16ToUtf8Reader<R> {
+    inner: R,
+    decoder: encoding_rs::Decoder,
+    raw_buf: [u8; 8 * 1024],
+    carry_byte: Option<u8>,
+    out_buf: Vec<u8>,
+    out_pos: usize,
+    eof_reached: bool,
+    had_replacements: Arc<AtomicBool>,
+}
+
+impl<R: Read> Utf16ToUtf8Reader<R> {
+    fn new(inner: R, encoding: TextEncoding, had_replacements: Arc<AtomicBool>) -> Self {
+        let decoder = match encoding {
+            TextEncoding::Utf16Be => encoding_rs::UTF_16BE.new_decoder_without_bom_handling(),
+            _ => encoding_rs::UTF_16LE.new_decoder_without_bom_handling(),
+        };
+        Self {
+            inner,
+            decoder,
+            raw_buf: [0u8; 8 * 1024],
+            carry_byte: None,
+            out_buf: Vec::new(),
+            out_pos: 0,
+            eof_reached: false,
+            had_replacements,
+        }
+    }
+}
+
+fn decode_utf16_slice(
+    decoder: &mut encoding_rs::Decoder,
+    src: &[u8],
+    last: bool,
+    out_buf: &mut Vec<u8>,
+    had_replacements: &AtomicBool,
+) {
+    let cap = decoder
+        .max_utf8_buffer_length(src.len())
+        .unwrap_or(src.len().saturating_mul(3).saturating_add(16))
+        .max(16);
+    let mut offset = 0usize;
+    loop {
+        let start_len = out_buf.len();
+        out_buf.resize(start_len + cap, 0);
+        let (result, read, written, replaced) =
+            decoder.decode_to_utf8(&src[offset..], &mut out_buf[start_len..], last);
+        out_buf.truncate(start_len + written);
+        if replaced {
+            had_replacements.store(true, Ordering::Relaxed);
+        }
+        offset += read;
+        match result {
+            encoding_rs::CoderResult::InputEmpty => break,
+            encoding_rs::CoderResult::OutputFull => continue,
+        }
+    }
+}
+
+impl<R: Read> Read for Utf16ToUtf8Reader<R> {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        if dst.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.out_pos < self.out_buf.len() {
+                let avail = self.out_buf.len() - self.out_pos;
+                let n = avail.min(dst.len());
+                dst[..n].copy_from_slice(&self.out_buf[self.out_pos..self.out_pos + n]);
+                self.out_pos += n;
+                return Ok(n);
+            }
+            if self.eof_reached {
+                return Ok(0);
+            }
+
+            self.out_buf.clear();
+            self.out_pos = 0;
+
+            let prefix = if let Some(b) = self.carry_byte {
+                self.raw_buf[0] = b;
+                1
+            } else {
+                0
+            };
+            let n = match self.inner.read(&mut self.raw_buf[prefix..]) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            self.carry_byte = None;
+            if n == 0 {
+                self.eof_reached = true;
+                if prefix == 1 {
+                    let single = [self.raw_buf[0]];
+                    decode_utf16_slice(
+                        &mut self.decoder,
+                        &single,
+                        true,
+                        &mut self.out_buf,
+                        &self.had_replacements,
+                    );
+                } else {
+                    decode_utf16_slice(
+                        &mut self.decoder,
+                        &[],
+                        true,
+                        &mut self.out_buf,
+                        &self.had_replacements,
+                    );
+                }
+                continue;
+            }
+
+            let total = prefix + n;
+            let even = total & !1;
+            if even < total {
+                self.carry_byte = Some(self.raw_buf[total - 1]);
+            }
+            decode_utf16_slice(
+                &mut self.decoder,
+                &self.raw_buf[..even],
+                false,
+                &mut self.out_buf,
+                &self.had_replacements,
+            );
+        }
+    }
+}
 
 fn json_escaped_len(s: &str) -> usize {
     let mut len = 0usize;
@@ -246,10 +458,10 @@ fn scan_text_bounded(
 }
 
 fn read_image_bounded(
-    file: &mut std::fs::File,
-    file_size: u64,
+    file: &mut VerifiedReadFile,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, String> {
+    let file_size = file.size_bytes();
     if file_size > MAX_IMAGE_FILE_BYTES as u64 {
         return Err(format!(
             "图片文件大小 {} 超过 20 MiB 上限，已拒绝读取。",
@@ -289,7 +501,7 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
         "read",
         "read",
         format!(
-            "读取本地文本文件或图片（png/jpg/gif/webp/bmp），统一返回 JSON 元信息；图片以多模态附件返回。文本单次最多 {DEFAULT_MAX_LINES} 行且整体受 50 KiB JSON 预算限制，可用 offset/limit 分段续读。禁止读取凭据与运行态目录。"
+            "读取本地文本文件（UTF-8/UTF-16）或图片（png/jpg/gif/webp/bmp），统一返回 JSON 元信息；图片以多模态附件返回。文本单次最多 {DEFAULT_MAX_LINES} 行且整体受 50 KiB JSON 预算限制，可用 offset/limit 分段续读。禁止读取凭据与运行态目录。"
         ),
         move |_tool_call_id,
               input: ReadToolInput,
@@ -319,9 +531,10 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                     if cancel.is_cancelled() {
                         return Err("文件读取已取消。".into());
                     }
-                    let (mut file, file_size) = guard.session().open_file(&abs_path)?;
+                    let mut file = guard.session().open_file(&abs_path)?;
+                    let file_size = file.size_bytes();
                     let display = normalized_display_path(&abs_path);
-                    let mut head = [0u8; 16];
+                    let mut head = [0u8; ENCODING_PROBE_BYTES];
                     let head_len = file
                         .read(&mut head)
                         .map_err(|_| "文件类型无法读取。".to_owned())?;
@@ -329,7 +542,7 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                         .map_err(|_| "文件无法重置读取位置。".to_owned())?;
 
                     if let Some(mime_type) = detect_image_mime(&head[..head_len], &abs_path) {
-                        let raw_bytes = read_image_bounded(&mut file, file_size, &cancel)?;
+                        let raw_bytes = read_image_bounded(&mut file, &cancel)?;
                         if cancel.is_cancelled() {
                             return Err("文件读取已取消。".into());
                         }
@@ -446,18 +659,18 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                         });
                     }
 
-                    if head_len >= 2
-                        && (head.starts_with(&[0xFF, 0xFE]) || head.starts_with(&[0xFE, 0xFF]))
-                    {
-                        return Err("暂不支持直接读取 UTF-16 编码文件。".into());
-                    }
-                    if memchr::memchr(0, &head[..head_len]).is_some() {
-                        return Err("目标文件包含二进制空字节，不支持按文本读取。".into());
+                    let (text_encoding, bom_skip) = detect_text_encoding(&head[..head_len])?;
+                    if bom_skip > 0 {
+                        file.seek(SeekFrom::Start(bom_skip))
+                            .map_err(|_| "文件无法跳过编码标识。".to_owned())?;
                     }
 
                     let start_line_0 = input.offset.map_or(0, |o| o.saturating_sub(1));
                     let start_line_display = start_line_0 + 1;
-                    if (file_size == 0 && start_line_0 > 0) || (start_line_0 as u64) > file_size {
+                    let content_bytes = file_size.saturating_sub(bom_skip);
+                    if (content_bytes == 0 && start_line_0 > 0)
+                        || (start_line_0 as u64) > content_bytes
+                    {
                         return Err(format!(
                             "起始行 offset={} 超出文件总行数范围。",
                             input.offset.unwrap_or(1)
@@ -477,14 +690,34 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                     let max_json_content_bytes = max_output_bytes
                         .saturating_sub(JSON_META_RESERVE_BYTES + json_escaped_len(&display));
 
-                    let scanned = scan_text_bounded(
-                        BufReader::with_capacity(16 * 1024, file),
-                        start_line_0,
-                        input.limit,
-                        max_lines,
-                        max_json_content_bytes,
-                        &cancel,
-                    )?;
+                    let utf16_replacements = Arc::new(AtomicBool::new(false));
+                    let scanned = match text_encoding {
+                        TextEncoding::Utf8OrLossy => scan_text_bounded(
+                            BufReader::with_capacity(16 * 1024, file),
+                            start_line_0,
+                            input.limit,
+                            max_lines,
+                            max_json_content_bytes,
+                            &cancel,
+                        )?,
+                        TextEncoding::Utf16Le | TextEncoding::Utf16Be => scan_text_bounded(
+                            BufReader::with_capacity(
+                                16 * 1024,
+                                Utf16ToUtf8Reader::new(
+                                    file,
+                                    text_encoding,
+                                    Arc::clone(&utf16_replacements),
+                                ),
+                            ),
+                            start_line_0,
+                            input.limit,
+                            max_lines,
+                            max_json_content_bytes,
+                            &cancel,
+                        )?,
+                    };
+                    let encoding_degraded =
+                        scanned.encoding_degraded || utf16_replacements.load(Ordering::Relaxed);
 
                     if scanned.total_lines == 0 {
                         if start_line_0 > 0 {
@@ -524,10 +757,13 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                     obj.insert("outputBytes".into(), json!(output_bytes));
                     obj.insert("truncated".into(), json!(truncated));
 
+                    if let Some(enc) = text_encoding.as_label() {
+                        obj.insert("encoding".into(), json!(enc));
+                    }
                     if let Some(reason) = scanned.truncated_by {
                         obj.insert("truncatedBy".into(), json!(reason.as_str()));
                     }
-                    if scanned.encoding_degraded {
+                    if encoding_degraded {
                         obj.insert("encodingDegraded".into(), json!(true));
                     }
                     let mut notice_parts = Vec::new();
@@ -562,8 +798,8 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                             scanned.total_lines
                         ));
                     }
-                    if scanned.encoding_degraded {
-                        notice_parts.push("文件包含非 UTF-8 字节，已按替换字符降级解码。".into());
+                    if encoding_degraded {
+                        notice_parts.push("文件包含无法解码的字节序列，已按替换字符降级解码。".into());
                     }
                     if !notice_parts.is_empty() {
                         obj.insert("notice".into(), json!(notice_parts.join(" ")));
@@ -610,6 +846,7 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
             "totalLines": { "type": "integer" },
             "truncated": { "type": "boolean" },
             "nextOffset": { "type": "integer" },
+            "encoding": { "type": "string" },
             "mimeType": { "type": "string" },
             "bytes": { "type": "integer" },
             "data": { "type": "string" },
@@ -805,6 +1042,253 @@ mod tests {
         assert_eq!(corrupt.content.len(), 1);
         assert_eq!(corrupt.details["imageAttached"], false);
         assert_eq!(corrupt.details["degraded"], true);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn encode_utf16_le(text: &str, with_bom: bool) -> Vec<u8> {
+        let mut out = if with_bom {
+            vec![0xFF, 0xFE]
+        } else {
+            Vec::new()
+        };
+        for u in text.encode_utf16() {
+            out.extend_from_slice(&u.to_le_bytes());
+        }
+        out
+    }
+
+    fn encode_utf16_be(text: &str, with_bom: bool) -> Vec<u8> {
+        let mut out = if with_bom {
+            vec![0xFE, 0xFF]
+        } else {
+            Vec::new()
+        };
+        for u in text.encode_utf16() {
+            out.extend_from_slice(&u.to_be_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn utf16_stream_preserves_split_units_across_interrupted_reads_and_flushes_eof() {
+        struct ByteReader<'a> {
+            bytes: &'a [u8],
+            interrupt: bool,
+        }
+        impl Read for ByteReader<'_> {
+            fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+                self.interrupt = !self.interrupt;
+                if self.interrupt {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                let Some((&b, rest)) = self.bytes.split_first() else {
+                    return Ok(0);
+                };
+                dst[0] = b;
+                self.bytes = rest;
+                Ok(1)
+            }
+        }
+        for (encoding, mut bytes) in [
+            (TextEncoding::Utf16Le, encode_utf16_le("中🚀\n", false)),
+            (TextEncoding::Utf16Be, encode_utf16_be("中🚀\n", false)),
+        ] {
+            bytes.push(0xFF);
+            let replaced = Arc::new(AtomicBool::new(false));
+            let mut reader = Utf16ToUtf8Reader::new(
+                ByteReader {
+                    bytes: &bytes,
+                    interrupt: false,
+                },
+                encoding,
+                replaced.clone(),
+            );
+            let mut out = String::new();
+            reader.read_to_string(&mut out).unwrap();
+            assert_eq!(out, "中🚀\n\u{fffd}");
+            assert!(replaced.load(Ordering::Relaxed));
+        }
+    }
+
+    #[test]
+    fn utf16_probe_rejects_utf32_and_detects_bomless_be() {
+        for bom in [[0xFF, 0xFE, 0, 0], [0, 0, 0xFE, 0xFF]] {
+            assert!(detect_text_encoding(&bom).is_err());
+        }
+        assert!(matches!(
+            detect_text_encoding(&encode_utf16_be("ab中é", false)),
+            Ok((TextEncoding::Utf16Be, 0))
+        ));
+        assert!(detect_text_encoding(&[b'A', 0, b'B', 0, 1, 0]).is_err());
+    }
+
+    #[test]
+    fn utf16_pagination_still_rejects_nul_after_the_requested_page() {
+        let text = format!("first\n{}\0", "中".repeat(9000));
+        let bytes = encode_utf16_le(&text, false);
+        let reader = Utf16ToUtf8Reader::new(&bytes[..], TextEncoding::Utf16Le, Arc::default());
+        assert!(
+            scan_text_bounded(
+                BufReader::new(reader),
+                0,
+                Some(1),
+                10,
+                100,
+                &CancellationToken::new()
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn read_supports_utf16_le_be_with_or_without_bom_and_pagination() {
+        let root = std::env::temp_dir().join(format!("cst-read-utf16-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("app")).unwrap();
+
+        fs::write(
+            root.join("reg_le_bom.reg"),
+            encode_utf16_le(
+                "Windows Registry Editor Version 5.00\n\"Item\"=\"中文测试 🚀\"\nLine3",
+                true,
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("be_bom.log"),
+            encode_utf16_be("HEADER=OK\n内容=支持大端 UTF-16BE", true),
+        )
+        .unwrap();
+        fs::write(
+            root.join("le_nobom.log"),
+            encode_utf16_le("Key=Value\nStatus=无BOM中文", false),
+        )
+        .unwrap();
+        fs::write(root.join("empty_bom.txt"), [0xFF, 0xFE]).unwrap();
+        fs::write(
+            root.join("utf16_bin_nul.dat"),
+            [0xFF, 0xFE, b'A', 0x00, 0x00, 0x00, b'B', 0x00],
+        )
+        .unwrap();
+        // UTF-16LE BOM + valid char + unpaired high surrogate 0xD800
+        fs::write(
+            root.join("utf16_bad_surrogate.txt"),
+            [0xFF, 0xFE, b'o', 0x00, b'k', 0x00, 0x00, 0xD8],
+        )
+        .unwrap();
+
+        // Large > 16 KiB UTF-16LE file crossing raw 8 KiB chunk boundaries with surrogate pairs
+        let mut large_text = String::new();
+        for idx in 1..=300 {
+            large_text.push_str(&format!("row-{idx:03}: 诊断日志条目 🚀\n"));
+        }
+        fs::write(
+            root.join("large_utf16.log"),
+            encode_utf16_le(&large_text, true),
+        )
+        .unwrap();
+
+        let guard = PathGuard::new(&root).unwrap();
+        let def = definition(&root, guard);
+        let runner = make_runner(&root);
+
+        let le = (def.execute)(
+            "t-le".into(),
+            json!({"path": "reg_le_bom.reg"}),
+            None,
+            None,
+            runner.create_tool_context("t-le", Some(CancellationToken::new())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(le.details["encoding"], "utf-16le");
+        assert_eq!(le.details["totalLines"], 3);
+        assert!(le.details["encodingDegraded"].is_null());
+        assert_eq!(
+            le.details["content"],
+            "Windows Registry Editor Version 5.00\n\"Item\"=\"中文测试 🚀\"\nLine3"
+        );
+
+        let be = (def.execute)(
+            "t-be".into(),
+            json!({"path": "be_bom.log"}),
+            None,
+            None,
+            runner.create_tool_context("t-be", Some(CancellationToken::new())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(be.details["encoding"], "utf-16be");
+        assert_eq!(be.details["content"], "HEADER=OK\n内容=支持大端 UTF-16BE");
+
+        let nobom = (def.execute)(
+            "t-nobom".into(),
+            json!({"path": "le_nobom.log"}),
+            None,
+            None,
+            runner.create_tool_context("t-nobom", Some(CancellationToken::new())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(nobom.details["encoding"], "utf-16le");
+        assert_eq!(nobom.details["content"], "Key=Value\nStatus=无BOM中文");
+
+        let empty_bom = (def.execute)(
+            "t-eb".into(),
+            json!({"path": "empty_bom.txt"}),
+            None,
+            None,
+            runner.create_tool_context("t-eb", Some(CancellationToken::new())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(empty_bom.details["encoding"], "utf-16le");
+        assert_eq!(empty_bom.details["totalLines"], 0);
+        assert_eq!(empty_bom.details["content"], "");
+
+        // Embedded U+0000 inside UTF-16 is rejected as binary NUL.
+        assert!(
+            (def.execute)(
+                "t-nul".into(),
+                json!({"path": "utf16_bin_nul.dat"}),
+                None,
+                None,
+                runner.create_tool_context("t-nul", Some(CancellationToken::new())),
+            )
+            .await
+            .is_err()
+        );
+
+        let bad = (def.execute)(
+            "t-bad".into(),
+            json!({"path": "utf16_bad_surrogate.txt"}),
+            None,
+            None,
+            runner.create_tool_context("t-bad", Some(CancellationToken::new())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(bad.details["encodingDegraded"], true);
+        assert!(bad.details["content"].as_str().unwrap().starts_with("ok"));
+
+        let page2 = (def.execute)(
+            "t-page".into(),
+            json!({"path": "large_utf16.log", "offset": 200, "limit": 5}),
+            None,
+            None,
+            runner.create_tool_context("t-page", Some(CancellationToken::new())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page2.details["totalLines"], 301);
+        assert_eq!(page2.details["outputLines"], 5);
+        assert_eq!(page2.details["nextOffset"], 205);
+        assert!(
+            page2.details["content"]
+                .as_str()
+                .unwrap()
+                .contains("row-200: 诊断日志条目 🚀")
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

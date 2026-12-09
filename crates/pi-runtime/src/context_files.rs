@@ -16,14 +16,13 @@ pub const CONTEXT_FILE_CANDIDATES: &[&str] = &[
 ];
 
 #[derive(Debug, Clone)]
-pub struct GitRepoPaths {
-    pub repo_dir: PathBuf,
-    pub git_dir: PathBuf,
-    pub common_git_dir: PathBuf,
+struct GitRepoPaths {
+    repo_dir: PathBuf,
+    common_git_dir: PathBuf,
 }
 
-/// 定位 `cwd` 所属 Git 仓库的工作树根目录（`repo_dir`）、`.git` 目录（`git_dir`）与主仓库公共 `.git` 目录（`common_git_dir`）。
-pub fn find_git_paths(cwd: &Path) -> Option<GitRepoPaths> {
+/// 定位 `cwd` 所属 Git 仓库的工作树根目录与主仓库公共 `.git` 目录。
+fn find_git_paths(cwd: &Path) -> Option<GitRepoPaths> {
     let mut current = if cwd.is_absolute() {
         cwd.to_path_buf()
     } else {
@@ -37,7 +36,6 @@ pub fn find_git_paths(cwd: &Path) -> Option<GitRepoPaths> {
                 let common = resolve_common_git_dir(&dot_git).unwrap_or_else(|| dot_git.clone());
                 return Some(GitRepoPaths {
                     repo_dir: current,
-                    git_dir: dot_git,
                     common_git_dir: common,
                 });
             } else if meta.is_file()
@@ -55,7 +53,6 @@ pub fn find_git_paths(cwd: &Path) -> Option<GitRepoPaths> {
                             resolve_common_git_dir(&git_dir).unwrap_or_else(|| git_dir.clone());
                         return Some(GitRepoPaths {
                             repo_dir: current,
-                            git_dir,
                             common_git_dir: common,
                         });
                     }
@@ -136,7 +133,7 @@ fn is_path_within_normalized(parent: &Path, child: &Path) -> bool {
 
 /// 当 `cwd` 位于嵌套在主仓库目录内部的 linked worktree 且工作树根目录拥有自己的上下文文件时，
 /// 返回主仓库根目录下被遮蔽的同名上下文文件路径（对照 `findShadowedContextFile`）。
-pub fn find_shadowed_context_file(cwd: &Path) -> Option<PathBuf> {
+fn find_shadowed_context_file(cwd: &Path) -> Option<PathBuf> {
     let git_paths = find_git_paths(cwd)?;
     let common_git_dir =
         fs::canonicalize(&git_paths.common_git_dir).unwrap_or(git_paths.common_git_dir);

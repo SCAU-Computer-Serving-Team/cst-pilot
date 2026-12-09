@@ -12,6 +12,7 @@ use pi_session::{
     AgentSession, AgentSessionEvent, InputSource, PromptOptions, SessionEntry,
     StreamingInputBehavior, parse_iso_timestamp_ms,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::discovery::SessionOwnerLock;
@@ -22,6 +23,9 @@ use crate::session::decorators::{
 use crate::session::events::{SessionEvents, sanitize_browser_json_in_place};
 use crate::session::inbox::{InboxError, InboxExecutor, SessionInbox};
 use crate::session::interactions::{BitLockerSessionBridge, ServerUiBridge};
+use crate::session::runbook_exec::{
+    PlanStepCoordinator, RunbookExecRegistry, build_runbook_executions_snapshot,
+};
 use crate::session::search_index::SessionSearchIndex;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -423,6 +427,19 @@ impl Drop for SessionLease {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoRetrySnapshot {
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub delay_ms: u64,
+    pub error_message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    pub scheduled_at: u64,
+    pub in_flight: bool,
+}
+
 /// Single active session instance inside `SessionPool`.
 pub struct SessionSlot {
     pub id: String,
@@ -433,6 +450,9 @@ pub struct SessionSlot {
     pub events: SessionEvents,
     pub ui: ServerUiBridge,
     pub bitlocker: BitLockerSessionBridge,
+    pub runbook_execs: RunbookExecRegistry,
+    kit_root: std::path::PathBuf,
+    auto_retry: Arc<Mutex<Option<AutoRetrySnapshot>>>,
     last_touched: AtomicU64,
     active_leases: AtomicUsize,
     unsubscribers: Mutex<Vec<UnsubscribeFn>>,
@@ -454,11 +474,13 @@ impl SessionSlot {
         on_flushed: Arc<dyn Fn(&str) + Send + Sync>,
         initial_touch: u64,
         collection_hub: Arc<cst_collect::CollectionHub>,
+        kit_root: std::path::PathBuf,
+        runbook_steps: PlanStepCoordinator,
     ) -> Result<Arc<Self>, String> {
         let session = hosted.session().clone();
         bitlocker.bind_session(session.clone());
         let accepted_inputs = AcceptedInputTracker::from_session(&session);
-        let decorators = MessageDecorators::attach(session.clone());
+        let decorators = MessageDecorators::attach(session.clone(), kit_root.clone());
         let events = SessionEvents::new();
         let hosted = Arc::new(hosted);
 
@@ -513,9 +535,51 @@ impl SessionSlot {
         let inbox_for_session = inbox.clone();
         let id_for_session = id.clone();
         let search_for_session = search_index;
+        let auto_retry: Arc<Mutex<Option<AutoRetrySnapshot>>> = Arc::new(Mutex::new(None));
+        let auto_retry_for_session = auto_retry.clone();
 
         let unsub = session.subscribe(Arc::new(move |event| {
             accepted_for_session.on_event(&event);
+            {
+                let mut guard = auto_retry_for_session.lock().expect("auto_retry lock");
+                match &event {
+                    AgentSessionEvent::AutoRetryStart {
+                        attempt,
+                        max_attempts,
+                        delay_ms,
+                        error_message,
+                    } => {
+                        let provider = hosted_for_session.session().model().provider;
+                        *guard = Some(AutoRetrySnapshot {
+                            attempt: *attempt,
+                            max_attempts: *max_attempts,
+                            delay_ms: *delay_ms,
+                            error_message: error_message.clone(),
+                            provider: (!provider.trim().is_empty()).then_some(provider),
+                            scheduled_at: pi_ai::now_ms(),
+                            in_flight: false,
+                        });
+                    }
+                    AgentSessionEvent::AgentStart => {
+                        if let Some(retry) = guard.as_mut() {
+                            retry.in_flight = true;
+                        }
+                    }
+                    AgentSessionEvent::MessageEnd {
+                        message: AgentMessage::Assistant(assistant),
+                    } if assistant.stop_reason != StopReason::Error => {
+                        *guard = None;
+                    }
+                    AgentSessionEvent::AutoRetryEnd { .. }
+                    | AgentSessionEvent::AgentSettled { .. }
+                    | AgentSessionEvent::AgentEnd {
+                        will_retry: false, ..
+                    } => {
+                        *guard = None;
+                    }
+                    _ => {}
+                }
+            }
             if let Some(projected) = decorators_for_session.project_browser_event(&event) {
                 events_for_session.publish("session", &projected);
             }
@@ -620,6 +684,9 @@ impl SessionSlot {
             events,
             ui,
             bitlocker,
+            runbook_execs: RunbookExecRegistry::with_coordinator(runbook_steps),
+            kit_root,
+            auto_retry,
             last_touched: AtomicU64::new(initial_touch),
             active_leases: AtomicUsize::new(0),
             unsubscribers: Mutex::new(vec![unsub]),
@@ -628,6 +695,10 @@ impl SessionSlot {
 
     pub fn session(&self) -> &AgentSession {
         self.hosted.session()
+    }
+
+    pub fn kit_root(&self) -> &Path {
+        &self.kit_root
     }
 
     pub(crate) fn lease(self: &Arc<Self>, on_release: Arc<dyn Fn() + Send + Sync>) -> SessionLease {
@@ -689,7 +760,7 @@ impl SessionSlot {
     /// A retained session handle or any of these four conditions prevents LRU eviction:
     /// 1. Model, tool, or compaction is running (`!is_idle() || is_streaming() || is_compacting()`).
     /// 2. `SessionInbox` has `Pending` or `Delivering` items.
-    /// 3. `ServerUiBridge` or `BitLockerSessionBridge` has pending unanswered requests.
+    /// 3. UI or BitLocker requests are pending, or a Runbook execution is active.
     /// 4. `SessionEvents` has >= 1 active SSE subscriber.
     pub async fn is_pinned(&self) -> bool {
         if self.active_leases.load(Ordering::SeqCst) > 0 {
@@ -699,7 +770,8 @@ impl SessionSlot {
         if !session.is_idle() || session.is_streaming() || session.is_compacting() {
             return true;
         }
-        if self.ui.has_pending() || self.bitlocker.has_pending() {
+        if self.ui.has_pending() || self.bitlocker.has_pending() || self.runbook_execs.has_active()
+        {
             return true;
         }
         if self.events.active_subscriber_count() > 0 {
@@ -713,6 +785,11 @@ impl SessionSlot {
         if !session.is_idle() || session.is_streaming() || session.is_compacting() {
             return Err(CompactSessionError::Busy(
                 "会话正在执行，请等待完成后再压缩".to_owned(),
+            ));
+        }
+        if self.runbook_execs.has_active() {
+            return Err(CompactSessionError::Busy(
+                "有正在运行的命令，请等待完成或中止后再压缩".to_owned(),
             ));
         }
         match session.compact(instructions).await {
@@ -751,6 +828,11 @@ impl SessionSlot {
                 (branch, leaf.map(str::to_owned), context)
             });
         let usage = crate::session::usage::compute_branch_usage(&branch_entries);
+        let runbook_executions = build_runbook_executions_snapshot(
+            self.kit_root(),
+            &branch_entries,
+            &self.runbook_execs,
+        );
         let mut entries_json = Vec::new();
         for entry in branch_entries {
             match entry {
@@ -797,16 +879,21 @@ impl SessionSlot {
         }
 
         let queue = self.inbox.snapshot().await?;
+        let auto_retry = self.auto_retry.lock().expect("auto_retry lock").clone();
         let mut raw = json!({
             "id": self.id,
             "eventCursor": event_cursor,
             "cwd": session.with_session_manager(|manager| manager.get_cwd().to_owned()),
             "leafId": leaf_id,
             "bitlocker": self.bitlocker.snapshot(),
+            "runbookExecutions": runbook_executions,
+            "runbookExecAvailable": cst_kit::runbook::exec::runbook_exec_available(),
+            "machineFingerprint": cst_kit::runbook::exec::current_machine_fingerprint(),
             "messages": messages,
             "entries": entries_json,
-            "running": session.is_streaming(),
+            "running": session.is_streaming() || auto_retry.is_some(),
             "compacting": session.is_compacting(),
+            "autoRetry": auto_retry,
             "contextUsage": context_usage,
             "usage": usage,
             "queue": queue,
@@ -828,6 +915,7 @@ impl SessionSlot {
         self.decorators.close();
         self.ui.close();
         self.bitlocker.close();
+        self.runbook_execs.pause_and_cancel_all();
         self.events.close_all();
         let _ = self.hosted.shutdown().await;
     }

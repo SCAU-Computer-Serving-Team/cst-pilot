@@ -1,6 +1,7 @@
 use super::{
     Control, DiagnosticSource, EventQuery, EventRead, EventVisitor, LazyEventVisitor, NativeError,
-    NativeHealthRow, NativeOverview, ProcessSample, SpaceSnapshot, StartupSnapshot, VolumeSnapshot,
+    NativeHealthRow, NativeOverview, PortListenerSample, PortsSnapshot, ProcessSample,
+    ScheduledTasksSnapshot, SpaceSnapshot, StartupSnapshot, VolumeSnapshot,
 };
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -12,6 +13,7 @@ use windows::Win32::System::Com::{
 };
 use wmi::{Variant, WMIConnection, WMIError};
 mod events;
+mod ports_tasks;
 mod process;
 mod registry;
 mod storage;
@@ -255,6 +257,23 @@ impl DiagnosticSource for WindowsSource {
     }
     fn startup(&self, control: &Control) -> Result<StartupSnapshot, NativeError> {
         registry::snapshot(control)
+    }
+    fn native_listening_ports(
+        &self,
+        control: &Control,
+    ) -> Result<Option<PortsSnapshot>, NativeError> {
+        ports_tasks::native_listening_ports(control).map(Some)
+    }
+    fn native_scheduled_tasks(
+        &self,
+        control: &Control,
+    ) -> Result<Option<ScheduledTasksSnapshot>, NativeError> {
+        let (tasks, builtin_skipped, errors) = ports_tasks::native_scheduled_tasks(control)?;
+        Ok(Some(ScheduledTasksSnapshot {
+            tasks,
+            builtin_skipped,
+            errors,
+        }))
     }
     fn admin(&self) -> Result<bool, NativeError> {
         cst_os::is_elevated().map_err(|message| NativeError {

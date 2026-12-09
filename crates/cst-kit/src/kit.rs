@@ -1254,6 +1254,7 @@ pub struct CstPilotExtension {
     tools: Vec<ToolDefinition>,
     credentials: crate::bitlocker::credentials::Vault,
     env_hook: crate::env_hook::EnvSnapshotHook,
+    runbook_ledger_hook: crate::runbook::exec::RunbookLedgerHook,
     auth: Option<AuthHooks>,
     telemetry: Option<Arc<TelemetryBinding>>,
     collect_bridge: Option<Arc<SessionCollectBridge>>,
@@ -1321,6 +1322,7 @@ impl CstPilotExtension {
                 kit.root(),
                 &kit.config_dir(),
             ),
+            runbook_ledger_hook: crate::runbook::exec::RunbookLedgerHook::for_kit_root(kit.root()),
             auth: None,
             telemetry: None,
             collect_bridge: None,
@@ -1387,6 +1389,7 @@ impl Extension for CstPilotExtension {
         }
         self.credentials.register(api);
         self.env_hook.register(api);
+        self.runbook_ledger_hook.register(api);
         if let Some(hooks) = &self.auth {
             api.register_provider(hooks.provider.clone());
             let wake = hooks.wake.clone();

@@ -1,44 +1,33 @@
 import { Button } from "@heroui/react";
-import { ArrowUp, Command, FileText, PencilLine, Plus, Sparkles, Square, X } from "lucide-react";
-import {
-	type ClipboardEvent,
-	type DragEvent,
-	type KeyboardEvent,
-	useCallback,
-	useEffect,
-	useRef,
-	useState,
-} from "react";
+import { Command, FileText, PencilLine, Sparkles, X } from "lucide-react";
+import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { ModelKeyDialog, type ModelKeyDialogReason } from "../auth/model-key-dialog";
-import { anyModelConfigured, claimMissingKeyPrompt } from "../auth/model-key-prompt";
-import { EDIT_OUTGOING_EVENT } from "../conversation/outgoing-message";
-import { EDIT_QUEUE_ITEM_EVENT, type EditQueueItemDetail } from "../conversation/queue-panel";
-import { ApiFailure, apiJson, sessionPath } from "../data/api";
-import { type ModelChoice, type ModelSelectionPayload, refreshManualSelection } from "../data/model-selection";
-import { messageOutbox } from "../data/use-message-outbox";
-import { type Model, useGlobalEvents } from "../data/web-state";
+import { ModelKeyDialog } from "../auth/model-key-dialog";
+import { ApiFailure, apiJson } from "../data/api";
 import { PreviewableImage } from "../images/image-preview";
 import { ConfirmDialog } from "../shell/app-dialogs";
 import { ErrorNotice } from "../shell/error-notice";
-import { IconSwap } from "../shell/icon-swap";
 import { handleContentEditableVerticalArrow } from "../shell/input-shortcuts";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
-import { resolveToolbarNavKey } from "../shell/keyboard-navigation";
 import { hasOpenDismissiblePanel, usePanelDismiss } from "../shell/panel-dismiss";
-import { useFlipList } from "../shell/use-flip-list";
 import { usePresenceExit } from "../shell/use-presence-exit";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
-import { chipCaretSpace, editorHtml, extractPayload, parseEditor, replaceTrailingFileQuery } from "./composer-editor";
+import { ComposerActions } from "./composer-actions";
+import { useComposerDraftEditing, useComposerDraftImages } from "./composer-draft";
+import {
+	chipCaretSpace,
+	editorHtml,
+	extractPayload,
+	parseEditor,
+	readEditorContent,
+	replaceTrailingFileQuery,
+} from "./composer-editor";
 import { ContextMeter } from "./context-meter";
-import { parseImageHashes } from "./draft-image-references";
-import { addImage, collectDraftImages, type DraftImage, loadImages, releaseImageHolds } from "./draft-images";
-import { draftKey as makeDraftKey, readSavedDrafts, type SavedDraft } from "./drafts";
+import { collectDraftImages } from "./draft-images";
+import { draftKey as makeDraftKey, readSavedDrafts } from "./drafts";
 import { ModelPicker } from "./model-picker";
-import { scopedModels } from "./scoped-models";
+import { useComposerModel } from "./use-composer-model";
 import { useSessionUsage } from "./use-session-usage";
-
-type Selection = ModelChoice | null;
 export type ComposerConfig = {
 	provider?: string;
 	modelId?: string;
@@ -113,30 +102,8 @@ export function Composer({
 	const [messageId, setMessageId] = useState(() =>
 		typeof window !== "undefined" ? (sessionStorage.getItem(`${draftKey}:id`) ?? crypto.randomUUID()) : "",
 	);
-	const [images, setImages] = useState<DraftImage[]>([]);
-	const draftImageFlip = useFlipList(images.map((image) => image.url).join("|"));
-	const [imagesLoading, setImagesLoading] = useState(true);
-	const [attaching, setAttaching] = useState(false);
-	const [dragging, setDragging] = useState(false);
-	const dragDepth = useRef(0);
-	const [pendingEditId, setPendingEditId] = useState<string | null>(null);
-	const [pendingQueueEdit, setPendingQueueEdit] = useState<EditQueueItemDetail | null>(null);
-	const queueEditBusy = useRef(false);
-	const attachmentBusy = useRef(false);
-	const imageGeneration = useRef(0);
-	const imagesRef = useRef(images);
-	imagesRef.current = images;
-	const fileInput = useRef<HTMLInputElement>(null);
 	const composerRef = useRef<HTMLElement>(null);
-	const [models, setModels] = useState<Model[]>([]);
-	const [enabled, setEnabled] = useState<string[] | null>(null);
 	const { payload: sessionUsage, refresh: refreshUsage } = useSessionUsage(sessionId, !!onSend);
-	const [selected, setSelected] = useState<Selection>(null);
-	const manualHomeModel = useRef(false);
-	const initialKeyPrompt = useRef(false);
-	const [missingKey, setMissingKey] = useState<{ model: ModelChoice; reason: ModelKeyDialogReason } | null>(null);
-	const [thinking, setThinking] = useState("off");
-	const [thinkingLevels, setThinkingLevels] = useState<string[]>([]);
 	const [sending, setSending] = useState(false);
 	const submitLock = useRef(false);
 	const editorRevision = useRef(0);
@@ -164,12 +131,6 @@ export function Composer({
 	const slashItemRefs = useRef<Map<string, HTMLElement>>(new Map());
 	const fileListRef = useRef<HTMLFieldSetElement>(null);
 	const fileItemRefs = useRef<Map<string, HTMLElement>>(new Map());
-	const footerRef = useRef<HTMLDivElement>(null);
-	const footerItemRefs = useRef<Map<string, HTMLElement>>(new Map());
-	const [footerKbdActive, setFooterKbdActive] = useState(false);
-	const [footerActiveId, setFooterActiveId] = useState<string | null>(null);
-	const clearFooterKbd = useCallback(() => setFooterKbdActive(false), []);
-	usePointerMutex(footerKbdActive, clearFooterKbd);
 	const suggestions =
 		chipCount === 0 && suggestionsVisible && /^\/[\w:-]*$/.test(text)
 			? commands.filter((item) => item.startsWith(text))
@@ -177,34 +138,8 @@ export function Composer({
 	// `@` 文件引用：光标位于行尾的 @query 时列出项目文件。
 	const fileMatch = filesVisible ? /(?:^|\s)@([^\s@]*)$/.exec(text) : null;
 	const editorRef = useRef<HTMLDivElement>(null);
-	// 读回编辑器内容：withChips=false 只要纯文本，true 时 chip 还原成它的 token。
 	function readEditor(withChips: boolean): string {
-		const root = editorRef.current;
-		if (!root) return "";
-		let out = "";
-		const walk = (node: Node) => {
-			if (node.nodeType === Node.TEXT_NODE) {
-				const value = node.textContent ?? "";
-				const afterChip =
-					node.previousSibling instanceof HTMLElement && node.previousSibling.classList.contains("composer-chip");
-				out += afterChip && value.startsWith(chipCaretSpace) ? value.slice(chipCaretSpace.length) : value;
-				return;
-			}
-			if (node.nodeType !== Node.ELEMENT_NODE) return;
-			const el = node as HTMLElement;
-			if (el.classList.contains("composer-chip")) {
-				if (withChips) out += `${el.dataset.token ?? ""} `;
-				return;
-			}
-			if (el.tagName === "BR") {
-				out += "\n";
-				return;
-			}
-			el.childNodes.forEach(walk);
-			if (el.tagName === "DIV" || el.tagName === "P") out += "\n";
-		};
-		root.childNodes.forEach(walk);
-		return out.replace(/\n+$/u, "");
+		return readEditorContent(editorRef.current, withChips);
 	}
 	// 编辑器 DOM 是事实源：同步纯文本状态、草稿和空态。
 	function syncFromEditor() {
@@ -325,135 +260,24 @@ export function Composer({
 	useEffect(() => {
 		sessionStorage.setItem(`${draftKey}:id`, messageId);
 	}, [draftKey, messageId]);
-	useEffect(() => {
-		let active = true;
-		imageGeneration.current++;
-		imagesRef.current = [];
-		setImages([]);
-		setImagesLoading(true);
-		void Promise.resolve()
-			.then(() => parseImageHashes(sessionStorage.getItem(`${draftKey}:images`)))
-			.then(loadImages)
-			.then((loaded) => {
-				if (active) {
-					imagesRef.current = loaded;
-					setImages(loaded);
-				} else
-					loaded.forEach((image) => {
-						URL.revokeObjectURL(image.url);
-					});
-			})
-			.catch(() => {
-				if (active) setError("无法恢复未发送的图片");
-			})
-			.finally(() => {
-				if (active) setImagesLoading(false);
-			});
-		return () => {
-			active = false;
-			imageGeneration.current++;
-			imagesRef.current.forEach((image) => {
-				URL.revokeObjectURL(image.url);
-			});
-		};
-	}, [draftKey]);
-	async function attach(files: File[]) {
-		if (attachmentBusy.current || imagesLoading || sending || restoring.current) return;
-		attachmentBusy.current = true;
-		setAttaching(true);
-		const generation = imageGeneration.current;
-		const added: DraftImage[] = [];
-		try {
-			let total = imagesRef.current.reduce((sum, image) => sum + image.blob.size, 0);
-			for (const file of files) {
-				const image = await addImage(file, total);
-				total += file.size;
-				added.push(image);
-			}
-			if (generation !== imageGeneration.current) {
-				added.forEach((image) => {
-					URL.revokeObjectURL(image.url);
-				});
-				return;
-			}
-			const next = [...imagesRef.current, ...added];
-			sessionStorage.setItem(`${draftKey}:images`, JSON.stringify(next.map((image) => image.hash)));
-			draftImageFlip.capture();
-			imagesRef.current = next;
-			setImages(next);
-			setMessageId(crypto.randomUUID());
-			setError("");
-		} catch (cause) {
-			added.forEach((image) => {
-				URL.revokeObjectURL(image.url);
-			});
-			if (generation === imageGeneration.current) setError(cause instanceof Error ? cause.message : "无法添加图片");
-		} finally {
-			await releaseImageHolds(added).catch(() => {});
-			attachmentBusy.current = false;
-			setAttaching(false);
-		}
-	}
-	function removeImage(index: number) {
-		if (sending || attaching || restoring.current) return;
-		const removed = imagesRef.current[index];
-		if (!removed) return;
-		URL.revokeObjectURL(removed.url);
-		const next = imagesRef.current.filter((_, at) => at !== index);
-		sessionStorage.setItem(`${draftKey}:images`, JSON.stringify(next.map((image) => image.hash)));
-		draftImageFlip.capture();
-		imagesRef.current = next;
-		setImages(next);
-		void collectDraftImages().catch(() => {});
-		setMessageId(crypto.randomUUID());
-	}
-	function hasDraggedFiles(event: DragEvent<HTMLElement>): boolean {
-		return (
-			Array.from(event.dataTransfer?.types ?? []).includes("Files") || (event.dataTransfer?.files?.length ?? 0) > 0
-		);
-	}
-	function dragEnter(event: DragEvent<HTMLElement>) {
-		if (!hasDraggedFiles(event)) return;
-		event.preventDefault();
-		dragDepth.current++;
-		setDragging(true);
-	}
-	function dragOver(event: DragEvent<HTMLElement>) {
-		if (!hasDraggedFiles(event)) return;
-		event.preventDefault();
-		event.dataTransfer.dropEffect = "copy";
-		if (!dragging) setDragging(true);
-	}
-	function dragLeave(event: DragEvent<HTMLElement>) {
-		if (!hasDraggedFiles(event) && !dragging) return;
-		dragDepth.current = Math.max(0, dragDepth.current - 1);
-		if (dragDepth.current === 0) setDragging(false);
-	}
-	function dropFiles(event: DragEvent<HTMLElement>) {
-		dragDepth.current = 0;
-		setDragging(false);
-		const files = [...(event.dataTransfer?.files ?? [])];
-		if (!files.length) return;
-		event.preventDefault();
-		event.stopPropagation();
-		void attach(files);
-	}
-	function paste(event: ClipboardEvent<HTMLDivElement>) {
-		const files = [...event.clipboardData.items]
-			.filter((item) => item.kind === "file")
-			.map((item) => item.getAsFile())
-			.filter((file): file is File => !!file);
-		if (files.length) {
-			event.preventDefault();
-			void attach(files);
-			return;
-		}
-		const plain = event.clipboardData.getData("text/plain");
-		if (plain) {
-			event.preventDefault();
-			document.execCommand("insertText", false, plain);
-		}
-	}
+	const {
+		images,
+		draftImageFlip,
+		imagesLoading,
+		attaching,
+		dragging,
+		attachmentBusy,
+		imageGeneration,
+		imagesRef,
+		setImages,
+		attach,
+		removeImage,
+		dragEnter,
+		dragOver,
+		dragLeave,
+		dropFiles,
+		paste,
+	} = useComposerDraftImages({ draftKey, sending, restoring, setMessageId, setError });
 	useEffect(() => {
 		let active = true;
 		apiJson<{ commands: string[] }>("/api/state")
@@ -467,133 +291,20 @@ export function Composer({
 			active = false;
 		};
 	}, []);
-	const [modelRevision, setModelRevision] = useState(0);
-	useGlobalEvents((name, event) => {
-		if (name === "open" || name === "reset") setModelRevision((value) => value + 1);
-		if (name !== "state") return;
-		try {
-			const data = JSON.parse(event?.data ?? "null");
-			if (data?.type === "auth_changed" || data?.type === "models_changed" || data?.type === "settings_changed")
-				setModelRevision((value) => value + 1);
-		} catch {
-			/* 后续重连重新读取。 */
-		}
-	}, !!onSend);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: 全局登录和 scoped 事件通过版本号重新读取同一接口
-	useEffect(() => {
-		const controller = new AbortController();
-		let active = true;
-		apiJson<
-			ModelSelectionPayload & {
-				thinkingLevels?: string[];
-			}
-		>(`/api/models${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ""}`, { signal: controller.signal })
-			.then((data) => {
-				if (active) {
-					setModels(data.models);
-					setEnabled(data.enabled);
-					setSelected((current) => refreshManualSelection(current, data, !sessionId && manualHomeModel.current));
-					if (!initialKeyPrompt.current && onSend && data.selected) {
-						initialKeyPrompt.current = true;
-						// 只在完全没有配置模型时自动提示，且通过服务端接口在三端共享 24 小时冷却窗口。
-						const candidate = data.selected;
-						if (candidate.catalogPresent && !anyModelConfigured(data.catalog)) {
-							void claimMissingKeyPrompt({
-								catalog: data.catalog,
-								signal: controller.signal,
-							}).then((claimed) => {
-								if (active && claimed && !anyModelConfigured(data.catalog)) {
-									setMissingKey((current) => current ?? { model: candidate, reason: "initial" });
-								}
-							});
-						}
-					}
-					setMissingKey((current) =>
-						current &&
-						data.catalog.some(
-							(model) =>
-								model.provider === current.model.provider &&
-								model.id === current.model.id &&
-								model.credentialReady,
-						)
-							? null
-							: current,
-					);
-					if (sessionId || !manualHomeModel.current) {
-						const levels = data.thinkingLevels?.length ? data.thinkingLevels : ["off"];
-						setThinking(
-							levels.includes(data.selected?.thinkingLevel ?? "")
-								? (data.selected?.thinkingLevel ?? levels[0])
-								: levels[0],
-						);
-						setThinkingLevels(levels);
-					}
-				}
-			})
-			.catch((cause: unknown) => {
-				if (active && !controller.signal.aborted)
-					setError(cause instanceof Error ? cause.message : "模型列表加载失败");
-			});
-		return () => {
-			active = false;
-			controller.abort();
-		};
-	}, [sessionId, modelRevision]);
-
+	const {
+		selected,
+		thinking,
+		missingKey,
+		setMissingKey,
+		availableThinking,
+		choices,
+		setModelRevision,
+		chooseModel,
+		chooseThinking,
+		ensureCredentials,
+	} = useComposerModel({ sessionId, canSend: !!onSend, refreshUsage, setError });
 	const usage = sessionUsage ? sessionUsage.contextUsage : sessionId ? (contextUsage ?? null) : null;
 	const cacheHitRate = sessionUsage?.usage?.cacheHitRate ?? null;
-	const availableThinking = thinkingLevels.length ? thinkingLevels : ["off"];
-	const scoped = scopedModels(models, enabled);
-	const choices =
-		selected && !scoped.some((model) => model.provider === selected.provider && model.id === selected.id)
-			? [selected, ...scoped]
-			: scoped;
-	async function chooseModel(key: string) {
-		const choice = scoped.find((item) => `${item.provider}/${item.id}` === key);
-		if (!choice) return false;
-		try {
-			const changed = await apiJson<ModelChoice & { thinkingLevels?: string[] }>("/api/models/select", {
-				method: "POST",
-				body: { ...(sessionId ? { sessionId } : {}), provider: choice.provider, modelId: choice.id },
-			});
-			const levels = changed.thinkingLevels?.length ? changed.thinkingLevels : ["off"];
-			setThinking(levels.includes(changed.thinkingLevel ?? "") ? (changed.thinkingLevel ?? levels[0]) : levels[0]);
-			setThinkingLevels(levels);
-			manualHomeModel.current = !sessionId;
-			setSelected(changed);
-			if (sessionId) refreshUsage();
-			setError("");
-			return true;
-		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : "无法切换模型");
-			return false;
-		}
-	}
-	async function chooseThinking(level: string) {
-		try {
-			if (sessionId) await apiJson("/api/models/thinking", { method: "POST", body: { sessionId, level } });
-			setThinking(level);
-			if (!sessionId) manualHomeModel.current = true;
-			setError("");
-			return true;
-		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : "无法调整思考强度");
-			return false;
-		}
-	}
-	async function ensureCredentials(): Promise<ModelChoice | null> {
-		const data = await apiJson<ModelSelectionPayload>(
-			`/api/models${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ""}`,
-		);
-		const model = refreshManualSelection(selected, data, !sessionId && manualHomeModel.current);
-		setSelected(model);
-		if (!model?.catalogPresent) throw new Error("所选模型不在目录中，请手动选择模型。");
-		if (!model.credentialReady) {
-			setMissingKey({ model, reason: "unsent" });
-			return null;
-		}
-		return model;
-	}
 	async function submit() {
 		if (busyRef.current || submitLock.current || sending || attaching || imagesLoading || restoring.current) return;
 		// 自定义总结提示词：回车不是发消息，而是带着这段提示词去发起导航与总结。
@@ -695,130 +406,31 @@ export function Composer({
 			setSending(false);
 		}
 	}
-	async function replaceDraft(draft: SavedDraft, saveCurrent: boolean, removeFromQueue?: () => Promise<unknown>) {
-		if (restoring.current || submitLock.current || imagesLoading || attachmentBusy.current)
-			throw new Error("请等待当前操作完成");
-		restoring.current = true;
-		const revision = editorRevision.current;
-		const generation = imageGeneration.current;
-		let loaded: DraftImage[] = [];
-		try {
-			loaded = await loadImages(draft.images);
-			if (loaded.length !== draft.images.length) throw new Error("图片不完整，请保留发送记录并重新添加图片。");
-			if (revision !== editorRevision.current || generation !== imageGeneration.current)
-				throw new Error("草稿已更新，请重新点击编辑。");
-			if (removeFromQueue) await removeFromQueue();
-			const saved = readSavedDrafts(sessionStorage, draftKey);
-			if (removeFromQueue && (revision !== editorRevision.current || generation !== imageGeneration.current)) {
-				saved.push(draft);
-				sessionStorage.setItem(`${draftKey}:saved`, JSON.stringify(saved));
-				if (generation === imageGeneration.current) setSavedCount(saved.length);
-				return;
-			}
-			if (!saveCurrent) saved.pop();
-			const current = { text: readEditor(true), images: imagesRef.current.map((image) => image.hash) };
-			if (current.text || current.images.length) saved.push(current);
-			sessionStorage.setItem(`${draftKey}:saved`, JSON.stringify(saved));
-			sessionStorage.setItem(draftKey, draft.text);
-			sessionStorage.setItem(`${draftKey}:images`, JSON.stringify(draft.images));
-			for (const image of imagesRef.current) URL.revokeObjectURL(image.url);
-			imagesRef.current = loaded;
-			setImages(loaded);
-			loaded = [];
-			renderEditor(draft.text);
-			setSavedCount(saved.length);
-			setError("");
-			void collectDraftImages().catch(() => {});
-		} finally {
-			restoring.current = false;
-			for (const image of loaded) URL.revokeObjectURL(image.url);
-		}
-	}
-	function performOutgoingEdit(targetId: string) {
-		const outbox = messageOutbox();
-		const item = outbox.getSnapshot().find((entry) => entry.id === targetId);
-		if (!item || (sessionId ? item.sessionId !== sessionId : !item.fromHome)) return;
-		if (item.state !== "failed" && !(item.state === "waiting" && !item.attempted)) return;
-		try {
-			outbox.beginEdit(item.id);
-		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : "消息状态已变化");
-			return;
-		}
-		void replaceDraft({ text: item.serialized, images: item.images }, true)
-			.then(() => outbox.completeEdit(item.id))
-			.catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "无法恢复消息"))
-			.finally(() => outbox.endEdit(item.id));
-	}
-	async function performQueueItemEdit(detail: EditQueueItemDetail) {
-		if (!sessionId || detail.sessionId !== sessionId || queueEditBusy.current) return;
-		if (restoring.current || submitLock.current || imagesLoading || attachmentBusy.current) {
-			setError("请等待当前操作完成");
-			return;
-		}
-		queueEditBusy.current = true;
-		const revision = editorRevision.current;
-		const generation = imageGeneration.current;
-		const held: DraftImage[] = [];
-		try {
-			let totalBytes = 0;
-			for (const image of detail.images) {
-				const response = await fetch(sessionPath(sessionId, `/attachments/${encodeURIComponent(image.id)}`));
-				if (!response.ok) throw new Error("无法读取排队消息的附图");
-				const file = new File([await response.blob()], image.id, { type: image.mimeType });
-				held.push(await addImage(file, totalBytes));
-				totalBytes += file.size;
-			}
-			if (revision !== editorRevision.current || generation !== imageGeneration.current) {
-				throw new Error("草稿已更新，请重新点击编辑。");
-			}
-			const serialized = detail.skill ? `/skill:${detail.skill} ${detail.text}` : detail.text;
-			await replaceDraft({ text: serialized, images: held.map((image) => image.hash) }, true, () =>
-				apiJson(sessionPath(detail.sessionId, `/queue/${encodeURIComponent(detail.itemId)}`), {
-					method: "DELETE",
-					body: { version: detail.version },
-				}),
-			);
-		} catch (cause) {
-			setError(cause instanceof Error ? cause.message : "无法编辑排队消息");
-		} finally {
-			queueEditBusy.current = false;
-			for (const image of held) URL.revokeObjectURL(image.url);
-			if (held.length) void releaseImageHolds(held).catch(() => {});
-			void detail.refresh().catch(() => {});
-		}
-	}
-	// biome-ignore lint/correctness/useExhaustiveDependencies: 事件读写当前会话 DOM 和 refs，不随输入内容重新订阅。
-	useEffect(() => {
-		const edit = (event: Event) => {
-			if (!(event instanceof CustomEvent) || typeof event.detail !== "string") return;
-			const outbox = messageOutbox();
-			const item = outbox.getSnapshot().find((entry) => entry.id === event.detail);
-			if (!item || (sessionId ? item.sessionId !== sessionId : !item.fromHome)) return;
-			if (item.state !== "failed" && !(item.state === "waiting" && !item.attempted)) return;
-			if (readEditor(true) || imagesRef.current.length) {
-				setPendingEditId(item.id);
-				return;
-			}
-			performOutgoingEdit(item.id);
-		};
-		const editQueue = (event: Event) => {
-			if (!(event instanceof CustomEvent) || !event.detail || typeof event.detail !== "object") return;
-			const detail = event.detail as EditQueueItemDetail;
-			if (!sessionId || detail.sessionId !== sessionId) return;
-			if (readEditor(true) || imagesRef.current.length) {
-				setPendingQueueEdit(detail);
-				return;
-			}
-			void performQueueItemEdit(detail);
-		};
-		window.addEventListener(EDIT_OUTGOING_EVENT, edit);
-		window.addEventListener(EDIT_QUEUE_ITEM_EVENT, editQueue);
-		return () => {
-			window.removeEventListener(EDIT_OUTGOING_EVENT, edit);
-			window.removeEventListener(EDIT_QUEUE_ITEM_EVENT, editQueue);
-		};
-	}, [draftKey, sessionId, imagesLoading, attaching]);
+	const {
+		pendingEditId,
+		setPendingEditId,
+		pendingQueueEdit,
+		setPendingQueueEdit,
+		replaceDraft,
+		performOutgoingEdit,
+		performQueueItemEdit,
+	} = useComposerDraftEditing({
+		draftKey,
+		sessionId,
+		imagesLoading,
+		attaching,
+		attachmentBusy,
+		imageGeneration,
+		imagesRef,
+		setImages,
+		restoring,
+		submitLock,
+		editorRevision,
+		readEditor,
+		renderEditor,
+		setSavedCount,
+		setError,
+	});
 	function keyDown(event: KeyboardEvent<HTMLDivElement>) {
 		if (event.nativeEvent.isComposing || event.keyCode === 229) return;
 		if (event.key === "Enter" && event.target instanceof HTMLElement && event.target.closest(".chip-remove")) return;
@@ -880,48 +492,12 @@ export function Composer({
 		setMissingKey(null);
 		setPendingEditId(null);
 		setPendingQueueEdit(null);
-	}, [shell?.appActive]);
+	}, [shell?.appActive, setMissingKey, setPendingEditId, setPendingQueueEdit]);
 	const suggestionsOpen = suggestions.length > 0 || fileSuggestions.length > 0;
 	usePointerMutex(suggestionsOpen && compKbdActive, clearCompKbd);
 	useEffect(() => {
 		if (suggestionsOpen) setCompKbdActive(true);
 	}, [suggestionsOpen]);
-	function handleFooterKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-		if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-		if (event.key === "Tab") {
-			setFooterKbdActive(true);
-			return;
-		}
-		const container = footerRef.current;
-		if (!container) return;
-		const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
-		if (!buttons.length) return;
-		const curIdx = buttons.indexOf(document.activeElement as HTMLButtonElement);
-		if (curIdx < 0) return;
-		const nextIdx = resolveToolbarNavKey(
-			{
-				key: event.key,
-				defaultPrevented: event.defaultPrevented,
-				isComposing: event.nativeEvent.isComposing,
-				keyCode: event.keyCode,
-				ctrlKey: event.ctrlKey,
-				metaKey: event.metaKey,
-				altKey: event.altKey,
-				shiftKey: event.shiftKey,
-			},
-			curIdx,
-			buttons.length,
-		);
-		if (nextIdx === null || nextIdx === curIdx) return;
-		event.preventDefault();
-		const target = buttons[nextIdx];
-		if (!target) return;
-		const key = `footer-${nextIdx}`;
-		footerItemRefs.current.set(key, target);
-		setFooterKbdActive(true);
-		setFooterActiveId(key);
-		target.focus({ preventScroll: true });
-	}
 	const suggestionsDismiss = usePanelDismiss(
 		suggestionsOpen,
 		() => {
@@ -1174,55 +750,21 @@ export function Composer({
 					</fieldset>
 				)}
 				{error && <ErrorNotice key={error} input message={error} onDismiss={() => setError("")} />}
-				<div
-					ref={footerRef}
-					role="toolbar"
-					aria-label="输入框操作栏"
-					className="composer-actions"
-					style={{ position: "relative" }}
-					onKeyDown={handleFooterKeyDown}
-					onFocus={(event) => {
-						const container = footerRef.current;
-						if (!container || !(event.target instanceof HTMLButtonElement)) return;
-						const buttons = Array.from(container.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
-						const idx = buttons.indexOf(event.target);
-						if (idx >= 0) {
-							const key = `footer-${idx}`;
-							footerItemRefs.current.set(key, event.target);
-							setFooterActiveId(key);
-						}
-					}}
-					onBlur={(event) => {
-						const next = event.relatedTarget;
-						if (next instanceof Node && footerRef.current?.contains(next)) return;
-						setFooterActiveId(null);
-						setFooterKbdActive(false);
-					}}
+				<ComposerActions
+					kbdStyle={kbdStyle}
+					attachmentDisabled={busy || sending || attaching || imagesLoading}
+					onAttach={(files) => void attach(files)}
+					stopping={running && nothingToSend}
+					submitDisabled={
+						busy ||
+						sending ||
+						attaching ||
+						imagesLoading ||
+						(summaryTag ? !text.trim() : (nothingToSend && !running) || (!onSend && !onStop && !onCommand))
+					}
+					submitLabel={summaryTag ? "开始分支总结" : running && nothingToSend ? "停止生成" : "发送消息"}
+					onSubmit={() => void submit()}
 				>
-					<input
-						ref={fileInput}
-						className="visually-hidden"
-						type="file"
-						tabIndex={-1}
-						accept="image/png,image/jpeg,image/gif,image/webp"
-						multiple
-						aria-label="选择图片"
-						onChange={(event) => {
-							void attach([...(event.target.files ?? [])]);
-							event.target.value = "";
-						}}
-					/>
-					<Button
-						variant="ghost"
-						isIconOnly
-						className="btn-icon sm-28 composer-icon"
-						aria-label="添加图片"
-						isDisabled={busy || sending || attaching || imagesLoading}
-						onPress={() => fileInput.current?.click()}
-					>
-						<Plus size={16} aria-hidden="true" />
-					</Button>
-					<span className="composer-spacer" />
 					<div className="composer-model-controls">
 						<ContextMeter
 							usage={usage}
@@ -1240,36 +782,7 @@ export function Composer({
 							onThinking={chooseThinking}
 						/>
 					</div>
-					<Button
-						isIconOnly
-						isDisabled={
-							busy ||
-							sending ||
-							attaching ||
-							imagesLoading ||
-							(summaryTag ? !text.trim() : (nothingToSend && !running) || (!onSend && !onStop && !onCommand))
-						}
-						className="tier-1-btn-primary composer-send"
-						data-stopping={(running && nothingToSend) || undefined}
-						aria-label={summaryTag ? "开始分支总结" : running && nothingToSend ? "停止生成" : "发送消息"}
-						onPress={() => void submit()}
-					>
-						<IconSwap
-							active={running && nothingToSend}
-							size={14}
-							idle={<ArrowUp size={14} aria-hidden="true" />}
-							swapped={<Square size={12} fill="currentColor" aria-hidden="true" />}
-						/>
-					</Button>
-					<KbdFocusOverlay
-						containerRef={footerRef}
-						itemRefs={footerItemRefs}
-						targetId={footerKbdActive ? footerActiveId : null}
-						style={kbdStyle}
-						railPlacement="bottom"
-						bracketOutset={3}
-					/>
-				</div>
+				</ComposerActions>
 			</section>
 		</div>
 	);

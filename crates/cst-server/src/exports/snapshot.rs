@@ -343,6 +343,16 @@ pub fn build_export_preview_snapshot(
         .session()
         .with_session_manager(|sm| sm.get_branch(None));
 
+    let runbook_executions = if options.include_tools {
+        crate::session::runbook_exec::build_runbook_executions_snapshot(
+            slot.kit_root(),
+            &branch,
+            &slot.runbook_execs,
+        )
+    } else {
+        Vec::new()
+    };
+
     let persisted_tool_results: HashSet<String> = branch
         .iter()
         .filter_map(|entry| match entry {
@@ -416,5 +426,21 @@ pub fn build_export_preview_snapshot(
         }
     }
 
-    build_export_snapshot_from_entries(&slot.id, title, &raw_entries, options, Local::now())
+    let mut snapshot =
+        build_export_snapshot_from_entries(&slot.id, title, &raw_entries, options, Local::now())?;
+    if options.include_tools && !runbook_executions.is_empty() {
+        let safe_execs = browser_json_value(&json!(runbook_executions));
+        if let Some(obj) = snapshot.as_object_mut() {
+            obj.insert("runbookExecutions".to_owned(), safe_execs);
+        }
+        let encoded_len = serde_json::to_vec(&snapshot).map_or(0, |v| v.len());
+        if encoded_len > MAX_EXPORT_SNAPSHOT_BYTES {
+            return Err(ServiceError::new(
+                ServiceErrorKind::TooLarge,
+                "export_too_large",
+                "会话内容过大，请缩短当前分支后导出",
+            ));
+        }
+    }
+    Ok(snapshot)
 }

@@ -27,7 +27,7 @@
 2. 新增跨模块架构决策时，按 150 字上限写入 [ADR.md](doc/ADR.md)。
 3. 阶段性改动完成后必须执行编译与测试验证。
 
-本地执行任何 Cargo 命令前，统一通过 [cargo-safe.ps1](scripts/dev/cargo-safe.ps1) 运行（自动预留 2 个逻辑核，禁止裸跑 `cargo`）：
+本地执行任何 Cargo 命令前，统一通过 [cargo-safe.ps1](scripts/dev/cargo-safe.ps1) 运行（自动预留 2 个逻辑核，禁止裸跑 `cargo`）；当 `target/` 目录总大小超过 35 GB 时，立即执行 `cargo clean` 清空缓存并重新编译（桌面 `release` 入口需包含 `cst-server`、`cst-desktop` 与 `cst-updater`）：
 
 ```powershell
 pwsh -NoProfile -File scripts/dev/cargo-safe.ps1 check --workspace --all-targets --locked

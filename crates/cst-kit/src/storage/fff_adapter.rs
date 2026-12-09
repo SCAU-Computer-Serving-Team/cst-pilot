@@ -213,7 +213,7 @@ pub(crate) fn query_full_snapshot_with_overlay(
             return Ok(());
         }
 
-        let norm_path = normalize_path(&verified.canonical_path);
+        let norm_path = normalize_path(verified.path().as_ref());
         // Avoid duplicates between snapshot entries and overlay entries.
         if local
             .iter()

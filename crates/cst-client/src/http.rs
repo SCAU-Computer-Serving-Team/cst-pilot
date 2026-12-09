@@ -1138,6 +1138,48 @@ impl AppHttpClient {
         .await
     }
 
+    pub async fn run_session_runbook_step(
+        &self,
+        session_id: &str,
+        entry_id: &str,
+        tool_call_id: &str,
+        step_index: usize,
+        confirmed: bool,
+    ) -> Result<Value, ClientError> {
+        let sid = encode_segment(session_id);
+        self.request_value(
+            Method::POST,
+            &format!("/api/sessions/{sid}/runbook/run"),
+            Some(&json!({
+                "entryId": entry_id,
+                "toolCallId": tool_call_id,
+                "stepIndex": step_index,
+                "confirmed": confirmed,
+            })),
+            None,
+            Some(Duration::from_secs(15)),
+        )
+        .await
+    }
+
+    pub async fn cancel_session_runbook_run(
+        &self,
+        session_id: &str,
+        run_id: &str,
+    ) -> Result<Value, ClientError> {
+        let sid = encode_segment(session_id);
+        self.request_value(
+            Method::POST,
+            &format!("/api/sessions/{sid}/runbook/cancel"),
+            Some(&json!({
+                "runId": run_id,
+            })),
+            None,
+            Some(Duration::from_secs(10)),
+        )
+        .await
+    }
+
     /// Submits a BitLocker recovery password directly over a short-lived loopback TCP socket using
     /// stack-backed `Zeroizing` buffers — skipping `SessionOutbox`, `reqwest::Body` `Bytes` clones,
     /// and automatic disconnect retries.

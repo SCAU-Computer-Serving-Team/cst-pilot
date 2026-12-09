@@ -63,7 +63,7 @@ fn common_definitions(source: Arc<dyn DiagnosticSource>) -> Vec<ToolDefinition> 
         ),
         definition(
             "startup",
-            "注册表、启动文件夹与自启服务",
+            "注册表、启动文件夹、自启服务与计划任务",
             source.clone(),
             startup::run,
             startup_output_schema(),
@@ -204,6 +204,22 @@ fn startup_output_schema() -> Value {
                             }
                         }
                     },
+                    "scheduledTasks": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "path": { "type": "string" },
+                                "enabled": { "type": ["boolean", "null"] },
+                                "state": { "type": "string" },
+                                "lastRun": { "type": ["string", "null"] },
+                                "nextRun": { "type": ["string", "null"] },
+                                "action": { "type": ["string", "null"] }
+                            }
+                        }
+                    },
+                    "windowsBuiltinTasksSkipped": { "type": "integer" },
                     "notice": { "type": "string" }
                 }
             }

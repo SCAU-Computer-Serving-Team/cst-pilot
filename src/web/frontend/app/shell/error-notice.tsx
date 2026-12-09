@@ -1,7 +1,7 @@
 import { ChevronRight, CircleAlert, Info, KeyRound, WifiOff, X } from "lucide-react";
 import { Link } from "react-router";
 import type { TranscriptFormat } from "../conversation/transcript-disclosure";
-import { presentError } from "../data/error-presenter";
+import { type AutoRetryState, presentError } from "../data/error-presenter";
 import { CodeBlock } from "./code-block";
 import { Notification, NotificationDetail } from "./notification";
 
@@ -10,6 +10,8 @@ export function ErrorNotice({
 	onRetry,
 	model = false,
 	input = false,
+	autoRetry = null,
+	nowMs,
 	format,
 	onDismiss,
 }: {
@@ -17,10 +19,12 @@ export function ErrorNotice({
 	onRetry?: () => void;
 	model?: boolean;
 	input?: boolean;
+	autoRetry?: AutoRetryState | null;
+	nowMs?: number;
 	format?: TranscriptFormat;
 	onDismiss?: () => void;
 }) {
-	const error = presentError(message, { model, input });
+	const error = presentError(message, { model, input, autoRetry, nowMs });
 	const Icon =
 		error.kind === "auth"
 			? KeyRound

@@ -540,6 +540,7 @@ fn shader_frame_scheduler_zero_fps_freeze_and_static_start_frame() {
             leaf_id: None,
             running: true,
             compacting: false,
+            auto_retry: None,
             active_turn_started_ms: None,
             messages: Arc::new(Vec::new()),
             entries: Arc::new(Vec::new()),
@@ -550,6 +551,8 @@ fn shader_frame_scheduler_zero_fps_freeze_and_static_start_frame() {
             usage: None,
             queue: None,
             ui: None,
+            runbook_executions: Arc::new(Vec::new()),
+            runbook_exec_available: true,
             estimated_bytes: 0,
         }),
     );

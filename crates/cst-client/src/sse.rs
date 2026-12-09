@@ -184,10 +184,7 @@ pub enum KeepaliveSignal {
     Connected,
     Disconnected,
     Reset,
-    StateEvent {
-        cursor_id: Option<String>,
-        payload: Value,
-    },
+    StateEvent { payload: Value },
 }
 
 #[derive(Debug)]
@@ -195,10 +192,7 @@ pub enum MultiplexSignal {
     StreamReady {
         subscribed_sessions: Vec<String>,
     },
-    StateEvent {
-        cursor_id: Option<String>,
-        payload: Value,
-    },
+    StateEvent,
     SessionEvent {
         session_cursor: Option<SessionCursor>,
         session_id: String,
@@ -503,10 +497,7 @@ pub async fn run_keepalive_sse_loop(
                     }
                     "state" => {
                         if let Ok(payload) = serde_json::from_str::<Value>(&frame.data) {
-                            let _ = tx.send(KeepaliveSignal::StateEvent {
-                                cursor_id: frame.id,
-                                payload,
-                            });
+                            let _ = tx.send(KeepaliveSignal::StateEvent { payload });
                         }
                     }
                     _ => {}
@@ -719,10 +710,7 @@ pub async fn run_multiplex_sse_loop(
                                     subscribed_sessions: subs,
                                 }
                             } else {
-                                MultiplexSignal::StateEvent {
-                                    cursor_id: frame.id,
-                                    payload,
-                                }
+                                MultiplexSignal::StateEvent
                             };
                             tx.send(
                                 MultiplexEnvelope {

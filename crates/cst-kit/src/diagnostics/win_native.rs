@@ -142,6 +142,28 @@ impl NativeHealthRow {
         }
     }
 }
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortListenerSample {
+    pub proto: String,
+    pub local_addr: String,
+    pub local_port: u16,
+    pub pid: u32,
+}
+
+#[derive(Clone, Default)]
+pub struct PortsSnapshot {
+    pub rows: Vec<PortListenerSample>,
+    pub errors: Vec<NativeError>,
+}
+
+#[derive(Default)]
+pub struct ScheduledTasksSnapshot {
+    pub tasks: Vec<Value>,
+    pub builtin_skipped: usize,
+    pub errors: Vec<NativeError>,
+}
+
 #[derive(Default)]
 pub struct StartupSnapshot {
     pub reg_items: Vec<Value>,
@@ -258,6 +280,20 @@ pub trait DiagnosticSource: Send + Sync {
         Ok(None)
     }
     fn startup(&self, control: &Control) -> Result<StartupSnapshot, NativeError>;
+    /// Native Win32 listening TCP/UDP socket enumeration (`GetExtendedTcpTable` / `GetExtendedUdpTable`).
+    fn native_listening_ports(
+        &self,
+        _control: &Control,
+    ) -> Result<Option<PortsSnapshot>, NativeError> {
+        Ok(None)
+    }
+    /// Native Win32 COM Task Scheduler enumeration for non-built-in scheduled tasks.
+    fn native_scheduled_tasks(
+        &self,
+        _control: &Control,
+    ) -> Result<Option<ScheduledTasksSnapshot>, NativeError> {
+        Ok(None)
+    }
     fn admin(&self) -> Result<bool, NativeError>;
     fn events(
         &self,

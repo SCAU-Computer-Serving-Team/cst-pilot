@@ -118,6 +118,13 @@ test("行文案与搜索", () => {
 		"分支总结 · 已完成核对",
 	);
 	assert.equal(
+		rowText(
+			node(entry("rb", { type: "custom_message", customType: "cst-runbook-exec", content: "步骤 1 已完成" })),
+			calls,
+		).text,
+		"[命令执行] 步骤 1 已完成",
+	);
+	assert.equal(
 		matchesSearch(node(user("u", "整理 W19 的结论")), rowText(node(user("u", "整理 W19 的结论")), calls), "w19 结论"),
 		true,
 	);

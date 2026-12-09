@@ -467,6 +467,396 @@ pub async fn handle_sessions_route(
         return Ok(Some(json_response(StatusCode::OK, &result, method)));
     }
 
+    if suffix == "runbook/run" && *method == Method::POST {
+        let body = read_json_body(raw_body, 4096)?;
+        let Some(obj) = body.as_object() else {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "请求须指定命令步骤信息",
+            ));
+        };
+        if !obj.keys().all(|k| {
+            matches!(
+                k.as_str(),
+                "entryId" | "toolCallId" | "stepIndex" | "confirmed"
+            )
+        }) {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "命令执行请求包含未支持字段",
+            ));
+        }
+        let Some(entry_id) = obj
+            .get("entryId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .map(str::to_owned)
+        else {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "请求缺少有效的 entryId",
+            ));
+        };
+        let Some(tool_call_id) = obj
+            .get("toolCallId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .map(str::to_owned)
+        else {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "请求缺少有效的 toolCallId",
+            ));
+        };
+        let Some(step_index) = obj
+            .get("stepIndex")
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+            .filter(|&v| v < cst_kit::runbook::model::MAX_RUNBOOK_ITEMS)
+        else {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "请求缺少有效的 stepIndex",
+            ));
+        };
+        let confirmed = match obj.get("confirmed") {
+            None => false,
+            Some(Value::Bool(v)) => *v,
+            Some(_) => {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "confirmed 参数必须是布尔值",
+                ));
+            }
+        };
+
+        let run = || async move {
+            // Share the session mutation lock with delete, compact and tree navigation through registration.
+            let slot = state
+                .pool
+                .open_saved_pinned(id)
+                .await
+                .map_err(ApiError::from)?;
+
+            let (runbook_id, version) =
+                resolve_runbook_plan_from_slot(&slot, &entry_id, &tool_call_id)
+                    .map_err(ApiError::from)?;
+            let store = cst_kit::runbook::RunbookStore::new(state.kit_root()).map_err(|msg| {
+                ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "runbook_unavailable", msg)
+            })?;
+            let plan = store
+                .load_plan_version(
+                    runbook_id.clone(),
+                    version,
+                    tokio_util::sync::CancellationToken::new(),
+                )
+                .await
+                .map_err(|msg| {
+                    ApiError::new(StatusCode::BAD_REQUEST, "runbook_plan_unavailable", msg)
+                })?;
+            let Some(step) = plan.commands.get(step_index).cloned() else {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request",
+                    "请求的命令步骤索引超出范围",
+                ));
+            };
+            if !cst_kit::runbook::exec::runbook_exec_available() {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "runbook_exec_unavailable",
+                    "当前系统未检测到 Windows PowerShell 5.1，仅支持复制命令",
+                ));
+            }
+            if !cst_kit::runbook::exec::plan_matches_current_machine(
+                plan.machine_fingerprint.as_deref(),
+            ) {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "runbook_machine_mismatch",
+                    "该命令清单生成于其他设备，已禁用本机运行，仅支持复制",
+                ));
+            }
+
+            let decision = cst_kit::runbook::guard::inspect_for_execution(
+                &step,
+                plan.level,
+                Some(state.kit_root()),
+            );
+            let (acceptance, activity) = state
+                .mode
+                .admit_write(caller, Some(state.host.kit().activity_gate()))
+                .await?
+                .into_parts();
+            match decision {
+                cst_kit::runbook::guard::GuardDecision::Block { reason } => {
+                    if step.shell != cst_kit::runbook::model::Shell::Powershell {
+                        return Err(ApiError::new(
+                            StatusCode::BAD_REQUEST,
+                            "runbook_shell_not_executable",
+                            reason,
+                        ));
+                    }
+                    let _receipt = slot
+                        .runbook_execs
+                        .track_blocked_receipt()
+                        .map_err(ApiError::from)?;
+                    let blocked = cst_kit::runbook::exec::build_blocked_details(
+                        uuid::Uuid::new_v4().to_string(),
+                        runbook_id,
+                        version,
+                        step_index,
+                        Some(entry_id.clone()),
+                        Some(tool_call_id),
+                        "powershell".to_owned(),
+                        step.command,
+                        reason,
+                    );
+                    drop(acceptance);
+                    let published = crate::session::runbook_exec::finish_and_record_execution(
+                        &slot,
+                        state.host.collection_hub(),
+                        &entry_id,
+                        &blocked,
+                    )
+                    .await;
+                    Ok(
+                        json!({ "runId": published.run_id, "status": "blocked", "execution": published }),
+                    )
+                }
+                cst_kit::runbook::guard::GuardDecision::Allow {
+                    requires_confirm,
+                    heavy_timeout,
+                } => {
+                    if !crate::session::runbook_exec::matches_card_step(
+                        &slot,
+                        &entry_id,
+                        &tool_call_id,
+                        &plan,
+                        step_index,
+                    ) {
+                        return Err(ApiError::new(
+                            StatusCode::CONFLICT,
+                            "runbook_plan_changed",
+                            "已保存的命令与卡片不一致，请重新生成清单后核对",
+                        ));
+                    }
+                    if requires_confirm && !confirmed {
+                        return Err(ApiError::new(
+                            StatusCode::CONFLICT,
+                            "confirmation_required",
+                            "此命令有不可逆的影响，请确认是否选择运行",
+                        ));
+                    }
+                    let (initial_snap, run_lease) = slot
+                        .runbook_execs
+                        .try_register(
+                            entry_id.clone(),
+                            tool_call_id.clone(),
+                            step_index,
+                            runbook_id.clone(),
+                            version,
+                            step.command.clone(),
+                        )
+                        .map_err(ApiError::from)?;
+                    drop(acceptance);
+
+                    slot.events.publish(
+                        "session",
+                        &json!({
+                            "type": "runbook_exec_start",
+                            "execution": initial_snap,
+                        }),
+                    );
+
+                    let hub = state.host.collection_hub().clone();
+                    cst_collect::emit_collected!(
+                        &hub,
+                        cst_collect::EventDomain::Session,
+                        cst_collect::SeverityLevel::Info,
+                        "runbook.step_started",
+                        format!(
+                            "开始执行命令清单步骤：step={} timeout_secs={}",
+                            step_index + 1,
+                            if heavy_timeout {
+                                cst_kit::runbook::exec::HEAVY_TIMEOUT_SECS
+                            } else {
+                                cst_kit::runbook::exec::DEFAULT_TIMEOUT_SECS
+                            }
+                        ) => |d| d.with_session_id(Some(slot.id.clone()))
+                    );
+
+                    let run_id_ret = initial_snap.run_id.clone();
+                    let snap_ret = initial_snap.clone();
+                    let kit_root = state.kit_root().to_path_buf();
+                    let timeout = std::time::Duration::from_secs(if heavy_timeout {
+                        cst_kit::runbook::exec::HEAVY_TIMEOUT_SECS
+                    } else {
+                        cst_kit::runbook::exec::DEFAULT_TIMEOUT_SECS
+                    });
+
+                    let locks = state.locks.clone();
+                    tokio::spawn(async move {
+                        let _activity = activity;
+                        let cancel = run_lease.cancellation_token();
+                        let run_id = initial_snap.run_id.clone();
+                        let runbook_id_cb = runbook_id.clone();
+                        let entry_id_cb = entry_id.clone();
+                        let tool_call_id_cb = tool_call_id.clone();
+                        let registry_cb = slot.runbook_execs.clone();
+                        let events_cb = slot.events.clone();
+                        let run_id_cb = run_id.clone();
+                        let on_output: cst_kit::runbook::exec::StreamOutputCallback =
+                            std::sync::Arc::new(move |preview: &str| {
+                                registry_cb.update_preview(&run_id_cb, preview);
+                                events_cb.publish(
+                                    "session",
+                                    &json!({
+                                        "type": "runbook_exec_update",
+                                        "runId": run_id_cb,
+                                        "runbookId": runbook_id_cb,
+                                        "version": version,
+                                        "stepIndex": step_index,
+                                        "entryId": entry_id_cb,
+                                        "toolCallId": tool_call_id_cb,
+                                        "output": preview,
+                                    }),
+                                );
+                            });
+
+                        let exec_outcome = cst_kit::runbook::exec::execute_powershell_step(
+                            cst_kit::runbook::exec::RunbookExecRequest {
+                                run_id: run_id.clone(),
+                                runbook_id: runbook_id.clone(),
+                                version,
+                                step_index,
+                                entry_id: Some(entry_id.clone()),
+                                tool_call_id: Some(tool_call_id.clone()),
+                                command: step.command.clone(),
+                                kit_root,
+                                timeout,
+                                cancel,
+                            },
+                            Some(on_output),
+                        )
+                        .await;
+
+                        let details = match exec_outcome {
+                            Ok(d) => d,
+                            Err(err_msg) => {
+                                let finished_at = chrono::Utc::now()
+                                    .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                                cst_kit::runbook::exec::RunbookExecutionDetails {
+                                    run_id: run_id.clone(),
+                                    runbook_id,
+                                    version,
+                                    step_index,
+                                    entry_id: Some(entry_id.clone()),
+                                    tool_call_id: Some(tool_call_id),
+                                    shell: "powershell".to_owned(),
+                                    command: step.command,
+                                    status: "failed".to_owned(),
+                                    exit_code: None,
+                                    duration_ms: 0,
+                                    started_at: initial_snap.started_at,
+                                    finished_at,
+                                    output: String::new(),
+                                    truncated: false,
+                                    truncated_bytes: None,
+                                    truncated_lines: None,
+                                    raw_overflow_bytes: None,
+                                    full_output_path: None,
+                                    error_summary: Some(err_msg),
+                                    status_note: None,
+                                }
+                            }
+                        };
+
+                        let _mutation = locks.lock(format!("session:{}", slot.id)).await;
+                        crate::session::runbook_exec::finish_and_record_execution(
+                            &slot, &hub, &entry_id, &details,
+                        )
+                        .await;
+                        drop(run_lease);
+                    });
+
+                    Ok(json!({ "runId": run_id_ret, "status": "running", "execution": snap_ret }))
+                }
+            }
+        };
+        let result = state
+            .write_once_for_session(caller, method.as_str(), pathname, &body, headers, id, run)
+            .await
+            .map_err(ApiError::from);
+        match result {
+            Ok(result) => return Ok(Some(json_response(StatusCode::OK, &result, method))),
+            Err(error) if error.code == "confirmation_required" => {
+                return Ok(Some(json_response(
+                    error.status,
+                    &json!({
+                        "error": { "code": error.code, "message": error.message },
+                        "requiresConfirm": true,
+                    }),
+                    method,
+                )));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+
+    if suffix == "runbook/cancel" && *method == Method::POST {
+        let body = read_json_body(raw_body, 4096)?;
+        let Some(obj) = body.as_object() else {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "请求须指定 runId",
+            ));
+        };
+        let Some(run_id) = obj
+            .get("runId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .map(str::to_owned)
+        else {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "请求缺少有效的 runId",
+            ));
+        };
+        if obj.len() != 1 {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_request",
+                "中止请求仅支持 runId",
+            ));
+        }
+        let response = state
+            .write_once_for_session(
+                caller,
+                method.as_str(),
+                pathname,
+                &body,
+                headers,
+                id,
+                || async move {
+                    let slot = state.pool.open_saved(id).await.map_err(ApiError::from)?;
+                    let _acceptance = state.mode.admit_write(caller, None).await?;
+                    let cancelled = slot.runbook_execs.cancel_run(&run_id);
+                    Ok(json!({ "runId": run_id, "cancelled": cancelled }))
+                },
+            )
+            .await?;
+        return Ok(Some(json_response(StatusCode::OK, &response, method)));
+    }
+
     if suffix == "bitlocker" && (*method == Method::GET || *method == Method::HEAD) {
         let slot = state.pool.open_saved(id).await.map_err(ApiError::from)?;
         let snap = slot.bitlocker.snapshot();

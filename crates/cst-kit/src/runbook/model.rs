@@ -2,7 +2,9 @@ use chrono::{Local, NaiveDate};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// 风险等级："safe" 只读安全、"low" 低风险、"confirm" 修改系统状态需确认（高风险或不可逆操作禁止写入清单）。
+pub const MAX_RUNBOOK_ITEMS: usize = 20;
+
+/// 风险等级："safe" 安全（仅清理可再生缓存、刷新无害状态）、"low" 较安全（可回退配置或软件调整）、"confirm" 需确认（删除文件、修改服务/注册表/网络等不可逆操作；高危破坏系统或只读诊断采集禁止写入清单）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
@@ -63,7 +65,7 @@ pub struct RunbookToolInput {
     /// 清单标题（1–48 字符），plan 模式必填。
     #[schemars(length(min = 1, max = 48))]
     pub title: Option<String>,
-    /// 风险等级："safe" 只读安全、"low" 低风险、"confirm" 修改系统状态需确认（高风险或不可逆操作禁止写入清单），plan 模式必填。
+    /// 风险等级："safe" 安全（仅清理可再生缓存、刷新无害状态）、"low" 较安全（可回退配置或软件调整）、"confirm" 需确认（删除文件、修改服务/注册表/网络等不可逆操作；高危破坏系统或只读诊断采集禁止写入清单），plan 模式必填。
     pub level: Option<Level>,
     /// 命令步骤列表（1–20 项），plan 模式必填。
     #[schemars(length(min = 1, max = 20))]
@@ -121,6 +123,8 @@ pub struct Plan {
     pub level: Level,
     #[serde(default)]
     pub level_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_fingerprint: Option<String>,
     pub commands: Vec<RunbookItem>,
 }
 

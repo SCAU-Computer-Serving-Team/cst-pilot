@@ -9,9 +9,11 @@ pub mod web_search_bar;
 use std::rc::Rc;
 use std::time::Instant;
 
-use cst_client::ClientHandle;
 use cst_client::tool_presenter::{FieldRow, SpecialToolView};
+use cst_client::{ClientHandle, KeyboardFocusStyleDto};
+use gpui::{FocusHandle, KeyDownEvent, Modifiers, ScrollHandle};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::Icon;
 use gpui_kit::{
     App, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -19,12 +21,15 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
+use crate::theme::kbd_focus::KbdDynamicBoundsTracker;
 use crate::theme::{DesktopPalette, apply_scale, cjk_inline_label, height, motion, scale, space};
 use crate::tools::bitlocker_card::{
     BitLockerCardProps, PendingBitLockerPrompt, SecretInput, render_bitlocker_card,
 };
 use crate::tools::runbook_card::{
-    ExportRunbookFn, OpenRunbookFn, RunbookCardProps, render_runbook_card,
+    CancelRunbookRunFn, ExportRunbookFn, OpenRunbookFn, RunRunbookStepFn, RunbookCardCallbacks,
+    RunbookCardProps, RunbookStepUi, ToggleRunbookConfirmFn, ToggleRunbookOutputFn,
+    render_runbook_card,
 };
 use crate::tools::sys_overview::{SysOverviewProps, render_sys_overview_card};
 use crate::tools::web_search_bar::{WebSearchBarProps, render_web_search_bar};
@@ -43,6 +48,7 @@ pub struct SpecialToolDispatchProps<'a> {
     pub view: &'a SpecialToolView,
     pub pending_bitlocker: Option<PendingBitLockerPrompt>,
     pub secret_input: Option<Entity<SecretInput>>,
+    pub runbook_steps: &'a [RunbookStepUi<'a>],
     pub details_expanded: bool,
     pub warning_hovered: bool,
     pub transparency_enabled: bool,
@@ -50,6 +56,9 @@ pub struct SpecialToolDispatchProps<'a> {
     pub running_light_allowed: bool,
     pub started_at: Option<Instant>,
     pub animate_enter: bool,
+    pub export_mode: bool,
+    pub kbd_focus_style: KeyboardFocusStyleDto,
+    pub scroll_handle: Option<&'a ScrollHandle>,
 }
 
 /// Unified dispatcher for the 4 standalone special persistent components
@@ -65,6 +74,10 @@ pub fn render_special_tool_component<V: 'static>(
     on_hover_warning: HoverWarningFn,
     on_open_runbook: OpenRunbookFn,
     on_export_runbook: ExportRunbookFn,
+    on_run_runbook_step: RunRunbookStepFn,
+    on_cancel_runbook_run: CancelRunbookRunFn,
+    on_toggle_runbook_confirm: ToggleRunbookConfirmFn,
+    on_toggle_runbook_output: ToggleRunbookOutputFn,
     on_mark_copied: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
     on_error_notice: impl Fn(String, &mut Context<V>) + Clone + 'static,
     window: &mut Window,
@@ -121,9 +134,9 @@ pub fn render_special_tool_component<V: 'static>(
             fields,
             commands,
             level,
-            version,
-            planned,
             delivery,
+            machine_matched,
+            exec_available,
             errors,
             ..
         } => render_runbook_card(
@@ -136,20 +149,30 @@ pub fn render_special_tool_component<V: 'static>(
                 raw,
                 fields,
                 commands,
+                step_states: props.runbook_steps,
                 level,
-                version: *version,
-                planned: *planned,
+                machine_matched: *machine_matched,
+                exec_available: *exec_available,
                 delivery: delivery.as_ref(),
                 errors,
                 details_expanded: props.details_expanded,
                 running_light_allowed: props.running_light_allowed,
+                export_mode: props.export_mode,
+                kbd_focus_style: props.kbd_focus_style,
+                scroll_handle: props.scroll_handle,
             },
             mono_family,
             palette,
             is_copied_fn,
-            on_toggle_details,
-            on_open_runbook,
-            on_export_runbook,
+            RunbookCardCallbacks {
+                on_toggle_details,
+                on_open_runbook,
+                on_export_runbook,
+                on_run_step: on_run_runbook_step,
+                on_cancel_run: on_cancel_runbook_run,
+                on_toggle_confirm: on_toggle_runbook_confirm,
+                on_toggle_output: on_toggle_runbook_output,
+            },
             on_mark_copied,
             window,
             cx,
@@ -363,6 +386,16 @@ pub(crate) fn aligned_label_col_px<'a>(rows: impl IntoIterator<Item = &'a FieldR
     }
 }
 
+pub(crate) type DetailsToggleCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub(crate) struct DetailsToggleKbd {
+    pub focus: FocusHandle,
+    pub tracker: KbdDynamicBoundsTracker,
+    pub bounds_key: SharedString,
+    pub on_kbd_activate: DetailsToggleCallback,
+    pub on_mouse_click: DetailsToggleCallback,
+}
+
 /// Shared bottom `"详情"` toggle + fixed-label-aligned expanded body (`BMZLr` / `ctR8B`) for special tool cards.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_special_details_section<V: 'static>(
@@ -376,6 +409,49 @@ pub(crate) fn render_special_details_section<V: 'static>(
     raw_block_id: SharedString,
     raw: &str,
     left_footer: Option<gpui_kit::AnyElement>,
+    mono_family: SharedString,
+    palette: &DesktopPalette,
+    is_copied_fn: &dyn Fn(&str) -> bool,
+    on_toggle: ToggleDetailsFn,
+    on_mark_copied: impl Fn(&mut V, SharedString, &mut Window, &mut Context<V>) + Clone + 'static,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Option<gpui_kit::Div> {
+    render_special_details_section_with_kbd(
+        toggle_id,
+        a11y_label,
+        expanded,
+        call_capsule,
+        fields,
+        errors,
+        error_is_danger,
+        raw_block_id,
+        raw,
+        left_footer,
+        None,
+        mono_family,
+        palette,
+        is_copied_fn,
+        on_toggle,
+        on_mark_copied,
+        window,
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_special_details_section_with_kbd<V: 'static>(
+    toggle_id: SharedString,
+    a11y_label: &'static str,
+    expanded: bool,
+    call_capsule: Option<&str>,
+    fields: &[FieldRow],
+    errors: &[String],
+    error_is_danger: bool,
+    raw_block_id: SharedString,
+    raw: &str,
+    left_footer: Option<gpui_kit::AnyElement>,
+    details_kbd: Option<DetailsToggleKbd>,
     mono_family: SharedString,
     palette: &DesktopPalette,
     is_copied_fn: &dyn Fn(&str) -> bool,
@@ -415,30 +491,56 @@ pub(crate) fn render_special_details_section<V: 'static>(
     let collapse_id = SharedString::from(format!("special-details-{toggle_id}"));
     if has_details {
         let chev_id = toggle_id.clone();
-        bar = bar.child(
-            apply_scale(div(), scale::CAPTION)
-                .id(toggle_id.clone())
-                .test_support()
-                .a11y_toggle_button(toggle_id, a11y_label, expanded)
-                .h(height::INLINE)
-                .flex()
-                .items_center()
-                .gap(space::XS)
-                .flex_shrink_0()
-                .text_color(palette.text_secondary)
-                .hover(|s| s.text_color(palette.text_primary))
-                .on_click(move |_, w, cx| (on_toggle)(w, cx))
-                .child(cjk_inline_label("详情"))
-                .child(motion::animated_chevron(
-                    chev_id,
-                    expanded,
-                    false,
-                    px(12.0),
-                    palette.text_secondary,
-                    window,
-                    cx,
-                )),
-        );
+        let on_toggle_click = Rc::clone(&on_toggle);
+        let on_toggle_key = Rc::clone(&on_toggle);
+        let mut details_btn = apply_scale(div(), scale::CAPTION)
+            .id(toggle_id.clone())
+            .test_support()
+            .a11y_toggle_button(toggle_id, a11y_label, expanded)
+            .h(height::INLINE)
+            .flex()
+            .items_center()
+            .gap(space::XS)
+            .flex_shrink_0()
+            .text_color(palette.text_secondary)
+            .hover(|s| s.text_color(palette.text_primary));
+        if let Some(kbd) = details_kbd {
+            let tr = kbd.tracker;
+            let key = kbd.bounds_key;
+            let on_kbd = kbd.on_kbd_activate;
+            let on_mouse = kbd.on_mouse_click;
+            details_btn = details_btn
+                .track_focus(&kbd.focus)
+                .tab_index(0)
+                .on_prepaint(move |bounds, _, _| tr.set(key.clone(), bounds))
+                .on_click(move |_, w, cx| {
+                    (on_mouse)(w, cx);
+                    (on_toggle_click)(w, cx);
+                })
+                .on_key_down(move |ev: &KeyDownEvent, w, cx| {
+                    if ev.keystroke.modifiers == Modifiers::default()
+                        && !ev.is_held
+                        && matches!(ev.keystroke.key.as_str(), "enter" | "space")
+                    {
+                        cx.stop_propagation();
+                        (on_kbd)(w, cx);
+                        (on_toggle_key)(w, cx);
+                    }
+                });
+        } else {
+            details_btn = details_btn.on_click(move |_, w, cx| (on_toggle_click)(w, cx));
+        }
+        bar = bar.child(details_btn.child(cjk_inline_label("详情")).child(
+            motion::animated_chevron(
+                chev_id,
+                expanded,
+                false,
+                px(12.0),
+                palette.text_secondary,
+                window,
+                cx,
+            ),
+        ));
     }
 
     wrapper = wrapper.child(bar);

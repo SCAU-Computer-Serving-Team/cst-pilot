@@ -74,6 +74,16 @@ impl RunbookStore {
 
     pub async fn plan(&self, input: PlanInput, cancel: CancellationToken) -> Result<Value, String> {
         let (title, commands) = validate(&input.title, &input.items)?;
+        for (idx, item) in commands.iter().enumerate() {
+            super::guard::validate_plan_item(item, input.level, Some(self.layout.root())).map_err(
+                |reason| {
+                    format!(
+                        "第 {} 条命令未通过安全审查：{reason}。请修订命令后重新生成方案。",
+                        idx + 1
+                    )
+                },
+            )?;
+        }
         if input.runbook_id.is_some() != input.base_version.is_some() {
             return Err("修订方案须同时提供 runbookId 与 baseVersion。".into());
         }
@@ -141,6 +151,7 @@ impl RunbookStore {
                 title,
                 level: input.level,
                 level_label: input.level.label().into(),
+                machine_fingerprint: Some(super::exec::current_machine_fingerprint()),
                 commands,
             };
             let relative = plans_rel.join(&plan.runbook_id);
@@ -164,7 +175,7 @@ impl RunbookStore {
             let mut value = plan_value(&plan)?;
             value["action"] = json!("planned");
             value["notice"] = json!(
-                "命令方案已保存，尚未导出文本。队员可在卡片一键导出并用记事本打开 TXT，或通过 runbook(action=\"export\") 导出；命令需手动执行。"
+                "命令方案已保存，尚未导出文本。队员可在卡片内核对并点击运行 PowerShell 步骤、一键导出并用记事本打开 TXT，或通过 runbook(action=\"export\") 导出。"
             );
             Ok(json!({"runbook":value}))
         })
@@ -187,6 +198,31 @@ impl RunbookStore {
         cancel: CancellationToken,
     ) -> Result<Value, String> {
         self.export_plan(runbook_id, version, false, cancel).await
+    }
+
+    /// Loads an authoritative saved plan version from `data/plans/<runbookId>/v<version>.json`.
+    /// Saved versions are immutable, so reads skip the global write mutex and exclusive directory lock.
+    pub async fn load_plan_version(
+        &self,
+        runbook_id: String,
+        version: u64,
+        cancel: CancellationToken,
+    ) -> Result<Plan, String> {
+        valid_id(&runbook_id)?;
+        if version == 0 || version > MAX_VERSION {
+            return Err("version 必须是正整数。".into());
+        }
+        let activity = self.root_state.gate.enter()?;
+        let layout = self.layout.clone();
+        tokio::task::spawn_blocking(move || {
+            let _activity = activity;
+            cancelled(&cancel)?;
+            let (plan_storage, data_rel) = crate::kit::open_data_storage(&layout, false)?;
+            let plans_rel = data_rel.join("plans");
+            load_version(&plan_storage, &plans_rel, &runbook_id, version)
+        })
+        .await
+        .map_err(|_| "命令读取工作线程异常退出。".to_string())?
     }
 
     /// Resolves the already-exported `.txt` path for `(runbook_id, version)` without modifying or
@@ -727,6 +763,65 @@ mod tests {
         assert!(schema_json.contains("\\\"low\\\""));
         assert!(!schema_json.contains("\\\"high\\\""));
         assert!(!schema_json.contains("记事本"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn plan_rejects_blocked_commands_and_stamps_machine_fingerprint() {
+        let root = std::env::temp_dir().join(format!("cst-runbook-guard-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = RunbookStore::new(&root).unwrap();
+        let cancel = CancellationToken::new();
+
+        let blocked = store
+            .plan(
+                PlanInput {
+                    title: "危险方案".into(),
+                    level: Level::Confirm,
+                    items: vec![RunbookItem {
+                        shell: Shell::Powershell,
+                        admin: true,
+                        summary: "尝试删除核心目录".into(),
+                        command: r#"Remove-Item -Path "C:\Windows\WinSxS\*" -Recurse -Force"#
+                            .into(),
+                    }],
+                    runbook_id: None,
+                    base_version: None,
+                    date: Some("2026-12-08".into()),
+                    export_txt: false,
+                },
+                cancel.clone(),
+            )
+            .await
+            .unwrap_err();
+        assert!(blocked.contains("未通过安全审查"));
+
+        let ok = store
+            .plan(
+                PlanInput {
+                    title: "安全方案".into(),
+                    level: Level::Safe,
+                    items: vec![RunbookItem {
+                        shell: Shell::Powershell,
+                        admin: false,
+                        summary: "检查状态".into(),
+                        command: "Write-Output ok".into(),
+                    }],
+                    runbook_id: None,
+                    base_version: None,
+                    date: Some("2026-12-08".into()),
+                    export_txt: false,
+                },
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        let id = ok["runbook"]["runbookId"].as_str().unwrap().to_owned();
+        let loaded = store.load_plan_version(id, 1, cancel).await.unwrap();
+        assert!(crate::runbook::exec::plan_matches_current_machine(
+            loaded.machine_fingerprint.as_deref()
+        ));
 
         let _ = std::fs::remove_dir_all(&root);
     }

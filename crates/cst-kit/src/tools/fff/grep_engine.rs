@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -12,7 +12,9 @@ use memchr::memmem::Finder;
 use regex::bytes::RegexBuilder as BytesRegexBuilder;
 use tokio_util::sync::CancellationToken;
 
-use super::super::path_guard::{PathGuardSession, SearchGuardError, VerifiedSearchEntry};
+use super::super::path_guard::{
+    PathGuardSession, SearchGuardError, VerifiedReadPath, VerifiedSearchEntry,
+};
 use super::{
     FfgrepMatch, MAX_LINE_BYTES, MAX_TOTAL_READ_BYTES, TruncatedReason, dir_is_excluded,
     normalize_path, path_within_modified_window, worker_threads,
@@ -915,7 +917,6 @@ pub(crate) struct GrepRunOutcome {
 struct GrepShared {
     session: PathGuardSession,
     verified_root: VerifiedSearchEntry,
-    root_path: PathBuf,
     include: Option<GlobSet>,
     excludes: GlobSet,
     matcher: Arc<ContentMatcher>,
@@ -979,11 +980,9 @@ pub(crate) fn run_grep(
         );
     }
 
-    let root = &verified_root.canonical_path;
     let shared = Arc::new(GrepShared {
         session: session.clone(),
         verified_root: verified_root.clone(),
-        root_path: root.clone(),
         include,
         excludes,
         matcher,
@@ -1007,7 +1006,7 @@ pub(crate) fn run_grep(
         matched_collected: AtomicUsize::new(0),
     });
 
-    let walker = build_grep_walker(session, root, &shared.excludes);
+    let walker = build_grep_walker(session, verified_root.path(), &shared.excludes);
     walker.build_parallel().run(|| {
         let worker_shared = Arc::clone(&shared);
         Box::new(move |entry| visit_grep_entry(&worker_shared, entry))
@@ -1087,7 +1086,7 @@ fn run_grep_single_file(
         return Err("文件检索已取消。".into());
     }
     let (file, verified) = session
-        .open_grep_file(&verified_root.canonical_path, verified_root)
+        .open_grep_file(verified_root.path().as_ref(), verified_root)
         .map_err(|err| match err {
             SearchGuardError::PolicyDenied => "权限拒绝：禁止读取受保护文件或链接目标。".to_owned(),
             SearchGuardError::IoOrAccess => "目标文件无法打开。".to_owned(),
@@ -1133,7 +1132,7 @@ fn run_grep_single_file(
         });
     }
     let remaining = AtomicUsize::new(MAX_TOTAL_READ_BYTES);
-    let path_display = normalize_path(&verified.canonical_path);
+    let path_display = normalize_path(verified.path().as_ref());
     let outcome = scan_reader_streaming(
         file,
         &path_display,
@@ -1217,7 +1216,12 @@ fn pick_grep_reason(
     }
 }
 
-fn build_grep_walker(session: &PathGuardSession, root: &Path, excludes: &GlobSet) -> WalkBuilder {
+fn build_grep_walker(
+    session: &PathGuardSession,
+    verified_root: &VerifiedReadPath,
+    excludes: &GlobSet,
+) -> WalkBuilder {
+    let root = verified_root.as_ref();
     let filter_session = session.clone();
     let filter_root = root.to_path_buf();
     let filter_excludes = excludes.clone();
@@ -1285,7 +1289,7 @@ fn visit_grep_entry(
 
     let path = entry.path();
     let rel_key = path
-        .strip_prefix(&shared.root_path)
+        .strip_prefix(shared.verified_root.path().as_ref())
         .ok()
         .map(normalize_path)
         .unwrap_or_else(|| normalize_path(path));
@@ -1343,7 +1347,7 @@ fn visit_grep_entry(
         return WalkState::Quit;
     }
 
-    let display_path = normalize_path(&verified.canonical_path);
+    let display_path = normalize_path(verified.path().as_ref());
     let outcome = match scan_reader_streaming(
         file,
         &display_path,

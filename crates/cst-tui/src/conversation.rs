@@ -343,6 +343,11 @@ pub(crate) fn build_with_cache(
         let mut pending_process: Vec<ProcessEntry> = Vec::new();
         let mut user_turn_idx = 0usize;
         let mut turn_group_idx = 0usize;
+        let mut rendered_active_retry_error = false;
+        let now_ms_val = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
         let tool_owners: BTreeMap<_, _> =
             snap.entries.iter().flat_map(assistant_tool_calls).collect();
 
@@ -614,18 +619,29 @@ pub(crate) fn build_with_cache(
                         .and_then(Value::as_str)
                         .filter(|s| !s.trim().is_empty())
                     {
+                        let is_tail_retry =
+                            msg_idx + 1 == all_msgs.len() && snap.auto_retry.is_some();
                         flush_process(
                             &mut pending_process,
                             user_turn_idx,
                             &mut turn_group_idx,
-                            false,
+                            is_tail_retry && snap.running,
                             &mut cache,
                             &mut lines,
                         );
                         let bid = format!("asst-err-{block_message_id}");
                         let provider = msg.get("provider").and_then(Value::as_str);
-                        let error =
-                            cst_client::conversation::format_assistant_error(provider, err_msg);
+                        let error = if is_tail_retry {
+                            rendered_active_retry_error = true;
+                            cst_client::conversation::format_assistant_error_with_retry(
+                                provider,
+                                err_msg,
+                                snap.auto_retry.as_ref(),
+                                now_ms_val,
+                            )
+                        } else {
+                            cst_client::conversation::format_assistant_error(provider, err_msg)
+                        };
                         let st = Style::default().fg(palette.status_danger.to_ratatui());
                         let mut err_idx = 0usize;
                         for (line, mut copy) in wrap_mapped(
@@ -744,6 +760,27 @@ pub(crate) fn build_with_cache(
             &mut cache,
             &mut lines,
         );
+
+        if !rendered_active_retry_error && let Some(ref retry) = snap.auto_retry {
+            let error = cst_client::conversation::format_assistant_error_with_retry(
+                None,
+                &retry.error_message,
+                Some(retry),
+                now_ms_val,
+            );
+            let st = Style::default().fg(palette.text_secondary.to_ratatui());
+            let bid = format!("asst-retry-{}", retry.attempt);
+            for (err_idx, (line, mut copy)) in
+                wrap_mapped(&[Span::styled(error.headline.clone(), st)], inner_w, "", "")
+                    .into_iter()
+                    .enumerate()
+            {
+                let mut cl = ConvLine::plain(bid.clone(), err_idx, prepend_indent(line, inset));
+                copy.start_col += inset;
+                cl.copy_slice = Some(copy);
+                lines.push(cl);
+            }
+        }
 
         if snap.compacting {
             render_active_compacting_fold(
@@ -900,7 +937,7 @@ fn render_process_group(
     let mut active_elapsed = None;
     let summary_label = if is_active {
         let spin_prefix = format!("{spinner_ch} ");
-        let count_label = if total_tools > 0 && done_tools > 0 && done_tools < total_tools {
+        let mut count_label = if total_tools > 0 && done_tools > 0 && done_tools < total_tools {
             format!("已完成 {done_tools} / {total_tools} 次工具调用")
         } else if total_tools > 0 && done_tools == total_tools {
             format!("已完成 {done_tools} 次工具调用 · 分析中")
@@ -909,6 +946,9 @@ fn render_process_group(
         } else {
             "思考过程".to_owned()
         };
+        if is_first_in_turn && let Some(retry) = input.session.and_then(|s| s.auto_retry.as_ref()) {
+            count_label = format!("{count_label} · {}", retry.progress_badge());
+        }
         let elapsed_part = if is_first_in_turn {
             active_elapsed = active_turn_started_ms.map(|start| (start, count_label.clone()));
             active_turn_started_ms

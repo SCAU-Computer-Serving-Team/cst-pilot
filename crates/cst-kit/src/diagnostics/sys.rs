@@ -17,16 +17,19 @@ pub enum SysScope {
     Io,
     Gpu,
     Sensor,
+    Ports,
 }
 #[derive(Default, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SysInput {
-    /// 查询范围："overview" 整机概览（默认）、"proc" CPU/内存进程排行、"io" 磁盘 I/O 进程与物理盘队列、"gpu" 显卡与显存、"sensor" 温度/风扇/功耗传感器。
+    /// 查询范围："overview" 整机概览（默认）、"proc" CPU/内存进程排行、"io" 磁盘 I/O 进程与物理盘队列、"gpu" 显卡与显存、"sensor" 温度/风扇/功耗传感器、"ports" 本机 TCP 监听与 UDP 绑定端口。
     #[serde(default)]
     pub scope: SysScope,
-    /// 返回进程或设备排行条数上限（1–50）。
+    /// 返回进程、设备或监听端口排行条数上限（1–50；ports 默认 50，其余默认 10）。
     #[schemars(range(min = 1, max = 50))]
     pub top: Option<usize>,
+    /// 仅 scope="ports" 时有效：按目标端口号列表过滤（最多 64 个），省略时返回去重后的监听端口排行。
+    pub ports: Option<Vec<u16>>,
 }
 
 pub fn run(
@@ -53,6 +56,14 @@ pub fn run_with(
     {
         return Err("top 必须是 1–50 之间的整数。".into());
     }
+    if let Some(port_filter) = &input.ports {
+        if !matches!(input.scope, SysScope::Ports) {
+            return Err("ports 过滤列表仅支持 scope: ports。".into());
+        }
+        if port_filter.len() > 64 {
+            return Err("ports 过滤列表最多支持 64 个端口号。".into());
+        }
+    }
     let top = input.top.unwrap_or(10);
     control.check()?;
     match input.scope {
@@ -60,6 +71,14 @@ pub fn run_with(
         SysScope::Gpu => Ok(json!({"gpu":super::sys_load::gpu(source,hardware,top,control)?})),
         SysScope::Sensor => Ok(json!({"sensor":super::sys_load::sensor(hardware,control)?})),
         SysScope::Overview => Ok(json!({"overview": overview(source,control)?})),
+        SysScope::Ports => Ok(json!({
+            "ports": ports(
+                source,
+                input.top.unwrap_or(50),
+                input.ports.as_deref(),
+                control
+            )?
+        })),
         SysScope::Proc => {
             let first = source.processes(control).map_err(|e| e.to_string())?;
             let started = Instant::now();
@@ -368,12 +387,139 @@ fn overview(source: &dyn DiagnosticSource, control: &Control) -> Result<Value, S
     Ok(result)
 }
 
+fn ports(
+    source: &dyn DiagnosticSource,
+    top: usize,
+    port_filter: Option<&[u16]>,
+    control: &Control,
+) -> Result<Value, String> {
+    let mut errors = Vec::new();
+    let listeners_raw = match source.native_listening_ports(control) {
+        Ok(Some(snapshot)) => {
+            errors.extend(snapshot.errors);
+            snapshot.rows
+        }
+        Ok(None) => {
+            errors.push(super::win_native::NativeError {
+                source: "IpHelper".into(),
+                code: None,
+                message: "当前诊断源未提供原生端口枚举能力。".into(),
+            });
+            Vec::new()
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+
+    // Collapse multiple bound local addresses (e.g. `0.0.0.0` + `::`) for the same
+    // `(proto, localPort, pid)` so `top=50` fits far more distinct services, then sort TCP before UDP.
+    let mut by_endpoint = HashMap::<_, std::collections::BTreeSet<_>>::new();
+    for row in listeners_raw {
+        if let Some(filter) = port_filter
+            && !filter.is_empty()
+            && !filter.contains(&row.local_port)
+        {
+            continue;
+        }
+        by_endpoint
+            .entry((row.proto, row.local_port, row.pid))
+            .or_default()
+            .insert(row.local_addr);
+    }
+    let mut grouped: Vec<_> = by_endpoint
+        .into_iter()
+        .map(|((proto, port, pid), addrs)| (proto, port, pid, addrs))
+        .collect();
+    grouped.sort_by(|a, b| {
+        let rank = |p: &str| if p == "TCP" { 0u8 } else { 1u8 };
+        rank(&a.0)
+            .cmp(&rank(&b.0))
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+
+    let total = grouped.len();
+    let truncated = total > top;
+    grouped.truncate(top);
+    control.check()?;
+    let procs = if grouped.iter().any(|row| row.2 != 0) {
+        match source.processes(control) {
+            Ok(list) => list,
+            Err(e) => {
+                errors.push(e);
+                Vec::new()
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    let mut proc_by_pid: HashMap<u32, (String, u64, Option<String>)> = HashMap::new();
+    for p in &procs {
+        proc_by_pid
+            .entry(p.pid)
+            .or_insert_with(|| (p.name.clone(), p.created, p.path.clone()));
+    }
+
+    let mut missing_paths: Vec<(u32, u64, Option<String>)> = Vec::new();
+    for (_, _, pid, _) in &grouped {
+        if *pid == 0 {
+            continue;
+        }
+        if let Some((_, created, path)) = proc_by_pid.get(pid)
+            && path.is_none()
+            && !missing_paths.iter().any(|(p, _, _)| p == pid)
+        {
+            missing_paths.push((*pid, *created, None));
+        }
+    }
+    if !missing_paths.is_empty() {
+        source.fill_process_paths(&mut missing_paths);
+        for (pid, _, path) in missing_paths {
+            if let Some(p) = path
+                && let Some(entry) = proc_by_pid.get_mut(&pid)
+            {
+                entry.2 = Some(p);
+            }
+        }
+    }
+
+    control.check()?;
+    let listeners: Vec<Value> = grouped
+        .into_iter()
+        .map(|(proto, local_port, pid, addrs)| {
+            let (process, path) = if pid == 0 {
+                (None, None)
+            } else if let Some((name, _, p)) = proc_by_pid.get(&pid) {
+                (Some(name.clone()), p.clone())
+            } else {
+                (None, None)
+            };
+            json!({
+                "proto": proto,
+                "localAddr": addrs.into_iter().collect::<Vec<_>>().join(", "),
+                "localPort": local_port,
+                "pid": pid,
+                "process": process,
+                "path": path,
+            })
+        })
+        .collect();
+
+    let mut result = json!({
+        "total": total,
+        "truncated": truncated,
+        "listeners": listeners,
+        "notice": "只读枚举本机 TCP 监听与 UDP 绑定端点（按协议 TCP 优先与端口号升序，同进程同端口多地址已合并）。未取得进程归属时 process 为 null；普通权限下部分系统进程路径为 null。"
+    });
+    add_errors(&mut result, errors);
+    Ok(result)
+}
+
 pub fn definition(source: std::sync::Arc<dyn DiagnosticSource>) -> pi_session::ToolDefinition {
     let hardware = std::sync::Arc::new(super::hardware::NativeHardware::new());
     let mut tool = pi_session::ToolDefinition::from_typed(
         "sys",
         "sys",
-        "只读系统检查：overview 整机概况、proc 进程 CPU/内存排行、io 物理盘与进程 I/O、gpu GPU 引擎与显存、sensor ACPI 热区与处理器频率。",
+        "只读系统检查：overview 整机概况、proc 进程 CPU/内存排行、io 物理盘与进程 I/O、gpu GPU 引擎与显存、sensor ACPI 热区与处理器频率、ports 本机 TCP 监听与 UDP 绑定端口。",
         move |_, input: SysInput, cancel, _, _| {
             let source = source.clone();
             let hardware = hardware.clone();
@@ -393,7 +539,7 @@ pub fn definition(source: std::sync::Arc<dyn DiagnosticSource>) -> pi_session::T
         },
     );
     tool.prompt_snippet = Some(
-        "只读查询整机负载、进程、磁盘 I/O、GPU 及 ACPI 热区与处理器频率。遵循 notice 的采样口径，缺失或降级项不表示正常。"
+        "只读查询整机负载、进程、磁盘 I/O、GPU、ACPI 热区与处理器频率及端口监听。遵循 notice 的采样口径，缺失或降级项不表示正常。"
             .into(),
     );
     tool.output_schema = Some(output_schema());
@@ -452,6 +598,28 @@ pub fn output_schema() -> Value {
                 "properties": {
                     "thermalZones": { "type": "array", "items": { "type": "object" } },
                     "frequency": { "type": "object" },
+                    "notice": { "type": "string" }
+                }
+            },
+            "ports": {
+                "type": "object",
+                "properties": {
+                    "total": { "type": "integer" },
+                    "truncated": { "type": "boolean" },
+                    "listeners": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "proto": { "type": "string" },
+                                "localAddr": { "type": "string" },
+                                "localPort": { "type": "integer" },
+                                "pid": { "type": "integer" },
+                                "process": { "type": ["string", "null"] },
+                                "path": { "type": ["string", "null"] }
+                            }
+                        }
+                    },
                     "notice": { "type": "string" }
                 }
             }

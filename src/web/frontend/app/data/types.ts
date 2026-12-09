@@ -36,6 +36,32 @@ export type Message = {
 
 export type ConversationEntry = { id: string; parentId?: string | null; message: Message };
 
+export type RunbookExecutionStatus = "running" | "succeeded" | "failed" | "timed_out" | "cancelled" | "blocked";
+
+export type RunbookExecution = {
+	runId: string;
+	runbookId: string;
+	version: number;
+	stepIndex: number;
+	entryId?: string | null;
+	toolCallId?: string | null;
+	shell: string;
+	command: string;
+	status: RunbookExecutionStatus;
+	exitCode?: number | null;
+	durationMs: number;
+	startedAt: string;
+	finishedAt: string;
+	output: string;
+	truncated: boolean;
+	truncatedBytes?: number | null;
+	truncatedLines?: number | null;
+	rawOverflowBytes?: number | null;
+	fullOutputPath?: string | null;
+	errorSummary?: string | null;
+	statusNote?: string | null;
+};
+
 export type ExportOptions = {
 	format: "png" | "html";
 	theme: "light" | "dark";
@@ -49,6 +75,7 @@ export type ExportSnapshot = {
 	capturedAt: string;
 	options: ExportOptions & { date: string };
 	entries: ConversationEntry[];
+	runbookExecutions?: RunbookExecution[];
 };
 
 export type ExportDocumentSource = { body: string; styles: { css: string; base: string }[] };

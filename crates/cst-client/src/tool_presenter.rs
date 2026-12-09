@@ -346,6 +346,17 @@ pub struct RunbookDeliveryView {
     pub count: Option<i64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RunbookStepPolicyView {
+    #[serde(default)]
+    pub executable: bool,
+    #[serde(default)]
+    pub requires_confirm: bool,
+    #[serde(default)]
+    pub blocked_reason: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpecialVolumeView {
@@ -406,6 +417,14 @@ pub enum SpecialToolView {
         version: Option<i64>,
         planned: bool,
         delivery: Option<RunbookDeliveryView>,
+        #[serde(default)]
+        runbook_id: Option<String>,
+        #[serde(default)]
+        machine_matched: bool,
+        #[serde(default)]
+        exec_available: bool,
+        #[serde(default)]
+        step_policies: Vec<RunbookStepPolicyView>,
     },
     WebSearch {
         status: SpecialStatus,
@@ -2379,6 +2398,31 @@ pub fn map_special_tool(
                 }
                 .to_owned();
 
+            let runbook_id = source
+                .and_then(|s| s.get("runbookId"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let machine_matched = source
+                .and_then(|s| s.get("machineMatched"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let exec_available = source
+                .and_then(|s| s.get("execAvailable"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let step_policies: Vec<RunbookStepPolicyView> = source
+                .and_then(|s| s.get("stepPolicies"))
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .map(|v| {
+                            serde_json::from_value::<RunbookStepPolicyView>(v.clone())
+                                .unwrap_or_default()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
             Some(SpecialToolView::Runbook {
                 status,
                 title,
@@ -2394,6 +2438,10 @@ pub fn map_special_tool(
                     .and_then(Value::as_i64),
                 planned,
                 delivery,
+                runbook_id,
+                machine_matched,
+                exec_available,
+                step_policies,
             })
         }
         SpecialToolKind::WebSearch => {
@@ -3043,6 +3091,44 @@ mod tests {
     }
 
     #[test]
+    fn special_cache_isolates_reused_runbook_call_ids_by_session_and_entry() {
+        let call = ToolCallInput {
+            name: "runbook".into(),
+            id: "reused".into(),
+            arguments: Default::default(),
+            execution: None,
+        };
+        let mut cache = ToolPresenterCache::default();
+        for (scope, plan_id) in [
+            (("s1", "a1"), "plan-a"),
+            (("s1", "a2"), "plan-b"),
+            (("s2", "a1"), "plan-c"),
+        ] {
+            assert!(
+                cache
+                    .get_cached_special(scope, &call.id, 1, false)
+                    .is_none()
+            );
+            let result = ToolResultInput {
+                details: Some(
+                    json!({"runbook": {"action": "planned", "runbookId": plan_id, "version": 1}}),
+                ),
+                ..Default::default()
+            };
+            let view = cache
+                .get_or_map_special(scope, &call, Some(&result), 1, false)
+                .unwrap();
+            assert!(
+                matches!(view.as_ref(), SpecialToolView::Runbook {runbook_id, ..} if runbook_id.as_deref() == Some(plan_id))
+            );
+            assert!(Arc::ptr_eq(
+                &view,
+                &cache.get_cached_special(scope, &call.id, 1, false).unwrap()
+            ));
+        }
+    }
+
+    #[test]
     fn missing_runbook_file_is_not_a_successful_delivery() {
         let call = ToolCallInput {
             name: "runbook_deliver".to_owned(),
@@ -3262,11 +3348,13 @@ mod tests {
     }
 }
 
+type SpecialCacheKey = (String, String, String, u64, bool);
+
 /// Revision-keyed presenter cache shared by GUI and TUI views.
 #[derive(Default)]
 pub struct ToolPresenterCache {
     normal: BTreeMap<(String, u64), Arc<ToolCardView>>,
-    special: BTreeMap<(String, u64, bool), Arc<SpecialToolView>>,
+    special: BTreeMap<SpecialCacheKey, Arc<SpecialToolView>>,
 }
 
 impl ToolPresenterCache {
@@ -3282,13 +3370,28 @@ impl ToolPresenterCache {
 
     pub fn get_cached_special(
         &self,
+        session_and_entry: (&str, &str),
         call_id: &str,
         result_revision: u64,
         live: bool,
     ) -> Option<Arc<SpecialToolView>> {
-        self.special
-            .get(&(call_id.to_owned(), result_revision, live))
-            .map(Arc::clone)
+        let key = Self::special_key(session_and_entry, call_id, result_revision, live);
+        self.special.get(&key).map(Arc::clone)
+    }
+
+    fn special_key(
+        (session_id, entry_id): (&str, &str),
+        call_id: &str,
+        result_revision: u64,
+        live: bool,
+    ) -> SpecialCacheKey {
+        (
+            session_id.to_owned(),
+            entry_id.to_owned(),
+            call_id.to_owned(),
+            result_revision,
+            live,
+        )
     }
 
     pub fn get_or_map_normal(
@@ -3311,12 +3414,13 @@ impl ToolPresenterCache {
 
     pub fn get_or_map_special(
         &mut self,
+        session_and_entry: (&str, &str),
         call: &ToolCallInput,
         result: Option<&ToolResultInput>,
         result_revision: u64,
         live: bool,
     ) -> Option<Arc<SpecialToolView>> {
-        let key = (call.id.clone(), result_revision, live);
+        let key = Self::special_key(session_and_entry, &call.id, result_revision, live);
         if let Some(cached) = self.special.get(&key) {
             return Some(Arc::clone(cached));
         }

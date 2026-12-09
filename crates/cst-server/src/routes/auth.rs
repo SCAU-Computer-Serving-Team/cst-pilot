@@ -199,6 +199,7 @@ pub async fn handle_auth_route(
                     key,
                     account_id,
                     gateway_id,
+                    preferred_models: Vec::new(),
                 },
                 conn_cancel,
             )

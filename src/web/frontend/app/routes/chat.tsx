@@ -61,7 +61,13 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 	const [params] = useSearchParams();
 	const example =
 		params.get("preview") === "1" ? sampleSessions.find((session) => session.id === sessionId) : undefined;
-	const { detail: loadedDetail, streaming, error, refresh } = useSessionDetail(example ? undefined : sessionId);
+	const {
+		detail: loadedDetail,
+		streaming,
+		error,
+		refresh,
+		recordRunbookExecution,
+	} = useSessionDetail(example ? undefined : sessionId);
 	const { outbox, records } = useMessageOutbox();
 	const outgoing = useMemo(() => (example ? [] : outgoingFor(records, sessionId)), [records, sessionId, example]);
 	const pendingDetail = useMemo<SessionDetail | undefined>(
@@ -509,8 +515,11 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 							entries={entries}
 							outgoing={outgoing}
 							requests={detail.bitlocker?.requests ?? EMPTY_REQUESTS}
+							runbookExecutions={detail.runbookExecutions}
+							onRunbookExecution={example ? undefined : recordRunbookExecution}
 							streaming={streaming}
 							running={runningNow}
+							autoRetry={detail.autoRetry ?? null}
 							actionBusy={sessionMutationBusy}
 							summarizing={summarizing}
 							locate={locateRequest}

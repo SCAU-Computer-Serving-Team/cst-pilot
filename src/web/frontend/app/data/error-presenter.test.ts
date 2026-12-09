@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { presentError } from "./error-presenter.ts";
+import { formatAutoRetryBadge, presentError } from "./error-presenter.ts";
 
 test("认证错误提供重新登录且保留技术详情", () => {
 	const e = presentError('401 {"error":{"type":"authentication_error","message":"invalid api key"}}');
@@ -14,6 +14,9 @@ test("认证错误提供重新登录且保留技术详情", () => {
 test("写失败、限流与网络错误分类，未知错误不伪造原因", () => {
 	assert.equal(presentError("工具包目录无法写入，输入未被接受").kind, "storage");
 	assert.equal(presentError("429 rate limit").kind, "rate");
+	assert.equal(presentError("ResourceExhausted trace=abc403xyz").kind, "rate");
+	assert.equal(presentError("upstream error trace=abc429xyz").kind, "general");
+	assert.equal(presentError("403 Forbidden").kind, "auth");
 	assert.equal(presentError("Failed to fetch").kind, "connection");
 	const e = presentError("provider internal exception");
 	assert.equal(e.kind, "general");
@@ -106,4 +109,36 @@ test("图片预算与导出尺寸超限映射为直白中文引导", () => {
 	const large = presentError("export_too_large: payload exceeds 32 MiB");
 	assert.equal(large.title, "导出体积超出上限");
 	assert.match(large.description, /缩短当前分支/);
+});
+
+test("自动重试期间展示倒计时与当前次数，结束后恢复终态文案", () => {
+	const retry = {
+		attempt: 2,
+		maxAttempts: 3,
+		delayMs: 4000,
+		errorMessage: "HTTP 429: Resource exhausted",
+		provider: "google-vertex",
+		scheduledAt: 10_000,
+		inFlight: false,
+	};
+	assert.equal(formatAutoRetryBadge(retry), "自动重试 2/3");
+	const waiting = presentError("HTTP 429: Resource exhausted", {
+		model: true,
+		autoRetry: retry,
+		nowMs: 11_200,
+	});
+	assert.equal(waiting.kind, "rate");
+	assert.equal(waiting.title, "请求过于频繁");
+	assert.equal(waiting.description, "将在 3s 后自动重试（第 2/3 次）。");
+
+	const inFlight = presentError("Resource exhausted", {
+		model: true,
+		autoRetry: { ...retry, inFlight: true },
+		nowMs: 15_000,
+	});
+	assert.equal(inFlight.kind, "rate");
+	assert.equal(inFlight.description, "正在自动重试（第 2/3 次）。");
+
+	const settled = presentError("HTTP 429: Resource exhausted", { model: true });
+	assert.equal(settled.description, "请稍后重试或切换其他模型。");
 });

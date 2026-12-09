@@ -7,7 +7,7 @@ export type WorkerIncomingMessage =
 	| { type: "resume" };
 
 export type WorkerOutgoingMessage =
-	| { type: "mode"; mode: "multiplex" | "legacy" | "app_active" }
+	| { type: "mode"; mode: "multiplex" | "app_active" }
 	| { type: "global"; name: "open" | "state" | "reset" | "error"; data?: string }
 	| {
 			type: "session";
@@ -380,7 +380,7 @@ export class EventStreamCoordinator {
 	readonly maxBackoffMs: number;
 	readonly createId: () => string;
 
-	private mode: "unprobed" | "probing" | "multiplex" | "legacy" | "app_active" = "unprobed";
+	private mode: "unprobed" | "probing" | "multiplex" | "app_active" = "unprobed";
 	private probeAttempt = 0;
 	private probeTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly ports = new Map<PortLike, PortSubscription>();
@@ -421,7 +421,7 @@ export class EventStreamCoordinator {
 			return;
 		}
 
-		if (this.mode === "legacy" || this.mode === "app_active") {
+		if (this.mode === "app_active") {
 			port.postMessage({ type: "mode", mode: this.mode });
 			return;
 		}
@@ -521,23 +521,17 @@ export class EventStreamCoordinator {
 				return;
 			}
 
-			if (response.ok || response.status === 404) {
+			if (response.ok && data?.multiplexStream === true) {
 				this.probeAttempt = 0;
-				if (response.ok && data?.multiplexStream === true) {
-					this.mode = "multiplex";
-					this.broadcastMode("multiplex");
-					if (this.hasAnySubscriptions()) {
-						this.reconcileShards();
-					}
-				} else {
-					this.mode = "legacy";
-					this.stopAllShards();
-					this.broadcastMode("legacy");
+				this.mode = "multiplex";
+				this.broadcastMode("multiplex");
+				if (this.hasAnySubscriptions()) {
+					this.reconcileShards();
 				}
 				return;
 			}
 		} catch {
-			/* 网络错误按退避重试能力协商，不切换为单流模式。 */
+			/* 网络错误按退避重试状态探测。 */
 		}
 
 		if (this.mode !== "probing") return;
@@ -648,7 +642,7 @@ export class EventStreamCoordinator {
 		this.shards.length = 0;
 	}
 
-	private broadcastMode(mode: "multiplex" | "legacy" | "app_active"): void {
+	private broadcastMode(mode: "multiplex" | "app_active"): void {
 		for (const port of this.ports.keys()) {
 			port.postMessage({ type: "mode", mode });
 		}

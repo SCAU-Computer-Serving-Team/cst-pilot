@@ -12,17 +12,15 @@ export type GlobalEventHandler = (name: GlobalEventName, event: MessageEvent | u
 export type SessionStreamEventName = "open" | "heartbeat" | "session" | "queue" | "reset" | "error" | "not_found";
 export type SessionStreamHandler = (name: SessionStreamEventName, data?: string) => void;
 
-type ChannelModeListener = (mode: "multiplex" | "legacy" | "app_active") => void;
+type ChannelModeListener = (mode: "multiplex" | "app_active") => void;
 
 class PageEventStreamClient {
-	private mode: "pending" | "multiplex" | "legacy" | "app_active" = "pending";
+	private mode: "pending" | "multiplex" | "app_active" = "pending";
 	private readonly globalListeners = new Set<GlobalEventHandler>();
 	private readonly sessionListeners = new Map<string, Set<SessionStreamHandler>>();
 	private readonly modeListeners = new Set<ChannelModeListener>();
 
 	private transportSend: ((msg: WorkerIncomingMessage) => void) | null = null;
-	private legacyGlobalSource: EventSource | null = null;
-	private readonly legacySessionSources = new Map<string, EventSource>();
 	private lifecycleBound = false;
 
 	private ensureTransport(): void {
@@ -72,14 +70,10 @@ class PageEventStreamClient {
 		this.lifecycleBound = true;
 		window.addEventListener("pagehide", () => {
 			this.transportSend?.({ type: "disconnect" });
-			this.closeLegacySources();
 		});
 		window.addEventListener("pageshow", () => {
 			if (this.globalListeners.size > 0 || this.sessionListeners.size > 0) {
 				this.pushSubscriptionState();
-				if (this.mode === "legacy") {
-					this.syncLegacySources();
-				}
 			}
 		});
 	}
@@ -106,7 +100,7 @@ class PageEventStreamClient {
 			this.mode = msg.mode;
 			if (prev !== msg.mode) {
 				reportWebLog({
-					level: msg.mode === "legacy" ? "warn" : "info",
+					level: "info",
 					eventName: "web.worker_state",
 					message: `Web 事件流传输模式切换：${msg.mode}`,
 					attributes: {
@@ -116,14 +110,8 @@ class PageEventStreamClient {
 				});
 			}
 			for (const listener of this.modeListeners) listener(msg.mode);
-			if (msg.mode === "legacy") {
-				this.syncLegacySources();
-			} else {
-				this.closeLegacySources();
-			}
 			return;
 		}
-		if (this.mode === "legacy") return;
 
 		if (msg.type === "global") {
 			if (msg.name === "reset" || msg.name === "error") {
@@ -162,82 +150,12 @@ class PageEventStreamClient {
 		}
 	}
 
-	private syncLegacySources(): void {
-		if (this.mode !== "legacy") return;
-
-		if (this.globalListeners.size > 0) {
-			if (!this.legacyGlobalSource) {
-				const source = new EventSource("/api/events");
-				this.legacyGlobalSource = source;
-				for (const name of ["open", "state", "reset", "error"] as const) {
-					source.addEventListener(name, (event) => {
-						for (const handler of this.globalListeners) {
-							handler(name, event as MessageEvent);
-						}
-					});
-				}
-			}
-		} else if (this.legacyGlobalSource) {
-			this.legacyGlobalSource.close();
-			this.legacyGlobalSource = null;
-		}
-
-		for (const [sid, source] of [...this.legacySessionSources]) {
-			if (!this.sessionListeners.has(sid)) {
-				source.close();
-				this.legacySessionSources.delete(sid);
-			}
-		}
-
-		for (const sid of this.sessionListeners.keys()) {
-			if (!this.legacySessionSources.has(sid)) {
-				this.openLegacySessionSource(sid);
-			}
-		}
-	}
-
-	private openLegacySessionSource(sessionId: string): void {
-		const existing = this.legacySessionSources.get(sessionId);
-		existing?.close();
-		const source = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/events`);
-		this.legacySessionSources.set(sessionId, source);
-		const dispatch = (name: SessionStreamEventName, data?: string) => {
-			if (this.legacySessionSources.get(sessionId) !== source) return;
-			const handlers = this.sessionListeners.get(sessionId);
-			if (!handlers) return;
-			for (const handler of handlers) handler(name, data);
-		};
-		source.onopen = () => dispatch("open");
-		source.onerror = () => dispatch("error");
-		source.addEventListener("heartbeat", () => dispatch("heartbeat"));
-		source.addEventListener("session", (event) => dispatch("session", (event as MessageEvent).data));
-		source.addEventListener("queue", (event) => dispatch("queue", (event as MessageEvent).data));
-		source.addEventListener("reset", () => dispatch("reset"));
-	}
-
-	private closeLegacySources(): void {
-		if (this.legacyGlobalSource) {
-			this.legacyGlobalSource.close();
-			this.legacyGlobalSource = null;
-		}
-		for (const source of this.legacySessionSources.values()) {
-			source.close();
-		}
-		this.legacySessionSources.clear();
-	}
-
 	subscribeGlobal(handler: GlobalEventHandler): () => void {
 		this.globalListeners.add(handler);
 		this.pushSubscriptionState();
-		if (this.mode === "legacy") {
-			this.syncLegacySources();
-		}
 		return () => {
 			this.globalListeners.delete(handler);
 			this.pushSubscriptionState();
-			if (this.mode === "legacy") {
-				this.syncLegacySources();
-			}
 		};
 	}
 
@@ -249,9 +167,6 @@ class PageEventStreamClient {
 		}
 		set.add(handler);
 		this.pushSubscriptionState();
-		if (this.mode === "legacy") {
-			this.syncLegacySources();
-		}
 		return {
 			close: () => {
 				const current = this.sessionListeners.get(sessionId);
@@ -262,18 +177,9 @@ class PageEventStreamClient {
 					}
 				}
 				this.pushSubscriptionState();
-				if (this.mode === "legacy") {
-					this.syncLegacySources();
-				}
 			},
 			reconnect: () => {
-				if (this.mode === "legacy") {
-					if (this.sessionListeners.has(sessionId)) {
-						this.openLegacySessionSource(sessionId);
-					}
-				} else {
-					this.pushSubscriptionState();
-				}
+				this.pushSubscriptionState();
 			},
 		};
 	}

@@ -25,6 +25,8 @@ pub async fn handle_lifecycle_route(
     raw_body: &[u8],
 ) -> Result<Option<Response<SseOrBytesBody>>, ApiError> {
     if pathname == "/api/health" && (*method == Method::GET || *method == Method::HEAD) {
+        let runbook_exec_available = cst_kit::runbook::exec::runbook_exec_available();
+        let machine_fingerprint = cst_kit::runbook::exec::current_machine_fingerprint();
         let payload = match caller {
             CallerIdentity::App => json!({
                 "connected": true,
@@ -35,10 +37,14 @@ pub async fn handle_lifecycle_route(
                 "dataDir": state.host.kit().layout().display_data_dir().to_string_lossy(),
                 "version": state.kit_version(),
                 "elevated": state.is_elevated(),
+                "runbookExecAvailable": runbook_exec_available,
+                "machineFingerprint": machine_fingerprint,
             }),
             CallerIdentity::Web { .. } => json!({
                 "connected": true,
                 "stopping": state.mode.is_stopping(),
+                "runbookExecAvailable": runbook_exec_available,
+                "machineFingerprint": machine_fingerprint,
             }),
         };
         return Ok(Some(json_response(StatusCode::OK, &payload, method)));
@@ -73,12 +79,14 @@ pub async fn handle_lifecycle_route(
         let stopping = state.mode.is_stopping();
         let sessions = state.pool.lifecycle_snapshot(stopping).await;
         let active_exports = state.exports.active_count();
+        let active_runbook_runs: usize = sessions.iter().map(|s| s.active_runbook_runs).sum();
         return Ok(Some(json_response(
             StatusCode::OK,
             &json!({
                 "stopping": stopping,
                 "version": state.kit_version(),
                 "activeExports": active_exports,
+                "activeRunbookRuns": active_runbook_runs,
                 "sessions": sessions,
             }),
             method,

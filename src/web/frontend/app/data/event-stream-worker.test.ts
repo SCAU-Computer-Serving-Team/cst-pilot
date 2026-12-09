@@ -62,46 +62,14 @@ test("parseVectorCursor 提取多源向量游标", () => {
 	assert.equal(map.get("s2"), "e2:99");
 });
 
-test("只读能力协商：无 multiplexStream 回退 legacy，5xx 退避重试，先建 SSE 待 stream_ready 后再发 PUT", async () => {
+test("只读能力协商：失败后退避重试，先建 SSE 待 stream_ready 后再发 PUT", async () => {
 	const sources: FakeEventSource[] = [];
 	const requests: { url: string; method: string; body?: unknown }[] = [];
-	let stateResponse: () => Response = () =>
-		new Response(JSON.stringify({ stage: "ready", sessions: [] }), { status: 200 });
-
-	const legacyCoordinator = new EventStreamCoordinator({
-		debounceMs: 0,
-		createEventSource: (url) => {
-			const s = new FakeEventSource(url);
-			sources.push(s);
-			return s;
-		},
-		fetchImpl: async (input, init) => {
-			const url = String(input);
-			requests.push({ url, method: init?.method ?? "GET" });
-			return stateResponse();
-		},
-	});
-
-	const p1 = createFakePort();
-	legacyCoordinator.updatePort(p1.port, true, ["s1"]);
-	await new Promise((r) => setTimeout(r, 10));
-	assert.equal(legacyCoordinator.currentMode, "legacy");
-	assert.equal(sources.length, 0, "legacy 模式不在协调器内创建聚合 EventSource");
-	assert.equal(
-		requests.some((r) => r.method === "PUT"),
-		false,
-		"能力协商不发送带会话副作用的 PUT",
-	);
-
-	// 503 on /api/state retries via backoff instead of falling back to legacy
 	let stateCalls = 0;
-	stateResponse = () => {
+	const stateResponse = () => {
 		stateCalls++;
 		if (stateCalls === 1) return new Response(null, { status: 503 });
-		return new Response(
-			JSON.stringify({ stage: "ready", channelMode: "web_active", multiplexStream: true, sessions: [] }),
-			{ status: 200 },
-		);
+		return Response.json({ stage: "ready", channelMode: "web_active", multiplexStream: true, sessions: [] });
 	};
 
 	const muxCoordinator = new EventStreamCoordinator({
@@ -123,11 +91,11 @@ test("只读能力协商：无 multiplexStream 回退 legacy，5xx 退避重试�
 		},
 	});
 
-	requests.length = 0;
-	const p2 = createFakePort();
-	muxCoordinator.updatePort(p2.port, true, ["s1"]);
+	const { port } = createFakePort();
+	muxCoordinator.updatePort(port, true, ["s1"]);
 	await new Promise((r) => setTimeout(r, 5));
-	assert.equal(muxCoordinator.currentMode, "unprobed", "503 不误判为 legacy");
+	assert.equal(muxCoordinator.currentMode, "unprobed", "503 后等待重试");
+	assert.equal(sources.length, 0, "探测成功前不连接事件流");
 	await new Promise((r) => setTimeout(r, 30));
 	assert.equal(muxCoordinator.currentMode, "multiplex");
 	assert.equal(sources.length, 1);

@@ -3,8 +3,9 @@ import { ArrowDown, Check, Copy, GitBranch, GitFork, RotateCcw, X } from "lucide
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { matchToolResults } from "../cards/match-results";
 import type { PendingBitLocker } from "../data/bitlocker-state";
+import { formatAutoRetryBadge } from "../data/error-presenter";
 import type { OutgoingMessage } from "../data/message-outbox";
-import type { Message } from "../data/web-state";
+import type { AutoRetryState, Message, RunbookExecution } from "../data/web-state";
 import { IconSwap } from "../shell/icon-swap";
 import { readDurationMs } from "../shell/motion-tokens";
 import { setHardwareSamplingActive } from "../shell/shader-gate";
@@ -30,9 +31,12 @@ function AssistantTurnImpl({
 	id,
 	turn,
 	live,
+	autoRetry,
 	actionsDisabled,
 	resultsByTurn,
 	requests,
+	runbookExecutions,
+	onRunbookExecution,
 	locateEntryId,
 	locateToolCallId,
 	onFork,
@@ -43,9 +47,12 @@ function AssistantTurnImpl({
 	id: string;
 	turn: Turn;
 	live: boolean;
+	autoRetry?: AutoRetryState | null;
 	actionsDisabled: boolean;
 	resultsByTurn: Map<string, Map<string, Message>>;
 	requests: PendingBitLocker[];
+	runbookExecutions?: RunbookExecution[];
+	onRunbookExecution?: (execution: RunbookExecution) => void;
 	locateEntryId?: string;
 	locateToolCallId?: string;
 	onFork: (entryId: string) => void;
@@ -99,16 +106,23 @@ function AssistantTurnImpl({
 			: [];
 	const canRetry =
 		!actionsDisabled && !!userEntryId && !!onRetryTurn && (Boolean(userText.trim()) || userImages.length > 0);
+	const baseProcessLabel = !live && endedAt === undefined ? "已完成" : `${live ? "工作中" : "已工作"} ${elapsed}`;
+	const firstProcessLabel =
+		live && autoRetry ? `${baseProcessLabel} · ${formatAutoRetryBadge(autoRetry)}` : baseProcessLabel;
 	return (
 		<AssistantContent
 			id={id}
 			turn={turn}
 			live={live}
+			autoRetry={live ? autoRetry : null}
+			nowMs={now}
 			resultsByTurn={resultsByTurn}
 			requests={requests}
+			runbookExecutions={runbookExecutions}
+			onRunbookExecution={onRunbookExecution}
 			locateEntryId={locateEntryId}
 			locateToolCallId={locateToolCallId}
-			firstProcessLabel={!live && endedAt === undefined ? "已完成" : `${live ? "工作中" : "已工作"} ${elapsed}`}
+			firstProcessLabel={firstProcessLabel}
 		>
 			{last?.id && last.message.stopReason != null && last.message.stopReason !== "toolUse" && (
 				<div className="answer-actions">
@@ -170,10 +184,13 @@ const AssistantTurn = memo(
 	AssistantTurnImpl,
 	(prev, next) =>
 		prev.live === next.live &&
+		prev.autoRetry === next.autoRetry &&
 		prev.actionsDisabled === next.actionsDisabled &&
 		prev.id === next.id &&
 		prev.resultsByTurn === next.resultsByTurn &&
 		prev.requests === next.requests &&
+		prev.runbookExecutions === next.runbookExecutions &&
+		prev.onRunbookExecution === next.onRunbookExecution &&
 		prev.locateEntryId === next.locateEntryId &&
 		prev.locateToolCallId === next.locateToolCallId &&
 		prev.onFork === next.onFork &&
@@ -196,7 +213,10 @@ export function Conversation({
 	entries,
 	streaming,
 	requests,
+	runbookExecutions,
+	onRunbookExecution,
 	running,
+	autoRetry = null,
 	actionBusy = false,
 	summarizing,
 	locate = null,
@@ -212,7 +232,10 @@ export function Conversation({
 	entries: { id?: string; message: Message }[];
 	streaming?: Message;
 	requests: PendingBitLocker[];
+	runbookExecutions?: RunbookExecution[];
+	onRunbookExecution?: (execution: RunbookExecution) => void;
 	running: boolean;
+	autoRetry?: AutoRetryState | null;
 	actionBusy?: boolean;
 	summarizing: boolean;
 	locate?: LocateRequest | null;
@@ -559,9 +582,12 @@ export function Conversation({
 									id={id}
 									turn={turn}
 									live={live}
+									autoRetry={live ? autoRetry : null}
 									actionsDisabled={actionsDisabled}
 									resultsByTurn={resultsByTurn}
 									requests={requests}
+									runbookExecutions={runbookExecutions}
+									onRunbookExecution={onRunbookExecution}
 									locateEntryId={isLocatedAssistant ? activeLocate?.entryId : undefined}
 									locateToolCallId={isLocatedAssistant ? activeLocate?.toolCallId : undefined}
 									onFork={onFork}

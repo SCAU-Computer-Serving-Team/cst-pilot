@@ -230,6 +230,14 @@ async fn edit_is_atomic_on_error_and_preserves_bom_crlf_and_argument_forms() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
     assert!(call(tool, json!({"path":"x","edits":[{"oldText":"one","newText":"OK"},{"oldText":"missing","newText":"bad"}]})).await.is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+    let top_level = prepare_edit_arguments(json!({"path":"x","oldText":"changed","newText":"two"}));
+    call(create_edit_tool(dir.to_string_lossy(), None), top_level)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "\u{feff}one\r\ntwo\r\nkeep  \r\n"
+    );
     std::fs::write(&path, "one two\n").unwrap();
     assert!(call(create_edit_tool(dir.to_string_lossy(), None), json!({"path":"x","edits":[{"oldText":"one","newText":"first"},{"oldText":"two","newText":"second"}]})).await.is_err());
     assert_eq!(std::fs::read_to_string(path).unwrap(), "one two\n");

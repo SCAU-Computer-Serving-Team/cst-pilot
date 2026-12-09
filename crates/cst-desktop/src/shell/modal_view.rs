@@ -1,0 +1,551 @@
+use super::*;
+
+impl AppShell {
+    pub(super) fn render_modal_stack(
+        &mut self,
+        mut root: ShellRoot,
+        chrome: ShellChrome,
+        frame: ModalStackFrame,
+        entity: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ShellRoot {
+        let ModalStackFrame {
+            kbd_style,
+            web_locked,
+            mono_family,
+        } = frame;
+        let ShellChrome {
+            palette,
+            transparency_enabled,
+            scale_factor,
+        } = chrome;
+        // `384px` Missing Key Dialog (`e7fEty`)
+        if let Some(ref mk_state) = self.missing_key_modal {
+            self.last_missing_key = Some(mk_state.clone());
+        }
+        let missing_key_p = motion::surface_presence(
+            "missing-key-scrim-p",
+            self.missing_key_modal.is_some(),
+            motion::MODAL_OPEN,
+            window,
+            cx,
+        );
+        let missing_key_nav = crate::theme::kbd_focus::use_dialog_action_nav(
+            "missing-key",
+            self.missing_key_modal.is_some(),
+            0,
+            window,
+            cx,
+        );
+        if let Some(ref mk_state) = self.missing_key_modal {
+            let ent_cancel = entity.clone();
+            let ent_cfg = entity.clone();
+            root = root.child(render_missing_key_dialog(
+                mk_state,
+                missing_key_p,
+                kbd_style,
+                missing_key_nav,
+                &palette,
+                transparency_enabled,
+                scale_factor,
+                &self.missing_key_trap_focus,
+                &self.missing_key_cancel_focus,
+                move |w, cx| {
+                    ent_cancel.update(cx, |this, cx| {
+                        let _ = this.dismiss_topmost_surface(w, cx);
+                    });
+                },
+                move |w, cx| {
+                    ent_cfg.update(cx, |this, cx| {
+                        let Some(taken) = this.missing_key_modal.take() else {
+                            return;
+                        };
+                        this.pending_return_session_id = Some(taken.return_session_id);
+                        this.open_settings_route(Some(SettingsCategory::Providers), true, w, cx);
+                    });
+                },
+                window,
+                cx,
+            ));
+        } else if missing_key_p > 0.001 {
+            if let Some(ref mk_state) = self.last_missing_key {
+                root = root.child(render_missing_key_dialog_inert(
+                    mk_state,
+                    missing_key_p,
+                    &palette,
+                    transparency_enabled,
+                    scale_factor,
+                ));
+            }
+        } else {
+            self.last_missing_key = None;
+        }
+
+        // `384px` Software Update Dialog (`kOm7J` / `TqiZo`)
+        let update_dialog_open = self.update_dialog.open || self.update_dialog.handoff_locked;
+        if update_dialog_open {
+            self.last_update_dialog = Some(UpdateDialogInertSnapshot::capture(
+                &self.update_dialog,
+                self.snapshot.update_state.as_deref(),
+            ));
+        }
+        let update_dialog_p = motion::surface_presence(
+            "update-dialog-scrim-p",
+            update_dialog_open,
+            motion::MODAL_OPEN,
+            window,
+            cx,
+        );
+        let update_interactive = update_dialog_open
+            && !self.update_dialog.handoff_locked
+            && !self.update_dialog.launch_pending;
+        let update_nav = crate::theme::kbd_focus::use_dialog_action_nav(
+            "update-dialog",
+            update_interactive,
+            0,
+            window,
+            cx,
+        );
+        if update_dialog_open {
+            self.update_dialog_render_count
+                .set(self.update_dialog_render_count.get() + 1);
+            let ent_later = entity.clone();
+            let ent_prep = entity.clone();
+            let ent_canc = entity.clone();
+            let ent_lnch = entity.clone();
+            root = root.child(render_update_dialog(
+                update_dialog_p,
+                &self.update_dialog,
+                self.snapshot.update_state.as_deref(),
+                mono_family,
+                &palette,
+                transparency_enabled,
+                scale_factor,
+                kbd_style,
+                update_nav,
+                &self.update_trap_focus,
+                &self.update_dismiss_focus,
+                move |w, cx| {
+                    ent_later.update(cx, |this, cx| {
+                        let _ = this.dismiss_topmost_surface(w, cx);
+                    });
+                },
+                move |_, cx| {
+                    ent_prep.update(cx, |this, cx| this.trigger_update_prepare(cx));
+                },
+                move |_, cx| {
+                    ent_canc.update(cx, |this, cx| this.trigger_update_cancel(cx));
+                },
+                move |w, cx| {
+                    ent_lnch.update(cx, |this, cx| this.trigger_update_launch_handoff(w, cx));
+                },
+                window,
+                cx,
+            ));
+        } else if update_dialog_p > 0.001 {
+            if let Some(ref snap) = self.last_update_dialog {
+                root = root.child(render_update_dialog_inert(
+                    snap,
+                    update_dialog_p,
+                    &palette,
+                    transparency_enabled,
+                    scale_factor,
+                ));
+            }
+        } else {
+            self.last_update_dialog = None;
+        }
+
+        // Unsent draft confirmation before switching to Web mode (`384px`, `r: 8px`, `p: 20px`, `gap: 12px`)
+        let web_confirm_p = motion::surface_presence(
+            "web-switch-confirm-scrim-p",
+            self.web_switch_confirm.is_some(),
+            motion::MODAL_OPEN,
+            window,
+            cx,
+        );
+        let web_switch_nav = crate::theme::kbd_focus::use_dialog_action_nav(
+            "web-switch-confirm",
+            self.web_switch_confirm.is_some(),
+            0,
+            window,
+            cx,
+        );
+        if self.web_switch_confirm.is_some() {
+            let ent_cancel = entity.clone();
+            let ent_proceed = entity.clone();
+            let on_cancel_rc: crate::theme::kbd_focus::DialogActionCallback =
+                Rc::new(move |w, cx| {
+                    ent_cancel.update(cx, |this, cx| {
+                        let _ = this.dismiss_topmost_surface(w, cx);
+                    });
+                });
+            let on_proceed_rc: crate::theme::kbd_focus::DialogActionCallback =
+                Rc::new(move |w, cx| {
+                    ent_proceed.update(cx, |this, cx| {
+                        let pen_dev = this.web_switch_confirm.as_ref().is_some_and(|c| c.pen_dev);
+                        this.trigger_open_web(true, pen_dev, w, cx);
+                    });
+                });
+            let confirm_focus = web_switch_nav.fallback_focus(1, cx);
+            let focuses = [self.web_switch_cancel_focus.clone(), confirm_focus.clone()];
+            web_switch_nav.clear_tracker(cx);
+            let kbd_active = web_switch_nav.is_keyboard_active(cx);
+            let tracker_cancel = web_switch_nav.tracker(cx);
+            let tracker_confirm = web_switch_nav.tracker(cx);
+            let kbd_overlay = web_switch_nav.render_overlay(
+                kbd_style,
+                &focuses,
+                [
+                    crate::theme::kbd_focus::KbdTone::Neutral,
+                    crate::theme::kbd_focus::KbdTone::Accent,
+                ],
+                false,
+                &palette,
+                window,
+                cx,
+            );
+            let nav_move = web_switch_nav.clone();
+            let nav_key = web_switch_nav.clone();
+            let nav_click_cancel = web_switch_nav.clone();
+            let nav_click_proceed = web_switch_nav.clone();
+            let key_cancel = Rc::clone(&on_cancel_rc);
+            let key_proceed = Rc::clone(&on_proceed_rc);
+            let click_cancel = Rc::clone(&on_cancel_rc);
+            let click_proceed = Rc::clone(&on_proceed_rc);
+
+            root = root.child(
+                render_frosted_scrim(
+                    "web-switch-confirm-scrim",
+                    FrostedGlassSpec::scrim(&palette).with_opacity(web_confirm_p),
+                    palette.bg_scrim,
+                    transparency_enabled,
+                    scale_factor,
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .occlude()
+                .on_mouse_move(move |ev, w, cx| nav_move.handle_mouse_move(ev, w, cx))
+                .child(motion::apply_modal_motion(
+                    render_frosted_surface(
+                        "web-switch-confirm-card",
+                        FrostedGlassSpec::modal(&palette, 8.0).with_opacity(web_confirm_p),
+                        palette.bg_modal,
+                        transparency_enabled,
+                        scale_factor,
+                    )
+                    .test_support()
+                    .a11y_dialog("web-switch-confirm-card", "切换到网页端确认")
+                    .on_key_down(move |ev, w, cx| {
+                        if nav_key.handle_key_down(
+                            ev,
+                            &focuses,
+                            false,
+                            key_cancel.as_ref(),
+                            key_proceed.as_ref(),
+                            w,
+                            cx,
+                        ) {
+                            cx.stop_propagation();
+                        }
+                    })
+                    .focus_trap("web-switch-confirm-trap", &self.web_switch_trap_focus)
+                    .w(layout::MODAL_STANDARD_WIDTH)
+                    .rounded(radius::ROW)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .p(px(20.0))
+                    .flex()
+                    .flex_col()
+                    .gap(space::MD)
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .gap(space::SM)
+                            .child(
+                                apply_scale(div(), scale::BODY_SEMIBOLD)
+                                    .text_color(palette.text_primary)
+                                    .child(cjk_inline_label("切换到网页端？")),
+                            )
+                            .child(
+                                apply_scale(div(), scale::UI)
+                                    .text_color(palette.text_secondary)
+                                    .child("当前存在未发送草稿或待确认消息。切换至网页端期间桌面输入框将暂时锁定。"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .justify_end()
+                            .gap(space::SM)
+                            .child(
+                                apply_scale(div(), scale::UI_MEDIUM)
+                                    .id("web-switch-cancel-btn")
+                                    .test_support()
+                                    .a11y_button("web-switch-cancel-btn", "取消")
+                                    .track_focus(&self.web_switch_cancel_focus)
+                                    .tab_index(0)
+                                    .h(height::CONTROL)
+                                    .px(space::MD)
+                                    .rounded(radius::CONTROL)
+                                    .border_1()
+                                    .border_color(palette.border_strong)
+                                    .bg(palette.bg_elevated)
+                                    .text_color(palette.text_primary)
+                                    .flex()
+                                    .items_center()
+                                    .when(!kbd_active, |el| {
+                                        el.hover(|s| s.bg(palette.bg_item_hover))
+                                    })
+                                    .on_click(move |_, w, cx| {
+                                        nav_click_cancel.clear_keyboard(w, cx);
+                                        click_cancel(w, cx);
+                                    })
+                                    .child(cjk_inline_label("取消"))
+                                    .on_prepaint(move |bounds, _, _| {
+                                        tracker_cancel.set(0, bounds);
+                                    }),
+                            )
+                            .child(
+                                apply_scale(div(), scale::UI_MEDIUM)
+                                    .id("web-switch-confirm-btn")
+                                    .test_support()
+                                    .a11y_button("web-switch-confirm-btn", "继续切换")
+                                    .track_focus(&confirm_focus)
+                                    .tab_index(0)
+                                    .h(height::CONTROL)
+                                    .px(space::LG)
+                                    .rounded(radius::CONTROL)
+                                    .bg(palette.accent_solid)
+                                    .text_color(palette.text_on_accent)
+                                    .flex()
+                                    .items_center()
+                                    .when(!kbd_active, |el| {
+                                        el.hover(|s| s.bg(palette.accent_hover))
+                                    })
+                                    .on_click(move |_, w, cx| {
+                                        nav_click_proceed.clear_keyboard(w, cx);
+                                        click_proceed(w, cx);
+                                    })
+                                    .child(cjk_inline_label("继续切换"))
+                                    .on_prepaint(move |bounds, _, _| {
+                                        tracker_confirm.set(1, bounds);
+                                    }),
+                            )
+                            .child(kbd_overlay),
+                    ),
+                    web_confirm_p,
+                    scale_factor,
+                    Vec::new(),
+                )),
+            );
+        } else if web_confirm_p > 0.001 {
+            let inert_card = render_frosted_surface(
+                "web-switch-confirm-card-exit",
+                FrostedGlassSpec::modal(&palette, 8.0).with_opacity(web_confirm_p),
+                palette.bg_modal,
+                transparency_enabled,
+                scale_factor,
+            )
+            .w(layout::MODAL_STANDARD_WIDTH)
+            .rounded(radius::ROW)
+            .border_1()
+            .border_color(palette.border_subtle)
+            .p(px(20.0))
+            .flex()
+            .flex_col()
+            .gap(space::MD)
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .gap(space::SM)
+                    .child(
+                        apply_scale(div(), scale::BODY_SEMIBOLD)
+                            .text_color(palette.text_primary)
+                            .child(cjk_inline_label("切换到网页端？")),
+                    )
+                    .child(
+                        apply_scale(div(), scale::UI)
+                            .text_color(palette.text_secondary)
+                            .child("当前存在未发送草稿或待确认消息。切换至网页端期间桌面输入框将暂时锁定。"),
+                    ),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .justify_end()
+                    .gap(space::SM)
+                    .child(
+                        apply_scale(div(), scale::UI_MEDIUM)
+                            .h(height::CONTROL)
+                            .px(space::MD)
+                            .rounded(radius::CONTROL)
+                            .border_1()
+                            .border_color(palette.border_strong)
+                            .bg(palette.bg_elevated)
+                            .text_color(palette.text_primary)
+                            .flex()
+                            .items_center()
+                            .child(cjk_inline_label("取消")),
+                    )
+                    .child(
+                        apply_scale(div(), scale::UI_MEDIUM)
+                            .h(height::CONTROL)
+                            .px(space::LG)
+                            .rounded(radius::CONTROL)
+                            .bg(palette.accent_solid)
+                            .text_color(palette.text_on_accent)
+                            .flex()
+                            .items_center()
+                            .child(cjk_inline_label("继续切换")),
+                    ),
+            );
+            root = root.child(
+                render_frosted_scrim(
+                    "web-switch-confirm-scrim-exit",
+                    FrostedGlassSpec::scrim(&palette).with_opacity(web_confirm_p),
+                    palette.bg_scrim,
+                    transparency_enabled,
+                    scale_factor,
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(motion::apply_modal_motion(
+                    inert_card,
+                    web_confirm_p,
+                    scale_factor,
+                    Vec::new(),
+                )),
+            );
+        }
+
+        // `WebActive` takeover lock (`WO6NQ`)
+        let web_lock_p = motion::surface_presence(
+            "web-active-scrim-p",
+            web_locked,
+            motion::MODAL_OPEN,
+            window,
+            cx,
+        );
+        let web_lock_nav = crate::theme::kbd_focus::use_dialog_action_nav(
+            "web-active-lock",
+            web_locked,
+            1,
+            window,
+            cx,
+        );
+        if web_locked {
+            let ent_open = entity.clone();
+            let ent_back = entity.clone();
+            root = root.child(render_web_active_lock_overlay(
+                web_lock_p,
+                kbd_style,
+                web_lock_nav,
+                &palette,
+                transparency_enabled,
+                scale_factor,
+                &self.web_lock_trap_focus,
+                &self.web_lock_switch_focus,
+                move |w, cx| {
+                    ent_open.update(cx, |this, cx| {
+                        // Always mint a fresh single-use ticket when re-opening browser in WebActive.
+                        let pen_dev = this.web_open_in_pen_dev;
+                        this.trigger_open_web(true, pen_dev, w, cx);
+                    });
+                },
+                move |w, cx| {
+                    ent_back.update(cx, |this, cx| this.trigger_close_web(w, cx));
+                },
+                window,
+                cx,
+            ));
+        } else if web_lock_p > 0.001 {
+            root = root.child(render_web_active_lock_overlay_inert(
+                web_lock_p,
+                &palette,
+                transparency_enabled,
+                scale_factor,
+            ));
+        }
+
+        // Exit confirmation dialog (`pFooK`) — sits topmost so user can always safely exit even during `WebActive`
+        if let Some(ref dialog) = self.exit_dialog {
+            self.last_exit_dialog = Some((dialog.report.clone(), dialog.exiting));
+        }
+        let exit_dialog_p = motion::surface_presence(
+            "exit-dialog-scrim-p",
+            self.exit_dialog.is_some(),
+            motion::MODAL_OPEN,
+            window,
+            cx,
+        );
+        let exit_nav = crate::theme::kbd_focus::use_dialog_action_nav(
+            "exit-dialog",
+            self.exit_dialog.is_some(),
+            0,
+            window,
+            cx,
+        );
+        if let Some(ref dialog) = self.exit_dialog {
+            let ent_cancel = entity.clone();
+            let ent_confirm = entity.clone();
+            root = root.child(render_exit_confirm_dialog(
+                &dialog.report,
+                dialog.exiting,
+                exit_dialog_p,
+                kbd_style,
+                exit_nav,
+                &palette,
+                transparency_enabled,
+                scale_factor,
+                &self.exit_trap_focus,
+                &self.exit_cancel_focus,
+                &self.exit_confirm_focus,
+                move |w, cx| {
+                    ent_cancel.update(cx, |this, cx| {
+                        let _ = this.dismiss_topmost_surface(w, cx);
+                    });
+                },
+                move |w, cx| {
+                    ent_confirm.update(cx, |this, cx| this.execute_final_shutdown(w, cx));
+                },
+                window,
+                cx,
+            ));
+        } else if exit_dialog_p > 0.001 {
+            if let Some((ref report, exiting)) = self.last_exit_dialog {
+                root = root.child(render_exit_confirm_dialog_inert(
+                    report,
+                    exiting,
+                    exit_dialog_p,
+                    &palette,
+                    transparency_enabled,
+                    scale_factor,
+                ));
+            }
+        } else {
+            self.last_exit_dialog = None;
+        }
+
+        root
+    }
+}
