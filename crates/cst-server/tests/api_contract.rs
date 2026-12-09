@@ -3014,6 +3014,8 @@ async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
         json!(r#"Remove-Item -Path "C:\Windows\WinSxS\*" -Recurse -Force"#);
     fs::write(&plan_file, serde_json::to_vec(&plan_doc).unwrap()).unwrap();
 
+    let ledger_lock =
+        cst_os::locks::RunbookDirectoryLock::acquire(&fixture.root.join("data/plans")).unwrap();
     let blocked_res: Value = client
         .post(format!("{}/api/sessions/{session_id}/runbook/run", server.base_url()))
         .header("Host", &host_header)
@@ -3035,6 +3037,23 @@ async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
             .unwrap()
             .contains("WinSxS")
     );
+    assert_eq!(
+        blocked_res["execution"]["statusNote"],
+        "本机执行记录暂未写入磁盘，重启后可能无法自动同步"
+    );
+    let blocked_id = blocked_res["runId"].as_str().unwrap();
+    let (_, pending) =
+        cst_kit::runbook::exec::load_execution_ledger_with_pending_ids(&fixture.root, rb_id, 1);
+    assert!(pending.contains(blocked_id));
+    drop(ledger_lock);
 
     server.shutdown().await;
+    let (records, pending) =
+        cst_kit::runbook::exec::load_execution_ledger_with_pending_ids(&fixture.root, rb_id, 1);
+    assert!(pending.is_empty());
+    assert!(
+        records
+            .iter()
+            .any(|r| r.run_id == blocked_id && r.status == "blocked" && r.status_note.is_none())
+    );
 }

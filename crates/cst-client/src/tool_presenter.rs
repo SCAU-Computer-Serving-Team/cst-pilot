@@ -3091,6 +3091,44 @@ mod tests {
     }
 
     #[test]
+    fn special_cache_isolates_reused_runbook_call_ids_by_session_and_entry() {
+        let call = ToolCallInput {
+            name: "runbook".into(),
+            id: "reused".into(),
+            arguments: Default::default(),
+            execution: None,
+        };
+        let mut cache = ToolPresenterCache::default();
+        for (scope, plan_id) in [
+            (("s1", "a1"), "plan-a"),
+            (("s1", "a2"), "plan-b"),
+            (("s2", "a1"), "plan-c"),
+        ] {
+            assert!(
+                cache
+                    .get_cached_special(scope, &call.id, 1, false)
+                    .is_none()
+            );
+            let result = ToolResultInput {
+                details: Some(
+                    json!({"runbook": {"action": "planned", "runbookId": plan_id, "version": 1}}),
+                ),
+                ..Default::default()
+            };
+            let view = cache
+                .get_or_map_special(scope, &call, Some(&result), 1, false)
+                .unwrap();
+            assert!(
+                matches!(view.as_ref(), SpecialToolView::Runbook {runbook_id, ..} if runbook_id.as_deref() == Some(plan_id))
+            );
+            assert!(Arc::ptr_eq(
+                &view,
+                &cache.get_cached_special(scope, &call.id, 1, false).unwrap()
+            ));
+        }
+    }
+
+    #[test]
     fn missing_runbook_file_is_not_a_successful_delivery() {
         let call = ToolCallInput {
             name: "runbook_deliver".to_owned(),
@@ -3310,11 +3348,13 @@ mod tests {
     }
 }
 
+type SpecialCacheKey = (String, String, String, u64, bool);
+
 /// Revision-keyed presenter cache shared by GUI and TUI views.
 #[derive(Default)]
 pub struct ToolPresenterCache {
     normal: BTreeMap<(String, u64), Arc<ToolCardView>>,
-    special: BTreeMap<(String, u64, bool), Arc<SpecialToolView>>,
+    special: BTreeMap<SpecialCacheKey, Arc<SpecialToolView>>,
 }
 
 impl ToolPresenterCache {
@@ -3330,13 +3370,28 @@ impl ToolPresenterCache {
 
     pub fn get_cached_special(
         &self,
+        session_and_entry: (&str, &str),
         call_id: &str,
         result_revision: u64,
         live: bool,
     ) -> Option<Arc<SpecialToolView>> {
-        self.special
-            .get(&(call_id.to_owned(), result_revision, live))
-            .map(Arc::clone)
+        let key = Self::special_key(session_and_entry, call_id, result_revision, live);
+        self.special.get(&key).map(Arc::clone)
+    }
+
+    fn special_key(
+        (session_id, entry_id): (&str, &str),
+        call_id: &str,
+        result_revision: u64,
+        live: bool,
+    ) -> SpecialCacheKey {
+        (
+            session_id.to_owned(),
+            entry_id.to_owned(),
+            call_id.to_owned(),
+            result_revision,
+            live,
+        )
     }
 
     pub fn get_or_map_normal(
@@ -3359,12 +3414,13 @@ impl ToolPresenterCache {
 
     pub fn get_or_map_special(
         &mut self,
+        session_and_entry: (&str, &str),
         call: &ToolCallInput,
         result: Option<&ToolResultInput>,
         result_revision: u64,
         live: bool,
     ) -> Option<Arc<SpecialToolView>> {
-        let key = (call.id.clone(), result_revision, live);
+        let key = Self::special_key(session_and_entry, &call.id, result_revision, live);
         if let Some(cached) = self.special.get(&key) {
             return Some(Arc::clone(cached));
         }

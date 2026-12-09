@@ -1,6 +1,6 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -105,8 +105,8 @@ pub fn runbook_exec_available() -> bool {
 }
 
 /// Returns a deterministic SHA-256 fingerprint of the current Windows host (`MachineGuid`),
-/// falling back to a boot-scoped fingerprint in WinPE (`%TEMP%\cst-runbook-boot.id` on RAM disk)
-/// when `MiniNT` is present or `MachineGuid` is absent. Never returns raw `MachineGuid`.
+/// falling back to a boot-scoped temporary identifier when `MachineGuid` is unavailable.
+/// Never returns raw `MachineGuid`.
 pub fn current_machine_fingerprint() -> String {
     static FP: OnceLock<String> = OnceLock::new();
     FP.get_or_init(compute_machine_fingerprint).clone()
@@ -1607,38 +1607,209 @@ fn prune_expired_spill_outputs(storage: &Storage) {
 }
 
 const MAX_LEDGER_RECORDS_PER_PLAN: usize = 256;
+const MAX_PENDING_LEDGER_RECORDS_PER_ROOT: usize = 64;
+const LEDGER_WRITE_RETRY_DELAYS_MS: &[u64] = &[50, 150];
 // Allow for JSON escaping of the 50 KiB output and the remaining receipt fields.
 const MAX_LEDGER_BYTES: usize = 128 * 1024 * 1024;
-// Storage readers on Windows deny deletion while open. Serialize them against local replacements.
-#[cfg(windows)]
+// Readers must see the disk replacement and removal from memory as one operation.
+// This also keeps Windows file readers from denying deletion during replacement.
 static LEDGER_FILES: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// In-memory fallback buffer for terminal execution receipts whose disk ledger write failed
+/// (e.g., transient lock, antivirus scan, or full disk). Keyed by normalized `kit_root`.
+static PENDING_LEDGER: OnceLock<Mutex<BTreeMap<PathBuf, Vec<RunbookExecutionDetails>>>> =
+    OnceLock::new();
+
+fn pending_ledger_map() -> &'static Mutex<BTreeMap<PathBuf, Vec<RunbookExecutionDetails>>> {
+    PENDING_LEDGER.get_or_init(Default::default)
+}
+
+fn is_terminal_ledger_status(status: &str) -> bool {
+    matches!(
+        status,
+        "succeeded" | "failed" | "timed_out" | "cancelled" | "blocked"
+    )
+}
+
+fn stash_pending_ledger_record(root_key: &Path, details: &RunbookExecutionDetails) {
+    let mut map = pending_ledger_map()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let list = map.entry(root_key.to_path_buf()).or_default();
+    list.retain(|existing| existing.run_id != details.run_id);
+    list.push(details.clone());
+    if list.len() > MAX_PENDING_LEDGER_RECORDS_PER_ROOT {
+        let overflow = list.len() - MAX_PENDING_LEDGER_RECORDS_PER_ROOT;
+        list.drain(..overflow);
+    }
+}
+
+// Called under LEDGER_FILES after the batch was committed to disk.
+fn remove_pending_ledger_batch(root_key: &Path, batch: &[RunbookExecutionDetails]) {
+    let run_ids: HashSet<&str> = batch.iter().map(|rec| rec.run_id.as_str()).collect();
+    let mut map = pending_ledger_map()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if let Some(list) = map.get_mut(root_key) {
+        list.retain(|existing| !run_ids.contains(existing.run_id.as_str()));
+        if list.is_empty() {
+            map.remove(root_key);
+        }
+    }
+}
+
+fn snapshot_pending_ledger_for_plan(
+    root_key: &Path,
+    runbook_id: &str,
+    version: u64,
+) -> Vec<RunbookExecutionDetails> {
+    let map = pending_ledger_map()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    map.get(root_key)
+        .map(|list| {
+            list.iter()
+                .filter(|rec| rec.runbook_id == runbook_id && rec.version == version)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn snapshot_all_pending_ledger(root_key: &Path) -> Vec<RunbookExecutionDetails> {
+    let map = pending_ledger_map()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    map.get(root_key).cloned().unwrap_or_default()
+}
+
+fn has_pending_ledger_for_root(root_key: &Path) -> bool {
+    let map = pending_ledger_map()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    map.get(root_key).is_some_and(|list| !list.is_empty())
+}
 
 /// Persists a terminal Runbook execution receipt to the immutable plan-scoped machine ledger
 /// (`data/plans/<runbookId>/v<version>.exec.jsonl`), independent of session tree branches.
+/// Retries transient lock/IO failures briefly; if disk persistence still fails, buffers the
+/// receipt in memory so branch rewinds/reconciliation stay consistent and auto-heals later.
 pub async fn record_execution_ledger(
     kit_root: &Path,
     details: &RunbookExecutionDetails,
 ) -> Result<(), String> {
+    if details.status == "running" || !is_terminal_ledger_status(&details.status) {
+        return Ok(());
+    }
+    if Uuid::parse_str(&details.runbook_id).is_err() || details.version == 0 {
+        return Err("无效的方案标识，无法写入执行台账。".to_owned());
+    }
     let layout = cst_os::KitLayout::new(kit_root)?;
+    let root_key = layout.normalized_key();
     let root_state = crate::kit::root_state_for(layout.root())?;
     let permit = root_state.runbook_writes.clone().lock_owned().await;
     let details = details.clone();
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        write_execution_ledger(&layout, &details)
+        let mut batch =
+            snapshot_pending_ledger_for_plan(&root_key, &details.runbook_id, details.version);
+        batch.retain(|existing| existing.run_id != details.run_id);
+        batch.push(details.clone());
+        match write_execution_ledger_batch_with_retry(
+            &layout,
+            &root_key,
+            &details.runbook_id,
+            details.version,
+            &batch,
+        ) {
+            Ok(()) => {
+                flush_pending_ledger_groups_blocking(&layout, &root_key);
+                Ok(())
+            }
+            Err(err) => {
+                stash_pending_ledger_record(&root_key, &details);
+                Err(err)
+            }
+        }
     })
     .await
     .map_err(|_| "写入执行台账的工作线程异常退出。".to_owned())?
 }
 
-fn write_execution_ledger(
+/// Opportunistically flushes any in-memory pending Runbook ledger receipts for `kit_root`
+/// back to disk. Returns immediately when nothing is queued.
+pub async fn flush_pending_execution_ledger(kit_root: &Path) {
+    if pending_ledger_map()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .is_empty()
+    {
+        return;
+    }
+    let Ok(layout) = cst_os::KitLayout::new(kit_root) else {
+        return;
+    };
+    let root_key = layout.normalized_key();
+    if !has_pending_ledger_for_root(&root_key) {
+        return;
+    }
+    let Ok(root_state) = crate::kit::root_state_for(layout.root()) else {
+        return;
+    };
+    let permit = root_state.runbook_writes.clone().lock_owned().await;
+    let _ = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        flush_pending_ledger_groups_blocking(&layout, &root_key);
+    })
+    .await;
+}
+
+fn flush_pending_ledger_groups_blocking(layout: &cst_os::KitLayout, root_key: &Path) {
+    let pending = snapshot_all_pending_ledger(root_key);
+    if pending.is_empty() {
+        return;
+    }
+    let mut grouped: BTreeMap<(String, u64), Vec<RunbookExecutionDetails>> = BTreeMap::new();
+    for rec in pending {
+        grouped
+            .entry((rec.runbook_id.clone(), rec.version))
+            .or_default()
+            .push(rec);
+    }
+    for ((runbook_id, version), batch) in grouped {
+        let _ = write_execution_ledger_batch(layout, root_key, &runbook_id, version, &batch);
+    }
+}
+
+fn write_execution_ledger_batch_with_retry(
     layout: &cst_os::KitLayout,
-    details: &RunbookExecutionDetails,
+    root_key: &Path,
+    runbook_id: &str,
+    version: u64,
+    batch: &[RunbookExecutionDetails],
 ) -> Result<(), String> {
-    if details.status == "running" {
+    let mut result = write_execution_ledger_batch(layout, root_key, runbook_id, version, batch);
+    for &delay_ms in LEDGER_WRITE_RETRY_DELAYS_MS {
+        if result.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(delay_ms));
+        result = write_execution_ledger_batch(layout, root_key, runbook_id, version, batch);
+    }
+    result
+}
+
+fn write_execution_ledger_batch(
+    layout: &cst_os::KitLayout,
+    root_key: &Path,
+    runbook_id: &str,
+    version: u64,
+    batch: &[RunbookExecutionDetails],
+) -> Result<(), String> {
+    if batch.is_empty() {
         return Ok(());
     }
-    if Uuid::parse_str(&details.runbook_id).is_err() || details.version == 0 {
+    if Uuid::parse_str(runbook_id).is_err() || version == 0 {
         return Err("无效的方案标识，无法写入执行台账。".to_owned());
     }
     let (plan_storage, data_rel) = crate::kit::open_data_storage(layout, true)?;
@@ -1647,25 +1818,14 @@ fn write_execution_ledger(
     let plans_dir = plan_storage.directory(&plans_rel, false)?;
     let _lock = DirectoryLock::acquire(&plans_dir)?;
 
-    let plan_dir_rel = plans_rel.join(&details.runbook_id);
+    let plan_dir_rel = plans_rel.join(runbook_id);
     let _plan_lease = plan_storage.pin_directory(&plan_dir_rel, true)?;
     let plan_dir = plan_storage.directory(&plan_dir_rel, false)?;
-    let ledger_path = plan_dir.join(format!("v{}.exec.jsonl", details.version));
-    #[cfg(windows)]
+    let ledger_path = plan_dir.join(format!("v{version}.exec.jsonl"));
     let _files = LEDGER_FILES.write().unwrap_or_else(|err| err.into_inner());
 
-    let mut records = read_ledger_file(
-        &plan_storage,
-        &ledger_path,
-        &details.runbook_id,
-        details.version,
-    )?;
-    records.retain(|existing| existing.run_id != details.run_id);
-    records.push(details.clone());
-    if records.len() > MAX_LEDGER_RECORDS_PER_PLAN {
-        let overflow = records.len() - MAX_LEDGER_RECORDS_PER_PLAN;
-        records.drain(..overflow);
-    }
+    let mut records = read_ledger_file(&plan_storage, &ledger_path, runbook_id, version)?;
+    merge_ledger_records(&mut records, batch.iter().cloned());
 
     let mut bytes = Vec::new();
     for rec in &records {
@@ -1673,40 +1833,73 @@ fn write_execution_ledger(
         bytes.push(b'\n');
     }
     let cancel = CancellationToken::new();
-    plan_storage.atomic(&ledger_path, &bytes, true, &cancel)
+    plan_storage.atomic(&ledger_path, &bytes, true, &cancel)?;
+    remove_pending_ledger_batch(root_key, batch);
+    Ok(())
 }
 
-/// Loads all terminal execution receipts persisted in the machine ledger for `(runbook_id, version)`.
+fn merge_ledger_records(
+    records: &mut Vec<RunbookExecutionDetails>,
+    incoming: impl IntoIterator<Item = RunbookExecutionDetails>,
+) {
+    for rec in incoming {
+        records.retain(|existing| existing.run_id != rec.run_id);
+        records.push(rec);
+    }
+    records.sort_unstable_by(|a, b| {
+        a.started_at
+            .cmp(&b.started_at)
+            .then_with(|| a.run_id.cmp(&b.run_id))
+    });
+    if records.len() > MAX_LEDGER_RECORDS_PER_PLAN {
+        records.drain(..records.len() - MAX_LEDGER_RECORDS_PER_PLAN);
+    }
+}
+
+/// Loads all terminal execution receipts persisted in the machine ledger for `(runbook_id, version)`,
+/// merged with any in-memory pending receipts awaiting disk flush.
 pub fn load_execution_ledger(
     kit_root: &Path,
     runbook_id: &str,
     version: u64,
 ) -> Vec<RunbookExecutionDetails> {
+    load_execution_ledger_with_pending_ids(kit_root, runbook_id, version).0
+}
+
+/// Loads the merged ledger and identifies receipts that are still awaiting a disk write.
+pub fn load_execution_ledger_with_pending_ids(
+    kit_root: &Path,
+    runbook_id: &str,
+    version: u64,
+) -> (Vec<RunbookExecutionDetails>, HashSet<String>) {
     if Uuid::parse_str(runbook_id).is_err() || version == 0 {
-        return Vec::new();
+        return (Vec::new(), HashSet::new());
     }
     let Ok(layout) = cst_os::KitLayout::new(kit_root) else {
-        return Vec::new();
+        return (Vec::new(), HashSet::new());
     };
-    let Ok((plan_storage, data_rel)) = crate::kit::open_data_storage(&layout, false) else {
-        return Vec::new();
-    };
-    let plan_dir_rel = data_rel.join("plans").join(runbook_id);
-    let Ok(_lease) = plan_storage.pin_directory(&plan_dir_rel, false) else {
-        return Vec::new();
-    };
-    let Ok(plan_dir) = plan_storage.directory(&plan_dir_rel, false) else {
-        return Vec::new();
-    };
-    #[cfg(windows)]
+    let root_key = layout.normalized_key();
     let _files = LEDGER_FILES.read().unwrap_or_else(|err| err.into_inner());
-    read_ledger_file(
-        &plan_storage,
-        &plan_dir.join(format!("v{version}.exec.jsonl")),
-        runbook_id,
-        version,
-    )
-    .unwrap_or_default()
+    let mut records = (|| -> Option<Vec<RunbookExecutionDetails>> {
+        let (plan_storage, data_rel) = crate::kit::open_data_storage(&layout, false).ok()?;
+        let plan_dir_rel = data_rel.join("plans").join(runbook_id);
+        let _lease = plan_storage.pin_directory(&plan_dir_rel, false).ok()?;
+        let plan_dir = plan_storage.directory(&plan_dir_rel, false).ok()?;
+        read_ledger_file(
+            &plan_storage,
+            &plan_dir.join(format!("v{version}.exec.jsonl")),
+            runbook_id,
+            version,
+        )
+        .ok()
+    })()
+    .unwrap_or_default();
+
+    let pending = snapshot_pending_ledger_for_plan(&root_key, runbook_id, version);
+    let pending_ids = pending.iter().map(|rec| rec.run_id.clone()).collect();
+    drop(_files);
+    merge_ledger_records(&mut records, pending);
+    (records, pending_ids)
 }
 
 fn read_ledger_file(
@@ -1831,8 +2024,13 @@ impl RunbookLedgerHook {
         api.on_before_agent_start(Arc::new(move |_ev, ctx| {
             let kit_root = kit_root.clone();
             Box::pin(async move {
+                flush_pending_execution_ledger(&kit_root).await;
                 let branch = ctx.session_branch();
-                Ok(build_runbook_ledger_reconcile_result(&kit_root, &branch))
+                tokio::task::spawn_blocking(move || {
+                    build_runbook_ledger_reconcile_result(&kit_root, &branch)
+                })
+                .await
+                .map_err(|_| "读取执行台账的工作线程异常退出。".to_owned())
             })
         }));
     }
@@ -2502,6 +2700,108 @@ mod tests {
         let res_cancel = execute_powershell_step(req_cancel, None).await.unwrap();
         assert_eq!(res_cancel.status, "cancelled");
         assert!(res_cancel.duration_ms < 5000);
+
+        let _ = std::fs::remove_dir_all(&kit_root);
+    }
+
+    #[tokio::test]
+    async fn pending_ledger_buffers_failed_disk_write_and_flushes_when_lock_clears() {
+        let kit_root = std::env::temp_dir().join(format!("cst-rb-pending-{}", Uuid::new_v4()));
+        let plans_dir = kit_root.join("data").join("plans");
+        std::fs::create_dir_all(&plans_dir).unwrap();
+        let rb_id = Uuid::new_v4().to_string();
+
+        let rec = RunbookExecutionDetails {
+            run_id: "run-pending-1".into(),
+            runbook_id: rb_id.clone(),
+            version: 1,
+            step_index: 0,
+            entry_id: Some("e-card".into()),
+            tool_call_id: Some("call-card".into()),
+            shell: "powershell".into(),
+            command: "Write-Output ok".into(),
+            status: "succeeded".into(),
+            exit_code: Some(0),
+            duration_ms: 42,
+            started_at: "2026-12-09T01:00:00.000Z".into(),
+            finished_at: "2026-12-09T01:00:00.042Z".into(),
+            output: "ok".into(),
+            truncated: false,
+            truncated_bytes: None,
+            truncated_lines: None,
+            raw_overflow_bytes: None,
+            full_output_path: None,
+            error_summary: None,
+            status_note: None,
+        };
+
+        // Hold cross-process DirectoryLock so bounded retries exhaust and fall back to memory.
+        let held_lock = DirectoryLock::acquire(&plans_dir).unwrap();
+        let err = record_execution_ledger(&kit_root, &rec).await.unwrap_err();
+        assert!(!err.is_empty());
+
+        let layout = cst_os::KitLayout::new(&kit_root).unwrap();
+        let root_key = layout.normalized_key();
+        assert!(has_pending_ledger_for_root(&root_key));
+
+        // Even while disk has no ledger file yet, load_execution_ledger sees the buffered receipt.
+        let loaded = load_execution_ledger(&kit_root, &rb_id, 1);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].run_id, "run-pending-1");
+        assert!(!plans_dir.join(&rb_id).join("v1.exec.jsonl").exists());
+
+        // Release lock and auto-heal via flush_pending_execution_ledger.
+        drop(held_lock);
+        flush_pending_execution_ledger(&kit_root).await;
+        assert!(!has_pending_ledger_for_root(&root_key));
+        assert!(plans_dir.join(&rb_id).join("v1.exec.jsonl").is_file());
+
+        let reloaded = load_execution_ledger(&kit_root, &rb_id, 1);
+        assert_eq!(reloaded.len(), 1);
+        assert_eq!(reloaded[0].run_id, "run-pending-1");
+
+        let newer = RunbookExecutionDetails {
+            run_id: "run-newer".into(),
+            started_at: "2026-12-09T02:00:00.000Z".into(),
+            ..rec.clone()
+        };
+        record_execution_ledger(&kit_root, &newer).await.unwrap();
+        let revised = RunbookExecutionDetails {
+            output: "revised".into(),
+            ..rec
+        };
+        let other_version = RunbookExecutionDetails {
+            run_id: "run-other-version".into(),
+            version: 2,
+            ..revised.clone()
+        };
+        let held_lock = DirectoryLock::acquire(&plans_dir).unwrap();
+        assert!(record_execution_ledger(&kit_root, &revised).await.is_err());
+        assert!(
+            record_execution_ledger(&kit_root, &other_version)
+                .await
+                .is_err()
+        );
+        let (merged, pending) = load_execution_ledger_with_pending_ids(&kit_root, &rb_id, 1);
+        assert_eq!(pending, HashSet::from([revised.run_id.clone()]));
+        assert_eq!(
+            merged.iter().map(|d| d.run_id.as_str()).collect::<Vec<_>>(),
+            [revised.run_id.as_str(), newer.run_id.as_str()]
+        );
+        assert_eq!(merged[0].output, "revised");
+        drop(held_lock);
+
+        // A write to version 1 also flushes the queued version 2 receipt.
+        record_execution_ledger(&kit_root, &newer).await.unwrap();
+        let (reloaded, pending) = load_execution_ledger_with_pending_ids(&kit_root, &rb_id, 1);
+        assert!(pending.is_empty());
+        assert_eq!(
+            serde_json::to_value(reloaded).unwrap(),
+            serde_json::to_value(merged).unwrap()
+        );
+        let (other, pending) = load_execution_ledger_with_pending_ids(&kit_root, &rb_id, 2);
+        assert!(pending.is_empty());
+        assert_eq!(other[0].run_id, other_version.run_id);
 
         let _ = std::fs::remove_dir_all(&kit_root);
     }

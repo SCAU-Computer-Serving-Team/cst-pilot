@@ -42,6 +42,7 @@ use crate::session::events::{
 use crate::session::index::SessionIndexStore;
 use crate::session::interactions::{BitLockerSessionBridge, ServerUiBridge};
 use crate::session::receipts::MutationReceipts;
+use crate::session::runbook_exec::PlanStepCoordinator;
 use crate::session::search_index::{SearchQueryParams, SessionSearchIndex};
 use crate::session::slot::{SessionLease, SessionSlot};
 
@@ -242,6 +243,7 @@ pub struct SessionPool {
     pub multiplex_hub: MultiplexHub,
     pub search: SessionSearchIndex,
     search_query_slots: Arc<tokio::sync::Semaphore>,
+    runbook_steps: PlanStepCoordinator,
 }
 
 impl SessionPool {
@@ -298,6 +300,7 @@ impl SessionPool {
             multiplex_hub,
             search,
             search_query_slots: Arc::new(tokio::sync::Semaphore::new(2)),
+            runbook_steps: PlanStepCoordinator::default(),
         };
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             let bg = pool.clone();
@@ -586,6 +589,7 @@ impl SessionPool {
             self.next_touch(),
             self.host.collection_hub().clone(),
             self.host.kit().layout().root().to_path_buf(),
+            self.runbook_steps.clone(),
         )
         .map_err(SessionPoolError::Conflict)?;
 
@@ -1521,16 +1525,18 @@ impl SessionPool {
         for slot in &active {
             slot.session().abort().await;
         }
-        // Wait briefly for terminated Runbook Job Objects to finish cleanup and drop their ActivityLease.
+        // Wait briefly for Runbook cleanup and terminal receipt publication, including blocked requests.
         let wait_start = std::time::Instant::now();
-        while active.iter().any(|slot| slot.runbook_execs.has_active())
+        while active
+            .iter()
+            .any(|slot| slot.runbook_execs.has_unsettled_receipts())
             && wait_start.elapsed() < std::time::Duration::from_secs(3)
         {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         if active
             .iter()
-            .any(|slot| !slot.session().is_idle() || slot.runbook_execs.has_active())
+            .any(|slot| !slot.session().is_idle() || slot.runbook_execs.has_unsettled_receipts())
         {
             for slot in &active {
                 slot.runbook_execs.resume();
@@ -1538,6 +1544,9 @@ impl SessionPool {
             self.closed.store(false, Ordering::SeqCst);
             return Err("会话尚未停止，未关闭程序。请稍后重试。".to_owned());
         }
+
+        cst_kit::runbook::exec::flush_pending_execution_ledger(self.host.kit().layout().root())
+            .await;
 
         self.host.shutdown_with_reason("quit").await;
 

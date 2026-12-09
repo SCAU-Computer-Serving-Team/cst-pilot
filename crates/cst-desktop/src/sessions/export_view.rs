@@ -651,8 +651,9 @@ impl ExportView {
                                         .child(SharedString::from(th.thinking)),
                                 );
                             }
-                            ConversationPart::Special { call: tc, .. } => {
-                                let res_val = tool_results.get(&tc.id);
+                            ConversationPart::Special { kind, call: tc } => {
+                                let res_val =
+                                    tool_results.for_special(kind, &part.entry_key, &tc.id);
                                 let input = ToolCallInput {
                                     id: tc.id.clone(),
                                     name: tc.name.clone(),
@@ -749,7 +750,7 @@ impl ExportView {
                             }
                             ConversationPart::Tools(calls) => {
                                 for tc in calls {
-                                    let res_val = tool_results.get(&tc.id);
+                                    let res_val = tool_results.by_call_id().get(&tc.id);
                                     let input = ToolCallInput {
                                         id: tc.id.clone(),
                                         name: tc.name.clone(),

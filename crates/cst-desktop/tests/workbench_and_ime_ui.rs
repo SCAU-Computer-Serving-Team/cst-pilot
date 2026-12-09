@@ -89,6 +89,7 @@ fn turn_segments_special_isolation_and_running_light_parity() {
     ];
 
     let (turns, results) = group_turns_and_results(&entries);
+    let results = results.by_call_id();
     assert_eq!(turns.len(), 1);
 
     let split = split_turn(&turns[0].assistants);
@@ -104,11 +105,11 @@ fn turn_segments_special_isolation_and_running_light_parity() {
     assert_eq!(segments[2].kind, TurnSegmentKind::Process);
 
     // `sys(overview)` MUST NOT be counted in ordinary tool call counts!
-    let first_label = process_segment_label(&segments[0].parts, &results, false);
+    let first_label = process_segment_label(&segments[0].parts, results, false);
     assert_eq!(first_label.as_deref(), Some("已完成 1 次工具调用"));
 
     // Post-special thinking-only segment shows `"思考过程"`
-    let tail_label = process_segment_label(&segments[2].parts, &results, false);
+    let tail_label = process_segment_label(&segments[2].parts, results, false);
     assert_eq!(tail_label.as_deref(), Some("思考过程"));
 
     assert_eq!(format_duration_zh(400), "0.4s");
@@ -176,18 +177,19 @@ fn turn_segments_special_isolation_and_running_light_parity() {
         }),
     ];
     let (img_turns, img_results) = group_turns_and_results(&read_entries);
+    let img_results = img_results.by_call_id();
     let img_split = split_turn(&img_turns[0].assistants);
-    let img_segs = build_turn_segments_with_results(img_split.process, &img_results);
+    let img_segs = build_turn_segments_with_results(img_split.process, img_results);
     assert_eq!(img_segs.len(), 3);
     assert_eq!(img_segs[0].kind, TurnSegmentKind::Process);
     assert_eq!(img_segs[1].kind, TurnSegmentKind::Visible);
     assert_eq!(img_segs[2].kind, TurnSegmentKind::Process);
     assert_eq!(
-        process_segment_label(&img_segs[0].parts, &img_results, false).as_deref(),
+        process_segment_label(&img_segs[0].parts, img_results, false).as_deref(),
         Some("已完成 1 次工具调用")
     );
     assert_eq!(
-        process_segment_label(&img_segs[2].parts, &img_results, false).as_deref(),
+        process_segment_label(&img_segs[2].parts, img_results, false).as_deref(),
         Some("已完成 1 次工具调用")
     );
 
@@ -227,10 +229,11 @@ fn turn_segments_special_isolation_and_running_light_parity() {
         }),
     ];
     let (prose_turns, prose_results) = group_turns_and_results(&prose_before_tool);
+    let prose_results = prose_results.by_call_id();
     let prose_split = split_turn(&prose_turns[0].assistants);
     assert_eq!(prose_split.total_duration_ms, 2100);
     assert_eq!(prose_split.final_text, "C 盘目前剩余 74.2 GB。");
-    let prose_segs = build_turn_segments_with_results(prose_split.process, &prose_results);
+    let prose_segs = build_turn_segments_with_results(prose_split.process, prose_results);
     // [0] `process-start` duration header (empty), [1] visible prose, [2] collapsible 1-tool process segment
     assert_eq!(prose_segs.len(), 3);
     assert_eq!(prose_segs[0].kind, TurnSegmentKind::Process);
@@ -241,12 +244,12 @@ fn turn_segments_special_isolation_and_running_light_parity() {
     assert_eq!(prose_segs[2].parts.len(), 1);
     assert!(prose_segs[2].expansion_anchor().is_some());
     assert_eq!(
-        process_segment_label(&prose_segs[2].parts, &prose_results, false).as_deref(),
+        process_segment_label(&prose_segs[2].parts, prose_results, false).as_deref(),
         Some("已完成 1 次工具调用")
     );
     assert!(!segment_is_running(
         &prose_segs[2].parts,
-        &prose_results,
+        prose_results,
         true,
         true,
         true

@@ -970,7 +970,12 @@ fn message_dedup_key(msg: &Value) -> Option<String> {
     if obj.get("role").and_then(Value::as_str) == Some("toolResult")
         && let Some(tcid) = obj.get("toolCallId").and_then(Value::as_str)
     {
-        return Some(format!("tool:{tcid}"));
+        // The provider can reuse a call ID in later assistant messages. Match the
+        // live result and its persisted entry by their shared result timestamp too.
+        return Some(format!(
+            "tool:{}:{tcid}",
+            obj.get("timestamp").unwrap_or(&Value::Null)
+        ));
     }
     Some(format!(
         "timestamp:{}:{}",
@@ -1528,6 +1533,33 @@ mod tests {
         assert!(!settled.running);
         assert!(settled.active_turn_started_ms.is_none());
         assert!(settled.auto_retry.is_none());
+    }
+
+    #[test]
+    fn reused_tool_call_id_keeps_separate_live_and_persisted_results_per_turn() {
+        let result = |timestamp| {
+            json!({"role": "toolResult", "toolName": "runbook",
+            "toolCallId": "reused", "timestamp": timestamp})
+        };
+        let first = result(100);
+        let second = result(200);
+        let mut messages = Arc::new(vec![first.clone()]);
+        let mut entries = Arc::new(vec![
+            json!({"id": "first", "parentId": "a1", "message": first}),
+        ]);
+
+        upsert_message(&mut messages, second.clone());
+        upsert_entry_message(&mut entries, second.clone());
+        upsert_persisted_entry(
+            &mut entries,
+            json!({"id": "second", "parentId": "a2", "message": second}),
+        );
+        upsert_message(&mut messages, second);
+
+        assert_eq!(messages.as_slice(), [first, result(200)]);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["id"], "first");
+        assert_eq!(entries[1]["id"], "second");
     }
 
     #[test]

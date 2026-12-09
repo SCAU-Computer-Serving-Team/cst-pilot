@@ -138,10 +138,7 @@ pub fn special_tool_kind(call: &ToolCallPart) -> Option<SpecialToolKind> {
     if call.name == "sys" && scope.unwrap_or("overview") == "overview" {
         return Some(SpecialToolKind::SysOverview);
     }
-    if matches!(
-        call.name.as_str(),
-        "runbook" | "command_plan" | "runbook_deliver"
-    ) {
+    if is_runbook_tool(&call.name) {
         return Some(SpecialToolKind::Runbook);
     }
     if call.name == "web_search" {
@@ -154,6 +151,10 @@ pub fn special_tool_kind(call: &ToolCallPart) -> Option<SpecialToolKind> {
         return Some(SpecialToolKind::Codemode);
     }
     None
+}
+
+fn is_runbook_tool(name: &str) -> bool {
+    matches!(name, "runbook" | "command_plan" | "runbook_deliver")
 }
 
 pub fn is_standalone_tool(call: &ToolCallPart, result: Option<&Value>) -> bool {
@@ -331,24 +332,73 @@ pub fn is_conversation_role(role: &str) -> bool {
     )
 }
 
-/// Groups visible session entries into turns (`user` + following `assistant`s; `branchSummary` / `compactionSummary` stand alone).
-/// Also builds a lookup map from `toolCallId` -> `toolResult` JSON payload.
-pub fn group_turns_and_results(raw_entries: &[Value]) -> (Vec<Turn>, BTreeMap<String, Value>) {
+#[derive(Clone, Default)]
+pub struct ToolResults {
+    by_call_id: BTreeMap<String, Value>,
+    runbooks_by_entry: BTreeMap<String, BTreeMap<String, Value>>,
+}
+
+impl ToolResults {
+    pub fn by_call_id(&self) -> &BTreeMap<String, Value> {
+        &self.by_call_id
+    }
+
+    pub fn for_special(
+        &self,
+        kind: SpecialToolKind,
+        entry_id: &str,
+        call_id: &str,
+    ) -> Option<&Value> {
+        if kind == SpecialToolKind::Runbook {
+            return self.runbooks_by_entry.get(entry_id)?.get(call_id);
+        }
+        self.by_call_id.get(call_id)
+    }
+}
+
+/// Groups visible session entries into turns and pairs Runbook results with their assistant entry.
+pub fn group_turns_and_results(raw_entries: &[Value]) -> (Vec<Turn>, ToolResults) {
     let mut turns: Vec<Turn> = Vec::new();
-    let mut tool_results: BTreeMap<String, Value> = BTreeMap::new();
+    let mut tool_results = ToolResults::default();
+    let mut assistant_key: Option<String> = None;
+    let mut runbook_calls = BTreeMap::new();
 
     for (idx, raw) in raw_entries.iter().enumerate() {
         let entry = TurnEntry::from_json(raw, idx);
         if entry.role == "toolResult" {
-            let tcid = entry
-                .raw
-                .get("toolCallId")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if !tcid.is_empty() {
-                tool_results.insert(tcid.to_owned(), entry.raw.clone());
+            if let Some(call_id) = entry.raw["toolCallId"].as_str().filter(|s| !s.is_empty()) {
+                if let Some(key) = &assistant_key
+                    && let Some(name) = runbook_calls.get(call_id)
+                    && entry.raw["toolName"].as_str() == Some(*name)
+                {
+                    runbook_calls.remove(call_id);
+                    tool_results
+                        .runbooks_by_entry
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(call_id.to_owned(), entry.raw.clone());
+                }
+                tool_results
+                    .by_call_id
+                    .insert(call_id.to_owned(), entry.raw);
             }
             continue;
+        }
+        if matches!(entry.role.as_str(), "user" | "assistant") {
+            assistant_key = None;
+            runbook_calls.clear();
+        }
+        if entry.role == "assistant" {
+            assistant_key = Some(entry.stable_key());
+            let message = raw.get("message").unwrap_or(raw);
+            for part in message["content"].as_array().into_iter().flatten() {
+                if part["type"].as_str() == Some("toolCall")
+                    && let Some(name) = part["name"].as_str().filter(|name| is_runbook_tool(name))
+                    && let Some(call_id) = part["id"].as_str()
+                {
+                    runbook_calls.insert(call_id, name);
+                }
+            }
         }
         if !is_conversation_role(&entry.role) {
             continue;
@@ -392,6 +442,47 @@ pub fn group_turns_and_results(raw_entries: &[Value]) -> (Vec<Turn>, BTreeMap<St
     }
 
     (turns, tool_results)
+}
+
+#[cfg(test)]
+mod runbook_result_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reused_runbook_call_id_is_paired_only_with_its_own_assistant_entry() {
+        let card = |id| {
+            json!({"id": id, "message": {"role": "assistant", "content": [
+                {"type": "toolCall", "id": "reused", "name": "runbook"}
+            ]}})
+        };
+        let result = |name, plan| {
+            json!({"role": "toolResult", "toolCallId": "reused",
+            "toolName": name, "details": {"runbook": {"runbookId": plan}}})
+        };
+        let (turns, results) = group_turns_and_results(&[
+            card("first"),
+            result("runbook", "plan-a"),
+            json!({"role": "user", "content": "next"}),
+            card("second"),
+            result("disk", "wrong-tool"),
+            result("runbook", "plan-b"),
+            card("pending"),
+        ]);
+        let plans: Vec<_> = turns
+            .iter()
+            .flat_map(|turn| split_turn(&turn.assistants).process)
+            .filter_map(|part| match part.part {
+                ConversationPart::Special { kind, call } => Some(
+                    results
+                        .for_special(kind, &part.entry_key, &call.id)
+                        .and_then(|res| res["details"]["runbook"]["runbookId"].as_str()),
+                ),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(plans, [Some("plan-a"), Some("plan-b"), None]);
+    }
 }
 
 pub fn active_turn_index(turns: &[Turn], running: bool) -> Option<usize> {

@@ -23,7 +23,9 @@ use crate::session::decorators::{
 use crate::session::events::{SessionEvents, sanitize_browser_json_in_place};
 use crate::session::inbox::{InboxError, InboxExecutor, SessionInbox};
 use crate::session::interactions::{BitLockerSessionBridge, ServerUiBridge};
-use crate::session::runbook_exec::{RunbookExecRegistry, build_runbook_executions_snapshot};
+use crate::session::runbook_exec::{
+    PlanStepCoordinator, RunbookExecRegistry, build_runbook_executions_snapshot,
+};
 use crate::session::search_index::SessionSearchIndex;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -473,6 +475,7 @@ impl SessionSlot {
         initial_touch: u64,
         collection_hub: Arc<cst_collect::CollectionHub>,
         kit_root: std::path::PathBuf,
+        runbook_steps: PlanStepCoordinator,
     ) -> Result<Arc<Self>, String> {
         let session = hosted.session().clone();
         bitlocker.bind_session(session.clone());
@@ -681,7 +684,7 @@ impl SessionSlot {
             events,
             ui,
             bitlocker,
-            runbook_execs: RunbookExecRegistry::default(),
+            runbook_execs: RunbookExecRegistry::with_coordinator(runbook_steps),
             kit_root,
             auto_retry,
             last_touched: AtomicU64::new(initial_touch),

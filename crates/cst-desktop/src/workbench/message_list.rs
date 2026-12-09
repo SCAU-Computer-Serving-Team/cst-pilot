@@ -51,8 +51,8 @@ use crate::workbench::markdown_view::{
     render_copyable_text_block_inert,
 };
 use crate::workbench::turn_segments::{
-    ConversationPart, ImageContentPart, SpecialToolKind, SplitTurnOutput, ToolCallPart, Turn,
-    TurnEntry, TurnPart, TurnSegment, TurnSegmentKind, VisibleRenderPart,
+    ConversationPart, ImageContentPart, SpecialToolKind, SplitTurnOutput, ToolCallPart,
+    ToolResults, Turn, TurnEntry, TurnPart, TurnSegment, TurnSegmentKind, VisibleRenderPart,
     build_turn_segments_with_results, extract_message_text, extract_user_images,
     format_duration_zh, format_live_duration_zh, group_turns_and_results, group_visible_parts,
     is_standalone_tool, process_segment_label, render_running_light_label_with_scale,
@@ -310,7 +310,8 @@ struct PendingSecretInput {
 }
 
 type ProcessExpansionKey = (String, (usize, usize));
-type GroupedTurns = (Vec<Turn>, BTreeMap<String, Value>);
+type GroupedTurns = (Vec<Turn>, ToolResults);
+type RunbookCardKey = (String, String);
 // Entry IDs distinguish cards when a provider reuses tool call IDs in different turns.
 type RunbookStepKey = (String, String, usize);
 
@@ -350,7 +351,7 @@ impl PreparedTurn {
 
 struct PreparedSessionData {
     turns: Vec<Arc<PreparedTurn>>,
-    tool_results: Arc<BTreeMap<String, Value>>,
+    tool_results: Arc<ToolResults>,
     messages_generation: u64,
 }
 
@@ -390,7 +391,7 @@ impl GroupedTurnCache {
             turns
                 .iter()
                 .cloned()
-                .map(|turn| Arc::new(PreparedTurn::from_turn(turn, tool_results)))
+                .map(|turn| Arc::new(PreparedTurn::from_turn(turn, tool_results.by_call_id())))
                 .collect(),
         );
         *next_gen = next_gen.wrapping_add(1).max(1);
@@ -454,8 +455,9 @@ fn prepare_session_turns(
                 } else {
                     tail_turn.assistants.push(stream_entry.clone());
                 }
-                *prepared_turns.last_mut().expect("non-empty turns") =
-                    Arc::new(PreparedTurn::from_turn(tail_turn, base_tool_results));
+                *prepared_turns.last_mut().expect("non-empty turns") = Arc::new(
+                    PreparedTurn::from_turn(tail_turn, base_tool_results.by_call_id()),
+                );
                 updated_last = true;
             }
             if !updated_last {
@@ -467,7 +469,7 @@ fn prepare_session_turns(
                 };
                 prepared_turns.push(Arc::new(PreparedTurn::from_turn(
                     tail_turn,
-                    base_tool_results,
+                    base_tool_results.by_call_id(),
                 )));
             }
         }
@@ -527,7 +529,7 @@ pub struct MessageListView {
     codemode_expanded_nested: BTreeSet<(String, String)>,
     codemode_page_slides: BTreeMap<String, motion::PageSlide>,
     codemode_last_totals: BTreeMap<String, usize>,
-    exported_runbooks: BTreeMap<String, cst_client::tool_presenter::RunbookDeliveryView>,
+    exported_runbooks: BTreeMap<RunbookCardKey, cst_client::tool_presenter::RunbookDeliveryView>,
     runbook_confirming_order: Vec<RunbookStepKey>,
     runbook_pending_steps: BTreeSet<RunbookStepKey>,
     runbook_expanded_outputs: BTreeMap<RunbookStepKey, bool>,
@@ -1930,23 +1932,22 @@ impl MessageListView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let active_ev = session.active_tools.get(&call.id);
+        let active_ev = (kind != SpecialToolKind::Runbook || live)
+            .then(|| session.active_tools.get(&call.id))
+            .flatten();
         let Some(special) = (if tool_result_val.is_none() && (live || active_ev.is_some()) {
             let input = to_tool_call_input_with_live(call, active_ev);
             cst_client::tool_presenter::map_special_tool(&input, None, live).map(Arc::new)
         } else {
-            let cache_rev = if tool_result_val.is_some() {
-                result_revision
-            } else {
-                0
-            };
+            let scope = (session.id.as_str(), entry_id);
             self.client.with_presenter_cache(|cache| {
-                if let Some(hit) = cache.get_cached_special(&call.id, cache_rev, live) {
+                if let Some(hit) = cache.get_cached_special(scope, &call.id, result_revision, live)
+                {
                     return Some(hit);
                 }
                 let input = to_tool_call_input_with_live(call, active_ev);
                 let parsed_res = tool_result_val.map(ToolResultInput::from_message_json);
-                cache.get_or_map_special(&input, parsed_res.as_ref(), cache_rev, live)
+                cache.get_or_map_special(scope, &input, parsed_res.as_ref(), result_revision, live)
             })
         }) else {
             return div().into_any_element();
@@ -1981,7 +1982,7 @@ impl MessageListView {
             ..
         } = Arc::make_mut(&mut special)
             && delivery.is_none()
-            && let Some(local) = self.exported_runbooks.get(&call.id)
+            && let Some(local) = self.exported_runbooks.get(&details_key)
         {
             *planned = false;
             *summary = "已生成".to_owned();
@@ -2119,7 +2120,9 @@ impl MessageListView {
                 let s_id = sid_runbook.clone();
                 ent_runbook.update(cx, |this, cx| {
                     let c = this.client.clone();
-                    let was_ui_exported = this.exported_runbooks.contains_key(&c_id);
+                    let was_ui_exported = this
+                        .exported_runbooks
+                        .contains_key(&(e_id.clone(), c_id.clone()));
                     let expected_sid = s_id.clone();
                     cx.spawn(async move |weak, cx| {
                         let res = if was_ui_exported {
@@ -2158,7 +2161,7 @@ impl MessageListView {
                 let s_id = sid_export_runbook.clone();
                 ent_export_runbook.update(cx, |this, cx| {
                     let c = this.client.clone();
-                    let call_key = c_id.clone();
+                    let card_key = (e_id.clone(), c_id.clone());
                     let expected_sid = s_id.clone();
                     cx.spawn(async move |weak, cx| {
                         match c.export_session_runbook(s_id, e_id, c_id, true).await {
@@ -2183,7 +2186,7 @@ impl MessageListView {
                                     let _ = weak.update(cx, |this, cx| {
                                         if this.session_id.as_deref() == Some(expected_sid.as_str())
                                         {
-                                            this.exported_runbooks.insert(call_key, deliv);
+                                            this.exported_runbooks.insert(card_key, deliv);
                                             cx.notify();
                                         }
                                     });
@@ -2399,18 +2402,22 @@ impl MessageListView {
             let input = to_tool_call_input_with_live(call, active_ev);
             cst_client::tool_presenter::map_special_tool(&input, None, item_live).map(Arc::new)
         } else {
-            let cache_rev = if tool_result_val.is_some() {
-                result_revision
-            } else {
-                0
-            };
+            let scope = (session.id.as_str(), tp.entry_key.as_str());
             self.client.with_presenter_cache(|cache| {
-                if let Some(hit) = cache.get_cached_special(&call.id, cache_rev, item_live) {
+                if let Some(hit) =
+                    cache.get_cached_special(scope, &call.id, result_revision, item_live)
+                {
                     return Some(hit);
                 }
                 let input = to_tool_call_input_with_live(call, active_ev);
                 let parsed_res = tool_result_val.map(ToolResultInput::from_message_json);
-                cache.get_or_map_special(&input, parsed_res.as_ref(), cache_rev, item_live)
+                cache.get_or_map_special(
+                    scope,
+                    &input,
+                    parsed_res.as_ref(),
+                    result_revision,
+                    item_live,
+                )
             })
         }) else {
             return div().into_any_element();
@@ -2580,7 +2587,7 @@ impl MessageListView {
         session: &SessionViewSnapshot,
         turn_idx: usize,
         prepared_turn: &PreparedTurn,
-        tool_results: &BTreeMap<String, Value>,
+        all_tool_results: &ToolResults,
         messages_generation: u64,
         is_live_turn: bool,
         locate_highlight: Option<(&str, &str, f32)>,
@@ -2595,6 +2602,7 @@ impl MessageListView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
+        let tool_results = all_tool_results.by_call_id();
         let turn = &prepared_turn.turn;
         let turn_key = turn
             .user
@@ -3256,9 +3264,15 @@ impl MessageListView {
                                             &tp.entry_key,
                                             *kind,
                                             call,
-                                            tool_results.get(&call.id),
+                                            all_tool_results.for_special(
+                                                *kind,
+                                                &tp.entry_key,
+                                                &call.id,
+                                            ),
                                             messages_generation,
-                                            is_live_turn,
+                                            is_live_turn
+                                                && (*kind != SpecialToolKind::Runbook
+                                                    || tp.is_final_entry),
                                             running_light_allowed,
                                             started_instant,
                                             mono_family.clone(),

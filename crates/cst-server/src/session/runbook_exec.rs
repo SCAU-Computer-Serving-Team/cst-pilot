@@ -6,7 +6,7 @@ use std::time::Instant;
 use chrono::{SecondsFormat, Utc};
 use cst_kit::runbook::exec::{
     RUNBOOK_EXEC_CUSTOM_TYPE, RunbookExecutionDetails, collect_branch_runbook_plans,
-    format_context_message, load_execution_ledger, record_execution_ledger,
+    format_context_message, load_execution_ledger_with_pending_ids, record_execution_ledger,
 };
 use cst_kit::runbook::model::Plan;
 use pi_agent::AgentMessage;
@@ -22,16 +22,25 @@ use crate::error::{ServiceError, ServiceErrorKind};
 use crate::session::slot::SessionSlot;
 
 const MAX_RECENT_COMPLETED: usize = 64;
+const LEDGER_UNSAVED_NOTE: &str = "本机执行记录暂未写入磁盘，重启后可能无法自动同步";
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct StepKey {
-    entry_id: String,
-    tool_call_id: String,
+struct PlanStepKey {
+    runbook_id: String,
+    version: u64,
     step_index: usize,
 }
 
+/// Session-pool coordinator preventing duplicate concurrent runs of the exact same
+/// `(runbookId, version, stepIndex)` across cards and sessions while allowing distinct
+/// steps to execute concurrently.
+#[derive(Clone, Default)]
+pub struct PlanStepCoordinator {
+    in_flight: Arc<Mutex<HashSet<PlanStepKey>>>,
+}
+
 struct ActiveRun {
-    step_key: StepKey,
+    plan_step_key: PlanStepKey,
     cancel: CancellationToken,
     started_instant: Instant,
     snapshot: RunbookExecutionDetails,
@@ -41,7 +50,7 @@ struct ActiveRun {
 struct RegistryState {
     paused: bool,
     active: HashMap<String, ActiveRun>,
-    in_flight_steps: HashSet<StepKey>,
+    blocked_receipts: usize,
     /// Terminal executions kept until observed in persisted `branch_entries` (bridges the gap
     /// between command completion and `pending_custom_messages` flush during LLM streaming).
     recent_completed: Vec<(String, RunbookExecutionDetails)>,
@@ -49,10 +58,11 @@ struct RegistryState {
 
 /// Manages concurrent per-session interactive Runbook command executions.
 /// Different steps may run concurrently in independent Job Objects; duplicate concurrent runs
-/// for the exact same `(entryId, toolCallId, stepIndex)` are rejected.
+/// for the exact same `(runbookId, version, stepIndex)` across cards or sessions are rejected.
 #[derive(Clone, Default)]
 pub struct RunbookExecRegistry {
     inner: Arc<Mutex<RegistryState>>,
+    coordinator: PlanStepCoordinator,
 }
 
 pub struct RunLease {
@@ -72,12 +82,47 @@ impl Drop for RunLease {
         self.cancel.cancel();
         let mut state = self.registry.inner.lock().expect("runbook_execs lock");
         if let Some(run) = state.active.remove(&self.run_id) {
-            state.in_flight_steps.remove(&run.step_key);
+            self.registry
+                .coordinator
+                .in_flight
+                .lock()
+                .expect("runbook_step_coordinator lock")
+                .remove(&run.plan_step_key);
         }
     }
 }
 
+pub(crate) struct BlockedReceiptLease(RunbookExecRegistry);
+
+impl Drop for BlockedReceiptLease {
+    fn drop(&mut self) {
+        self.0
+            .inner
+            .lock()
+            .expect("runbook_execs lock")
+            .blocked_receipts -= 1;
+    }
+}
+
+fn ensure_open(state: &RegistryState) -> Result<(), ServiceError> {
+    if state.paused {
+        return Err(ServiceError::new(
+            ServiceErrorKind::Conflict,
+            "runbook_exec_unavailable",
+            "会话正在关闭，暂时不能执行命令",
+        ));
+    }
+    Ok(())
+}
+
 impl RunbookExecRegistry {
+    pub fn with_coordinator(coordinator: PlanStepCoordinator) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(RegistryState::default())),
+            coordinator,
+        }
+    }
+
     pub fn try_register(
         &self,
         entry_id: String,
@@ -87,25 +132,27 @@ impl RunbookExecRegistry {
         version: u64,
         command: String,
     ) -> Result<(RunbookExecutionDetails, RunLease), ServiceError> {
-        let key = StepKey {
-            entry_id: entry_id.clone(),
-            tool_call_id: tool_call_id.clone(),
+        let plan_key = PlanStepKey {
+            runbook_id: runbook_id.clone(),
+            version,
             step_index,
         };
         let mut guard = self.inner.lock().expect("runbook_execs lock");
-        if guard.paused {
-            return Err(ServiceError::new(
-                ServiceErrorKind::Conflict,
-                "runbook_exec_unavailable",
-                "会话正在关闭，暂时不能执行命令",
-            ));
-        }
-        if guard.in_flight_steps.contains(&key) {
-            return Err(ServiceError::new(
-                ServiceErrorKind::Conflict,
-                "runbook_step_running",
-                "该步骤正在运行中，请等待完成或先中止后再重试",
-            ));
+        ensure_open(&guard)?;
+        // Both registration and lease drop take the registry before the pool coordinator.
+        {
+            let mut coord = self
+                .coordinator
+                .in_flight
+                .lock()
+                .expect("runbook_step_coordinator lock");
+            if !coord.insert(plan_key.clone()) {
+                return Err(ServiceError::new(
+                    ServiceErrorKind::Conflict,
+                    "runbook_step_running",
+                    "该步骤正在运行中，请等待完成或先中止后再重试",
+                ));
+            }
         }
 
         let run_id = Uuid::new_v4().to_string();
@@ -134,11 +181,10 @@ impl RunbookExecRegistry {
             status_note: None,
         };
         let cancel = CancellationToken::new();
-        guard.in_flight_steps.insert(key.clone());
         guard.active.insert(
             run_id.clone(),
             ActiveRun {
-                step_key: key,
+                plan_step_key: plan_key,
                 cancel: cancel.clone(),
                 started_instant: Instant::now(),
                 snapshot: snapshot.clone(),
@@ -152,6 +198,18 @@ impl RunbookExecRegistry {
                 cancel,
             },
         ))
+    }
+
+    pub(crate) fn track_blocked_receipt(&self) -> Result<BlockedReceiptLease, ServiceError> {
+        let mut guard = self.inner.lock().expect("runbook_execs lock");
+        ensure_open(&guard)?;
+        guard.blocked_receipts += 1;
+        Ok(BlockedReceiptLease(self.clone()))
+    }
+
+    pub(crate) fn has_unsettled_receipts(&self) -> bool {
+        let guard = self.inner.lock().expect("runbook_execs lock");
+        !guard.active.is_empty() || guard.blocked_receipts != 0
     }
 
     pub fn update_preview(&self, run_id: &str, output: &str) {
@@ -266,13 +324,14 @@ pub fn build_runbook_executions_snapshot(
     registry: &RunbookExecRegistry,
 ) -> Vec<RunbookExecutionDetails> {
     let mut out = Vec::new();
-    let mut seen_run_ids = HashSet::new();
+    let mut run_indices = HashMap::new();
     let branch_entry_ids: HashSet<&str> = branch_entries.iter().map(SessionEntry::id).collect();
     let branch_plans = collect_branch_runbook_plans(branch_entries);
 
     let mut push_branch_record = |details: RunbookExecutionDetails| {
         let matches_branch = branch_plans.contains(&(details.runbook_id.clone(), details.version));
-        if matches_branch && seen_run_ids.insert(details.run_id.clone()) {
+        if matches_branch && !run_indices.contains_key(&details.run_id) {
+            run_indices.insert(details.run_id.clone(), out.len());
             let mut adjusted = details;
             if adjusted
                 .entry_id
@@ -315,15 +374,29 @@ pub fn build_runbook_executions_snapshot(
         }
     }
 
-    let persisted_on_branch = seen_run_ids.clone();
+    let persisted_on_branch = run_indices.keys().cloned().collect();
+    for completed in registry.recent_completed_for_branch(&branch_entry_ids, &persisted_on_branch) {
+        if !run_indices.contains_key(&completed.run_id) {
+            run_indices.insert(completed.run_id.clone(), out.len());
+            out.push(completed);
+        }
+    }
+
     // Merge machine-level plan ledger entries for all Runbook plans visible on this branch.
     // Preserves `entry_id`/`tool_call_id` when the originating card is on this branch (keeping
     // cross-card isolation), and falls back to `(runbookId, version)` on remapped forks.
     for (runbook_id, version) in &branch_plans {
-        for mut rec in load_execution_ledger(kit_root, runbook_id, *version) {
-            if !seen_run_ids.insert(rec.run_id.clone()) {
+        let (records, pending_ids) =
+            load_execution_ledger_with_pending_ids(kit_root, runbook_id, *version);
+        for mut rec in records {
+            if let Some(&index) = run_indices.get(&rec.run_id) {
+                if !pending_ids.contains(&rec.run_id) {
+                    // A durable receipt carries the original note without the temporary warning.
+                    out[index].status_note = rec.status_note;
+                }
                 continue;
             }
+            run_indices.insert(rec.run_id.clone(), out.len());
             if rec
                 .entry_id
                 .as_deref()
@@ -336,18 +409,12 @@ pub fn build_runbook_executions_snapshot(
         }
     }
 
-    for completed in registry.recent_completed_for_branch(&branch_entry_ids, &persisted_on_branch) {
-        if seen_run_ids.insert(completed.run_id.clone()) {
-            out.push(completed);
-        }
-    }
-
     for active in registry.active_snapshots() {
         let on_branch = active
             .entry_id
             .as_deref()
             .is_none_or(|eid| branch_entry_ids.contains(eid));
-        if on_branch && seen_run_ids.insert(active.run_id.clone()) {
+        if on_branch && !run_indices.contains_key(&active.run_id) {
             out.push(active);
         }
     }
@@ -435,9 +502,10 @@ pub async fn finish_and_record_execution(
     collection_hub: &Arc<cst_collect::CollectionHub>,
     entry_id: &str,
     details: &RunbookExecutionDetails,
-) {
+) -> RunbookExecutionDetails {
     // Always record terminal executions in the plan-scoped machine ledger first so branch rewinds,
     // mid-run branch switches, forks, or reloads without sending a message never lose real OS state.
+    let mut published = details.clone();
     if let Err(error) = record_execution_ledger(slot.kit_root(), details).await {
         cst_collect::emit_collected!(
             collection_hub,
@@ -446,22 +514,29 @@ pub async fn finish_and_record_execution(
             "runbook.ledger_write_failed",
             format!("命令清单本机执行台账写入失败：{error}") => |d| d.with_session_id(Some(slot.id.clone()))
         );
+        match &mut published.status_note {
+            Some(existing) if !existing.trim().is_empty() => {
+                existing.push('；');
+                existing.push_str(LEDGER_UNSAVED_NOTE);
+            }
+            slot_note => *slot_note = Some(LEDGER_UNSAVED_NOTE.to_owned()),
+        }
     }
 
     // Guard against `/tree` branch switches while the command was running:
     // only append into session context if the card's `entryId` is still on the current branch.
-    let still_on_branch = details.tool_call_id.as_deref().is_some_and(|call_id| {
+    let still_on_branch = published.tool_call_id.as_deref().is_some_and(|call_id| {
         crate::runbook::resolve_runbook_plan_from_slot(slot, entry_id, call_id)
-            .is_ok_and(|(id, version)| id == details.runbook_id && version == details.version)
+            .is_ok_and(|(id, version)| id == published.runbook_id && version == published.version)
     });
     if still_on_branch {
         slot.runbook_execs
-            .stash_completed(entry_id.to_owned(), details.clone());
+            .stash_completed(entry_id.to_owned(), published.clone());
         let draft = BeforeAgentStartCustomMessageDraft {
             custom_type: RUNBOOK_EXEC_CUSTOM_TYPE.to_owned(),
             content: CustomMessageContent::Text(format_context_message(details)),
             display: false,
-            details: serde_json::to_value(details).ok(),
+            details: serde_json::to_value(&published).ok(),
         };
         if let Err(error) = slot
             .session()
@@ -488,7 +563,7 @@ pub async fn finish_and_record_execution(
         "session",
         &json!({
             "type": "runbook_exec_end",
-            "execution": details,
+            "execution": published,
         }),
     );
 
@@ -510,6 +585,7 @@ pub async fn finish_and_record_execution(
             details.exit_code
         ) => |d| d.with_session_id(Some(slot.id.clone()))
     );
+    published
 }
 
 #[cfg(test)]
@@ -570,5 +646,173 @@ mod tests {
         assert!(start().is_err());
         registry.resume();
         assert!(start().is_ok());
+    }
+
+    #[tokio::test]
+    async fn snapshot_keeps_warning_while_queued_and_restores_original_note_after_flush() {
+        let root = std::env::temp_dir().join(format!("cst-rb-snapshot-{}", Uuid::new_v4()));
+        let plans = root.join("data/plans");
+        std::fs::create_dir_all(&plans).unwrap();
+        let runbook_id = Uuid::new_v4().to_string();
+        let registry = RunbookExecRegistry::default();
+        let (mut details, lease) = registry
+            .try_register(
+                "card".into(),
+                "call".into(),
+                0,
+                runbook_id.clone(),
+                1,
+                "Write-Output ok".into(),
+            )
+            .unwrap();
+        details.status = "succeeded".into();
+        details.status_note = Some("原执行说明".into());
+        drop(lease);
+        let mut published = details.clone();
+        published.status_note = Some(format!("原执行说明；{LEDGER_UNSAVED_NOTE}"));
+        registry.stash_completed("card".into(), published.clone());
+
+        let model = pi_ai::builtin_providers()
+            .into_iter()
+            .find(|p| p.id() == "openai")
+            .unwrap()
+            .get_models()
+            .pop()
+            .unwrap();
+        let mut assistant = pi_ai::AssistantMessage::new_pending(&model);
+        assistant.content = vec![ContentBlock::ToolCall(pi_ai::ToolCall {
+            id: "call".into(),
+            name: "runbook".into(),
+            arguments: Default::default(),
+            thought_signature: None,
+            namespace: None,
+            arguments_error: None,
+        })];
+        let branch = [
+            SessionEntry::Message(pi_session::SessionMessageEntry {
+                id: "card".into(),
+                parent_id: None,
+                timestamp: details.started_at.clone(),
+                message: AgentMessage::Assistant(assistant),
+            }),
+            SessionEntry::Message(pi_session::SessionMessageEntry {
+                id: "result".into(),
+                parent_id: Some("card".into()),
+                timestamp: details.started_at.clone(),
+                message: AgentMessage::ToolResult(ToolResultMessage {
+                    tool_call_id: "call".into(),
+                    tool_name: "runbook".into(),
+                    content: vec![],
+                    details: Some(json!({"runbook": {"runbookId": runbook_id, "version": 1}})),
+                    is_error: false,
+                    timestamp: 0,
+                    duration_ms: None,
+                    nested_calls: None,
+                    usage: None,
+                }),
+            }),
+        ];
+        let lock = cst_os::locks::RunbookDirectoryLock::acquire(&plans).unwrap();
+        assert!(record_execution_ledger(&root, &details).await.is_err());
+        let snapshot = build_runbook_executions_snapshot(&root, &branch, &registry);
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].status_note, published.status_note);
+        drop(lock);
+        cst_kit::runbook::exec::flush_pending_execution_ledger(&root).await;
+        let snapshot = build_runbook_executions_snapshot(&root, &branch, &registry);
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].status_note, details.status_note);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn shutdown_waits_for_blocked_receipt_and_disallows_new_ones() {
+        let registry = RunbookExecRegistry::default();
+        let receipt = registry.track_blocked_receipt().unwrap();
+        assert!(!registry.has_active());
+        registry.pause_and_cancel_all();
+        assert!(registry.has_unsettled_receipts());
+        assert!(registry.track_blocked_receipt().is_err());
+        drop(receipt);
+        assert!(!registry.has_unsettled_receipts());
+        registry.resume();
+        assert!(registry.track_blocked_receipt().is_ok());
+    }
+
+    #[test]
+    fn shared_plan_step_coordinator_serializes_same_step_across_cards_and_allows_distinct_steps() {
+        let coordinator = PlanStepCoordinator::default();
+        let reg_a = RunbookExecRegistry::with_coordinator(coordinator.clone());
+        let reg_b = RunbookExecRegistry::with_coordinator(coordinator);
+
+        let (_, lease_step0_a) = reg_a
+            .try_register(
+                "entry-a".into(),
+                "call-a".into(),
+                0,
+                "rb-shared".into(),
+                1,
+                "Write-Output step0".into(),
+            )
+            .unwrap();
+
+        // Same (runbook_id, version, step_index) on a different card/session must conflict.
+        let dup_other_card = reg_a.try_register(
+            "entry-a2".into(),
+            "call-a2".into(),
+            0,
+            "rb-shared".into(),
+            1,
+            "Write-Output step0".into(),
+        );
+        assert!(dup_other_card.is_err());
+
+        let dup_other_session = reg_b.try_register(
+            "entry-b".into(),
+            "call-b".into(),
+            0,
+            "rb-shared".into(),
+            1,
+            "Write-Output step0".into(),
+        );
+        assert!(dup_other_session.is_err());
+
+        // Different step_index or different plan version remains freely concurrent.
+        let (_, lease_step1_b) = reg_b
+            .try_register(
+                "entry-b".into(),
+                "call-b".into(),
+                1,
+                "rb-shared".into(),
+                1,
+                "Write-Output step1".into(),
+            )
+            .unwrap();
+        let (_, lease_v2_b) = reg_b
+            .try_register(
+                "entry-b".into(),
+                "call-b".into(),
+                0,
+                "rb-shared".into(),
+                2,
+                "Write-Output v2".into(),
+            )
+            .unwrap();
+
+        drop(lease_step0_a);
+        // Once released, another session can immediately run step 0.
+        let (_, lease_step0_b) = reg_b
+            .try_register(
+                "entry-b".into(),
+                "call-b".into(),
+                0,
+                "rb-shared".into(),
+                1,
+                "Write-Output step0".into(),
+            )
+            .unwrap();
+        drop(lease_step0_b);
+        drop(lease_step1_b);
+        drop(lease_v2_b);
     }
 }

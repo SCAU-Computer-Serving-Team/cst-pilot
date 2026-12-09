@@ -603,6 +603,10 @@ pub async fn handle_sessions_route(
                             reason,
                         ));
                     }
+                    let _receipt = slot
+                        .runbook_execs
+                        .track_blocked_receipt()
+                        .map_err(ApiError::from)?;
                     let blocked = cst_kit::runbook::exec::build_blocked_details(
                         uuid::Uuid::new_v4().to_string(),
                         runbook_id,
@@ -615,7 +619,7 @@ pub async fn handle_sessions_route(
                         reason,
                     );
                     drop(acceptance);
-                    crate::session::runbook_exec::finish_and_record_execution(
+                    let published = crate::session::runbook_exec::finish_and_record_execution(
                         &slot,
                         state.host.collection_hub(),
                         &entry_id,
@@ -623,7 +627,7 @@ pub async fn handle_sessions_route(
                     )
                     .await;
                     Ok(
-                        json!({ "runId": blocked.run_id, "status": "blocked", "execution": blocked }),
+                        json!({ "runId": published.run_id, "status": "blocked", "execution": published }),
                     )
                 }
                 cst_kit::runbook::guard::GuardDecision::Allow {
