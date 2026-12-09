@@ -328,7 +328,7 @@ impl FindWorker {
             return;
         }
 
-        let verified_path = normalize_path(&verified.canonical_path);
+        let verified_path = normalize_path(verified.path().as_ref());
         let candidate = FindCandidate {
             score,
             path: verified_path,
@@ -1069,7 +1069,7 @@ mod win_walk_find {
                     }
                 }
             }
-            let root_canon = &shared.targets[task.root_idx].verified_root.canonical_path;
+            let root_canon = shared.targets[task.root_idx].verified_root.path().as_ref();
             if !shared.spec.excludes.is_empty()
                 && dir_is_excluded(&child_path, root_canon, &shared.spec.excludes)
             {
@@ -1217,7 +1217,7 @@ mod win_walk_find {
         let display_prefix = dir_prefix(&task.path);
         let rel_prefix = task
             .path
-            .strip_prefix(&target.verified_root.canonical_path)
+            .strip_prefix(target.verified_root.path().as_ref())
             .ok()
             .map(dir_prefix)
             .unwrap_or_default();
@@ -1319,11 +1319,11 @@ mod win_walk_find {
         let target = &shared.targets[root_idx];
         let may_prot = shared
             .session
-            .dir_may_contain_protected_key(&target.verified_root.canonical_path);
+            .dir_may_contain_protected_key(target.verified_root.path().as_ref());
         // Pin root volume & object identity even at depth 0 to prevent root rebind races.
         let initial = vec![FindDirTask::new(
             root_idx,
-            target.verified_root.canonical_path.clone(),
+            target.verified_root.path().as_ref().to_path_buf(),
             0,
             false,
             may_prot,
@@ -1502,9 +1502,9 @@ fn run_parallel_walk_unix(shared: Arc<WalkShared>) {
         }
         shared.mark_root_running(root_idx);
         let root_deadline = shared.start_root_if_needed(root_idx);
-        let root = &target.verified_root.canonical_path;
+        let root = target.verified_root.path().as_ref();
         let filter_session = shared.session.clone();
-        let filter_root = root.clone();
+        let filter_root = root.to_path_buf();
         let filter_excludes = shared.spec.excludes.clone();
         let mut builder = WalkBuilder::new(root);
         builder
@@ -1551,8 +1551,9 @@ fn run_parallel_walk_unix(shared: Arc<WalkShared>) {
             let mut worker = FindWorker::new(Arc::clone(&worker_shared));
             let root_canon = worker_shared.targets[root_idx]
                 .verified_root
-                .canonical_path
-                .clone();
+                .path()
+                .as_ref()
+                .to_path_buf();
             Box::new(move |entry| {
                 if worker_shared.is_root_stopped(root_idx) {
                     return WalkState::Quit;

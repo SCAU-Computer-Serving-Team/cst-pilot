@@ -2,10 +2,10 @@
 pub mod auth;
 pub mod bitlocker;
 pub mod codemode;
-pub mod collect_bridge;
+pub(crate) mod collect_bridge;
 pub mod diagnostics;
 pub mod env_hook;
-pub mod kit;
+pub(crate) mod kit;
 pub mod runbook;
 pub mod storage;
 pub mod telemetry;

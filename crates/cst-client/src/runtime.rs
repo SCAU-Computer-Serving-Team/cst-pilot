@@ -2359,7 +2359,7 @@ async fn run_state_reducer_loop(
                             usage_fetches.start(&core, &done_tx, &session_store, active_sid);
                         }
                     }
-                    KeepaliveSignal::StateEvent { payload, .. } => {
+                    KeepaliveSignal::StateEvent { payload } => {
                         if let Some(usage_sid) = handle_global_state_payload(
                             &core,
                             &revision_tx,
@@ -2435,7 +2435,7 @@ async fn run_state_reducer_loop(
                             }
                         }
                         // The independent app stream is the sole source of global state.
-                        MultiplexSignal::StateEvent { .. } => {}
+                        MultiplexSignal::StateEvent => {}
                         MultiplexSignal::SessionEvent {
                             session_cursor,
                             session_id,

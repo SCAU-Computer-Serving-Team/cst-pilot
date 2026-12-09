@@ -410,7 +410,7 @@ pub fn find_paths_with_details(
 
     let resolved_path = resolve_explicit_search_path(cwd, path_arg)?;
     let verified_root = session.verify_search_root(&resolved_path)?;
-    let root_display = normalize_path(&verified_root.canonical_path);
+    let root_display = normalize_path(verified_root.path().as_ref());
 
     if !verified_root.is_dir {
         if input.max_depth.is_some() {
@@ -446,7 +446,7 @@ pub fn find_paths_with_details(
 
     #[cfg(windows)]
     if let Some((drive, subtree_rel)) =
-        crate::storage::volume::split_windows_drive_and_subtree(&verified_root.canonical_path)
+        crate::storage::volume::split_windows_drive_and_subtree(verified_root.path().as_ref())
     {
         if crate::storage::volume::query_volume_identity(&drive)
             .is_ok_and(|id| id.filesystem.eq_ignore_ascii_case("NTFS"))
@@ -504,7 +504,7 @@ pub fn find_paths_with_details(
     }
 
     if !handled_by_mft {
-        let is_vol_root = is_volume_root_path(&verified_root.canonical_path);
+        let is_vol_root = is_volume_root_path(verified_root.path().as_ref());
         let outcome = walk_engine::run_walk_find(
             &session,
             vec![walk_engine::WalkRootTarget {
@@ -563,7 +563,8 @@ fn run_single_file_find(
     let mut candidates = Vec::new();
     if !matches!(spec.kind, FffindKind::Dir) {
         let name = verified_root
-            .canonical_path
+            .path()
+            .as_ref()
             .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or("");
@@ -1039,7 +1040,7 @@ fn grep_files_with_details(
     let resolved_path = resolve_explicit_search_path(cwd, path_arg)?;
     let session = guard.session();
     let verified_root = session.verify_search_root(&resolved_path)?;
-    let root_display = normalize_path(&verified_root.canonical_path);
+    let root_display = normalize_path(verified_root.path().as_ref());
 
     if !verified_root.is_dir && (input.include.is_some() || input.exclude.is_some()) {
         return Err("ffgrep 单文件模式不支持 include 或 exclude 参数。".into());

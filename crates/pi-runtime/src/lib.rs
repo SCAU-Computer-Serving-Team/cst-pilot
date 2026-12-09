@@ -1,5 +1,5 @@
 pub mod auth_storage;
-pub mod cache_warmer;
+pub(crate) mod cache_warmer;
 #[cfg(feature = "clipboard")]
 pub mod clipboard;
 #[cfg(feature = "clipboard")]
@@ -7,14 +7,14 @@ mod clipboard_native;
 #[cfg(feature = "codemode")]
 pub mod codemode;
 pub mod config_value;
-pub mod context_files;
+pub(crate) mod context_files;
 pub mod extensions;
 pub mod image_process;
 #[cfg(feature = "mcp")]
 pub mod mcp;
-pub mod model_config;
-pub mod model_resolver;
-pub mod model_runtime;
+pub(crate) mod model_config;
+pub(crate) mod model_resolver;
+pub(crate) mod model_runtime;
 mod models_store;
 #[cfg(feature = "cli-modes")]
 pub mod modes;
@@ -34,7 +34,7 @@ pub use clipboard::*;
 #[cfg(feature = "codemode")]
 pub use codemode::*;
 pub use config_value::*;
-pub use context_files::*;
+pub use context_files::{LoadContextFilesOptions, load_project_context_files};
 pub use extensions::*;
 pub use image_process::*;
 #[cfg(feature = "mcp")]

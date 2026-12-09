@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use cst_kit::tools::path_guard::{PathGuard, PathGuardSession};
+use cst_kit::tools::path_guard::{PathGuard, PathGuardSession, VerifiedReadPath};
 use cst_os::KitLayout;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,10 +33,10 @@ impl ProjectFileCache {
             return Vec::new();
         };
         let excluded_logs = resolve_logs_exclusion_prefixes(layout);
-        if is_under_excluded_logs(&root, &excluded_logs) {
+        if is_under_excluded_logs(root.as_ref(), &excluded_logs) {
             return Vec::new();
         }
-        let root_str = root.to_string_lossy().into_owned();
+        let root_str = root.as_ref().to_string_lossy().into_owned();
         {
             let guard = self.inner.lock().expect("file cache lock");
             if let Some(cached) = &*guard
@@ -48,10 +48,10 @@ impl ProjectFileCache {
                 return files
                     .into_iter()
                     .filter(|file| {
-                        let candidate = root.join(file);
+                        let candidate = root.as_ref().join(file);
                         !is_under_excluded_logs(&candidate, &excluded_logs)
                             && policy.check_path(&candidate).is_ok_and(|verified| {
-                                !is_under_excluded_logs(&verified, &excluded_logs)
+                                !is_under_excluded_logs(verified.as_ref(), &excluded_logs)
                             })
                     })
                     .collect();
@@ -84,7 +84,7 @@ impl ProjectFileCache {
     }
 
     fn walk(
-        dir: &Path,
+        dir: &VerifiedReadPath,
         prefix: &str,
         depth: usize,
         skip: &HashSet<&'static str>,
@@ -95,7 +95,7 @@ impl ProjectFileCache {
         if files.len() >= FILE_SCAN_LIMIT || depth > FILE_SCAN_MAX_DEPTH {
             return;
         }
-        let Ok(entries) = fs::read_dir(dir) else {
+        let Ok(entries) = fs::read_dir(dir.as_ref()) else {
             return;
         };
         for entry in entries.filter_map(Result::ok) {
@@ -116,7 +116,7 @@ impl ProjectFileCache {
             if ft.is_dir() {
                 if !skip.contains(name.as_str())
                     && let Ok(verified) = policy.check_path(&entry_path)
-                    && !is_under_excluded_logs(&verified, excluded_logs)
+                    && !is_under_excluded_logs(verified.as_ref(), excluded_logs)
                 {
                     Self::walk(
                         &verified,
@@ -132,7 +132,7 @@ impl ProjectFileCache {
                 let rel = format!("{prefix}{name}");
                 if policy
                     .check_path(&entry_path)
-                    .is_ok_and(|verified| !is_under_excluded_logs(&verified, excluded_logs))
+                    .is_ok_and(|verified| !is_under_excluded_logs(verified.as_ref(), excluded_logs))
                 {
                     files.push(rel);
                 }

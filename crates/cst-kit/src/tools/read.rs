@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::diagnostics::result::diagnostic_result;
 use crate::tools::MAX_OUTPUT_BYTES;
-use crate::tools::path_guard::PathGuard;
+use crate::tools::path_guard::{PathGuard, VerifiedReadFile};
 
 const JSON_META_RESERVE_BYTES: usize = 1024;
 const MAX_IMAGE_FILE_BYTES: usize = 20 * 1024 * 1024;
@@ -69,7 +69,7 @@ fn detect_text_encoding(head: &[u8]) -> Result<(TextEncoding, u64), String> {
         let mut controls_be = false;
         let is_binary_control = |b| matches!(b, 0x01..=0x1F | 0x7F) && !is_utf16_ascii_text_byte(b);
 
-        for pair in head[..sample_len].chunks_exact(2) {
+        for pair in head[..sample_len].as_chunks::<2>().0 {
             match (pair[0] == 0, pair[1] == 0) {
                 (true, true) => double_nuls += 1,
                 (false, true) => {
@@ -458,10 +458,10 @@ fn scan_text_bounded(
 }
 
 fn read_image_bounded(
-    file: &mut std::fs::File,
-    file_size: u64,
+    file: &mut VerifiedReadFile,
     cancel: &CancellationToken,
 ) -> Result<Vec<u8>, String> {
+    let file_size = file.size_bytes();
     if file_size > MAX_IMAGE_FILE_BYTES as u64 {
         return Err(format!(
             "图片文件大小 {} 超过 20 MiB 上限，已拒绝读取。",
@@ -531,7 +531,8 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                     if cancel.is_cancelled() {
                         return Err("文件读取已取消。".into());
                     }
-                    let (mut file, file_size) = guard.session().open_file(&abs_path)?;
+                    let mut file = guard.session().open_file(&abs_path)?;
+                    let file_size = file.size_bytes();
                     let display = normalized_display_path(&abs_path);
                     let mut head = [0u8; ENCODING_PROBE_BYTES];
                     let head_len = file
@@ -541,7 +542,7 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                         .map_err(|_| "文件无法重置读取位置。".to_owned())?;
 
                     if let Some(mime_type) = detect_image_mime(&head[..head_len], &abs_path) {
-                        let raw_bytes = read_image_bounded(&mut file, file_size, &cancel)?;
+                        let raw_bytes = read_image_bounded(&mut file, &cancel)?;
                         if cancel.is_cancelled() {
                             return Err("文件读取已取消。".into());
                         }

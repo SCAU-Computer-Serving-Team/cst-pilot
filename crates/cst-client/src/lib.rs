@@ -14,7 +14,7 @@ pub mod outbox;
 pub mod queue;
 pub mod runtime;
 pub mod session_store;
-pub mod sse;
+pub(crate) mod sse;
 pub mod state;
 pub mod tool_presenter;
 pub mod workspace;

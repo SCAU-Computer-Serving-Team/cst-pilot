@@ -8,7 +8,6 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 pub use cst_os::fs_safe::{
     StorageError, StorageErrorKind, atomic_write_bytes_sync, atomic_write_json_sync,
-    is_storage_full_io, is_transient_replace_error,
 };
 
 /// Per-key asynchronous mutex table (`session:{id}`, `model-selection:{id}`, `model-default`,

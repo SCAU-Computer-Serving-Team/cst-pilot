@@ -172,11 +172,15 @@ fn directory_pruning_distinguishes_state_from_ordinary_siblings() {
     }
     assert!(session.allow_walk_dir(&fixture.path(".state-notes")));
     assert!(!session.allow_walk_dir(&fixture.path(".state-notes/report.txt")));
+    let verified = session
+        .check_path(fixture.path(".state-notes/report.txt"))
+        .unwrap();
+    assert!(verified.as_ref().ends_with(".state-notes/report.txt"));
     assert_eq!(
         session
             .open_file(fixture.path(".state-notes/report.txt"))
             .unwrap()
-            .1,
+            .size_bytes(),
         6
     );
 }

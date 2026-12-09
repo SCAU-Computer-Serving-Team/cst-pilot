@@ -4,6 +4,35 @@
 
 export const chipCaretSpace = "\u2002";
 
+/** 读回编辑器内容。保留标记时将 chip 还原为 token。 */
+export function readEditorContent(root: HTMLElement | null, withChips: boolean): string {
+	if (!root) return "";
+	let out = "";
+	const walk = (node: Node) => {
+		if (node.nodeType === Node.TEXT_NODE) {
+			const value = node.textContent ?? "";
+			const afterChip =
+				node.previousSibling instanceof HTMLElement && node.previousSibling.classList.contains("composer-chip");
+			out += afterChip && value.startsWith(chipCaretSpace) ? value.slice(chipCaretSpace.length) : value;
+			return;
+		}
+		if (node.nodeType !== Node.ELEMENT_NODE) return;
+		const el = node as HTMLElement;
+		if (el.classList.contains("composer-chip")) {
+			if (withChips) out += `${el.dataset.token ?? ""} `;
+			return;
+		}
+		if (el.tagName === "BR") {
+			out += "\n";
+			return;
+		}
+		el.childNodes.forEach(walk);
+		if (el.tagName === "DIV" || el.tagName === "P") out += "\n";
+	};
+	root.childNodes.forEach(walk);
+	return out.replace(/\n+$/u, "");
+}
+
 export type EditorSegment =
 	| { kind: "text"; text: string }
 	| { kind: "chip"; token: string; label: string; icon: "command" | "file" };
