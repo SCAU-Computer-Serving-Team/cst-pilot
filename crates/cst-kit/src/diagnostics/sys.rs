@@ -56,10 +56,13 @@ pub fn run_with(
     {
         return Err("top 必须是 1–50 之间的整数。".into());
     }
-    if let Some(port_filter) = &input.ports
-        && port_filter.len() > 64
-    {
-        return Err("ports 过滤列表最多支持 64 个端口号。".into());
+    if let Some(port_filter) = &input.ports {
+        if !matches!(input.scope, SysScope::Ports) {
+            return Err("ports 过滤列表仅支持 scope: ports。".into());
+        }
+        if port_filter.len() > 64 {
+            return Err("ports 过滤列表最多支持 64 个端口号。".into());
+        }
     }
     let top = input.top.unwrap_or(10);
     control.check()?;
@@ -392,7 +395,10 @@ fn ports(
 ) -> Result<Value, String> {
     let mut errors = Vec::new();
     let listeners_raw = match source.native_listening_ports(control) {
-        Ok(Some(rows)) => rows,
+        Ok(Some(snapshot)) => {
+            errors.extend(snapshot.errors);
+            snapshot.rows
+        }
         Ok(None) => {
             errors.push(super::win_native::NativeError {
                 source: "IpHelper".into(),
@@ -406,8 +412,7 @@ fn ports(
 
     // Collapse multiple bound local addresses (e.g. `0.0.0.0` + `::`) for the same
     // `(proto, localPort, pid)` so `top=50` fits far more distinct services, then sort TCP before UDP.
-    let mut grouped: Vec<(String, u16, u32, Vec<String>)> = Vec::new();
-    let mut index_by_key: HashMap<(String, u16, u32), usize> = HashMap::new();
+    let mut by_endpoint = HashMap::<_, std::collections::BTreeSet<_>>::new();
     for row in listeners_raw {
         if let Some(filter) = port_filter
             && !filter.is_empty()
@@ -415,17 +420,15 @@ fn ports(
         {
             continue;
         }
-        let key = (row.proto.clone(), row.local_port, row.pid);
-        if let Some(&idx) = index_by_key.get(&key) {
-            if !grouped[idx].3.contains(&row.local_addr) {
-                grouped[idx].3.push(row.local_addr);
-            }
-        } else {
-            let idx = grouped.len();
-            index_by_key.insert(key, idx);
-            grouped.push((row.proto, row.local_port, row.pid, vec![row.local_addr]));
-        }
+        by_endpoint
+            .entry((row.proto, row.local_port, row.pid))
+            .or_default()
+            .insert(row.local_addr);
     }
+    let mut grouped: Vec<_> = by_endpoint
+        .into_iter()
+        .map(|((proto, port, pid), addrs)| (proto, port, pid, addrs))
+        .collect();
     grouped.sort_by(|a, b| {
         let rank = |p: &str| if p == "TCP" { 0u8 } else { 1u8 };
         rank(&a.0)
@@ -434,12 +437,20 @@ fn ports(
             .then_with(|| a.2.cmp(&b.2))
     });
 
-    let procs = match source.processes(control) {
-        Ok(list) => list,
-        Err(e) => {
-            errors.push(e);
-            Vec::new()
+    let total = grouped.len();
+    let truncated = total > top;
+    grouped.truncate(top);
+    control.check()?;
+    let procs = if grouped.iter().any(|row| row.2 != 0) {
+        match source.processes(control) {
+            Ok(list) => list,
+            Err(e) => {
+                errors.push(e);
+                Vec::new()
+            }
         }
+    } else {
+        Vec::new()
     };
     let mut proc_by_pid: HashMap<u32, (String, u64, Option<String>)> = HashMap::new();
     for p in &procs {
@@ -448,12 +459,8 @@ fn ports(
             .or_insert_with(|| (p.name.clone(), p.created, p.path.clone()));
     }
 
-    let total = grouped.len();
-    let truncated = total > top;
-    let selected_rows = grouped.into_iter().take(top).collect::<Vec<_>>();
-
     let mut missing_paths: Vec<(u32, u64, Option<String>)> = Vec::new();
-    for (_, _, pid, _) in &selected_rows {
+    for (_, _, pid, _) in &grouped {
         if *pid == 0 {
             continue;
         }
@@ -475,11 +482,12 @@ fn ports(
         }
     }
 
-    let listeners: Vec<Value> = selected_rows
+    control.check()?;
+    let listeners: Vec<Value> = grouped
         .into_iter()
         .map(|(proto, local_port, pid, addrs)| {
             let (process, path) = if pid == 0 {
-                (Some("System Idle".to_owned()), None)
+                (None, None)
             } else if let Some((name, _, p)) = proc_by_pid.get(&pid) {
                 (Some(name.clone()), p.clone())
             } else {
@@ -487,7 +495,7 @@ fn ports(
             };
             json!({
                 "proto": proto,
-                "localAddr": addrs.join(", "),
+                "localAddr": addrs.into_iter().collect::<Vec<_>>().join(", "),
                 "localPort": local_port,
                 "pid": pid,
                 "process": process,
@@ -500,7 +508,7 @@ fn ports(
         "total": total,
         "truncated": truncated,
         "listeners": listeners,
-        "notice": "只读枚举本机 TCP 监听与 UDP 绑定端点（按协议 TCP 优先与端口号升序，同进程同端口多地址已合并）。普通权限下部分系统进程路径为 null。"
+        "notice": "只读枚举本机 TCP 监听与 UDP 绑定端点（按协议 TCP 优先与端口号升序，同进程同端口多地址已合并）。未取得进程归属时 process 为 null；普通权限下部分系统进程路径为 null。"
     });
     add_errors(&mut result, errors);
     Ok(result)

@@ -12,5 +12,5 @@ description: startup 开机自启盘点：注册表 Run/RunOnce、启动文件�
 | `regItems[]` | HKLM/HKCU `Run`、`RunOnce` 与 `Wow6432Node\Run`；`disabled` 为 `true`/`false`/`null` 三态（`RunOnce` 固定 `null`），启用不代表一定启动成功 |
 | `startupFolders[]` | 当前用户（`user`）与全用户（`allUsers`）启动文件夹直接文件名，不展开快捷方式目标 |
 | `services[]` | 自动启动服务（`Running` 排前，`path` 超 140 字截断附 `…`）；`System32` 路径不能单独证明归属，截断或 `null` 不可直接拼修复命令 |
-| `scheduledTasks[]` | 非 `\Microsoft\Windows\*` 计划任务：`name`、`path`、`enabled`、`state`、`lastRun`、`nextRun`、`action`（超 140 字截断）；略过数量见 `windowsBuiltinTasksSkipped` |
-| `degraded` / `collectionErrors` | 未采集 WMI 事件订阅；存在受限目录或回退时附 `collectionErrors`，空数组不可判为无自启 |
+| `scheduledTasks[]` | 列出 `\Microsoft\Windows` 树之外可读的计划任务，含隐藏任务。`action` 只摘要首个可读的可执行动作，超 140 字截断。系统任务按目录略过，计数见 `windowsBuiltinTasksSkipped` |
+| `degraded` / `collectionErrors` | 采集失败或回退时核对 `collectionErrors`，空数组不能证明没有自启项。WMI 事件订阅未采集 |

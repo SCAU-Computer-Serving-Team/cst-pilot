@@ -791,83 +791,22 @@ fn inspect_stage(
             }
         }
         "wsl" => {
-            let has_exec = arg_lowers
-                .iter()
-                .any(|a| matches!(a.as_str(), "-e" | "--exec" | "--"));
-            let has_readonly = arg_lowers.iter().any(|a| {
-                matches!(
-                    a.as_str(),
-                    "-l" | "--list" | "--status" | "-v" | "--version" | "-h" | "--help"
-                )
-            });
-            let has_manage = arg_lowers.iter().any(|a| {
-                matches!(
-                    a.as_str(),
-                    "--shutdown"
-                        | "-t"
-                        | "--terminate"
-                        | "--manage"
-                        | "--export"
-                        | "--import"
-                        | "--import-in-place"
-                        | "--update"
-                        | "-s"
-                        | "--set-default"
-                        | "--set-default-version"
-                        | "--set-version"
-                        | "--unregister"
-                        | "--mount"
-                        | "--unmount"
-                )
-            });
-            if has_exec || (!has_readonly && !has_manage) {
-                return Err(
-                    "禁止通过 wsl 直接派生任意 Linux 命令，请使用 wsl --shutdown / --manage / --list 等官方管理命令"
-                        .into(),
-                );
-            }
-            if has_manage {
-                *requires_confirm = true;
-            }
-            if arg_lowers.iter().any(|a| {
-                matches!(
-                    a.as_str(),
-                    "--manage" | "--export" | "--import" | "--import-in-place" | "--update"
-                )
-            }) {
-                *heavy_timeout = true;
-            }
+            let (confirm, heavy) = inspect_wsl_management(args, kit_root)?;
+            *requires_confirm |= confirm;
+            *heavy_timeout |= heavy;
         }
         "schtasks" => {
-            let is_query = arg_lowers.iter().any(|a| a == "/query")
-                && !arg_lowers.iter().any(|a| {
-                    matches!(
-                        a.as_str(),
-                        "/create" | "/delete" | "/change" | "/run" | "/end"
-                    )
-                });
-            if !is_query {
-                return Err(
-                    "禁止通过 schtasks 创建或变更计划任务，仅允许 schtasks /query 只读查询或改用 Disable-ScheduledTask"
-                        .into(),
-                );
+            if !is_local_task_query(args) {
+                return Err("schtasks 仅允许用 /query 查询本机计划任务".into());
             }
         }
         "manage-bde" => {
-            let mutates_protectors = arg_lowers.iter().any(|a| a == "-protectors")
-                && (!arg_lowers.iter().any(|a| a == "-get")
-                    || arg_lowers.iter().any(|a| {
-                        matches!(a.as_str(), "-add" | "-delete" | "-disable" | "-enable")
-                    }));
-            if mutates_protectors
-                || arg_lowers
-                    .iter()
-                    .any(|a| a == "-off" || a == "-forcerecovery" || a == "-delete")
+            let words = literal_native_args(args, false).unwrap_or_default();
+            let flags: Vec<_> = words.iter().map(String::as_str).collect();
+            if !matches!(flags.as_slice(), ["-status"])
+                && !matches!(flags.as_slice(), ["-status", drive] | ["-protectors", "-get", drive] if is_drive_letter(drive))
             {
-                return Err(
-                    "BitLocker 解锁、解密与保护器修改请使用内置 bitlocker 工具，Runbook 仅支持 manage-bde -status / -protectors -get 等只读备份"
-                        .into(),
-                );
+                return Err("Runbook 仅支持 manage-bde -status 与 -protectors -get 本地只读查询；加密操作请用 bitlocker".into());
             }
         }
         "vssadmin" | "wbadmin" => {
@@ -899,10 +838,23 @@ fn inspect_stage(
             *requires_confirm = true;
         }
         "reg" => {
-            if arg_lowers.iter().any(|a| a == "save" || a == "export")
-                && arg_lowers.iter().any(|a| is_sensitive_hive_backup_key(a))
+            let op = args
+                .get(..1)
+                .and_then(|head| literal_native_args(head, false));
+            match op
+                .as_deref()
+                .and_then(|ops| ops.first())
+                .map(String::as_str)
             {
-                return Err("禁止导出系统 SAM / SECURITY / SYSTEM 凭据根配置单元".into());
+                Some("save" | "export") => {
+                    check_registry_backup(args, kit_root)?;
+                    *requires_confirm = true;
+                }
+                Some(
+                    "add" | "compare" | "copy" | "delete" | "flags" | "import" | "load" | "query"
+                    | "restore" | "unload" | "/?",
+                ) => {}
+                _ => return Err("reg.exe 须指定明确的本地操作".into()),
             }
             if arg_lowers
                 .iter()
@@ -945,31 +897,20 @@ fn inspect_stage(
             *requires_confirm = true;
         }
         "out-file" | "add-content" | "tee-object" | "tee" => {
-            let targets = extract_path_arguments(args);
-            if targets.is_empty() {
-                return Err(format!("{head_val} 必须显式指定输出文件路径"));
-            }
-            for (target, q) in &targets {
-                check_backup_write_target_path(target, *q, kit_root)?;
-            }
+            let (target, quoted) = backup_cmdlet_destination(stem, args)?;
+            check_backup_write_target_path(target, quoted, kit_root)?;
             *requires_confirm = true;
         }
         "clear-recyclebin" => {
             *requires_confirm = true;
         }
         "copy-item" | "cp" | "cpi" => {
-            let paths = extract_path_arguments(args);
-            for (target, q) in &paths {
-                if is_kit_secret_path(target, kit_root, *q) {
-                    return Err("禁止读取或复制工具包敏感配置与凭据目录".into());
-                }
+            let (dst, quoted) = backup_cmdlet_destination(stem, args)?;
+            check_backup_write_target_path(dst, quoted, kit_root)?;
+            if is_inside_kit_artifacts(dst, kit_root) && Path::new(dst).is_dir() {
+                return Err("Copy-Item 须指定备份文件名，不能使用工具包目录作为目标".into());
             }
-            // Also guard copy destination (second positional or explicit -Destination) against protected dirs.
-            if paths.len() >= 2 {
-                let (dst, dq) = &paths[paths.len() - 1];
-                check_backup_write_target_path(dst, *dq, kit_root)?;
-                *requires_confirm = true;
-            }
+            *requires_confirm = true;
         }
         "get-content" | "gc" | "cat" | "type" | "select-string" | "sls" => {
             for (target, q) in extract_path_arguments(args) {
@@ -1014,6 +955,11 @@ fn inspect_stage(
             *requires_confirm = true;
         }
         "new-item" => {
+            if arg_lowers.iter().any(|a| a == "directory") {
+                let (dst, quoted) = backup_cmdlet_destination(stem, args)?;
+                check_backup_write_target_path(dst, quoted, kit_root)?;
+                *requires_confirm = true;
+            }
             if arg_lowers
                 .iter()
                 .any(|a| a.starts_with("hk") || a.starts_with("registry::"))
@@ -1594,6 +1540,89 @@ fn extract_path_arguments(args: &[&Token]) -> Vec<(String, QuoteKind)> {
     paths
 }
 
+/// Bind a small set of explicit backup parameters. PowerShell can reorder named
+/// arguments; treating the last path-looking word as the destination is unsafe.
+fn backup_cmdlet_destination<'a>(
+    stem: &str,
+    args: &[&'a Token],
+) -> Result<(&'a str, QuoteKind), String> {
+    let copy = matches!(stem, "copy-item" | "cp" | "cpi");
+    let mut source = None;
+    let mut target = None;
+    let mut item_value = None;
+    let mut positionals = Vec::new();
+    let mut args = args.iter().copied();
+    let invalid = || format!("{stem} 须使用明确的备份文件路径和受支持参数");
+    let mut directory = false;
+    while let Some(tok) = args.next() {
+        let Token::Word { raw, value, quoted } = tok else {
+            return Err(invalid());
+        };
+        if *quoted == QuoteKind::Unquoted && raw.starts_with(is_ps_dash) {
+            let flag = value.to_ascii_lowercase();
+            let flag = flag.trim_start_matches(is_ps_dash);
+            let slot = match flag {
+                "force" | "append" | "noclobber" | "nonewline" | "passthru" | "whatif"
+                | "verbose" => continue,
+                "erroraction" | "ea" | "encoding" => {
+                    let Some(Token::Word { value, .. }) = args.next() else {
+                        return Err(invalid());
+                    };
+                    if value.starts_with(is_ps_dash) {
+                        return Err(invalid());
+                    }
+                    continue;
+                }
+                "itemtype" if stem == "new-item" && !directory => {
+                    let Some(Token::Word { value, .. }) = args.next() else {
+                        return Err(invalid());
+                    };
+                    if !value.eq_ignore_ascii_case("directory") {
+                        return Err(invalid());
+                    }
+                    directory = true;
+                    continue;
+                }
+                "path" | "literalpath" if copy => &mut source,
+                "destination" if copy => &mut target,
+                "filepath" if matches!(stem, "out-file" | "tee-object" | "tee") => &mut target,
+                "path" | "literalpath" if matches!(stem, "add-content" | "new-item") => &mut target,
+                "literalpath" if matches!(stem, "out-file" | "tee-object" | "tee") => &mut target,
+                "value" if stem == "add-content" => &mut item_value,
+                _ => return Err(invalid()),
+            };
+            let Some(Token::Word { value, quoted, .. }) = args.next() else {
+                return Err(invalid());
+            };
+            if (*quoted == QuoteKind::Unquoted && value.starts_with(is_ps_dash))
+                || slot.replace((value.as_str(), *quoted)).is_some()
+            {
+                return Err(invalid());
+            }
+        } else {
+            positionals.push((value.as_str(), *quoted));
+        }
+    }
+    let mut positional = positionals.into_iter();
+    if copy {
+        let (path, quote) = source.or_else(|| positional.next()).ok_or_else(invalid)?;
+        if (quote == QuoteKind::Unquoted && path.contains(','))
+            || is_kit_secret_path(path, None, quote)
+            || path.trim().is_empty()
+        {
+            return Err(invalid());
+        }
+    }
+    let target = target.or_else(|| positional.next()).ok_or_else(invalid)?;
+    if stem == "add-content" && item_value.is_none() {
+        positional.next();
+    }
+    if positional.next().is_some() || (stem == "new-item" && !directory) {
+        return Err(invalid());
+    }
+    Ok(target)
+}
+
 fn is_path_flag(flag_lower: &str) -> bool {
     matches!(
         flag_lower,
@@ -1699,7 +1728,64 @@ fn check_backup_write_target_path(
     quoted: QuoteKind,
     kit_root: Option<&Path>,
 ) -> Result<(), String> {
-    check_target_path_inner(raw, quoted, kit_root, false, true)
+    let raw = raw.trim();
+    let local_path = |p: &str| {
+        let bytes = p.as_bytes();
+        bytes.first().is_some_and(u8::is_ascii_alphabetic)
+            && bytes.get(1) == Some(&b':')
+            && matches!(bytes.get(2), Some(b'\\' | b'/'))
+    };
+    let suffix = if quoted != QuoteKind::Single && raw.starts_with('$') {
+        // Validate interpolation before inspecting or resolving the Windows path.
+        expand_safe_env_prefix(&raw.replace('/', "\\"))?
+    } else {
+        raw.to_owned()
+    };
+    if !local_path(&suffix)
+        || suffix[2..].contains([':', '*', '?', '[', ']', '"', '`', '%'])
+        || (quoted == QuoteKind::Unquoted && suffix.contains(','))
+        || suffix
+            .split(['/', '\\'])
+            .any(|part| part.ends_with(['.', ' ']) || part.chars().any(char::is_control))
+    {
+        return Err("备份目标须为明确的本机绝对路径，不得包含通配符、备用数据流或设备路径".into());
+    }
+    check_target_path_inner(raw, quoted, kit_root, false, true)?;
+    if is_inside_kit_artifacts(&suffix, kit_root) {
+        check_artifact_backing_path(&suffix, kit_root.expect("verified kit root"))?;
+    }
+    Ok(())
+}
+
+fn check_artifact_backing_path(path: &str, root: &Path) -> Result<(), String> {
+    let norm = canonicalize_windows_path(path)?;
+    let root = cst_os::strip_windows_verbatim_prefix(root);
+    let root_segments = root
+        .to_string_lossy()
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .count();
+    let mut physical = root.to_path_buf();
+    let mut segments = norm.split('\\').skip(root_segments).peekable();
+    while let Some(segment) = segments.next() {
+        physical.push(segment);
+        match std::fs::symlink_metadata(&physical) {
+            Ok(meta) if cst_os::fs_safe::is_reparse_or_symlink(&meta) => {
+                return Err("工具包备份路径不允许使用链接或重解析点".into());
+            }
+            Ok(meta) if meta.is_dir() => {}
+            Ok(meta) if meta.is_file() && segments.peek().is_none() => {
+                let file =
+                    std::fs::File::open(&physical).map_err(|_| "无法核验现有工具包备份文件")?;
+                if cst_os::fs_safe::link_count(&file)? != 1 {
+                    return Err("工具包备份文件不允许使用硬链接".into());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            _ => return Err("无法核验工具包备份路径".into()),
+        }
+    }
+    Ok(())
 }
 
 fn check_target_path_inner(
@@ -2105,20 +2191,198 @@ fn is_inside_kit_artifacts(candidate: &str, kit_root: Option<&Path>) -> bool {
     lower.starts_with(&format!("{root_str}\\artifacts\\"))
 }
 
-fn is_sensitive_hive_backup_key(raw: &str) -> bool {
-    let trimmed = raw
-        .trim()
-        .trim_matches(['"', '\''])
-        .trim_end_matches('\\')
-        .to_ascii_lowercase();
-    let stripped = trimmed
-        .strip_prefix("hklm\\")
-        .or_else(|| trimmed.strip_prefix("hkey_local_machine\\"))
-        .unwrap_or(trimmed.as_str());
-    matches!(stripped, "sam" | "security" | "system")
-        || stripped.starts_with("sam\\")
-        || stripped.starts_with("security\\")
-        || stripped.starts_with("system\\currentcontrolset\\control\\lsa")
+/// Only accept native arguments with unambiguous PowerShell 5.1 token boundaries.
+fn literal_native_args(args: &[&Token], allow_env: bool) -> Option<Vec<String>> {
+    args.iter()
+        .map(|arg| {
+            let Token::Word { raw, value, quoted } = arg else {
+                return None;
+            };
+            let unwrapped = match quoted {
+                QuoteKind::Unquoted => raw.as_str(),
+                QuoteKind::Single | QuoteKind::Double => raw.get(1..raw.len().checked_sub(1)?)?,
+            };
+            if unwrapped != value
+                || value.is_empty()
+                || value.contains(['"', '\'', '`', ',', '\0'])
+                || (value.contains('$') && !(allow_env && *quoted == QuoteKind::Double))
+            {
+                return None;
+            }
+            Some(value.to_ascii_lowercase())
+        })
+        .collect()
+}
+
+fn is_drive_letter(s: &str) -> bool {
+    matches!(s.as_bytes(), [b'a'..=b'z', b':'])
+}
+
+fn is_local_task_query(args: &[&Token]) -> bool {
+    let Some(words) = literal_native_args(args, false) else {
+        return false;
+    };
+    let mut words = words.iter().map(String::as_str).peekable();
+    if words.next() != Some("/query") {
+        return false;
+    }
+    while let Some(flag) = words.next() {
+        match flag {
+            "/v" | "/nh" | "/hresult" => {}
+            "/xml" => {
+                words.next_if_eq(&"one");
+            }
+            "/fo" if matches!(words.next(), Some("table" | "list" | "csv")) => {}
+            "/tn"
+                if words
+                    .next()
+                    .is_some_and(|name| !name.starts_with(['/', '-'])) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn inspect_wsl_management(
+    args: &[&Token],
+    kit_root: Option<&Path>,
+) -> Result<(bool, bool), String> {
+    let words = literal_native_args(args, false).unwrap_or_default();
+    let flags: Vec<_> = words.iter().map(String::as_str).collect();
+    let operand = |s: &str| !s.starts_with(['-', '/']);
+    let destination = |idx: usize| {
+        let Token::Word { value, quoted, .. } = args[idx] else {
+            unreachable!()
+        };
+        check_backup_write_target_path(value, *quoted, kit_root)
+    };
+    match flags.as_slice() {
+        ["--status" | "--version" | "-v" | "--help" | "-h"] => Ok((false, false)),
+        ["--list" | "-l", rest @ ..]
+            if rest.iter().all(|a| {
+                matches!(
+                    *a,
+                    "--all"
+                        | "--running"
+                        | "--quiet"
+                        | "-q"
+                        | "--verbose"
+                        | "-v"
+                        | "--online"
+                        | "-o"
+                )
+            }) =>
+        {
+            Ok((false, false))
+        }
+        ["--shutdown"] | ["--set-default-version", "1" | "2"] => Ok((true, false)),
+        [
+            "--terminate" | "-t" | "--set-default" | "-s" | "--unregister",
+            name,
+        ] if operand(name) => Ok((true, false)),
+        ["--set-version", name, "1" | "2"] if operand(name) => Ok((true, false)),
+        ["--unmount"] | ["--unmount", _] => Ok((true, false)),
+        ["--mount", disk] | ["--mount", "--vhd", disk] | ["--mount", disk, "--bare"]
+            if operand(disk) =>
+        {
+            Ok((true, false))
+        }
+        ["--update"] | ["--update", "--web-download"] => Ok((true, true)),
+        ["--manage", name, "--set-sparse", "true" | "false"]
+        | ["--manage", name, "--resize" | "--set-default-user", _]
+            if operand(name) && operand(flags[3]) =>
+        {
+            Ok((true, true))
+        }
+        ["--manage", name, "--move", dir] if operand(name) && operand(dir) => {
+            destination(3)?;
+            Ok((true, true))
+        }
+        ["--export", name, file] | ["--export", name, file, "--vhd"]
+            if operand(name) && operand(file) =>
+        {
+            destination(2)?;
+            Ok((true, true))
+        }
+        ["--import", name, dir, file, rest @ ..]
+            if operand(name)
+                && operand(dir)
+                && operand(file)
+                && matches!(rest, [] | ["--version", "1" | "2"] | ["--vhd"]) =>
+        {
+            destination(2)?;
+            Ok((true, true))
+        }
+        ["--import-in-place", name, file] if operand(name) && operand(file) => {
+            destination(2)?;
+            Ok((true, true))
+        }
+        _ => Err("wsl 仅允许明确的官方管理子命令与参数，禁止派生 Linux 命令".into()),
+    }
+}
+
+fn check_registry_backup(args: &[&Token], kit_root: Option<&Path>) -> Result<(), String> {
+    let words = literal_native_args(args, true).unwrap_or_default();
+    let [_, key, _, flags @ ..] = words.as_slice() else {
+        return Err("注册表备份须指定明确的子键和文件路径".into());
+    };
+    if !flags.is_empty() && flags != ["/y"] {
+        return Err("注册表备份仅支持本机子键、文件路径与可选 /y".into());
+    }
+    let segments: Vec<_> = key.split('\\').collect();
+    match segments.as_slice() {
+        ["hklm" | "hkey_local_machine", "sam" | "security", ..] => {}
+        [
+            "hklm" | "hkey_local_machine",
+            "system",
+            set,
+            "control",
+            subkey,
+            ..,
+        ] if (*set == "currentcontrolset"
+            || set
+                .strip_prefix("controlset")
+                .is_some_and(|n| n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit())))
+            && *subkey != "lsa"
+            && *subkey != "securepipeservers" =>
+        {
+            if segments
+                .iter()
+                .all(|s| !s.is_empty() && !s.contains(['/', '$']))
+            {
+                return registry_backup_destination(args, kit_root);
+            }
+        }
+        ["hklm" | "hkey_local_machine", "system", ..] => {}
+        [
+            "hklm"
+            | "hkey_local_machine"
+            | "hkcu"
+            | "hkey_current_user"
+            | "hkcr"
+            | "hkey_classes_root"
+            | "hku"
+            | "hkey_users"
+            | "hkcc"
+            | "hkey_current_config",
+            _,
+            ..,
+        ] if segments
+            .iter()
+            .all(|s| !s.is_empty() && !s.contains(['/', '$'])) =>
+        {
+            return registry_backup_destination(args, kit_root);
+        }
+        _ => {}
+    }
+    Err("禁止导出注册表根、凭据配置单元或其上级键；仅支持明确的本地非敏感子键".into())
+}
+
+fn registry_backup_destination(args: &[&Token], kit_root: Option<&Path>) -> Result<(), String> {
+    let Token::Word { value, quoted, .. } = args[2] else {
+        unreachable!()
+    };
+    check_backup_write_target_path(value, *quoted, kit_root)
 }
 
 /// Tokenized plan-time redline validation for copy-only `cmd` steps.
@@ -2609,6 +2873,59 @@ mod tests {
     }
 
     #[test]
+    fn backup_commands_bind_only_supported_local_operations_and_targets() {
+        assert!(ps(r#"Copy-Item -Destination "D:\CST-Pilot\artifacts\hosts.bak" -LiteralPath "C:\Windows\System32\drivers\etc\hosts""#, Level::Low).is_allowed());
+        assert!(
+            ps(
+                r#"New-Item -ItemType Directory -Force "D:\CST-Pilot\artifacts\new" | Out-Null"#,
+                Level::Low
+            )
+            .is_allowed()
+        );
+        assert!(
+            ps(
+                r#"Out-File -FilePath "C:\Temp\status.txt" -Encoding UTF8"#,
+                Level::Low
+            )
+            .is_allowed()
+        );
+        for rejected in [
+            r#"Copy-Item -Destination "D:\CST-Pilot\app\config.json" -Path "C:\Temp\source.txt""#,
+            r#"New-Item -ItemType Directory -Force "D:\CST-Pilot\app\new""#,
+            r#"Out-File -FilePath "D:\CST-Pilot\artifacts\report.txt:alternate""#,
+            r#"reg export HKLM\System\CurrentControlSet\Control "C:\Temp\control.reg""#,
+            r#"reg save HKLM "C:\Temp\hklm.dat""#,
+            r#"reg export HKCU\Software "D:\CST-Pilot\app\config.json""#,
+            "manage-bde -on C:",
+            "manage-bde -unlock C:",
+            "schtasks /query /s another-host",
+            "wsl --status --shutdown",
+            "wsl --list unexpected",
+        ] {
+            assert!(!ps(rejected, Level::Confirm).is_allowed());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn artifact_backup_targets_reject_existing_hardlinks() {
+        let root = std::env::temp_dir().join(format!("cst-rb-links-{}", uuid::Uuid::new_v4()));
+        let artifacts = root.join("artifacts");
+        std::fs::create_dir_all(&artifacts).unwrap();
+        let input = root.join("input.txt");
+        std::fs::write(&input, b"fixture").unwrap();
+        let output = artifacts.join("output.txt");
+        std::fs::hard_link(input, &output).unwrap();
+        let result = inspect_powershell(
+            &format!("Out-File '{}'", output.display()),
+            Level::Confirm,
+            Some(&root),
+        );
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(matches!(result, GuardDecision::Block { reason } if reason.contains("硬链接")));
+    }
+
+    #[test]
     fn allows_readonly_queries_wsl_management_and_non_credential_reg_export() {
         assert_eq!(
             ps("schtasks /query /xml ONE", Level::Safe),
@@ -2671,7 +2988,7 @@ mod tests {
                 Level::Safe
             ),
             GuardDecision::Allow {
-                requires_confirm: false,
+                requires_confirm: true,
                 heavy_timeout: false,
             }
         );

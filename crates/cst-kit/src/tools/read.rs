@@ -65,18 +65,23 @@ fn detect_text_encoding(head: &[u8]) -> Result<(TextEncoding, u64), String> {
         let mut double_nuls = 0usize;
         let mut ascii_nul_le = 0usize;
         let mut ascii_nul_be = 0usize;
+        let mut controls_le = false;
+        let mut controls_be = false;
+        let is_binary_control = |b| matches!(b, 0x01..=0x1F | 0x7F) && !is_utf16_ascii_text_byte(b);
 
         for pair in head[..sample_len].chunks_exact(2) {
             match (pair[0] == 0, pair[1] == 0) {
                 (true, true) => double_nuls += 1,
                 (false, true) => {
                     odd_nuls += 1;
+                    controls_le |= is_binary_control(pair[0]);
                     if is_utf16_ascii_text_byte(pair[0]) {
                         ascii_nul_le += 1;
                     }
                 }
                 (true, false) => {
                     even_nuls += 1;
+                    controls_be |= is_binary_control(pair[1]);
                     if is_utf16_ascii_text_byte(pair[1]) {
                         ascii_nul_be += 1;
                     }
@@ -86,10 +91,10 @@ fn detect_text_encoding(head: &[u8]) -> Result<(TextEncoding, u64), String> {
         }
 
         if double_nuls == 0 {
-            if ascii_nul_le >= 2 && odd_nuls > even_nuls {
+            if ascii_nul_le >= 2 && !controls_le && odd_nuls > even_nuls {
                 return Ok((TextEncoding::Utf16Le, 0));
             }
-            if ascii_nul_be >= 2 && even_nuls > odd_nuls {
+            if ascii_nul_be >= 2 && !controls_be && even_nuls > odd_nuls {
                 return Ok((TextEncoding::Utf16Be, 0));
             }
         }
@@ -180,13 +185,17 @@ impl<R: Read> Read for Utf16ToUtf8Reader<R> {
             self.out_buf.clear();
             self.out_pos = 0;
 
-            let prefix = if let Some(b) = self.carry_byte.take() {
+            let prefix = if let Some(b) = self.carry_byte {
                 self.raw_buf[0] = b;
                 1
             } else {
                 0
             };
-            let n = self.inner.read(&mut self.raw_buf[prefix..])?;
+            let n = match self.inner.read(&mut self.raw_buf[prefix..]) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            self.carry_byte = None;
             if n == 0 {
                 self.eof_reached = true;
                 if prefix == 1 {
@@ -1058,6 +1067,77 @@ mod tests {
             out.extend_from_slice(&u.to_be_bytes());
         }
         out
+    }
+
+    #[test]
+    fn utf16_stream_preserves_split_units_across_interrupted_reads_and_flushes_eof() {
+        struct ByteReader<'a> {
+            bytes: &'a [u8],
+            interrupt: bool,
+        }
+        impl Read for ByteReader<'_> {
+            fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+                self.interrupt = !self.interrupt;
+                if self.interrupt {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                let Some((&b, rest)) = self.bytes.split_first() else {
+                    return Ok(0);
+                };
+                dst[0] = b;
+                self.bytes = rest;
+                Ok(1)
+            }
+        }
+        for (encoding, mut bytes) in [
+            (TextEncoding::Utf16Le, encode_utf16_le("中🚀\n", false)),
+            (TextEncoding::Utf16Be, encode_utf16_be("中🚀\n", false)),
+        ] {
+            bytes.push(0xFF);
+            let replaced = Arc::new(AtomicBool::new(false));
+            let mut reader = Utf16ToUtf8Reader::new(
+                ByteReader {
+                    bytes: &bytes,
+                    interrupt: false,
+                },
+                encoding,
+                replaced.clone(),
+            );
+            let mut out = String::new();
+            reader.read_to_string(&mut out).unwrap();
+            assert_eq!(out, "中🚀\n\u{fffd}");
+            assert!(replaced.load(Ordering::Relaxed));
+        }
+    }
+
+    #[test]
+    fn utf16_probe_rejects_utf32_and_detects_bomless_be() {
+        for bom in [[0xFF, 0xFE, 0, 0], [0, 0, 0xFE, 0xFF]] {
+            assert!(detect_text_encoding(&bom).is_err());
+        }
+        assert!(matches!(
+            detect_text_encoding(&encode_utf16_be("ab中é", false)),
+            Ok((TextEncoding::Utf16Be, 0))
+        ));
+        assert!(detect_text_encoding(&[b'A', 0, b'B', 0, 1, 0]).is_err());
+    }
+
+    #[test]
+    fn utf16_pagination_still_rejects_nul_after_the_requested_page() {
+        let text = format!("first\n{}\0", "中".repeat(9000));
+        let bytes = encode_utf16_le(&text, false);
+        let reader = Utf16ToUtf8Reader::new(&bytes[..], TextEncoding::Utf16Le, Arc::default());
+        assert!(
+            scan_text_bounded(
+                BufReader::new(reader),
+                0,
+                Some(1),
+                10,
+                100,
+                &CancellationToken::new()
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]

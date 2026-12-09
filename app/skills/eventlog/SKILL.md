@@ -18,7 +18,7 @@ description: eventlog 事件日志查询：近期告警、开关机与蓝屏、�
 | `disk` | `System`：ID `7,11,50,51,55,98,129,140,153,157` | 核对盘符与控制器告警 |
 | `security` | `Security`：4624/4625/4740（需管理员；普通权限返回 `admin: false`、`degraded: true`） | 非管理员不查该通道，不把空列表判为无异常 |
 | `query` | 自定义通道（默认 `System`）与 `ids`/`provider`/`level`/`msg` | 预设未覆盖时使用（如 `Setup`、`TaskScheduler`） |
-| `detail` | 必传 `logName` + `recordId` 或 `id`（单条原文上限 20,000 字） | 出现 `msgTruncated` 或 `outputTruncated` 不可声称已读完整原文 |
+| `detail` | 必传 `logName`，再从 `recordId` 和 `id` 中选一项（单条原文上限 20,000 字） | 出现 `msgTruncated` 或 `outputTruncated` 不可声称已读完整原文 |
 
 ## 口径与截断判读
 

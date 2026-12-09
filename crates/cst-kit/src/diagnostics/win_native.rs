@@ -151,6 +151,12 @@ pub struct PortListenerSample {
     pub pid: u32,
 }
 
+#[derive(Clone, Default)]
+pub struct PortsSnapshot {
+    pub rows: Vec<PortListenerSample>,
+    pub errors: Vec<NativeError>,
+}
+
 #[derive(Default)]
 pub struct ScheduledTasksSnapshot {
     pub tasks: Vec<Value>,
@@ -278,7 +284,7 @@ pub trait DiagnosticSource: Send + Sync {
     fn native_listening_ports(
         &self,
         _control: &Control,
-    ) -> Result<Option<Vec<PortListenerSample>>, NativeError> {
+    ) -> Result<Option<PortsSnapshot>, NativeError> {
         Ok(None)
     }
     /// Native Win32 COM Task Scheduler enumeration for non-built-in scheduled tasks.

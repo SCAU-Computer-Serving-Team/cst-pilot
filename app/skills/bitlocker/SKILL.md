@@ -15,6 +15,6 @@ description: bitlocker 卷加密状态查询、48 位恢复密码解锁、完整
 
 ## 密钥边界与异常处置
 
-- **防止密钥发给模型**：不主动索要密码进聊天。缺密钥时引导去 `https://aka.ms/myrecoverykey` 按 `keyProtectors[].id` 找回 48 位数字恢复密码（登录密码、PIN 不能替代）。用户主动贴出密码并要求代填时，先提示密码已进入模型上下文再决定是否传入。
-- **本机与 U 盘双备份**：本地存储视为可信。需留底时用 `runbook` 跑 PowerShell（`New-Item -ItemType Directory -Force "<kit_root>\artifacts\<日期>\backups" | Out-Null` 后 `manage-bde -protectors -get <盘符> | Tee-Object -FilePath "$env:USERPROFILE\Desktop\bitlocker-<盘符>.txt" | Out-File -Encoding UTF8 "<kit_root>\artifacts\<日期>\backups\bitlocker-<盘符>.txt"`），**导出内容严禁贴回对话**。
+- **恢复密码仅在本地隐藏输入**：缺密码时引导去 `https://aka.ms/myrecoverykey`，按 `keyProtectors[].id` 找回 48 位数字恢复密码。登录密码或 PIN 无法替代。机主误发恢复密码后，仍由机主在本地隐藏输入。
+- **本机与 U 盘双备份**：本地与工具目录存储视为可信。需留档备份恢复信息时，用 `runbook` 跑 PowerShell（先建备份目录，再 `manage-bde -protectors -get <盘符> | Tee-Object -FilePath "$env:USERPROFILE\Desktop\bitlocker-<盘符>.txt" | Out-File -Encoding UTF8 "<kit_root>\artifacts\<日期>\backups\bitlocker-<盘符>.txt"`），**导出内容严禁贴回对话或用读取工具查看**；交机后由队员决定是否删除 U 盘副本。
 - **`unknown` 与降级禁区**：`operation.status === "unknown"` 严禁自动重试，须先 `status` 复查；不支持数据卷密码、外部密钥或 `repair-bde`；查询报错、`degraded: true` 或字段 `null` 均不能判定为未加密，不自动删保护器。

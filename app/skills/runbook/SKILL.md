@@ -22,9 +22,9 @@ description: runbook 唯一命令清单工具：保存版本化方案至 data/pl
 | `low` | 修改可回退的配置或软件/服务状态，影响范围明确 | 卸载自装软件、禁冗余自启项或计划任务、调整非核心服务、缩容休眠 |
 | `confirm` | 涉及个人数据、高影响服务或不可逆系统维护，须机主知情同意 | 清空回收站、停开发/远控服务、`DISM /ResetBase`（先说明将无法卸载旧更新）、清理容器卷 |
 
-- **允许**：修复动作、配置回退、`wsl --shutdown`/`--manage`/`--list` 等官方管理命令、`schtasks /query` 与 `manage-bde -protectors -get` 等只读留档、向桌面与 `<kit_root>\artifacts\<日期>\backups\` 双备份（先 `New-Item -ItemType Directory -Force`，再用 `Tee-Object ... | Out-File` 或 `Copy-Item` 双落盘）。
-- **禁用语法（静态审查拦截）**：变量赋值（`$x = ...`）、控制流（`if`/`for`/`foreach`/`while`/`function`）、数组子表达式 `@(...)`、Here-String、注释、变量或引号拼接充当命令名、`iex`/`Invoke-Expression`/`&`/`.`/`ScriptBlock::Create`/直接 `.NET` 与 COM/`--%`、嵌套解释器（`| powershell`、`| cmd`、`cmd /c`、`Start-Process`、`wsl -e`）、短别名（`ri`、`del`、`erase`、`rd`、`rm`、裸 `sc`）。
-- **禁用路径与操作**：用命令替代只读诊断工具；未解析盘根通配符、路径中间目录通配符（如 `User Data\*\Cache`）、管道动态拼路径传 `Remove-Item`；修改或写入 `C:\Windows\System32` 等系统核心目录（`hosts` 等敏感文件只做 `Copy-Item` 导出备份，不写 `Set-Content` 覆盖）；格式化/`diskpart`/改写引导/批量删注册表；以及 `disk` 技能中 `DO NOT` 所列路径。
+- **允许**：修复动作、配置回退、`wsl --shutdown`/`--manage`/`--list` 等官方管理命令、本机 `schtasks /query` 与 `manage-bde -protectors -get` 只读留档、向桌面与 `<kit_root>\artifacts\<日期>\backups\` 双备份（先 `New-Item -ItemType Directory -Force`，再用 `Tee-Object ... | Out-File` 或 `Copy-Item`，显式指定本机绝对路径）。备份写入和覆盖需界面确认，BitLocker 导出明文严禁贴回对话。
+- **禁用语法（静态审查拦截）**：变量赋值（`$x = ...`）、控制流（`if`/`for`/`foreach`/`while`/`function`）、数组子表达式 `@(...)` 与哈希表字面量 `@{...}`、Here-String、注释、变量或引号拼接充当命令名、`iex`/`Invoke-Expression`/`&`/`.`/`ScriptBlock::Create`/直接 `.NET` 与 COM/`--%`、嵌套解释器（`| powershell`、`| cmd`、`cmd /c`、`Start-Process`、`wsl -e`）、短别名（`ri`、`del`、`erase`、`rd`、`rm`、裸 `sc`）。
+- **禁用路径与操作**：用命令替代只读诊断工具；虚拟内存大小调整（改用系统设置界面，不写入清单）；`schtasks /Change`（停用任务直接用 `Disable-ScheduledTask`）；未解析盘根通配符、路径中间目录通配符（如 `User Data\*\Cache`）、管道动态拼路径传 `Remove-Item`；修改或写入 `C:\Windows\System32` 等系统核心目录（`hosts` 等敏感文件只做 `Copy-Item` 导出备份，不写 `Set-Content` 覆盖）；格式化/`diskpart`/改写引导/批量删注册表；以及 `disk` 技能中 `DO NOT` 所列路径。
 
 ## PowerShell 5.1 写法约束
 

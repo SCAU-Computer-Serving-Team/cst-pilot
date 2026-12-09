@@ -1,5 +1,4 @@
-use std::collections::BTreeSet;
-use std::ffi::c_void;
+use std::mem::{offset_of, size_of};
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use chrono::{Duration as ChronoDuration, NaiveDate};
@@ -15,95 +14,99 @@ use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::TaskScheduler::{
     IAction, IExecAction, IRegisteredTask, ITaskFolder, ITaskService, TASK_ACTION_EXEC,
-    TASK_ACTION_TYPE, TASK_STATE_DISABLED, TASK_STATE_QUEUED, TASK_STATE_READY, TASK_STATE_RUNNING,
-    TaskScheduler,
+    TASK_ACTION_TYPE, TASK_ENUM_HIDDEN, TASK_STATE_DISABLED, TASK_STATE_QUEUED, TASK_STATE_READY,
+    TASK_STATE_RUNNING, TaskScheduler,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BSTR, Interface};
 
-use super::{Com, Control, NativeError, PortListenerSample, native_error, stopped};
+use super::{Com, Control, NativeError, PortListenerSample, PortsSnapshot, native_error, stopped};
 
 fn decode_port(raw_dword: u32) -> u16 {
     u16::from_be((raw_dword & 0xFFFF) as u16)
 }
 
-fn push_tcp_v4(buf: &[u8], out: &mut BTreeSet<(u16, String, String, u32)>) {
-    if buf.len() < std::mem::size_of::<u32>() {
-        return;
-    }
-    let table = unsafe { &*(buf.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>()) };
-    let max_rows =
-        (buf.len() - std::mem::size_of::<u32>()) / std::mem::size_of::<MIB_TCPROW_OWNER_PID>();
-    let count = (table.dwNumEntries as usize).min(max_rows);
-    let rows = unsafe { std::slice::from_raw_parts(table.table.as_ptr(), count) };
-    for row in rows {
-        let addr = Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()).to_string();
-        let port = decode_port(row.dwLocalPort);
-        out.insert((port, "TCP".into(), addr, row.dwOwningPid));
+fn scoped_ipv6(addr: [u8; 16], scope: u32) -> String {
+    let ip = Ipv6Addr::from(addr);
+    match u32::from_be(scope) {
+        0 => ip.to_string(),
+        scope => format!("{ip}%{scope}"),
     }
 }
 
-fn push_tcp_v6(buf: &[u8], out: &mut BTreeSet<(u16, String, String, u32)>) {
-    if buf.len() < std::mem::size_of::<u32>() {
-        return;
+fn parse_table(buf: &[u8], tcp: bool, v6: bool) -> Option<Vec<PortListenerSample>> {
+    let count = u32::from_ne_bytes(buf.first_chunk::<4>().copied()?) as usize;
+    macro_rules! rows {
+        ($table:ty, $row:ty, $proto:literal, $addr:expr) => {{
+            let start = offset_of!($table, table);
+            let end = start.checked_add(count.checked_mul(size_of::<$row>())?)?;
+            buf.get(start..end)?
+                .chunks_exact(size_of::<$row>())
+                .map(|bytes| {
+                    // SAFETY: Each chunk contains a full row. These Win32 rows contain only
+                    // integers and byte arrays, and read_unaligned needs no alignment guarantee.
+                    let row = unsafe { bytes.as_ptr().cast::<$row>().read_unaligned() };
+                    PortListenerSample {
+                        proto: $proto.into(),
+                        local_addr: ($addr)(row),
+                        local_port: decode_port(row.dwLocalPort),
+                        pid: row.dwOwningPid,
+                    }
+                })
+                .collect()
+        }};
     }
-    let table = unsafe { &*(buf.as_ptr().cast::<MIB_TCP6TABLE_OWNER_PID>()) };
-    let max_rows =
-        (buf.len() - std::mem::size_of::<u32>()) / std::mem::size_of::<MIB_TCP6ROW_OWNER_PID>();
-    let count = (table.dwNumEntries as usize).min(max_rows);
-    let rows = unsafe { std::slice::from_raw_parts(table.table.as_ptr(), count) };
-    for row in rows {
-        let addr = Ipv6Addr::from(row.ucLocalAddr).to_string();
-        let port = decode_port(row.dwLocalPort);
-        out.insert((port, "TCP".into(), addr, row.dwOwningPid));
-    }
-}
-
-fn push_udp_v4(buf: &[u8], out: &mut BTreeSet<(u16, String, String, u32)>) {
-    if buf.len() < std::mem::size_of::<u32>() {
-        return;
-    }
-    let table = unsafe { &*(buf.as_ptr().cast::<MIB_UDPTABLE_OWNER_PID>()) };
-    let max_rows =
-        (buf.len() - std::mem::size_of::<u32>()) / std::mem::size_of::<MIB_UDPROW_OWNER_PID>();
-    let count = (table.dwNumEntries as usize).min(max_rows);
-    let rows = unsafe { std::slice::from_raw_parts(table.table.as_ptr(), count) };
-    for row in rows {
-        let addr = Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()).to_string();
-        let port = decode_port(row.dwLocalPort);
-        out.insert((port, "UDP".into(), addr, row.dwOwningPid));
-    }
-}
-
-fn push_udp_v6(buf: &[u8], out: &mut BTreeSet<(u16, String, String, u32)>) {
-    if buf.len() < std::mem::size_of::<u32>() {
-        return;
-    }
-    let table = unsafe { &*(buf.as_ptr().cast::<MIB_UDP6TABLE_OWNER_PID>()) };
-    let max_rows =
-        (buf.len() - std::mem::size_of::<u32>()) / std::mem::size_of::<MIB_UDP6ROW_OWNER_PID>();
-    let count = (table.dwNumEntries as usize).min(max_rows);
-    let rows = unsafe { std::slice::from_raw_parts(table.table.as_ptr(), count) };
-    for row in rows {
-        let addr = Ipv6Addr::from(row.ucLocalAddr).to_string();
-        let port = decode_port(row.dwLocalPort);
-        out.insert((port, "UDP".into(), addr, row.dwOwningPid));
-    }
+    Some(match (tcp, v6) {
+        (true, false) => rows!(
+            MIB_TCPTABLE_OWNER_PID,
+            MIB_TCPROW_OWNER_PID,
+            "TCP",
+            |r: MIB_TCPROW_OWNER_PID| Ipv4Addr::from(r.dwLocalAddr.to_ne_bytes()).to_string()
+        ),
+        (true, true) => rows!(
+            MIB_TCP6TABLE_OWNER_PID,
+            MIB_TCP6ROW_OWNER_PID,
+            "TCP",
+            |r: MIB_TCP6ROW_OWNER_PID| scoped_ipv6(r.ucLocalAddr, r.dwLocalScopeId)
+        ),
+        (false, false) => rows!(
+            MIB_UDPTABLE_OWNER_PID,
+            MIB_UDPROW_OWNER_PID,
+            "UDP",
+            |r: MIB_UDPROW_OWNER_PID| Ipv4Addr::from(r.dwLocalAddr.to_ne_bytes()).to_string()
+        ),
+        (false, true) => rows!(
+            MIB_UDP6TABLE_OWNER_PID,
+            MIB_UDP6ROW_OWNER_PID,
+            "UDP",
+            |r: MIB_UDP6ROW_OWNER_PID| scoped_ipv6(r.ucLocalAddr, r.dwLocalScopeId)
+        ),
+    })
 }
 
 fn query_iphelper_table(
-    family: u32,
-    is_tcp: bool,
+    tcp: bool,
+    v6: bool,
     control: &Control,
-) -> Result<Vec<u8>, NativeError> {
+) -> Result<Vec<PortListenerSample>, NativeError> {
+    const MAX_TABLE_BYTES: u32 = 32 * 1024 * 1024;
+    let source = match (tcp, v6) {
+        (true, false) => "GetExtendedTcpTable:IPv4",
+        (true, true) => "GetExtendedTcpTable:IPv6",
+        (false, false) => "GetExtendedUdpTable:IPv4",
+        (false, true) => "GetExtendedUdpTable:IPv6",
+    };
+    let family = u32::from(if v6 { AF_INET6.0 } else { AF_INET.0 });
     let mut size: u32 = 16 * 1024;
     for _ in 0..5 {
-        stopped("IpHelper", control)?;
-        let mut buf = vec![0u8; size as usize];
+        stopped(source, control)?;
+        let supplied_size = size;
+        // The native table and all of its fields require at most DWORD alignment.
+        let mut buf = vec![0u32; (supplied_size as usize).div_ceil(size_of::<u32>())];
         let ret = unsafe {
-            if is_tcp {
+            if tcp {
                 GetExtendedTcpTable(
-                    Some(buf.as_mut_ptr().cast::<c_void>()),
+                    Some(buf.as_mut_ptr().cast()),
                     &mut size,
                     false,
                     family,
@@ -112,7 +115,7 @@ fn query_iphelper_table(
                 )
             } else {
                 GetExtendedUdpTable(
-                    Some(buf.as_mut_ptr().cast::<c_void>()),
+                    Some(buf.as_mut_ptr().cast()),
                     &mut size,
                     false,
                     family,
@@ -122,65 +125,49 @@ fn query_iphelper_table(
             }
         };
         if ret == NO_ERROR.0 {
-            return Ok(buf);
+            // SAFETY: All words were initialized; the byte slice stays within the allocation.
+            let bytes = unsafe {
+                std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), supplied_size as usize)
+            };
+            return bytes
+                .get(..size as usize)
+                .and_then(|bytes| parse_table(bytes, tcp, v6))
+                .ok_or_else(|| NativeError {
+                    source: source.into(),
+                    code: None,
+                    message: "端口表的条目数与缓冲区大小不匹配。".into(),
+                });
         }
-        if ret == ERROR_INSUFFICIENT_BUFFER.0 && size > 0 {
+        if ret == ERROR_INSUFFICIENT_BUFFER.0 && size > supplied_size && size <= MAX_TABLE_BYTES {
             continue;
         }
-        return Err(NativeError {
-            source: if is_tcp {
-                "GetExtendedTcpTable"
-            } else {
-                "GetExtendedUdpTable"
-            }
-            .into(),
-            code: Some(ret),
-            message: windows::core::Error::from_hresult(
+        return Err(native_error(
+            source,
+            windows::core::Error::from_hresult(
                 windows::Win32::Foundation::WIN32_ERROR(ret).to_hresult(),
-            )
-            .message(),
-        });
+            ),
+        ));
     }
     Err(NativeError {
-        source: "IpHelper".into(),
+        source: source.into(),
         code: Some(ERROR_INSUFFICIENT_BUFFER.0),
         message: "端口表缓冲区多次扩容后仍不足。".into(),
     })
 }
 
-pub(super) fn native_listening_ports(
-    control: &Control,
-) -> Result<Vec<PortListenerSample>, NativeError> {
-    let mut entries = BTreeSet::new();
-    let tcp4 = query_iphelper_table(u32::from(AF_INET.0), true, control)?;
-    push_tcp_v4(&tcp4, &mut entries);
-    let tcp6 = query_iphelper_table(u32::from(AF_INET6.0), true, control)?;
-    push_tcp_v6(&tcp6, &mut entries);
-    let udp4 = query_iphelper_table(u32::from(AF_INET.0), false, control)?;
-    push_udp_v4(&udp4, &mut entries);
-    let udp6 = query_iphelper_table(u32::from(AF_INET6.0), false, control)?;
-    push_udp_v6(&udp6, &mut entries);
-
-    // Order TCP listeners ahead of UDP so high-volume UDP endpoints (e.g. mDNS/SSDP)
-    // do not crowd out listening TCP service ports under `top` truncation.
-    let mut rows: Vec<PortListenerSample> = entries
-        .into_iter()
-        .map(|(local_port, proto, local_addr, pid)| PortListenerSample {
-            proto,
-            local_addr,
-            local_port,
-            pid,
-        })
-        .collect();
-    rows.sort_by(|a, b| {
-        let rank = |p: &str| if p == "TCP" { 0u8 } else { 1u8 };
-        rank(&a.proto)
-            .cmp(&rank(&b.proto))
-            .then_with(|| a.local_port.cmp(&b.local_port))
-            .then_with(|| a.pid.cmp(&b.pid))
-            .then_with(|| a.local_addr.cmp(&b.local_addr))
-    });
-    Ok(rows)
+pub(super) fn native_listening_ports(control: &Control) -> Result<PortsSnapshot, NativeError> {
+    let mut result = PortsSnapshot::default();
+    for (tcp, v6) in [(true, false), (true, true), (false, false), (false, true)] {
+        match query_iphelper_table(tcp, v6, control) {
+            Ok(rows) => result.rows.extend(rows),
+            Err(e) => result.errors.push(e),
+        }
+        stopped("IpHelper", control)?;
+    }
+    if result.errors.len() == 4 {
+        return Err(result.errors.remove(0));
+    }
+    Ok(result)
 }
 
 fn format_ole_date(ole: f64) -> Option<String> {
@@ -192,7 +179,7 @@ fn format_ole_date(ole: f64) -> Option<String> {
     if !millis.is_finite() {
         return None;
     }
-    let dt = epoch + ChronoDuration::milliseconds(millis as i64);
+    let dt = epoch.checked_add_signed(ChronoDuration::milliseconds(millis as i64))?;
     let year = chrono::Datelike::year(&dt);
     if !(1970..=2200).contains(&year) {
         return None;
@@ -246,16 +233,20 @@ fn extract_task_action(task: &IRegisteredTask) -> Option<String> {
                 format!("{} {}", path.trim(), args.trim())
             };
             if !full.is_empty() {
-                let clipped = if full.chars().count() > 140 {
-                    format!("{}…", full.chars().take(140).collect::<String>())
-                } else {
-                    full
-                };
-                return Some(clipped);
+                return Some(task_action_preview(&full));
             }
         }
     }
     None
+}
+
+fn task_action_preview(action: &str) -> String {
+    let safe = crate::runbook::exec::redact_output(action, false);
+    if safe.chars().count() > 140 {
+        format!("{}…", safe.chars().take(140).collect::<String>())
+    } else {
+        safe
+    }
 }
 
 fn is_windows_builtin_task_folder(path: &str) -> bool {
@@ -271,70 +262,72 @@ fn walk_task_folder(
     control: &Control,
 ) -> Result<(), NativeError> {
     stopped("TaskScheduler", control)?;
-    let folder_path = unsafe { folder.Path() }
-        .map(|b| b.to_string())
-        .unwrap_or_default();
-
-    if is_windows_builtin_task_folder(&folder_path) {
-        if let Ok(tasks) = unsafe { folder.GetTasks(0) }
-            && let Ok(cnt) = unsafe { tasks.Count() }
-        {
-            *builtin_count += usize::try_from(cnt.max(0)).unwrap_or(0);
+    let folder_path = match unsafe { folder.Path() } {
+        Ok(path) => path.to_string(),
+        Err(e) => {
+            errors.push(native_error("TaskScheduler:folder.Path", e));
+            return Ok(());
         }
-    } else {
-        match unsafe { folder.GetTasks(0) } {
-            Ok(tasks) => {
-                let count = unsafe { tasks.Count().unwrap_or(0) };
-                for idx in 1..=count {
-                    stopped("TaskScheduler", control)?;
-                    let Ok(task) = (unsafe { tasks.get_Item(&VARIANT::from(idx)) }) else {
-                        continue;
-                    };
-                    let name = unsafe { task.Name() }
-                        .map(|b| b.to_string())
-                        .unwrap_or_default();
-                    let path = unsafe { task.Path() }
-                        .map(|b| b.to_string())
-                        .unwrap_or_default();
-                    let enabled = unsafe { task.Enabled() }.map(|b| b.as_bool()).ok();
-                    let state = unsafe { task.State() }
-                        .map(task_state_label)
-                        .unwrap_or("Unknown");
-                    let last_run = unsafe { task.LastRunTime() }.ok().and_then(format_ole_date);
-                    let next_run = unsafe { task.NextRunTime() }.ok().and_then(format_ole_date);
-                    let action = extract_task_action(&task);
-                    out.push(json!({
-                        "name": name,
-                        "path": path,
-                        "enabled": enabled,
-                        "state": state,
-                        "lastRun": last_run,
-                        "nextRun": next_run,
-                        "action": action,
-                    }));
-                }
-            }
-            Err(e) => {
-                errors.push(native_error(&format!("TaskScheduler:{folder_path}"), e));
-            }
+    };
+    let source = format!("TaskScheduler:{folder_path}");
+    let tasks = unsafe {
+        folder
+            .GetTasks(TASK_ENUM_HIDDEN.0)
+            .and_then(|tasks| Ok((tasks.Count()?, tasks)))
+    };
+    match tasks {
+        Ok((count, _)) if is_windows_builtin_task_folder(&folder_path) => {
+            *builtin_count += count.max(0) as usize;
         }
-    }
-
-    match unsafe { folder.GetFolders(0) } {
-        Ok(subfolders) => {
-            let count = unsafe { subfolders.Count().unwrap_or(0) };
+        Ok((count, tasks)) => {
             for idx in 1..=count {
                 stopped("TaskScheduler", control)?;
-                if let Ok(sub) = unsafe { subfolders.get_Item(&VARIANT::from(idx)) } {
-                    walk_task_folder(&sub, out, builtin_count, errors, control)?;
+                let task = unsafe { tasks.get_Item(&VARIANT::from(idx)) };
+                match task.and_then(|task| task_row(&task)) {
+                    Ok(row) => out.push(row),
+                    Err(e) => errors.push(native_error(&format!("{source}:task[{idx}]"), e)),
                 }
             }
         }
-        Err(e) => {
-            errors.push(native_error(&format!("TaskScheduler:{folder_path}"), e));
+        Err(e) => errors.push(native_error(&format!("{source}:GetTasks/Count"), e)),
+    }
+
+    let subfolders = unsafe {
+        folder
+            .GetFolders(0)
+            .and_then(|folders| Ok((folders.Count()?, folders)))
+    };
+    match subfolders {
+        Ok((count, subfolders)) => {
+            for idx in 1..=count {
+                stopped("TaskScheduler", control)?;
+                match unsafe { subfolders.get_Item(&VARIANT::from(idx)) } {
+                    Ok(sub) => walk_task_folder(&sub, out, builtin_count, errors, control)?,
+                    Err(e) => errors.push(native_error(&format!("{source}:folder[{idx}]"), e)),
+                }
+            }
         }
+        Err(e) => errors.push(native_error(&format!("{source}:GetFolders/Count"), e)),
     }
     Ok(())
+}
+
+fn task_row(task: &IRegisteredTask) -> windows::core::Result<Value> {
+    let name = unsafe { task.Name()? }.to_string();
+    let path = unsafe { task.Path()? }.to_string();
+    let enabled = unsafe { task.Enabled() }.map(|b| b.as_bool()).ok();
+    let state = unsafe { task.State() }
+        .map(task_state_label)
+        .unwrap_or("Unknown");
+    Ok(json!({
+        "name": name,
+        "path": path,
+        "enabled": enabled,
+        "state": state,
+        "lastRun": unsafe { task.LastRunTime() }.ok().and_then(format_ole_date),
+        "nextRun": unsafe { task.NextRunTime() }.ok().and_then(format_ole_date),
+        "action": extract_task_action(task),
+    }))
 }
 
 pub(super) fn native_scheduled_tasks(
@@ -361,4 +354,51 @@ pub(super) fn native_scheduled_tasks(
             .then_with(|| a["path"].as_str().cmp(&b["path"].as_str()))
     });
     Ok((tasks, builtin_count, errors))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn port_tables_accept_header_only_and_reject_short_rows() {
+        for (tcp, v6) in [(true, false), (true, true), (false, false), (false, true)] {
+            assert!(parse_table(&[0; 4], tcp, v6).unwrap().is_empty());
+            assert!(parse_table(&[0; 3], tcp, v6).is_none());
+            assert!(parse_table(&1u32.to_ne_bytes(), tcp, v6).is_none());
+        }
+        let mut buf = [0u8; 1
+            + offset_of!(MIB_UDP6TABLE_OWNER_PID, table)
+            + size_of::<MIB_UDP6ROW_OWNER_PID>()];
+        let table = &mut buf[1..];
+        table[..4].copy_from_slice(&1u32.to_ne_bytes());
+        let start = offset_of!(MIB_UDP6TABLE_OWNER_PID, table);
+        table[start..start + 16].copy_from_slice(&"fe80::1".parse::<Ipv6Addr>().unwrap().octets());
+        let scope = start + offset_of!(MIB_UDP6ROW_OWNER_PID, dwLocalScopeId);
+        table[scope..scope + 4].copy_from_slice(&7u32.to_be_bytes());
+        let port = start + offset_of!(MIB_UDP6ROW_OWNER_PID, dwLocalPort);
+        table[port..port + 2].copy_from_slice(&5353u16.to_be_bytes());
+        let rows = parse_table(table, false, true).unwrap();
+        assert_eq!(rows[0].local_addr, "fe80::1%7");
+        assert_eq!(rows[0].local_port, 5353);
+    }
+
+    #[test]
+    fn task_actions_mask_recognized_secrets_before_clipping() {
+        let action = format!("{} password=fixture-secret-phrase", "x".repeat(125));
+        let preview = task_action_preview(&action);
+        assert!(preview.ends_with('…'));
+        assert!(!preview.contains("fixtur"));
+    }
+
+    #[test]
+    fn invalid_com_dates_return_none() {
+        assert_eq!(
+            format_ole_date(25569.0).as_deref(),
+            Some("1970-01-01 00:00:00")
+        );
+        for invalid in [0.0, 1.0e15, f64::INFINITY, f64::NAN] {
+            assert!(format_ole_date(invalid).is_none());
+        }
+    }
 }

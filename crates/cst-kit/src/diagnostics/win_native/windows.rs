@@ -1,7 +1,7 @@
 use super::{
     Control, DiagnosticSource, EventQuery, EventRead, EventVisitor, LazyEventVisitor, NativeError,
-    NativeHealthRow, NativeOverview, PortListenerSample, ProcessSample, ScheduledTasksSnapshot,
-    SpaceSnapshot, StartupSnapshot, VolumeSnapshot,
+    NativeHealthRow, NativeOverview, PortListenerSample, PortsSnapshot, ProcessSample,
+    ScheduledTasksSnapshot, SpaceSnapshot, StartupSnapshot, VolumeSnapshot,
 };
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -261,7 +261,7 @@ impl DiagnosticSource for WindowsSource {
     fn native_listening_ports(
         &self,
         control: &Control,
-    ) -> Result<Option<Vec<PortListenerSample>>, NativeError> {
+    ) -> Result<Option<PortsSnapshot>, NativeError> {
         ports_tasks::native_listening_ports(control).map(Some)
     }
     fn native_scheduled_tasks(
