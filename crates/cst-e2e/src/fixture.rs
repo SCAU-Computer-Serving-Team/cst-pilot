@@ -21,6 +21,8 @@ pub const REQUIRED_FONT_FILES: &[&str] = &[
     "LICENSE.txt",
     "JetBrainsMonoNLNerdFontMono-Regular.ttf",
     "JetBrainsMonoNLNerdFontMono-Medium.ttf",
+    "JetBrainsMono-Regular.ttf",
+    "JetBrainsMono-Medium.ttf",
     "JetBrainsMono-OFL.txt",
 ];
 

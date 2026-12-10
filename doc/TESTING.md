@@ -27,11 +27,33 @@ npm run lint --prefix src/web/frontend
 npm run typecheck --prefix src/web/frontend
 npm test --prefix src/web/frontend
 
-# 全仓架构、设计、工具契约与文档链接测试
+# 全仓架构、设计、工具契约与界面树门禁（L0）
 node --test src/test/*.test.mjs
+
+# L1 全三端实栈 E2E（base + Desktop/TUI + Web 真实浏览器 + process 冒烟）
+pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope all
+
+# 按端单跑或按名称过滤
+pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope desktop
+pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope web -Filter web_handoff
+
+# L2 真实二进制进程与 Windows UIA E2E（未构建二进制时追加 -BuildBinaries）
+pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope process
+
+# L3 实网 DeepSeek 契约验收（交互式输入 YES 后才会调用 api.deepseek.com）
+pwsh -NoProfile -File scripts/dev/run-e2e-live-ds.ps1
 ```
 
-如需运行完整线上验收流水线（含前端构建、共享字体校验与服务端回归），通过 `gh workflow run ci.yml -f full=true` 触发。
+端到端测试（`crates/cst-e2e`）按四层组织，默认屏蔽宿主凭据环境变量，失败时将脱敏摘要与浏览器截图写入 `E:/tmp/<YYYY-MM-DD>/e2e-failures/<case>/summary.json`。
+
+| 层级 | 覆盖范围 | 触发方式 | 说明 |
+|---|---|---|---|
+| `L0` | 依赖边界、设计令牌与三端界面树登记表 1:1 校验 | 每次 PR 自动运行 | 秒级阻断新增路由、弹窗或标签页漏测 |
+| `L1` | 无头 GPUI 桌面端、内置 TUI、`chromiumoxide` 真实浏览器及跨端同步 | 桌面/TUI 随 PR，全量见 `run-e2e.ps1` | 直连进程内真实 `RunningServer` 与本机可控 SSE 模拟模型 |
+| `L2` | 真实 `cst-pilot.exe` / `cst-server.exe` 冷启动、`--health-check`、单实例唤醒、`winapp` UIA 与 5 秒零残留退出 | 手动 `run-e2e.ps1 -Scope process` 或 `full=true` CI | 与 [desktop-ux-e2e.ps1](../scripts/dev/desktop-ux-e2e.ps1) 分工：前者验功能与进程契约，后者专测 D3D11/WARP 帧耗时与硬件档位 |
+| `L3` | 真实 `deepseek-flash` 流式对话、只读工具与 `runbook` 确认安全门控 | 仅手动运行 [run-e2e-live-ds.ps1](../scripts/dev/run-e2e-live-ds.ps1) | 须交互输入 `YES`、携带当次令牌，并受 8 次请求与 90 秒熔断约束 |
+
+如需运行完整线上验收流水线（含前端构建、共享字体校验、服务端回归、Web 浏览器与 L2 进程测试），通过 `gh workflow run ci.yml -f full=true` 触发。
 
 ---
 

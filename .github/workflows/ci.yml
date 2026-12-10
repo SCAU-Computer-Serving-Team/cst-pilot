@@ -79,6 +79,10 @@ jobs:
         run: >-
           cargo clippy -p cst-client -p cst-collect -p cst-kit -p cst-log -p cst-os -p cst-search
           -p cst-server -p cst-tui -p cst-updater -p xtask --all-targets --locked -- -D warnings
+      - name: E2E 底座 Clippy 与单测
+        run: |
+          cargo clippy -p cst-e2e --lib --locked -- -D warnings
+          cargo test -p cst-e2e --lib --locked
       - name: Pi Clippy 检查
         if: steps.pi.outputs.run == 'true'
         run: cargo clippy -p 'pi-*' --all-targets --locked -- -D warnings
@@ -176,6 +180,13 @@ jobs:
         run: cargo clippy -p cst-desktop --lib --locked --features test-support -- -D warnings
       - name: 桌面端探针回归测试
         run: cargo test -p cst-desktop --lib --locked --features test-support 'ux_probe::'
+      - name: E2E 静态检查与桌面/内置 TUI 实栈测试
+        shell: pwsh
+        run: |
+          cargo clippy -p cst-e2e --all-targets --all-features --locked -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope desktop -NoNextest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   web:
     name: Web 前端与工程检查
@@ -234,4 +245,13 @@ jobs:
           $env:PI_CODING_AGENT_DIR = $agent
           cargo test -p cst-server --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build -p cst-server --bin cst-server --locked
+          cargo build -p cst-server --bin cst-server -p cst-desktop --bin cst-pilot --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Web 真实浏览器与 L2 真进程 E2E
+        if: inputs.full
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope web -NoNextest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope process -NoNextest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

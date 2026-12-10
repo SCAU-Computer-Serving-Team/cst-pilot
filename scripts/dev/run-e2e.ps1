@@ -18,6 +18,8 @@ param(
 
     [switch]$NoNextest,
 
+    [switch]$BuildBinaries,
+
     [switch]$Unlocked
 )
 
@@ -77,15 +79,15 @@ $lanes = switch ($Scope) {
     }
     'process' {
         @(
-            @{ name = 'process'; features = 'process'; targetFlag = '--test'; targetName = 'process_e2e' }
+            @{ name = 'process'; features = 'process'; targetFlag = '--test'; targetName = 'process_e2e'; includeIgnored = $true }
         )
     }
     'all' {
         @(
-            @{ name = 'base'; features = ''; targetFlag = '--lib'; targetName = '' },
-            @{ name = 'desktop'; features = 'desktop'; targetFlag = '--test'; targetName = 'desktop_tui_e2e' },
-            @{ name = 'web'; features = 'web'; targetFlag = '--test'; targetName = 'web_e2e' },
-            @{ name = 'process'; features = 'process'; targetFlag = '--test'; targetName = 'process_e2e' }
+            @{ name = 'base'; features = ''; targetFlag = '--lib'; targetName = ''; includeIgnored = $false },
+            @{ name = 'desktop'; features = 'desktop'; targetFlag = '--test'; targetName = 'desktop_tui_e2e'; includeIgnored = $false },
+            @{ name = 'web'; features = 'web'; targetFlag = '--test'; targetName = 'web_e2e'; includeIgnored = $false },
+            @{ name = 'process'; features = 'process'; targetFlag = '--test'; targetName = 'process_e2e'; includeIgnored = $false }
         )
     }
 }
@@ -96,15 +98,36 @@ $totalSw = [Diagnostics.Stopwatch]::StartNew()
 
 Push-Location $repoRoot
 try {
+    if ($BuildBinaries -and $Scope -eq 'process') {
+        $buildArgs = [Collections.Generic.List[string]]::new()
+        $buildArgs.Add('build')
+        if (-not $Unlocked) {
+            $buildArgs.Add('--locked')
+        }
+        $buildArgs.Add('--bin')
+        $buildArgs.Add('cst-server')
+        $buildArgs.Add('--bin')
+        $buildArgs.Add('cst-pilot')
+        & pwsh -NoProfile -File $cargoSafe @buildArgs
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
+    }
+
     foreach ($lane in $lanes) {
         $laneSw = [Diagnostics.Stopwatch]::StartNew()
         $cargoArgs = [Collections.Generic.List[string]]::new()
+        $includeIgnored = $lane.ContainsKey('includeIgnored') -and [bool]$lane.includeIgnored
 
         if ($hasNextest) {
             $cargoArgs.Add('nextest')
             $cargoArgs.Add('run')
             $cargoArgs.Add('--profile')
             $cargoArgs.Add($NextestProfile)
+            if ($includeIgnored) {
+                $cargoArgs.Add('--run-ignored')
+                $cargoArgs.Add('all')
+            }
         } else {
             $cargoArgs.Add('test')
         }
@@ -123,12 +146,24 @@ try {
             $cargoArgs.Add($lane.targetName)
         }
 
-        if (-not [string]::IsNullOrWhiteSpace($Filter)) {
-            if ($hasNextest) {
+        if ($hasNextest) {
+            if (-not [string]::IsNullOrWhiteSpace($Filter)) {
                 $cargoArgs.Add($Filter)
-            } else {
+            }
+        } else {
+            $extraArgs = [Collections.Generic.List[string]]::new()
+            if ($includeIgnored) {
+                $extraArgs.Add('--include-ignored')
+                $extraArgs.Add('--test-threads=1')
+            }
+            if (-not [string]::IsNullOrWhiteSpace($Filter)) {
+                $extraArgs.Add($Filter)
+            }
+            if ($extraArgs.Count -gt 0) {
                 $cargoArgs.Add('--')
-                $cargoArgs.Add($Filter)
+                foreach ($arg in $extraArgs) {
+                    $cargoArgs.Add($arg)
+                }
             }
         }
 
