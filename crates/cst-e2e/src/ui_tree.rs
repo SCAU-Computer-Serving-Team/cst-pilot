@@ -65,7 +65,7 @@ pub const TUI_SPECIAL_SURFACES: &[&str] = &[
     "inline_bitlocker_secret_input",
 ];
 
-/// Canonical 13 routes matching `src/web/frontend/app/routes.ts`.
+/// Canonical routes matching `src/web/frontend/app/routes.ts`.
 pub const WEB_ROUTES: &[&str] = &[
     "/",
     "/_export",

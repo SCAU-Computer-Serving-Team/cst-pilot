@@ -112,6 +112,7 @@ pub type RunbookOpener =
 pub struct ServerHarnessOptions {
     pub configure_mock_llm: bool,
     pub mount_web_static: bool,
+    pub include_web_fonts: bool,
     pub mode_config: ModeControllerConfig,
     pub custom_static_dir: Option<PathBuf>,
     pub bitlocker_executor: Option<Executor>,
@@ -124,6 +125,7 @@ impl Default for ServerHarnessOptions {
         Self {
             configure_mock_llm: true,
             mount_web_static: true,
+            include_web_fonts: false,
             mode_config: ModeControllerConfig {
                 standalone_web: false,
                 first_connect_timeout: Duration::from_secs(120),
@@ -159,7 +161,11 @@ impl E2eServerHarness {
         options: ServerHarnessOptions,
     ) -> Result<Self, String> {
         ensure_host_credentials_isolated()?;
-        let fixture = KitFixture::new(case_name)?;
+        let fixture = if options.include_web_fonts {
+            KitFixture::with_bundled_fonts(case_name)?
+        } else {
+            KitFixture::new(case_name)?
+        };
         fixture.write_config_json("telemetry.json", &serde_json::json!({ "enabled": false }))?;
         // HTTP failures should reach the UI without the production retry backoff.
         fixture.write_config_json(

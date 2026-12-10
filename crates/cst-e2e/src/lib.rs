@@ -24,3 +24,6 @@ pub mod server_harness;
 
 #[cfg(feature = "desktop")]
 pub mod desktop_driver;
+
+#[cfg(feature = "web")]
+pub mod web_driver;

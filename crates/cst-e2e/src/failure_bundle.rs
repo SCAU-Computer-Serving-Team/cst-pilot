@@ -87,6 +87,10 @@ pub fn failure_bundle_root() -> PathBuf {
     std::env::temp_dir().join("cst-e2e-failures").join(today)
 }
 
+pub(crate) fn case_failure_dir(case_name: &str) -> PathBuf {
+    failure_bundle_root().join(sanitize_case_dir(case_name))
+}
+
 pub struct FailureBundleInput<'a> {
     pub case_name: &'a str,
     pub surface: &'a str,
@@ -152,7 +156,7 @@ impl FailureBundle {
     }
 
     pub fn write_to_disk(&self) -> Result<PathBuf, String> {
-        let case_dir = failure_bundle_root().join(sanitize_case_dir(&self.case_name));
+        let case_dir = case_failure_dir(&self.case_name);
         fs::create_dir_all(&case_dir)
             .map_err(|e| format!("无法创建失败现场目录 {}: {e}", case_dir.display()))?;
         let summary_path = case_dir.join("summary.json");
