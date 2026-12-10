@@ -46,15 +46,27 @@ if ([string]::IsNullOrWhiteSpace($prevNoProxy)) {
 $env:PI_OFFLINE = '1'
 # Regular E2E lanes use fixture credentials only.
 $isolatedEnv = @{}
+$exactBlockedEnv = @(
+    'HF_TOKEN',
+    'COPILOT_GITHUB_TOKEN',
+    'GH_TOKEN',
+    'GITHUB_TOKEN',
+    'CST_PILOT_DATA_DIR',
+    'GOOGLE_APPLICATION_CREDENTIALS',
+    'CST_E2E_LIVE_DS_CONSENT',
+    'CST_E2E_LIVE_DS_SESSION_TOKEN',
+    'CST_E2E_LIVE_DS_CONSENT_FILE'
+)
 Get-ChildItem Env: | Where-Object {
     $_.Name -match '(_API_KEY|_AUTH_TOKEN|_OAUTH_TOKEN|_API_TOKEN|_BEARER_TOKEN)$' -or
-    $_.Name -in 'CST_PILOT_DATA_DIR', 'GOOGLE_APPLICATION_CREDENTIALS'
+    $_.Name -in $exactBlockedEnv
 } | ForEach-Object {
     $isolatedEnv[$_.Name] = $_.Value
     Remove-Item -LiteralPath "Env:$($_.Name)"
 }
 # An explicit missing ADC path prevents discovery in APPDATA and the home directory.
 $env:GOOGLE_APPLICATION_CREDENTIALS = Join-Path ([IO.Path]::GetTempPath()) "cst-e2e-no-adc-$([guid]::NewGuid()).json"
+$prevBinDir = $env:CST_E2E_BIN_DIR
 
 $lanes = switch ($Scope) {
     'base' {
@@ -112,6 +124,12 @@ try {
         if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
         }
+        $targetBase = if ([string]::IsNullOrWhiteSpace($env:CARGO_TARGET_DIR)) {
+            Join-Path $repoRoot 'target'
+        } else {
+            $env:CARGO_TARGET_DIR
+        }
+        $env:CST_E2E_BIN_DIR = Join-Path $targetBase 'debug'
     }
 
     foreach ($lane in $lanes) {
@@ -186,6 +204,11 @@ try {
     Pop-Location
     $env:NO_PROXY = $prevNoProxy
     $env:PI_OFFLINE = $prevPiOffline
+    if ($null -eq $prevBinDir) {
+        Remove-Item Env:CST_E2E_BIN_DIR -ErrorAction SilentlyContinue
+    } else {
+        $env:CST_E2E_BIN_DIR = $prevBinDir
+    }
     Remove-Item Env:GOOGLE_APPLICATION_CREDENTIALS -ErrorAction SilentlyContinue
     foreach ($name in $isolatedEnv.Keys) {
         Set-Item -LiteralPath "Env:$name" -Value $isolatedEnv[$name]

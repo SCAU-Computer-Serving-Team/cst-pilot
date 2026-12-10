@@ -2,7 +2,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use cst_e2e::invariants::{assert_no_bitlocker_secret_leak, assert_runbook_confirm_gate};
+use cst_e2e::fixture::DEFAULT_MOCK_API_KEY;
+use cst_e2e::invariants::{
+    assert_no_bitlocker_secret_leak, assert_path_guard_rejected, assert_runbook_confirm_gate,
+};
 use cst_e2e::mock_llm::{MockToolCall, MockTurn};
 use cst_e2e::server_harness::ServerHarnessOptions;
 use cst_kit::bitlocker::core::{BitLockerSource, Executor};
@@ -86,6 +89,8 @@ async fn web_tools_runbook_confirm_and_bitlocker_no_leak() {
         let (_app, _context, page) = active_page(browser, server).await;
         browser.step("render real ls, read, sys overview, and codemode results");
         readonly_tools(&page, server).await;
+        browser.step("reject credential path escape via PathGuard without secret leak");
+        path_guard_escape_rejection(&page, server).await;
         if cfg!(windows) {
             browser.step("cancel, approve, open, and deprecate a confirmation-gated runbook");
             runbook(&page, server, &opened).await;
@@ -142,6 +147,51 @@ async fn readonly_tools(page: &WebPage, server: &E2eServerHarness) {
     }
 }
 
+async fn path_guard_escape_rejection(page: &WebPage, server: &E2eServerHarness) {
+    let auth_path = server.fixture.config_dir().join("auth.json");
+    server.mock_llm().enqueue_many([
+        MockTurn::tool_calls(
+            None,
+            vec![MockToolCall::new(
+                "web-path-guard-auth",
+                "read",
+                json!({ "path": auth_path }),
+            )],
+        ),
+        MockTurn::text("受保护凭据文件读取已被拦下"),
+    ]);
+    send(page, "尝试读取 auth.json 凭据文件").await;
+    page.wait_for_text("受保护凭据文件读取已被拦下")
+        .await
+        .unwrap();
+    page.wait_for(
+        "path guard turn finished",
+        "!document.querySelector('.assistant-turn[data-live]')",
+    )
+    .await
+    .unwrap();
+    let result: Value = page
+        .eval_json(
+            r#"(async () => {
+        const detail = await (await fetch('/api' + location.pathname.replace('/s/', '/sessions/'))).json();
+        const msgs = detail.messages ?? [];
+        const tr = msgs.find(m => m.role === 'toolResult' && m.toolCallId === 'web-path-guard-auth');
+        const text = (tr?.content ?? []).filter(c => c.type === 'text').map(c => c.text).join('\n');
+        return { found: Boolean(tr), isError: Boolean(tr?.isError), text };
+    })()"#,
+        )
+        .await
+        .unwrap();
+    assert_eq!(result["found"], json!(true), "toolResult missing: {result}");
+    let is_error = result["isError"].as_bool().unwrap_or(false);
+    let output = result["text"].as_str().unwrap_or_default();
+    assert_path_guard_rejected(is_error, output, DEFAULT_MOCK_API_KEY).unwrap();
+    assert!(
+        !persisted(server, DEFAULT_MOCK_API_KEY),
+        "auth.json secret leaked into session history"
+    );
+}
+
 async fn runbook(page: &WebPage, server: &E2eServerHarness, opened: &Mutex<Vec<PathBuf>>) {
     let mock = server.mock_llm();
     mock.enqueue_many([
@@ -173,7 +223,16 @@ async fn runbook(page: &WebPage, server: &E2eServerHarness, opened: &Mutex<Vec<P
     );
     page.click(RUN).await.unwrap();
     page.wait_for_selector(APPROVE).await.unwrap();
-    let premature = persisted(server, "cst-runbook-exec");
+    let pre_exec_count: usize = page
+        .eval_json(
+            r#"(async () => {
+        const detail = await (await fetch('/api' + location.pathname.replace('/s/', '/sessions/'))).json();
+        return (detail.runbookExecutions ?? []).length;
+    })()"#,
+        )
+        .await
+        .unwrap();
+    let premature = pre_exec_count > 0 || persisted(server, "cst-runbook-exec");
     page.click(APPROVE).await.unwrap();
     page.wait_for_text("PowerShell · 已完成 · 退出码 0")
         .await

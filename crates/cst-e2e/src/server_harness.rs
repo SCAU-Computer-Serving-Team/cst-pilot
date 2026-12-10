@@ -28,26 +28,52 @@ use pi_ai::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
 use crate::fixture::{KitFixture, repo_web_static_dir};
-use crate::live_ds_gate::ENV_CONSENT;
 use crate::mock_llm::MockLlmServer;
 
-fn ensure_host_credentials_isolated() -> Result<(), String> {
-    if std::env::var(ENV_CONSENT).ok().as_deref() == Some("YES") {
+fn detect_unisolated_host_env<'a, I>(vars: I) -> Vec<String>
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    let mut leaked = Vec::new();
+    for (k, v) in vars {
+        if v.trim().is_empty() {
+            continue;
+        }
+        let is_exact_secret = matches!(
+            k,
+            "HF_TOKEN"
+                | "COPILOT_GITHUB_TOKEN"
+                | "GH_TOKEN"
+                | "GITHUB_TOKEN"
+                | "CST_PILOT_DATA_DIR"
+                | "CST_E2E_LIVE_DS_CONSENT"
+                | "CST_E2E_LIVE_DS_SESSION_TOKEN"
+                | "CST_E2E_LIVE_DS_CONSENT_FILE"
+        );
+        let is_cred_suffix = k.ends_with("_API_KEY")
+            || k.ends_with("_AUTH_TOKEN")
+            || k.ends_with("_OAUTH_TOKEN")
+            || k.ends_with("_API_TOKEN")
+            || k.ends_with("_BEARER_TOKEN");
+        let is_existing_adc =
+            k == "GOOGLE_APPLICATION_CREDENTIALS" && std::path::Path::new(v.trim()).is_file();
+        if is_exact_secret || is_cred_suffix || is_existing_adc {
+            leaked.push(k.to_owned());
+        }
+    }
+    leaked.sort();
+    leaked
+}
+
+fn ensure_host_credentials_isolated(allow_live_ds: bool) -> Result<(), String> {
+    if allow_live_ds {
         return Ok(());
     }
-    let leaked: Vec<String> = std::env::vars()
-        .filter_map(|(k, v)| {
-            let is_cred = k.ends_with("_API_KEY")
-                || k.ends_with("_AUTH_TOKEN")
-                || k.ends_with("_OAUTH_TOKEN")
-                || k.ends_with("_API_TOKEN")
-                || k.ends_with("_BEARER_TOKEN");
-            (is_cred && !v.trim().is_empty()).then_some(k)
-        })
-        .collect();
+    let snapshot: Vec<(String, String)> = std::env::vars().collect();
+    let leaked = detect_unisolated_host_env(snapshot.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     if !leaked.is_empty() {
         return Err(format!(
-            "检测到宿主凭据环境变量未隔离 ({})，已阻断非实网 E2E 启动。请通过 scripts/dev/run-e2e.ps1 运行，避免误触真实模型计费。",
+            "检测到宿主凭据或数据目录环境变量未隔离 ({})，已阻断非实网 E2E 启动。请通过 scripts/dev/run-e2e.ps1 运行，避免误触真实模型计费或读写宿主目录。",
             leaked.join(", ")
         ));
     }
@@ -111,6 +137,7 @@ pub type RunbookOpener =
 
 pub struct ServerHarnessOptions {
     pub configure_mock_llm: bool,
+    pub allow_live_ds_credentials: bool,
     pub mount_web_static: bool,
     pub include_web_fonts: bool,
     pub mode_config: ModeControllerConfig,
@@ -124,6 +151,7 @@ impl Default for ServerHarnessOptions {
     fn default() -> Self {
         Self {
             configure_mock_llm: true,
+            allow_live_ds_credentials: false,
             mount_web_static: true,
             include_web_fonts: false,
             mode_config: ModeControllerConfig {
@@ -160,7 +188,7 @@ impl E2eServerHarness {
         case_name: &str,
         options: ServerHarnessOptions,
     ) -> Result<Self, String> {
-        ensure_host_credentials_isolated()?;
+        ensure_host_credentials_isolated(options.allow_live_ds_credentials)?;
         let fixture = if options.include_web_fonts {
             KitFixture::with_bundled_fonts(case_name)?
         } else {
@@ -280,6 +308,10 @@ impl E2eServerHarness {
             .map_err(|e| format!("无法连接本地 RunningServer: {e}"))
     }
 
+    pub fn request_stop(&self) {
+        self.server_stop.cancel();
+    }
+
     pub async fn shutdown(mut self) {
         if let Some(server) = self.server.take() {
             server.shutdown().await;
@@ -294,5 +326,32 @@ impl Drop for E2eServerHarness {
     fn drop(&mut self) {
         // Non-blocking teardown only (`arch-boundaries` forbids `block_on` in `Drop`).
         self.server_stop.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::detect_unisolated_host_env;
+
+    #[test]
+    fn detects_provider_tokens_and_host_data_dir_override() {
+        let found = detect_unisolated_host_env([
+            ("HF_TOKEN", "hf_fake"),
+            ("COPILOT_GITHUB_TOKEN", "ghu_fake"),
+            ("DEEPSEEK_API_KEY", "sk-fake"),
+            ("CST_PILOT_DATA_DIR", r"C:\Users\dev\data"),
+            ("CST_E2E_LIVE_DS_CONSENT", "YES"),
+            ("PATH", r"C:\Windows\System32"),
+        ]);
+        assert_eq!(
+            found,
+            vec![
+                "COPILOT_GITHUB_TOKEN",
+                "CST_E2E_LIVE_DS_CONSENT",
+                "CST_PILOT_DATA_DIR",
+                "DEEPSEEK_API_KEY",
+                "HF_TOKEN",
+            ]
+        );
     }
 }

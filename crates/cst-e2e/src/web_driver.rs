@@ -35,8 +35,11 @@ const DIAGNOSTICS_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct WebBrowser {
     browser: Browser,
-    handler: JoinHandle<()>,
+    handler: Option<JoinHandle<()>>,
     profile: PathBuf,
+    #[cfg(windows)]
+    pid: Option<u32>,
+    shut_down: bool,
     pages: Vec<WebPage>,
     steps: Vec<String>,
 }
@@ -64,7 +67,11 @@ impl WebBrowser {
                 .build();
             let error = match config {
                 Ok(config) => match Browser::launch(config).await {
-                    Ok((browser, mut events)) => {
+                    Ok((mut browser, mut events)) => {
+                        #[cfg(windows)]
+                        let pid = browser
+                            .get_mut_child()
+                            .and_then(|child| child.as_mut_inner().id());
                         let handler = tokio::spawn(async move {
                             while let Some(item) = events.next().await {
                                 if item.is_err() {
@@ -74,8 +81,11 @@ impl WebBrowser {
                         });
                         return Ok(Self {
                             browser,
-                            handler,
+                            handler: Some(handler),
                             profile,
+                            #[cfg(windows)]
+                            pid,
+                            shut_down: false,
                             pages: vec![],
                             steps: vec![],
                         });
@@ -84,7 +94,7 @@ impl WebBrowser {
                 },
                 Err(error) => error,
             };
-            remove_profile(&profile).await?;
+            let _ = remove_profile(&profile).await;
             last_error = Some(format!("{}: {error}", executable.display()));
         }
         Err(last_error
@@ -131,11 +141,13 @@ impl WebBrowser {
     }
 
     pub async fn shutdown(mut self) -> Result<()> {
+        self.shut_down = true;
         #[cfg(windows)]
-        let pid = self
-            .browser
-            .get_mut_child()
-            .and_then(|child| child.as_mut_inner().id());
+        let pid = self.pid.or_else(|| {
+            self.browser
+                .get_mut_child()
+                .and_then(|child| child.as_mut_inner().id())
+        });
         let graceful = timeout(Duration::from_secs(2), async {
             self.browser.close().await?;
             self.browser.wait().await?;
@@ -158,9 +170,10 @@ impl WebBrowser {
                 _ => self.browser.kill().await.transpose().map(|_| ()),
             };
         }
-        self.handler.abort();
-        let _ = self.handler.await;
-        drop(self.browser);
+        if let Some(handler) = self.handler.take() {
+            handler.abort();
+            let _ = handler.await;
+        }
         remove_profile(&self.profile).await?;
         forced?;
         Ok(())
@@ -261,6 +274,27 @@ impl WebBrowser {
             Ok(path) => eprintln!("{case}: failure bundle: {}", path.display()),
             Err(error) => eprintln!("{case}: failure bundle: {error}"),
         }
+    }
+}
+
+impl Drop for WebBrowser {
+    fn drop(&mut self) {
+        if self.shut_down {
+            return;
+        }
+        // Non-blocking fallback when an async task is canceled before `shutdown().await`.
+        if let Some(handler) = self.handler.take() {
+            handler.abort();
+        }
+        #[cfg(windows)]
+        if let Some(pid) = self.pid {
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new("taskkill.exe")
+                .args(["/pid", &pid.to_string(), "/t", "/f"])
+                .creation_flags(0x0800_0000)
+                .spawn();
+        }
+        let _ = std::fs::remove_dir_all(&self.profile);
     }
 }
 

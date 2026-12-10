@@ -109,6 +109,28 @@ async fn held_stream_keeps_draft_and_session_across_tui_and_aborts(cx: &mut Test
     let mut app = DesktopHarness::launch(cx, "desktop_tui_held_stream").unwrap();
     app.run(cx, async |app, cx| {
         app.wait_connected(cx, UI).await;
+        // Establish and subscribe to the session first so the held stream's SSE deltas cannot race
+        // with the initial 40ms session-subscription debounce.
+        app.enqueue_llm_turn(MockTurn::text("初始化订阅会话"));
+        app.send_prompt(cx, "准备会话");
+        app.wait_for_element(cx, "workspace-session-view", UI).await;
+        let id = app.active_session_id();
+        let client = app.client.clone();
+        app.wait_for(cx, UI, |_, _| {
+            client
+                .snapshot()
+                .loaded_sessions
+                .get(&id)
+                .is_some_and(|state| {
+                    !state.running
+                        && state
+                            .messages
+                            .iter()
+                            .any(|message| message.to_string().contains("初始化订阅会话"))
+                })
+        })
+        .await;
+
         let hold = Arc::new(Notify::new());
         let entered = Arc::new(Notify::new());
         app.enqueue_llm_turn(MockTurn::Stream(MockStreamSpec {
@@ -119,12 +141,9 @@ async fn held_stream_keeps_draft_and_session_across_tui_and_aborts(cx: &mut Test
             ..Default::default()
         }));
         app.send_prompt(cx, "验证运行中切换");
-        app.wait_for_element(cx, "workspace-session-view", UI).await;
         app.rt()
             .block_on(async { tokio::time::timeout(UI, entered.notified()).await })
             .unwrap();
-        let id = app.active_session_id();
-        let client = app.client.clone();
         app.wait_for(cx, UI, |_, _| {
             client
                 .snapshot()
@@ -225,7 +244,7 @@ async fn held_stream_keeps_draft_and_session_across_tui_and_aborts(cx: &mut Test
             !client.snapshot().loaded_sessions[&id].running
         })
         .await;
-        assert_eq!(app.mock_llm().request_count(), 1);
+        assert_eq!(app.mock_llm().request_count(), 2);
     })
     .await;
 }

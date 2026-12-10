@@ -3,9 +3,10 @@
 .SYNOPSIS
     Explicit-consent entrypoint for L3 real DeepSeek (`deepseek-flash`) E2E validation.
 .DESCRIPTION
-    Displays model/budget caps (`deepseek-flash`, max 8 requests, 90s timeout), requires explicit
-    interactive confirmation (`YES`), injects per-run consent env vars only for the Cargo child
-    process, and runs ignored tests in `crates/cst-e2e/tests/live_ds_e2e.rs`.
+    Displays model/budget caps (`deepseek-flash`, max 8 real outbound requests, max_tokens <= 512,
+    hard 90s deadline), requires explicit interactive `YES`, issues a short-lived single-use JSON
+    consent receipt consumed by `live_ds_gate::require_live_ds_consent()`, and routes outbound
+    calls through the RAM-only enforcing proxy so `DEEPSEEK_API_KEY` is never written to disk.
 #>
 [CmdletBinding()]
 param(
@@ -30,8 +31,8 @@ if ([string]::IsNullOrWhiteSpace($env:DEEPSEEK_API_KEY)) {
 }
 
 Write-Information -InformationAction Continue -MessageData '=== L3 真实模型 E2E 授权确认 ==='
-Write-Information -InformationAction Continue -MessageData '提供商 / 模型：deepseek / deepseek-flash'
-Write-Information -InformationAction Continue -MessageData '硬性预算上限：单轮最多 8 次请求，总超时 90 秒（将产生真实模型 API 费用）'
+Write-Information -InformationAction Continue -MessageData '提供商 / 模型：deepseek / deepseek-flash（RAM 代理注入密钥，不写盘）'
+Write-Information -InformationAction Continue -MessageData '硬性预算上限：出站最多 8 次请求，max_tokens <= 512，总超时 90 秒（将产生真实 API 费用）'
 $answer = Read-Host -Prompt '确认本次调用真实 DeepSeek API？请输入大写 YES 继续'
 if ($answer -cne 'YES') {
     Write-Information -InformationAction Continue -MessageData '未收到明确 YES 授权，已取消执行。'
@@ -41,6 +42,7 @@ if ($answer -cne 'YES') {
 $hasNextest = (-not $NoNextest) -and ($null -ne (Get-Command 'cargo-nextest' -ErrorAction SilentlyContinue))
 $prevConsent = $env:CST_E2E_LIVE_DS_CONSENT
 $prevToken = $env:CST_E2E_LIVE_DS_SESSION_TOKEN
+$prevReceiptFile = $env:CST_E2E_LIVE_DS_CONSENT_FILE
 $prevNoProxy = $env:NO_PROXY
 $prevPiOffline = $env:PI_OFFLINE
 
@@ -51,8 +53,20 @@ if ([string]::IsNullOrWhiteSpace($prevNoProxy)) {
     $env:NO_PROXY = "$prevNoProxy,$loopbackBypass"
 }
 Remove-Item Env:PI_OFFLINE -ErrorAction SilentlyContinue
+
+$sessionToken = "live-ds-$([guid]::NewGuid().ToString('N'))"
+$nowUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+$receiptPath = Join-Path ([IO.Path]::GetTempPath()) "cst-e2e-live-ds-consent-$sessionToken.json"
+$receiptPayload = [pscustomobject]@{
+    token         = $sessionToken
+    issuedAtUnix  = $nowUnix
+    expiresAtUnix = $nowUnix + 120
+} | ConvertTo-Json -Compress
+[IO.File]::WriteAllText($receiptPath, $receiptPayload, [Text.UTF8Encoding]::new($false))
+
 $env:CST_E2E_LIVE_DS_CONSENT = 'YES'
-$env:CST_E2E_LIVE_DS_SESSION_TOKEN = "live-ds-$([guid]::NewGuid().ToString('N'))"
+$env:CST_E2E_LIVE_DS_SESSION_TOKEN = $sessionToken
+$env:CST_E2E_LIVE_DS_CONSENT_FILE = $receiptPath
 
 Push-Location $repoRoot
 try {
@@ -93,6 +107,7 @@ try {
     exit $LASTEXITCODE
 } finally {
     Pop-Location
+    Remove-Item -LiteralPath $receiptPath -Force -ErrorAction SilentlyContinue
     if ($null -eq $prevConsent) {
         Remove-Item Env:CST_E2E_LIVE_DS_CONSENT -ErrorAction SilentlyContinue
     } else {
@@ -102,6 +117,11 @@ try {
         Remove-Item Env:CST_E2E_LIVE_DS_SESSION_TOKEN -ErrorAction SilentlyContinue
     } else {
         $env:CST_E2E_LIVE_DS_SESSION_TOKEN = $prevToken
+    }
+    if ($null -eq $prevReceiptFile) {
+        Remove-Item Env:CST_E2E_LIVE_DS_CONSENT_FILE -ErrorAction SilentlyContinue
+    } else {
+        $env:CST_E2E_LIVE_DS_CONSENT_FILE = $prevReceiptFile
     }
     $env:NO_PROXY = $prevNoProxy
     if ($null -eq $prevPiOffline) {

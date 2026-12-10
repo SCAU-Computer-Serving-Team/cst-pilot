@@ -13,10 +13,13 @@ live-ds = { max-threads = 1 }
 [profile.default]
 retries = 0
 fail-fast = false
-slow-timeout = { period = "30s", terminate-after = 2 }
-leak-timeout = "5s"
 status-level = "pass"
 final-status-level = "flaky"
+
+[[profile.default.overrides]]
+filter = 'package(cst-e2e)'
+slow-timeout = { period = "30s", terminate-after = 2 }
+leak-timeout = "5s"
 
 [[profile.default.overrides]]
 filter = 'package(cst-e2e) & binary(desktop_tui_e2e)'

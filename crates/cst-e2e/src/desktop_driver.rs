@@ -396,6 +396,7 @@ impl SurfaceDriver for DesktopHarness {
 impl Drop for DesktopHarness {
     fn drop(&mut self) {
         // Non-blocking teardown only (`arch-boundaries` forbids `block_on` in `Drop`).
+        self.backend.request_stop();
         if let Some(rt) = self.rt.take() {
             rt.shutdown_background();
         }

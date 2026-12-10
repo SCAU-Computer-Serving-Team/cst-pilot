@@ -37,23 +37,24 @@ pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope all
 pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope desktop
 pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope web -Filter web_handoff
 
-# L2 真实二进制进程与 Windows UIA E2E（未构建二进制时追加 -BuildBinaries）
+# L2 真实二进制进程与 Windows UIA E2E（未构建二进制时追加 -BuildBinaries；交互桌面用例需 winapp）
 pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope process
+pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope process -Filter real_server_binary
 
-# L3 实网 DeepSeek 契约验收（交互式输入 YES 后才会调用 api.deepseek.com）
+# L3 实网 DeepSeek 契约验收（交互式输入 YES 签发一次性凭据后才会调用 api.deepseek.com）
 pwsh -NoProfile -File scripts/dev/run-e2e-live-ds.ps1
 ```
 
-端到端测试（`crates/cst-e2e`）按四层组织，默认屏蔽宿主凭据环境变量，失败时将脱敏摘要与浏览器截图写入 `E:/tmp/<YYYY-MM-DD>/e2e-failures/<case>/summary.json`。
+端到端测试（`crates/cst-e2e`）分四层执行，L1 与 L2 自动剥离宿主凭据与数据目录覆写。失败时将脱敏摘要写入 `E:/tmp/<YYYY-MM-DD>/e2e-failures/<case>/summary.json`（可用 `CST_E2E_FAILURE_DIR` 指定目录），Web 用例另附 `screenshot.png`。
 
 | 层级 | 覆盖范围 | 触发方式 | 说明 |
 |---|---|---|---|
-| `L0` | 依赖边界、设计令牌与三端界面树登记表 1:1 校验 | 每次 PR 自动运行 | 秒级阻断新增路由、弹窗或标签页漏测 |
+| `L0` | 依赖边界、设计令牌，以及 Web 路由、桌面路由/设置分类、TUI 弹窗枚举登记 1:1 对齐 | 每次 PR 自动运行 | 结合桌面编译期穷尽匹配与 Web 16 路由实测，及时暴露未登记的新界面入口 |
 | `L1` | 无头 GPUI 桌面端、内置 TUI、`chromiumoxide` 真实浏览器及跨端同步 | 桌面/TUI 随 PR，全量见 `run-e2e.ps1` | 直连进程内真实 `RunningServer` 与本机可控 SSE 模拟模型 |
-| `L2` | 真实 `cst-pilot.exe` / `cst-server.exe` 冷启动、`--health-check`、单实例唤醒、`winapp` UIA 与 5 秒零残留退出 | 手动 `run-e2e.ps1 -Scope process` 或 `full=true` CI | 与 [desktop-ux-e2e.ps1](../scripts/dev/desktop-ux-e2e.ps1) 分工：前者验功能与进程契约，后者专测 D3D11/WARP 帧耗时与硬件档位 |
-| `L3` | 真实 `deepseek-flash` 流式对话、只读工具与 `runbook` 确认安全门控 | 仅手动运行 [run-e2e-live-ds.ps1](../scripts/dev/run-e2e-live-ds.ps1) | 须交互输入 `YES`、携带当次令牌，并受 8 次请求与 90 秒熔断约束 |
+| `L2` | 真实 `cst-pilot.exe` / `cst-server.exe` 的 `--health-check`、服务端发现与 5 秒退出，以及交互桌面单实例、`winapp` UIA 与关闭退出 | 本地 `run-e2e.ps1 -Scope process`；`full=true` CI 仅跑服务端与双健康检查子集 | 与 [desktop-ux-e2e.ps1](../scripts/dev/desktop-ux-e2e.ps1) 分工：前者验功能与进程契约，后者专测 D3D11/WARP 帧耗时与硬件档位 |
+| `L3` | 真实 `deepseek-flash` 流式对话、只读工具与 `runbook` 确认安全门控 | 仅手动运行 [run-e2e-live-ds.ps1](../scripts/dev/run-e2e-live-ds.ps1) | 须交互输入 `YES` 消费一次性 120 秒凭据；内存代理注入密钥不写盘，硬限制 8 次出站请求、`max_tokens <= 512` 与 90 秒总时限 |
 
-如需运行完整线上验收流水线（含前端构建、共享字体校验、服务端回归、Web 浏览器与 L2 进程测试），通过 `gh workflow run ci.yml -f full=true` 触发。
+如需运行完整线上验收流水线（含前端构建、共享字体校验、服务端回归、Web 浏览器与 L2 服务端进程测试），通过 `gh workflow run ci.yml -f full=true` 触发。
 
 ---
 

@@ -188,6 +188,24 @@ impl KitFixture {
         let short_id = &Uuid::new_v4().simple().to_string()[..8];
         let dir_name = format!("kit-{}-{short_id}", sanitize_case_slug(case_name));
         let raw_root = e2e_work_root().join("kits").join(dir_name);
+        let keep_on_drop = std::env::var("CST_E2E_KEEP_TMP").is_ok_and(|v| v == "1");
+
+        // Guard ensures partial kit directories are cleaned up if any asset copy fails.
+        struct PartialDirGuard {
+            path: PathBuf,
+            armed: bool,
+        }
+        impl Drop for PartialDirGuard {
+            fn drop(&mut self) {
+                if self.armed {
+                    let _ = fs::remove_dir_all(&self.path);
+                }
+            }
+        }
+        let mut guard = PartialDirGuard {
+            path: raw_root.clone(),
+            armed: !keep_on_drop,
+        };
 
         for sub in [
             "app/fonts",
@@ -215,7 +233,7 @@ impl KitFixture {
             .canonicalize()
             .map_err(|e| format!("无法规范化测试工具包路径 {}: {e}", raw_root.display()))?;
         let root = cst_os::strip_windows_verbatim_prefix(&canonical);
-        let keep_on_drop = std::env::var("CST_E2E_KEEP_TMP").is_ok_and(|v| v == "1");
+        guard.armed = false;
 
         Ok(Self { root, keep_on_drop })
     }
@@ -301,14 +319,25 @@ impl KitFixture {
         Ok(())
     }
 
-    /// Configures real official DeepSeek (`https://api.deepseek.com`) for explicit-consent L3 runs.
-    pub fn configure_live_deepseek(&self, api_key: &str) -> Result<(), String> {
+    /// Points `deepseek` at the local RAM-only [`crate::live_ds_gate::LiveDsEnforcingProxy`]
+    /// using a non-secret placeholder key so the real `DEEPSEEK_API_KEY` is never written to disk.
+    pub fn configure_live_proxy_deepseek(&self, proxy_base_url: &str) -> Result<(), String> {
         self.write_config_json(
             "auth.json",
             &json!({
                 "deepseek": {
                     "type": "api_key",
-                    "key": api_key
+                    "key": "cst-e2e-live-proxy-ram-only"
+                }
+            }),
+        )?;
+        self.write_config_json(
+            "models.json",
+            &json!({
+                "providers": {
+                    "deepseek": {
+                        "baseUrl": proxy_base_url.trim_end_matches('/')
+                    }
                 }
             }),
         )?;

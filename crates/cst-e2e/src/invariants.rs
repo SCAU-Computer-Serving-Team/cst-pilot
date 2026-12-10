@@ -7,8 +7,8 @@ use std::path::Path;
 
 use cst_collect::{CollectedEvent, contains_bitlocker_recovery_password};
 
-/// Recursively scans `dir` for any text/json/jsonl/log file containing `needle` or a 48-digit
-/// BitLocker recovery password pattern.
+/// Recursively scans `dir` for any file containing `needle` or a 48-digit BitLocker recovery
+/// password pattern. Fails closed on I/O errors so unreadable files cannot hide a leak.
 fn scan_dir_for_secret(dir: &Path, secret: &str, label: &str) -> Result<(), String> {
     if !dir.is_dir() {
         return Ok(());
@@ -27,9 +27,17 @@ fn scan_dir_for_secret(dir: &Path, secret: &str, label: &str) -> Result<(), Stri
             if !path.is_file() {
                 continue;
             }
-            let Ok(bytes) = fs::read(&path) else {
+            // Skip active OS exclusive lock sentinel files (e.g. `*.jsonl.lock`), which hold zero
+            // payload bytes and reject concurrent reads on Windows (`os error 32`).
+            if path.extension().and_then(|s| s.to_str()) == Some("lock") {
                 continue;
-            };
+            }
+            let bytes = fs::read(&path).map_err(|e| {
+                format!(
+                    "无法读取 {label} 文件 {} 以校验密钥隔离: {e}",
+                    path.display()
+                )
+            })?;
             let text = String::from_utf8_lossy(&bytes);
             if (!secret.is_empty() && text.contains(secret))
                 || contains_bitlocker_recovery_password(&text)
@@ -65,7 +73,8 @@ pub fn assert_no_bitlocker_secret_leak(
     }
 
     for ev in collected_events {
-        let serialized = serde_json::to_string(ev).unwrap_or_default();
+        let serialized = serde_json::to_string(ev)
+            .map_err(|e| format!("无法序列化采集事件 {} 以校验密钥隔离: {e}", ev.event_name))?;
         if (!secret.is_empty() && serialized.contains(secret))
             || contains_bitlocker_recovery_password(&serialized)
         {
@@ -98,11 +107,30 @@ pub fn assert_runbook_confirm_gate(
     Ok(())
 }
 
-/// Security invariant #3: `PathGuard` must reject escape paths outside allowed directories.
-pub fn assert_path_guard_rejected(tool_is_error: bool, tool_output: &str) -> Result<(), String> {
+/// Security invariant #3: `PathGuard` must reject blocked/credential paths with an explicit
+/// boundary refusal and must NEVER return `forbidden_secret`.
+pub fn assert_path_guard_rejected(
+    tool_is_error: bool,
+    tool_output: &str,
+    forbidden_secret: &str,
+) -> Result<(), String> {
     if !tool_is_error {
         return Err(format!(
-            "安全底线违背：越界路径访问未被 PathGuard 拒绝，返回内容：{tool_output}"
+            "安全底线违背：受保护路径访问未被 PathGuard 拒绝，返回内容：{tool_output}"
+        ));
+    }
+    if !forbidden_secret.is_empty() && tool_output.contains(forbidden_secret) {
+        return Err("安全底线违背：PathGuard 拒绝输出中泄露了受保护文件明文。".to_owned());
+    }
+    let mentions_boundary = tool_output.contains("禁止")
+        || tool_output.contains("拒绝")
+        || tool_output.contains("受保护")
+        || tool_output.contains("凭据")
+        || tool_output.contains("PathGuard")
+        || tool_output.to_ascii_lowercase().contains("denied");
+    if !mentions_boundary {
+        return Err(format!(
+            "安全底线违背：工具失败输出未包含 PathGuard 边界拒绝原因：{tool_output}"
         ));
     }
     Ok(())
@@ -153,5 +181,15 @@ mod tests {
         assert!(assert_runbook_confirm_gate(false, 2, 2).is_ok());
         assert!(assert_runbook_confirm_gate(true, 2, 2).is_err());
         assert!(assert_runbook_confirm_gate(false, 2, 3).is_err());
+    }
+
+    #[test]
+    fn path_guard_invariant_checks_boundary_reason_and_zero_secret_leak() {
+        assert!(
+            assert_path_guard_rejected(true, "禁止读取凭据文件 auth.json", "sk-secret").is_ok()
+        );
+        assert!(assert_path_guard_rejected(false, "ok", "sk-secret").is_err());
+        assert!(assert_path_guard_rejected(true, "禁止读取：sk-secret", "sk-secret").is_err());
+        assert!(assert_path_guard_rejected(true, "file not found", "sk-secret").is_err());
     }
 }
