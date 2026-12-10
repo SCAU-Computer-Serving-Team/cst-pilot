@@ -15,18 +15,44 @@ use cst_collect::{
 };
 use cst_kit::auth::oa::{OaClient, SystemClock};
 use cst_kit::auth::{AuthRuntime, Channel};
+use cst_kit::bitlocker::core::Executor;
 use cst_kit::telemetry::TelemetryOptions;
 use cst_kit::tools::ssrf::{HttpRequest, HttpResponse, HttpTransport};
 use cst_kit::update::service::UpdateOptions;
 use cst_kit::{Kit, KitHost};
 use cst_os::ProcessIdentity;
+use cst_server::exports::ExportRenderer;
 use cst_server::mode::ModeControllerConfig;
 use cst_server::{RunningServer, ServerConfig};
 use pi_ai::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
 use crate::fixture::{KitFixture, repo_web_static_dir};
+use crate::live_ds_gate::ENV_CONSENT;
 use crate::mock_llm::MockLlmServer;
+
+fn ensure_host_credentials_isolated() -> Result<(), String> {
+    if std::env::var(ENV_CONSENT).ok().as_deref() == Some("YES") {
+        return Ok(());
+    }
+    let leaked: Vec<String> = std::env::vars()
+        .filter_map(|(k, v)| {
+            let is_cred = k.ends_with("_API_KEY")
+                || k.ends_with("_AUTH_TOKEN")
+                || k.ends_with("_OAUTH_TOKEN")
+                || k.ends_with("_API_TOKEN")
+                || k.ends_with("_BEARER_TOKEN");
+            (is_cred && !v.trim().is_empty()).then_some(k)
+        })
+        .collect();
+    if !leaked.is_empty() {
+        return Err(format!(
+            "检测到宿主凭据环境变量未隔离 ({})，已阻断非实网 E2E 启动。请通过 scripts/dev/run-e2e.ps1 运行，避免误触真实模型计费。",
+            leaked.join(", ")
+        ));
+    }
+    Ok(())
+}
 
 /// Deterministic offline OA transport so in-process servers never make external OA network calls.
 struct OfflineOaTransport;
@@ -80,11 +106,17 @@ impl EventSubscriber for CollectedEventRing {
     }
 }
 
+pub type RunbookOpener =
+    Arc<dyn Fn(PathBuf) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
+
 pub struct ServerHarnessOptions {
     pub configure_mock_llm: bool,
     pub mount_web_static: bool,
     pub mode_config: ModeControllerConfig,
     pub custom_static_dir: Option<PathBuf>,
+    pub bitlocker_executor: Option<Executor>,
+    pub open_runbook: Option<RunbookOpener>,
+    pub export_renderer: Option<Arc<dyn ExportRenderer>>,
 }
 
 impl Default for ServerHarnessOptions {
@@ -99,6 +131,9 @@ impl Default for ServerHarnessOptions {
                 ticket_ttl: Duration::from_secs(60),
             },
             custom_static_dir: None,
+            bitlocker_executor: None,
+            open_runbook: None,
+            export_renderer: None,
         }
     }
 }
@@ -123,7 +158,16 @@ impl E2eServerHarness {
         case_name: &str,
         options: ServerHarnessOptions,
     ) -> Result<Self, String> {
+        ensure_host_credentials_isolated()?;
         let fixture = KitFixture::new(case_name)?;
+        fixture.write_config_json("telemetry.json", &serde_json::json!({ "enabled": false }))?;
+        // HTTP failures should reach the UI without the production retry backoff.
+        fixture.write_config_json(
+            "settings.json",
+            &serde_json::json!({
+                "retry": { "enabled": false, "provider": { "maxRetries": 0 } }
+            }),
+        )?;
         let mock_llm = if options.configure_mock_llm {
             let mock = MockLlmServer::start().await?;
             fixture.configure_mock_deepseek(&mock.base_url())?;
@@ -152,8 +196,15 @@ impl E2eServerHarness {
         )
         .await?;
 
+        let host = match options.bitlocker_executor {
+            Some(executor) => host.with_bitlocker_executor(executor),
+            None => host,
+        };
         let mut cfg = ServerConfig::new(fixture.root());
+        cfg.open_runbook = options.open_runbook;
+        cfg.export_renderer = options.export_renderer;
         cfg.port = Some(0);
+        cfg.cwd = Some(fixture.root().to_owned());
         cfg.acquire_instance_lock = false;
         cfg.mode_config = options.mode_config;
         cfg.static_dir = options

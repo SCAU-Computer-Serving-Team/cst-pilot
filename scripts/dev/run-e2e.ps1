@@ -42,6 +42,17 @@ if ([string]::IsNullOrWhiteSpace($prevNoProxy)) {
     $env:NO_PROXY = "$prevNoProxy,$loopbackBypass"
 }
 $env:PI_OFFLINE = '1'
+# Regular E2E lanes use fixture credentials only.
+$isolatedEnv = @{}
+Get-ChildItem Env: | Where-Object {
+    $_.Name -match '(_API_KEY|_AUTH_TOKEN|_OAUTH_TOKEN|_API_TOKEN|_BEARER_TOKEN)$' -or
+    $_.Name -in 'CST_PILOT_DATA_DIR', 'GOOGLE_APPLICATION_CREDENTIALS'
+} | ForEach-Object {
+    $isolatedEnv[$_.Name] = $_.Value
+    Remove-Item -LiteralPath "Env:$($_.Name)"
+}
+# An explicit missing ADC path prevents discovery in APPDATA and the home directory.
+$env:GOOGLE_APPLICATION_CREDENTIALS = Join-Path ([IO.Path]::GetTempPath()) "cst-e2e-no-adc-$([guid]::NewGuid()).json"
 
 $lanes = switch ($Scope) {
     'base' {
@@ -140,6 +151,10 @@ try {
     Pop-Location
     $env:NO_PROXY = $prevNoProxy
     $env:PI_OFFLINE = $prevPiOffline
+    Remove-Item Env:GOOGLE_APPLICATION_CREDENTIALS -ErrorAction SilentlyContinue
+    foreach ($name in $isolatedEnv.Keys) {
+        Set-Item -LiteralPath "Env:$name" -Value $isolatedEnv[$name]
+    }
 }
 
 $totalSw.Stop()

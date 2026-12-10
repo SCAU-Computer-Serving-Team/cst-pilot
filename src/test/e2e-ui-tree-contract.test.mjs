@@ -97,3 +97,15 @@ test("L0 界面树门禁：桌面 ShellRoute / SettingsCategory 与 TUI TuiPopup
   const registeredPopups = extractRustConstStrings(uiTreeRs, "TUI_POPUPS");
   assert.deepEqual(registeredPopups, tuiPopups, "TUI TuiPopup 与 TUI_POPUPS 不一致");
 });
+
+test("桌面集成测试的 HTTP/SSE 场景统一由 cst-e2e 驱动", () => {
+  const testDir = path.join(root, "crates/cst-desktop/tests");
+  for (const file of fs.readdirSync(testDir, { recursive: true })) {
+    if (!file.endsWith(".rs")) continue;
+    assert.doesNotMatch(
+      fs.readFileSync(path.join(testDir, file), "utf8"),
+      /\bTcpListener\s*::\s*bind\s*\(/,
+      `${file} 应使用 cst-e2e 的真实 RunningServer 测试 HTTP/SSE 场景`,
+    );
+  }
+});

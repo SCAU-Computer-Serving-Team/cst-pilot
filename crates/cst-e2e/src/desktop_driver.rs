@@ -3,14 +3,19 @@
 //! Uses `reduce_motion = true` for deterministic instant transitions, drives real HTTP/SSE through
 //! `CstClient` and `RunningServer`, and writes a structured `FailureBundle` on assertion failures.
 
-use std::time::Duration;
+use std::panic::{AssertUnwindSafe, resume_unwind};
+use std::time::{Duration, Instant};
 
 use cst_client::{ClientHandle, WorkspaceView};
 use cst_desktop::open_desktop_shell_window_with_handle;
 use cst_desktop::shell::{AppShell, register_shell_keys};
-use gpui::{AnyWindowHandle, AppContext as _, Entity, SharedString, Size, px};
+use futures_util::FutureExt;
+use gpui::{
+    AnyWindowHandle, App, AppContext as _, Entity, EntityInputHandler, SharedString, Size, Window,
+    px,
+};
 use gpui_kit::TestAppContext;
-use gpui_kit::test::{TestAppContextExt, TestWindowExt};
+use gpui_kit::test::TestWindowExt;
 
 use crate::driver::{SurfaceCapabilities, SurfaceDriver, SurfaceKind, UiSnapshot};
 use crate::failure_bundle::{FailureBundle, FailureBundleInput};
@@ -91,6 +96,83 @@ impl DesktopHarness {
         self.backend.mock_llm().enqueue(turn);
     }
 
+    /// Report a failed journey with the original assertion and live window state.
+    pub async fn run(
+        &mut self,
+        cx: &mut TestAppContext,
+        journey: impl AsyncFnOnce(&mut Self, &mut TestAppContext),
+    ) {
+        if let Err(panic) = AssertUnwindSafe(journey(self, cx)).catch_unwind().await {
+            let message = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("journey panicked");
+            let mut snapshot = self.snapshot();
+            let _ = cx.update_window(self.window, |_, window, cx| {
+                snapshot.route = format!("{:?}", self.shell.read(cx).route());
+                use gpui_kit::base::test_support::{snapshots, texts};
+                for node in snapshots(window).into_iter().filter(|node| node.visible()) {
+                    let path = format!("{:?}", node.path());
+                    if node.role() == Some(gpui::Role::Dialog) {
+                        snapshot.active_modals.push(path.clone());
+                    }
+                    snapshot.visible_nodes.push(path);
+                }
+                snapshot.visible_texts.extend(
+                    texts(window)
+                        .into_iter()
+                        .filter(|text| text.visible())
+                        .map(|text| text.text().to_owned()),
+                );
+                if self.surface() == SurfaceKind::Tui {
+                    snapshot.visible_texts.extend(
+                        self.shell
+                            .read(cx)
+                            .tui_view()
+                            .read(cx)
+                            .rendered_plain_lines()
+                            .into_iter()
+                            .filter(|line| !line.trim().is_empty()),
+                    );
+                }
+            });
+            let step = self
+                .step_trail
+                .last()
+                .map(String::as_str)
+                .unwrap_or("launch");
+            match self.write_failure_bundle(step, message, snapshot) {
+                Ok(path) => eprintln!("Failure bundle: {}", path.display()),
+                Err(error) => eprintln!("Failure bundle: {error}"),
+            }
+            resume_unwind(panic);
+        }
+    }
+
+    pub fn frame<T>(
+        &self,
+        cx: &mut TestAppContext,
+        inspect: impl FnOnce(&mut Window, &mut App) -> T,
+    ) -> T {
+        cx.update_window(self.window, |_, win, cx| {
+            win.render_frame(cx);
+            inspect(win, cx)
+        })
+        .expect("desktop window is open")
+    }
+
+    pub fn resize(&self, cx: &mut TestAppContext, width: f32, height: f32) {
+        cx.simulate_window_resize(self.window, Size::new(px(width), px(height)));
+        self.render_frame(cx);
+    }
+
+    pub fn active_session_id(&self) -> String {
+        self.client
+            .with_workspace(|ws| ws.active_session_id().map(str::to_owned))
+            .expect("active session")
+    }
+
     pub fn record_step(&mut self, step: impl Into<String>) {
         self.step_trail.push(step.into());
     }
@@ -102,19 +184,41 @@ impl DesktopHarness {
         .expect("render_frame");
     }
 
+    /// Wait on a rendered predicate using a real deadline: the GPUI test clock
+    /// does not advance on its own while parked for HTTP/SSE.
+    pub async fn wait_for(
+        &self,
+        cx: &mut TestAppContext,
+        timeout: Duration,
+        mut ready: impl FnMut(&mut Window, &mut App) -> bool,
+    ) {
+        let interval = Duration::from_millis(10);
+        let deadline = Instant::now() + timeout;
+        let mut ticks = {
+            let _runtime = self.rt().enter();
+            tokio::time::interval_at(tokio::time::Instant::now() + interval, interval)
+        };
+        while !self.frame(cx, &mut ready) {
+            assert!(
+                Instant::now() < deadline,
+                "UI condition timed out after {timeout:?}"
+            );
+            ticks.tick().await;
+            cx.executor().advance_clock(interval);
+        }
+    }
+
     pub async fn wait_connected(&mut self, cx: &mut TestAppContext, timeout: Duration) {
         self.record_step("wait_connected");
         let client = self.client.clone();
-        cx.wait_for(self.window, timeout, move |_, _| {
-            client.snapshot().connected
-        })
-        .await;
+        self.wait_for(cx, timeout, move |_, _| client.snapshot().connected)
+            .await;
     }
 
     pub async fn wait_for_element(&mut self, cx: &mut TestAppContext, id: &str, timeout: Duration) {
         self.record_step(format!("wait_for_element:{id}"));
         let id_owned = SharedString::from(id.to_owned());
-        cx.wait_for(self.window, timeout, move |win, _| {
+        self.wait_for(cx, timeout, move |win, _| {
             win.try_find(id_owned.clone())
                 .is_some_and(|el| el.visible())
         })
@@ -143,11 +247,15 @@ impl DesktopHarness {
         .expect("press keystroke");
     }
 
-    /// Types text into the currently active Home or Session composer and submits via Enter.
     pub fn send_prompt(&mut self, cx: &mut TestAppContext, prompt: &str) {
-        self.record_step(format!("send_prompt:len={}", prompt.chars().count()));
+        self.set_draft(cx, prompt);
+        self.press(cx, "enter");
+    }
+
+    /// Replaces the active desktop draft via the real composer.
+    pub fn set_draft(&mut self, cx: &mut TestAppContext, text: &str) {
+        self.record_step(format!("set_draft:len={}", text.chars().count()));
         let shell = self.shell.clone();
-        let text = prompt.to_owned();
         cx.update_window(self.window, |_, win, cx| {
             win.render_frame(cx);
             let wb = shell.read(cx).workbench().read(cx);
@@ -159,13 +267,12 @@ impl DesktopHarness {
             let textarea = composer.read(cx).textarea_state().clone();
             textarea.update(cx, |st, cx| {
                 st.focus(win, cx);
-                st.set_value(&text, win, cx);
+                st.set_selected_range(0..st.value().len(), cx);
+                EntityInputHandler::replace_text_in_range(st, None, text, win, cx);
             });
             win.render_frame(cx);
-            win.press("enter", cx);
-            win.render_frame(cx);
         })
-        .expect("send_prompt");
+        .expect("set desktop draft");
     }
 
     /// Switches the in-window workspace between GUI and built-in Ratatui TUI.
@@ -190,7 +297,7 @@ impl DesktopHarness {
         self.record_step(format!("wait_for_assistant_text:{expected_substring}"));
         let client = self.client.clone();
         let needle = expected_substring.to_owned();
-        cx.wait_for(self.window, timeout, move |_, _| {
+        self.wait_for(cx, timeout, move |_, _| {
             let snap = client.snapshot();
             let Some(sid) = client.with_workspace(|ws| ws.active_session_id().map(str::to_owned))
             else {
@@ -215,10 +322,11 @@ impl DesktopHarness {
     }
 
     /// Writes a machine-readable `FailureBundle` on disk for fast diagnosis.
-    pub fn write_failure_bundle(
+    fn write_failure_bundle(
         &self,
         failed_step: &str,
         assertion_message: &str,
+        ui_snapshot: UiSnapshot,
     ) -> Result<std::path::PathBuf, String> {
         let events = self.backend.recent_events(20);
         let sse = self
@@ -233,7 +341,7 @@ impl DesktopHarness {
             failed_step,
             assertion_message,
             step_trail: self.step_trail.clone(),
-            ui_snapshot: self.snapshot(),
+            ui_snapshot,
             collected_events: &events,
             sse_frames: &sse,
             screenshot_path: None,

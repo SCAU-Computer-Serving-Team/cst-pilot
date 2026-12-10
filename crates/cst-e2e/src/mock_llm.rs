@@ -161,6 +161,7 @@ struct MockLlmState {
     turns: VecDeque<MockTurn>,
     requests: Vec<RecordedLlmRequest>,
     emitted_sse_frames: VecDeque<String>,
+    model_list_requests: usize,
     repeat_last: bool,
     last_turn: Option<MockTurn>,
 }
@@ -264,6 +265,13 @@ impl MockLlmServer {
         self.state.lock().expect("mock_llm state").requests.clone()
     }
 
+    pub fn model_list_request_count(&self) -> usize {
+        self.state
+            .lock()
+            .expect("mock_llm state")
+            .model_list_requests
+    }
+
     pub fn request_count(&self) -> usize {
         self.state.lock().expect("mock_llm state").requests.len()
     }
@@ -313,6 +321,7 @@ async fn handle_request(
     let path = req.uri().path().to_owned();
 
     if method == Method::GET && (path == "/models" || path == "/v1/models") {
+        state.lock().expect("mock_llm state").model_list_requests += 1;
         return Ok(json_body(
             StatusCode::OK,
             &json!({
@@ -573,7 +582,7 @@ fn spawn_sse_response(
         }
 
         if let Some(entered) = &spec.entered_hold {
-            entered.notify_waiters();
+            entered.notify_one();
         }
         if let Some(gate) = &spec.hold_before_finish {
             tokio::select! {
