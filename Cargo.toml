@@ -21,6 +21,7 @@ members = [
     "crates/cst-client",
     "crates/cst-tui",
     "crates/cst-desktop",
+    "crates/cst-e2e",
     "crates/xtask",
 ]
 default-members = [

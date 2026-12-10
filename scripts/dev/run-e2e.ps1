@@ -1,0 +1,156 @@
+#Requires -Version 7.0
+<#
+.SYNOPSIS
+    Single AE-friendly entrypoint for CST Pilot E2E suites (`crates/cst-e2e`).
+.DESCRIPTION
+    Runs isolated E2E lanes via `scripts/dev/cargo-safe.ps1`, prefers `cargo nextest` when
+    installed, configures loopback `NO_PROXY`, and prints a machine-readable JSON summary.
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('base', 'desktop', 'tui', 'web', 'process', 'all')]
+    [string]$Scope = 'all',
+
+    [string]$Filter = '',
+
+    [ValidateSet('default', 'ci')]
+    [string]$NextestProfile = 'default',
+
+    [switch]$NoNextest,
+
+    [switch]$Unlocked
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
+$cargoSafe = Join-Path $PSScriptRoot 'cargo-safe.ps1'
+if (-not (Test-Path $cargoSafe)) {
+    throw "Missing required cargo wrapper: $cargoSafe"
+}
+
+$hasNextest = (-not $NoNextest) -and ($null -ne (Get-Command 'cargo-nextest' -ErrorAction SilentlyContinue))
+$runnerName = if ($hasNextest) { 'cargo-nextest' } else { 'cargo-test' }
+
+$prevNoProxy = $env:NO_PROXY
+$prevPiOffline = $env:PI_OFFLINE
+$loopbackBypass = '127.0.0.1,localhost,::1'
+if ([string]::IsNullOrWhiteSpace($prevNoProxy)) {
+    $env:NO_PROXY = $loopbackBypass
+} elseif ($prevNoProxy -notmatch '127\.0\.0\.1') {
+    $env:NO_PROXY = "$prevNoProxy,$loopbackBypass"
+}
+$env:PI_OFFLINE = '1'
+
+$lanes = switch ($Scope) {
+    'base' {
+        @(
+            @{ name = 'base'; features = ''; targetFlag = '--lib'; targetName = '' }
+        )
+    }
+    'desktop' {
+        @(
+            @{ name = 'desktop'; features = 'desktop'; targetFlag = '--test'; targetName = 'desktop_tui_e2e' }
+        )
+    }
+    'tui' {
+        @(
+            @{ name = 'tui'; features = 'desktop'; targetFlag = '--test'; targetName = 'desktop_tui_e2e' }
+        )
+    }
+    'web' {
+        @(
+            @{ name = 'web'; features = 'web'; targetFlag = '--test'; targetName = 'web_e2e' }
+        )
+    }
+    'process' {
+        @(
+            @{ name = 'process'; features = 'process'; targetFlag = '--test'; targetName = 'process_e2e' }
+        )
+    }
+    'all' {
+        @(
+            @{ name = 'base'; features = ''; targetFlag = '--lib'; targetName = '' },
+            @{ name = 'desktop'; features = 'desktop'; targetFlag = '--test'; targetName = 'desktop_tui_e2e' },
+            @{ name = 'web'; features = 'web'; targetFlag = '--test'; targetName = 'web_e2e' },
+            @{ name = 'process'; features = 'process'; targetFlag = '--test'; targetName = 'process_e2e' }
+        )
+    }
+}
+
+$results = [Collections.Generic.List[object]]::new()
+$overallExit = 0
+$totalSw = [Diagnostics.Stopwatch]::StartNew()
+
+Push-Location $repoRoot
+try {
+    foreach ($lane in $lanes) {
+        $laneSw = [Diagnostics.Stopwatch]::StartNew()
+        $cargoArgs = [Collections.Generic.List[string]]::new()
+
+        if ($hasNextest) {
+            $cargoArgs.Add('nextest')
+            $cargoArgs.Add('run')
+            $cargoArgs.Add('--profile')
+            $cargoArgs.Add($NextestProfile)
+        } else {
+            $cargoArgs.Add('test')
+        }
+
+        $cargoArgs.Add('-p')
+        $cargoArgs.Add('cst-e2e')
+        if (-not $Unlocked) {
+            $cargoArgs.Add('--locked')
+        }
+        if (-not [string]::IsNullOrWhiteSpace($lane.features)) {
+            $cargoArgs.Add('--features')
+            $cargoArgs.Add($lane.features)
+        }
+        $cargoArgs.Add($lane.targetFlag)
+        if (-not [string]::IsNullOrWhiteSpace($lane.targetName)) {
+            $cargoArgs.Add($lane.targetName)
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($Filter)) {
+            if ($hasNextest) {
+                $cargoArgs.Add($Filter)
+            } else {
+                $cargoArgs.Add('--')
+                $cargoArgs.Add($Filter)
+            }
+        }
+
+        & pwsh -NoProfile -File $cargoSafe @cargoArgs
+        $code = $LASTEXITCODE
+        $laneSw.Stop()
+
+        $results.Add([pscustomobject]@{
+            lane       = $lane.name
+            exitCode   = $code
+            durationMs = [int]$laneSw.ElapsedMilliseconds
+        })
+
+        if ($code -ne 0) {
+            $overallExit = $code
+            break
+        }
+    }
+} finally {
+    Pop-Location
+    $env:NO_PROXY = $prevNoProxy
+    $env:PI_OFFLINE = $prevPiOffline
+}
+
+$totalSw.Stop()
+$summary = [pscustomobject]@{
+    type       = 'cst_e2e_summary'
+    scope      = $Scope
+    runner     = $runnerName
+    filter     = $Filter
+    ok         = ($overallExit -eq 0)
+    durationMs = [int]$totalSw.ElapsedMilliseconds
+    lanes      = $results
+}
+Write-Output ($summary | ConvertTo-Json -Compress -Depth 4)
+exit $overallExit

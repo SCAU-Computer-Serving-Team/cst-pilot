@@ -121,14 +121,31 @@ test("分层隔离：cst-os / cst-updater / cst-client / cst-desktop 不越界�
   }
 });
 
-test("根 Cargo.toml：xtask 不在 default-members，dev profile 优化配置与 float_roundtrip 锁定 (ADR-009)", () => {
+test("根 Cargo.toml：xtask 与 cst-e2e 不在 default-members，dev profile 优化配置与 float_roundtrip 锁定 (ADR-009)", () => {
   const cargo = readText("Cargo.toml");
   const defaultMembers = cargo.match(/default-members\s*=\s*\[([\s\S]*?)\]/)?.[1] || "";
   assert.equal(defaultMembers.includes("crates/xtask"), false, "xtask 不应纳入 workspace.default-members");
+  assert.equal(defaultMembers.includes("crates/cst-e2e"), false, "cst-e2e 不应纳入 workspace.default-members");
   assert.match(cargo, /\[profile\.dev\][\s\S]*?opt-level\s*=\s*1[\s\S]*?debug\s*=\s*0/);
   assert.match(cargo, /\[profile\.dev\.package\."\* "\]|\[profile\.dev\.package\."\*"]\r?\nopt-level\s*=\s*2/);
   const kitDeps = normalDepsOf("cst-kit");
   assert.match(kitDeps.get("serde_json") || "", /float_roundtrip/, "cst-kit 必须保持 serde_json float_roundtrip 特性");
+});
+
+test("cst-e2e 隔离边界：零反向依赖且 default 特性为空", () => {
+  const e2eCargo = readText("crates/cst-e2e/Cargo.toml");
+  assert.match(e2eCargo, /^default\s*=\s*\[\s*\]/m, "cst-e2e 的 default 特性必须为空以隔离重型依赖");
+  for (const entry of fs.readdirSync(path.join(root, "crates"), { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === "cst-e2e") continue;
+    const manifestPath = path.join(root, "crates", entry.name, "Cargo.toml");
+    if (!fs.existsSync(manifestPath)) continue;
+    const text = fs.readFileSync(manifestPath, "utf8");
+    assert.equal(
+      /\bcst-e2e\b/.test(text),
+      false,
+      `生产包 crates/${entry.name} 不得依赖 cst-e2e`,
+    );
+  }
 });
 
 test("工作区零 WizTree 依赖且 Drop 实现不调用 block_on", () => {

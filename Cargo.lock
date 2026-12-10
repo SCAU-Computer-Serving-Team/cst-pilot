@@ -1703,6 +1703,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "cst-e2e"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "chromiumoxide",
+ "chrono",
+ "cst-client",
+ "cst-collect",
+ "cst-desktop",
+ "cst-kit",
+ "cst-os",
+ "cst-server",
+ "cst-tui",
+ "futures-util",
+ "gpui-kit",
+ "gpui-pre",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "pi-ai",
+ "pi-runtime",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-util",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "cst-kit"
 version = "0.1.0"
 dependencies = [
