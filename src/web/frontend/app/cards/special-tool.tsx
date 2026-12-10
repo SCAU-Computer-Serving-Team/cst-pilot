@@ -9,7 +9,7 @@ import { BitLockerInput } from "./bitlocker-input";
 import { CodemodeGroupCard } from "./codemode-card";
 import { RunbookCard } from "./runbook-card";
 import { CopyButton, StateIcon, ToolDetails } from "./special-tool-controls";
-import { mapSpecialTool, type SpecialToolCall, type SpecialToolView, specialToolKind } from "./special-tool-data";
+import { mapSpecialTool, type SpecialToolCall, type SpecialToolView } from "./special-tool-data";
 
 function Overview({ view }: { view: Extract<SpecialToolView, { kind: "sys-overview" }> }) {
 	return (
@@ -278,4 +278,3 @@ export const SpecialTool = memo(function SpecialTool({
 		</section>
 	);
 });
-export const isSpecialTool = (call: SpecialToolCall) => specialToolKind(call) !== undefined;

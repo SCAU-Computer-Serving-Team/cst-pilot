@@ -21,7 +21,7 @@ export type ProviderStatus = {
 	apiKeyMasked?: string | null;
 };
 
-export type OauthDeviceCode = {
+type OauthDeviceCode = {
 	userCode: string;
 	verificationUri: string;
 	intervalSeconds: number;

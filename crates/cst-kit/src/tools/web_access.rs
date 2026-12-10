@@ -339,23 +339,6 @@ fn default_max_qps() -> u32 {
     5
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LegacyV1Config {
-    search_provider: Option<String>,
-    workflow: Option<String>,
-    exa_api_key: Option<String>,
-    #[serde(default)]
-    ssrf: Option<LegacySsrfConfig>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LegacySsrfConfig {
-    #[serde(default)]
-    allow_ranges: Vec<String>,
-}
-
 impl WebSearchConfig {
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
         let bytes = match std::fs::read(path) {
@@ -373,40 +356,17 @@ impl WebSearchConfig {
         let Some(obj) = raw.as_object() else {
             return Err("联网检索配置必须是 JSON 对象。".into());
         };
-        let is_v2 = obj.get("version").and_then(Value::as_u64) == Some(2)
+        let is_v2 = obj.is_empty()
+            || obj.get("version").and_then(Value::as_u64) == Some(2)
             || obj.contains_key("providers")
             || obj.contains_key("defaultProvider")
             || obj.contains_key("providerOrder");
+        if !is_v2 {
+            return Err("联网检索配置格式无效，请检查 web-search.json。".into());
+        }
         let has_explicit_order = obj.contains_key("providerOrder");
-        let mut config = if is_v2 {
-            serde_json::from_value::<Self>(raw)
-                .map_err(|_| "联网检索配置格式无效，请检查 web-search.json。")?
-        } else {
-            let legacy: LegacyV1Config = serde_json::from_value(raw)
-                .map_err(|_| "联网检索配置格式无效，请检查 web-search.json。")?;
-            if legacy
-                .workflow
-                .as_deref()
-                .is_some_and(|mode| mode != "none")
-            {
-                return Err("联网检索配置仅支持 none 工作流。".into());
-            }
-            let mut cfg = Self::default();
-            if let Some(provider) = legacy.search_provider.as_deref() {
-                cfg.default_provider = match provider {
-                    "exa" => WebSearchProvider::Exa,
-                    "deepseek" => WebSearchProvider::Deepseek,
-                    _ => return Err("联网检索仅支持 exa 或 deepseek 提供商。".into()),
-                };
-            }
-            if let Some(key) = legacy.exa_api_key {
-                cfg.providers.exa.api_key = key.trim().to_owned();
-            }
-            if let Some(ssrf) = legacy.ssrf {
-                cfg.ssrf.allow_ranges = ssrf.allow_ranges;
-            }
-            cfg
-        };
+        let mut config = serde_json::from_value::<Self>(raw)
+            .map_err(|_| "联网检索配置格式无效，请检查 web-search.json。")?;
         config.version = 2;
         if has_explicit_order {
             config.normalize_provider_order();
@@ -2821,25 +2781,6 @@ mod tests {
             let res = (self.handler)(request);
             Box::pin(async move { res })
         }
-    }
-
-    #[test]
-    fn v1_config_migrates_cleanly_to_v2_with_exa_default() {
-        let cfg = WebSearchConfig::from_json_value(json!({
-            "searchProvider": "exa",
-            "workflow": "none",
-            "exaApiKey": "exa-secret-1234",
-            "ssrf": { "allowRanges": ["198.18.0.0/15"] }
-        }))
-        .unwrap();
-        assert_eq!(cfg.version, 2);
-        assert_eq!(cfg.default_provider, WebSearchProvider::Exa);
-        assert_eq!(cfg.providers.exa.api_key, "exa-secret-1234");
-        assert!(cfg.providers.exa.allow_free_mcp_fallback);
-        let masked = cfg.masked_view(None);
-        assert_eq!(masked["providers"]["exa"]["hasApiKey"], true);
-        assert_eq!(masked["providers"]["exa"]["apiKeyTail"], "1234");
-        assert!(masked["providers"]["exa"].get("apiKey").is_none());
     }
 
     #[test]

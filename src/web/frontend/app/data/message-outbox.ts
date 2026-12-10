@@ -1,5 +1,5 @@
 export const OUTBOX_KEY = "cst-message-outbox:v1";
-export type OutgoingState = "waiting" | "sending" | "unknown" | "failed" | "accepted";
+type OutgoingState = "waiting" | "sending" | "unknown" | "failed" | "accepted";
 export type OutgoingMessage = {
 	id: string;
 	sessionId?: string;
@@ -50,7 +50,7 @@ export function parseMessageReceipt(value: unknown): MessageReceipt {
 		...("uncertain" in value && value.uncertain === true ? { uncertain: true } : {}),
 	};
 }
-export type OutboxLookup = { sessionId?: string; item?: MessageReceipt | null; creationPending?: boolean };
+type OutboxLookup = { sessionId?: string; item?: MessageReceipt | null; creationPending?: boolean };
 export type OutboxTransport = {
 	create(message: OutgoingMessage): Promise<string>;
 	send(message: OutgoingMessage): Promise<MessageReceipt>;

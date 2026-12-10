@@ -11,12 +11,14 @@ struct Query(PDH_HQUERY);
 impl Query {
     fn new() -> Result<Self, String> {
         let mut handle = PDH_HQUERY::default();
+        // SAFETY: A null data source selects real-time counters, and `handle` is a writable output slot.
         check(unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut handle) })?;
         Ok(Self(handle))
     }
 }
 impl Drop for Query {
     fn drop(&mut self) {
+        // SAFETY: Only a successful query open constructs this guard; it owns the handle through close.
         unsafe {
             PdhCloseQuery(self.0);
         }
@@ -52,13 +54,16 @@ fn localize(path: &'static str) -> Result<Vec<u16>, String> {
     }
     let query = Query::new()?;
     let mut counter = PDH_HCOUNTER::default();
+    // SAFETY: The query handle is open and the temporary UTF-16 path lives through the call.
     check(unsafe { PdhAddEnglishCounterW(query.0, PCWSTR(wide(path).as_ptr()), 0, &mut counter) })?;
     let mut size = 0;
+    // SAFETY: The counter belongs to the live query; a null buffer requests the required size.
     let status = unsafe { PdhGetCounterInfoW(counter, false, &mut size, None) };
     if status != PDH_MORE_DATA {
         check(status)?;
     }
     let mut buffer = aligned(size)?;
+    // SAFETY: The aligned zeroed buffer covers the requested byte count and is writable during the call.
     check(unsafe {
         PdhGetCounterInfoW(counter, false, &mut size, Some(buffer.as_mut_ptr().cast()))
     })?;
@@ -68,6 +73,7 @@ fn localize(path: &'static str) -> Result<Vec<u16>, String> {
     {
         return Err("PDH 计数器元数据长度无效。".into());
     }
+    // SAFETY: The aligned buffer contains a successful result with at least one complete counter header.
     let info = unsafe { &*buffer.as_ptr().cast::<PDH_COUNTER_INFO_W>() };
     let localized = wide(&bounded_string(info.szFullPath, &buffer, size)?);
     if let Ok(mut guard) = cache.lock() {
@@ -86,8 +92,12 @@ fn bounded_string(pointer: PWSTR, buffer: &[usize], written: usize) -> Result<St
     if written > std::mem::size_of_val(buffer) {
         return Err("PDH 返回的字符串缓冲区长度无效。".into());
     }
-    // Derive the pointer from the allocation and exclude any rounding padding.
-    let units = unsafe { std::slice::from_raw_parts(base.add(off / 2), (written - off) / 2) };
+    let start = off / 2;
+    let len = (written - off) / 2;
+    debug_assert!(base.is_aligned());
+    debug_assert!(start + len <= std::mem::size_of_val(buffer) / 2);
+    // SAFETY: The aligned pointer is derived from the live allocation; the slice only covers written units.
+    let units = unsafe { std::slice::from_raw_parts(base.add(start), len) };
     let len = units
         .iter()
         .position(|c| *c == 0)
@@ -100,6 +110,7 @@ fn values(counter: PDH_HCOUNTER, key: &str) -> Result<(Vec<CounterSample>, usize
     // pdh.h PDH_FMT_NOCAP100: keep genuine >100% frequency values.
     let format = PDH_FMT(PDH_FMT_DOUBLE.0 | 0x00008000);
     let status =
+        // SAFETY: The counter is live; null storage requests size and count through writable outputs.
         unsafe { PdhGetFormattedCounterArrayW(counter, format, &mut bytes, &mut count, None) };
     if status == PDH_CSTATUS_NO_INSTANCE {
         return Ok((vec![], 0));
@@ -114,6 +125,7 @@ fn values(counter: PDH_HCOUNTER, key: &str) -> Result<(Vec<CounterSample>, usize
         let mut buffer = aligned(bytes)?;
         let capacity = std::mem::size_of_val(buffer.as_slice());
         bytes = capacity as u32;
+        // SAFETY: `bytes` is the capacity of the aligned, writable backing allocation.
         let status = unsafe {
             PdhGetFormattedCounterArrayW(
                 counter,
@@ -134,6 +146,7 @@ fn values(counter: PDH_HCOUNTER, key: &str) -> Result<(Vec<CounterSample>, usize
         {
             return Err("PDH 计数器实例超过采集上限。".into());
         }
+        // SAFETY: The verified count fits in the successfully filled and aligned array buffer.
         let items = unsafe {
             std::slice::from_raw_parts(
                 buffer.as_ptr().cast::<PDH_FMT_COUNTERVALUE_ITEM_W>(),
@@ -143,6 +156,7 @@ fn values(counter: PDH_HCOUNTER, key: &str) -> Result<(Vec<CounterSample>, usize
         let mut samples = Vec::new();
         let mut invalid = 0;
         for item in items {
+            // SAFETY: PDH_FMT_DOUBLE selects the double member of each returned value.
             let value = unsafe { item.FmtValue.Anonymous.doubleValue };
             if !matches!(
                 item.FmtValue.CStatus,
@@ -162,7 +176,7 @@ fn values(counter: PDH_HCOUNTER, key: &str) -> Result<(Vec<CounterSample>, usize
     }
     Err("PDH 实例持续变化，无法读取完整快照。".into())
 }
-pub fn sample(
+pub(super) fn sample(
     set: CounterSet,
     engine_only: bool,
     control: &Control,
@@ -199,6 +213,7 @@ pub fn sample(
         let add = || {
             let localized = localize(path)?;
             let mut handle = PDH_HCOUNTER::default();
+            // SAFETY: The query is open and the localized path is live and NUL-terminated.
             check(unsafe { PdhAddCounterW(query.0, PCWSTR(localized.as_ptr()), 0, &mut handle) })?;
             Ok::<_, String>(handle)
         };
@@ -210,8 +225,10 @@ pub fn sample(
     if handles.is_empty() {
         return Ok(batch);
     }
+    // SAFETY: The query owns all added handles and remains open through this sample.
     check(unsafe { PdhCollectQueryData(query.0) })?;
     control.sleep(Duration::from_millis(1200))?;
+    // SAFETY: The query remains open after the sampling delay.
     check(unsafe { PdhCollectQueryData(query.0) })?;
     for (key, handle) in handles {
         control.check()?;

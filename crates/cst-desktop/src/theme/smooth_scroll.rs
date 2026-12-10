@@ -56,7 +56,6 @@ impl SmoothScrollPhysics {
     /// - Rapid same-direction flicks (`dt < 0.22s`) smoothly accelerate up to `2.6x`.
     /// - Reversing direction immediately cancels prior momentum with zero lag.
     /// - Velocity is clamped to `[0, SPRING_OMEGA * |dist|]` so the spring settles with zero overshoot.
-    #[allow(clippy::too_many_arguments)]
     pub fn on_wheel_delta_at(
         &mut self,
         now: Instant,

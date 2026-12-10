@@ -13,12 +13,12 @@ use crate::http::AppHttpClient;
 const MAX_SSE_EVENT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Default maximum in-memory byte budget for queued multiplex SSE signals (`8 MiB`).
-pub const DEFAULT_MAX_MULTIPLEX_QUEUE_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const DEFAULT_MAX_MULTIPLEX_QUEUE_BYTES: usize = 8 * 1024 * 1024;
 
-pub type SessionCursor = (String, u64);
+pub(crate) type SessionCursor = (String, u64);
 
 /// Parses a single `<epoch>:<seq>` cursor string.
-pub fn parse_single_cursor(raw: &str) -> Option<SessionCursor> {
+pub(crate) fn parse_single_cursor(raw: &str) -> Option<SessionCursor> {
     let trimmed = raw.trim();
     let (epoch, seq_str) = trimmed.rsplit_once(':')?;
     if epoch.is_empty() {
@@ -29,12 +29,12 @@ pub fn parse_single_cursor(raw: &str) -> Option<SessionCursor> {
 }
 
 /// Formats a `<epoch>:<seq>` cursor string.
-pub fn format_single_cursor((epoch, seq): &SessionCursor) -> String {
+pub(crate) fn format_single_cursor((epoch, seq): &SessionCursor) -> String {
     format!("{epoch}:{seq}")
 }
 
 /// Parses a multiplex `Last-Event-ID` vector cursor (`global:<e0>:<s0>,<sid1>:<e1>:<s1>,...`).
-pub fn parse_vector_cursor(raw: &str) -> BTreeMap<String, SessionCursor> {
+pub(crate) fn parse_vector_cursor(raw: &str) -> BTreeMap<String, SessionCursor> {
     let mut out = BTreeMap::new();
     for token in raw.split(',') {
         let trimmed = token.trim();
@@ -62,7 +62,7 @@ pub fn parse_vector_cursor(raw: &str) -> BTreeMap<String, SessionCursor> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParsedSseFrame {
+pub(crate) struct ParsedSseFrame {
     pub event: String,
     pub id: Option<String>,
     pub data: String,
@@ -70,7 +70,7 @@ pub struct ParsedSseFrame {
 
 /// Incremental byte-chunk SSE parser supporting `\n` and `\r\n` frame boundaries.
 #[derive(Default)]
-pub struct SseParser {
+pub(crate) struct SseParser {
     line_buf: Vec<u8>,
     event_name: String,
     event_id: Option<String>,
@@ -81,7 +81,7 @@ pub struct SseParser {
 }
 
 impl SseParser {
-    pub fn feed(&mut self, chunk: &[u8]) -> Vec<ParsedSseFrame> {
+    pub(crate) fn feed(&mut self, chunk: &[u8]) -> Vec<ParsedSseFrame> {
         let mut frames = Vec::new();
         for &byte in chunk {
             if byte == b'\n' {
@@ -180,7 +180,7 @@ impl SseParser {
 }
 
 #[derive(Debug)]
-pub enum KeepaliveSignal {
+pub(crate) enum KeepaliveSignal {
     Connected,
     Disconnected,
     Reset,
@@ -188,7 +188,7 @@ pub enum KeepaliveSignal {
 }
 
 #[derive(Debug)]
-pub enum MultiplexSignal {
+pub(crate) enum MultiplexSignal {
     StreamReady {
         subscribed_sessions: Vec<String>,
     },
@@ -214,7 +214,7 @@ pub enum MultiplexSignal {
 }
 
 #[derive(Debug)]
-pub struct MultiplexEnvelope {
+pub(crate) struct MultiplexEnvelope {
     pub mux_generation: u64,
     pub vector_cursors: BTreeMap<String, SessionCursor>,
     pub signal: MultiplexSignal,
@@ -233,17 +233,17 @@ struct MultiplexQueueInner {
 /// When queued frames exceed `max_bytes`, drops queued payloads and coalesces a `QueueOverflow`
 /// signal so socket draining never stalls. The cap applies to the estimated size of all
 /// queued envelopes, including control signals.
-pub struct BoundedMultiplexSender {
+pub(crate) struct BoundedMultiplexSender {
     inner: Arc<Mutex<MultiplexQueueInner>>,
     notify: Arc<Notify>,
 }
 
-pub struct BoundedMultiplexReceiver {
+pub(crate) struct BoundedMultiplexReceiver {
     inner: Arc<Mutex<MultiplexQueueInner>>,
     notify: Arc<Notify>,
 }
 
-pub fn bounded_multiplex_channel(
+pub(crate) fn bounded_multiplex_channel(
     max_bytes: usize,
 ) -> (BoundedMultiplexSender, BoundedMultiplexReceiver) {
     let inner = Arc::new(Mutex::new(MultiplexQueueInner {
@@ -296,7 +296,7 @@ impl Drop for BoundedMultiplexReceiver {
 }
 
 impl BoundedMultiplexSender {
-    pub fn send(&self, envelope: MultiplexEnvelope, approx_bytes: usize) {
+    pub(crate) fn send(&self, envelope: MultiplexEnvelope, approx_bytes: usize) {
         let cost = approx_bytes.max(64);
         let mut guard = self.inner.lock().expect("multiplex queue lock");
         if guard.receiver_closed {
@@ -326,7 +326,7 @@ impl BoundedMultiplexSender {
 }
 
 impl BoundedMultiplexReceiver {
-    pub fn try_recv(&mut self) -> Option<MultiplexEnvelope> {
+    pub(crate) fn try_recv(&mut self) -> Option<MultiplexEnvelope> {
         let mut guard = self.inner.lock().expect("multiplex queue lock");
         if let Some(gen_id) = guard.overflow_generation.take() {
             return Some(MultiplexEnvelope {
@@ -342,7 +342,7 @@ impl BoundedMultiplexReceiver {
         None
     }
 
-    pub async fn recv(&mut self) -> Option<MultiplexEnvelope> {
+    pub(crate) async fn recv(&mut self) -> Option<MultiplexEnvelope> {
         loop {
             let notified = self.notify.notified();
             {
@@ -370,7 +370,7 @@ impl BoundedMultiplexReceiver {
 /// Runs the dedicated `/api/app/events` keepalive loop.
 /// Never awaits UI rendering or HTTP snapshot reloads, ensuring the kernel TCP buffer stays drained
 /// even if the UI main thread blocks for >30s.
-pub async fn run_keepalive_sse_loop(
+pub(crate) async fn run_keepalive_sse_loop(
     http: AppHttpClient,
     tx: mpsc::UnboundedSender<KeepaliveSignal>,
     stop: CancellationToken,
@@ -515,7 +515,7 @@ pub async fn run_keepalive_sse_loop(
 
 /// Runs the `/api/events/stream?clientId=<uuid>` multiplex business loop while in `AppActive`.
 /// Cancelling `mode_cancel` cleanly disconnects the stream (e.g. when entering `WebActive`).
-pub async fn run_multiplex_sse_loop(
+pub(crate) async fn run_multiplex_sse_loop(
     http: AppHttpClient,
     client_id: String,
     mux_generation: u64,
@@ -781,26 +781,28 @@ pub async fn run_multiplex_sse_loop(
 mod tests {
     use super::*;
 
-    #[test]
-    fn discards_over_budget_data_with_separators_and_recovers_on_next_frame() {
-        let mut parser = SseParser::default();
-        let prefix = format!(
-            "id: old\r\ndata: {}\r\n",
-            "a".repeat(MAX_SSE_EVENT_BYTES - 10)
-        );
-        assert!(parser.feed(prefix.as_bytes()).is_empty());
-        assert!(parser.feed(b"data: 0123456789\r\n\r").is_empty());
-        assert!(parser.take_overflow());
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(8))]
 
-        let frames = parser.feed(b"\nid: next\r\ndata:\r\ndata: ok\r\n\r\n");
-        assert_eq!(
-            frames,
-            [ParsedSseFrame {
+        #[test]
+        fn discards_over_budget_frame_and_recovers_across_byte_chunks(width in 1usize..16) {
+            let mut parser = SseParser::default();
+            let prefix = format!("id: old\r\ndata: {}\r\n", "a".repeat(MAX_SSE_EVENT_BYTES - 10));
+            proptest::prop_assert!(parser.feed(prefix.as_bytes()).is_empty());
+            proptest::prop_assert!(parser.feed(b"data: 0123456789\r\n\r").is_empty());
+            proptest::prop_assert!(parser.take_overflow());
+
+            let tail = "\nid: next\r\ndata:\r\ndata: 边界\n\r";
+            for chunk in tail.as_bytes().chunks(width) {
+                proptest::prop_assert!(parser.feed(chunk).is_empty());
+            }
+            proptest::prop_assert_eq!(parser.feed(b"\n"), [ParsedSseFrame {
                 event: "message".into(),
                 id: Some("next".into()),
-                data: "\nok".into(),
-            }],
-        );
+                data: "\n边界".into(),
+            }]);
+            proptest::prop_assert!(!parser.take_overflow());
+        }
     }
 
     #[test]

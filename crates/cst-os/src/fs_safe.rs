@@ -658,6 +658,7 @@ fn nt_open_relative_no_reparse(
         ),
     };
 
+    // SAFETY: The borrowed parent, counted UTF-16 name, attributes and writable out slots remain live for NtCreateFile.
     let status = unsafe {
         NtCreateFile(
             &mut handle,
@@ -681,9 +682,11 @@ fn nt_open_relative_no_reparse(
                 "entry kind mismatch or reparse point",
             ));
         }
+        // SAFETY: The conversion accepts any NTSTATUS and takes no pointers.
         let dos = unsafe { RtlNtStatusToDosError(status) };
         return Err(io::Error::from_raw_os_error(dos as i32));
     }
+    // SAFETY: A successful NtCreateFile transferred ownership of the new handle.
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
@@ -876,6 +879,7 @@ pub fn remove_entry_in_pinned_dir(
 
     let info = FILE_DISPOSITION_INFO { DeleteFile: true };
     // The live handle owns DELETE access and still refers to the verified entry.
+    // SAFETY: The live handle has DELETE access, and `info` is the matching initialized disposition payload.
     unsafe {
         SetFileInformationByHandle(
             HANDLE(entry.as_raw_handle()),
@@ -1052,6 +1056,7 @@ pub fn commit_open_temp_file_no_overwrite(
         let byte_len = wide.len().saturating_mul(std::mem::size_of::<u16>());
         let total_bytes = std::mem::size_of::<FILE_RENAME_INFO>().saturating_add(byte_len);
         let mut backing = vec![0u64; total_bytes.div_ceil(8)];
+        // SAFETY: The aligned backing covers FILE_RENAME_INFO and the full UTF-16 name; the file remains open.
         unsafe {
             let info_ptr = backing.as_mut_ptr() as *mut FILE_RENAME_INFO;
             info_ptr.write(FILE_RENAME_INFO {
@@ -1102,6 +1107,7 @@ pub fn commit_open_temp_file_no_overwrite(
             .map_err(|_| "临时句柄路径无效。".to_owned())?;
         let dst_name = CString::new(target_name.as_bytes())
             .map_err(|_| "目标文件名包含空字节。".to_owned())?;
+        // SAFETY: Both C strings and the open file descriptors remain live through linkat.
         let rc = unsafe {
             linkat(
                 AT_FDCWD,
@@ -1150,6 +1156,7 @@ pub fn link_count(file: &File) -> Result<u64, String> {
             Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
         };
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: `file` owns the borrowed handle and `info` is a writable output record.
         unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
             .map_err(|_| "文件链接数量无法读取。")?;
         u64::from(info.nNumberOfLinks)
@@ -1182,6 +1189,7 @@ fn rename_file(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
         if replace {
             flags |= MOVEFILE_REPLACE_EXISTING;
         }
+        // SAFETY: Both UTF-16 paths are NUL-terminated and live for the duration of the call.
         unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), flags) }
             .map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xffff))
     }

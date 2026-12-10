@@ -106,7 +106,7 @@ fn ticks(time: FILETIME) -> u64 {
 /// Primary fast snapshot via `NtQuerySystemInformation(SystemProcessInformation)`:
 /// 100% process coverage (including SYSTEM & PPL processes) with CPU, WorkingSet, and IO transfer
 /// counters in a single syscall (~9 ms). Falls back to `Toolhelp32` if `ntdll` rejects the query.
-pub fn snapshot(control: &Control) -> Result<Vec<ProcessSample>, NativeError> {
+pub(super) fn snapshot(control: &Control) -> Result<Vec<ProcessSample>, NativeError> {
     stopped("Process", control)?;
     match nt_snapshot(control) {
         Ok(rows) if !rows.is_empty() => Ok(rows),
@@ -122,6 +122,7 @@ fn nt_snapshot(control: &Control) -> Result<Vec<ProcessSample>, NativeError> {
     for _ in 0..8 {
         stopped("Process", control)?;
         let byte_len = (buf.len() * 8) as u32;
+        // SAFETY: The aligned vector covers the advertised byte length and the returned count is writable.
         let status = unsafe {
             NtQuerySystemInformation(
                 SYSTEM_PROCESS_INFORMATION_CLASS,
@@ -170,6 +171,7 @@ fn parse_nt_process_buffer(
     valid_bytes: usize,
     control: &Control,
 ) -> Result<Vec<ProcessSample>, NativeError> {
+    // SAFETY: All u64 words are initialized; the byte view spans exactly the borrowed allocation.
     let buf_bytes = unsafe {
         std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), std::mem::size_of_val(buf))
     };
@@ -181,6 +183,7 @@ fn parse_nt_process_buffer(
 
     while offset + min_entry <= valid_bytes {
         stopped("Process", control)?;
+        // SAFETY: NtQuerySystemInformation supplied the record; the checked offset is aligned and leaves a full entry.
         let entry = unsafe { &*((base + offset) as *const SystemProcessInformation) };
         let pid = entry.unique_process_id as u32;
         let raw_name = if !entry.image_name.buffer.is_null() && entry.image_name.length > 0 {
@@ -271,12 +274,13 @@ fn parse_nt_process_buffer(
 
 /// Fill image paths ONLY for the final Top-N `(pid, created_ticks)` pairs using a single reused
 /// path buffer, re-verifying process creation time on the same handle to prevent PID reuse.
-pub fn fill_paths(targets: &mut [(u32, u64, Option<String>)]) {
+pub(super) fn fill_paths(targets: &mut [(u32, u64, Option<String>)]) {
     let mut path_buffer = vec![0u16; 32768];
     for (pid, expected_created, slot) in targets.iter_mut() {
         if slot.is_some() || *pid == 0 {
             continue;
         }
+        // SAFETY: OpenProcess takes a numeric PID and flags without caller-owned pointers.
         let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, *pid) })
         else {
             continue;
@@ -287,6 +291,7 @@ pub fn fill_paths(targets: &mut [(u32, u64, Option<String>)]) {
             let mut exit = FILETIME::default();
             let mut kernel = FILETIME::default();
             let mut user = FILETIME::default();
+            // SAFETY: The borrowed process handle and each initialized FILETIME output are live.
             if unsafe { GetProcessTimes(handle.0, &mut created, &mut exit, &mut kernel, &mut user) }
                 .is_err()
                 || ticks(created) != *expected_created
@@ -295,6 +300,7 @@ pub fn fill_paths(targets: &mut [(u32, u64, Option<String>)]) {
             }
         }
         let mut length = path_buffer.len() as u32;
+        // SAFETY: The process handle remains open and the writable path buffer has the stated capacity.
         if unsafe {
             QueryFullProcessImageNameW(
                 handle.0,
@@ -312,8 +318,9 @@ pub fn fill_paths(targets: &mut [(u32, u64, Option<String>)]) {
 }
 
 /// Fast PID -> image name mapping via `CreateToolhelp32Snapshot` (~18 ms vs 723 ms WMI).
-pub fn process_names(control: &Control) -> Result<HashMap<u64, String>, NativeError> {
+pub(super) fn process_names(control: &Control) -> Result<HashMap<u64, String>, NativeError> {
     let snapshot = Handle(
+        // SAFETY: The process snapshot operation takes flags and a scalar PID.
         unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
             .map_err(|e| native_error("CreateToolhelp32Snapshot", e))?,
     );
@@ -321,6 +328,7 @@ pub fn process_names(control: &Control) -> Result<HashMap<u64, String>, NativeEr
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
+    // SAFETY: The snapshot handle is live and the writable record advertises its layout size.
     unsafe { Process32FirstW(snapshot.0, &mut entry) }
         .map_err(|e| native_error("Process32FirstW", e))?;
     let mut names = HashMap::with_capacity(512);
@@ -338,6 +346,7 @@ pub fn process_names(control: &Control) -> Result<HashMap<u64, String>, NativeEr
             .unwrap_or(&raw)
             .to_owned();
         names.insert(u64::from(entry.th32ProcessID), trimmed);
+        // SAFETY: The snapshot is still open and `entry` is the same sized writable record.
         match unsafe { Process32NextW(snapshot.0, &mut entry) } {
             Ok(()) => {}
             Err(e) if e.code().0 as u32 & 0xffff == ERROR_NO_MORE_FILES.0 => break,
@@ -349,6 +358,7 @@ pub fn process_names(control: &Control) -> Result<HashMap<u64, String>, NativeEr
 
 fn toolhelp_snapshot(control: &Control) -> Result<Vec<ProcessSample>, NativeError> {
     let snapshot = Handle(
+        // SAFETY: The process snapshot operation takes flags and a scalar PID.
         unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
             .map_err(|e| native_error("CreateToolhelp32Snapshot", e))?,
     );
@@ -356,6 +366,7 @@ fn toolhelp_snapshot(control: &Control) -> Result<Vec<ProcessSample>, NativeErro
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
+    // SAFETY: The snapshot handle is live and the writable record advertises its layout size.
     unsafe { Process32FirstW(snapshot.0, &mut entry) }
         .map_err(|e| native_error("Process32FirstW", e))?;
     let mut rows = Vec::new();
@@ -365,6 +376,7 @@ fn toolhelp_snapshot(control: &Control) -> Result<Vec<ProcessSample>, NativeErro
         if let Some(row) = read_toolhelp(&entry, &mut path_buffer) {
             rows.push(row);
         }
+        // SAFETY: The snapshot is still open and `entry` is the same sized writable record.
         match unsafe { Process32NextW(snapshot.0, &mut entry) } {
             Ok(()) => {}
             Err(e) if e.code().0 as u32 & 0xffff == ERROR_NO_MORE_FILES.0 => break,
@@ -376,6 +388,7 @@ fn toolhelp_snapshot(control: &Control) -> Result<Vec<ProcessSample>, NativeErro
 
 fn read_toolhelp(entry: &PROCESSENTRY32W, path_buffer: &mut [u16]) -> Option<ProcessSample> {
     let handle = Handle(
+        // SAFETY: OpenProcess takes flags and the scalar PID returned by the snapshot.
         unsafe {
             OpenProcess(
                 PROCESS_QUERY_LIMITED_INFORMATION,
@@ -389,9 +402,11 @@ fn read_toolhelp(entry: &PROCESSENTRY32W, path_buffer: &mut [u16]) -> Option<Pro
     let mut exit = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
+    // SAFETY: The process handle and each writable FILETIME output are live throughout the call.
     unsafe { GetProcessTimes(handle.0, &mut created, &mut exit, &mut kernel, &mut user) }.ok()?;
     let created_ticks = ticks(created);
     let mut length = path_buffer.len() as u32;
+    // SAFETY: The live handle and writable UTF-16 buffer remain valid for the stated length.
     let path = unsafe {
         QueryFullProcessImageNameW(
             handle.0,
@@ -405,6 +420,7 @@ fn read_toolhelp(entry: &PROCESSENTRY32W, path_buffer: &mut [u16]) -> Option<Pro
         let used = (length as usize).min(path_buffer.len());
         String::from_utf16_lossy(&path_buffer[..used])
     });
+    // SAFETY: OpenProcess uses the scalar PID from the snapshot and returns an owned handle on success.
     let memory = unsafe {
         OpenProcess(
             PROCESS_QUERY_INFORMATION | PROCESS_VM_READ,
@@ -419,6 +435,7 @@ fn read_toolhelp(entry: &PROCESSENTRY32W, path_buffer: &mut [u16]) -> Option<Pro
         let mut e2 = FILETIME::default();
         let mut k2 = FILETIME::default();
         let mut u2 = FILETIME::default();
+        // SAFETY: The second process handle remains open and the FILETIME outputs are writable.
         if unsafe { GetProcessTimes(mem_handle.0, &mut c2, &mut e2, &mut k2, &mut u2) }.is_err()
             || ticks(c2) != created_ticks
         {
@@ -426,6 +443,7 @@ fn read_toolhelp(entry: &PROCESSENTRY32W, path_buffer: &mut [u16]) -> Option<Pro
         }
         let mut counters = PROCESS_MEMORY_COUNTERS::default();
         let size = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        // SAFETY: The live handle has query access and the output size matches the writable counters struct.
         if unsafe { K32GetProcessMemoryInfo(mem_handle.0, &mut counters, size) }.as_bool() {
             Some(counters.WorkingSetSize as u64)
         } else {

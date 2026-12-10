@@ -162,7 +162,7 @@ pub fn special_tool_kind(call: &ToolCallPart) -> Option<SpecialToolKind> {
 }
 
 fn is_runbook_tool(name: &str) -> bool {
-    matches!(name, "runbook" | "command_plan" | "runbook_deliver")
+    name == "runbook"
 }
 
 pub fn is_standalone_tool(call: &ToolCallPart, result: Option<&Value>) -> bool {

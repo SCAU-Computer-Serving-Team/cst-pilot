@@ -3,7 +3,7 @@
 //   flattenTree / recalculateVisualStructure 决定 indent、showConnector、gutters；
 //   isFoldable 决定可折叠行。规则说明见 doc/web/SPEC.md 与 doc/web/ARCHITECTURE.md。
 
-export type TreeMessage = {
+type TreeMessage = {
 	role: string;
 	content?: unknown;
 	stopReason?: string;
@@ -76,7 +76,7 @@ export function saveViewFilter(filter: ViewFilter) {
 	}
 }
 
-export function textContent(content: unknown): string {
+function textContent(content: unknown): string {
 	if (typeof content === "string") return content;
 	if (!Array.isArray(content)) return "";
 	let result = "";

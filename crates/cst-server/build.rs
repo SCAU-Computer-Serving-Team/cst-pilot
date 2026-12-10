@@ -12,7 +12,7 @@ fn main() {
     {
         fs::write(
             &out_file,
-            "pub const EMBEDDED_WEB_FILES: &[(&str, &[u8])] = &[];\n",
+            "pub(super) const EMBEDDED_WEB_FILES: &[(&str, &[u8])] = &[];\n",
         )
         .expect("write empty embedded_web.rs");
     }
@@ -38,7 +38,7 @@ fn main() {
         collect_files(&web_dir, &web_dir, &mut entries);
         entries.sort_by(|a, b| a.0.cmp(&b.0));
 
-        let mut code = String::from("pub const EMBEDDED_WEB_FILES: &[(&str, &[u8])] = &[\n");
+        let mut code = String::from("pub(super) const EMBEDDED_WEB_FILES: &[(&str, &[u8])] = &[\n");
         for (rel, abs) in &entries {
             println!("cargo:rerun-if-changed={}", abs.display());
             let rel_lit = serde_escape(rel);

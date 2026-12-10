@@ -140,9 +140,9 @@ pub struct DesktopSettingsPatch {
     pub terminal: Option<serde_json::Map<String, Value>>,
 }
 
-pub const MIN_TUI_FONT_SIZE: u16 = 12;
-pub const MAX_TUI_FONT_SIZE: u16 = 24;
-pub const DEFAULT_TUI_FONT_SIZE: u16 = 16;
+pub(crate) const MIN_TUI_FONT_SIZE: u16 = 12;
+pub(crate) const MAX_TUI_FONT_SIZE: u16 = 24;
+pub(crate) const DEFAULT_TUI_FONT_SIZE: u16 = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -696,7 +696,7 @@ impl TuiSettingsStore {
     }
 }
 
-pub const MISSING_KEY_PROMPT_COOLDOWN_MS: u64 = 24 * 60 * 60 * 1000;
+pub(crate) const MISSING_KEY_PROMPT_COOLDOWN_MS: u64 = 24 * 60 * 60 * 1000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -126,7 +126,9 @@ fn native_probe() -> SystemProbe {
     }
     let is_pe = registry_key_exists(r"SYSTEM\CurrentControlSet\Control\MiniNT");
     let mut info = SYSTEM_INFO::default();
+    // SAFETY: `info` is writable storage for the native system information record.
     unsafe { GetNativeSystemInfo(&mut info) };
+    // SAFETY: GetNativeSystemInfo initialized the architecture member of the union.
     let arch = match unsafe { info.Anonymous.Anonymous.wProcessorArchitecture } {
         PROCESSOR_ARCHITECTURE_AMD64 => Some("x64"),
         PROCESSOR_ARCHITECTURE_ARM64 => Some("arm64"),
@@ -162,6 +164,7 @@ fn registry_key_exists(path: &str) -> Option<bool> {
     use windows::core::PCWSTR;
     let path: Vec<u16> = path.encode_utf16().chain([0]).collect();
     let mut key = HKEY::default();
+    // SAFETY: The path is NUL-terminated, the predefined hive is valid, and `key` is a writable out slot.
     let result = unsafe {
         RegOpenKeyExW(
             HKEY_LOCAL_MACHINE,
@@ -172,6 +175,7 @@ fn registry_key_exists(path: &str) -> Option<bool> {
         )
     };
     if result.is_ok() {
+        // SAFETY: The successful call returned the owned key, which is closed exactly once.
         unsafe {
             let _ = RegCloseKey(key);
         };
@@ -196,6 +200,7 @@ fn reg_value(
     let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
     let mut buffer = vec![0u8; 8192];
     let mut size = buffer.len() as u32;
+    // SAFETY: The terminated registry names stay live and the output allocation covers the advertised byte count.
     let result = unsafe {
         RegGetValueW(
             HKEY_LOCAL_MACHINE,

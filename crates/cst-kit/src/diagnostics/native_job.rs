@@ -26,6 +26,7 @@ pub fn run(
     struct Handle(HANDLE);
     impl Drop for Handle {
         fn drop(&mut self) {
+            // SAFETY: The guard owns a handle returned by a successful Win32 acquisition.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -37,6 +38,7 @@ pub fn run(
     }
     impl Drop for Attributes {
         fn drop(&mut self) {
+            // SAFETY: The initialized list is backed by `_memory`, which is still live during drop.
             unsafe {
                 DeleteProcThreadAttributeList(self.ptr);
             }

@@ -44,10 +44,6 @@ impl SessionIndexStore {
         self.inbox_root.join("created.json")
     }
 
-    fn legacy_created_times_file(&self) -> PathBuf {
-        self.inbox_root.join("created-times.json")
-    }
-
     pub fn unflushed_dir(&self) -> PathBuf {
         self.inbox_root.join("unflushed")
     }
@@ -167,14 +163,6 @@ impl SessionIndexStore {
                 let _ = atomic_write_json(&self.created_file(), &created, "更新会话创建索引").await;
             }
         }
-    }
-
-    pub fn read_legacy_created_times_sync(&self) -> BTreeMap<String, String> {
-        let path = self.legacy_created_times_file();
-        fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
     }
 
     pub fn read_unflushed_sync(&self, id: &str) -> Option<UnflushedSessionSnapshot> {

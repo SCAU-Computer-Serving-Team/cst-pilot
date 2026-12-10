@@ -411,11 +411,14 @@ mod win_walk_find {
     const FILE_ATTRIBUTE_CLOUD_RECALL_DIR: u32 = 0x0004_0000 | 0x0040_0000;
 
     struct OwnedHandle(HANDLE);
+    // SAFETY: An owned Win32 handle may be transferred to another thread without changing its lifetime.
     unsafe impl Send for OwnedHandle {}
+    // SAFETY: Shared access borrows the live handle; the owning guard closes it only after the last borrow.
     unsafe impl Sync for OwnedHandle {}
     impl Drop for OwnedHandle {
         fn drop(&mut self) {
             if self.0 != INVALID_HANDLE_VALUE && !self.0.is_invalid() {
+                // SAFETY: The owning guard excludes both null and the invalid sentinel before closing.
                 unsafe {
                     let _ = CloseHandle(self.0);
                 }
@@ -441,6 +444,7 @@ mod win_walk_find {
         fn register_current_thread(self: &Arc<Self>) -> ThreadCancelGuard {
             let mut dup = HANDLE::default();
             let active_root = Arc::new(AtomicUsize::new(usize::MAX));
+            // SAFETY: The pseudo-handles identify the current process and thread; the duplicate out slot is writable.
             let handle = unsafe {
                 let proc = GetCurrentProcess();
                 let cur = GetCurrentThread();
@@ -479,6 +483,7 @@ mod win_walk_find {
                 })
                 .unwrap_or_default();
             for h in handles {
+                // SAFETY: The cloned Arc holds the duplicated thread handle open through cancellation.
                 unsafe {
                     let _ = CancelSynchronousIo(h.0);
                 }
@@ -494,6 +499,7 @@ mod win_walk_find {
                 .map(|g| g.iter().map(|entry| Arc::clone(&entry.handle)).collect())
                 .unwrap_or_default();
             for h in handles {
+                // SAFETY: The cloned Arc holds the duplicated thread handle open through cancellation.
                 unsafe {
                     let _ = CancelSynchronousIo(h.0);
                 }
@@ -956,6 +962,7 @@ mod win_walk_find {
 
     fn open_dir_checked(task: &FindDirTask) -> Result<(OwnedHandle, u32), ()> {
         let w = to_wide_path(&task.path);
+        // SAFETY: The prepared UTF-16 path is terminated and lives through the directory open.
         let h = unsafe {
             CreateFileW(
                 PCWSTR(w.as_ptr()),
@@ -973,6 +980,7 @@ mod win_walk_find {
         }
         let handle = OwnedHandle(h);
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: The opened directory is held by the guard and the info record is a writable output.
         if unsafe { GetFileInformationByHandle(handle.0, &mut info) }.is_err() {
             return Err(());
         }
@@ -1240,7 +1248,9 @@ mod win_walk_find {
                 shared.mark_root_timed_out(task.root_idx);
                 break;
             }
-            let buf_bytes = scratch.io_buf.len() * 8;
+            let buf_bytes = std::mem::size_of_val(scratch.io_buf.as_slice());
+            debug_assert!(u32::try_from(buf_bytes).is_ok());
+            // SAFETY: The verified directory is open and the aligned scratch buffer is writable for `buf_bytes`.
             let res = unsafe {
                 GetFileInformationByHandleEx(
                     handle.0,
@@ -1251,6 +1261,7 @@ mod win_walk_find {
             };
             match res {
                 Ok(()) => {
+                    // SAFETY: The initialized scratch allocation covers the full byte view and remains borrowed during parsing.
                     let raw = unsafe {
                         std::slice::from_raw_parts(scratch.io_buf.as_ptr().cast::<u8>(), buf_bytes)
                     };

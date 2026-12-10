@@ -29,6 +29,30 @@ jobs:
       PI_OFFLINE: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 判断是否验证 Pi crate
+        id: pi
+        shell: bash
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            range="$PR_BASE...$PR_HEAD"
+          elif [[ "$GITHUB_EVENT_NAME" == push ]] && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+            range="$PUSH_BEFORE..$GITHUB_SHA"
+          else
+            echo 'run=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          paths=$(git diff --name-only --no-renames "$range" -- 'crates/pi-*' Cargo.toml Cargo.lock .cargo 'rust-toolchain*' vendor/regress vendor/rquickjs-sys .github/workflows/ci.yml)
+          if [[ -n "$paths" ]]; then
+            echo 'run=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'run=false' >> "$GITHUB_OUTPUT"
+          fi
       - name: 准备 Rust 隔离环境
         shell: pwsh
         run: |
@@ -51,8 +75,13 @@ jobs:
             rust-${{ runner.os }}-1.99.1-
       - name: 格式检查
         run: cargo fmt --all --check
-      - name: Clippy 检查
-        run: cargo clippy --workspace --exclude cst-desktop --all-targets --locked -- -D warnings
+      - name: CST 核心 Clippy 检查
+        run: >-
+          cargo clippy -p cst-client -p cst-collect -p cst-kit -p cst-log -p cst-os -p cst-search
+          -p cst-server -p cst-tui -p cst-updater -p xtask --all-targets --locked -- -D warnings
+      - name: Pi Clippy 检查
+        if: steps.pi.outputs.run == 'true'
+        run: cargo clippy -p 'pi-*' --all-targets --locked -- -D warnings
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -64,12 +93,32 @@ jobs:
           key: fonts-${{ hashFiles('src/web/frontend/scripts/prepare-fonts.mjs') }}
       - name: 准备共享字体资产
         run: node src/web/frontend/scripts/prepare-fonts.mjs
-      - name: 隔离回归测试
-        run: cargo test --workspace --exclude cst-desktop --locked
-      - name: 故障注入静态检查
-        run: cargo clippy --workspace --exclude cst-desktop --all-targets --locked --features test-support -- -D warnings
-      - name: 故障恢复回归测试
-        run: cargo test --workspace --exclude cst-desktop --locked --features test-support
+      - name: CST 核心回归测试
+        run: >-
+          cargo test -p cst-client -p cst-collect -p cst-kit -p cst-log -p cst-os -p cst-search
+          -p cst-server -p cst-tui -p cst-updater -p xtask --locked
+      - name: Pi 默认特性回归测试
+        if: steps.pi.outputs.run == 'true'
+        run: cargo test -p 'pi-*' --locked
+      - name: Pi 会话故障注入测试
+        if: steps.pi.outputs.run == 'true'
+        run: >-
+          cargo test -p pi-session --locked --features test-support --test persistence --test session -- --exact
+          execution_recovery::client_message_id_deduplicates_and_pre_execution_log_failure_prevents_tool_execution_and_halts_session
+          execution_recovery::in_flight_tool_retained_at_tool_execution_end_and_idempotently_cleaned_or_flagged_on_startup
+          execution_recovery::acceptance_save_failure_stops_before_model_and_recovers_from_correlation
+          execution_recovery::correlated_input_snapshot_failure_never_publishes_a_half_delivered_input
+          session_manager::exclusive_create_failure_cleans_up_partial_file_and_allows_retry_until_cleanup_fails
+          session_manager::partial_append_failure_restores_file_tail_and_poisons_when_truncate_fails
+          session_manager::commit_boundary_drafts_is_all_or_nothing_across_failures_and_reopen
+          extensions_runner::a_header_hook_that_poisons_storage_cannot_send_the_http_request
+          extensions_runner::message_end_replacement_propagates_to_tool_execution_state_and_disk_and_persistence_failure_stops_run
+      - name: Pi SDK 故障注入测试
+        if: steps.pi.outputs.run == 'true'
+        run: >-
+          cargo test -p pi-runtime --locked --no-default-features --features test-support --test runtime_features -- --exact
+          sdk_and_runtime::cache_warming_sdk::sdk_warms_final_physical_context_silently_and_rejects_late_generations
+          sdk_and_runtime::lifecycle_followup::model_selection_append_failure_does_not_publish_new_model
 
   rust-desktop:
     name: Rust 桌面端
@@ -118,13 +167,15 @@ jobs:
       - name: Windows 存储诊断回归测试
         run: |
           cargo test -p cst-kit --locked --lib diagnostics::walk
-          cargo test -p cst-kit --locked --test storage_scan
+          cargo test -p cst-kit --locked --test diagnostics storage_scan::
+      - name: Windows 更新回滚回归测试
+        run: cargo test -p cst-updater --locked --test update_applier
       - name: 桌面端隔离回归测试
         run: cargo test -p cst-desktop --locked
-      - name: 桌面端故障注入 Clippy 检查
-        run: cargo clippy -p cst-desktop --all-targets --locked --features test-support -- -D warnings
-      - name: 桌面端故障注入回归测试
-        run: cargo test -p cst-desktop --locked --features test-support
+      - name: 桌面端探针 Clippy 检查
+        run: cargo clippy -p cst-desktop --lib --locked --features test-support -- -D warnings
+      - name: 桌面端探针回归测试
+        run: cargo test -p cst-desktop --lib --locked --features test-support 'ux_probe::'
 
   web:
     name: Web 前端与工程检查

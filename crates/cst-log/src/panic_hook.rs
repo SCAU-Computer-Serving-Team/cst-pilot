@@ -338,6 +338,7 @@ fn write_crash_line_best_effort(target: &VerifiedCrashTarget, start_seq: usize, 
         // Share = FILE_SHARE_READ (0x0001)
         // Disposition = FILE_CREATE (2, strict `create_new` — never appends to reused PID or link!)
         // Options = FILE_NON_DIRECTORY_FILE (0x0000_0040) | FILE_OPEN_REPARSE_POINT (0x0020_0000) | FILE_SYNCHRONOUS_IO_NONALERT (0x0000_0020)
+        // SAFETY: The pinned directory, UTF-16 name and initialized I/O out slots remain live through NtCreateFile.
         let status = unsafe {
             NtCreateFile(
                 &mut raw_handle,
@@ -361,6 +362,7 @@ fn write_crash_line_best_effort(target: &VerifiedCrashTarget, start_seq: usize, 
             return;
         }
         let handle = HANDLE(raw_handle);
+        // SAFETY: NtCreateFile returned an owned handle; the buffers remain live for synchronous I/O before it is closed.
         unsafe {
             if GetFileType(handle) == FILE_TYPE_DISK {
                 let mut info = BY_HANDLE_FILE_INFORMATION::default();

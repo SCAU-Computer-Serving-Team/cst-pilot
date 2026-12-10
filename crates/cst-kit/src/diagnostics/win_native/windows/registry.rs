@@ -18,6 +18,7 @@ const BASE: &str = r"Software\Microsoft\Windows\CurrentVersion";
 struct Key(HKEY);
 impl Drop for Key {
     fn drop(&mut self) {
+        // SAFETY: The guard owns a successfully opened registry key and closes it once.
         unsafe {
             let _ = RegCloseKey(self.0);
         }
@@ -38,6 +39,7 @@ fn registry_error(path: &str, error: WIN32_ERROR) -> NativeError {
 fn values(hive: HKEY, path: &str, control: &Control) -> Result<Vec<RegValue>, NativeError> {
     let mut key = HKEY::default();
     let path_wide = wide(path);
+    // SAFETY: The hive is live, the subkey string is NUL-terminated, and the output slot is writable.
     let status = unsafe {
         RegOpenKeyExW(
             hive,
@@ -63,6 +65,7 @@ fn values(hive: HKEY, path: &str, control: &Control) -> Result<Vec<RegValue>, Na
         let mut name_length = names.len() as u32;
         let mut length = data.len() as u32;
         let mut kind = 0;
+        // SAFETY: The key is live and both buffers are writable for their advertised lengths.
         let status = unsafe {
             RegEnumValueW(
                 key.0,
@@ -121,7 +124,7 @@ fn string(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&chars)
 }
 
-pub fn snapshot(control: &Control) -> Result<StartupSnapshot, NativeError> {
+pub(super) fn snapshot(control: &Control) -> Result<StartupSnapshot, NativeError> {
     let _com = Com::new()?;
     let mut out = StartupSnapshot::default();
     let mut approval: HashMap<(String, String, String), Vec<u8>> = HashMap::new();
@@ -198,6 +201,7 @@ pub fn snapshot(control: &Control) -> Result<StartupSnapshot, NativeError> {
         ("allUsers", "HKLM", FOLDERID_CommonStartup),
     ] {
         stopped("StartupFolder", control)?;
+        // SAFETY: The known-folder ID is valid and the optional token is absent.
         let pointer = match unsafe { SHGetKnownFolderPath(&id, KF_FLAG_DEFAULT, None) } {
             Ok(p) => p,
             Err(e) => {
@@ -205,7 +209,9 @@ pub fn snapshot(control: &Control) -> Result<StartupSnapshot, NativeError> {
                 continue;
             }
         };
+        // SAFETY: Success returned a NUL-terminated path that the caller still owns.
         let path = unsafe { pointer.to_string() };
+        // SAFETY: The path has been copied and the pointer belongs to the COM task allocator.
         unsafe { CoTaskMemFree(Some(pointer.0.cast())) };
         let path = match path {
             Ok(p) => p,

@@ -343,6 +343,7 @@ fn main() -> ExitCode {
     }
 
     // Apply explicit UAC / parent handoff overrides before spawning multi-threaded runtime.
+    // SAFETY: This is the single-threaded startup, before the Tokio runtime or workers are created.
     unsafe {
         if let Some(ref data_dir) = args.data_dir {
             std::env::set_var("CST_PILOT_DATA_DIR", data_dir);

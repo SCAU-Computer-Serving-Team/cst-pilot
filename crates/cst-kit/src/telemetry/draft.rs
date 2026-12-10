@@ -87,9 +87,8 @@ impl Drafts {
                 {
                     return Ok(());
                 }
-                if record.version() == "0.2"
-                    && previous.pointer("/record/revision").and_then(Value::as_u64)
-                        == Some(record.revision())
+                if previous.pointer("/record/revision").and_then(Value::as_u64)
+                    == Some(record.revision())
                     && previous.get("record") != Some(record.value())
                 {
                     return Err("同一遥测版本的内容不能改写。".into());

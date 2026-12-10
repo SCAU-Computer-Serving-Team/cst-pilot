@@ -83,7 +83,7 @@ impl Delivery {
             let record = record.clone();
             let url = endpoint.url.clone();
             match blocking(cancel.clone(), move |token| {
-                outbox.append(&record, Some(&url), &token)
+                outbox.append(&record, &url, &token)
             })
             .await
             {
@@ -117,15 +117,6 @@ impl Delivery {
         } else {
             Ok(())
         }
-    }
-    pub async fn migrate(
-        &self,
-        endpoints: &[Endpoint],
-        cancel: CancellationToken,
-    ) -> Result<(), String> {
-        let outbox = self.outbox.clone();
-        let urls = endpoints.iter().map(|e| e.url.clone()).collect::<Vec<_>>();
-        blocking(cancel, move |token| outbox.migrate_legacy(&urls, &token)).await
     }
     pub async fn flush(&self, auth: UploadAuth, endpoints: &[Endpoint], cancel: CancellationToken) {
         join_all(
@@ -220,7 +211,7 @@ impl Delivery {
                 .sender
                 .send_with_fallback(endpoint, auth, &batch, None, cancel.clone())
                 .await;
-            let (remove, partial) = match &outcome {
+            let partial = match &outcome {
                 SendOutcome::Accepted {
                     acknowledged,
                     rejected,
@@ -242,14 +233,10 @@ impl Delivery {
                             cancel.clone(),
                         )
                         .await;
-                    (None, acknowledged.len() < batch.len())
+                    acknowledged.len() < batch.len()
                 }
-                SendOutcome::Bad => (Some(batch), false),
-                _ => (None, false),
+                _ => false,
             };
-            if let Some(records) = remove {
-                self.remove(&endpoint.url, records, cancel.clone()).await?;
-            }
             if partial {
                 self.failure(&endpoint.url, FailureKind::Protocol, cancel)
                     .await;
@@ -270,7 +257,7 @@ impl Delivery {
         let outbox = self.outbox.clone();
         let endpoint = url.to_owned();
         if blocking(cancel.clone(), move |token| {
-            outbox.acknowledge(&records, Some(&endpoint), &token)
+            outbox.acknowledge(&records, &endpoint, &token)
         })
         .await
         .is_err()

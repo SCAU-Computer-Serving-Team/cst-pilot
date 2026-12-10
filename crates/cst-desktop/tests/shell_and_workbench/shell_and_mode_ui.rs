@@ -1,0 +1,1363 @@
+use crate::common::KitTempFixture;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use cst_client::bootstrap::{
+    BootstrapOptions, DesktopInstanceOutcome, VerifiedServerEndpoint,
+    acquire_or_activate_desktop_instance,
+};
+use cst_client::http::AppHttpClient;
+use cst_client::runtime::CstClient;
+use cst_client::session_store::SessionViewSnapshot;
+use cst_client::state::{ChannelModeDto, ClientSnapshot, DesktopSettingsDto};
+use cst_desktop::background::{
+    AnimationGateInputs, D3D_FEATURE_LEVEL_11_0_RAW, D3d11FrostedGlassSurface, D3d11SkySurface,
+    FrostedGlassSpec, ShaderFrameScheduler, SkyPreset, d3d_sm50_supported,
+    has_active_hardware_diagnostic, reset_d3d11_pipeline_cache, surface_diagnostics,
+};
+use cst_desktop::shell::register_shell_keys;
+use cst_desktop::shell::window_bounds::{
+    DisplayWorkArea, NormalBoundsTracker, compute_display_hint, resolve_startup_window_geometry,
+};
+use cst_desktop::theme::DesktopPalette;
+use cst_desktop::{
+    open_desktop_shell_window_with_handle, parse_cli_args, run_desktop_health_check,
+};
+use cst_os::{ProcessIdentity, RestartUi};
+use gpui::{
+    AppContext as _, Bounds, ContentMask, Point, ScaledPixels, Size, WindowsSurfaceDrawContext,
+    WindowsSurfaceRenderer, px,
+};
+use gpui_kit::test::{TestAppContextExt, TestQueryExt, TestWindowExt};
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use uuid::Uuid;
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView, ID3D11Texture2D,
+};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::core::Interface;
+
+impl KitTempFixture {
+    fn with_assets() -> Self {
+        let workspace_fonts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
+        let dir = std::env::temp_dir().join(format!("cst-desktop-shell-{}", Uuid::new_v4()));
+        fs::create_dir_all(dir.join("app/prompts")).unwrap();
+        fs::create_dir_all(dir.join("app/fonts")).unwrap();
+        fs::create_dir_all(dir.join("data/config")).unwrap();
+        fs::write(dir.join("VERSION"), "cst-pilot v0.1.0\n").unwrap();
+        fs::write(
+            dir.join("app/prompts/APPEND_SYSTEM.md"),
+            "桌面端测试规则。\n",
+        )
+        .unwrap();
+        for skill in cst_os::REQUIRED_SKILL_NAMES {
+            let p = dir.join(format!("app/skills/{skill}/SKILL.md"));
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(
+                p,
+                format!("---\nname: {skill}\ndescription: {skill} 技能。\n---\n技能说明。\n"),
+            )
+            .unwrap();
+        }
+        for font_file in [
+            "SourceHanSansCN-VF.otf",
+            "LICENSE.txt",
+            "JetBrainsMonoNLNerdFontMono-Regular.ttf",
+            "JetBrainsMonoNLNerdFontMono-Medium.ttf",
+            "JetBrainsMono-OFL.txt",
+        ] {
+            fs::copy(
+                workspace_fonts.join(font_file),
+                dir.join("app/fonts").join(font_file),
+            )
+            .unwrap();
+        }
+        Self {
+            root: dir.canonicalize().unwrap(),
+        }
+    }
+}
+
+struct OffscreenD3d11Harness {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    rt_tex: ID3D11Texture2D,
+    rt_view: ID3D11RenderTargetView,
+    width: u32,
+    height: u32,
+}
+
+impl OffscreenD3d11Harness {
+    fn create(width: u32, height: u32) -> Self {
+        // SAFETY: Device creation writes to live COM out slots; the texture and view
+        // use that device, initialized descriptors, and the immediate context.
+        unsafe {
+            let levels = [D3D_FEATURE_LEVEL_11_0];
+            let mut device = None;
+            let mut context = None;
+            let mut actual_level = D3D_FEATURE_LEVEL_11_0;
+            let hw = D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                windows::Win32::Foundation::HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                Some(&mut actual_level),
+                Some(&mut context),
+            );
+            if hw.is_err() {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_WARP,
+                    windows::Win32::Foundation::HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&levels),
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    Some(&mut actual_level),
+                    Some(&mut context),
+                )
+                .expect("WARP D3D11 device creation must succeed");
+            }
+            let device = device.unwrap();
+            let context = context.unwrap();
+
+            let rt_desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut rt_tex = None;
+            device
+                .CreateTexture2D(&rt_desc, None, Some(&mut rt_tex))
+                .unwrap();
+            let rt_tex = rt_tex.unwrap();
+
+            let mut rt_view = None;
+            device
+                .CreateRenderTargetView(&rt_tex, None, Some(&mut rt_view))
+                .unwrap();
+            let rt_view = rt_view.unwrap();
+
+            let rtv_opt = Some(rt_view.clone());
+            context.OMSetRenderTargets(Some(std::slice::from_ref(&rtv_opt)), None);
+            let vp = D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: width as f32,
+                Height: height as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            };
+            context.RSSetViewports(Some(std::slice::from_ref(&vp)));
+
+            Self {
+                device,
+                context,
+                rt_tex,
+                rt_view,
+                width,
+                height,
+            }
+        }
+    }
+
+    fn make_draw_ctx(
+        &self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        feature_level: u32,
+    ) -> WindowsSurfaceDrawContext {
+        let full = Bounds {
+            origin: Point {
+                x: ScaledPixels(0.0),
+                y: ScaledPixels(0.0),
+            },
+            size: Size {
+                width: ScaledPixels(self.width as f32),
+                height: ScaledPixels(self.height as f32),
+            },
+        };
+        WindowsSurfaceDrawContext {
+            device_raw: self.device.as_raw(),
+            device_context_raw: self.context.as_raw(),
+            render_target_raw: self.rt_tex.as_raw(),
+            render_target_view_raw: self.rt_view.as_raw(),
+            bounds: Bounds {
+                origin: Point {
+                    x: ScaledPixels(x),
+                    y: ScaledPixels(y),
+                },
+                size: Size {
+                    width: ScaledPixels(w),
+                    height: ScaledPixels(h),
+                },
+            },
+            content_mask: ContentMask { bounds: full },
+            viewport_size: [self.width as f32, self.height as f32],
+            feature_level,
+            is_software_emulated: false,
+        }
+    }
+}
+
+#[test]
+fn d3d11_single_window_sky_frosted_glass_and_device_recovery() {
+    reset_d3d11_pipeline_cache();
+    let before = surface_diagnostics();
+
+    let h1 = OffscreenD3d11Harness::create(256, 160);
+
+    let sky = D3d11SkySurface {
+        preset: SkyPreset::HomeLight,
+        time_sec: 1.0,
+        opacity: 1.0,
+        corner_radii_phys: [0.0; 4],
+    };
+    let draw = h1.make_draw_ctx(0.0, 0.0, 256.0, 160.0, D3D_FEATURE_LEVEL_11_0_RAW);
+    sky.paint(&draw).unwrap();
+    D3d11FrostedGlassSurface {
+        spec: FrostedGlassSpec::popover_h2p2z(&DesktopPalette::light()),
+        scale_factor: 1.0,
+    }
+    .paint(&draw)
+    .unwrap();
+
+    let after_h1 = surface_diagnostics();
+    assert!(after_h1.device_build_count > before.device_build_count);
+    assert!(after_h1.sky_draw_count > before.sky_draw_count);
+    assert!(after_h1.frosted_draw_count > before.frosted_draw_count);
+
+    // 3. Second independent ID3D11Device simulates device-removed / adapter recreate -> automatic pipeline rebuild!
+    let h2 = OffscreenD3d11Harness::create(192, 128);
+    sky.paint(&h2.make_draw_ctx(0.0, 0.0, 192.0, 128.0, D3D_FEATURE_LEVEL_11_0_RAW))
+        .unwrap();
+    let after_h2 = surface_diagnostics();
+    assert!(
+        after_h2.device_build_count > after_h1.device_build_count,
+        "switching ID3D11Device must automatically rebuild cached shaders & textures"
+    );
+
+    // 4. Below Feature Level 11_0 (`0xa000`) -> graceful fallback without crash, then restore 11_0
+    sky.paint(&h2.make_draw_ctx(0.0, 0.0, 192.0, 128.0, 0xa000))
+        .unwrap();
+    assert!(!d3d_sm50_supported());
+
+    sky.paint(&h2.make_draw_ctx(0.0, 0.0, 192.0, 128.0, D3D_FEATURE_LEVEL_11_0_RAW))
+        .unwrap();
+    assert!(d3d_sm50_supported());
+}
+
+#[test]
+fn shader_frame_scheduler_zero_fps_freeze_and_static_start_frame() {
+    let mut sched = ShaderFrameScheduler::new();
+    let t0 = Instant::now();
+    let active_gate = AnimationGateInputs {
+        route_has_sky_shader: true,
+        web_active_locked: false,
+        occluded_by_modal: false,
+        window_focused: true,
+        window_minimized: false,
+        hardware_diagnostic_active: false,
+        reduce_motion: false,
+        remote_session: false,
+        software_adapter: false,
+        sm50_supported: true,
+    };
+
+    let (u0, req0) = sched.step(active_gate, t0);
+    assert_eq!(u0, 0.0);
+    assert!(req0);
+
+    let (u1, req1) = sched.step(active_gate, t0 + Duration::from_millis(50));
+    assert!((u1 - 0.05).abs() < 1e-4);
+    assert!(req1);
+
+    // Freeze at 0 FPS when off-page, unfocused, minimized, modal-occluded, WebActive, or sys(gpu/sensor) active
+    for frozen in [
+        AnimationGateInputs {
+            route_has_sky_shader: false,
+            ..active_gate
+        },
+        AnimationGateInputs {
+            window_focused: false,
+            ..active_gate
+        },
+        AnimationGateInputs {
+            window_minimized: true,
+            ..active_gate
+        },
+        AnimationGateInputs {
+            occluded_by_modal: true,
+            ..active_gate
+        },
+        AnimationGateInputs {
+            web_active_locked: true,
+            ..active_gate
+        },
+        AnimationGateInputs {
+            hardware_diagnostic_active: true,
+            ..active_gate
+        },
+    ] {
+        let (uf, reqf) = sched.step(frozen, t0 + Duration::from_secs(5));
+        assert!(!reqf, "frozen gate must not request next animation frame");
+        assert!(
+            (uf - u1).abs() < 1e-5,
+            "frozen gate must hold exact accumulated time {u1}, got {uf}"
+        );
+    }
+
+    // Static START_T (`0.0`) on reduce_motion, remote_session (RDP), or software adapter
+    for static_gate in [
+        AnimationGateInputs {
+            reduce_motion: true,
+            ..active_gate
+        },
+        AnimationGateInputs {
+            remote_session: true,
+            ..active_gate
+        },
+        AnimationGateInputs {
+            software_adapter: true,
+            ..active_gate
+        },
+    ] {
+        let (us, reqs) = sched.step(static_gate, t0 + Duration::from_secs(10));
+        assert_eq!(us, 0.0);
+        assert!(!reqs);
+    }
+
+    // Verify `sys(gpu)` & `sys(sensor)` detection on `ClientSnapshot`
+    let mut snap = ClientSnapshot::default();
+    assert!(!has_active_hardware_diagnostic(&snap));
+    let mut active_tools = BTreeMap::new();
+    active_tools.insert(
+        "call-1".to_owned(),
+        json!({ "toolName": "sys", "args": { "scope": "sensor" } }),
+    );
+    Arc::make_mut(&mut snap.loaded_sessions).insert(
+        "s1".to_owned(),
+        Arc::new(SessionViewSnapshot {
+            id: "s1".to_owned(),
+            cwd: None,
+            revision: 1,
+            event_cursor: None,
+            leaf_id: None,
+            running: true,
+            compacting: false,
+            auto_retry: None,
+            active_turn_started_ms: None,
+            messages: Arc::new(Vec::new()),
+            entries: Arc::new(Vec::new()),
+            active_tools: Arc::new(active_tools),
+            streaming_assistant: None,
+            bitlocker: None,
+            context_usage: None,
+            usage: None,
+            queue: None,
+            ui: None,
+            runbook_executions: Arc::new(Vec::new()),
+            runbook_exec_available: true,
+            estimated_bytes: 0,
+        }),
+    );
+    assert!(has_active_hardware_diagnostic(&snap));
+}
+
+#[test]
+fn window_geometry_multi_dpi_clamping_drag_intersection_and_normal_bounds() {
+    let primary = DisplayWorkArea {
+        display_id: None,
+        hint: compute_display_hint("disp-primary"),
+        work_x: 0.0,
+        work_y: 0.0,
+        work_width: 1366.0,
+        work_height: 768.0,
+    };
+    let secondary = DisplayWorkArea {
+        display_id: None,
+        hint: compute_display_hint("disp-secondary-2k"),
+        work_x: 1366.0,
+        work_y: -200.0,
+        work_width: 2560.0,
+        work_height: 1400.0,
+    };
+    let displays = [primary.clone(), secondary.clone()];
+
+    // 1. Oversized saved rect on 1366x768 clamps to 90% (1229x691) and centers when offscreen
+    let small_settings = DesktopSettingsDto {
+        display_hint: Some(primary.hint.clone()),
+        window_width: Some(2400),
+        window_height: Some(1600),
+        window_x: Some(-2000),
+        window_y: Some(-900),
+        ..DesktopSettingsDto::default()
+    };
+    let res_small = resolve_startup_window_geometry(&small_settings, &displays);
+    assert_eq!(res_small.width, 1229.0);
+    assert_eq!(res_small.height, 691.0);
+    assert_eq!(res_small.x, 69.0);
+    assert_eq!(res_small.y, 39.0);
+
+    // 2. Secondary display hint matches secondary work area & preserves valid drag bar position
+    let sec_settings = DesktopSettingsDto {
+        display_hint: Some(secondary.hint.clone()),
+        window_width: Some(1400),
+        window_height: Some(900),
+        window_x: Some(1500),
+        window_y: Some(-150),
+        ..DesktopSettingsDto::default()
+    };
+    let res_sec = resolve_startup_window_geometry(&sec_settings, &displays);
+    assert_eq!(
+        res_sec.display_hint.as_deref(),
+        Some(secondary.hint.as_str())
+    );
+    assert_eq!(res_sec.x, 1500.0);
+    assert_eq!(res_sec.y, -150.0);
+
+    // 3. NormalBoundsTracker preserves normal restore bounds across maximize & minimize
+    let mut tracker = NormalBoundsTracker::from_resolved(&res_sec);
+    let initial_bounds = Bounds {
+        origin: Point {
+            x: px(1500.0),
+            y: px(-150.0),
+        },
+        size: Size {
+            width: px(1400.0),
+            height: px(900.0),
+        },
+    };
+    assert!(
+        !tracker.observe(initial_bounds, false, false, Some(secondary.hint.clone())),
+        "initial window creation frame must not emit a settings PATCH"
+    );
+
+    // User moves normal window to (1600, -120)
+    let moved_bounds = Bounds {
+        origin: Point {
+            x: px(1600.0),
+            y: px(-120.0),
+        },
+        size: Size {
+            width: px(1440.0),
+            height: px(920.0),
+        },
+    };
+    assert!(tracker.observe(moved_bounds, false, false, Some(secondary.hint.clone())));
+
+    // User maximizes to 2560x1400 -> `window_maximized` flips to true, normal rect stays 1440x920 @ (1600, -120)!
+    let max_bounds = Bounds {
+        origin: Point {
+            x: px(1366.0),
+            y: px(-200.0),
+        },
+        size: Size {
+            width: px(2560.0),
+            height: px(1400.0),
+        },
+    };
+    assert!(tracker.observe(max_bounds, true, false, Some(secondary.hint.clone())));
+    let patch = tracker.take_pending_patch().expect("maximize patch");
+    assert_eq!(patch.window_maximized, Some(true));
+    assert_eq!(patch.window_width, Some(Some(1440)));
+    assert_eq!(patch.window_height, Some(Some(920)));
+    assert_eq!(patch.window_x, Some(Some(1600)));
+    assert_eq!(patch.window_y, Some(Some(-120)));
+
+    // Minimized 0x0 notification is ignored
+    let min_bounds = Bounds {
+        origin: Point {
+            x: px(-32000.0),
+            y: px(-32000.0),
+        },
+        size: Size {
+            width: px(0.0),
+            height: px(0.0),
+        },
+    };
+    assert!(!tracker.observe(min_bounds, false, true, None));
+}
+
+#[test]
+fn desktop_cli_health_check_lock_free_and_corrupt_asset_rejection() {
+    let parsed = parse_cli_args([
+        "--health-check".to_owned(),
+        "--ui".to_owned(),
+        "tui".to_owned(),
+    ])
+    .unwrap();
+    assert!(parsed.health_check);
+    assert_eq!(parsed.ui, Some(RestartUi::Tui));
+    let parsed_default = parse_cli_args(std::iter::empty::<String>()).unwrap();
+    assert_eq!(parsed_default.ui, None);
+
+    let fixture = KitTempFixture::with_assets();
+    let ver = run_desktop_health_check(&fixture.root, Some("0.1.0")).unwrap();
+    assert_eq!(ver, "v0.1.0");
+
+    // Hold single-instance desktop lock while spawning real `cst-pilot.exe --health-check`!
+    let boot_opts = BootstrapOptions {
+        require_elevation: false,
+        ..BootstrapOptions::default()
+    };
+    let guard = match acquire_or_activate_desktop_instance(&fixture.root, &boot_opts).unwrap() {
+        DesktopInstanceOutcome::Acquired(g) => g,
+        DesktopInstanceOutcome::ActivatedExisting { .. } => panic!("unexpected existing instance"),
+    };
+
+    let exe = Path::new(env!("CARGO_BIN_EXE_cst-pilot"));
+    let output = Command::new(exe)
+        .arg("--health-check")
+        .arg("--kit-root")
+        .arg(&fixture.root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "cst-pilot.exe --health-check failed: stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout.trim(), "cst-pilot v0.1.0");
+    assert!(
+        !fixture.root.join("data/logs").exists(),
+        "--health-check must have zero log directory / slice side effects"
+    );
+    let help_output = Command::new(exe)
+        .arg("--help")
+        .current_dir(&fixture.root)
+        .output()
+        .unwrap();
+    assert!(help_output.status.success());
+    assert!(!fixture.root.join("data/logs").exists());
+    drop(guard);
+
+    // Missing required skill (e.g., new `files` or `web-search`) -> health check must fail cleanly
+    for required_skill in ["files", "web-search"] {
+        let skill_path = fixture
+            .root
+            .join(format!("app/skills/{required_skill}/SKILL.md"));
+        let backup = fs::read(&skill_path).unwrap();
+        fs::remove_file(&skill_path).unwrap();
+        assert!(
+            run_desktop_health_check(&fixture.root, Some("0.1.0")).is_err(),
+            "missing required skill {required_skill} must fail desktop health check"
+        );
+        fs::write(&skill_path, backup).unwrap();
+    }
+
+    // Corrupt SFNT font header -> must fail cleanly without modifying files
+    let mono_path = fixture
+        .root
+        .join("app/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
+    fs::write(&mono_path, b"BAD_FONT_HEADER_BYTES").unwrap();
+    let bad_out = Command::new(exe)
+        .arg("--health-check")
+        .arg("--kit-root")
+        .arg(&fixture.root)
+        .output()
+        .unwrap();
+    assert!(!bad_out.status.success());
+    assert_eq!(fs::read(&mono_path).unwrap(), b"BAD_FONT_HEADER_BYTES");
+}
+
+#[derive(Default)]
+struct MockServerState {
+    channel_mode: String,
+    sidebar_collapsed: bool,
+    reject_sse: bool,
+    running_sessions: bool,
+    web_closed_calls: usize,
+    exit_calls: usize,
+    patched_bodies: Vec<Value>,
+}
+
+struct MockDesktopBackend {
+    rt: tokio::runtime::Runtime,
+    port: u16,
+    token: String,
+    state: Arc<Mutex<MockServerState>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl MockDesktopBackend {
+    fn start() -> Self {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let state = Arc::new(Mutex::new(MockServerState {
+            channel_mode: "app_active".to_owned(),
+            sidebar_collapsed: false,
+            reject_sse: false,
+            running_sessions: true,
+            web_closed_calls: 0,
+            exit_calls: 0,
+            patched_bodies: Vec::new(),
+        }));
+        let stop = Arc::new(AtomicBool::new(false));
+        let token = "test-app-bearer-token-step3".to_owned();
+
+        let state_bg = Arc::clone(&state);
+        let stop_bg = Arc::clone(&stop);
+        let port = rt.block_on(async move {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                while !stop_bg.load(Ordering::Relaxed) {
+                    let Ok((mut stream, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let st = Arc::clone(&state_bg);
+                    let st_stop = Arc::clone(&stop_bg);
+                    tokio::spawn(async move {
+                        let mut buf = vec![0u8; 16384];
+                        let Ok(n) = stream.read(&mut buf).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let first_line = req.lines().next().unwrap_or("");
+                        let mut parts = first_line.split_whitespace();
+                        let method = parts.next().unwrap_or("GET");
+                        let path = parts.next().unwrap_or("/");
+                        let body_str = req.split("\r\n\r\n").nth(1).unwrap_or("");
+
+                        if path.starts_with("/api/app/events") || path.starts_with("/api/events/stream") {
+                            if st.lock().unwrap().reject_sse {
+                                return;
+                            }
+                            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n: connected\n\n";
+                            let _ = stream.write_all(hdr.as_bytes()).await;
+                            while !st_stop.load(Ordering::Relaxed) {
+                                tokio::time::sleep(Duration::from_millis(200)).await;
+                                if stream.write_all(b": ping\n\n").await.is_err() {
+                                    break;
+                                }
+                            }
+                            return;
+                        }
+
+                        let resp_json = {
+                            let mut guard = st.lock().unwrap();
+                            match (method, path) {
+                                ("GET", "/api/health") => json!({
+                                    "connected": true,
+                                    "stopping": false,
+                                    "version": "v0.1.0"
+                                }),
+                                ("GET", "/api/state") => json!({
+                                    "version": "v0.1.0",
+                                    "channelMode": guard.channel_mode,
+                                    "multiplexStream": true
+                                }),
+                                ("GET", "/api/sessions") => json!({
+                                    "sessions": [
+                                        { "id": "sess-1", "title": "蓝屏 0x116 显卡驱动排查", "running": guard.running_sessions }
+                                    ]
+                                }),
+                                ("GET", p) if p.starts_with("/api/models") => json!({
+                                    "models": [],
+                                    "catalog": [],
+                                    "unavailableEnabled": []
+                                }),
+                                ("GET", "/api/auth") => json!({ "providers": [] }),
+                                ("GET", p) if p.starts_with("/api/account") => json!({
+                                    "signedIn": true,
+                                    "profile": {
+                                        "supported": true,
+                                        "studentId": "20260001",
+                                        "name": "测试队员"
+                                    }
+                                }),
+                                ("GET", "/api/app/settings") => json!({
+                                    "theme": "light",
+                                    "defaultView": "gui",
+                                    "sidebarCollapsed": guard.sidebar_collapsed,
+                                    "windowMaximized": false
+                                }),
+                                ("PATCH", "/api/app/settings") => {
+                                    if let Ok(v) = serde_json::from_str::<Value>(body_str) {
+                                        if let Some(c) = v.get("sidebarCollapsed").and_then(Value::as_bool) {
+                                            guard.sidebar_collapsed = c;
+                                        }
+                                        guard.patched_bodies.push(v);
+                                    }
+                                    json!({
+                                        "theme": "light",
+                                        "defaultView": "gui",
+                                        "sidebarCollapsed": guard.sidebar_collapsed,
+                                        "windowMaximized": false
+                                    })
+                                }
+                                ("GET", "/api/ui-hints") => json!({}),
+                                ("GET", "/api/app/update/status") => json!({
+                                    "status": { "phase": "idle" }
+                                }),
+                                ("POST", "/api/app/web/open") => {
+                                    guard.channel_mode = "web_active".to_owned();
+                                    json!({ "url": "http://127.0.0.1:43110/?ticket=mock" })
+                                }
+                                ("POST", "/api/app/web/close") => {
+                                    guard.channel_mode = "app_active".to_owned();
+                                    guard.web_closed_calls += 1;
+                                    json!({ "channelMode": "app_active" })
+                                }
+                                ("GET", "/api/lifecycle") => json!({
+                                    "stopping": false,
+                                    "version": "v0.1.0",
+                                    "activeExports": 0,
+                                    "sessions": [
+                                        {
+                                            "id": "sess-1",
+                                            "title": "蓝屏排查",
+                                            "running": guard.running_sessions,
+                                            "pendingInboxCount": 1
+                                        }
+                                    ]
+                                }),
+                                ("POST", "/api/app/exit") => {
+                                    guard.exit_calls += 1;
+                                    json!({ "stopping": true })
+                                }
+                                _ => json!({}),
+                            }
+                        };
+
+                        let body_bytes = serde_json::to_vec(&resp_json).unwrap();
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body_bytes.len()
+                        );
+                        let _ = stream.write_all(header.as_bytes()).await;
+                        let _ = stream.write_all(&body_bytes).await;
+                    });
+                }
+            });
+            port
+        });
+
+        Self {
+            rt,
+            port,
+            token,
+            state,
+            stop,
+        }
+    }
+}
+
+impl Drop for MockDesktopBackend {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+#[gpui_kit::test]
+async fn narrow_sidebar_manual_override_and_drawer_follow_viewport_transitions(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = KitTempFixture::with_assets();
+    let backend = MockDesktopBackend::start();
+    backend.state.lock().unwrap().reject_sse = true;
+    let self_id = ProcessIdentity::current().unwrap();
+    let endpoint = VerifiedServerEndpoint {
+        kit_root: fixture.root.clone(),
+        pid: self_id.pid,
+        process_created: self_id.created,
+        port: backend.port,
+        version: "v0.1.0".into(),
+        http: AppHttpClient::new(backend.port, &backend.token).unwrap(),
+        spawned_by_client: false,
+    };
+    let handle = CstClient::from_verified_endpoint(backend.rt.handle(), endpoint, None).unwrap();
+    let (win, _) = cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_shell_keys(cx);
+        open_desktop_shell_window_with_handle(handle.clone(), None, cx).unwrap()
+    });
+    let resize = |cx: &gpui_kit::TestAppContext, w, h| {
+        cx.simulate_window_resize(win, Size::new(px(w), px(h)));
+    };
+
+    resize(cx, 1119.0, 700.0);
+    cx.update_window(win, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("topbar-mklbe").visible());
+        window.click("topbar-recent-drawer-btn", cx);
+        assert!(window.find("recent-sessions-drawer").visible());
+    })
+    .unwrap();
+    // The first resize persists its normal bounds even without a startup geometry event.
+    cx.wait_for(win, Duration::from_secs(2), |_, _| {
+        backend
+            .state
+            .lock()
+            .unwrap()
+            .patched_bodies
+            .iter()
+            .any(|patch| patch["windowWidth"] == 1119 && patch["windowHeight"] == 700)
+    })
+    .await;
+    assert!(
+        backend
+            .state
+            .lock()
+            .unwrap()
+            .patched_bodies
+            .iter()
+            .all(|patch| { patch.get("sidebarCollapsed").is_none() })
+    );
+
+    resize(cx, 1120.0, 700.0);
+    // HTTP revisions apply even with no SSE connection. A persisted collapse
+    // must stay collapsed across the breakpoint, unlike an automatic collapse.
+    backend.state.lock().unwrap().sidebar_collapsed = true;
+    backend
+        .rt
+        .block_on(handle.query_desktop_settings())
+        .unwrap();
+    assert!(!handle.snapshot().connected);
+    cx.wait_for(win, Duration::from_secs(2), |window, _| {
+        window.try_find("sidebar-l081m1").is_none()
+    })
+    .await;
+    resize(cx, 1119.0, 700.0);
+    resize(cx, 1120.0, 700.0);
+    cx.update_window(win, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("sidebar-l081m1").is_none());
+    })
+    .unwrap();
+    backend.state.lock().unwrap().sidebar_collapsed = false;
+    backend
+        .rt
+        .block_on(handle.query_desktop_settings())
+        .unwrap();
+    cx.wait_for(win, Duration::from_secs(2), |window, _| {
+        window.try_find("sidebar-l081m1").is_some()
+    })
+    .await;
+
+    resize(cx, 1119.0, 700.0);
+    cx.update_window(win, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("recent-sessions-drawer").is_none());
+        window.press("ctrl-b", cx);
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(cst_desktop::theme::motion::NORMAL);
+    cx.update_window(win, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("sidebar-l081m1").visible());
+    })
+    .unwrap();
+
+    resize(cx, 1.0, 1.0);
+    resize(cx, 1100.0, 700.0);
+    cx.update_window(win, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.find("sidebar-l081m1").visible(),
+            "manual expansion is retained within the narrow viewport"
+        );
+    })
+    .unwrap();
+    resize(cx, 1120.0, 700.0);
+    resize(cx, 1119.0, 700.0);
+    resize(cx, 1120.0, 1.0);
+    cx.update_window(win, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("sidebar-l081m1").is_none());
+    })
+    .unwrap();
+    resize(cx, 1120.0, 700.0);
+    cx.update_window(win, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("sidebar-l081m1").visible());
+    })
+    .unwrap();
+    cx.wait_for(win, Duration::from_secs(2), |_, _| {
+        backend
+            .state
+            .lock()
+            .unwrap()
+            .patched_bodies
+            .iter()
+            .any(|patch| patch["sidebarCollapsed"] == false)
+    })
+    .await;
+}
+
+#[gpui_kit::test]
+async fn headless_gpui_shell_sidebar_drawer_escape_web_lock_and_exit_confirm(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = KitTempFixture::with_assets();
+    let backend = MockDesktopBackend::start();
+    let self_id = ProcessIdentity::current().unwrap();
+    let endpoint = VerifiedServerEndpoint {
+        kit_root: fixture.root.clone(),
+        pid: self_id.pid,
+        process_created: self_id.created,
+        port: backend.port,
+        version: "v0.1.0".into(),
+        http: AppHttpClient::new(backend.port, &backend.token).unwrap(),
+        spawned_by_client: false,
+    };
+    let handle = CstClient::from_verified_endpoint(backend.rt.handle(), endpoint, None).unwrap();
+    backend
+        .rt
+        .block_on(handle.refresh_globals())
+        .expect("initial globals refresh");
+
+    let (win_handle, shell) = cx.update(|cx| {
+        let font_report = cst_desktop::theme::load_bundled_fonts(&fixture.root, cx);
+        assert!(font_report.loaded_cjk, "{font_report:?}");
+        assert!(font_report.loaded_mono, "{font_report:?}");
+        assert_eq!(font_report.ui_family(), "Source Han Sans CN VF");
+        assert_eq!(font_report.mono_family(), "JetBrainsMonoNL Nerd Font Mono");
+        assert!(font_report.warning.is_none(), "{font_report:?}");
+        gpui_kit::init(cx);
+        register_shell_keys(cx);
+        open_desktop_shell_window_with_handle(handle.clone(), Some(font_report), cx).unwrap()
+    });
+
+    // 1. Initial expanded state: `sidebar-l081m1` + `topbar-gels8` + `workspace-home-view` visible
+    cx.update_window(win_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("sidebar-l081m1").visible());
+        assert!(window.find("topbar-gels8").visible());
+        assert!(window.find("workspace-home-view").visible());
+        assert!(window.try_find("topbar-mklbe").is_none());
+    })
+    .unwrap();
+
+    // 2. Collapse sidebar via `ctrl-b` -> switches to `topbar-mklbe` and focuses expand button
+    cx.update_window(win_handle, |_, window, cx| {
+        window.press("ctrl-b", cx);
+        assert!(window.try_find("sidebar-l081m1").is_none());
+        assert!(window.find("topbar-mklbe").visible());
+        assert_eq!(
+            window.find("topbar-expand-sidebar-btn").focused(),
+            Some(true)
+        );
+    })
+    .unwrap();
+
+    // 3. Reverse the drawer mid-flight, without remounting it at its closed position.
+    cx.update_window(win_handle, |_, window, cx| {
+        window.click("topbar-recent-drawer-btn", cx);
+        assert!(window.find("recent-sessions-drawer").visible());
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(75));
+    let opening_x = cx
+        .update_window(win_handle, |_, window, cx| {
+            window.render_frame(cx);
+            let x = window.find("recent-sessions-drawer").bounds().origin.x;
+            window.press("escape", cx);
+            assert!(window.try_find("recent-sessions-drawer").is_none());
+            x
+        })
+        .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(20));
+    cx.update_window(win_handle, |_, window, cx| {
+        window.click("topbar-recent-drawer-btn", cx);
+        let reopening_x = window.find("recent-sessions-drawer").bounds().origin.x;
+        assert!(reopening_x > gpui_kit::px(-116.0) && reopening_x < opening_x);
+
+        // Escape still removes the interactive surface immediately and restores focus.
+        window.press("escape", cx);
+        assert!(window.try_find("recent-sessions-drawer").is_none());
+        assert_eq!(
+            window.find("topbar-recent-drawer-btn").focused(),
+            Some(true)
+        );
+    })
+    .unwrap();
+
+    // Account menu exits without retaining its interactive surface or losing trigger focus.
+    cx.update_window(win_handle, |_, window, cx| {
+        window.click("topbar-account-btn", cx);
+        assert!(window.try_find("account-popover-menu").is_some());
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(cst_desktop::theme::motion::POPOVER_OPEN);
+    cx.update_window(win_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("escape", cx);
+        assert!(window.try_find("account-popover-menu").is_none());
+        assert_eq!(window.find("topbar-account-btn").focused(), Some(true));
+        // Reopen during the exit so the lock has a live menu to cancel.
+        window.click("topbar-account-btn", cx);
+        assert!(window.try_find("account-popover-menu").is_some());
+    })
+    .unwrap();
+
+    // 4. `WebActive` lock overlay (`WO6NQ`) & `"切回桌面端"` recovery
+    {
+        backend.state.lock().unwrap().channel_mode = "web_active".to_owned();
+    }
+    backend.rt.block_on(handle.refresh_globals()).unwrap();
+    assert_eq!(handle.snapshot().channel_mode, ChannelModeDto::WebActive);
+
+    cx.wait_for(win_handle, Duration::from_secs(2), |window, _| {
+        window.try_find("web-active-card-wo6nq").is_some()
+    })
+    .await;
+
+    cx.update_window(win_handle, |_, window, cx| {
+        assert!(window.try_find("account-popover-menu").is_none());
+        window.click("web-active-switch-back-btn", cx);
+    })
+    .unwrap();
+
+    cx.wait_for(win_handle, Duration::from_secs(2), |window, _| {
+        window.try_find("web-active-card-wo6nq").is_none()
+    })
+    .await;
+    assert_eq!(backend.state.lock().unwrap().web_closed_calls, 1);
+    cx.update_window(win_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("account-popover-menu").is_none());
+    })
+    .unwrap();
+
+    // 5. Close button (`window-btn-close`) with active session -> opens `pFooK` 384px exit dialog,
+    //    initial focus on `"取消"`, `escape` dismisses safely without calling `/api/app/exit`!
+    cx.update_window(win_handle, |_, window, cx| {
+        window.click("window-btn-close", cx);
+    })
+    .unwrap();
+
+    cx.wait_for(win_handle, Duration::from_secs(2), |window, _| {
+        window.try_find("exit-dialog-card-pfook").is_some()
+    })
+    .await;
+
+    cx.update_window(win_handle, |_, window, cx| {
+        let card = window.find("exit-dialog-card-pfook");
+        assert_eq!(f32::from(card.bounds().size.width), 384.0);
+        assert_eq!(window.find("exit-dialog-cancel-btn").focused(), Some(true));
+        // Left at safe cancel button clamps without wrapping onto destructive exit.
+        window.press("left", cx);
+        assert_eq!(window.find("exit-dialog-cancel-btn").focused(), Some(true));
+        // Right glides onto confirm exit, and right again clamps at confirm exit.
+        window.press("right", cx);
+        assert_eq!(window.find("exit-dialog-confirm-btn").focused(), Some(true));
+        window.press("right", cx);
+        assert_eq!(window.find("exit-dialog-confirm-btn").focused(), Some(true));
+        // Left returns to safe cancel; End / Home jump across endpoints.
+        window.press("left", cx);
+        assert_eq!(window.find("exit-dialog-cancel-btn").focused(), Some(true));
+        window.press("end", cx);
+        assert_eq!(window.find("exit-dialog-confirm-btn").focused(), Some(true));
+        window.press("home", cx);
+        assert_eq!(window.find("exit-dialog-cancel-btn").focused(), Some(true));
+        // Tab loop still stays trapped inside the dialog.
+        window.press("tab", cx);
+        assert_eq!(window.find("exit-dialog-confirm-btn").focused(), Some(true));
+        window.press("tab", cx);
+        assert_eq!(window.find("exit-dialog-cancel-btn").focused(), Some(true));
+
+        // Space on focused cancel button dismisses safely without triggering exit.
+        window.press("space", cx);
+        assert!(window.try_find("exit-dialog-card-pfook").is_none());
+    })
+    .unwrap();
+
+    // Re-open exit dialog and verify Esc also dismisses safely without calling `/api/app/exit`.
+    cx.update_window(win_handle, |_, window, cx| {
+        window.click("window-btn-close", cx);
+    })
+    .unwrap();
+
+    cx.wait_for(win_handle, Duration::from_secs(2), |window, _| {
+        window.try_find("exit-dialog-card-pfook").is_some()
+    })
+    .await;
+
+    cx.update_window(win_handle, |_, window, cx| {
+        assert_eq!(window.find("exit-dialog-cancel-btn").focused(), Some(true));
+        window.press("escape", cx);
+        assert!(window.try_find("exit-dialog-card-pfook").is_none());
+    })
+    .unwrap();
+
+    cx.update(|cx| {
+        assert!(!shell.read(cx).has_exit_dialog());
+    });
+    assert_eq!(backend.state.lock().unwrap().exit_calls, 0);
+}
+
+#[gpui_kit::test]
+async fn headless_welcome_plays_once_and_notices_pause_on_hover(cx: &mut gpui_kit::TestAppContext) {
+    cx.executor().allow_parking();
+
+    let fixture = KitTempFixture::with_assets();
+    let backend = MockDesktopBackend::start();
+    let self_id = ProcessIdentity::current().unwrap();
+    let endpoint = VerifiedServerEndpoint {
+        kit_root: fixture.root.clone(),
+        pid: self_id.pid,
+        process_created: self_id.created,
+        port: backend.port,
+        version: "v0.1.0".into(),
+        http: AppHttpClient::new(backend.port, &backend.token).unwrap(),
+        spawned_by_client: false,
+    };
+    let handle = CstClient::from_verified_endpoint(backend.rt.handle(), endpoint, None).unwrap();
+    backend.rt.block_on(handle.refresh_globals()).unwrap();
+
+    let (win_handle, shell) = cx.update(|cx| {
+        let font_report = cst_desktop::theme::load_bundled_fonts(&fixture.root, cx);
+        gpui_kit::init(cx);
+        register_shell_keys(cx);
+        open_desktop_shell_window_with_handle(handle.clone(), Some(font_report), cx).unwrap()
+    });
+
+    // Bottom-right gear button opens the desktop settings/account popover menu (matching Web),
+    // and clicking "设置" navigates away from Home (marking welcomeStagger as done).
+    cx.update_window(win_handle, |_, window, cx| {
+        window.click("sidebar-settings-btn", cx);
+        assert!(window.find("account-popover-menu").visible());
+        assert!(window.find("account-menu-feedback-btn").visible());
+        window.click("account-menu-settings-btn", cx);
+        assert!(window.find("settings-view-vpwaf").visible());
+        window.click("sidebar-new-session-btn", cx);
+        assert!(window.find("workspace-home-view").visible());
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert!(shell.read(cx).workbench_welcome_stagger_done(cx));
+    });
+
+    // Banner hover pauses 2600ms auto-dismiss and unhover completes countdown
+    shell.update(cx, |this, cx| {
+        this.show_top_notice("已自动保存配置", cx);
+    });
+    cx.update_window(win_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("top-notice-banner").visible());
+        window.hover("top-notice-banner", cx);
+    })
+    .unwrap();
+
+    cx.executor().advance_clock(Duration::from_millis(3200));
+    cx.executor().run_until_parked();
+    cx.update_window(win_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("top-notice-banner").is_some(),
+            "hovered banner must pause auto-dismiss"
+        );
+        window.hover("topbar-gels8", cx);
+    })
+    .unwrap();
+
+    cx.executor().advance_clock(Duration::from_millis(2800));
+    cx.executor().run_until_parked();
+    cx.update_window(win_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("top-notice-banner").is_none(),
+            "unhovered banner must auto-dismiss after remaining duration"
+        );
+    })
+    .unwrap();
+
+    // A notice unmounted under the pointer does not receive a hover-leave.
+    // It must not get stuck paused when a higher-priority error replaces it.
+    shell.update(cx, |this, cx| this.show_top_notice("后台操作已完成", cx));
+    cx.update_window(win_handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.hover("top-notice-banner", cx);
+    })
+    .unwrap();
+    shell.update(cx, |this, cx| this.show_workspace_error("未能保存设置", cx));
+    cx.update_window(win_handle, |_, window, cx| {
+        window.hover("topbar-gels8", cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_millis(2700));
+    cx.executor().run_until_parked();
+    cx.update_window(win_handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("workspace-top-error-bar").is_none());
+        assert!(window.try_find("top-notice-banner").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+async fn desktop_tooltips_share_delay_but_not_window_or_anchor_lifetime(
+    cx: &mut gpui::TestAppContext,
+) {
+    use cst_desktop::theme::motion::{self, DesktopTooltipExt as _, DesktopTooltips};
+    use gpui_kit::{
+        InputEvent as _, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+        MouseMoveEvent, ParentElement as _, Styled as _, TestSupportExt as _, div, point,
+    };
+
+    struct Probe {
+        mounted: bool,
+        layer: gpui::Entity<DesktopTooltips>,
+    }
+    impl gpui::Render for Probe {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let trigger = |id| {
+                div()
+                    .id(id)
+                    .test_support()
+                    .w(px(40.0))
+                    .h(px(40.0))
+                    .desktop_tooltip(id, id)
+            };
+            div()
+                .size_full()
+                .flex()
+                .pl(px(12.0))
+                .pt(px(12.0))
+                .children(self.mounted.then(|| trigger("tip-a")))
+                .child(trigger("tip-b"))
+                .child(self.layer.clone())
+        }
+    }
+    cx.update(|cx| {
+        gpui_kit::base::TooltipDefaults::new()
+            .with_show_delay(motion::TOOLTIP_INITIAL_DELAY)
+            .with_grace_period(motion::TOOLTIP_COOLDOWN)
+            .install(cx);
+    });
+    let open = |cx: &mut gpui::TestAppContext| {
+        cx.add_window(|window, cx| Probe {
+            mounted: true,
+            layer: DesktopTooltips::install(window, cx),
+        })
+    };
+    let first = open(cx);
+    let second = open(cx);
+    let has = |cx: &mut gpui::TestAppContext, win, id: &str| {
+        cx.update_window(win, |_, window, cx| {
+            window.refresh();
+            window.render_frame(cx);
+            window
+                .elements()
+                .iter()
+                .any(|el| el.path().last() == Some(&gpui::SharedString::from(id.to_owned()).into()))
+        })
+        .unwrap()
+    };
+    let hover = |cx: &mut gpui::TestAppContext, win, id: &'static str| {
+        cx.update_window(win, |_, window, cx| window.hover(id, cx))
+            .unwrap();
+    };
+    let tick = |cx: &mut gpui::TestAppContext, ms| {
+        cx.executor().run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(ms));
+        cx.executor().run_until_parked();
+    };
+
+    cx.simulate_window_pointer_state(*first, true, true);
+    hover(cx, *first, "tip-a");
+    tick(cx, 399);
+    assert!(!has(cx, *first, "tooltip-tip-a"));
+    tick(cx, 1);
+    assert!(has(cx, *first, "tooltip-tip-a"));
+    assert!(!has(cx, *second, "tooltip-tip-a"));
+
+    hover(cx, *first, "tip-b");
+    assert!(has(cx, *first, "tooltip-tip-b"));
+    assert!(!has(cx, *first, "tooltip-tip-a"));
+    // A mouse-down outside any tooltip trigger cancels the visible grace period.
+    cx.update_window(*first, |_, window, cx| {
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Right,
+                position: point(px(120.0), px(20.0)),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    assert!(!has(cx, *first, "tooltip-tip-b"));
+
+    hover(cx, *first, "tip-a");
+    tick(cx, 400);
+    assert!(has(cx, *first, "tooltip-tip-a"));
+    first
+        .update(cx, |probe, _, cx| {
+            probe.mounted = false;
+            cx.notify();
+        })
+        .unwrap();
+    // Move away and remove the hovered trigger before its normal leave delay expires.
+    cx.update_window(*first, |_, window, cx| {
+        window.dispatch_event(
+            MouseMoveEvent {
+                position: point(px(120.0), px(20.0)),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    has(cx, *first, "tooltip-tip-a");
+    tick(cx, 0);
+    assert!(!has(cx, *first, "tooltip-tip-a"));
+
+    hover(cx, *first, "tip-b");
+    tick(cx, 400);
+    assert!(has(cx, *first, "tooltip-tip-b"));
+    cx.simulate_window_pointer_state(*first, false, false);
+    cx.simulate_window_pointer_state(*second, true, true);
+    assert!(!has(cx, *first, "tooltip-tip-b"));
+    hover(cx, *second, "tip-a");
+    tick(cx, 399);
+    assert!(!has(cx, *second, "tooltip-tip-a"));
+    tick(cx, 1);
+    assert!(has(cx, *second, "tooltip-tip-a"));
+}

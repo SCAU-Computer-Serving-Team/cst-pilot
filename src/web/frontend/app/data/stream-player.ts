@@ -3,7 +3,7 @@ import type { Message } from "./web-state";
 // 流式播放节奏（opencode desktop 的追赶式 pacing，持续步进版）：
 // 流式期间每 24ms 步进一批，步长随积压分档（匀速供给→匀速播放，积压大→自动加速追赶）；
 // 消息结束（message_end/agent_end）或重置时立即放行剩余内容。
-export const PACE_MS = 24;
+const PACE_MS = 24;
 const SNAP_WINDOW = 8;
 const SNAP = /[\s.,!?;:)\]]/;
 

@@ -97,6 +97,7 @@ fn run_health_checks_in_shared_job(
     struct Handle(HANDLE);
     impl Drop for Handle {
         fn drop(&mut self) {
+            // SAFETY: This guard owns a successful handle acquisition and closes it once.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -108,6 +109,7 @@ fn run_health_checks_in_shared_job(
     }
     impl Drop for Attributes {
         fn drop(&mut self) {
+            // SAFETY: The attribute list was initialized in `_memory`, which outlives its destruction.
             unsafe {
                 DeleteProcThreadAttributeList(self.ptr);
             }
@@ -151,6 +153,8 @@ fn run_health_checks_in_shared_job(
     crate::io::cancelled(cancel)?;
     let deadline = Instant::now() + timeout;
 
+    // SAFETY: Win32 structures and buffers are initialized and live for their synchronous calls;
+    // acquired handles have one owner and the child inherits only the listed pipe.
     unsafe {
         let job = Handle(CreateJobObjectW(None, PCWSTR::null()).map_err(err)?);
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -381,6 +385,7 @@ mod native {
         if pid == 0 {
             return Err("升级父进程标识无效。".into());
         }
+        // SAFETY: OpenProcess receives a PID and flags, with no caller-owned pointer arguments.
         let handle = match unsafe {
             OpenProcess(
                 PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
@@ -388,6 +393,7 @@ mod native {
                 pid,
             )
         } {
+            // SAFETY: A successful open transfers a fresh process handle to OwnedHandle.
             Ok(handle) => unsafe { OwnedHandle::from_raw_handle(handle.0) },
             Err(error) if error.code().0 as u32 == 0x8007_0057 => return Ok(None),
             Err(_) => return Err("升级父进程无法核验。".into()),
@@ -398,6 +404,7 @@ mod native {
             FILETIME::default(),
             FILETIME::default(),
         );
+        // SAFETY: The live process handle is borrowed and each FILETIME output is writable.
         unsafe {
             GetProcessTimes(
                 HANDLE(handle.as_raw_handle()),
@@ -436,6 +443,7 @@ mod native {
         for parent in opened {
             loop {
                 crate::io::cancelled(cancel)?;
+                // SAFETY: `parent` owns the process handle with SYNCHRONIZE access throughout the wait.
                 match unsafe { WaitForSingleObject(HANDLE(parent.handle.as_raw_handle()), 20) } {
                     WAIT_OBJECT_0 => break,
                     WAIT_TIMEOUT if Instant::now() < deadline => (),

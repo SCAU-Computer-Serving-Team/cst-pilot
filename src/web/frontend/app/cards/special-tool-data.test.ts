@@ -131,13 +131,6 @@ const result = (details: unknown, isError = false): Message => ({
 	details,
 	isError,
 });
-test("特殊工具范围和默认 scope 与画布相符", () => {
-	assert.equal(specialToolKind(call("sys")), "sys-overview");
-	assert.equal(specialToolKind(call("sys", { scope: "proc" })), undefined);
-	assert.equal(specialToolKind(call("bitlocker")), undefined);
-	assert.equal(specialToolKind(call("bitlocker", { scope: "status" })), undefined);
-	assert.equal(specialToolKind(call("bitlocker", { scope: "decrypt" })), "bitlocker");
-});
 test("概览保留零值，采集失败不显示已采集", () => {
 	const c = call("sys");
 	const v = mapSpecialTool(
@@ -197,9 +190,12 @@ test("清单以结果中的标题和命令为准，调用缺参也能恢复", ()
 	const restored = mapSpecialTool(call("runbook"), result({ runbook: { title: "修订后清单", commands } }));
 	assert.deepEqual(restored?.kind === "runbook" && restored.commands, commands);
 });
-test("方案和交付使用相同命令卡，文本结果也能独立恢复", () => {
+test("命令卡文本结果也能独立恢复", () => {
 	const commands = [{ shell: "cmd", admin: false, summary: "说明", command: "echo restored" }];
-	for (const name of ["command_plan", "runbook_deliver"]) {
+	for (const [action, file, expected] of [
+		["planned", undefined, "方案已保存"],
+		["delivered", "E:/outbox/plan.txt", "已生成"],
+	] as const) {
 		const details = {
 			runbook: {
 				title: "新方案",
@@ -207,17 +203,17 @@ test("方案和交付使用相同命令卡，文本结果也能独立恢复", ()
 				levelLabel: "安全",
 				commands,
 				items: 1,
-				action: name === "command_plan" ? "planned" : "delivered",
-				...(name === "runbook_deliver" ? { file: "E:/outbox/plan.txt" } : {}),
+				action,
+				...(file ? { file } : {}),
 			},
 		};
 		const message = result(details);
 		delete message.details;
-		const view = mapSpecialTool(call(name), message);
+		const view = mapSpecialTool(call("runbook"), message);
 		assert.equal(view?.kind, "runbook");
 		if (view?.kind !== "runbook") throw new Error("命令卡缺失");
 		assert.deepEqual(view.commands, commands);
-		assert.equal(view.summary, name === "command_plan" ? "方案已保存" : "已生成");
+		assert.equal(view.summary, expected);
 	}
 });
 
@@ -227,7 +223,7 @@ test("清单映射执行策略、本机校验与环境可用标记", () => {
 		{ shell: "cmd", admin: false, summary: "查看 IP", command: "ipconfig /all" },
 	];
 	const view = mapSpecialTool(
-		call("command_plan"),
+		call("runbook"),
 		result({
 			runbook: {
 				runbookId: "rb-1",
@@ -259,7 +255,7 @@ test("清单映射执行策略、本机校验与环境可用标记", () => {
 
 	// 缺省字段按 fail-closed 收敛：未提供 machineMatched / execAvailable 或 shell 缺失时默认不可直接运行
 	const fallback = mapSpecialTool(
-		call("command_plan"),
+		call("runbook"),
 		result({
 			runbook: {
 				title: "旧记录",

@@ -33,7 +33,7 @@ struct ActiveSessionState {
 }
 
 /// Session-scoped collection bridge reused across `reload` generations on a single session host.
-pub struct SessionCollectBridge {
+pub(crate) struct SessionCollectBridge {
     hub: Arc<CollectionHub>,
     channel: String,
     cwd: String,
@@ -44,7 +44,7 @@ pub struct SessionCollectBridge {
 }
 
 impl SessionCollectBridge {
-    pub fn new(
+    pub(crate) fn new(
         hub: Arc<CollectionHub>,
         channel: impl Into<String>,
         cwd: impl Into<String>,
@@ -76,7 +76,7 @@ impl SessionCollectBridge {
         (sid.unwrap_or_default(), guard.generation, guard.turn_id)
     }
 
-    pub fn on_session_event(&self, event: AgentSessionEvent) {
+    pub(crate) fn on_session_event(&self, event: AgentSessionEvent) {
         match event {
             AgentSessionEvent::CompactionEnd {
                 reason,
@@ -221,7 +221,7 @@ impl SessionCollectBridge {
         }
     }
 
-    pub fn register(self: &Arc<Self>, api: &mut ExtensionRegistrar) {
+    pub(crate) fn register(self: &Arc<Self>, api: &mut ExtensionRegistrar) {
         let bridge = self.clone();
         api.on_input(move |event, ctx| {
             let (_, generation, _) = bridge.snapshot_ids();
@@ -969,13 +969,13 @@ impl SessionCollectBridge {
 
 /// Wraps a [`BitLockerHostChannel`] to emit `tool.bitlocker_prompt` metadata while never reading
 /// or logging recovery password answers.
-pub struct ObservingBitLockerHost {
+pub(crate) struct ObservingBitLockerHost {
     inner: Arc<dyn BitLockerHostChannel>,
     hub: Arc<CollectionHub>,
 }
 
 impl ObservingBitLockerHost {
-    pub fn wrap(
+    pub(crate) fn wrap(
         inner: Arc<dyn BitLockerHostChannel>,
         hub: Arc<CollectionHub>,
     ) -> Arc<dyn BitLockerHostChannel> {

@@ -87,12 +87,14 @@ mod native {
     struct Apartment;
     impl Apartment {
         fn new() -> Result<Self, NativeError> {
+            // SAFETY: Initialization is on the current worker; its successful call is balanced by Apartment::drop.
             unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() }
                 .map_err(|e| error("CoInitializeEx", e))?;
             let guard = Self;
             static SECURITY: OnceLock<Result<(), NativeError>> = OnceLock::new();
             SECURITY
                 .get_or_init(|| {
+                    // SAFETY: COM is initialized on this worker; no optional security descriptors are supplied.
                     match unsafe {
                         CoInitializeSecurity(
                             None,
@@ -117,6 +119,7 @@ mod native {
     }
     impl Drop for Apartment {
         fn drop(&mut self) {
+            // SAFETY: This guard represents one successful initialization on the current worker.
             unsafe { CoUninitialize() }
         }
     }
@@ -148,6 +151,7 @@ mod native {
     fn secure(proxy: impl windows::core::Param<IUnknown>) -> Result<(), NativeError> {
         // Pass the original interface proxy. QueryInterface(IUnknown) can select
         // a different proxy whose blanket would not protect this interface.
+        // SAFETY: The borrowed interface is a live COM proxy and no identity pointer is supplied.
         unsafe {
             CoSetProxyBlanket(
                 proxy,
@@ -171,9 +175,11 @@ mod native {
             check(control)?;
             let apartment = Apartment::new()?;
             let locator: IWbemLocator =
+                // SAFETY: The worker holds a live COM apartment; WbemLocator identifies the requested COM class.
                 unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) }
                     .map_err(|e| error("WbemLocator", e))?;
             let empty = BSTR::new();
+            // SAFETY: The live locator and BSTR arguments remain valid throughout ConnectServer.
             let svc = unsafe {
                 locator.ConnectServer(
                     &BSTR::from(NAMESPACE),
@@ -195,6 +201,7 @@ mod native {
         }
         fn instances(&self, control: &Control) -> Result<Vec<IWbemClassObject>, NativeError> {
             check(control)?;
+            // SAFETY: The services proxy is live in this apartment; WQL arguments are owning BSTRs.
             let rows = unsafe { self.svc.ExecQuery(&BSTR::from("WQL"), &BSTR::from("SELECT DeviceID, DriveLetter, VolumeType, __PATH FROM Win32_EncryptableVolume"), WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY | WBEM_FLAG_ENSURE_LOCATABLE, None) }.map_err(|e| error(CLASS,e))?;
             secure(&rows)?;
             let mut result = Vec::new();
@@ -202,6 +209,7 @@ mod native {
                 check(control)?;
                 let mut row = [None];
                 let mut returned = 0;
+                // SAFETY: The enumeration writes into one initialized COM output slot and a writable count.
                 let status = unsafe { rows.Next(20, &mut row, &mut returned) };
                 status.ok().map_err(|e| error(CLASS, e))?;
                 if let Some(row) = row[0].take() {
@@ -230,6 +238,7 @@ mod native {
         ) -> Result<IWbemClassObject, NativeError> {
             check(control)?;
             let mut class = None;
+            // SAFETY: The services proxy and class name are live; `class` is a writable COM result slot.
             unsafe {
                 self.svc.GetObject(
                     &BSTR::from(CLASS),
@@ -243,6 +252,7 @@ mod native {
             let class = class.ok_or_else(|| missing(method))?;
             let name = wide(method);
             let mut signature = None;
+            // SAFETY: The method name is NUL-terminated and only the input signature output is requested.
             unsafe {
                 class.GetMethod(
                     PCWSTR(name.as_ptr()),
@@ -253,6 +263,7 @@ mod native {
             }
             .map_err(|e| error(method, e))?;
             let parameters = signature
+                // SAFETY: `s` owns a live input-signature object returned by GetMethod.
                 .map(|s| unsafe { s.SpawnInstance(0) })
                 .transpose()
                 .map_err(|e| error(method, e))?;
@@ -264,6 +275,7 @@ mod native {
             let parameters = Parameters(parameters);
             for (key, value) in args {
                 let key = wide(key);
+                // SAFETY: The key is NUL-terminated and the borrowed VARIANT remains live through Put.
                 unsafe {
                     parameters.0.as_ref().ok_or_else(|| missing(method))?.Put(
                         PCWSTR(key.as_ptr()),
@@ -276,6 +288,7 @@ mod native {
             }
             check(control)?;
             let mut call = None;
+            // SAFETY: The live services proxy and input object remain valid through marshaling; the result slot is writable.
             unsafe {
                 self.svc.ExecMethod(
                     &BSTR::from(path),
@@ -306,6 +319,7 @@ mod native {
                 // The generated Result<T> wrapper would lose that distinction.
                 let mut raw = std::ptr::null_mut();
                 let status =
+                    // SAFETY: The vtable belongs to the live call object, and `raw` is a writable interface slot.
                     unsafe { (call.vtable().GetResultObject)(call.as_raw(), 20, &mut raw) };
                 if status.0 == WBEM_S_TIMEDOUT.0 {
                     continue;
@@ -314,6 +328,7 @@ mod native {
                 if raw.is_null() {
                     return Err(missing(method));
                 }
+                // SAFETY: Successful completion returned a non-null owned IWbemClassObject pointer.
                 let out = unsafe { IWbemClassObject::from_raw(raw) };
                 return if let Some(error) = privacy_error {
                     Err(error)
@@ -439,6 +454,7 @@ mod native {
             if let Some(params) = &self.0 {
                 let key = wide("NumericalPassword");
                 let empty = VARIANT::from("");
+                // SAFETY: The property name is NUL-terminated and `empty` is a live VARIANT for the call.
                 let _ = unsafe { params.Put(PCWSTR(key.as_ptr()), 0, &empty, 0) };
             }
         }
@@ -451,6 +467,7 @@ mod native {
         fn wipe(&mut self) {
             // This VARIANT exclusively owns its VT_BSTR buffer. Wipe exactly its
             // UTF-16 code units before VariantClear frees it. No casts of Rust strings.
+            // SAFETY: This VARIANT owns its VT_BSTR allocation; the tag selects the union field and the write stays within its UTF-16 length.
             unsafe {
                 let inner = &mut self.0[0].1.Anonymous.Anonymous;
                 if inner.vt == VT_BSTR {
@@ -566,6 +583,7 @@ mod native {
             let mut secret = SecretVariant::new("123456-234567");
             let other = VARIANT::from("unrelated");
             secret.wipe();
+            // SAFETY: The fixture created a VT_BSTR and `wipe` leaves its discriminant and allocation intact.
             unsafe {
                 assert!(
                     secret.0[0]

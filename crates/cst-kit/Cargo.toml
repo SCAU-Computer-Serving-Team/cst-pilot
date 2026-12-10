@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 cst-collect = { path = "../cst-collect" }
 cst-os = { path = "../cst-os" }
@@ -36,12 +39,12 @@ tokio-util.workspace = true
 url.workspace = true
 uuid.workspace = true
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "serde"] }
-quick-xml = { version = "=0.41.0", features = ["serialize"] }
-semver = "=1.0.28"
 
 [dev-dependencies]
 cst-log = { path = "../cst-log" }
+insta = { version = "=1.46.3", default-features = false }
 pi-ai = { path = "../pi-ai", features = ["test-support"] }
+proptest.workspace = true
 zip = { version = "=6.0.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(unix)'.dependencies]

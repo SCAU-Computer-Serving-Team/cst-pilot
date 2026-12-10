@@ -179,10 +179,6 @@ impl KitLayout {
         self.data_dir.join("exports")
     }
 
-    pub fn plans_dir(&self) -> PathBuf {
-        self.data_dir.join("plans")
-    }
-
     pub fn telemetry_data_dir(&self) -> PathBuf {
         self.data_dir.join("telemetry")
     }
@@ -420,7 +416,6 @@ mod tests {
         assert_eq!(layout.sessions_dir(), layout.data_dir().join("sessions"));
         assert_eq!(layout.inbox_dir(), layout.data_dir().join("inbox"));
         assert_eq!(layout.exports_dir(), layout.data_dir().join("exports"));
-        assert_eq!(layout.plans_dir(), layout.data_dir().join("plans"));
         assert_eq!(
             layout.telemetry_data_dir(),
             layout.data_dir().join("telemetry")

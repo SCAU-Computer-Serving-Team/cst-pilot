@@ -41,12 +41,14 @@ struct Com;
 impl Com {
     fn new() -> Result<Self, NativeError> {
         // Each instance balances the successful COM initialization on this worker.
+        // SAFETY: This worker initializes COM with no reserved pointer and balances success on drop.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok() }
             .map_err(|e| native_error("COM", e))?;
         let com = Self;
         static SECURITY: std::sync::OnceLock<Result<(), NativeError>> = std::sync::OnceLock::new();
         SECURITY
             .get_or_init(|| {
+                // SAFETY: The worker's apartment is live, and optional security pointers are omitted.
                 match unsafe {
                     CoInitializeSecurity(
                         None,
@@ -71,12 +73,14 @@ impl Com {
 }
 impl Drop for Com {
     fn drop(&mut self) {
+        // SAFETY: Each guard balances one successful initialization on the same worker.
         unsafe { CoUninitialize() };
     }
 }
 pub(super) struct Handle(pub HANDLE);
 impl Drop for Handle {
     fn drop(&mut self) {
+        // SAFETY: This guard owns a valid handle from a successful Win32 operation.
         unsafe {
             let _ = CloseHandle(self.0);
         }

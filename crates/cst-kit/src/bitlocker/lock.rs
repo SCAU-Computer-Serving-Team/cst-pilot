@@ -8,7 +8,7 @@ pub struct VolumeLock {
     #[cfg(windows)]
     _handle: std::os::windows::io::OwnedHandle,
     #[cfg(not(windows))]
-    _listener: std::net::TcpListener,
+    _file: std::fs::File,
 }
 impl VolumeLock {
     pub fn address(id: &str) -> Result<String, String> {
@@ -31,6 +31,7 @@ impl VolumeLock {
                 core::PCWSTR,
             };
             let name: Vec<u16> = Self::address(id)?.encode_utf16().chain([0]).collect();
+            // SAFETY: The UTF-16 pipe name is NUL-terminated and live; no security attributes are passed.
             let handle = unsafe {
                 CreateNamedPipeW(
                     PCWSTR(name.as_ptr()),
@@ -56,21 +57,22 @@ impl VolumeLock {
                 );
             }
             Self {
+                // SAFETY: The invalid-handle sentinel was rejected, and the new pipe handle has a single owner.
                 _handle: unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle.0) },
             }
         };
         #[cfg(not(windows))]
         let lock = {
-            let hash = Sha256::digest(normalize_id(id)?.as_bytes());
-            let prefix = u32::from_be_bytes(hash[..4].try_into().map_err(|_| "卷锁摘要无效。")?);
-            let listener = std::net::TcpListener::bind((
-                std::net::Ipv4Addr::LOCALHOST,
-                32000 + (prefix % 20000) as u16,
-            ))
-            .map_err(|_| "目标卷已有操作进行中")?;
-            Self {
-                _listener: listener,
-            }
+            let address = Self::address(id)?;
+            let dir = std::env::temp_dir().join("cst-pilot-bitlocker-locks");
+            let file =
+                cst_os::locks::acquire_file_lock(&dir, &address).map_err(|error| match error {
+                    std::fs::TryLockError::WouldBlock => "目标卷已有操作进行中".to_owned(),
+                    std::fs::TryLockError::Error(_) => {
+                        "无法取得目标卷操作锁，未提交操作。".to_owned()
+                    }
+                })?;
+            Self { _file: file }
         };
         ACTIVE.fetch_add(1, Ordering::SeqCst);
         Ok(lock)
@@ -82,6 +84,8 @@ impl VolumeLock {
 }
 impl Drop for VolumeLock {
     fn drop(&mut self) {
+        #[cfg(not(windows))]
+        let _ = self._file.unlock();
         ACTIVE.fetch_sub(1, Ordering::SeqCst);
     }
 }

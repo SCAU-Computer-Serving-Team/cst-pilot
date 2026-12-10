@@ -153,7 +153,7 @@ export function findPrimaryInput(doc: Document): HTMLElement | null {
 /**
  * 等效鼠标点击聚焦目标输入框：若已持焦则保留当前光标位置，否则聚焦并将富文本光标置于末尾。
  */
-export function focusInputAsClick(target: HTMLElement): void {
+function focusInputAsClick(target: HTMLElement): void {
 	if (document.activeElement === target) return;
 	target.focus();
 	if (target.isContentEditable) {

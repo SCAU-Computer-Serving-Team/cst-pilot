@@ -1,3 +1,5 @@
+#![warn(unreachable_pub)]
+
 mod accessibility;
 pub mod auth;
 pub mod background;
@@ -9,7 +11,7 @@ pub mod theme;
 pub mod tools;
 pub mod tui;
 #[cfg(feature = "test-support")]
-pub mod ux_probe;
+mod ux_probe;
 pub mod workbench;
 
 pub mod shaders {
@@ -431,7 +433,7 @@ pub(crate) fn sync_system_reduce_motion(cx: &mut App) {
         };
 
         let mut enabled = 0_i32;
-        // SPI_GETCLIENTAREAANIMATION writes one BOOL to pvParam.
+        // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to the live i32 output.
         if unsafe {
             SystemParametersInfoW(
                 SPI_GETCLIENTAREAANIMATION,

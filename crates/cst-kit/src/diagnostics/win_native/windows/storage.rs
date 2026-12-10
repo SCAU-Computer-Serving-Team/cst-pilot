@@ -274,6 +274,7 @@ fn is_empty_media_error(err: &NativeError) -> bool {
 
 pub(super) fn space(drive: Option<&str>, control: &Control) -> Result<SpaceSnapshot, NativeError> {
     let _err_mode = ThreadErrorModeGuard::suppress_critical_errors();
+    // SAFETY: GetLogicalDrives takes no pointers and returns a bit mask by value.
     let drives = unsafe { GetLogicalDrives() };
     if drives == 0 {
         return Err(native_error(
@@ -291,6 +292,7 @@ pub(super) fn space(drive: Option<&str>, control: &Control) -> Result<SpaceSnaps
             continue;
         }
         let root = wide(&format!("{name}\\"));
+        // SAFETY: The drive-root string is NUL-terminated and remains live through the call.
         let drive_type = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
         let probe = probe_volume(&name, drive_type, false, control);
         stopped("Storage", control)?;
@@ -323,6 +325,7 @@ pub(super) fn native_volumes(
     control: &Control,
 ) -> Result<Option<VolumeSnapshot>, NativeError> {
     let _err_mode = ThreadErrorModeGuard::suppress_critical_errors();
+    // SAFETY: GetLogicalDrives takes no pointers and returns a bit mask by value.
     let drives = unsafe { GetLogicalDrives() };
     if drives == 0 {
         return Err(native_error(
@@ -340,6 +343,7 @@ pub(super) fn native_volumes(
             continue;
         }
         let root_wide = wide(&format!("{name}\\"));
+        // SAFETY: The drive-root string is NUL-terminated and remains live through the call.
         let drive_type = unsafe { GetDriveTypeW(PCWSTR(root_wide.as_ptr())) };
         let probe = probe_volume(&name, drive_type, true, control);
         stopped("Storage", control)?;
@@ -523,6 +527,7 @@ fn enumerate_disk_numbers_setupapi(control: &Control) -> Option<Vec<u32>> {
     struct DevInfoGuard(windows::Win32::Devices::DeviceAndDriverInstallation::HDEVINFO);
     impl Drop for DevInfoGuard {
         fn drop(&mut self) {
+            // SAFETY: The guard owns the successful SetupDiGetClassDevsW result.
             unsafe {
                 let _ = SetupDiDestroyDeviceInfoList(self.0);
             }
@@ -539,6 +544,7 @@ fn enumerate_disk_numbers_setupapi(control: &Control) -> Option<Vec<u32>> {
             cbSize: size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
             ..Default::default()
         };
+        // SAFETY: The device set is live and the writable interface record has its required size.
         let res = unsafe {
             SetupDiEnumDeviceInterfaces(dev_info, None, &GUID_DEVINTERFACE_DISK, index, &mut iface)
         };
@@ -550,6 +556,7 @@ fn enumerate_disk_numbers_setupapi(control: &Control) -> Option<Vec<u32>> {
             return None;
         }
         let mut required = 0u32;
+        // SAFETY: The device set and interface record are live; only the required size is requested.
         let first = unsafe {
             SetupDiGetDeviceInterfaceDetailW(dev_info, &iface, None, 0, Some(&mut required), None)
         };
@@ -600,8 +607,10 @@ fn enumerate_disk_numbers_setupapi(control: &Control) -> Option<Vec<u32>> {
 }
 
 fn query_device_number(handle: HANDLE) -> Option<u32> {
+    // SAFETY: All fields of STORAGE_DEVICE_NUMBER are integer values with valid zero representations.
     let mut num: STORAGE_DEVICE_NUMBER = unsafe { zeroed() };
     let mut ret = 0u32;
+    // SAFETY: The live device handle is borrowed; the writable record and byte count match the IOCTL.
     unsafe {
         DeviceIoControl(
             handle,
@@ -772,6 +781,7 @@ fn query_device_descriptor(handle: HANDLE) -> Option<DeviceDesc> {
     };
     let mut buf = vec![0u8; 4096];
     let mut ret = 0u32;
+    // SAFETY: The device handle is live; the input query and output buffer cover their advertised sizes.
     unsafe {
         DeviceIoControl(
             handle,
@@ -789,6 +799,7 @@ fn query_device_descriptor(handle: HANDLE) -> Option<DeviceDesc> {
     if ret < size_of::<STORAGE_DEVICE_DESCRIPTOR>() || ret > buf.len() {
         return None;
     }
+    // SAFETY: The checked returned length covers a complete descriptor; read_unaligned handles byte alignment.
     let d = unsafe { std::ptr::read_unaligned(buf.as_ptr() as *const STORAGE_DEVICE_DESCRIPTOR) };
     let valid = &buf[..ret];
     Some(DeviceDesc {
@@ -825,6 +836,7 @@ fn query_seek_penalty(handle: HANDLE) -> Option<bool> {
     };
     let mut raw = [0u8; size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>()];
     let mut ret = 0u32;
+    // SAFETY: The live device and initialized query use a byte output so invalid Win32 BOOLEAN data is not read as Rust bool.
     unsafe {
         DeviceIoControl(
             handle,
@@ -843,8 +855,10 @@ fn query_seek_penalty(handle: HANDLE) -> Option<bool> {
 }
 
 fn query_disk_size(handle: HANDLE) -> Option<u64> {
+    // SAFETY: The geometry record contains integers and an inline byte array; zero initializes all fields.
     let mut out: DISK_GEOMETRY_EX = unsafe { zeroed() };
     let mut ret = 0u32;
+    // SAFETY: The live device writes at most the advertised geometry record size.
     unsafe {
         DeviceIoControl(
             handle,
@@ -870,6 +884,7 @@ fn query_temperature_property(handle: HANDLE) -> Option<i32> {
     };
     let mut buf = vec![0u8; 1024];
     let mut ret = 0u32;
+    // SAFETY: The device is live and the initialized query and writable output have the stated sizes.
     unsafe {
         DeviceIoControl(
             handle,
@@ -887,6 +902,7 @@ fn query_temperature_property(handle: HANDLE) -> Option<i32> {
     if ret < size_of::<STORAGE_TEMPERATURE_DATA_DESCRIPTOR>() || ret > buf.len() {
         return None;
     }
+    // SAFETY: The returned length covers a complete descriptor, and read_unaligned permits the byte buffer alignment.
     let desc = unsafe {
         std::ptr::read_unaligned(buf.as_ptr() as *const STORAGE_TEMPERATURE_DATA_DESCRIPTOR)
     };
@@ -996,6 +1012,7 @@ fn query_nvme_health_row(handle: HANDLE, device_id: &str) -> Option<NativeHealth
         let (mut buf, total_len) = build_nvme_health_query(prop_id);
         let mut ret = 0u32;
         let ptr = buf.as_mut_ptr().cast();
+        // SAFETY: This buffered IOCTL permits one shared input/output allocation; `buf` covers both sizes.
         let ok = unsafe {
             DeviceIoControl(
                 handle,
@@ -1159,8 +1176,10 @@ fn query_ata_smart_row(
         dw_reserved: [0; 4],
         buffer: [0],
     };
+    // SAFETY: The SMART output record contains only integer fields and inline byte arrays.
     let mut out_params: SendCmdOutParams = unsafe { zeroed() };
     let mut ret = 0u32;
+    // SAFETY: The handle remains live and the SMART input and output records cover the supplied byte sizes.
     let res = unsafe {
         DeviceIoControl(
             handle.0,
@@ -1225,6 +1244,7 @@ mod tests {
             StartingOffset: 1024,
             ExtentLength: 1024,
         };
+        // SAFETY: The test allocation covers both extent records, written with unaligned stores at distinct offsets.
         unsafe {
             std::ptr::write_unaligned(buf.as_mut_ptr().add(extents_off) as *mut DISK_EXTENT, e0);
             std::ptr::write_unaligned(
@@ -1258,10 +1278,12 @@ mod tests {
     #[test]
     fn nvme_parser_validates_descriptor_and_emits_only_contract_keys() {
         let (mut qbuf, total) = build_nvme_health_query(StorageDeviceProtocolSpecificProperty);
+        // SAFETY: The query constructor initializes at least `total` bytes and the vector is exclusively borrowed.
         let bytes = unsafe { std::slice::from_raw_parts_mut(qbuf.as_mut_ptr() as *mut u8, total) };
         let desc_size = size_of::<STORAGE_PROTOCOL_DATA_DESCRIPTOR>();
         let proto_off = offset_of!(STORAGE_PROTOCOL_DATA_DESCRIPTOR, ProtocolSpecificData);
         let proto_size = size_of::<STORAGE_PROTOCOL_SPECIFIC_DATA>();
+        // SAFETY: The protocol descriptor consists of integer fields and integer-backed Win32 tags.
         let mut descr: STORAGE_PROTOCOL_DATA_DESCRIPTOR = unsafe { zeroed() };
         descr.Version = desc_size as u32;
         descr.Size = desc_size as u32;
@@ -1269,6 +1291,7 @@ mod tests {
         descr.ProtocolSpecificData.DataType = NVMeDataTypeLogPage.0 as u32;
         descr.ProtocolSpecificData.ProtocolDataOffset = proto_size as u32;
         descr.ProtocolSpecificData.ProtocolDataLength = 512;
+        // SAFETY: The test query buffer is large enough for the descriptor; no alignment is assumed.
         unsafe {
             std::ptr::write_unaligned(
                 bytes.as_mut_ptr() as *mut STORAGE_PROTOCOL_DATA_DESCRIPTOR,
@@ -1310,6 +1333,7 @@ mod tests {
 
         // Overlapping ProtocolDataOffset must be rejected
         descr.ProtocolSpecificData.ProtocolDataOffset = 4;
+        // SAFETY: The descriptor still fits within the same live byte buffer, irrespective of its field values.
         unsafe {
             std::ptr::write_unaligned(
                 bytes.as_mut_ptr() as *mut STORAGE_PROTOCOL_DATA_DESCRIPTOR,

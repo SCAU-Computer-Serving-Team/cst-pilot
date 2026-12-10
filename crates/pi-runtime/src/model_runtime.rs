@@ -415,17 +415,7 @@ impl ModelRuntime {
                 }
                 Ok(None) => {}
                 Err(err) => {
-                    let is_retired_builtin_override = base.is_none()
-                        && matches!(
-                            pid.as_str(),
-                            "opencode-openai" | "opencode-responses" | "opencode-go-google"
-                        )
-                        && prov_cfg
-                            .as_ref()
-                            .is_some_and(|c| c.api.is_none() || c.models.is_none());
-                    if !is_retired_builtin_override {
-                        errors.insert(pid.clone(), err);
-                    }
+                    errors.insert(pid, err);
                     if let Some(b) = base {
                         self.models.set_provider(b.clone());
                     }

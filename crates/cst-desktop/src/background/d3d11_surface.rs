@@ -128,6 +128,7 @@ mod imp {
 
     impl DevicePipelines {
         fn build(device: &ID3D11Device, device_ptr: usize) -> Result<Self> {
+            // SAFETY: The device is live, all descriptors and shader bytes are initialized, and COM outputs are writable.
             unsafe {
                 let mut vs = None;
                 device
@@ -276,6 +277,7 @@ mod imp {
                 CPUAccessFlags: 0,
                 MiscFlags: 0,
             };
+            // SAFETY: The live device creates the texture and view using an initialized descriptor and writable COM slots.
             unsafe {
                 let mut tex = None;
                 device
@@ -317,6 +319,7 @@ mod imp {
             SysMemPitch: 256 * 4,
             SysMemSlicePitch: 0,
         };
+        // SAFETY: The palette row supplies exactly 256 RGBA pixels, and the descriptor and COM outputs are valid.
         unsafe {
             let mut tex = None;
             device
@@ -337,6 +340,8 @@ mod imp {
         bytes: &[u8],
     ) -> Result<()> {
         debug_assert!(bytes.len() <= 96);
+        // SAFETY: Callers supply the current device context and its 96-byte dynamic buffer;
+        // `bytes` fits that mapped region, which is unmapped before returning.
         unsafe {
             let mut mapped = std::mem::zeroed();
             ctx.Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))
@@ -406,10 +411,12 @@ mod imp {
         let Some(scissor) = compute_scissor_rect(ctx) else {
             return Ok(());
         };
+        // SAFETY: The surface callback keeps the device pointer valid for painting; the harness owns its test device.
         let Some(device) = (unsafe { ID3D11Device::from_raw_borrowed(&ctx.device_raw) }) else {
             return Ok(());
         };
         let Some(d3d_ctx) =
+            // SAFETY: The surface callback and test harness keep the immediate context live throughout painting.
             (unsafe { ID3D11DeviceContext::from_raw_borrowed(&ctx.device_context_raw) })
         else {
             return Ok(());
@@ -433,6 +440,8 @@ mod imp {
             time_sec
         };
 
+        // SAFETY: Uniforms are initialized float arrays with no padding; the cache is bound to this context's device.
+        // Resource and state arrays remain live through the synchronous D3D calls.
         unsafe {
             match preset {
                 SkyPreset::HomeLight | SkyPreset::HomeDark => {
@@ -517,15 +526,18 @@ mod imp {
         let Some(scissor) = compute_scissor_rect(ctx) else {
             return Ok(());
         };
+        // SAFETY: The surface callback keeps the device pointer valid for painting; the harness owns its test device.
         let Some(device) = (unsafe { ID3D11Device::from_raw_borrowed(&ctx.device_raw) }) else {
             return Ok(());
         };
         let Some(d3d_ctx) =
+            // SAFETY: The surface callback and test harness keep the immediate context live throughout painting.
             (unsafe { ID3D11DeviceContext::from_raw_borrowed(&ctx.device_context_raw) })
         else {
             return Ok(());
         };
         let Some(render_target) =
+            // SAFETY: The render target remains owned by the surface for the paint callback.
             (unsafe { ID3D11Texture2D::from_raw_borrowed(&ctx.render_target_raw) })
         else {
             return Ok(());
@@ -556,6 +568,7 @@ mod imp {
         let cap_h = cap_bottom - cap_top;
 
         let mut rt_desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: The render target is live and the texture descriptor is writable.
         unsafe { render_target.GetDesc(&mut rt_desc) };
         if rt_desc.SampleDesc.Count > 1 {
             return Ok(());
@@ -573,6 +586,7 @@ mod imp {
             bottom: cap_bottom,
             back: 1,
         };
+        // SAFETY: Both textures are live on the same device and the captured box fits the viewport and backdrop.
         unsafe {
             d3d_ctx.CopySubresourceRegion(
                 &backdrop_tex,
@@ -622,6 +636,8 @@ mod imp {
             slot5: [cap_w as f32, cap_h as f32, alloc_w as f32, alloc_h as f32],
         };
 
+        // SAFETY: The initialized 96-byte float array layout has no padding and matches the buffer;
+        // the cache holds all bound resources on the current device.
         unsafe {
             let raw = slice::from_raw_parts(
                 (&u as *const FrostedGlassUniforms).cast::<u8>(),

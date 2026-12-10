@@ -5,7 +5,6 @@ import { type BitLockerSnapshot, newestBitLocker } from "./bitlocker-state";
 import type { AutoRetryState } from "./error-presenter";
 import {
 	type GlobalEventHandler,
-	type GlobalEventName,
 	resumeEventStreamFromStandby,
 	subscribeChannelMode,
 	subscribeGlobalEvents,
@@ -27,7 +26,7 @@ import type { Message, RunbookExecution } from "./types";
 
 export type { AutoRetryState } from "./error-presenter";
 export type { ContentPart, Message, RunbookExecution } from "./types";
-export type { GlobalEventHandler, GlobalEventName };
+export type { GlobalEventHandler };
 
 export type SessionRow = { id: string; title: string; updatedAt?: string; running: boolean };
 /** /api/models 返回的模型条目：reasoning 标记是否支持思考强度。 */
@@ -109,7 +108,7 @@ export type TitleSearchMatch = {
 	score: number;
 };
 
-export type ContentSearchBestHit = {
+type ContentSearchBestHit = {
 	entryId: string;
 	kind: SearchContentKind;
 	snippet: string;

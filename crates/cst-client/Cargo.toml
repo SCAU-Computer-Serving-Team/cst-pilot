@@ -5,13 +5,15 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lints]
+workspace = true
+
 [dependencies]
 cst-collect = { path = "../cst-collect" }
 cst-os = { path = "../cst-os" }
 cst-search = { path = "../cst-search" }
 base64.workspace = true
 bytes.workspace = true
-futures-core.workspace = true
 futures-util.workspace = true
 image.workspace = true
 reqwest.workspace = true
@@ -41,4 +43,4 @@ windows = { version = "=0.62.2", features = [
 cst-kit = { path = "../cst-kit" }
 cst-server = { path = "../cst-server" }
 pi-ai = { path = "../pi-ai", features = ["test-support"] }
-pi-runtime = { path = "../pi-runtime", default-features = false }
+proptest.workspace = true

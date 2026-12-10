@@ -240,14 +240,6 @@ pub fn default_builtin_base_url(provider_id: &str) -> Option<&'static str> {
         .and_then(|i| i.default_base_url.as_deref())
 }
 
-fn legacy_subprovider_ids(provider_id: &str) -> &'static [&'static str] {
-    match provider_id {
-        "opencode" => &["opencode-openai", "opencode-responses"],
-        "opencode-go" => &["opencode-go-google"],
-        _ => &[],
-    }
-}
-
 fn entry_has_base_url_override(entry: Option<&Value>) -> bool {
     let Some(obj) = entry.and_then(Value::as_object) else {
         return false;
@@ -303,16 +295,10 @@ fn strip_entry_base_url_overrides(entry: Option<&Value>, provider_id: &str) -> O
     (!next_obj.is_empty()).then_some(Value::Object(next_obj))
 }
 
-type EntrySnapshotMap = BTreeMap<String, Option<Value>>;
-
-fn clear_provider_and_legacy_overrides(
+fn clear_provider_overrides(
     value: &mut Value,
     provider_id: &str,
-) -> (EntrySnapshotMap, EntrySnapshotMap, bool) {
-    let mut previous_map = BTreeMap::new();
-    let mut committed_map = BTreeMap::new();
-    let mut touched_subkeys = false;
-
+) -> (Option<Value>, Option<Value>) {
     let prev_main = value["providers"].get(provider_id).cloned();
     let next_main = strip_entry_base_url_overrides(prev_main.as_ref(), provider_id);
     if let Some(ref next_val) = next_main {
@@ -323,28 +309,7 @@ fn clear_provider_and_legacy_overrides(
             .expect("validated")
             .remove(provider_id);
     }
-    previous_map.insert(provider_id.to_owned(), prev_main);
-    committed_map.insert(provider_id.to_owned(), next_main);
-
-    for &sub_id in legacy_subprovider_ids(provider_id) {
-        let Some(prev_sub) = value["providers"].get(sub_id).cloned() else {
-            continue;
-        };
-        touched_subkeys = true;
-        let next_sub = strip_entry_base_url_overrides(Some(&prev_sub), sub_id);
-        if let Some(ref next_val) = next_sub {
-            value["providers"][sub_id] = next_val.clone();
-        } else {
-            value["providers"]
-                .as_object_mut()
-                .expect("validated")
-                .remove(sub_id);
-        }
-        previous_map.insert(sub_id.to_owned(), Some(prev_sub));
-        committed_map.insert(sub_id.to_owned(), next_sub);
-    }
-
-    (previous_map, committed_map, touched_subkeys)
+    (prev_main, next_main)
 }
 
 fn normalize_endpoint_compare(url: &str) -> &str {
@@ -627,22 +592,6 @@ impl AuthRuntime {
                 out.insert(id.clone(), url.to_owned());
             }
         }
-        for parent in ["opencode", "opencode-go"] {
-            if !out.contains_key(parent) {
-                for &sub_id in legacy_subprovider_ids(parent) {
-                    if let Some(url) = providers_obj
-                        .get(sub_id)
-                        .and_then(|e| e.get("baseUrl"))
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
-                        out.insert(parent.to_owned(), url.to_owned());
-                        break;
-                    }
-                }
-            }
-        }
         Ok(out)
     }
 
@@ -836,18 +785,14 @@ impl AuthRuntime {
         if previous.as_ref().is_some_and(|v| !v.is_object()) {
             return Err(CustomProviderError::invalid("请求的 Provider 配置无效"));
         }
-        let has_legacy_subkeys = legacy_subprovider_ids(provider_id)
-            .iter()
-            .any(|sub| value["providers"].get(*sub).is_some());
-        if matches_default && !entry_has_base_url_override(previous.as_ref()) && !has_legacy_subkeys
-        {
+        if matches_default && !entry_has_base_url_override(previous.as_ref()) {
             drop(tx);
             let output = login().await.map_err(CustomProviderError::invalid)?;
             self.invalidate_account();
             return Ok(output);
         }
-        let (previous_map, committed_map, touched_subkeys) = if matches_default {
-            clear_provider_and_legacy_overrides(&mut value, provider_id)
+        let (previous_entry, committed_entry) = if matches_default {
+            clear_provider_overrides(&mut value, provider_id)
         } else {
             let mut updated = previous.clone().unwrap_or_else(|| json!({}));
             updated["baseUrl"] = json!(endpoint);
@@ -862,11 +807,7 @@ impl AuthRuntime {
                 }
             }
             value["providers"][provider_id] = updated.clone();
-            let mut prev_m = BTreeMap::new();
-            prev_m.insert(provider_id.to_owned(), previous);
-            let mut comm_m = BTreeMap::new();
-            comm_m.insert(provider_id.to_owned(), Some(updated));
-            (prev_m, comm_m, false)
+            (previous, Some(updated))
         };
         tx.write("models.json", &value)
             .map_err(CustomProviderError::config_unavailable)?;
@@ -874,7 +815,7 @@ impl AuthRuntime {
         let refreshed = self
             .runtime
             .refresh(Some(ModelsRefreshOptions {
-                providers: (!touched_subkeys).then(|| vec![provider_id.into()]),
+                providers: Some(vec![provider_id.into()]),
                 allow_network: Some(false),
                 force: Some(false),
             }))
@@ -904,9 +845,13 @@ impl AuthRuntime {
                 provider_models.iter().all(|m| m.base_url == endpoint)
             };
         if !endpoint_ok {
-            self.rollback_entries(provider_id, &committed_map, &previous_map, touched_subkeys)
-                .await
-                .map_err(CustomProviderError::config_unavailable)?;
+            self.rollback_custom(
+                provider_id,
+                committed_entry.as_ref(),
+                previous_entry.as_ref(),
+            )
+            .await
+            .map_err(CustomProviderError::config_unavailable)?;
             return Err(CustomProviderError::invalid(
                 "请求的 Provider 无法使用此 BaseURL，请检查模型配置",
             ));
@@ -917,9 +862,13 @@ impl AuthRuntime {
                 Ok(output)
             }
             Err(err) => {
-                self.rollback_entries(provider_id, &committed_map, &previous_map, touched_subkeys)
-                    .await
-                    .map_err(CustomProviderError::config_unavailable)?;
+                self.rollback_custom(
+                    provider_id,
+                    committed_entry.as_ref(),
+                    previous_entry.as_ref(),
+                )
+                .await
+                .map_err(CustomProviderError::config_unavailable)?;
                 Err(CustomProviderError::invalid(err))
             }
         }
@@ -969,8 +918,8 @@ impl AuthRuntime {
                 "自定义服务请通过自定义配置接口修改地址。",
             ));
         }
-        let (previous_map, committed_map, touched_subkeys) = match normalized_set {
-            None => clear_provider_and_legacy_overrides(&mut value, provider_id),
+        let (previous_entry, committed_entry) = match normalized_set {
+            None => clear_provider_overrides(&mut value, provider_id),
             Some(ref endpoint) => {
                 let mut updated = previous.clone().unwrap_or_else(|| json!({}));
                 updated["baseUrl"] = json!(endpoint);
@@ -985,11 +934,7 @@ impl AuthRuntime {
                     }
                 }
                 value["providers"][provider_id] = updated.clone();
-                let mut prev_m = BTreeMap::new();
-                prev_m.insert(provider_id.to_owned(), previous);
-                let mut comm_m = BTreeMap::new();
-                comm_m.insert(provider_id.to_owned(), Some(updated));
-                (prev_m, comm_m, false)
+                (previous, Some(updated))
             }
         };
         tx.write("models.json", &value)
@@ -998,7 +943,7 @@ impl AuthRuntime {
         let refreshed = self
             .runtime
             .refresh(Some(ModelsRefreshOptions {
-                providers: (!touched_subkeys).then(|| vec![provider_id.into()]),
+                providers: Some(vec![provider_id.into()]),
                 allow_network: Some(false),
                 force: Some(false),
             }))
@@ -1028,9 +973,13 @@ impl AuthRuntime {
             && (provider_id == "cstoa" || !provider_models.is_empty())
             && url_verified;
         if !endpoint_ok {
-            self.rollback_entries(provider_id, &committed_map, &previous_map, touched_subkeys)
-                .await
-                .map_err(CustomProviderError::config_unavailable)?;
+            self.rollback_custom(
+                provider_id,
+                committed_entry.as_ref(),
+                previous_entry.as_ref(),
+            )
+            .await
+            .map_err(CustomProviderError::config_unavailable)?;
             return Err(CustomProviderError::invalid(
                 "请求的 Provider 无法使用此 BaseURL，请检查模型配置",
             ));
@@ -1062,52 +1011,21 @@ impl AuthRuntime {
         committed: Option<&Value>,
         previous: Option<&Value>,
     ) -> Result<(), String> {
-        let mut comm_m = BTreeMap::new();
-        comm_m.insert(id.to_owned(), committed.cloned());
-        let mut prev_m = BTreeMap::new();
-        prev_m.insert(id.to_owned(), previous.cloned());
-        self.rollback_entries(id, &comm_m, &prev_m, false).await
-    }
-    async fn rollback_entries(
-        &self,
-        id: &str,
-        committed: &EntrySnapshotMap,
-        previous: &EntrySnapshotMap,
-        full_refresh: bool,
-    ) -> Result<(), String> {
         let tx = self.files.transaction().await?;
         let mut value = config(Some(tx.read("models.json")?)).map_err(legacy_error_string)?;
-        let mut wrote = false;
-        for (key, comm_val) in committed {
-            if value["providers"].get(key) == comm_val.as_ref() {
-                if let Some(Some(prev_val)) = previous.get(key) {
-                    value["providers"][key] = prev_val.clone();
-                } else {
-                    value["providers"]
-                        .as_object_mut()
-                        .expect("validated")
-                        .remove(key);
-                }
-                wrote = true;
+        if value["providers"].get(id) == committed {
+            if let Some(prev_val) = previous {
+                value["providers"][id] = prev_val.clone();
+            } else {
+                value["providers"]
+                    .as_object_mut()
+                    .expect("validated")
+                    .remove(id);
             }
-        }
-        if wrote {
             tx.write("models.json", &value)?;
         }
         drop(tx);
-        if full_refresh {
-            let _ = self
-                .runtime
-                .refresh(Some(ModelsRefreshOptions {
-                    providers: None,
-                    allow_network: Some(false),
-                    force: Some(false),
-                }))
-                .await;
-        } else {
-            let req_models = previous.get(id).and_then(Option::as_ref).is_some();
-            let _ = self.reload_custom(id, req_models).await;
-        }
+        let _ = self.reload_custom(id, previous.is_some()).await;
         Ok(())
     }
 }

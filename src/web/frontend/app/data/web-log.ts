@@ -1,5 +1,5 @@
-export type WebLogLevel = "debug" | "info" | "warn" | "error";
-export type WebLogEventName = "web.unhandled_error" | "web.worker_state" | "web.api_failure";
+type WebLogLevel = "debug" | "info" | "warn" | "error";
+type WebLogEventName = "web.unhandled_error" | "web.worker_state" | "web.api_failure";
 
 export type WebLogPayload = {
 	level: WebLogLevel;

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, Weak};
 use serde::Serialize;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
-pub use cst_os::fs_safe::{
+pub(crate) use cst_os::fs_safe::{
     StorageError, StorageErrorKind, atomic_write_bytes_sync, atomic_write_json_sync,
 };
 
@@ -80,7 +80,7 @@ impl KeyedLocks {
     }
 }
 
-pub async fn atomic_write_bytes(
+pub(crate) async fn atomic_write_bytes(
     target: impl AsRef<Path>,
     bytes: Vec<u8>,
     context: &'static str,
@@ -94,7 +94,7 @@ pub async fn atomic_write_bytes(
         })?
 }
 
-pub async fn atomic_write_json<T: Serialize>(
+pub(crate) async fn atomic_write_json<T: Serialize>(
     target: impl AsRef<Path>,
     value: &T,
     context: &'static str,

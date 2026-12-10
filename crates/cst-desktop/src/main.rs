@@ -20,6 +20,7 @@ fn show_error_dialog(message: &str) {
 
         let title: Vec<u16> = OsStr::new("CST Pilot").encode_wide().chain([0]).collect();
         let body: Vec<u16> = OsStr::new(message).encode_wide().chain([0]).collect();
+        // SAFETY: The title and body are NUL-terminated and borrowed through the synchronous call.
         unsafe {
             let _ = MessageBoxW(
                 Some(HWND::default()),
@@ -145,6 +146,7 @@ fn ensure_elevated_at_entry(
             ..Default::default()
         };
 
+        // SAFETY: The initialized record has the matching size and all its strings remain live and NUL-terminated.
         unsafe { ShellExecuteExW(&mut sei) }
             .map_err(|_| "需要管理员权限以运行诊断工具，UAC 授权已取消。".to_owned())?;
         Ok(false)

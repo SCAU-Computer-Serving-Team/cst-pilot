@@ -350,7 +350,6 @@ pub fn build_export_preview_snapshot(
 
     let runbook_executions = if options.include_tools {
         crate::session::runbook_exec::build_runbook_executions_snapshot(
-            slot.kit_root(),
             &branch,
             &slot.runbook_execs,
         )

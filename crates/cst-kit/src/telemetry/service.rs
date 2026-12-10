@@ -324,10 +324,6 @@ impl TelemetryService {
         };
         let backend = self.backend().await?;
         backend
-            .delivery
-            .migrate(&self.config.endpoints, self.stop.child_token())
-            .await?;
-        backend
             .drafts
             .recover(
                 |record| {

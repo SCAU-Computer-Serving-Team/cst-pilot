@@ -11,6 +11,7 @@ const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
 struct EventHandle(EVT_HANDLE);
 impl Drop for EventHandle {
     fn drop(&mut self) {
+        // SAFETY: EventHandle owns a valid event log handle; children are dropped before their query.
         unsafe {
             let _ = EvtClose(self.0);
         }
@@ -51,6 +52,7 @@ fn variant_string(v: &EVT_VARIANT, buf: &[u8]) -> Option<String> {
         return None;
     }
     if v.Type == EvtVarTypeString.0 as u32 {
+        // SAFETY: The variant tag identifies the string pointer member; its address is checked before use.
         let ptr = unsafe { v.Anonymous.StringVal };
         if ptr.is_null() {
             return None;
@@ -77,6 +79,7 @@ fn variant_u64(v: &EVT_VARIANT) -> Option<u64> {
     if t == EvtVarTypeNull.0 as u32 {
         return None;
     }
+    // SAFETY: Each branch reads only the union member selected by the Win32 variant tag.
     unsafe {
         if t == EvtVarTypeUInt64.0 as u32 {
             Some(v.Anonymous.UInt64Val)
@@ -101,6 +104,7 @@ fn render_system_values(
 ) -> Result<EventRecord, NativeError> {
     let mut used = 0u32;
     let mut prop_count = 0u32;
+    // SAFETY: Both handles are live, and the aligned vector covers the supplied output byte count.
     let render = |buf: &mut Vec<u64>, used: &mut u32, count: &mut u32| unsafe {
         EvtRender(
             Some(ctx),
@@ -119,6 +123,7 @@ fn render_system_values(
         buffer.resize((used as usize + 256).div_ceil(8), 0);
         render(buffer, &mut used, &mut prop_count).map_err(|e| error("EvtRender", e))?;
     }
+    // SAFETY: Every u64 is initialized and the byte view covers exactly the borrowed slice.
     let buf_bytes = unsafe {
         std::slice::from_raw_parts(
             buffer.as_ptr().cast::<u8>(),
@@ -139,6 +144,7 @@ fn render_system_values(
         });
     }
     let valid_buf = &buf_bytes[..used_bytes];
+    // SAFETY: The checked count fits the bytes returned by EvtRender, in an aligned buffer.
     let vals = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<EVT_VARIANT>(), count) };
     let provider =
         variant_string(&vals[EvtSystemProviderName.0 as usize], valid_buf).unwrap_or_default();
@@ -171,6 +177,7 @@ fn format_message_reused(
         buffer.resize(4096, 0);
     }
     let mut used = 0u32;
+    // SAFETY: Both handles are live and the slice and count provide writable output storage.
     let fmt = |buf: &mut [u16], used: &mut u32| unsafe {
         EvtFormatMessage(
             Some(metadata),
@@ -218,6 +225,7 @@ impl PendingMessage {
         }
         let publisher = publishers.entry(self.provider.clone()).or_insert_with(|| {
             let name = wide(&self.provider);
+            // SAFETY: The publisher name is a live NUL-terminated string; no remote session is passed.
             unsafe { EvtOpenPublisherMetadata(None, PCWSTR(name.as_ptr()), PCWSTR::null(), 0, 0) }
                 .ok()
                 .map(EventHandle)
@@ -229,7 +237,7 @@ impl PendingMessage {
     }
 }
 
-pub fn query(
+pub(super) fn query(
     query: &EventQuery,
     visitor: &mut LazyEventVisitor<'_>,
     control: &Control,
@@ -238,6 +246,7 @@ pub fn query(
     let log = wide(&query.log);
     let xpath = wide(&query.xpath);
     let result = Rc::new(EventHandle(
+        // SAFETY: Both query strings are NUL-terminated and owned through the call.
         unsafe {
             EvtQuery(
                 None,
@@ -249,6 +258,7 @@ pub fn query(
         .map_err(|e| error(&query.log, e))?,
     ));
     let render_ctx = EventHandle(
+        // SAFETY: System rendering takes no custom property paths.
         unsafe { EvtCreateRenderContext(None, EvtRenderContextSystem.0) }
             .map_err(|e| error("EvtCreateRenderContext", e))?,
     );
@@ -263,6 +273,7 @@ pub fn query(
         let mut raw = [0isize; 64];
         let mut returned = 0;
         let capacity = (query.max_events - scanned).min(raw.len());
+        // SAFETY: The query is alive and EvtNext receives only the initialized output slice and count slot.
         let next_res = unsafe { EvtNext(result.0, &mut raw[..capacity], 1000, 0, &mut returned) };
         // Immediately take ownership of all valid returned handles before checking status.
         let valid_count = (returned as usize).min(capacity);
@@ -307,6 +318,7 @@ pub fn query(
                 let mut probe = [0isize; 1];
                 let mut probe_ret = 0u32;
                 let probe_res =
+                    // SAFETY: The query is alive and the probe supplies a writable single handle and count.
                     unsafe { EvtNext(result.0, &mut probe[..1], 100, 0, &mut probe_ret) };
                 let _probe_guard: Vec<_> = probe[..(probe_ret as usize).min(1)]
                     .iter()
@@ -321,13 +333,14 @@ pub fn query(
     Ok(read)
 }
 
-pub fn oldest_event(
+pub(super) fn oldest_event(
     log_name: &str,
     control: &Control,
 ) -> Result<Option<(u64, String)>, NativeError> {
     stopped("EventLog", control)?;
     let log = wide(log_name);
     let result = EventHandle(
+        // SAFETY: The channel string is NUL-terminated and held through the call; the query is optional.
         unsafe {
             EvtQuery(
                 None,
@@ -339,11 +352,13 @@ pub fn oldest_event(
         .map_err(|e| error(log_name, e))?,
     );
     let render_ctx = EventHandle(
+        // SAFETY: System rendering takes no custom property paths.
         unsafe { EvtCreateRenderContext(None, EvtRenderContextSystem.0) }
             .map_err(|e| error("EvtCreateRenderContext", e))?,
     );
     let mut raw = [0isize; 1];
     let mut returned = 0u32;
+    // SAFETY: The query is live and the API writes into the one-element slice and count.
     let next_res = unsafe { EvtNext(result.0, &mut raw[..1], 1000, 0, &mut returned) };
     let handle = raw
         .first()

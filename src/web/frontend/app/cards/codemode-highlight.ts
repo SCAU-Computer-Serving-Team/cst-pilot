@@ -1,7 +1,7 @@
 /** 00H 三色克制 JS 词法切分：与桌面端 / TUI 共用同一视觉色阶，同步渲染无异步闪烁。 */
-export type JsTokenKind = "plain" | "comment" | "keyword" | "literal";
+type JsTokenKind = "plain" | "comment" | "keyword" | "literal";
 
-export type JsToken = {
+type JsToken = {
 	kind: JsTokenKind;
 	text: string;
 	offset: number;
@@ -74,7 +74,7 @@ function pushToken(out: JsToken[], kind: JsTokenKind, text: string, offset: numb
 	else out.push({ kind, text, offset });
 }
 
-export function tokenizeJs(source: string): JsToken[] {
+function tokenizeJs(source: string): JsToken[] {
 	const out: JsToken[] = [];
 	const len = source.length;
 	let i = 0;

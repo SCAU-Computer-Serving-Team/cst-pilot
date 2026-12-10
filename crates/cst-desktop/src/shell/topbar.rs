@@ -1141,7 +1141,6 @@ pub fn render_topbar(
 }
 
 /// Native caption buttons (`120×40px` master `T1U1Xf`, three `40×40px` hit targets on right edge).
-#[allow(clippy::too_many_arguments)]
 pub fn render_window_caption_controls(
     is_maximized: bool,
     palette: &DesktopPalette,

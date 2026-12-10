@@ -357,10 +357,6 @@ impl SessionPool {
         self.index.read_created_sync()
     }
 
-    fn read_legacy_created_times_sync(&self) -> BTreeMap<String, String> {
-        self.index.read_legacy_created_times_sync()
-    }
-
     pub fn read_unflushed_sync(&self, id: &str) -> Option<UnflushedSessionSnapshot> {
         self.index.read_unflushed_sync(id)
     }
@@ -1265,7 +1261,6 @@ impl SessionPool {
         }
 
         let created_map = self.read_created_sync()?;
-        let legacy_times = self.read_legacy_created_times_sync();
         let unflushed_list = self.list_all_unflushed_sync();
         let mut unflushed_by_id: BTreeMap<String, UnflushedSessionSnapshot> = unflushed_list
             .into_iter()
@@ -1334,7 +1329,6 @@ impl SessionPool {
             let updated_at = last_msg_ts
                 .map(format_iso_timestamp)
                 .or_else(|| unflushed.as_ref().map(|u| u.created_at.clone()))
-                .or_else(|| legacy_times.get(&id).cloned())
                 .or(header_ts);
 
             let computed_title = live_name

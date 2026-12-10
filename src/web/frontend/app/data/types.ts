@@ -34,9 +34,9 @@ export type Message = {
 	errorMessage?: string;
 };
 
-export type ConversationEntry = { id: string; parentId?: string | null; message: Message };
+type ConversationEntry = { id: string; parentId?: string | null; message: Message };
 
-export type RunbookExecutionStatus = "running" | "succeeded" | "failed" | "timed_out" | "cancelled" | "blocked";
+type RunbookExecutionStatus = "running" | "succeeded" | "failed" | "timed_out" | "cancelled" | "blocked";
 
 export type RunbookExecution = {
 	runId: string;
@@ -79,9 +79,7 @@ export type ExportSnapshot = {
 	deprecatedRunbooks?: Record<string, string | null>;
 };
 
-export type ExportDocumentSource = { body: string; styles: { css: string; base: string }[] };
-
-export type ExportFile = { name: string; bytes: number; url: string };
+type ExportFile = { name: string; bytes: number; url: string };
 
 export type SessionExport = {
 	id: string;

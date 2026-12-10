@@ -1,3 +1,5 @@
+#![warn(unreachable_pub)]
+
 //! Pure Rust in-window terminal engine for `cst-pilot.exe` (Phase 10).
 //!
 //! Renders `cst-client` state into an in-memory Ratatui `Buffer` with zero GPUI or OS console

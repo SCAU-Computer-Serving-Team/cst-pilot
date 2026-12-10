@@ -60,6 +60,7 @@ impl HardwareSource for NativeHardware {
         let exe = {
             use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
             let mut buffer = [0u16; 32768];
+            // SAFETY: The API receives an initialized writable UTF-16 slice with its length.
             let len = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
             if len == 0 || len >= buffer.len() {
                 return Err("无法定位 Windows 系统目录。".into());
@@ -85,9 +86,12 @@ fn program_files() -> Option<PathBuf> {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
     let raw =
+        // SAFETY: The folder ID is valid and no alternate access token is supplied.
         unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None) }.ok()?;
     use std::os::windows::ffi::OsStringExt;
+    // SAFETY: Success returned an owned, NUL-terminated UTF-16 path that has not been freed.
     let path = unsafe { std::ffi::OsString::from_wide(raw.as_wide()) };
+    // SAFETY: SHGetKnownFolderPath allocated this pointer with the COM task allocator; the path has been copied.
     unsafe { CoTaskMemFree(Some(raw.0.cast())) };
     Some(PathBuf::from(path))
 }

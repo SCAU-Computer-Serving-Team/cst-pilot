@@ -2,10 +2,10 @@ import type { Message, RunbookExecution } from "../data/types.ts";
 import { type SpecialToolCall, specialToolKind } from "./tool-kind.ts";
 import { type ToolState, toolState } from "./tool-state.ts";
 
-export { type SpecialToolCall, type SpecialToolKind, specialToolKind } from "./tool-kind.ts";
+export { type SpecialToolCall, specialToolKind } from "./tool-kind.ts";
 export type SpecialStatus = ToolState | "cancelled" | "unknown";
-export type SpecialField = { label: string; value: string };
-export type RunbookStepPolicy = {
+type SpecialField = { label: string; value: string };
+type RunbookStepPolicy = {
 	executable: boolean;
 	requiresConfirm: boolean;
 	blockedReason?: string;
@@ -58,7 +58,7 @@ export function unclaimedCodemodeImages(images: CodemodeImageView[], calls: Code
 	return images.flatMap((img, idx) => (claimed.has(idx) ? [] : [{ idx, img }]));
 }
 
-export type SpecialVolume = {
+type SpecialVolume = {
 	id: string;
 	drive: string;
 	conversion: string;

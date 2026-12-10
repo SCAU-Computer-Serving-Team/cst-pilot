@@ -6,10 +6,10 @@ import {
 } from "./event-stream-worker";
 import { reportWebLog } from "./web-log.ts";
 
-export type GlobalEventName = "open" | "state" | "reset" | "error";
+type GlobalEventName = "open" | "state" | "reset" | "error";
 export type GlobalEventHandler = (name: GlobalEventName, event: MessageEvent | undefined) => void;
 
-export type SessionStreamEventName = "open" | "heartbeat" | "session" | "queue" | "reset" | "error" | "not_found";
+type SessionStreamEventName = "open" | "heartbeat" | "session" | "queue" | "reset" | "error" | "not_found";
 export type SessionStreamHandler = (name: SessionStreamEventName, data?: string) => void;
 
 type ChannelModeListener = (mode: "multiplex" | "app_active") => void;

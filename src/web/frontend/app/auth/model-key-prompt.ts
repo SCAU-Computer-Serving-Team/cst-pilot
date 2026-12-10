@@ -40,7 +40,7 @@ export function writeModelKeyPromptTime(storage: PromptStorage | null = defaultS
 	}
 }
 
-export function clearModelKeyPromptTime(storage: PromptStorage | null = defaultStorage()): void {
+function clearModelKeyPromptTime(storage: PromptStorage | null = defaultStorage()): void {
 	try {
 		storage?.removeItem?.(modelKeyPromptStorageKey);
 	} catch {

@@ -391,7 +391,9 @@ pub(crate) mod win_job {
         handle: Handle,
     }
 
+    // SAFETY: The guard owns the kernel job handle; Windows allows moving it across threads.
     unsafe impl Send for WinJobGuard {}
+    // SAFETY: Sharing a reference leaves the handle open; the owning guard closes it only on drop.
     unsafe impl Sync for WinJobGuard {}
 
     impl WinJobGuard {

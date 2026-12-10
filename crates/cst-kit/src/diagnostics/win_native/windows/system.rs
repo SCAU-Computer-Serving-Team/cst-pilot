@@ -42,10 +42,12 @@ const DEVPROP_TYPE_STRING_VAL: u32 = 18;
 const ERROR_SERVICE_DOES_NOT_EXIST_CODE: u32 = 1060;
 
 fn as_bytes(words: &[u64]) -> &[u8] {
+    // SAFETY: The borrowed u64 slice is initialized and the byte view covers its exact extent.
     unsafe { std::slice::from_raw_parts(words.as_ptr().cast::<u8>(), std::mem::size_of_val(words)) }
 }
 
 fn as_bytes_mut(words: &mut [u64]) -> &mut [u8] {
+    // SAFETY: The exclusive u64 borrow covers these bytes and every resulting bit pattern is valid for u64.
     unsafe {
         std::slice::from_raw_parts_mut(
             words.as_mut_ptr().cast::<u8>(),
@@ -81,6 +83,7 @@ use crate::diagnostics::win_native::{format_dmtf_date, rounded};
 struct RegKey(HKEY);
 impl Drop for RegKey {
     fn drop(&mut self) {
+        // SAFETY: The guard owns a successfully opened registry key.
         unsafe {
             let _ = RegCloseKey(self.0);
         }
@@ -90,6 +93,7 @@ impl Drop for RegKey {
 struct ScHandle(SC_HANDLE);
 impl Drop for ScHandle {
     fn drop(&mut self) {
+        // SAFETY: The guard owns a successfully opened service or manager handle.
         unsafe {
             let _ = CloseServiceHandle(self.0);
         }
@@ -99,6 +103,7 @@ impl Drop for ScHandle {
 struct DevInfo(HDEVINFO);
 impl Drop for DevInfo {
     fn drop(&mut self) {
+        // SAFETY: The guard owns a successfully acquired SetupAPI device information set.
         unsafe {
             let _ = SetupDiDestroyDeviceInfoList(self.0);
         }
@@ -113,11 +118,13 @@ fn sample_cpu_pct(control: &Control) -> Option<f64> {
     let mut idle1 = FILETIME::default();
     let mut kernel1 = FILETIME::default();
     let mut user1 = FILETIME::default();
+    // SAFETY: Each optional FILETIME output points to initialized writable storage.
     unsafe { GetSystemTimes(Some(&mut idle1), Some(&mut kernel1), Some(&mut user1)) }.ok()?;
     control.sleep(Duration::from_millis(200)).ok()?;
     let mut idle2 = FILETIME::default();
     let mut kernel2 = FILETIME::default();
     let mut user2 = FILETIME::default();
+    // SAFETY: Each optional FILETIME output points to initialized writable storage.
     unsafe { GetSystemTimes(Some(&mut idle2), Some(&mut kernel2), Some(&mut user2)) }.ok()?;
 
     let idle_d = ft_to_u64(idle2).checked_sub(ft_to_u64(idle1))?;
@@ -137,6 +144,7 @@ fn sample_cpu_pct(control: &Control) -> Option<f64> {
 fn read_reg_sz(subkey: &str, value_name: &str) -> Option<String> {
     let key_w = wide(subkey);
     let mut hkey = HKEY::default();
+    // SAFETY: The key name is NUL-terminated and the predefined hive and output handle slot are valid.
     unsafe {
         RegOpenKeyExW(
             HKEY_LOCAL_MACHINE,
@@ -151,6 +159,7 @@ fn read_reg_sz(subkey: &str, value_name: &str) -> Option<String> {
     let _guard = RegKey(hkey);
     let val_w = wide(value_name);
     let mut bytes = 0u32;
+    // SAFETY: The key is open and the value name is NUL-terminated; only the byte count is requested.
     let status = unsafe {
         RegGetValueW(
             hkey,
@@ -166,6 +175,7 @@ fn read_reg_sz(subkey: &str, value_name: &str) -> Option<String> {
         return None;
     }
     let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+    // SAFETY: The open key and terminated name remain live and the buffer covers `bytes` writable bytes.
     let status = unsafe {
         RegGetValueW(
             hkey,
@@ -187,6 +197,7 @@ fn read_reg_sz(subkey: &str, value_name: &str) -> Option<String> {
 
 fn physical_core_count() -> Option<u32> {
     let mut len = 0u32;
+    // SAFETY: A null output buffer requests the required size through a live writable slot.
     let _ = unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut len) };
     if !(8..=4 * 1024 * 1024).contains(&len) {
         return None;
@@ -195,6 +206,7 @@ fn physical_core_count() -> Option<u32> {
     let mut filled = false;
     for _ in 0..4 {
         let mut cap = (words.len() * 8) as u32;
+        // SAFETY: The aligned allocation covers the advertised byte size and remains writable during the call.
         match unsafe {
             GetLogicalProcessorInformationEx(
                 RelationProcessorCore,
@@ -257,11 +269,14 @@ unsafe extern "system" fn pagefile_cb(
     if ctx.is_null() || info.is_null() {
         return BOOL(1);
     }
+    // SAFETY: The synchronous caller passes an exclusive PageFileCollect pointer, valid throughout enumeration.
     let acc = unsafe { &mut *(ctx as *mut PageFileCollect) };
+    // SAFETY: The enumerator supplies a live record for the callback and the null case was rejected.
     let info = unsafe { &*info };
     let name = if filename.is_null() {
         String::new()
     } else {
+        // SAFETY: The enumerator supplies a NUL-terminated path valid for the callback duration.
         unsafe { filename.to_string() }.unwrap_or_default()
     };
     // Convert `\??\C:\pagefile.sys` -> `C:\pagefile.sys`.
@@ -276,7 +291,7 @@ unsafe extern "system" fn pagefile_cb(
     BOOL(1)
 }
 
-pub fn overview(control: &Control) -> Result<NativeOverview, NativeError> {
+pub(super) fn overview(control: &Control) -> Result<NativeOverview, NativeError> {
     stopped("Overview", control)?;
 
     // 1. CPU short 200ms dual-sample (`GetSystemTimes`)
@@ -298,6 +313,7 @@ pub fn overview(control: &Control) -> Result<NativeOverview, NativeError> {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
+    // SAFETY: The writable memory status record advertises the exact structure size.
     if unsafe { GlobalMemoryStatusEx(&mut mem) }.is_ok() {
         let total = mem.ullTotalPhys as f64 / 1_048_576.0;
         let free = mem.ullAvailPhys as f64 / 1_048_576.0;
@@ -319,6 +335,7 @@ pub fn overview(control: &Control) -> Result<NativeOverview, NativeError> {
         cb: size_of::<PERFORMANCE_INFORMATION>() as u32,
         ..Default::default()
     };
+    // SAFETY: `perf` is writable and `cb` matches its allocation size.
     let page_size = if unsafe { K32GetPerformanceInfo(&mut perf, perf.cb) }.as_bool() {
         let ps = perf.PageSize as u64;
         out.nonpaged_mb = Some(rounded(
@@ -343,6 +360,7 @@ pub fn overview(control: &Control) -> Result<NativeOverview, NativeError> {
         page_size,
         rows: Vec::new(),
     };
+    // SAFETY: The synchronous callback receives the address of the live exclusive `pf_ctx` stack value.
     if unsafe { K32EnumPageFilesW(Some(pagefile_cb), (&raw mut pf_ctx).cast()) }.as_bool() {
         out.pagefile = Some(pf_ctx.rows);
     } else {
@@ -354,6 +372,7 @@ pub fn overview(control: &Control) -> Result<NativeOverview, NativeError> {
     }
 
     // 5. Uptime (`GetTickCount64`)
+    // SAFETY: GetTickCount64 takes no arguments and returns the uptime counter by value.
     let uptime_ms = unsafe { GetTickCount64() };
     let uptime_secs = (uptime_ms / 1000) as i64;
     let boot = Local::now() - chrono::Duration::seconds(uptime_secs);
@@ -406,9 +425,10 @@ fn service_state_label(state: u32) -> &'static str {
     }
 }
 
-pub fn auto_services(control: &Control) -> Result<Vec<Value>, NativeError> {
+pub(super) fn auto_services(control: &Control) -> Result<Vec<Value>, NativeError> {
     stopped("SCM", control)?;
     let scm = ScHandle(
+        // SAFETY: Null selectors choose the local default SCM database without borrowing name storage.
         unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_ENUMERATE_SERVICE) }
             .map_err(|e| native_error("OpenSCManagerW", e))?,
     );
@@ -425,6 +445,7 @@ pub fn auto_services(control: &Control) -> Result<Vec<Value>, NativeError> {
         let prev_resume = resume;
         let mut needed = 0u32;
         let mut count = 0u32;
+        // SAFETY: The manager is open; the page buffer and pagination outputs are writable during enumeration.
         let res = unsafe {
             EnumServicesStatusExW(
                 scm.0,
@@ -454,6 +475,7 @@ pub fn auto_services(control: &Control) -> Result<Vec<Value>, NativeError> {
                 message: "SCM 返回的服务计数超出缓冲区长度。".into(),
             });
         }
+        // SAFETY: The returned count fits the aligned page and Win32 populated the reported records.
         let entries = unsafe {
             std::slice::from_raw_parts(
                 page_words.as_ptr().cast::<ENUM_SERVICE_STATUS_PROCESSW>(),
@@ -470,12 +492,14 @@ pub fn auto_services(control: &Control) -> Result<Vec<Value>, NativeError> {
             }
             let name_w = wide(&name);
             let Ok(svc_raw) =
+                // SAFETY: The live manager and NUL-terminated service name remain valid throughout the open.
                 (unsafe { OpenServiceW(scm.0, PCWSTR(name_w.as_ptr()), SERVICE_QUERY_CONFIG) })
             else {
                 continue;
             };
             let svc = ScHandle(svc_raw);
             let mut cfg_needed = 0u32;
+            // SAFETY: The service handle is live; the aligned output covers the byte capacity passed to the API.
             let ok = unsafe {
                 QueryServiceConfigW(
                     svc.0,
@@ -492,6 +516,7 @@ pub fn auto_services(control: &Control) -> Result<Vec<Value>, NativeError> {
                         && cfg_needed <= 64 * 1024 =>
                 {
                     cfg_words.resize((cfg_needed as usize).div_ceil(8), 0);
+                    // SAFETY: The retry uses the resized aligned allocation, whose capacity is passed to the API.
                     unsafe {
                         QueryServiceConfigW(
                             svc.0,
@@ -511,6 +536,7 @@ pub fn auto_services(control: &Control) -> Result<Vec<Value>, NativeError> {
             if cfg_bytes.len() < size_of::<QUERY_SERVICE_CONFIGW>() {
                 continue;
             }
+            // SAFETY: The successful query produced a full header in the aligned configuration buffer.
             let cfg = unsafe { &*(cfg_words.as_ptr().cast::<QUERY_SERVICE_CONFIGW>()) };
             if cfg.dwStartType != SERVICE_AUTO_START {
                 continue;
@@ -547,9 +573,13 @@ pub fn auto_services(control: &Control) -> Result<Vec<Value>, NativeError> {
     })
 }
 
-pub fn services_by_name(names: &[&str], control: &Control) -> Result<Vec<Value>, NativeError> {
+pub(super) fn services_by_name(
+    names: &[&str],
+    control: &Control,
+) -> Result<Vec<Value>, NativeError> {
     stopped("SCM", control)?;
     let scm = ScHandle(
+        // SAFETY: Null selectors choose the local default SCM database without borrowing name storage.
         unsafe { OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT) }
             .map_err(|e| native_error("OpenSCManagerW", e))?,
     );
@@ -557,6 +587,7 @@ pub fn services_by_name(names: &[&str], control: &Control) -> Result<Vec<Value>,
     for &svc_name in names {
         stopped("SCM", control)?;
         let w = wide(svc_name);
+        // SAFETY: The live manager and NUL-terminated service name remain valid throughout the open.
         let svc_raw = match unsafe { OpenServiceW(scm.0, PCWSTR(w.as_ptr()), SERVICE_QUERY_STATUS) }
         {
             Ok(h) => h,
@@ -567,6 +598,7 @@ pub fn services_by_name(names: &[&str], control: &Control) -> Result<Vec<Value>,
         };
         let svc = ScHandle(svc_raw);
         let mut status = SERVICE_STATUS::default();
+        // SAFETY: The service handle is live, and `status` is writable storage for its result.
         unsafe { QueryServiceStatus(svc.0, &mut status) }
             .map_err(|e| native_error("QueryServiceStatus", e))?;
         rows.push(json!({
@@ -585,6 +617,7 @@ fn devprop_string(
 ) -> Option<String> {
     let mut prop_type = DEVPROPTYPE::default();
     let mut req = 0u32;
+    // SAFETY: The device record belongs to the live device set; the output slice and metadata slots are writable.
     let res = unsafe {
         SetupDiGetDevicePropertyW(
             dev_info,
@@ -599,6 +632,7 @@ fn devprop_string(
     if let Err(e) = res {
         if (e.code().0 as u32 & 0xffff) == ERROR_INSUFFICIENT_BUFFER.0 && req <= 64 * 1024 {
             buf.resize(req as usize, 0);
+            // SAFETY: The same device record and key remain live, and the resized output is writable.
             unsafe {
                 SetupDiGetDevicePropertyW(
                     dev_info,
@@ -641,6 +675,7 @@ fn devprop_filetime_date(
     let mut prop_type = DEVPROPTYPE::default();
     let mut raw = [0u8; 8];
     let mut req = 0u32;
+    // SAFETY: The device record and key are live; the eight-byte slice and metadata slots are writable.
     unsafe {
         SetupDiGetDevicePropertyW(
             dev_info,
@@ -664,9 +699,13 @@ fn devprop_filetime_date(
     Some(dt.format("%Y-%m-%d").to_string())
 }
 
-pub fn signed_drivers(classes: &[&str], control: &Control) -> Result<Vec<Value>, NativeError> {
+pub(super) fn signed_drivers(
+    classes: &[&str],
+    control: &Control,
+) -> Result<Vec<Value>, NativeError> {
     stopped("SetupAPI", control)?;
     let dev_info = DevInfo(
+        // SAFETY: All class, enumerator and window selectors are optional for this enumeration.
         unsafe {
             SetupDiGetClassDevsW(None, PCWSTR::null(), None, DIGCF_ALLCLASSES | DIGCF_PRESENT)
         }
@@ -681,6 +720,7 @@ pub fn signed_drivers(classes: &[&str], control: &Control) -> Result<Vec<Value>,
             cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
             ..Default::default()
         };
+        // SAFETY: The device set is live and the writable device record has the required cbSize.
         match unsafe { SetupDiEnumDeviceInfo(dev_info.0, idx, &mut dev_data) } {
             Ok(()) => {}
             Err(e) if (e.code().0 as u32 & 0xffff) == ERROR_NO_MORE_ITEMS.0 => break,

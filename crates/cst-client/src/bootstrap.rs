@@ -574,8 +574,10 @@ impl SpawnedServerHandle {
                     System::Threading::{GetExitCodeProcess, WaitForSingleObject},
                 };
                 let raw = HANDLE(handle.as_raw_handle());
+                // SAFETY: The elevated child handle is still owned and is valid for a process wait.
                 if unsafe { WaitForSingleObject(raw, 0) } == WAIT_OBJECT_0 {
                     let mut code = 0u32;
+                    // SAFETY: The process handle remains live and the exit-code slot is writable.
                     let _ = unsafe { GetExitCodeProcess(raw, &mut code) };
                     Some(format!("退出码：{code}"))
                 } else {
@@ -595,6 +597,7 @@ impl SpawnedServerHandle {
             Self::Elevated(handle) => {
                 use std::os::windows::io::AsRawHandle;
                 use windows::Win32::{Foundation::HANDLE, System::Threading::TerminateProcess};
+                // SAFETY: `handle` owns the elevated child process handle returned by ShellExecuteExW.
                 let _ = unsafe { TerminateProcess(HANDLE(handle.as_raw_handle()), 1) };
             }
         }
@@ -693,6 +696,7 @@ fn spawn_elevated_server_via_uac(
             ..Default::default()
         };
 
+        // SAFETY: The initialized record has the correct size; all UTF-16 pointers stay valid throughout the call.
         unsafe { ShellExecuteExW(&mut sei) }.map_err(|_| {
             ClientError::NotElevated(
                 "需要管理员权限以运行后台诊断服务，UAC 授权已取消。".to_owned(),
@@ -704,6 +708,7 @@ fn spawn_elevated_server_via_uac(
                 "后台诊断服务 UAC 启动未返回有效进程句柄。".to_owned(),
             ));
         }
+        // SAFETY: SEE_MASK_NOCLOSEPROCESS returned a valid handle whose ownership is transferred here.
         Ok(SpawnedServerHandle::Elevated(unsafe {
             OwnedHandle::from_raw_handle(sei.hProcess.0)
         }))
@@ -1025,6 +1030,7 @@ fn try_create_first_desktop_pipe(
     };
 
     let wide: Vec<u16> = address.encode_utf16().chain([0]).collect();
+    // SAFETY: The pipe name is NUL-terminated and lives through the call; no security attributes are passed.
     let handle = unsafe {
         CreateNamedPipeW(
             PCWSTR(wide.as_ptr()),
@@ -1040,6 +1046,8 @@ fn try_create_first_desktop_pipe(
     if handle == INVALID_HANDLE_VALUE {
         return Err(std::io::Error::last_os_error().raw_os_error());
     }
+    debug_assert!(!handle.0.is_null());
+    // SAFETY: The invalid sentinel was rejected and this call takes ownership of the new pipe handle.
     Ok(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle.0) })
 }
 
@@ -1060,6 +1068,7 @@ fn run_desktop_wakeup_listener(
     let mut seq = 0u64;
 
     while !stop.load(Ordering::SeqCst) {
+        // SAFETY: The listener holds the live server pipe handle, opened for non-overlapped I/O.
         let connected = match unsafe { ConnectNamedPipe(raw, None) } {
             Ok(()) => true,
             // ERROR_PIPE_CONNECTED (535 -> HRESULT 0x8007_0217)
@@ -1075,6 +1084,7 @@ fn run_desktop_wakeup_listener(
         }
 
         if stop.load(Ordering::SeqCst) {
+            // SAFETY: The listener still owns the connected server pipe handle.
             let _ = unsafe { DisconnectNamedPipe(raw) };
             break;
         }
@@ -1084,6 +1094,7 @@ fn run_desktop_wakeup_listener(
         let mut offset = 0;
         while !stop.load(Ordering::SeqCst) && Instant::now() < deadline && offset < buf.len() {
             let mut read = 0;
+            // SAFETY: The server pipe is live and the bounded output slice and count are writable.
             match unsafe { ReadFile(raw, Some(&mut buf[offset..]), Some(&mut read), None) } {
                 Ok(()) if read > 0 => offset += read as usize,
                 Ok(()) => break,
@@ -1098,11 +1109,13 @@ fn run_desktop_wakeup_listener(
             seq = seq.wrapping_add(1);
             wakeup_tx.send_replace(seq);
             let mut written = 0;
+            // SAFETY: The connected server pipe and the static acknowledgement buffer remain live.
             let _ = unsafe { WriteFile(raw, Some(b"OK\n"), Some(&mut written), None) };
             // Give the client a bounded chance to read the acknowledgement before disconnecting.
             while !stop.load(Ordering::SeqCst) && Instant::now() < deadline {
                 let mut byte = [0];
                 let mut read = 0;
+                // SAFETY: The connected pipe is live and the one-byte buffer and count are writable.
                 match unsafe { ReadFile(raw, Some(&mut byte), Some(&mut read), None) } {
                     Err(e) if e.code().0 as u32 == 0x8007_00E8 => {
                         std::thread::sleep(Duration::from_millis(10));
@@ -1111,6 +1124,7 @@ fn run_desktop_wakeup_listener(
                 }
             }
         }
+        // SAFETY: The listener still owns the server handle for the connection being disconnected.
         let _ = unsafe { DisconnectNamedPipe(raw) };
     }
 }
@@ -1138,6 +1152,7 @@ fn activate_existing_windows_desktop_instance(
     let deadline = Instant::now() + Duration::from_secs(3);
 
     let client_handle: OwnedHandle = loop {
+        // SAFETY: The pipe name is NUL-terminated and lives through the synchronous open.
         match unsafe {
             CreateFileW(
                 PCWSTR(wide.as_ptr()),
@@ -1149,6 +1164,7 @@ fn activate_existing_windows_desktop_instance(
                 None,
             )
         } {
+            // SAFETY: A successful open transfers the new client pipe handle to OwnedHandle.
             Ok(h) => break unsafe { OwnedHandle::from_raw_handle(h.0) },
             Err(err) => {
                 let code = err.code().0 as u32;
@@ -1164,6 +1180,7 @@ fn activate_existing_windows_desktop_instance(
                         "连接已有桌面实例唤醒通道超时。".into(),
                     ));
                 }
+                // SAFETY: The NUL-terminated pipe name remains live throughout the wait.
                 unsafe {
                     let _ = WaitNamedPipeW(PCWSTR(wide.as_ptr()), 150);
                 }
@@ -1173,6 +1190,7 @@ fn activate_existing_windows_desktop_instance(
     };
 
     let mut owner_pid = 0u32;
+    // SAFETY: `client_handle` keeps the pipe open and the server PID slot is writable.
     unsafe { GetNamedPipeServerProcessId(HANDLE(client_handle.as_raw_handle()), &mut owner_pid) }
         .map_err(|_| ClientError::BootstrapFailed("无法查询已有桌面实例进程标识。".into()))?;
 
@@ -1215,6 +1233,7 @@ fn activate_existing_windows_desktop_instance(
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
         let mut available = 0;
+        // SAFETY: The file keeps the pipe handle open; only the writable byte-count output is requested.
         if unsafe {
             PeekNamedPipe(
                 HANDLE(file.as_raw_handle()),

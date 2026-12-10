@@ -179,11 +179,11 @@ function renderBlock(block: Block, all = false) {
 }
 
 /** 聊天卡片与只读导出共用块渲染；导出完整展示列表。 */
-export function ToolBlocks({ blocks, all = false }: { blocks: Block[]; all?: boolean }) {
+function ToolBlocks({ blocks, all = false }: { blocks: Block[]; all?: boolean }) {
 	return blocks.map((block) => <div key={block.id}>{renderBlock(block, all)}</div>);
 }
 
-export const ToolCard = memo(function ToolCard({
+const ToolCard = memo(function ToolCard({
 	call,
 	result,
 	precomputedView,

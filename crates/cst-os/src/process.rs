@@ -39,7 +39,9 @@ fn capture_windows(pid: u32) -> Result<Option<ProcessIdentity>, String> {
     if pid == 0 {
         return Err("升级父进程标识无效。".into());
     }
+    // SAFETY: OpenProcess takes the access flags and PID by value.
     let handle = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+        // SAFETY: OpenProcess transferred ownership of a valid handle.
         Ok(handle) => unsafe { OwnedHandle::from_raw_handle(handle.0) },
         Err(error) if error.code().0 as u32 == 0x8007_0057 => return Ok(None),
         Err(_) => return Err("升级父进程无法核验。".into()),
@@ -50,6 +52,7 @@ fn capture_windows(pid: u32) -> Result<Option<ProcessIdentity>, String> {
         FILETIME::default(),
         FILETIME::default(),
     );
+    // SAFETY: The process handle is live and all four FILETIME outputs are writable.
     unsafe {
         GetProcessTimes(
             HANDLE(handle.as_raw_handle()),
@@ -76,6 +79,8 @@ pub fn is_elevated() -> Result<bool, String> {
         let mut size = std::mem::size_of_val(&buffer) as u32;
         let sid = PSID(buffer.as_mut_ptr().cast());
         let mut member = BOOL::default();
+        // SAFETY: The aligned buffer has room for the SID; `size` and `member` are writable.
+        // CheckTokenMembership uses the SID only after successful initialization.
         unsafe {
             CreateWellKnownSid(WinBuiltinAdministratorsSid, None, Some(sid), &mut size)
                 .map_err(|e| format!("CreateWellKnownSid failed: {e}"))?;
@@ -98,10 +103,13 @@ pub fn is_process_alive(pid: u32) -> bool {
             Foundation::{CloseHandle, WAIT_OBJECT_0},
             System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
         };
+        // SAFETY: OpenProcess takes the access flags and PID by value.
         match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
             Ok(handle) => {
                 // The process handle is signalled on exit, including exit code 259 (STILL_ACTIVE).
+                // SAFETY: The live handle was opened with synchronize access.
                 let alive = unsafe { WaitForSingleObject(handle, 0) } != WAIT_OBJECT_0;
+                // SAFETY: This is the only close of the handle returned by OpenProcess.
                 unsafe {
                     let _ = CloseHandle(handle);
                 }
@@ -118,6 +126,7 @@ pub fn is_process_alive(pid: u32) -> bool {
         unsafe extern "C" {
             fn kill(pid: i32, sig: i32) -> i32;
         }
+        // SAFETY: `pid` fits in a positive pid_t and signal 0 only probes the process.
         let rc = unsafe { kill(pid as i32, 0) };
         if rc != 0 {
             return std::io::Error::last_os_error().raw_os_error() != Some(3);
@@ -157,6 +166,7 @@ pub fn launch_detached(exe: &Path, args: &[OsString], cwd: &Path) -> Result<u32,
         struct RestoreErrorMode(THREAD_ERROR_MODE);
         impl Drop for RestoreErrorMode {
             fn drop(&mut self) {
+                // SAFETY: The saved mode came from this thread; no output pointer is requested.
                 let _ = unsafe { SetThreadErrorMode(self.0, None) };
             }
         }
@@ -165,7 +175,9 @@ pub fn launch_detached(exe: &Path, args: &[OsString], cwd: &Path) -> Result<u32,
         command.creation_flags(0x0800_0200);
         // Invalid images can otherwise block CreateProcess on a Windows error dialog.
         // Restrict the change to the calling thread and restore its mode after spawning.
+        // SAFETY: GetThreadErrorMode reads the calling thread's mode with no arguments.
         let old = THREAD_ERROR_MODE(unsafe { GetThreadErrorMode() });
+        // SAFETY: The mode adds a supported flag and requests no output pointer.
         unsafe { SetThreadErrorMode(old | SEM_FAILCRITICALERRORS, None) }
             .map_err(|_| "无法设置升级辅助进程的启动错误模式。".to_owned())?;
         RestoreErrorMode(old)
@@ -200,6 +212,7 @@ pub fn attach_parent_console_if_stdio_missing() -> bool {
         use windows::core::PCWSTR;
 
         fn has_valid_std_handle(id: STD_HANDLE) -> bool {
+            // SAFETY: The caller supplies one of the three standard handle constants.
             let Ok(handle) = (unsafe { GetStdHandle(id) }) else {
                 return false;
             };
@@ -207,6 +220,7 @@ pub fn attach_parent_console_if_stdio_missing() -> bool {
             {
                 return false;
             }
+            // SAFETY: The borrowed standard handle is passed by value; GetFileType reports failure.
             unsafe { GetFileType(handle) != FILE_TYPE_UNKNOWN }
         }
 
@@ -215,6 +229,7 @@ pub fn attach_parent_console_if_stdio_missing() -> bool {
             return false;
         }
 
+        // SAFETY: ATTACH_PARENT_PROCESS is the documented sentinel PID; there are no pointers.
         if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) }.is_err() {
             return false;
         }
@@ -223,6 +238,7 @@ pub fn attach_parent_console_if_stdio_missing() -> bool {
         // unset; bind `CONOUT$` / `CONIN$` only for handles that remain invalid.
         if !has_valid_std_handle(STD_OUTPUT_HANDLE) || !has_valid_std_handle(STD_ERROR_HANDLE) {
             let conout: Vec<u16> = OsStr::new("CONOUT$").encode_wide().chain([0]).collect();
+            // SAFETY: `conout` is NUL-terminated and live; optional pointers are null.
             if let Ok(handle) = unsafe {
                 CreateFileW(
                     PCWSTR(conout.as_ptr()),
@@ -237,15 +253,18 @@ pub fn attach_parent_console_if_stdio_missing() -> bool {
                 && handle != INVALID_HANDLE_VALUE
             {
                 if !has_valid_std_handle(STD_OUTPUT_HANDLE) {
+                    // SAFETY: The console output handle remains open for the process to use.
                     let _ = unsafe { SetStdHandle(STD_OUTPUT_HANDLE, handle) };
                 }
                 if !has_valid_std_handle(STD_ERROR_HANDLE) {
+                    // SAFETY: The same live console output handle can also be used for stderr.
                     let _ = unsafe { SetStdHandle(STD_ERROR_HANDLE, handle) };
                 }
             }
         }
         if !has_valid_std_handle(STD_INPUT_HANDLE) {
             let conin: Vec<u16> = OsStr::new("CONIN$").encode_wide().chain([0]).collect();
+            // SAFETY: `conin` is NUL-terminated and live; optional pointers are null.
             if let Ok(handle) = unsafe {
                 CreateFileW(
                     PCWSTR(conin.as_ptr()),
@@ -259,6 +278,7 @@ pub fn attach_parent_console_if_stdio_missing() -> bool {
             } && !handle.is_invalid()
                 && handle != INVALID_HANDLE_VALUE
             {
+                // SAFETY: The console input handle remains open for the process to use.
                 let _ = unsafe { SetStdHandle(STD_INPUT_HANDLE, handle) };
             }
         }
@@ -289,13 +309,16 @@ pub fn query_process_image_path(pid: u32) -> Result<Option<PathBuf>, String> {
         if pid == 0 {
             return Err("进程标识无效。".into());
         }
+        // SAFETY: OpenProcess takes the access flags and PID by value.
         let handle = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+            // SAFETY: OpenProcess transferred ownership of a valid handle.
             Ok(handle) => unsafe { OwnedHandle::from_raw_handle(handle.0) },
             Err(error) if error.code().0 as u32 == 0x8007_0057 => return Ok(None),
             Err(_) => return Err("进程路径无法核验。".into()),
         };
         let mut buffer = vec![0u16; 32768];
         let mut len = buffer.len() as u32;
+        // SAFETY: The process handle is live, and `len` bounds the writable UTF-16 buffer.
         unsafe {
             QueryFullProcessImageNameW(
                 HANDLE(handle.as_raw_handle()),
@@ -325,6 +348,7 @@ pub fn windows_directory() -> Result<PathBuf, String> {
         use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
 
         let mut buffer = vec![0u16; 4096];
+        // SAFETY: The wrapper receives a writable UTF-16 slice and passes its length to Win32.
         let len = unsafe { GetWindowsDirectoryW(Some(&mut buffer)) } as usize;
         if len == 0 || len >= buffer.len() {
             return Err("无法读取系统 Windows 目录。".into());
@@ -346,6 +370,7 @@ pub fn system_directory() -> Result<PathBuf, String> {
         use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 
         let mut buffer = vec![0u16; 4096];
+        // SAFETY: The wrapper receives a writable UTF-16 slice and passes its length to Win32.
         let len = unsafe { GetSystemDirectoryW(Some(&mut buffer)) } as usize;
         if len == 0 || len >= buffer.len() {
             return Err("无法读取系统 System32 目录。".into());
@@ -376,6 +401,7 @@ pub fn query_machine_app_path(exe_name: &str) -> Option<PathBuf> {
             .collect();
         let mut buffer = vec![0u16; 4096];
         let mut byte_len = (buffer.len() * std::mem::size_of::<u16>()) as u32;
+        // SAFETY: The subkey is NUL-terminated, and `byte_len` bounds the writable output buffer.
         let status = unsafe {
             RegGetValueW(
                 HKEY_LOCAL_MACHINE,
@@ -448,13 +474,16 @@ pub fn query_process_token_info(pid: u32) -> Result<Option<ProcessTokenInfo>, St
         if pid == 0 {
             return Err("进程标识无效。".into());
         }
+        // SAFETY: OpenProcess takes the access flags and PID by value.
         let proc_handle =
             match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+                // SAFETY: OpenProcess transferred ownership of a valid handle.
                 Ok(h) => unsafe { OwnedHandle::from_raw_handle(h.0) },
                 Err(error) if error.code().0 as u32 == 0x8007_0057 => return Ok(None),
                 Err(_) => return Err("无法打开目标进程句柄核验权限。".into()),
             };
         let mut raw_token = HANDLE::default();
+        // SAFETY: The process handle is live and `raw_token` is a writable output.
         unsafe {
             OpenProcessToken(
                 HANDLE(proc_handle.as_raw_handle()),
@@ -463,11 +492,13 @@ pub fn query_process_token_info(pid: u32) -> Result<Option<ProcessTokenInfo>, St
             )
         }
         .map_err(|_| "无法读取目标进程访问令牌。".to_owned())?;
+        // SAFETY: OpenProcessToken returned an owned, valid token handle.
         let token = unsafe { OwnedHandle::from_raw_handle(raw_token.0) };
         let token_handle = HANDLE(token.as_raw_handle());
 
         let mut session_id = 0u32;
         let mut ret_len = 0u32;
+        // SAFETY: The token is live, and `session_id` and `ret_len` are writable DWORDs.
         unsafe {
             GetTokenInformation(
                 token_handle,
@@ -481,6 +512,7 @@ pub fn query_process_token_info(pid: u32) -> Result<Option<ProcessTokenInfo>, St
 
         let mut stats = TOKEN_STATISTICS::default();
         let mut stats_len = 0u32;
+        // SAFETY: The token is live and the writable output has the exact TOKEN_STATISTICS size.
         unsafe {
             GetTokenInformation(
                 token_handle,
@@ -496,6 +528,7 @@ pub fn query_process_token_info(pid: u32) -> Result<Option<ProcessTokenInfo>, St
 
         let mut elevation = TOKEN_ELEVATION::default();
         let mut elev_len = 0u32;
+        // SAFETY: The token is live and the writable output has the exact TOKEN_ELEVATION size.
         unsafe {
             GetTokenInformation(
                 token_handle,
@@ -508,6 +541,7 @@ pub fn query_process_token_info(pid: u32) -> Result<Option<ProcessTokenInfo>, St
         .map_err(|_| "无法读取进程令牌提权状态。".to_owned())?;
 
         let mut user_len = 0u32;
+        // SAFETY: The live token supports a size query with a null data buffer and writable length.
         let _ = unsafe { GetTokenInformation(token_handle, TokenUser, None, 0, &mut user_len) };
         let min_user_len = std::mem::size_of::<TOKEN_USER>();
         if (user_len as usize) < min_user_len || user_len > 4096 {
@@ -515,6 +549,7 @@ pub fn query_process_token_info(pid: u32) -> Result<Option<ProcessTokenInfo>, St
         }
         let mut user_buf = vec![0u64; (user_len as usize).div_ceil(std::mem::size_of::<u64>())];
         let mut returned_len = 0u32;
+        // SAFETY: The live token writes into an aligned buffer of at least `user_len` bytes.
         unsafe {
             GetTokenInformation(
                 token_handle,
@@ -532,10 +567,13 @@ pub fn query_process_token_info(pid: u32) -> Result<Option<ProcessTokenInfo>, St
         // SAFETY: `user_buf` is 8-byte aligned (satisfying `TOKEN_USER`) and at least `size_of::<TOKEN_USER>()` bytes were written.
         let token_user: &TOKEN_USER = unsafe { &*(user_buf.as_ptr().cast::<TOKEN_USER>()) };
         let sid = token_user.User.Sid;
+        // SAFETY: Win32 populated the SID in `user_buf`, which stays alive here.
         if sid.is_invalid() || !unsafe { IsValidSid(sid) }.as_bool() {
             return Err("目标进程用户安全标识符无效。".into());
         }
+        // SAFETY: IsValidSid accepted the SID, which still points into `user_buf`.
         let sid_len = unsafe { GetLengthSid(sid) } as usize;
+        // SAFETY: The valid SID spans `sid_len` initialized bytes and is copied before `user_buf` drops.
         let sid_bytes = unsafe { std::slice::from_raw_parts(sid.0.cast::<u8>(), sid_len) }.to_vec();
 
         Ok(Some(ProcessTokenInfo {
@@ -579,11 +617,14 @@ pub fn can_elevate_same_user() -> Result<bool, String> {
         };
 
         let mut raw_token = HANDLE::default();
+        // SAFETY: GetCurrentProcess provides a usable pseudo-handle and `raw_token` is writable.
         unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) }
             .map_err(|_| "无法读取当前进程访问令牌。".to_owned())?;
+        // SAFETY: OpenProcessToken returned an owned, valid token handle.
         let token = unsafe { OwnedHandle::from_raw_handle(raw_token.0) };
         let mut elev_type = TOKEN_ELEVATION_TYPE::default();
         let mut ret_len = 0u32;
+        // SAFETY: The token is live and the writable output has the exact TOKEN_ELEVATION_TYPE size.
         unsafe {
             GetTokenInformation(
                 HANDLE(token.as_raw_handle()),
@@ -640,6 +681,7 @@ pub fn probe_public_os_environment() -> PublicOsEnvironment {
             let name_w: Vec<u16> = name.encode_utf16().chain([0]).collect();
             let mut buf = vec![0u8; 2048];
             let mut size = buf.len() as u32;
+            // SAFETY: Both strings are NUL-terminated and `size` bounds the writable buffer.
             let res = unsafe {
                 RegGetValueW(
                     HKEY_LOCAL_MACHINE,
@@ -681,6 +723,7 @@ pub fn probe_public_os_environment() -> PublicOsEnvironment {
         fn key_exists(path: &str) -> Option<bool> {
             let path_w: Vec<u16> = path.encode_utf16().chain([0]).collect();
             let mut key = HKEY::default();
+            // SAFETY: The subkey name is NUL-terminated and `key` is a writable output.
             let res = unsafe {
                 RegOpenKeyExW(
                     HKEY_LOCAL_MACHINE,
@@ -691,6 +734,7 @@ pub fn probe_public_os_environment() -> PublicOsEnvironment {
                 )
             };
             if res.is_ok() {
+                // SAFETY: RegOpenKeyExW returned a valid handle, and this is its only close.
                 unsafe {
                     let _ = RegCloseKey(key);
                 }
@@ -715,7 +759,9 @@ pub fn probe_public_os_environment() -> PublicOsEnvironment {
             os_name = os_name.map(|n| n.replacen("Windows 10", "Windows 11", 1));
         }
         let mut info = SYSTEM_INFO::default();
+        // SAFETY: `info` is a writable SYSTEM_INFO.
         unsafe { GetNativeSystemInfo(&mut info) };
+        // SAFETY: GetNativeSystemInfo initialized the processor architecture field of the union.
         let os_arch = match unsafe { info.Anonymous.Anonymous.wProcessorArchitecture } {
             PROCESSOR_ARCHITECTURE_AMD64 => Some("x64".to_owned()),
             PROCESSOR_ARCHITECTURE_ARM64 => Some("arm64".to_owned()),

@@ -1314,7 +1314,6 @@ impl Render for ExportView {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn export_seg_btn<F>(
     id: &'static str,
     label: &'static str,

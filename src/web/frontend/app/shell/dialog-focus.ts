@@ -31,7 +31,7 @@ export function resolveDialogTabTarget<T>(
 }
 
 /** 将 Tab / Shift+Tab 严格循环限制在原生模态 <dialog> 内部，防止焦点逃逸到 document.body。 */
-export function trapDialogTab(event: KeyboardEvent, dialog: HTMLDialogElement | null): boolean {
+function trapDialogTab(event: KeyboardEvent, dialog: HTMLDialogElement | null): boolean {
 	if (
 		event.key !== "Tab" ||
 		event.ctrlKey ||

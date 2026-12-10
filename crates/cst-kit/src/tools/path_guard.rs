@@ -614,6 +614,7 @@ impl PathGuardSession {
             };
             if meta.attrs & FILE_ATTRIBUTE_REPARSE_POINT_BITS != 0 {
                 let mut tag_info = FILE_ATTRIBUTE_TAG_INFO::default();
+                // SAFETY: The opened file owns the live handle, and the writable tag record matches the info class.
                 unsafe {
                     GetFileInformationByHandleEx(
                         HANDLE(file.as_raw_handle()),
@@ -1017,10 +1018,12 @@ fn open_read_handle(path: &Path) -> io::Result<File> {
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
             .open(path)?;
         let handle = HANDLE(raw_reparse.as_raw_handle());
+        // SAFETY: `raw_reparse` keeps the borrowed file handle open through the query.
         if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
             return Err(io::Error::other("not a disk file"));
         }
         let mut tag_info = FILE_ATTRIBUTE_TAG_INFO::default();
+        // SAFETY: The same handle is live and the writable tag record matches the class and requested size.
         unsafe {
             GetFileInformationByHandleEx(
                 handle,
@@ -1084,6 +1087,7 @@ fn handle_meta(file: &File) -> std::io::Result<HandleMeta> {
     if unsafe { GetFileType(handle) } != FILE_TYPE_DISK {
         return Err(io::Error::other("not a disk file"));
     }
+    // SAFETY: The file remains borrowed and the basic info output record is writable.
     unsafe { GetFileInformationByHandle(handle, &mut info) }.map_err(|error| {
         let code = error.code().0 as u32;
         if code >> 16 == 0x8007 {
@@ -1093,6 +1097,7 @@ fn handle_meta(file: &File) -> std::io::Result<HandleMeta> {
         }
     })?;
     let mut id_info = FILE_ID_INFO::default();
+    // SAFETY: The borrowed file handle is live and the writable FILE_ID_INFO matches the requested class.
     let ex_id = unsafe {
         GetFileInformationByHandleEx(
             handle,
@@ -1181,6 +1186,7 @@ fn open_grep_handle_no_follow(path: &Path) -> io::Result<File> {
         .share_mode(7)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_SEQUENTIAL_SCAN.0)
         .open(path)?;
+    // SAFETY: The open file keeps its handle live during GetFileType.
     if unsafe { GetFileType(HANDLE(file.as_raw_handle())) } != FILE_TYPE_DISK {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1232,6 +1238,7 @@ fn inspect_search_handle(
     } else if meta.attrs & FILE_ATTRIBUTE_REPARSE_POINT_BITS != 0 {
         let mut tag_info = FILE_ATTRIBUTE_TAG_INFO::default();
         let handle = HANDLE(file.as_raw_handle());
+        // SAFETY: The borrowed file handle stays live and the writable tag record matches the info class.
         unsafe {
             GetFileInformationByHandleEx(
                 handle,
@@ -1366,6 +1373,7 @@ pub(crate) fn is_unc_or_network_path(path: &Path) -> bool {
                         .encode_wide()
                         .chain(Some(0))
                         .collect();
+                    // SAFETY: The wide path is NUL-terminated and lives until GetDriveTypeW returns.
                     if unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) } == DRIVE_REMOTE {
                         return true;
                     }
@@ -1569,48 +1577,26 @@ mod tests {
         assert!(build_windows_file_identity(None, 0, 99).is_none());
     }
 
-    #[test]
-    fn windows_pre_open_classifier_blocks_unhydrated_cloud_and_symlinks() {
-        const CLOUD_TAG: u32 = 0x9000_101A;
-        const ONEDRIVE_TAG: u32 = 0x8000_0021;
-        const SYMLINK_TAG: u32 = 0xA000_000C;
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(32))]
 
-        // Normal local file -> allowed
-        assert!(!should_reject_windows_open_attrs(0x20, None));
-        // Hydrated local OneDrive files -> allowed
-        assert!(!should_reject_windows_open_attrs(
-            FILE_ATTRIBUTE_REPARSE_POINT_BITS,
-            Some(CLOUD_TAG)
-        ));
-        assert!(!should_reject_windows_open_attrs(
-            FILE_ATTRIBUTE_REPARSE_POINT_BITS,
-            Some(ONEDRIVE_TAG)
-        ));
-        // Online-only / recall-on-open / offline placeholders -> blocked before File::open
-        for bit in [
-            FILE_ATTRIBUTE_OFFLINE_BITS,
-            FILE_ATTRIBUTE_RECALL_ON_OPEN_BITS,
-            FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS_BITS,
-        ] {
-            assert!(should_reject_windows_open_attrs(bit, None));
-            assert!(should_reject_windows_open_attrs(
-                FILE_ATTRIBUTE_REPARSE_POINT_BITS | bit,
-                Some(CLOUD_TAG)
-            ));
+        #[test]
+        fn windows_pre_open_classifier_ignores_benign_attribute_bits(bits in 0u32..=0x27, cloud in 0u32..16) {
+            let regular = bits & !FILE_ATTRIBUTE_DIRECTORY_BITS;
+            let reparse = regular | FILE_ATTRIBUTE_REPARSE_POINT_BITS;
+            proptest::prop_assert!(!should_reject_windows_open_attrs(regular, None));
+            for tag in [0x9000_001A | (cloud << 12), 0x8000_0021] {
+                proptest::prop_assert!(!should_reject_windows_open_attrs(reparse, Some(tag)));
+                for prohibited in [FILE_ATTRIBUTE_DIRECTORY_BITS, FILE_ATTRIBUTE_OFFLINE_BITS,
+                    FILE_ATTRIBUTE_RECALL_ON_OPEN_BITS, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS_BITS] {
+                    proptest::prop_assert!(should_reject_windows_open_attrs(regular | prohibited, None));
+                    proptest::prop_assert!(should_reject_windows_open_attrs(reparse | prohibited, Some(tag)));
+                }
+            }
+            for tag in [None, Some(0xA000_000C), Some(0xA000_0003)] {
+                proptest::prop_assert!(should_reject_windows_open_attrs(reparse, tag));
+            }
         }
-        // Symlinks, junctions, directories, and unknown reparse tags -> blocked
-        assert!(should_reject_windows_open_attrs(
-            FILE_ATTRIBUTE_REPARSE_POINT_BITS,
-            Some(SYMLINK_TAG)
-        ));
-        assert!(should_reject_windows_open_attrs(
-            FILE_ATTRIBUTE_REPARSE_POINT_BITS,
-            None
-        ));
-        assert!(should_reject_windows_open_attrs(
-            FILE_ATTRIBUTE_DIRECTORY_BITS,
-            None
-        ));
     }
 
     #[test]

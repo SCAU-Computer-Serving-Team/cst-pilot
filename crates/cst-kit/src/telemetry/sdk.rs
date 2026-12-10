@@ -21,7 +21,7 @@ pub(crate) struct TelemetryBinding {
     current: Mutex<Option<Current>>,
 }
 impl TelemetryBinding {
-    pub fn new(service: Arc<TelemetryService>, channel: &str) -> Arc<Self> {
+    pub(crate) fn new(service: Arc<TelemetryService>, channel: &str) -> Arc<Self> {
         Arc::new(Self {
             service,
             channel: channel.into(),
@@ -56,14 +56,14 @@ impl TelemetryBinding {
             session_id,
         });
     }
-    pub fn abandon(&self) {
+    pub(crate) fn abandon(&self) {
         if tokio::runtime::Handle::try_current().is_ok()
             && let Some(s) = self.submission()
         {
             drop(s.finalize("crash", None, Instant::now() + Duration::from_millis(4500)));
         }
     }
-    pub async fn finalize(&self, reason: &str, entries: Option<u64>) {
+    pub(crate) async fn finalize(&self, reason: &str, entries: Option<u64>) {
         if let Some(submission) = self.submission() {
             let deadline = self.service.close_or_session_deadline();
             let _ =
@@ -71,7 +71,7 @@ impl TelemetryBinding {
                     .await;
         }
     }
-    pub fn on_session_event(&self, event: AgentSessionEvent) {
+    pub(crate) fn on_session_event(&self, event: AgentSessionEvent) {
         if let Some(submission) = self.submission()
             && let AgentSessionEvent::CompactionEnd {
                 reason,
@@ -94,7 +94,7 @@ impl TelemetryBinding {
             self.service.activity(&s.record_id, busy);
         }
     }
-    pub fn register(self: &Arc<Self>, api: &mut ExtensionRegistrar) {
+    pub(crate) fn register(self: &Arc<Self>, api: &mut ExtensionRegistrar) {
         let binding = self.clone();
         api.on_input(move |event, _| {
             if let Some(s) = binding.submission() {

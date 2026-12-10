@@ -414,7 +414,6 @@ pub fn render_web_active_lock_overlay_inert(
 
 /// Workspace top-center `40px` rectangular error bar (`X2gAh`:
 /// `top(20px)`, `h(40px)`, `px(16px)`, `rounded(8px)`, `CircleAlert` `16px` `$status-danger` + single-line reason, `H2p2z` frosted glass).
-#[allow(clippy::too_many_arguments)]
 pub fn render_workspace_error_bar(
     interactive: bool,
     progress: f32,

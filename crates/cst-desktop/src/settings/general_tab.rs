@@ -791,7 +791,6 @@ pub fn render_general_tab(
         ))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_gliding_chip_group(
     group_id: &'static str,
     active_idx: usize,

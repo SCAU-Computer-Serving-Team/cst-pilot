@@ -1648,6 +1648,7 @@ mod win_walk {
     impl Drop for OwnedHandle {
         fn drop(&mut self) {
             if self.0 != INVALID_HANDLE_VALUE && !self.0.is_invalid() {
+                // SAFETY: This guard owns the handle and does not close a null or invalid sentinel.
                 unsafe {
                     let _ = CloseHandle(self.0);
                 }
@@ -1666,6 +1667,7 @@ mod win_walk {
         }
         pub(super) fn register_current_thread(&self) -> ThreadCancelGuard<'_> {
             let mut dup = HANDLE::default();
+            // SAFETY: The pseudo-handles refer to the current process/thread, and the duplicate out slot is writable.
             let ok = unsafe {
                 let proc = GetCurrentProcess();
                 DuplicateHandle(
@@ -1711,6 +1713,7 @@ mod win_walk {
                 if let Ok(mut list) = self.registry.threads.lock() {
                     list.retain(|&h| h != self.raw);
                 }
+                // SAFETY: The guard owns this duplicate; it has been removed from the cancellation registry before close.
                 unsafe {
                     let _ = CloseHandle(HANDLE(self.raw as *mut _));
                 }
@@ -1725,15 +1728,18 @@ mod win_walk {
         }
         let wide_in = to_wide_path(root);
         let mut vol_root = vec![0u16; wide_in.len().max(260) + 16];
+        // SAFETY: The input path is a live NUL-terminated string and the output slice is writable.
         let ok = unsafe { GetVolumePathNameW(PCWSTR(wide_in.as_ptr()), &mut vol_root) };
         if ok.is_err() {
             return false;
         }
+        // SAFETY: GetVolumePathNameW succeeded and the returned root is still a live terminated string.
         let drive_type = unsafe { GetDriveTypeW(PCWSTR(vol_root.as_ptr())) };
         if drive_type == DRIVE_REMOTE {
             return false;
         }
         let mut fs_name = [0u16; 64];
+        // SAFETY: The successful path query supplied a terminated root; the filesystem-name output slice is writable.
         let ok = unsafe {
             GetVolumeInformationW(
                 PCWSTR(vol_root.as_ptr()),
@@ -1756,12 +1762,14 @@ mod win_walk {
 
     fn final_path_key(handle: HANDLE) -> Option<String> {
         let mut buf = vec![0u16; 512];
+        // SAFETY: The caller holds the open handle and the initialized output slice is writable.
         let mut len = unsafe { GetFinalPathNameByHandleW(handle, &mut buf, FILE_NAME_NORMALIZED) };
         if len == 0 {
             return None;
         }
         if (len as usize) >= buf.len() {
             buf.resize(len as usize + 1, 0);
+            // SAFETY: The handle is still borrowed and the resized output slice is writable.
             len = unsafe { GetFinalPathNameByHandleW(handle, &mut buf, FILE_NAME_NORMALIZED) };
             if len == 0 || (len as usize) >= buf.len() {
                 return None;
@@ -1776,6 +1784,7 @@ mod win_walk {
             return (None, None);
         };
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: The open directory guard owns the handle, and the info record is writable.
         let serial = unsafe { GetFileInformationByHandle(handle.0, &mut info).ok() }
             .and_then(|()| (info.dwVolumeSerialNumber != 0).then_some(info.dwVolumeSerialNumber));
         let final_key = final_path_key(handle.0);
@@ -1826,6 +1835,7 @@ mod win_walk {
 
     fn open_dir_handle_raw(dir: &Path) -> Result<OwnedHandle, windows::core::Error> {
         let w = to_wide_path(dir);
+        // SAFETY: The UTF-16 directory path is live and terminated, and optional security and template handles are absent.
         let h = unsafe {
             CreateFileW(
                 PCWSTR(w.as_ptr()),
@@ -1867,6 +1877,7 @@ mod win_walk {
             }
         })?;
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: The directory handle remains open, and the output record is writable.
         if unsafe { GetFileInformationByHandle(handle.0, &mut info) }.is_err() {
             return Err(DirOpenError::Other);
         }
@@ -2009,6 +2020,7 @@ mod win_walk {
                 truncated = true;
                 break;
             }
+            // SAFETY: The checked directory remains open and the buffer is aligned and writable for `buf_bytes`.
             let res = unsafe {
                 GetFileInformationByHandleEx(
                     handle.0,
@@ -2102,7 +2114,9 @@ mod win_walk {
     ) -> Result<DirectChildrenPage, String> {
         control.check()?;
         let pattern = to_wide_pattern(dir);
+        // SAFETY: WIN32_FIND_DATAW is composed of integer fields, FILETIMEs and UTF-16 arrays, all valid when zeroed.
         let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+        // SAFETY: The pattern is NUL-terminated and the writable buffer matches FindExInfoBasic's output layout.
         let first = unsafe {
             FindFirstFileExW(
                 PCWSTR(pattern.as_ptr()),
@@ -2115,6 +2129,7 @@ mod win_walk {
         };
         let h = match first {
             Ok(h) => Ok(h),
+            // SAFETY: The retry uses the same live pattern and writable find record.
             Err(e) if is_findfirst_flag_unsupported(&e) && control.check().is_ok() => unsafe {
                 FindFirstFileExW(
                     PCWSTR(pattern.as_ptr()),
@@ -2144,6 +2159,7 @@ mod win_walk {
         struct FindGuard(HANDLE);
         impl Drop for FindGuard {
             fn drop(&mut self) {
+                // SAFETY: The guard owns the successful search handle and closes it with FindClose.
                 unsafe {
                     let _ = FindClose(self.0);
                 }
@@ -2188,6 +2204,7 @@ mod win_walk {
                     file_id: None,
                 }));
             }
+            // SAFETY: The search guard is live and the same initialized find record is writable.
             let next = unsafe { FindNextFileW(handle, &mut data) };
             match next {
                 Ok(()) => {}
@@ -2258,6 +2275,7 @@ mod win_walk {
                 }
                 break;
             }
+            // SAFETY: The verified directory remains open and the output capacity equals the borrowed u64 slice size.
             let res = unsafe {
                 GetFileInformationByHandleEx(
                     handle.0,
@@ -2401,7 +2419,9 @@ mod win_walk {
             return Vec::new();
         }
         let pattern = to_wide_pattern(dir_path);
+        // SAFETY: The find record's integer fields, FILETIMEs and UTF-16 arrays all permit zero.
         let mut data: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
+        // SAFETY: The pattern is NUL-terminated and the writable find record matches FindExInfoBasic.
         let first = unsafe {
             FindFirstFileExW(
                 PCWSTR(pattern.as_ptr()),
@@ -2418,6 +2438,7 @@ mod win_walk {
                 if is_findfirst_flag_unsupported(&e)
                     && !shared.cancelled.load(Ordering::Acquire)
                     && !shared.exhausted.load(Ordering::Acquire) =>
+            // SAFETY: The retry uses the same live pattern and writable find record.
             unsafe {
                 FindFirstFileExW(
                     PCWSTR(pattern.as_ptr()),
@@ -2451,6 +2472,7 @@ mod win_walk {
         struct FindGuard(HANDLE);
         impl Drop for FindGuard {
             fn drop(&mut self) {
+                // SAFETY: The guard owns the successful search handle and closes it with FindClose.
                 unsafe {
                     let _ = FindClose(self.0);
                 }
@@ -2522,6 +2544,7 @@ mod win_walk {
                     }
                 }
             }
+            // SAFETY: The search handle remains owned by the guard and the find record is writable.
             match unsafe { FindNextFileW(handle, &mut data) } {
                 Ok(()) => {}
                 Err(e) if is_enum_eof(&e) => break,

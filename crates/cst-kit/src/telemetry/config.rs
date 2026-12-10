@@ -46,12 +46,7 @@ impl Config {
             .get("endpoints")
             .and_then(Value::as_array)
             .cloned()
-            .unwrap_or_else(|| {
-                raw.get("endpoint")
-                    .and_then(Value::as_str)
-                    .map(|url| vec![Value::String(url.into())])
-                    .unwrap_or_default()
-            });
+            .unwrap_or_default();
         let mut endpoints = Vec::<Endpoint>::new();
         for input in candidates {
             let Some(text) = input
