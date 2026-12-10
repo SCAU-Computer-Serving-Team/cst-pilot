@@ -2,9 +2,9 @@ import type { Model } from "../data/web-state";
 
 export const PICKER_MIN_WIDTH = 224;
 export const PICKER_MAX_WIDTH = 320;
-export const PICKER_ROW_HEIGHT = 32;
-export const PICKER_ROW_GAP = 2;
-export const PICKER_DIALOG_PADDING_V = 8;
+const PICKER_ROW_HEIGHT = 32;
+const PICKER_ROW_GAP = 2;
+const PICKER_DIALOG_PADDING_V = 8;
 
 const PICKER_DIALOG_PADDING_H = 8;
 const PICKER_ROW_PADDING_H = 16;
@@ -36,7 +36,7 @@ function getMeasureContext(): CanvasRenderingContext2D | null {
 	return measureContext;
 }
 
-export function estimateTextWidth(text: string, fontSize: number, fontWeight = 400): number {
+function estimateTextWidth(text: string, fontSize: number, fontWeight = 400): number {
 	if (!text) return 0;
 	const ctx = getMeasureContext();
 	if (ctx) {

@@ -1,6 +1,6 @@
 {
-  "searchProvider": "exa",
-  "workflow": "none",
+  "version": 2,
+  "defaultProvider": "exa",
   "ssrf": {
     "allowRanges": [
       "198.18.0.0/15"

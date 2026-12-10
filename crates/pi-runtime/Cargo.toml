@@ -5,32 +5,22 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[[bin]]
-name = "pi"
-path = "src/bin/pi.rs"
-required-features = ["cli-modes"]
-
-[[example]]
-name = "release_notes_and_workflow_agent"
-required-features = ["cli-modes"]
+[lints]
+workspace = true
 
 [features]
-default = ["codemode", "mcp", "cli-modes", "coding-tools", "clipboard"]
+default = ["codemode", "mcp", "coding-tools"]
 codemode = ["dep:rquickjs"]
 mcp = []
-cli-modes = []
 coding-tools = ["dep:similar", "dep:globset", "dep:regex-automata"]
-clipboard = []
 test-support = ["pi-ai/test-support", "pi-session/test-support"]
 
 [dependencies]
 pi-ai = { path = "../pi-ai" }
 pi-agent = { path = "../pi-agent" }
 pi-session = { path = "../pi-session" }
-async-stream.workspace = true
 base64.workspace = true
 bytes.workspace = true
-futures-core.workspace = true
 futures-util.workspace = true
 image.workspace = true
 rquickjs = { workspace = true, optional = true }
@@ -41,7 +31,6 @@ ignore = "0.4"
 globset = { version = "0.4", optional = true }
 similar = { version = "2.7", optional = true }
 icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
-regress.workspace = true
 reqwest.workspace = true
 schemars.workspace = true
 serde.workspace = true

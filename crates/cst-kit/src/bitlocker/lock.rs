@@ -31,6 +31,7 @@ impl VolumeLock {
                 core::PCWSTR,
             };
             let name: Vec<u16> = Self::address(id)?.encode_utf16().chain([0]).collect();
+            // SAFETY: The UTF-16 pipe name is NUL-terminated and live; no security attributes are passed.
             let handle = unsafe {
                 CreateNamedPipeW(
                     PCWSTR(name.as_ptr()),
@@ -56,6 +57,7 @@ impl VolumeLock {
                 );
             }
             Self {
+                // SAFETY: The invalid-handle sentinel was rejected, and the new pipe handle has a single owner.
                 _handle: unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle.0) },
             }
         };

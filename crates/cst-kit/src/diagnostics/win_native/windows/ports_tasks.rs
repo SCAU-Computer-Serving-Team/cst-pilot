@@ -103,6 +103,7 @@ fn query_iphelper_table(
         let supplied_size = size;
         // The native table and all of its fields require at most DWORD alignment.
         let mut buf = vec![0u32; (supplied_size as usize).div_ceil(size_of::<u32>())];
+        // SAFETY: The aligned output vector covers `supplied_size` bytes and `size` is writable.
         let ret = unsafe {
             if tcp {
                 GetExtendedTcpTable(
@@ -202,26 +203,33 @@ fn task_state_label(state: windows::Win32::System::TaskScheduler::TASK_STATE) ->
 }
 
 fn extract_task_action(task: &IRegisteredTask) -> Option<String> {
+    // SAFETY: The borrowed task is a live Task Scheduler COM object on this apartment.
     let def = unsafe { task.Definition().ok()? };
+    // SAFETY: `def` owns the TaskDefinition reference returned by the previous call.
     let actions = unsafe { def.Actions().ok()? };
     let mut count = 0i32;
+    // SAFETY: The action collection is live, and `count` is its writable output slot.
     unsafe { actions.Count(&mut count).ok()? };
     for idx in 1..=count {
+        // SAFETY: The collection is live and the index lies within its one-based count.
         let Ok(action): Result<IAction, _> = (unsafe { actions.get_Item(idx) }) else {
             continue;
         };
         let mut kind = TASK_ACTION_TYPE::default();
+        // SAFETY: The live action writes the type to the initialized output slot.
         if unsafe { action.Type(&mut kind) }.is_ok()
             && kind == TASK_ACTION_EXEC
             && let Ok(exec) = action.cast::<IExecAction>()
         {
             let mut path_bstr = BSTR::new();
+            // SAFETY: The execution interface is live, and the path BSTR slot is initialized and writable.
             let path = if unsafe { exec.Path(&mut path_bstr) }.is_ok() {
                 path_bstr.to_string()
             } else {
                 String::new()
             };
             let mut args_bstr = BSTR::new();
+            // SAFETY: The execution interface is live, and the arguments BSTR slot is initialized and writable.
             let args = if unsafe { exec.Arguments(&mut args_bstr) }.is_ok() {
                 args_bstr.to_string()
             } else {
@@ -262,6 +270,7 @@ fn walk_task_folder(
     control: &Control,
 ) -> Result<(), NativeError> {
     stopped("TaskScheduler", control)?;
+    // SAFETY: The caller supplies a live task folder within the initialized apartment.
     let folder_path = match unsafe { folder.Path() } {
         Ok(path) => path.to_string(),
         Err(e) => {
@@ -270,6 +279,7 @@ fn walk_task_folder(
         }
     };
     let source = format!("TaskScheduler:{folder_path}");
+    // SAFETY: The live folder and returned task collection remain valid while queried.
     let tasks = unsafe {
         folder
             .GetTasks(TASK_ENUM_HIDDEN.0)
@@ -282,6 +292,7 @@ fn walk_task_folder(
         Ok((count, tasks)) => {
             for idx in 1..=count {
                 stopped("TaskScheduler", control)?;
+                // SAFETY: The collection is live and the temporary VARIANT holds a one-based index.
                 let task = unsafe { tasks.get_Item(&VARIANT::from(idx)) };
                 match task.and_then(|task| task_row(&task)) {
                     Ok(row) => out.push(row),
@@ -292,6 +303,7 @@ fn walk_task_folder(
         Err(e) => errors.push(native_error(&format!("{source}:GetTasks/Count"), e)),
     }
 
+    // SAFETY: The live folder and returned folder collection remain valid while queried.
     let subfolders = unsafe {
         folder
             .GetFolders(0)
@@ -301,6 +313,7 @@ fn walk_task_folder(
         Ok((count, subfolders)) => {
             for idx in 1..=count {
                 stopped("TaskScheduler", control)?;
+                // SAFETY: The collection is live and the temporary VARIANT holds a one-based index.
                 match unsafe { subfolders.get_Item(&VARIANT::from(idx)) } {
                     Ok(sub) => walk_task_folder(&sub, out, builtin_count, errors, control)?,
                     Err(e) => errors.push(native_error(&format!("{source}:folder[{idx}]"), e)),
@@ -313,9 +326,13 @@ fn walk_task_folder(
 }
 
 fn task_row(task: &IRegisteredTask) -> windows::core::Result<Value> {
+    // SAFETY: These property calls borrow the live registered-task COM interface.
     let name = unsafe { task.Name()? }.to_string();
+    // SAFETY: The live task returns an owned path BSTR.
     let path = unsafe { task.Path()? }.to_string();
+    // SAFETY: The live task returns a boolean and needs no caller-supplied pointers.
     let enabled = unsafe { task.Enabled() }.map(|b| b.as_bool()).ok();
+    // SAFETY: The live task returns a state value and needs no caller-supplied pointers.
     let state = unsafe { task.State() }
         .map(task_state_label)
         .unwrap_or("Unknown");
@@ -324,7 +341,9 @@ fn task_row(task: &IRegisteredTask) -> windows::core::Result<Value> {
         "path": path,
         "enabled": enabled,
         "state": state,
+        // SAFETY: The live task returns the last run time by value.
         "lastRun": unsafe { task.LastRunTime() }.ok().and_then(format_ole_date),
+        // SAFETY: The live task returns the next run time by value.
         "nextRun": unsafe { task.NextRunTime() }.ok().and_then(format_ole_date),
         "action": extract_task_action(task),
     }))
@@ -335,11 +354,14 @@ pub(super) fn native_scheduled_tasks(
 ) -> Result<(Vec<Value>, usize, Vec<NativeError>), NativeError> {
     let _com = Com::new()?;
     let service: ITaskService =
+        // SAFETY: The worker holds a live COM apartment and requests the registered Task Scheduler class.
         unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }
             .map_err(|e| native_error("TaskScheduler", e))?;
     let empty = VARIANT::default();
+    // SAFETY: The service is live, and each initialized empty VARIANT is borrowed for the call.
     unsafe { service.Connect(&empty, &empty, &empty, &empty) }
         .map_err(|e| native_error("TaskScheduler::Connect", e))?;
+    // SAFETY: The connected service and temporary BSTR remain valid through GetFolder.
     let root = unsafe { service.GetFolder(&BSTR::from("\\")) }
         .map_err(|e| native_error("TaskScheduler::GetFolder", e))?;
     let mut tasks = Vec::new();

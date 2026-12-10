@@ -1,3 +1,5 @@
+#![warn(unreachable_pub)]
+
 //! UI-agnostic local client library for `cst-desktop` (Phase 9) and `cst-tui` (Phase 10).
 //!
 //! Coordinates per-kit desktop single-instance wakeup, UAC / `server.json` bidirectional identity

@@ -88,12 +88,14 @@ pub fn query_volume_identity(drive: &str) -> Result<VolumeIdentity, String> {
         .encode_wide()
         .chain(Some(0))
         .collect();
+    // SAFETY: The drive-root string is NUL-terminated and remains live during the call.
     let drive_type = unsafe { GetDriveTypeW(PCWSTR(wide.as_ptr())) };
     if drive_type != DRIVE_FIXED && drive_type != DRIVE_REMOVABLE {
         return Err("目标卷不是本地固定或可移动磁盘。".into());
     }
     let mut guid_buf = [0u16; 128];
     let volume_guid =
+        // SAFETY: The root string is NUL-terminated and the GUID output slice is writable.
         unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(wide.as_ptr()), &mut guid_buf).ok() }
             .map(|()| {
                 let len = guid_buf
@@ -106,6 +108,7 @@ pub fn query_volume_identity(drive: &str) -> Result<VolumeIdentity, String> {
 
     let mut serial = 0u32;
     let mut filesystem = [0u16; 64];
+    // SAFETY: The root string is NUL-terminated and the serial and filesystem outputs are writable.
     unsafe {
         GetVolumeInformationW(
             PCWSTR(wide.as_ptr()),
@@ -125,6 +128,7 @@ pub fn query_volume_identity(drive: &str) -> Result<VolumeIdentity, String> {
         .open(&path)
         .map_err(|_| "卷根目录无法打开。")?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: The file keeps the borrowed handle open and the output record is writable.
     unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
         .map_err(|_| "卷根目录身份无法读取。")?;
     if serial == 0 || serial != info.dwVolumeSerialNumber {
@@ -164,6 +168,7 @@ pub fn query_volume_used_bytes(drive_upper: &str) -> Option<u64> {
     let mut free_caller = 0u64;
     let mut total_bytes = 0u64;
     let mut total_free = 0u64;
+    // SAFETY: The root string is NUL-terminated and all three u64 outputs are writable.
     unsafe {
         GetDiskFreeSpaceExW(
             PCWSTR(wide.as_ptr()),
@@ -199,6 +204,7 @@ pub fn query_volume_alignment(raw_path: &str) -> usize {
     use windows::core::PCWSTR;
 
     let wide: Vec<u16> = OsStr::new(raw_path).encode_wide().chain(Some(0)).collect();
+    // SAFETY: The raw-device path is a live NUL-terminated string; no template handle is supplied.
     let handle = match unsafe {
         CreateFileW(
             PCWSTR(wide.as_ptr()),
@@ -216,6 +222,8 @@ pub fn query_volume_alignment(raw_path: &str) -> usize {
     struct Guard(HANDLE);
     impl Drop for Guard {
         fn drop(&mut self) {
+            debug_assert!(!self.0.is_invalid());
+            // SAFETY: The guard owns a successful handle acquisition with invalid values excluded.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -228,8 +236,10 @@ pub fn query_volume_alignment(raw_path: &str) -> usize {
         QueryType: PropertyStandardQuery,
         AdditionalParameters: [0],
     };
+    // SAFETY: Alignment descriptor fields are integers and permit all-zero initialization.
     let mut align_desc: STORAGE_ACCESS_ALIGNMENT_DESCRIPTOR = unsafe { zeroed() };
     let mut ret = 0u32;
+    // SAFETY: The device handle is live and the input query and writable descriptor have the advertised sizes.
     if unsafe {
         DeviceIoControl(
             handle,
@@ -252,8 +262,10 @@ pub fn query_volume_alignment(raw_path: &str) -> usize {
         }
     }
 
+    // SAFETY: The geometry record contains integer fields and inline bytes, all valid when zeroed.
     let mut geom: DISK_GEOMETRY_EX = unsafe { zeroed() };
     ret = 0;
+    // SAFETY: The device handle is live and the geometry out record matches the advertised size.
     if unsafe {
         DeviceIoControl(
             handle,
@@ -294,6 +306,7 @@ pub fn query_dir_file_id(path: &Path) -> Option<u64> {
     use windows::core::PCWSTR;
 
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: The path is NUL-terminated and lives through the open.
     let h = unsafe {
         CreateFileW(
             PCWSTR(wide.as_ptr()),
@@ -310,7 +323,9 @@ pub fn query_dir_file_id(path: &Path) -> Option<u64> {
         return None;
     }
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: The opened handle is live and the file-information record is writable.
     let ok = unsafe { GetFileInformationByHandle(h, &mut info) }.is_ok();
+    // SAFETY: This function owns the successful open result and closes it here.
     unsafe {
         let _ = CloseHandle(h);
     }
@@ -347,6 +362,7 @@ pub fn verify_dir_acl_and_identity(
     use windows::core::PCWSTR;
 
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    // SAFETY: The path is NUL-terminated and lives through the open.
     let h = match unsafe {
         CreateFileW(
             PCWSTR(wide.as_ptr()),
@@ -371,6 +387,7 @@ pub fn verify_dir_acl_and_identity(
     struct Guard(HANDLE);
     impl Drop for Guard {
         fn drop(&mut self) {
+            // SAFETY: The guard owns the validated open result and closes it once.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -378,6 +395,7 @@ pub fn verify_dir_acl_and_identity(
     }
     let _g = Guard(h);
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: The guard keeps the handle open and the info record is writable.
     if unsafe { GetFileInformationByHandle(h, &mut info) }.is_err() {
         return DirAclCheck::Mismatch;
     }

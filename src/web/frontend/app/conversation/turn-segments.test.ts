@@ -102,8 +102,6 @@ for (const [name, args] of [
 	["sys", {}],
 	["sys", { scope: "overview" }],
 	["runbook", {}],
-	["command_plan", {}],
-	["runbook_deliver", {}],
 	["bitlocker", { scope: "unlock" }],
 	["bitlocker", { scope: "decrypt" }],
 ] as const) {

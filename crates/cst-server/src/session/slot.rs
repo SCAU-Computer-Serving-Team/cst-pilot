@@ -834,11 +834,8 @@ impl SessionSlot {
             })
             .collect();
         let usage = crate::session::usage::compute_branch_usage(&branch_entries);
-        let runbook_executions = build_runbook_executions_snapshot(
-            self.kit_root(),
-            &branch_entries,
-            &self.runbook_execs,
-        );
+        let runbook_executions =
+            build_runbook_executions_snapshot(&branch_entries, &self.runbook_execs);
         let mut entries_json = Vec::new();
         for entry in branch_entries {
             match entry {

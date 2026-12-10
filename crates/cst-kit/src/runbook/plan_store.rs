@@ -1,4 +1,4 @@
-use chrono::{DateTime, Local, NaiveDateTime, SecondsFormat, Utc};
+use chrono::{Local, SecondsFormat, Utc};
 use pi_session::SessionEntry;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -12,7 +12,7 @@ use super::model::{
     DeliverInput, Plan, PlanInput, RunbookAction, RunbookToolInput, artifact_date, build_body,
     validate, validate_reason,
 };
-use super::storage::{Storage, StorageAtomicExt, cancelled, io_error};
+use super::storage::{Storage, StorageAtomicExt, cancelled};
 use super::{
     DirectoryLock, RunbookStore, extract_runbook_plan_ref, extract_runbook_plan_snapshot,
     paired_runbook_results,
@@ -20,6 +20,18 @@ use super::{
 
 const MAX_VERSION: u64 = 9_007_199_254_740_991;
 const MAX_SEQUENCE: u16 = 999;
+
+fn resolve_branch_plan(branch: &[SessionEntry], runbook_id: &str) -> Result<Plan, String> {
+    valid_id(runbook_id)?;
+    let result = branch_plan_results(branch)
+        .filter(|candidate| {
+            extract_runbook_plan_ref(candidate).is_some_and(|(id, _)| id == runbook_id)
+        })
+        .last()
+        .ok_or("当前会话分支中未找到该 runbookId 的命令清单，请先用 action=\"list\" 核对。")?;
+    extract_runbook_plan_snapshot(result)
+        .ok_or_else(|| "命令方案快照缺失或损坏，请重新生成。".to_owned())
+}
 
 impl RunbookStore {
     pub async fn execute(
@@ -80,9 +92,7 @@ impl RunbookStore {
                 let reason = input.reason.as_deref().map(validate_reason).transpose()?;
                 let _activity = self.root_state.gate.enter()?;
                 cancelled(&cancel)?;
-                let target = self
-                    .resolve_branch_plan(branch, &runbook_id, cancel)
-                    .await?;
+                let target = resolve_branch_plan(branch, &runbook_id)?;
                 let mut payload = json!({
                     "action": "deprecated",
                     "runbookId": runbook_id,
@@ -110,18 +120,8 @@ impl RunbookStore {
                 cancelled(&cancel)?;
                 let mut plans = Vec::new();
                 for result in branch_plan_results(branch) {
-                    let Some((id, version)) = extract_runbook_plan_ref(result) else {
-                        continue;
-                    };
-                    let plan = match extract_runbook_plan_snapshot(result) {
-                        Some(plan) => Some(plan),
-                        None => self
-                            .load_plan_version(id, version, cancel.clone())
-                            .await
-                            .ok(),
-                    };
                     cancelled(&cancel)?;
-                    if let Some(plan) = plan {
+                    if let Some(plan) = extract_runbook_plan_snapshot(result) {
                         plans.push(plan);
                     }
                 }
@@ -162,7 +162,7 @@ impl RunbookStore {
         cancelled(&cancel)?;
         let (title, commands) = validate(&input.title, &input.items)?;
         for (idx, item) in commands.iter().enumerate() {
-            super::guard::validate_plan_item(item, input.level, Some(self.layout.root())).map_err(
+            super::guard::validate_plan_item(item, input.level, Some(&self.storage.root)).map_err(
                 |reason| {
                     format!(
                         "第 {} 条命令未通过安全审查：{reason}。请修订命令后重新生成方案。",
@@ -212,36 +212,8 @@ impl RunbookStore {
         branch: &[SessionEntry],
         cancel: CancellationToken,
     ) -> Result<Value, String> {
-        let plan = self
-            .resolve_branch_plan(branch, &input.runbook_id, cancel.clone())
-            .await?;
+        let plan = resolve_branch_plan(branch, &input.runbook_id)?;
         self.export_plan_today(plan, cancel).await
-    }
-
-    async fn resolve_branch_plan(
-        &self,
-        branch: &[SessionEntry],
-        runbook_id: &str,
-        cancel: CancellationToken,
-    ) -> Result<Plan, String> {
-        valid_id(runbook_id)?;
-        let mut result = None;
-        for candidate in branch_plan_results(branch) {
-            if let Some((id, version)) = extract_runbook_plan_ref(candidate)
-                && id == runbook_id
-            {
-                result = Some((candidate, version));
-            }
-        }
-        let (result, version) = result
-            .ok_or("当前会话分支中未找到该 runbookId 的命令清单，请先用 action=\"list\" 核对。")?;
-        match extract_runbook_plan_snapshot(result) {
-            Some(plan) => Ok(plan),
-            None => {
-                self.load_plan_version(runbook_id.to_owned(), version, cancel)
-                    .await
-            }
-        }
     }
 
     pub async fn export_plan_today(
@@ -276,7 +248,7 @@ impl RunbookStore {
         plan.level_label = plan.level.label().into();
 
         let exported_cache = self.root_state.runbook_exported.clone();
-        self.locked_exports(cancel, move |root_storage, legacy_plans_dir, cancel| {
+        self.locked_exports(cancel, move |root_storage, cancel| {
             let relative = artifact_directory(&plan.day);
             let _lease = root_storage.pin_directory(&relative, true)?;
             let dir = root_storage.directory(&relative, false)?;
@@ -293,12 +265,7 @@ impl RunbookStore {
                 plan.sequence = Some(
                     match find_existing_exported_sequence(root_storage, &dir, &plan, cancel)? {
                         Some(seq) => seq,
-                        None => next_sequence_for_artifacts_day(
-                            root_storage,
-                            legacy_plans_dir,
-                            &plan.day,
-                            cancel,
-                        )?,
+                        None => next_sequence_for_artifacts_day(root_storage, &plan.day, cancel)?,
                     },
                 );
             }
@@ -314,30 +281,6 @@ impl RunbookStore {
         .await
     }
 
-    /// Read-only legacy loader for historical `data/plans/<runbookId>/v<version>.json` records.
-    pub async fn load_plan_version(
-        &self,
-        runbook_id: String,
-        version: u64,
-        cancel: CancellationToken,
-    ) -> Result<Plan, String> {
-        valid_id(&runbook_id)?;
-        if version == 0 || version > MAX_VERSION {
-            return Err("version 必须是正整数。".into());
-        }
-        let activity = self.root_state.gate.enter()?;
-        let layout = self.layout.clone();
-        tokio::task::spawn_blocking(move || {
-            let _activity = activity;
-            cancelled(&cancel)?;
-            let (plan_storage, data_rel) = crate::kit::open_data_storage(&layout, false)?;
-            let plans_rel = data_rel.join("plans");
-            load_version(&plan_storage, &plans_rel, &runbook_id, version)
-        })
-        .await
-        .map_err(|_| "命令读取工作线程异常退出。".to_string())?
-    }
-
     /// Resolves an already-exported `.txt` without modifying user-edited contents.
     pub async fn find_exported_file_for_plan(
         &self,
@@ -351,7 +294,7 @@ impl RunbookStore {
         (plan.title, plan.commands) = validate(&plan.title, &plan.commands)?;
         plan.level_label = plan.level.label().into();
         let cache = self.root_state.runbook_exported.clone();
-        self.locked_exports(cancel, move |root_storage, _legacy_plans_dir, cancel| {
+        self.locked_exports(cancel, move |root_storage, cancel| {
             let today = artifact_date(None)?;
             let mut candidate_days = vec![today];
             if artifact_date(Some(&plan.day)).is_ok() {
@@ -405,31 +348,6 @@ impl RunbookStore {
             Ok(None)
         })
         .await
-    }
-
-    /// Resolves the already-exported `.txt` path for legacy `(runbook_id, version)` records.
-    pub async fn find_exported_file(
-        &self,
-        runbook_id: String,
-        version: u64,
-        cancel: CancellationToken,
-    ) -> Result<Option<PathBuf>, String> {
-        let plan = self
-            .load_plan_version(runbook_id, version, cancel.clone())
-            .await?;
-        self.find_exported_file_for_plan(plan, cancel).await
-    }
-
-    pub async fn export_version(
-        &self,
-        runbook_id: String,
-        version: u64,
-        cancel: CancellationToken,
-    ) -> Result<Value, String> {
-        let plan = self
-            .load_plan_version(runbook_id, version, cancel.clone())
-            .await?;
-        self.export_plan_snapshot(plan, cancel).await
     }
 }
 
@@ -544,13 +462,11 @@ fn list_branch_runbooks(
 
 fn next_sequence_for_artifacts_day(
     root_storage: &Storage,
-    legacy_plans_dir: &Path,
     day: &str,
     cancel: &CancellationToken,
 ) -> Result<u16, String> {
     let mut max_seq: u16 = 0;
 
-    // 1. Scan existing TXT files in `artifacts/<day>/runbook/`.
     let art_rel = PathBuf::from("artifacts").join(day).join("runbook");
     if let Ok(_lease) = root_storage.pin_directory(&art_rel, false)
         && let Ok(art_dir) = root_storage.directory(&art_rel, false)
@@ -561,32 +477,6 @@ fn next_sequence_for_artifacts_day(
             let name = entry.file_name().to_string_lossy().into_owned();
             if let Some(seq) = parse_filename_sequence(&name) {
                 max_seq = max_seq.max(seq);
-            }
-        }
-    }
-
-    // 2. Read-only compatibility check if legacy `data/plans/` already exists on disk.
-    if legacy_plans_dir.is_dir()
-        && let Ok(layout_data_parent) =
-            crate::kit::open_data_storage(&cst_os::KitLayout::new(&root_storage.root)?, false)
-    {
-        let (plan_storage, data_rel) = layout_data_parent;
-        let plans_rel = data_rel.join("plans");
-        if let Ok(plans_dir) = plan_storage.directory(&plans_rel, false)
-            && let Ok(entries) = fs::read_dir(&plans_dir)
-        {
-            for entry in entries.flatten() {
-                cancelled(cancel)?;
-                let name = entry.file_name();
-                let id = name.to_string_lossy();
-                if valid_id(&id).is_err() {
-                    continue;
-                }
-                if let Ok(plan) = latest(&plan_storage, &plans_rel, &id, cancel)
-                    && plan.day == day
-                {
-                    max_seq = max_seq.max(plan.sequence.unwrap_or(0));
-                }
             }
         }
     }
@@ -622,15 +512,14 @@ fn write_exported_txt(
         .ok_or("命令清单序号无效。")?;
     let name = export_name(plan, seq);
     let file = dir.join(&name);
-    let legacy_body = build_body(&plan.title, plan.level, &plan.commands, &plan.time_text);
-    let mut body = legacy_body.clone();
+    let mut body = build_body(&plan.title, plan.level, &plan.commands, &plan.time_text);
     let insert_at = body
         .windows(2)
         .position(|pair| pair == b"\r\n")
         .map_or(body.len(), |i| i + 2);
     body.splice(insert_at..insert_at, export_marker(plan).bytes());
     let bytes = match root_storage.read(&file)? {
-        Some(existing) if existing != body && existing != legacy_body => {
+        Some(existing) if existing != body => {
             return Err("已导出文件被修改，请核对后重新生成清单，避免覆盖现场内容。".into());
         }
         Some(existing) => existing.len(),
@@ -703,92 +592,6 @@ fn valid_id(id: &str) -> Result<(), String> {
         return Err("清单 ID 无效。".into());
     }
     Ok(())
-}
-
-fn load_version(
-    storage: &Storage,
-    plans_rel: &Path,
-    id: &str,
-    version: u64,
-) -> Result<Plan, String> {
-    valid_id(id)?;
-    let relative = plans_rel.join(id);
-    let _lease = storage
-        .pin_directory(&relative, false)
-        .map_err(|_| "命令方案不存在或目录包含链接，请检查后重试。")?;
-    let dir = storage
-        .directory(&relative, false)
-        .map_err(|_| "命令方案不存在或目录包含链接，请检查后重试。")?;
-    let raw = storage
-        .read(&dir.join(format!("v{version}.json")))?
-        .ok_or("命令方案文件缺失。")?;
-    parse_and_validate_plan(&raw, id, version)
-}
-
-fn latest(
-    storage: &Storage,
-    plans_rel: &Path,
-    id: &str,
-    cancel: &CancellationToken,
-) -> Result<Plan, String> {
-    valid_id(id)?;
-    let relative = plans_rel.join(id);
-    let _lease = storage
-        .pin_directory(&relative, false)
-        .map_err(|_| "命令方案不存在或目录包含链接，请检查后重试。")?;
-    let dir = storage
-        .directory(&relative, false)
-        .map_err(|_| "命令方案不存在或目录包含链接，请检查后重试。")?;
-    let mut version = 0;
-    for entry in fs::read_dir(&dir).map_err(|e| io_error("读取方案目录", e))? {
-        cancelled(cancel)?;
-        let name = entry
-            .map_err(|e| io_error("读取方案文件名", e))?
-            .file_name();
-        let name = name.to_string_lossy();
-        if let Some(number) = name.strip_prefix('v').and_then(|s| s.strip_suffix(".json"))
-            && !number.is_empty()
-            && !number.starts_with('0')
-            && number.bytes().all(|c| c.is_ascii_digit())
-        {
-            let number = number
-                .parse::<u64>()
-                .ok()
-                .filter(|v| *v <= MAX_VERSION)
-                .ok_or("命令方案版本号损坏，请检查方案目录。")?;
-            version = version.max(number);
-        }
-    }
-    if version == 0 {
-        return Err("命令方案尚未保存，请重新生成。".into());
-    }
-    let raw = storage
-        .read(&dir.join(format!("v{version}.json")))?
-        .ok_or("命令方案文件缺失。")?;
-    parse_and_validate_plan(&raw, id, version)
-}
-
-fn parse_and_validate_plan(raw: &[u8], id: &str, version: u64) -> Result<Plan, String> {
-    let mut plan: Plan = serde_json::from_slice(raw)
-        .map_err(|_| "命令方案记录损坏，请检查或重新生成，原文件已保留。")?;
-    if plan.runbook_id != id
-        || plan.version != version
-        || artifact_date(Some(&plan.day)).is_err()
-        || DateTime::parse_from_rfc3339(&plan.created_at).is_err()
-        || !NaiveDateTime::parse_from_str(&plan.time_text, "%Y-%m-%d %H:%M")
-            .is_ok_and(|time| time.format("%Y-%m-%d %H:%M").to_string() == plan.time_text)
-    {
-        return Err("命令方案记录损坏，请检查或重新生成，原文件已保留。".into());
-    }
-    let (title, commands) =
-        validate(&plan.title, &plan.commands).map_err(|_| "命令方案内容损坏，原文件已保留。")?;
-    plan.title = title;
-    plan.commands = commands;
-    plan.level_label = plan.level.label().into();
-    if plan.sequence == Some(0) {
-        plan.sequence = None;
-    }
-    Ok(plan)
 }
 
 fn plan_value(plan: &Plan) -> Result<Value, String> {

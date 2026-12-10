@@ -228,27 +228,6 @@ pub mod motion {
         }
     }
 
-    /// Compatibility one-shot popover entrance helper retained for unmigrated call sites.
-    /// Prefer [`surface_presence`] + [`apply_popover_motion`] for interruptible open/close cycles.
-    pub fn animate_popover_enter<E: IntoElement + Styled + 'static>(
-        id: impl Into<gpui::ElementId>,
-        el: E,
-        shadows: Vec<BoxShadow>,
-        slide_y_px: f32,
-    ) -> impl IntoElement {
-        el.with_animation(
-            id,
-            Animation::new(POPOVER_OPEN).with_easing(ease_out()),
-            move |el, d| {
-                let raw = d.clamp(0.0, 1.0);
-                let fade = 0.01 + 0.99 * raw;
-                el.opacity(fade)
-                    .mt(px(slide_y_px * (1.0 - raw)))
-                    .shadow(scale_shadows(shadows.clone(), raw * raw * raw))
-            },
-        )
-    }
-
     /// Animates a modal dialog card (`240ms` `ease_out`, fade + `6px` lift, shadow alpha ramp `d^3`, `0ms` in `reduce_motion`).
     pub fn animate_modal_enter<E: IntoElement + Styled + 'static>(
         id: impl Into<gpui::ElementId>,
@@ -2556,6 +2535,7 @@ pub fn query_system_transparency_enabled() -> bool {
             .collect();
         let mut val: u32 = 1;
         let mut size = std::mem::size_of::<u32>() as u32;
+        // SAFETY: The key and value names are terminated, and the four-byte DWORD output is writable.
         let status = unsafe {
             RegGetValueW(
                 HKEY_CURRENT_USER,

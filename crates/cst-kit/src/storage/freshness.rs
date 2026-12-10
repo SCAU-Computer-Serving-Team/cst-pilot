@@ -215,6 +215,7 @@ mod win_usn {
     impl Drop for VolumeHandle {
         fn drop(&mut self) {
             if !self.0.is_invalid() && self.0 != INVALID_HANDLE_VALUE {
+                // SAFETY: The guard owns a successful volume open and excludes invalid handle sentinels.
                 unsafe {
                     let _ = CloseHandle(self.0);
                 }
@@ -240,6 +241,7 @@ mod win_usn {
             .encode_wide()
             .chain(Some(0))
             .collect();
+        // SAFETY: The raw volume path is terminated and lives through the open.
         let h = unsafe {
             CreateFileW(
                 PCWSTR(wide.as_ptr()),
@@ -261,6 +263,7 @@ mod win_usn {
     fn query_journal(h: &VolumeHandle) -> Result<UsnJournalDataV0, UsnProbeError> {
         let mut data = UsnJournalDataV0::default();
         let mut ret = 0u32;
+        // SAFETY: The guard keeps the volume handle live; the writable record matches the journal query.
         unsafe {
             DeviceIoControl(
                 h.0,
@@ -340,6 +343,7 @@ mod win_usn {
                 usn_journal_id: anchor.journal_id,
             };
             let mut ret = 0u32;
+            // SAFETY: The live volume and initialized USN request are borrowed; the buffer covers the advertised output length.
             if let Err(e) = unsafe {
                 DeviceIoControl(
                     h.0,

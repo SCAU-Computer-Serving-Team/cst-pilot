@@ -24,7 +24,7 @@ pub(crate) struct AccountService {
     entries: Mutex<BTreeMap<String, Entry>>,
 }
 impl AccountService {
-    pub fn invalidate(&self) {
+    pub(crate) fn invalidate(&self) {
         let mut entries = self.entries.lock().expect("accounts");
         self.generation.fetch_add(1, Ordering::SeqCst);
         entries.clear();

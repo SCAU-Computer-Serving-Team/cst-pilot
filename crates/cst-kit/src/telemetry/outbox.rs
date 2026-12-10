@@ -15,7 +15,7 @@ pub const BATCH_BYTES: usize = 900 * 1024;
 const MAX_QUEUE_BYTES: usize = (MAX_RECORDS + 1) * (MAX_RECORD_BYTES + 1);
 const MAX_SAFE: u64 = 9_007_199_254_740_991;
 
-/// Value retains legacy fields and unknown forward-compatible record fields.
+/// Value retains unknown forward-compatible record fields.
 #[derive(Clone, Debug, PartialEq)]
 pub struct QueuedRecord(Value);
 impl QueuedRecord {
@@ -28,13 +28,12 @@ impl QueuedRecord {
             || id.len() > 256
             || id.chars().any(char::is_control)
             || value.get("type").and_then(Value::as_str) != Some("session")
-            || !matches!(value.get("v").and_then(Value::as_str), Some("0.1" | "0.2"))
-            || (value["v"] == "0.2"
-                && (value
-                    .get("revision")
-                    .and_then(Value::as_u64)
-                    .is_none_or(|v| v == 0 || v > MAX_SAFE)
-                    || !value.get("final").is_some_and(Value::is_boolean)))
+            || value.get("v").and_then(Value::as_str) != Some("0.2")
+            || value
+                .get("revision")
+                .and_then(Value::as_u64)
+                .is_none_or(|v| v == 0 || v > MAX_SAFE)
+            || !value.get("final").is_some_and(Value::is_boolean)
         {
             return Err("遥测记录格式无效。".into());
         }
@@ -59,9 +58,6 @@ impl QueuedRecord {
     pub fn revision(&self) -> u64 {
         self.0["revision"].as_u64().unwrap_or(0)
     }
-    pub fn version(&self) -> &str {
-        self.0["v"].as_str().expect("validated version")
-    }
 }
 #[derive(Clone)]
 pub struct Outbox {
@@ -77,10 +73,10 @@ impl Outbox {
             files: LocalFiles::new(root, owner)?,
         })
     }
-    pub fn path(&self, endpoint: Option<&str>) -> PathBuf {
-        self.files.path(&endpoint.map_or_else(
-            || "pending.jsonl".into(),
-            |url| format!("pending-{}.jsonl", hex(&Sha256::digest(url.as_bytes()))),
+    pub fn path(&self, endpoint: &str) -> PathBuf {
+        self.files.path(&format!(
+            "pending-{}.jsonl",
+            hex(&Sha256::digest(endpoint.as_bytes()))
         ))
     }
     fn contents(&self, path: &Path) -> Result<Contents, String> {
@@ -143,7 +139,7 @@ impl Outbox {
     pub fn append(
         &self,
         record: &QueuedRecord,
-        endpoint: Option<&str>,
+        endpoint: &str,
         cancel: &CancellationToken,
     ) -> Result<QueuedRecord, String> {
         let path = self.path(endpoint);
@@ -152,9 +148,7 @@ impl Outbox {
             if let Some(current) = contents
                 .records
                 .iter()
-                .filter(|item| {
-                    item.id() == record.id() && item.version() == "0.2" && record.version() == "0.2"
-                })
+                .filter(|item| item.id() == record.id())
                 .max_by_key(|item| item.revision())
                 && current.revision() >= record.revision()
             {
@@ -166,14 +160,14 @@ impl Outbox {
             Ok(record.clone())
         })
     }
-    pub fn read_all(&self, endpoint: Option<&str>) -> Result<Vec<QueuedRecord>, String> {
+    pub fn read_all(&self, endpoint: &str) -> Result<Vec<QueuedRecord>, String> {
         Ok(self.contents(&self.path(endpoint))?.records)
     }
     /// Exact sent content is the deletion key; an in-flight older ack cannot remove an update.
     pub fn acknowledge(
         &self,
         sent: &[QueuedRecord],
-        endpoint: Option<&str>,
+        endpoint: &str,
         cancel: &CancellationToken,
     ) -> Result<(), String> {
         let path = self.path(endpoint);
@@ -192,7 +186,7 @@ impl Outbox {
     ) -> Result<(), String> {
         let mut failed = false;
         for endpoint in endpoints {
-            failed |= self.append(record, Some(endpoint), cancel).is_err();
+            failed |= self.append(record, endpoint, cancel).is_err();
         }
         if failed || endpoints.is_empty() {
             Err("遥测队列未全部保存，恢复草稿将保留。".into())
@@ -200,27 +194,13 @@ impl Outbox {
             Ok(())
         }
     }
-    pub fn migrate_legacy(
-        &self,
-        endpoints: &[String],
-        cancel: &CancellationToken,
-    ) -> Result<(), String> {
-        if endpoints.is_empty() {
-            return Ok(());
-        }
-        let records = self.read_all(None)?;
-        for record in &records {
-            self.queue_all(record, endpoints, cancel)?;
-        }
-        self.acknowledge(&records, None, cancel)
-    }
     /// Preserve an unsendable head locally before removing it within the queue transaction.
     pub fn quarantine_head(
         &self,
         endpoint: &str,
         cancel: &CancellationToken,
     ) -> Result<bool, String> {
-        let path = self.path(Some(endpoint));
+        let path = self.path(endpoint);
         self.files.transaction(&path, cancel, || {
             let mut contents = self.contents(&path)?;
             let Some(first) = contents.records.first() else {
@@ -242,16 +222,10 @@ impl Outbox {
         })
     }
     pub fn batch(&self, endpoint: &str) -> Result<Vec<QueuedRecord>, String> {
-        let records = self.read_all(Some(endpoint))?;
+        let records = self.read_all(endpoint)?;
         let mut batch = Vec::new();
         let mut bytes = 0;
         for record in records {
-            if batch
-                .first()
-                .is_some_and(|first: &QueuedRecord| first.version() != record.version())
-            {
-                break;
-            }
             let size = serde_json::to_vec(record.value())
                 .map_err(|_| "遥测记录无法编码。")?
                 .len();

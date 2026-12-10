@@ -1,3 +1,5 @@
+#![warn(unreachable_pub)]
+
 //! Local multi-session HTTP/SSE server for CST Pilot (`cst-desktop`, built-in TUI, and Web).
 pub mod auth_guard;
 pub mod discovery;

@@ -38,7 +38,6 @@ pub enum UploadAuth {
         installation: Installation,
         access: Zeroizing<String>,
     },
-    LegacyBearer(Zeroizing<String>),
 }
 impl UploadAuth {
     /// Passive OAuth inspection only. API keys and expired credentials are not upload tokens.
@@ -83,7 +82,6 @@ pub enum SendOutcome {
         heartbeat_acknowledged: bool,
     },
     Auth,
-    Bad,
     Stop,
     Retry(FailureKind),
 }
@@ -92,7 +90,7 @@ impl SendOutcome {
         match self {
             Self::Accepted { .. } => None,
             Self::Auth => Some(FailureKind::Auth),
-            Self::Bad | Self::Stop => Some(FailureKind::Http),
+            Self::Stop => Some(FailureKind::Http),
             Self::Retry(kind) => Some(*kind),
         }
     }
@@ -282,63 +280,49 @@ impl Sender {
         if endpoint_url(&endpoint.url).is_none() {
             return SendOutcome::Retry(FailureKind::Http);
         }
-        if records.len() > 50
-            || records.iter().any(|record| {
-                records
-                    .first()
-                    .is_some_and(|first| first.version() != record.version())
-            })
-        {
+        if records.len() > 50 {
             return SendOutcome::Retry(FailureKind::Protocol);
         }
-        let snapshots =
-            heartbeat.is_some() || records.first().is_some_and(|r| r.version() == "0.2");
-        if snapshots {
-            let response = match self
-                .transport
-                .request(
-                    Request {
-                        endpoint: endpoint.clone(),
-                        method: Method::Get,
-                        headers: BTreeMap::new(),
-                        body: None,
-                    },
-                    cancel.clone(),
-                )
-                .await
-            {
-                Ok(r) => r,
-                Err(e) => return SendOutcome::Retry(e),
-            };
-            if matches!(response.status, 404 | 410) {
-                return SendOutcome::Stop;
-            }
-            if response.status != 200 {
-                return SendOutcome::Retry(FailureKind::Capability);
-            }
-            let value = match parse(&response.body) {
-                Ok(v) => v,
-                Err(e) => return SendOutcome::Retry(e),
-            };
-            let contains = |key: &str, item: &str| {
-                value
-                    .get(key)
-                    .and_then(Value::as_array)
-                    .is_some_and(|items| items.iter().any(|v| v.as_str() == Some(item)))
-            };
-            if !contains("protocols", "0.2")
-                || !contains("capabilities", "session-snapshots")
-                || !contains("capabilities", "revision-acks")
-                || (heartbeat.is_some() && !contains("capabilities", "heartbeat"))
-            {
-                return SendOutcome::Retry(FailureKind::Capability);
-            }
-            if matches!(auth, UploadAuth::LegacyBearer(_)) {
-                return SendOutcome::Auth;
-            }
+        let response = match self
+            .transport
+            .request(
+                Request {
+                    endpoint: endpoint.clone(),
+                    method: Method::Get,
+                    headers: BTreeMap::new(),
+                    body: None,
+                },
+                cancel.clone(),
+            )
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => return SendOutcome::Retry(e),
+        };
+        if matches!(response.status, 404 | 410) {
+            return SendOutcome::Stop;
         }
-        let body = json!({"v": if snapshots { "0.2" } else { records.first().map_or("0.1", QueuedRecord::version) }, "batchId":uuid::Uuid::new_v4().to_string(),"sentAt":utc(self.now()), "records":records.iter().map(QueuedRecord::value).collect::<Vec<_>>()});
-        let mut body = body;
+        if response.status != 200 {
+            return SendOutcome::Retry(FailureKind::Capability);
+        }
+        let value = match parse(&response.body) {
+            Ok(v) => v,
+            Err(e) => return SendOutcome::Retry(e),
+        };
+        let contains = |key: &str, item: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_array)
+                .is_some_and(|items| items.iter().any(|v| v.as_str() == Some(item)))
+        };
+        if !contains("protocols", "0.2")
+            || !contains("capabilities", "session-snapshots")
+            || !contains("capabilities", "revision-acks")
+            || (heartbeat.is_some() && !contains("capabilities", "heartbeat"))
+        {
+            return SendOutcome::Retry(FailureKind::Capability);
+        }
+        let mut body = json!({"v": "0.2", "batchId":uuid::Uuid::new_v4().to_string(),"sentAt":utc(self.now()), "records":records.iter().map(QueuedRecord::value).collect::<Vec<_>>()});
         if let Some(heartbeat) = heartbeat {
             body["heartbeat"] = match serde_json::to_value(heartbeat) {
                 Ok(v) => v,
@@ -365,15 +349,6 @@ impl Sender {
                 );
                 h
             }
-            UploadAuth::LegacyBearer(access) => {
-                if !valid_access(access) {
-                    return SendOutcome::Auth;
-                }
-                BTreeMap::from([(
-                    "Authorization".into(),
-                    format!("Bearer {}", access.as_str()),
-                )])
-            }
         };
         headers.insert("Content-Type".into(), "application/json".into());
         let response = match self
@@ -393,7 +368,7 @@ impl Sender {
             Err(e) => return SendOutcome::Retry(e),
         };
         match response.status {
-            202 if snapshots => match parse(&response.body) {
+            202 => match parse(&response.body) {
                 Ok(value) => {
                     let (acknowledged, rejected) = acknowledgments(&value, records);
                     let heartbeat_acknowledged = heartbeat.is_some_and(|h| {
@@ -410,13 +385,7 @@ impl Sender {
                 }
                 Err(e) => SendOutcome::Retry(e),
             },
-            202 => SendOutcome::Accepted {
-                acknowledged: records.to_vec(),
-                rejected: vec![],
-                heartbeat_acknowledged: false,
-            },
             401 | 403 => SendOutcome::Auth,
-            400 | 413 if !snapshots => SendOutcome::Bad,
             404 | 410 => SendOutcome::Stop,
             _ => SendOutcome::Retry(FailureKind::Http),
         }

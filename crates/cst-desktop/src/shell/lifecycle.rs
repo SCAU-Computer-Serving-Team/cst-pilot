@@ -370,6 +370,7 @@ pub fn open_url_in_trusted_browser(url: &str) {
             use windows::core::PCWSTR;
             let verb: Vec<u16> = OsStr::new("open").encode_wide().chain([0]).collect();
             let target: Vec<u16> = OsStr::new(url).encode_wide().chain([0]).collect();
+            // SAFETY: The verb and target are live NUL-terminated strings; optional arguments are null.
             let launched = unsafe {
                 let res = ShellExecuteW(
                     None,

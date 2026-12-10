@@ -119,6 +119,7 @@ fn pipe_alive(address: &str, token: &str, deadline: Instant) -> bool {
     {
         Ok(mut file) => {
             let mode = PIPE_NOWAIT;
+            // SAFETY: The file owns the open pipe handle and the requested mode is live for the call.
             if unsafe {
                 SetNamedPipeHandleState(HANDLE(file.as_raw_handle()), Some(&mode), None, None)
             }

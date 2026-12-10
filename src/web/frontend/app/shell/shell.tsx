@@ -1004,7 +1004,7 @@ export function Sidebar({
 	);
 }
 
-export function BrandArcs() {
+function BrandArcs() {
 	return (
 		<svg className="brand-arcs" viewBox="0 0 280 280" fill="none" aria-hidden="true">
 			<defs>

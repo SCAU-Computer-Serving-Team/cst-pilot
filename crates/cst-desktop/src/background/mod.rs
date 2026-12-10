@@ -183,6 +183,7 @@ pub fn is_remote_desktop_session() -> bool {
     #[cfg(windows)]
     {
         use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+        // SAFETY: GetSystemMetrics accepts a documented scalar selector and takes no pointers.
         unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
     }
     #[cfg(not(windows))]

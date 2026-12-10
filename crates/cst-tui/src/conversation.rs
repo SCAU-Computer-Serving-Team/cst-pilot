@@ -2986,10 +2986,7 @@ fn build_real_turn_summary(
 }
 
 fn is_runbook_tool_name(name: &str) -> bool {
-    matches!(
-        name.trim().to_ascii_lowercase().as_str(),
-        "runbook" | "command_plan" | "runbook_deliver"
-    )
+    name.trim().eq_ignore_ascii_case("runbook")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3210,7 +3207,7 @@ fn split_exported_runbook_path(file_path: &str, fallback_name: &str) -> (String,
     }
 }
 
-/// Renders `runbook` / `command_plan` / `runbook_deliver` as a standalone native TUI card
+/// Renders `runbook` as a standalone native TUI card
 /// strictly aligned with `cst-pilot-desktop.pen` `IoYJe` -> `EWBG7` (`oas44` / `rA6ln` /
 /// `hayR9` / `L0rz3` / `i9rmP9` / `k29Ik1` / `JN24s` / `hLKu8`).
 #[allow(clippy::too_many_arguments)]

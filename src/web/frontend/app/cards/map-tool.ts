@@ -2,7 +2,7 @@ import type { ContentPart, Message } from "../data/web-state";
 import { titles } from "./tool-titles.ts";
 
 type Call = Extract<ContentPart, { type: "toolCall" }>;
-export type NoticeStatus = "default" | "warning" | "danger";
+type NoticeStatus = "default" | "warning" | "danger";
 export type Block =
 	| { kind: "fields"; id: string; title?: string; rows: { label: string; value: string }[] }
 	| { kind: "listing"; id: string; items: { name: string; metrics: { label: string; value: string }[] }[] }

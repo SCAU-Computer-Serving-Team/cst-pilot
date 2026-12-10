@@ -144,19 +144,9 @@ fn abandoned(storage: &Storage, path: &Path) -> bool {
     };
     if let Ok(Some(bytes)) = storage.read_limited(&path.join("owner.json"), 4096)
         && let Ok(value) = serde_json::from_slice::<Value>(&bytes)
+        && let Some(raw) = value.get("proof")
     {
-        if let Some(raw) = value.get("proof") {
-            return !serde_json::from_value::<Proof>(raw.clone()).is_ok_and(|proof| proof.alive());
-        }
-        if let Some(pid) = value
-            .get("pid")
-            .and_then(Value::as_u64)
-            .and_then(|pid| u32::try_from(pid).ok())
-            && pid > 0
-            && !cst_os::is_process_alive(pid)
-        {
-            return true;
-        }
+        return !serde_json::from_value::<Proof>(raw.clone()).is_ok_and(|proof| proof.alive());
     }
     metadata
         .modified()

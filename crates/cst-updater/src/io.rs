@@ -106,6 +106,7 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
         };
         let from: Vec<_> = from.as_os_str().encode_wide().chain([0]).collect();
         let to: Vec<_> = to.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: Both paths are NUL-terminated and remain live through the synchronous rename.
         unsafe {
             MoveFileExW(
                 PCWSTR(from.as_ptr()),

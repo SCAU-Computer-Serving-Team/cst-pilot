@@ -31,7 +31,11 @@ pub(crate) struct Catalog {
     fetch_lock: AsyncMutex<()>,
 }
 impl Catalog {
-    pub fn new(files: JsonFiles, client: OaClient, credentials: Arc<dyn CredentialStore>) -> Self {
+    pub(crate) fn new(
+        files: JsonFiles,
+        client: OaClient,
+        credentials: Arc<dyn CredentialStore>,
+    ) -> Self {
         Self {
             files,
             client,
@@ -44,10 +48,10 @@ impl Catalog {
             fetch_lock: AsyncMutex::new(()),
         }
     }
-    pub fn use_credentials(&self, credentials: Arc<dyn CredentialStore>) {
+    pub(crate) fn use_credentials(&self, credentials: Arc<dyn CredentialStore>) {
         *self.credentials.write().expect("credentials") = credentials;
     }
-    pub fn identity(&self, credential: &Credential) -> String {
+    pub(crate) fn identity(&self, credential: &Credential) -> String {
         let (kind, token) = token(credential);
         format!(
             "{:x}",
@@ -64,7 +68,7 @@ impl Catalog {
             .await
             .map_err(|_| "CSTOA 凭据暂时无法读取，请检查存储后重试。".into())
     }
-    pub fn filter(&self, input: &[Model], credential: Option<&Credential>) -> Vec<Model> {
+    pub(crate) fn filter(&self, input: &[Model], credential: Option<&Credential>) -> Vec<Model> {
         let id = credential.map(|c| self.identity(c));
         let state = self.state.lock().expect("catalog");
         let Some(entry) = state
@@ -184,7 +188,7 @@ impl Catalog {
             last_modified: None,
         })
     }
-    pub async fn prepare(
+    pub(crate) async fn prepare(
         &self,
         credential: &Credential,
         cancel: CancellationToken,
@@ -193,7 +197,7 @@ impl Catalog {
         self.state.lock().expect("catalog").prepared = Some(entry);
         Ok(())
     }
-    pub async fn fetch(&self, input: RefreshModelsInput) -> Result<Vec<AnyModel>, String> {
+    pub(crate) async fn fetch(&self, input: RefreshModelsInput) -> Result<Vec<AnyModel>, String> {
         let _flight = tokio::select! { biased; _ = input.cancel_token.cancelled() => return Err("模型目录更新已取消。".into()), guard = self.fetch_lock.lock() => guard };
         let Some(credential) = input.credential.as_ref() else {
             return Ok(vec![]);

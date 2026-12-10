@@ -11,7 +11,7 @@ import { StreamWords } from "./stream-words";
 import { TranscriptDisclosure, type TranscriptFormat } from "./transcript-disclosure";
 import { mergeConsecutiveToolParts } from "./turn-segments";
 
-export function Thinking({
+function Thinking({
 	part,
 	live,
 	format,

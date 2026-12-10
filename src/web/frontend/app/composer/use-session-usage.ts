@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { apiJson } from "../data/api";
 import { subscribeGlobalEvents, subscribeSessionEvents } from "../data/event-stream";
 
-export interface SessionContextUsage {
+interface SessionContextUsage {
 	tokens: number | null;
 	contextWindow: number;
 	percent: number | null;
 }
 
-export interface SessionUsageTokens {
+interface SessionUsageTokens {
 	input: number;
 	output: number;
 	cacheRead: number;
@@ -16,7 +16,7 @@ export interface SessionUsageTokens {
 	total: number;
 }
 
-export interface SessionUsageSummary {
+interface SessionUsageSummary {
 	scope?: string;
 	sourceEntryId?: string | null;
 	tokens: SessionUsageTokens;

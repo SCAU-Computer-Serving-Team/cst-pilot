@@ -13,7 +13,7 @@ use crate::routes::{
     sse_response,
 };
 use crate::runbook::{
-    export_from_slot_and_maybe_open, extract_runbook_plan_snapshot, require_runbook_plan_ref,
+    export_from_slot_and_maybe_open, extract_runbook_plan_snapshot,
     resolve_or_find_exported_runbook_file, resolve_runbook_card, validate_and_open_runbook,
 };
 use crate::session::attachments::{is_valid_session_id_key, is_valid_sha256_hex};
@@ -547,26 +547,12 @@ pub async fn handle_sessions_route(
             let card = session.with_session_manager(|sm| {
                 resolve_runbook_card(&sm.get_branch(None), &entry_id, &tool_call_id)
             })?;
-            let snapshot = extract_runbook_plan_snapshot(&card);
-            let legacy = snapshot.is_none();
-            let plan = if let Some(snapshot) = snapshot {
-                snapshot
-            } else {
-                let (legacy_id, legacy_ver) = require_runbook_plan_ref(&card)?;
-                let store =
-                    cst_kit::runbook::RunbookStore::new(state.kit_root()).map_err(|msg| {
-                        ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "runbook_unavailable", msg)
-                    })?;
-                store
-                    .load_plan_version(
-                        legacy_id,
-                        legacy_ver,
-                        tokio_util::sync::CancellationToken::new(),
-                    )
-                    .await
-                    .map_err(|msg| {
-                        ApiError::new(StatusCode::BAD_REQUEST, "runbook_plan_unavailable", msg)
-                    })?
+            let Some(plan) = extract_runbook_plan_snapshot(&card) else {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "runbook_plan_unavailable",
+                    "命令方案快照缺失或损坏，请重新生成",
+                ));
             };
             let runbook_id = plan.runbook_id.clone();
             let version = plan.version;
@@ -653,17 +639,6 @@ pub async fn handle_sessions_route(
                     requires_confirm,
                     heavy_timeout,
                 } => {
-                    if legacy
-                        && !crate::session::runbook_exec::matches_card_step(
-                            &card, &plan, step_index,
-                        )
-                    {
-                        return Err(ApiError::new(
-                            StatusCode::CONFLICT,
-                            "runbook_plan_changed",
-                            "已保存的命令与卡片不一致，请重新生成清单后核对",
-                        ));
-                    }
                     if requires_confirm && !confirmed {
                         return Err(ApiError::new(
                             StatusCode::CONFLICT,

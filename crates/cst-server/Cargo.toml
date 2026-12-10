@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lints]
+workspace = true
+
 [[bin]]
 name = "cst-server"
 path = "src/bin/cst-server.rs"
@@ -43,7 +46,6 @@ serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 sha2.workspace = true
 subtle = "=2.6.1"
-thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 url.workspace = true

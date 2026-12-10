@@ -19,7 +19,6 @@ pub use storage::DirectoryLock;
 
 #[derive(Clone)]
 pub struct RunbookStore {
-    layout: cst_os::KitLayout,
     storage: Storage,
     root_state: Arc<crate::kit::KitRootState>,
 }
@@ -30,7 +29,6 @@ impl RunbookStore {
         let root_state = crate::kit::root_state_for(layout.root())?;
         Ok(Self {
             storage: Storage::new(layout.root())?,
-            layout,
             root_state,
         })
     }
@@ -38,7 +36,7 @@ impl RunbookStore {
     async fn locked_exports<T, F>(&self, cancel: CancellationToken, task: F) -> Result<T, String>
     where
         T: Send + 'static,
-        F: FnOnce(&Storage, &Path, &CancellationToken) -> Result<T, String> + Send + 'static,
+        F: FnOnce(&Storage, &CancellationToken) -> Result<T, String> + Send + 'static,
     {
         let activity = self.root_state.gate.enter()?;
         let writers = self.root_state.runbook_writes.clone();
@@ -49,14 +47,12 @@ impl RunbookStore {
             _ = cancel.cancelled() => return Err("命令导出已取消。".into()),
             permit = writers.lock_owned() => permit,
         };
-        let layout = self.layout.clone();
         let root_storage = self.storage.clone();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             let _activity = activity;
             cancelled(&child)?;
-            let legacy_plans_dir = layout.plans_dir();
-            task(&root_storage, &legacy_plans_dir, &child)
+            task(&root_storage, &child)
         })
         .await
         .map_err(|_| "命令导出工作线程异常退出。".to_string())?
@@ -64,11 +60,7 @@ impl RunbookStore {
 }
 
 pub fn is_runbook_tool(name: &str) -> bool {
-    matches!(name, "runbook" | "command_plan" | "runbook_deliver")
-}
-
-pub fn is_runbook_delivery_tool(name: &str) -> bool {
-    matches!(name, "runbook" | "runbook_deliver")
+    name == "runbook"
 }
 
 pub fn extract_runbook_object(message: &pi_ai::ToolResultMessage) -> Option<serde_json::Value> {
@@ -90,7 +82,7 @@ pub fn extract_runbook_object(message: &pi_ai::ToolResultMessage) -> Option<serd
     details_val.get("runbook").cloned()
 }
 
-/// Extracts the delivered/exported runbook text file path from a `runbook` or legacy `runbook_deliver` tool result.
+/// Extracts the delivered/exported runbook text file path from a `runbook` tool result.
 pub fn extract_delivered_runbook_file(message: &pi_ai::ToolResultMessage) -> Option<String> {
     extract_runbook_object(message)?
         .get("file")
@@ -98,7 +90,7 @@ pub fn extract_delivered_runbook_file(message: &pi_ai::ToolResultMessage) -> Opt
         .map(str::to_owned)
 }
 
-/// Extracts `(runbookId, version)` from a saved `runbook` or legacy `command_plan` tool result.
+/// Extracts `(runbookId, version)` from a saved `runbook` tool result.
 pub fn extract_runbook_plan_ref(message: &pi_ai::ToolResultMessage) -> Option<(String, u64)> {
     let rb = extract_runbook_object(message)?;
     if matches!(
@@ -149,14 +141,13 @@ pub fn extract_runbook_plan_snapshot(message: &pi_ai::ToolResultMessage) -> Opti
     Some(plan)
 }
 
-/// Only plan invocations and legacy tool names represent standalone cards.
+/// Only plan invocations represent standalone cards.
 pub fn is_runbook_plan_call(call: &ToolCall) -> bool {
     is_runbook_tool(&call.name)
-        && (call.name != "runbook"
-            || call
-                .arguments
-                .get("action")
-                .is_none_or(|action| action == "plan"))
+        && call
+            .arguments
+            .get("action")
+            .is_none_or(|action| action == "plan")
 }
 
 pub(crate) fn is_branch_runbook_reference(call: &ToolCall) -> bool {

@@ -12,7 +12,7 @@ export function formatAutoRetryBadge(retry: AutoRetryState): string {
 	return retry.maxAttempts > 0 ? `自动重试 ${retry.attempt}/${retry.maxAttempts}` : `自动重试第 ${retry.attempt} 次`;
 }
 
-export function formatAutoRetryDescription(retry: AutoRetryState, nowMs = Date.now()): string {
+function formatAutoRetryDescription(retry: AutoRetryState, nowMs = Date.now()): string {
 	const attemptTag = retry.maxAttempts > 0 ? `第 ${retry.attempt}/${retry.maxAttempts} 次` : `第 ${retry.attempt} 次`;
 	if (!retry.inFlight) {
 		const remainingMs = retry.scheduledAt + retry.delayMs - nowMs;

@@ -224,22 +224,8 @@ fn is_runtime_log_filename(lower_component: &str) -> bool {
             || lower_component.starts_with("crash-"))
 }
 
-pub(crate) fn reject_retired_release_path(path: &str) -> Result<(), String> {
-    let path = path.to_ascii_lowercase();
-    if ["wiztree", "app/tools/wiztree"].iter().any(|prefix| {
-        path == *prefix
-            || path
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with('/'))
-    }) {
-        return Err("发行包包含已移除的组件路径。".into());
-    }
-    Ok(())
-}
-
 pub(crate) fn validate_release_dir_path(path: &str) -> Result<(), String> {
     safe_path(path)?;
-    reject_retired_release_path(path)?;
     let lower = path.to_lowercase();
     if lower.split('/').any(|p| {
         matches!(
@@ -286,9 +272,7 @@ pub(crate) fn validate_release_dir_path(path: &str) -> Result<(), String> {
 }
 
 pub(crate) fn classify_release(path: &str) -> Result<Area, String> {
-    let area = classify(path)?;
-    reject_retired_release_path(path)?;
-    Ok(area)
+    classify(path)
 }
 
 /// Arrays are user choices and remain intact. Models-store merges by stable model id.
@@ -524,6 +508,7 @@ pub fn available_space(root: &Path) -> Result<u64, String> {
         use windows::{Win32::Storage::FileSystem::GetDiskFreeSpaceExW, core::PCWSTR};
         let path: Vec<_> = root.as_os_str().encode_wide().chain([0]).collect();
         let mut available = 0;
+        // SAFETY: The path is NUL-terminated and `available` is writable; the other outputs are optional.
         unsafe { GetDiskFreeSpaceExW(PCWSTR(path.as_ptr()), Some(&mut available), None, None) }
             .map_err(|_| "无法读取升级目录所在卷的剩余空间。")?;
         Ok(available)

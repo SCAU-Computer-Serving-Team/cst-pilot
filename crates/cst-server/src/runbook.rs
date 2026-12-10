@@ -12,10 +12,10 @@ use crate::discovery::strip_windows_verbatim_prefix;
 use crate::error::{ServiceError, ServiceErrorKind};
 use crate::session::slot::SessionSlot;
 
-pub type RunbookOpenerFn =
+pub(crate) type RunbookOpenerFn =
     Arc<dyn Fn(PathBuf) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 
-pub fn default_runbook_opener() -> RunbookOpenerFn {
+pub(crate) fn default_runbook_opener() -> RunbookOpenerFn {
     Arc::new(|file: PathBuf| {
         Box::pin(async move {
             #[cfg(windows)]
@@ -36,7 +36,7 @@ pub fn default_runbook_opener() -> RunbookOpenerFn {
     })
 }
 
-pub use cst_kit::runbook::{
+pub(crate) use cst_kit::runbook::{
     extract_delivered_runbook_file, extract_runbook_plan_ref, extract_runbook_plan_snapshot,
 };
 
@@ -143,18 +143,6 @@ pub(crate) fn resolve_runbook_card(
     ))
 }
 
-pub(crate) fn require_runbook_plan_ref(
-    result: &ToolResultMessage,
-) -> Result<(String, u64), ServiceError> {
-    extract_runbook_plan_ref(result).ok_or_else(|| {
-        ServiceError::new(
-            ServiceErrorKind::InvalidInput,
-            "invalid_request",
-            "请求对应的命令方案缺少有效 ID 或版本号",
-        )
-    })
-}
-
 fn ensure_runbook_not_deprecated(
     branch: &[SessionEntry],
     runbook_id: &str,
@@ -176,11 +164,9 @@ fn ensure_runbook_not_deprecated(
     Ok(())
 }
 
-/// Resolves the exported `.txt` path for a runbook tool call: first checks an explicit `file`
-/// recorded on the tool result, then searches `artifacts/<日期>/runbook/` directly from the
-/// branch `Plan` snapshot (falling back to legacy `data/plans/` read-only if needed) so
-/// user-edited files reopen cleanly without overwrite.
-pub async fn resolve_or_find_exported_runbook_file(
+/// Resolves an exported `.txt` from the tool result's `file` or searches
+/// `artifacts/<日期>/runbook/` using the branch's plan snapshot. Leaves the export unchanged.
+pub(crate) async fn resolve_or_find_exported_runbook_file(
     slot: &SessionSlot,
     kit_root: &Path,
     entry_id: &str,
@@ -195,20 +181,16 @@ pub async fn resolve_or_find_exported_runbook_file(
     let store = cst_kit::runbook::RunbookStore::new(kit_root).map_err(|msg| {
         ServiceError::new(ServiceErrorKind::Unavailable, "runbook_unavailable", msg)
     })?;
-    let found = if let Some(plan) = extract_runbook_plan_snapshot(&result) {
-        store
-            .find_exported_file_for_plan(plan, tokio_util::sync::CancellationToken::new())
-            .await
-    } else {
-        let (runbook_id, version) = require_runbook_plan_ref(&result)?;
-        store
-            .find_exported_file(
-                runbook_id,
-                version,
-                tokio_util::sync::CancellationToken::new(),
-            )
-            .await
+    let Some(plan) = extract_runbook_plan_snapshot(&result) else {
+        return Err(ServiceError::new(
+            ServiceErrorKind::InvalidInput,
+            "runbook_plan_unavailable",
+            "命令方案快照缺失或损坏，请重新生成",
+        ));
     };
+    let found = store
+        .find_exported_file_for_plan(plan, tokio_util::sync::CancellationToken::new())
+        .await;
     match found {
         Ok(Some(path)) => Ok(path.to_string_lossy().into_owned()),
         Ok(None) => Err(ServiceError::new(
@@ -224,7 +206,7 @@ pub async fn resolve_or_find_exported_runbook_file(
     }
 }
 
-pub async fn export_from_slot_and_maybe_open(
+pub(crate) async fn export_from_slot_and_maybe_open(
     slot: &SessionSlot,
     kit_root: &Path,
     artifacts_root: &Path,
@@ -242,14 +224,10 @@ pub async fn export_from_slot_and_maybe_open(
     let cancel = tokio_util::sync::CancellationToken::new();
     let export_error =
         |msg| ServiceError::new(ServiceErrorKind::InvalidInput, "runbook_export_failed", msg);
-    let plan = if let Some(plan) = extract_runbook_plan_snapshot(&result) {
-        plan
-    } else {
-        let (runbook_id, version) = require_runbook_plan_ref(&result)?;
-        store
-            .load_plan_version(runbook_id, version, cancel.clone())
-            .await
-            .map_err(export_error)?
+    let Some(plan) = extract_runbook_plan_snapshot(&result) else {
+        return Err(export_error(
+            "命令方案快照缺失或损坏，请重新生成".to_owned(),
+        ));
     };
     slot.session().with_session_manager(|sm| {
         resolve_runbook_card(&sm.get_branch(None), entry_id, tool_call_id)
@@ -305,7 +283,7 @@ fn strip_trusted_base(target: &Path, base: &Path) -> Option<PathBuf> {
     None
 }
 
-pub async fn validate_and_open_runbook(
+pub(crate) async fn validate_and_open_runbook(
     file: &str,
     kit_root: &Path,
     artifacts_root: &Path,

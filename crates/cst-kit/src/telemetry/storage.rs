@@ -14,7 +14,7 @@ pub(crate) struct LocalFiles {
     pub owner: Arc<Owner>,
 }
 impl LocalFiles {
-    pub fn new(root: &Path, owner: Arc<Owner>) -> Result<Self, String> {
+    pub(super) fn new(root: &Path, owner: Arc<Owner>) -> Result<Self, String> {
         let layout = cst_os::KitLayout::new(root)?;
         let (base, data_rel) = crate::kit::open_data_storage(&layout, true)?;
         Ok(Self {
@@ -24,10 +24,10 @@ impl LocalFiles {
             owner,
         })
     }
-    pub fn path(&self, name: &str) -> PathBuf {
+    pub(super) fn path(&self, name: &str) -> PathBuf {
         self.base.root.join(&self.tel_rel).join(name)
     }
-    pub fn transaction<T>(
+    pub(super) fn transaction<T>(
         &self,
         path: &Path,
         cancel: &CancellationToken,
@@ -36,7 +36,7 @@ impl LocalFiles {
         let _lock = FileLock::acquire(&self.kit_root, path, &self.owner.proof(), cancel)?;
         operation().map_err(|_| "遥测本地文件事务失败。".into())
     }
-    pub fn read(&self, path: &Path, limit: usize) -> Result<Option<Vec<u8>>, String> {
+    pub(super) fn read(&self, path: &Path, limit: usize) -> Result<Option<Vec<u8>>, String> {
         let relative = path
             .parent()
             .and_then(|p| p.strip_prefix(&self.base.root).ok())
@@ -50,7 +50,7 @@ impl LocalFiles {
             .read_limited(path, limit)
             .map_err(|_| "遥测文件无法安全读取。".into())
     }
-    pub fn write(
+    pub(super) fn write(
         &self,
         path: &Path,
         bytes: &[u8],
@@ -63,7 +63,7 @@ impl LocalFiles {
         let _lease = self.base.pin_directory(relative, true)?;
         self.base.atomic(path, bytes, true, cancel)
     }
-    pub fn remove_exact(&self, path: &Path, expected: &[u8]) -> Result<(), String> {
+    pub(super) fn remove_exact(&self, path: &Path, expected: &[u8]) -> Result<(), String> {
         if self.read(path, expected.len())?.as_deref() == Some(expected) {
             std::fs::remove_file(path).map_err(|_| "遥测文件无法移除。")?;
         }

@@ -480,7 +480,6 @@ impl AppShell {
             )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_account_popover(
         &self,
         interactive: bool,

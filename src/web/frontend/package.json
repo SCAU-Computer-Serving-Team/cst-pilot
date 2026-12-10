@@ -12,13 +12,11 @@
     "prebuild": "node scripts/prepare-fonts.mjs",
     "build": "react-router build && node scripts/publish.mjs",
     "typecheck": "react-router typegen && tsc --noEmit",
-    "lint": "biome check app",
+    "lint": "biome check app && knip",
     "test": "node --test \"app/**/*.test.ts\"",
     "test:fonts": "node --test scripts/*.test.mjs"
   },
   "dependencies": {
-    "@fontsource/inter": "5.3.0",
-    "@fontsource/jetbrains-mono": "5.3.0",
     "@heroui/react": "3.2.5",
     "@heroui/styles": "3.2.5",
     "@react-router/node": "7.18.4",
@@ -41,6 +39,7 @@
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "fake-indexeddb": "6.2.5",
+    "knip": "6.55.0",
     "tailwindcss": "4.3.3",
     "typescript": "5.9.3",
     "vite": "7.3.6"

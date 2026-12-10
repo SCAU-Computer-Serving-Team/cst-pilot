@@ -162,11 +162,13 @@ fn can_launch_interactive_shell_explorer() -> bool {
         return false;
     }
     use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+    // SAFETY: GetShellWindow takes no inputs and returns a borrowed window handle.
     let shell_hwnd = unsafe { GetShellWindow() };
     if shell_hwnd.0.is_null() {
         return false;
     }
     let mut shell_pid: u32 = 0;
+    // SAFETY: The shell HWND was checked for null and the PID slot is writable.
     unsafe {
         let _ = GetWindowThreadProcessId(shell_hwnd, Some(&mut shell_pid));
     }

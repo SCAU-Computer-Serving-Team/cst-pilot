@@ -30,48 +30,48 @@ static RUNNING_LIGHT_FRAMES: AtomicU64 = AtomicU64::new(0);
 static PROBE_STATE: OnceLock<Mutex<ProbeInner>> = OnceLock::new();
 
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct StartupMilestones {
-    pub bootstrap_done_ms: Option<f64>,
-    pub fonts_loaded_ms: Option<f64>,
-    pub window_opened_ms: Option<f64>,
-    pub first_frame_ms: Option<f64>,
+struct StartupMilestones {
+    bootstrap_done_ms: Option<f64>,
+    fonts_loaded_ms: Option<f64>,
+    window_opened_ms: Option<f64>,
+    first_frame_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct InputLatencySample {
-    pub label: String,
-    pub latency_ms: f64,
-    pub at_ms: f64,
+struct InputLatencySample {
+    label: String,
+    latency_ms: f64,
+    at_ms: f64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct ScrollProbeState {
-    pub offset_y: f32,
-    pub max_offset_y: f32,
-    pub auto_follow_bottom: bool,
-    pub show_scroll_bottom_btn: bool,
+struct ScrollProbeState {
+    offset_y: f32,
+    max_offset_y: f32,
+    auto_follow_bottom: bool,
+    show_scroll_bottom_btn: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct ComputedStyleState {
-    pub composer_focused: bool,
-    pub composer_border_rgba: [f32; 4],
-    pub composer_shadow_count: usize,
+struct ComputedStyleState {
+    composer_focused: bool,
+    composer_border_rgba: [f32; 4],
+    composer_shadow_count: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct ShellProbeState {
-    pub route: String,
-    pub active_session_id: Option<String>,
-    pub viewport_width: f32,
-    pub viewport_height: f32,
-    pub scale_factor: f32,
-    pub sidebar_collapsed: bool,
-    pub window_active: bool,
-    pub reduce_motion: bool,
-    pub transparency_enabled: bool,
-    pub web_active: bool,
-    pub forced_warp: bool,
+pub(crate) struct ShellProbeState {
+    pub(crate) route: String,
+    pub(crate) active_session_id: Option<String>,
+    pub(crate) viewport_width: f32,
+    pub(crate) viewport_height: f32,
+    pub(crate) scale_factor: f32,
+    pub(crate) sidebar_collapsed: bool,
+    pub(crate) window_active: bool,
+    pub(crate) reduce_motion: bool,
+    pub(crate) transparency_enabled: bool,
+    pub(crate) web_active: bool,
+    pub(crate) forced_warp: bool,
 }
 
 #[derive(Debug)]
@@ -186,16 +186,16 @@ fn state() -> &'static Mutex<ProbeInner> {
     PROBE_STATE.get_or_init(|| Mutex::new(ProbeInner::default()))
 }
 
-pub fn is_enabled() -> bool {
+pub(crate) fn is_enabled() -> bool {
     PROBE_ENABLED.load(Ordering::Relaxed)
 }
 
 // Simulates the application surface fallback without replacing GPUI's renderer.
-pub fn forced_warp_enabled() -> bool {
+pub(crate) fn forced_warp_enabled() -> bool {
     FORCED_WARP.load(Ordering::Relaxed)
 }
 
-pub fn init_if_requested(kit_root: Option<&Path>) {
+pub(crate) fn init_if_requested(kit_root: Option<&Path>) {
     if std::env::var("CST_DESKTOP_UX_PROBE").as_deref() != Ok("1") {
         return;
     }
@@ -350,7 +350,7 @@ fn elapsed_ms() -> f64 {
     origin().elapsed().as_secs_f64() * 1000.0
 }
 
-pub fn mark_bootstrap_done() {
+pub(crate) fn mark_bootstrap_done() {
     if !is_enabled() {
         return;
     }
@@ -359,7 +359,7 @@ pub fn mark_bootstrap_done() {
     }
 }
 
-pub fn mark_fonts_loaded() {
+pub(crate) fn mark_fonts_loaded() {
     if !is_enabled() {
         return;
     }
@@ -368,7 +368,7 @@ pub fn mark_fonts_loaded() {
     }
 }
 
-pub fn mark_window_opened() {
+pub(crate) fn mark_window_opened() {
     if !is_enabled() {
         return;
     }
@@ -377,7 +377,7 @@ pub fn mark_window_opened() {
     }
 }
 
-pub fn mark_input(label: &str) {
+pub(crate) fn mark_input(label: &str) {
     if !is_enabled() {
         return;
     }
@@ -386,13 +386,13 @@ pub fn mark_input(label: &str) {
     }
 }
 
-pub fn record_running_light_frame() {
+pub(crate) fn record_running_light_frame() {
     if is_enabled() {
         RUNNING_LIGHT_FRAMES.fetch_add(1, Ordering::Relaxed);
     }
 }
 
-pub fn record_render(render_started: Instant, shell_state: ShellProbeState) {
+pub(crate) fn record_render(render_started: Instant, shell_state: ShellProbeState) {
     if !is_enabled() {
         return;
     }
@@ -407,7 +407,7 @@ pub fn record_render(render_started: Instant, shell_state: ShellProbeState) {
     }
 }
 
-pub fn record_frame_painted(frame_started: Instant) {
+fn record_frame_painted(frame_started: Instant) {
     if !is_enabled() {
         return;
     }
@@ -453,7 +453,7 @@ pub fn record_frame_painted(frame_started: Instant) {
 
 /// GPUI's Canvas doesn't insert a hitbox or add an accessibility node. Keep this as
 /// a canvas (not an interactive Div) so it cannot intercept input over the measured container.
-pub fn bounds_probe_layer(
+pub(crate) fn bounds_probe_layer(
     name: &'static str,
     frame_started: Option<Instant>,
 ) -> Option<gpui_kit::AnyElement> {
@@ -486,7 +486,7 @@ pub fn bounds_probe_layer(
     )
 }
 
-pub fn record_scroll(
+pub(crate) fn record_scroll(
     offset_y: f32,
     max_offset_y: f32,
     auto_follow_bottom: bool,
@@ -505,7 +505,7 @@ pub fn record_scroll(
     }
 }
 
-pub fn record_bounds(name: &str, x: f32, y: f32, w: f32, h: f32) {
+fn record_bounds(name: &str, x: f32, y: f32, w: f32, h: f32) {
     if !is_enabled() {
         return;
     }
@@ -514,7 +514,7 @@ pub fn record_bounds(name: &str, x: f32, y: f32, w: f32, h: f32) {
     }
 }
 
-pub fn record_composer_style(focused: bool, border_rgba: [f32; 4], shadow_count: usize) {
+pub(crate) fn record_composer_style(focused: bool, border_rgba: [f32; 4], shadow_count: usize) {
     if !is_enabled() {
         return;
     }
@@ -527,7 +527,7 @@ pub fn record_composer_style(focused: bool, border_rgba: [f32; 4], shadow_count:
     }
 }
 
-pub fn reset_window_counters() {
+fn reset_window_counters() {
     let diag = surface_diagnostics();
     let rl = RUNNING_LIGHT_FRAMES.load(Ordering::Relaxed);
     if let Ok(mut g) = state().lock() {

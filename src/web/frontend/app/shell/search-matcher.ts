@@ -3,14 +3,14 @@ import { type MatchSpan, scalarOffsets, scalarSpansToUtf16 } from "../data/text-
 
 export { type MatchSpan, scalarSpansToUtf16 };
 
-export const SCORE_EXACT = 1050;
-export const SCORE_PREFIX = 1000;
-export const SCORE_SUBSTRING = 800;
-export const SCORE_PINYIN_FULL = 650;
-export const SCORE_PINYIN_INITIAL = 550;
-export const SCORE_FUZZY_EDIT1 = 260;
-export const SCORE_FUZZY_EDIT2 = 220;
-export const SCORE_FUZZY_SUBSEQ = 200;
+const SCORE_EXACT = 1050;
+const SCORE_PREFIX = 1000;
+const SCORE_SUBSTRING = 800;
+const SCORE_PINYIN_FULL = 650;
+const SCORE_PINYIN_INITIAL = 550;
+const SCORE_FUZZY_EDIT1 = 260;
+const SCORE_FUZZY_EDIT2 = 220;
+const SCORE_FUZZY_SUBSEQ = 200;
 
 const MAX_FUZZY_SCAN_CHARS = 1500;
 
@@ -19,7 +19,7 @@ export type QueryMatch = {
 	spans: MatchSpan[];
 };
 
-export function normalizeText(input: string): string {
+function normalizeText(input: string): string {
 	let out = "";
 	for (const char of input) {
 		const code = char.codePointAt(0)!;
@@ -32,7 +32,7 @@ export function normalizeText(input: string): string {
 	return out;
 }
 
-export function splitQueryTerms(query: string): string[] {
+function splitQueryTerms(query: string): string[] {
 	return normalizeText(query)
 		.split(/\s+/)
 		.filter((term) => term.length > 0);
@@ -308,7 +308,7 @@ function matchSingleTerm(normText: string, term: string): { score: number; span:
 	return null;
 }
 
-export function mergeSpans(spans: readonly MatchSpan[]): MatchSpan[] {
+function mergeSpans(spans: readonly MatchSpan[]): MatchSpan[] {
 	const sorted = [...spans].filter((s) => s.start < s.end).sort((a, b) => a.start - b.start || a.end - b.end);
 	const merged: MatchSpan[] = [];
 	for (const sp of sorted) {

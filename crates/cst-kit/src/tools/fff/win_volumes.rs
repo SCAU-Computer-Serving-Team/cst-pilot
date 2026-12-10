@@ -205,6 +205,7 @@ pub(crate) fn enumerate_whole_pc_volumes(
     if cancel.is_cancelled() {
         return Err("文件检索已取消。".into());
     }
+    // SAFETY: GetLogicalDrives takes no arguments and returns the drive bit mask by value.
     let mask = unsafe { GetLogicalDrives() };
     if mask == 0 {
         return Err("枚举本机逻辑驱动器失败。".into());
@@ -263,12 +264,14 @@ fn probe_single_windows_volume(
     struct ErrorModeGuard(THREAD_ERROR_MODE);
     impl Drop for ErrorModeGuard {
         fn drop(&mut self) {
+            // SAFETY: The guard restores this thread's saved error mode without requesting another output.
             unsafe {
                 let _ = SetThreadErrorMode(self.0, None);
             }
         }
     }
     let mut prev_mode = THREAD_ERROR_MODE(0);
+    // SAFETY: The previous-mode out slot is writable and the change affects only the current thread.
     unsafe {
         let _ = SetThreadErrorMode(SEM_FAILCRITICALERRORS, Some(&mut prev_mode));
     }
@@ -282,6 +285,7 @@ fn probe_single_windows_volume(
         .chain(Some(0))
         .collect();
 
+    // SAFETY: The UTF-16 root is NUL-terminated and remains live through the query.
     let drive_type = unsafe { GetDriveTypeW(PCWSTR(wide_root.as_ptr())) };
     match drive_type {
         DRIVE_FIXED | DRIVE_REMOVABLE => {}
@@ -312,6 +316,7 @@ fn probe_single_windows_volume(
     // Fail-safe: if QueryDosDeviceW fails, treat as `is_subst = true` so raw $MFT is disabled.
     let wide_dev: Vec<u16> = OsStr::new(&drive).encode_wide().chain(Some(0)).collect();
     let mut dev_buf = [0u16; 512];
+    // SAFETY: The DOS device name is terminated and the writable target slice lives through the query.
     let dev_len = unsafe { QueryDosDeviceW(PCWSTR(wide_dev.as_ptr()), Some(&mut dev_buf)) };
     let is_subst = if dev_len > 0 {
         let end = dev_buf[..dev_len as usize]
@@ -326,6 +331,7 @@ fn probe_single_windows_volume(
 
     let mut serial = 0u32;
     let mut fs_buf = [0u16; 64];
+    // SAFETY: The root and writable serial and filesystem out slots are valid during the call.
     let vol_info = unsafe {
         GetVolumeInformationW(
             PCWSTR(wide_root.as_ptr()),
@@ -360,6 +366,7 @@ fn probe_single_windows_volume(
     let volume_guid = if is_subst {
         None
     } else {
+        // SAFETY: The root is NUL-terminated and the writable GUID output slice remains live.
         unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(wide_root.as_ptr()), &mut guid_buf).ok() }
             .map(|()| {
                 let len = guid_buf
@@ -382,6 +389,7 @@ fn probe_single_windows_volume(
         .ok()
         .and_then(|f| {
             let mut info = BY_HANDLE_FILE_INFORMATION::default();
+            // SAFETY: The file holds the borrowed handle open and the info record is writable.
             unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info) }
                 .ok()
                 .map(|()| {

@@ -292,6 +292,7 @@ fn acquire_windows_first_pipe(
     };
 
     let wide: Vec<u16> = address.encode_utf16().chain([0]).collect();
+    // SAFETY: The pipe name is live and NUL-terminated; optional security attributes are omitted.
     let handle = unsafe {
         CreateNamedPipeW(
             PCWSTR(wide.as_ptr()),
@@ -309,6 +310,7 @@ fn acquire_windows_first_pipe(
         let raw_code = io.raw_os_error();
         return Err(PipeError { raw_code, io });
     }
+    // SAFETY: A valid pipe handle was returned and ownership has not yet been transferred.
     Ok(unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle.0) })
 }
 

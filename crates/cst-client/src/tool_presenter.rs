@@ -134,15 +134,11 @@ pub fn special_tool_kind(call: &ToolCallInput) -> Option<SpecialToolKind> {
     if call.name == "sys" && scope.unwrap_or("overview") == "overview" {
         return Some(SpecialToolKind::SysOverview);
     }
-    if matches!(
-        call.name.as_str(),
-        "runbook" | "command_plan" | "runbook_deliver"
-    ) {
-        if call.name == "runbook"
-            && call
-                .arguments
-                .get("action")
-                .is_some_and(|action| action != "plan")
+    if call.name == "runbook" {
+        if call
+            .arguments
+            .get("action")
+            .is_some_and(|action| action != "plan")
         {
             return None;
         }
@@ -2073,7 +2069,7 @@ fn format_gb_from_mb(mb: Option<&Value>) -> String {
         .to_owned()
 }
 
-/// Projects any of the 4 special persistent tool components (`sys(overview)`, `runbook` / `command_plan` / `runbook_deliver`,
+/// Projects any of the 4 special persistent tool components (`sys(overview)`, `runbook`,
 /// `web_search`, `bitlocker(unlock/decrypt)`), matching `src/web/frontend/app/cards/special-tool-data.ts` 1-to-1.
 pub fn map_special_tool(
     call: &ToolCallInput,
@@ -3176,7 +3172,7 @@ mod tests {
     #[test]
     fn missing_runbook_file_is_not_a_successful_delivery() {
         let call = ToolCallInput {
-            name: "runbook_deliver".to_owned(),
+            name: "runbook".to_owned(),
             id: "call".to_owned(),
             arguments: Default::default(),
             execution: None,

@@ -4375,7 +4375,6 @@ mod tests {
 
     const TEST_COMMIT_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
-    #[allow(clippy::too_many_arguments)]
     fn build_synthetic_dist_with_channel(
         root: &Path,
         version: &str,

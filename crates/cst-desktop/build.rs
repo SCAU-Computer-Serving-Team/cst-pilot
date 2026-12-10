@@ -439,6 +439,7 @@ fn d3d_compile_hlsl(hlsl: &str, entry: &str, target: &str, source_name: &str) ->
     let mut code_blob: Option<ID3DBlob> = None;
     let mut err_blob: Option<ID3DBlob> = None;
 
+    // SAFETY: The HLSL byte slice, terminated C strings and writable blob slots remain live through compilation.
     let hr = unsafe {
         D3DCompile(
             hlsl.as_ptr().cast(),
@@ -458,6 +459,7 @@ fn d3d_compile_hlsl(hlsl: &str, entry: &str, target: &str, source_name: &str) ->
     if let Err(err) = hr {
         let diag = err_blob
             .as_ref()
+            // SAFETY: The error blob owns the buffer for the lifetime of this borrow; its size bounds the slice.
             .map(|b| unsafe {
                 let slice = std::slice::from_raw_parts(
                     b.GetBufferPointer().cast::<u8>(),
@@ -472,6 +474,7 @@ fn d3d_compile_hlsl(hlsl: &str, entry: &str, target: &str, source_name: &str) ->
     }
 
     let blob = code_blob.expect("D3DCompile succeeded without blob");
+    // SAFETY: The compiled blob owns the initialized byte buffer for the duration of the copy.
     unsafe {
         std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
             .to_vec()

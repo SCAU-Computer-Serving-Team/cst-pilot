@@ -1598,7 +1598,6 @@ impl MessageListView {
             .into_any_element()
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn render_outbox_bubble(
         &self,
         session_id: &str,

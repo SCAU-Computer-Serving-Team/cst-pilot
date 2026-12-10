@@ -62,7 +62,7 @@ pub struct SpecialToolDispatchProps<'a> {
 }
 
 /// Unified dispatcher for the 4 standalone special persistent components
-/// (`sys(overview)`, `bitlocker(unlock/decrypt)`, `command_plan / runbook_deliver / runbook`, `web_search`).
+/// (`sys(overview)`, `bitlocker(unlock/decrypt)`, `runbook`, `web_search`).
 #[allow(clippy::too_many_arguments)]
 pub fn render_special_tool_component<V: 'static>(
     props: SpecialToolDispatchProps<'_>,

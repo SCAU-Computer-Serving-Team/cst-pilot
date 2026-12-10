@@ -26,25 +26,25 @@ pub(crate) struct Transaction {
     _activity: crate::update::activity::ActivityLease,
 }
 impl JsonFiles {
-    pub fn new(root: &Path) -> Result<Self, String> {
+    pub(crate) fn new(root: &Path) -> Result<Self, String> {
         let layout = cst_os::KitLayout::new(root)?;
         let root_state = crate::kit::root_state_for(layout.root())?;
         Ok(Self(layout, root_state))
     }
-    pub fn enter_activity(&self) -> Result<crate::update::activity::ActivityLease, String> {
+    pub(crate) fn enter_activity(&self) -> Result<crate::update::activity::ActivityLease, String> {
         self.1.gate.enter()
     }
-    pub fn path(&self, name: &str) -> PathBuf {
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
         if name.is_empty() {
             self.0.config_dir()
         } else {
             self.0.config_dir().join(name)
         }
     }
-    pub fn read(&self, name: &str) -> Result<Option<Value>, String> {
+    pub(crate) fn read(&self, name: &str) -> Result<Option<Value>, String> {
         self.read_inner(name, false)
     }
-    pub fn read_cache(&self) -> Result<Option<Value>, String> {
+    pub(crate) fn read_cache(&self) -> Result<Option<Value>, String> {
         self.read_inner("models-store.json", true)
     }
     fn read_inner(&self, name: &str, discard_invalid: bool) -> Result<Option<Value>, String> {
@@ -79,7 +79,7 @@ impl JsonFiles {
             parsed
         }
     }
-    pub async fn transaction(&self) -> Result<Transaction, String> {
+    pub(crate) async fn transaction(&self) -> Result<Transaction, String> {
         let activity = self.1.gate.enter()?;
         let queue = self.1.auth_writes.clone().lock_owned().await;
         let files = self.clone();
@@ -106,7 +106,7 @@ impl JsonFiles {
     }
 }
 impl Transaction {
-    pub fn read(&self, name: &str) -> Result<Value, String> {
+    pub(crate) fn read(&self, name: &str) -> Result<Value, String> {
         Ok(self
             .files
             .read(name)?
@@ -114,7 +114,7 @@ impl Transaction {
     }
     /// Rebuildable caches may be replaced only after preserving damaged bytes.
     /// Credential and user configuration files keep their strict read path.
-    pub fn read_cache(&self) -> Result<Value, String> {
+    pub(crate) fn read_cache(&self) -> Result<Value, String> {
         if let Some(value) = self.files.read_cache()? {
             return Ok(value);
         }
@@ -139,7 +139,7 @@ impl Transaction {
             .unwrap_or_else(|_| Path::new(""));
         self.storage.root.join(data_rel).join("config").join(name)
     }
-    pub fn write(&self, name: &str, value: &Value) -> Result<(), String> {
+    pub(crate) fn write(&self, name: &str, value: &Value) -> Result<(), String> {
         let mut bytes = serde_json::to_vec_pretty(value).map_err(|_| "配置无法编码。")?;
         if bytes.len() > 8 * 1024 * 1024 {
             return Err("配置文件超过 8 MiB。".into());

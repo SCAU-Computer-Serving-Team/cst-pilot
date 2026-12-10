@@ -46,6 +46,14 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[workspace.lints.rust]
+dead_code = "warn"
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+too_many_arguments = "warn"
+undocumented_unsafe_blocks = "warn"
+
 [workspace.dependencies]
 async-stream = "0.3"
 base64 = "0.22"
@@ -56,6 +64,7 @@ futures-util = "0.3"
 ib-matcher = { version = "=0.4.5", default-features = false, features = ["std", "unicode", "perf-literal", "pinyin"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 markdown = "=1.0.0"
+proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 ratatui = { version = "0.30", default-features = false, features = ["std", "layout-cache", "underline-color"] }
 rquickjs = { version = "0.14" }
 unicode-segmentation = "1.13"

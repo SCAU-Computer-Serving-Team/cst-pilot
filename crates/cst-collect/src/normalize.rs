@@ -113,7 +113,7 @@ pub fn extract_tool_result_features(
                 .and_then(Value::as_str)
                 .is_some_and(|v| !v.is_empty()));
 
-    let delivered_item_count = if !is_error && matches!(tool_name, "runbook" | "runbook_deliver") {
+    let delivered_item_count = if !is_error && tool_name == "runbook" {
         Some(
             details
                 .get("items")
