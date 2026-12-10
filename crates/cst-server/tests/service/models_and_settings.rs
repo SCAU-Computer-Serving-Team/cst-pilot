@@ -8,7 +8,7 @@ use cst_kit::auth::{AuthRuntime, Channel, oa::OaClient};
 use cst_kit::telemetry::TelemetryOptions;
 use cst_kit::tools::ssrf::{HttpRequest, HttpResponse, HttpTransport};
 use cst_kit::update::service::UpdateOptions;
-use cst_kit::{Kit, KitHost, SKILL_NAMES};
+use cst_kit::{Kit, KitHost};
 use cst_server::discovery::{ServerInstanceLock, discovery_file_path, read_discovery_file};
 use cst_server::{RunningServer, ServerConfig};
 use pi_agent::BoxFuture;
@@ -739,6 +739,7 @@ async fn shared_missing_key_prompt_claim_atomic_single_winner_and_cooldown() {
 #[tokio::test]
 async fn app_update_routes_check_prepare_cancel_and_launch_guards() {
     use base64::{Engine, engine::general_purpose::STANDARD};
+    use cst_kit::SKILL_NAMES;
     use cst_kit::update::{
         UpdateClient,
         handoff::{Handoff, LaunchReceipt},
