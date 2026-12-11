@@ -229,25 +229,27 @@ impl DesktopHarness {
     }
 
     /// Wait on a rendered predicate using a real deadline: the GPUI test clock
-    /// does not advance on its own while parked for HTTP/SSE.
+    /// does not advance on its own while parked for HTTP/SSE. Uses post-frame
+    /// sleep instead of a burst interval so slow CI runners never busy-spin and
+    /// starve external child processes (e.g. WMI / PowerShell 5.1).
     pub async fn wait_for(
         &self,
         cx: &mut TestAppContext,
         timeout: Duration,
         mut ready: impl FnMut(&mut Window, &mut App) -> bool,
     ) {
-        let interval = Duration::from_millis(10);
+        let interval = Duration::from_millis(25);
         let deadline = Instant::now() + timeout;
-        let mut ticks = {
-            let _runtime = self.rt().enter();
-            tokio::time::interval_at(tokio::time::Instant::now() + interval, interval)
-        };
         while !self.frame(cx, &mut ready) {
             assert!(
                 Instant::now() < deadline,
                 "UI condition timed out after {timeout:?}"
             );
-            ticks.tick().await;
+            let sleep = {
+                let _runtime = self.rt().enter();
+                tokio::time::sleep(interval)
+            };
+            sleep.await;
             cx.executor().advance_clock(interval);
         }
     }

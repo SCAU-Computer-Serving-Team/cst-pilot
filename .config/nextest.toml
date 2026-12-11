@@ -6,6 +6,7 @@ dir = "target/nextest"
 
 [test-groups]
 desktop-headless = { max-threads = 4 }
+desktop-headless-ci = { max-threads = 2 }
 web-cdp = { max-threads = 4 }
 win-uia = { max-threads = 1 }
 live-ds = { max-threads = 1 }
@@ -42,3 +43,7 @@ slow-timeout = { period = "90s", terminate-after = 1 }
 [profile.ci]
 inherits = "default"
 junit = { path = "junit.xml" }
+
+[[profile.ci.overrides]]
+filter = 'package(cst-e2e) & binary(desktop_tui_e2e)'
+test-group = 'desktop-headless-ci'
