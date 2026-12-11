@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.7.0 - 2026-12-11
+
+首个 Rust 原生正式版（`stable` 更新通道），整合 `v0.7.0-alpha.*` 与 `v0.7.0-beta.*` 全量能力并接替 `v0.6.2`，聚焦只读脚本沙箱、交互式 Runbook 执行、Google Vertex 支持与全栈 E2E 测试重构。
+
+### 新增
+
+- 启用只读脚本沙箱 `pi-runtime/codemode`（ADR-046）：在 `cst-kit` 接入只读 QuickJS 沙箱并复用既有路径与网络护栏，支持单次脚本并发聚合只读诊断与图片透传，新增运行时环境变更 Hook。
+- 新增 `google-vertex` 模型服务商支持，对齐上游并支持 ADC 凭据探活及多模型回退探测。
+- 上线交互式 Runbook 执行与会话生命周期管理（ADR-048 / ADR-049）：桌面端与 Web 端支持用户主动点击触发 PowerShell 5.1 步骤、高风险行内确认与跨卡片步互斥；Runbook 默认随会话分支保存，新增 `deprecate`、`list` 与按需 `.txt` 导出，执行态接入流光边框动效。
+- 扩展 `cst-kit` 诊断能力：支持 UTF-16 `read`、系统端口清单（`sys ports`）与启动项明细，切入纯中文主提示词（ADR-047）及 `web_fetch` SERP / `codemode` 防呆护栏，补齐对话失败自动重试状态展示。
+
+### 改进与修复
+
+- 重构并统一全栈实栈 E2E 测试体系（ADR-051）：新建独立 `crates/cst-e2e` 覆盖桌面端、内置 TUI、Web 浏览器、真实进程/UIA 与显式授权实网链路，退役 6 处桌面伪服务端并同步优化 CI 并发与缓存策略。
+- 修复 Web 端 Runbook 底部动作区指针穿透遮挡与桌面端连续提交竞态，集中修复 `codemode`、交互式 Runbook 与会话分支持久化审查缺陷。
+- 启用工作区统一 `[workspace.lints]` 并收敛集成测试入口，清退废弃 `cli-modes`、`clipboard` 特性与历史兼容层（ADR-050）。
+
 ## v0.7.0-beta.2 - 2026-12-06
 
 Beta 更新版本（`beta` 更新通道），统一 Web 端、原生桌面端与内置 TUI 的交互动效与状态过渡，修复内置 TUI 选区复制并补齐终端编辑快捷键，细化 TUN 代理环境下的联网检索报错提示。
