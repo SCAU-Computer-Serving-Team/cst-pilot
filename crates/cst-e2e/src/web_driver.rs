@@ -67,7 +67,9 @@ impl WebBrowser {
                 .build();
             let error = match config {
                 Ok(config) => match Browser::launch(config).await {
-                    Ok((mut browser, mut events)) => {
+                    Ok((browser, mut events)) => {
+                        #[cfg(windows)]
+                        let mut browser = browser;
                         #[cfg(windows)]
                         let pid = browser
                             .get_mut_child()
