@@ -145,13 +145,46 @@ impl DesktopHarness {
             match self.write_failure_bundle(step, message, snapshot) {
                 Ok(path) => {
                     eprintln!("Failure bundle: {}", path.display());
-                    if std::env::var_os("CI").is_some()
-                        && let Ok(raw) = std::fs::read_to_string(&path)
-                        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
-                    {
+                    if std::env::var_os("CI").is_some() {
+                        let non_poll: Vec<String> = self
+                            .backend
+                            .recent_events(120)
+                            .into_iter()
+                            .filter(|e| {
+                                !matches!(
+                                    e.message.as_str(),
+                                    "GET /api/app/tui-settings -> 200"
+                                        | "GET /api/app/settings -> 200"
+                                        | "GET /api/auth -> 200"
+                                        | "GET /api/models -> 200"
+                                )
+                            })
+                            .map(|e| {
+                                format!("[{}] {}: {}", e.event_name, e.level.as_str(), e.message)
+                            })
+                            .collect();
+                        let snap = self.client.snapshot();
+                        let sessions: Vec<String> = snap
+                            .loaded_sessions
+                            .iter()
+                            .map(|(sid, s)| {
+                                format!(
+                                    "{sid}: running={} msgs={} runbook_execs={:?}",
+                                    s.running,
+                                    s.messages.len(),
+                                    s.runbook_executions
+                                        .iter()
+                                        .map(|r| format!(
+                                            "{}:{}:{:?}:{:?}",
+                                            r.step_index, r.status, r.exit_code, r.error_summary
+                                        ))
+                                        .collect::<Vec<_>>()
+                                )
+                            })
+                            .collect();
                         eprintln!(
-                            "Failure summary: step={} trail={} logs={}",
-                            val["failed_step"], val["step_trail"], val["recent_logs"]
+                            "Failure summary: step={step} trail={:?} sessions={:?} non_poll_events={:?}",
+                            self.step_trail, sessions, non_poll
                         );
                     }
                 }
