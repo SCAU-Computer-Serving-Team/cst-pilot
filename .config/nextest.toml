@@ -1,0 +1,49 @@
+# cargo-nextest configuration scoped for coarse-grained E2E suites (`crates/cst-e2e`).
+# Fine-grained unit test suites continue using `cargo test` on Windows to avoid per-test spawn overhead.
+
+[store]
+dir = "target/nextest"
+
+[test-groups]
+desktop-headless = { max-threads = 4 }
+desktop-headless-ci = { max-threads = 2 }
+web-cdp = { max-threads = 4 }
+win-uia = { max-threads = 1 }
+live-ds = { max-threads = 1 }
+
+[profile.default]
+retries = 0
+fail-fast = false
+status-level = "pass"
+final-status-level = "flaky"
+
+[[profile.default.overrides]]
+filter = 'package(cst-e2e)'
+slow-timeout = { period = "30s", terminate-after = 2 }
+leak-timeout = "5s"
+
+[[profile.default.overrides]]
+filter = 'package(cst-e2e) & binary(desktop_tui_e2e)'
+test-group = 'desktop-headless'
+
+[[profile.default.overrides]]
+filter = 'package(cst-e2e) & binary(web_e2e)'
+test-group = 'web-cdp'
+
+[[profile.default.overrides]]
+filter = 'package(cst-e2e) & binary(process_e2e)'
+test-group = 'win-uia'
+slow-timeout = { period = "45s", terminate-after = 2 }
+
+[[profile.default.overrides]]
+filter = 'package(cst-e2e) & test(/live_ds/)'
+test-group = 'live-ds'
+slow-timeout = { period = "90s", terminate-after = 1 }
+
+[profile.ci]
+inherits = "default"
+junit = { path = "junit.xml" }
+
+[[profile.ci.overrides]]
+filter = 'package(cst-e2e) & binary(desktop_tui_e2e)'
+test-group = 'desktop-headless-ci'

@@ -1575,6 +1575,16 @@ impl ComposerView {
         .detach();
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn has_pending_queue_edit(&self) -> bool {
+        self.queue_pending.is_some()
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn is_submitting(&self) -> bool {
+        self.submitting.is_some() || self.model_change_pending
+    }
+
     fn queue_snapshot(&self, sid: &str, raw: Option<&Value>) -> ParsedQueueSnapshot {
         let server = ParsedQueueSnapshot::from_json(raw);
         if let Some((_, receipt)) = self

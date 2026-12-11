@@ -1,0 +1,83 @@
+[package]
+name = "cst-e2e"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+inprocess-server = [
+    "dep:cst-kit",
+    "dep:cst-server",
+    "dep:pi-ai",
+    "dep:pi-runtime",
+]
+desktop = [
+    "inprocess-server",
+    "dep:cst-desktop",
+    "dep:cst-tui",
+    "dep:gpui",
+    "dep:gpui-kit",
+]
+web = [
+    "inprocess-server",
+    "dep:chromiumoxide",
+]
+process = []
+live-ds = ["inprocess-server"]
+
+[dependencies]
+cst-client = { path = "../cst-client" }
+cst-collect = { path = "../cst-collect" }
+cst-os = { path = "../cst-os" }
+
+# Optional heavy dependencies isolated per E2E compilation lane.
+cst-kit = { path = "../cst-kit", optional = true }
+cst-server = { path = "../cst-server", optional = true }
+cst-tui = { path = "../cst-tui", optional = true }
+cst-desktop = { path = "../cst-desktop", features = ["test-support"], optional = true }
+pi-ai = { path = "../pi-ai", optional = true }
+pi-runtime = { path = "../pi-runtime", default-features = false, optional = true }
+gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false, features = ["windows-manifest-provided-by-host"], optional = true }
+gpui-kit = { version = "0.10.0", features = ["test-support"], optional = true }
+chromiumoxide = { workspace = true, optional = true }
+
+bytes.workspace = true
+chrono = { version = "=0.4.45", default-features = false, features = ["clock", "serde"] }
+futures-util.workspace = true
+http = "=1.5.0"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.12.0", features = ["http1", "server"] }
+hyper-util = { version = "=0.1.21", features = ["tokio", "http1", "server"] }
+reqwest.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[[test]]
+name = "desktop_tui_e2e"
+path = "tests/desktop_tui_e2e.rs"
+required-features = ["desktop"]
+
+[[test]]
+name = "web_e2e"
+path = "tests/web_e2e.rs"
+required-features = ["web"]
+
+[[test]]
+name = "process_e2e"
+path = "tests/process_e2e.rs"
+required-features = ["process"]
+
+[[test]]
+name = "live_ds_e2e"
+path = "tests/live_ds_e2e.rs"
+required-features = ["live-ds"]

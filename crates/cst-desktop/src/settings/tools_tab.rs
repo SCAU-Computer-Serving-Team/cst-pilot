@@ -262,6 +262,11 @@ impl ToolsTabView {
         cx.notify();
     }
 
+    #[cfg(feature = "test-support")]
+    pub fn has_pending_settings_request(&self) -> bool {
+        self.loading || self.saving
+    }
+
     pub fn is_main_kbd_active(&self) -> bool {
         self.main_kbd_active
     }

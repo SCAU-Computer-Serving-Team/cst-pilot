@@ -76,8 +76,8 @@
 .special-tool-footer { position: relative; border-top: 1px solid var(--border-subtle); padding-top: var(--space-component); min-width: 0; }
 .special-tool-footer > small { position: absolute; top: var(--space-component); left: 0; max-width: calc(100% - 56px); height: var(--h-inline); display: inline-flex; align-items: center; gap: var(--space-inline); color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .special-tool-details { width: 100%; font-size: var(--font-caption); line-height: var(--line-caption); color: var(--text-secondary); }
-.special-tool-details .disclosure__heading { margin: 0; display: flex; justify-content: flex-end; }
-.special-tool-detail-trigger { display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--space-tight); width: fit-content; margin-left: auto; height: var(--h-inline); min-height: var(--h-inline); padding: 0; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-secondary); font-family: var(--font-sans); font-size: var(--font-caption); line-height: var(--line-caption); cursor: default; transition: color var(--fast) var(--ease-out); }
+.special-tool-details .disclosure__heading { margin: 0; display: flex; justify-content: flex-end; pointer-events: none; }
+.special-tool-detail-trigger { pointer-events: auto; display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--space-tight); width: fit-content; margin-left: auto; height: var(--h-inline); min-height: var(--h-inline); padding: 0; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-secondary); font-family: var(--font-sans); font-size: var(--font-caption); line-height: var(--line-caption); cursor: default; transition: color var(--fast) var(--ease-out); }
 .special-tool-details > summary.special-tool-detail-trigger { display: flex; width: fit-content; margin-left: auto; }
 .special-tool-detail-trigger:is(:hover, [data-hovered="true"]) { color: var(--text-primary); }
 .special-tool-detail-trigger:is(:focus-visible, [data-focus-visible="true"]) { outline: none; box-shadow: var(--focus-shadow); }
@@ -490,6 +490,7 @@
   position: absolute;
   top: var(--space-component);
   left: 0;
+  z-index: 1;
   max-width: calc(100% - 4.75em);
   height: var(--h-inline);
   display: inline-flex;

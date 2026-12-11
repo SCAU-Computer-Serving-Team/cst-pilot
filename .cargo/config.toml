@@ -1,0 +1,7 @@
+# Workspace Cargo configuration for faster local & CI Windows linking.
+# `rustc` resolves its bundled `rust-lld.exe` directly from the toolchain sysroot
+# without requiring external PATH setup or unstable `-Z` flags.
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+rustflags = ["-C", "linker-flavor=lld-link"]

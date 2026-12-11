@@ -1,0 +1,202 @@
+use cst_e2e::mock_llm::MockTurn;
+
+use super::*;
+
+const SEARCH: &str = "input[aria-label='搜索会话']";
+const FIRST_REPLY: &str = "Alpha branch answer";
+const OLD_REPLY: &str = "Original branch answer";
+const NEW_REPLY: &str = "Alternate branch answer";
+
+#[tokio::test]
+async fn web_sessions_search_batch_delete_tree_fork_and_export() {
+    WebBrowser::run(
+        "web_sessions",
+        Default::default(),
+        async |browser, server| {
+            let id = seed_session(server, "网络诊断记录").await;
+            let remove_a = seed_session(server, "清理测试甲").await;
+            let remove_b = seed_session(server, "清理测试乙").await;
+            let (_app, _context, page) = active_page(browser, server).await;
+            browser
+                .step("find a session with pinyin and Chinese from the sessions route; rename it");
+            search_and_rename(&page, server, &id).await;
+            browser.step("switch branches after inspecting filtered tree; fork the new path");
+            let fork = tree_and_fork(&page, server, &id).await;
+            browser.step("render preview and generate a real offline HTML artifact");
+            export_html(&page, server, &fork).await;
+            browser.step("batch delete two selected sessions and verify persistence");
+            batch_delete(&page, server, [&remove_a, &remove_b], &id).await;
+            assert_eq!(server.mock_llm().request_count(), 3);
+            assert_no_js_errors(&page);
+        },
+    )
+    .await;
+}
+
+async fn search_and_rename(page: &WebPage, server: &E2eServerHarness, id: &str) {
+    navigate(page, server, "/sessions").await;
+    page.wait_for_selector("[aria-label='会话列表']")
+        .await
+        .unwrap();
+    for query in ["wangluozhenduan", "网络诊断"] {
+        page.fill(SEARCH, "").await.unwrap();
+        page.wait_for(
+            "previous search results gone",
+            "!document.querySelector('[aria-label=\"标题匹配结果\"]')",
+        )
+        .await
+        .unwrap();
+        page.fill(SEARCH, query).await.unwrap();
+        page.wait_for(&format!("title found for {query}"), "[...document.querySelectorAll('[aria-label=\"标题匹配结果\"] button')].some(e => e.innerText.includes('网络诊断记录'))").await.unwrap();
+    }
+    page.click("[aria-label='标题匹配结果'] .sidebar-search-title-row")
+        .await
+        .unwrap();
+    page.wait_for(
+        "search result opened expected session",
+        &format!(
+            "location.pathname === '/s/{id}' && Boolean(document.querySelector('.chat-loaded'))"
+        ),
+    )
+    .await
+    .unwrap();
+    // Search mode temporarily replaces the recent-session actions.
+    if page
+        .eval_json::<bool>("Boolean(document.querySelector('button[aria-label=清空搜索]'))")
+        .await
+        .unwrap()
+    {
+        page.click("button[aria-label='清空搜索']").await.unwrap();
+    }
+    rename(page, "网络诊断记录", "网络诊断已归档").await;
+}
+
+async fn tree_and_fork(page: &WebPage, server: &E2eServerHarness, id: &str) -> String {
+    for (prompt, answer) in [
+        ("建立第一条分支记录", FIRST_REPLY),
+        ("追加原始分支记录", OLD_REPLY),
+    ] {
+        server.mock_llm().enqueue(MockTurn::text(answer));
+        send(page, prompt).await;
+        page.wait_for_text(answer).await.unwrap();
+        page.wait_for("chat idle before next action", "!document.querySelector('.assistant-turn[data-live], button[aria-label=\"停止生成\"]')").await.unwrap();
+    }
+    navigate(page, server, &format!("/s/{id}/tree")).await;
+    page.wait_for_selector(".tree-row-assistant").await.unwrap();
+    page.wait_for_text(OLD_REPLY).await.unwrap();
+    page.click(".tree-filter-trigger").await.unwrap();
+    click_text(page, ".tree-filter-option", "仅用户").await;
+    page.wait_for("user-only filter hides assistant messages", "document.querySelectorAll('.tree-row-user').length === 2 && !document.querySelector('.tree-row-assistant')").await.unwrap();
+    page.click(".tree-filter-trigger").await.unwrap();
+    click_text(page, ".tree-filter-option", "全部").await;
+    page.fill("input[aria-label='搜索条目']", FIRST_REPLY)
+        .await
+        .unwrap();
+    page.wait_for("tree search narrows to earlier reply", "document.querySelectorAll('.tree-row').length === 1 && document.querySelector('.tree-row').innerText.includes('Alpha branch answer')").await.unwrap();
+    page.click(".tree-row").await.unwrap();
+    page.wait_for_selector("[role='dialog'][aria-label='选择']")
+        .await
+        .unwrap();
+    click_text(page, ".summary-dialog button", "不总结").await;
+    page.wait_for("navigation selects the historical branch", &format!("location.pathname === '/s/{id}' && document.body.innerText.includes('{FIRST_REPLY}') && !document.body.innerText.includes('{OLD_REPLY}')")).await.unwrap();
+    server.mock_llm().enqueue(MockTurn::text(NEW_REPLY));
+    send(page, "在历史节点追加另一个分支").await;
+    page.wait_for_text(NEW_REPLY).await.unwrap();
+    page.wait_for("chat idle with both fork actions", "document.querySelectorAll('button[aria-label=\"从此处分支新会话\"]:not(:disabled)').length === 2").await.unwrap();
+    navigate(page, server, &format!("/s/{id}/tree")).await;
+    page.wait_for_text(OLD_REPLY).await.unwrap();
+    page.wait_for_text(NEW_REPLY).await.unwrap();
+    page.click("button[aria-label='关闭分支树，返回会话']")
+        .await
+        .unwrap();
+    page.wait_for_text(NEW_REPLY).await.unwrap();
+    // Mark the fork action on the rendered turn, not by conversation position.
+    page.wait_for("new branch can fork", &format!(r#"(() => {{
+        const turn = [...document.querySelectorAll('.assistant-turn')].find(e => e.innerText.includes('{NEW_REPLY}'));
+        const button = turn?.querySelector('button[aria-label="从此处分支新会话"]:not(:disabled)');
+        button?.setAttribute('data-cst-e2e-fork', '');
+        return !!button;
+    }})()"#)).await.unwrap();
+    page.click("button[data-cst-e2e-fork]").await.unwrap();
+    page.wait_for("fork creates a different session", &format!("location.pathname.startsWith('/s/') && !location.pathname.endsWith('/{id}') && Boolean(document.querySelector('.chat-loaded'))")).await.unwrap();
+    page.wait_for_text(NEW_REPLY).await.unwrap();
+    assert!(
+        !page
+            .eval_json::<bool>(&format!("document.body.innerText.includes('{OLD_REPLY}')"))
+            .await
+            .unwrap()
+    );
+    page.snapshot().await.active_session_id.unwrap()
+}
+
+async fn export_html(page: &WebPage, server: &E2eServerHarness, id: &str) {
+    navigate(page, server, &format!("/s/{id}/export")).await;
+    page.click(".export-select-trigger").await.unwrap();
+    click_text(
+        page,
+        "[role='listbox'][aria-label='格式'] [role='option']",
+        "离线 HTML",
+    )
+    .await;
+    page.wait_for("iframe preview contains new branch", &format!("[...document.querySelectorAll('iframe[title=\"会话导出预览\"][data-ready=true]')].some(f => f.contentDocument?.body?.innerText.includes('{NEW_REPLY}'))")).await.unwrap();
+    page.click("button.export-generate:not(:disabled)")
+        .await
+        .unwrap();
+    page.wait_for_selector("section[aria-label='导出结果']")
+        .await
+        .unwrap();
+    page.wait_for_text("已保存 1 个文件").await.unwrap();
+    let path: String = page
+        .eval_json("document.querySelector('.export-result-path').innerText")
+        .await
+        .unwrap();
+    let dir = std::path::Path::new(&path);
+    assert!(
+        dir.starts_with(server.fixture.artifacts_dir()),
+        "unexpected export directory: {path}"
+    );
+    let file = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "html"))
+        .expect("generated HTML file");
+    let html = std::fs::read_to_string(file).unwrap();
+    assert!(html.to_ascii_lowercase().contains("<!doctype html") && html.contains(NEW_REPLY));
+    assert!(!html.contains(OLD_REPLY));
+}
+
+async fn batch_delete(
+    page: &WebPage,
+    server: &E2eServerHarness,
+    removed: [&str; 2],
+    retained: &str,
+) {
+    navigate(page, server, "/sessions").await;
+    click_text(page, ".session-list-main button", "管理").await;
+    for id in removed {
+        page.click(&format!(
+            ".session-list-content label[data-session-id='{id}']"
+        ))
+        .await
+        .unwrap();
+    }
+    page.wait_for_text("已选择 2 个").await.unwrap();
+    page.click(".session-list-delete:not(:disabled)")
+        .await
+        .unwrap();
+    page.wait_for_text("删除 2 个会话？").await.unwrap();
+    click_text(page, "dialog[open] button", "删除").await;
+    page.wait_for_text("已删除 2 个会话").await.unwrap();
+    let check = format!(
+        "Boolean(document.querySelector('.session-list-content [data-session-id=\"{retained}\"]')) && !document.querySelector('.session-list-content [data-session-id=\"{}\"], .session-list-content [data-session-id=\"{}\"]')",
+        removed[0], removed[1]
+    );
+    page.wait_for("only selected sessions removed", &check)
+        .await
+        .unwrap();
+    page.reload().await.unwrap();
+    page.wait_for("batch deletion persisted", &check)
+        .await
+        .unwrap();
+}
