@@ -274,7 +274,7 @@ async fn runbook_confirmation_feedback_and_export_use_real_server(cx: &mut TestA
         app.click(cx, button);
         app.wait_for_element(cx, "runbook-confirm-notice-confirm-plan-0", UI).await;
         let executed_early = !client.snapshot().loaded_sessions[&id].runbook_executions.is_empty();
-        let exec_timeout = std::time::Duration::from_secs(30);
+        let exec_timeout = std::time::Duration::from_secs(45);
         app.click(cx, "runbook-cmd-confirm-confirm-plan-0");
         app.wait_for(cx, exec_timeout, |_, _| app.backend.fixture.session_jsonl_files().iter()
             .any(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("cst-runbook-exec")))).await;

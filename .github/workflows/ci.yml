@@ -267,6 +267,10 @@ jobs:
       - name: 桌面与内置 TUI 实栈 E2E 测试
         shell: pwsh
         run: |
+          $ps51Sw = [Diagnostics.Stopwatch]::StartNew()
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -NoLogo -InputFormat None -OutputFormat Text -Command 'Write-Output ps51-warm'
+          $ps51Sw.Stop()
+          Write-Output "ps51_warmup_sec=$([math]::Round($ps51Sw.Elapsed.TotalSeconds, 2)) exit=$LASTEXITCODE"
           pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope desktop -NextestProfile ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 精简工作区产物后再写入依赖缓存
