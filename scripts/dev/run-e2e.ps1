@@ -28,8 +28,18 @@ $ErrorActionPreference = 'Stop'
 
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $cargoSafe = Join-Path $PSScriptRoot 'cargo-safe.ps1'
-if (-not (Test-Path $cargoSafe)) {
+$inCi = ($env:CI -eq 'true') -or ($env:GITHUB_ACTIONS -eq 'true')
+if ((-not $inCi) -and (-not (Test-Path $cargoSafe))) {
     throw "Missing required cargo wrapper: $cargoSafe"
+}
+
+function Invoke-Cargo {
+    param([string[]]$CargoArgs)
+    if ($inCi) {
+        & cargo @CargoArgs
+    } else {
+        & pwsh -NoProfile -File $cargoSafe @CargoArgs
+    }
 }
 
 $hasNextest = (-not $NoNextest) -and ($null -ne (Get-Command 'cargo-nextest' -ErrorAction SilentlyContinue))
@@ -120,7 +130,7 @@ try {
         $buildArgs.Add('cst-server')
         $buildArgs.Add('--bin')
         $buildArgs.Add('cst-pilot')
-        & pwsh -NoProfile -File $cargoSafe @buildArgs
+        Invoke-Cargo -CargoArgs $buildArgs.ToArray()
         if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
         }
@@ -185,7 +195,7 @@ try {
             }
         }
 
-        & pwsh -NoProfile -File $cargoSafe @cargoArgs
+        Invoke-Cargo -CargoArgs $cargoArgs.ToArray()
         $code = $LASTEXITCODE
         $laneSw.Stop()
 

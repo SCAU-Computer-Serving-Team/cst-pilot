@@ -32,6 +32,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: 固定 vendor 依赖时间戳以命中依赖缓存
+        shell: bash
+        run: find vendor -type f -exec touch -d '2020-01-01T00:00:00Z' {} +
       - name: 判断是否验证 Pi crate
         id: pi
         shell: bash
@@ -65,10 +68,18 @@ jobs:
           toolchain: '1.99.1'
           components: rustfmt, clippy
       - uses: taiki-e/install-action@nextest
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        id: cargo-cache
         with:
-          shared-key: rust-core
-          cache-on-failure: true
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug/build
+            target/debug/.fingerprint
+            target/debug/deps
+          key: rust-v3-${{ runner.os }}-core-1.99.1-${{ hashFiles('Cargo.lock', 'vendor/**') }}
+          restore-keys: |
+            rust-v3-${{ runner.os }}-core-1.99.1-
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -123,6 +134,12 @@ jobs:
           cargo test -p pi-runtime --locked --no-default-features --features test-support --test runtime_features -- --exact
           sdk_and_runtime::cache_warming_sdk::sdk_warms_final_physical_context_silently_and_rejects_late_generations
           sdk_and_runtime::lifecycle_followup::model_selection_append_failure_does_not_publish_new_model
+      - name: 精简工作区产物后再写入依赖缓存
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          rm -rf target/debug/.fingerprint/cst-* target/debug/.fingerprint/pi-* target/debug/.fingerprint/xtask-*
+          find target/debug/deps -maxdepth 1 \( -name 'cst_*' -o -name 'libcst_*' -o -name 'pi_*' -o -name 'libpi_*' -o -name 'xtask*' -o -name '*_e2e-*' -o \( -type f -executable ! -name '*.so' \) \) -delete
 
   rust-windows-core:
     name: Windows 诊断与更新
@@ -134,6 +151,11 @@ jobs:
       PI_OFFLINE: '1'
     steps:
       - uses: actions/checkout@v4
+      - name: 固定 vendor 依赖时间戳以命中依赖缓存
+        shell: pwsh
+        run: |
+          $epoch = [DateTime]::SpecifyKind([DateTime]::new(2020, 1, 1, 0, 0, 0), [DateTimeKind]::Utc)
+          Get-ChildItem -Path vendor -Recurse -File | ForEach-Object { $_.LastWriteTimeUtc = $epoch }
       - name: 准备 Rust 隔离环境
         shell: pwsh
         run: |
@@ -144,10 +166,18 @@ jobs:
         with:
           toolchain: '1.99.1'
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        id: cargo-cache
         with:
-          shared-key: rust-windows-core
-          cache-on-failure: true
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug/build
+            target/debug/.fingerprint
+            target/debug/deps
+          key: rust-v3-${{ runner.os }}-wincore-1.99.1-${{ hashFiles('Cargo.lock', 'vendor/**') }}
+          restore-keys: |
+            rust-v3-${{ runner.os }}-wincore-1.99.1-
       - name: Windows 存储诊断与更新 Clippy 检查
         run: cargo clippy -p cst-kit -p cst-updater --tests --locked -- -D warnings
       - name: Windows 存储诊断与更新回归测试
@@ -159,6 +189,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p cst-updater --locked --test update_applier
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 精简工作区产物后再写入依赖缓存
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue target/debug/.fingerprint/cst-*, target/debug/.fingerprint/pi-*, target/debug/.fingerprint/xtask-*
+          Get-ChildItem -Path target/debug/deps -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.Extension -in @('.exe', '.pdb') -or $_.Name -match '^(lib)?(cst_|pi_|xtask)'
+          } | Remove-Item -Force -ErrorAction SilentlyContinue
 
   rust-desktop:
     name: Rust 桌面端
@@ -170,6 +208,11 @@ jobs:
       PI_OFFLINE: '1'
     steps:
       - uses: actions/checkout@v4
+      - name: 固定 vendor 依赖时间戳以命中依赖缓存
+        shell: pwsh
+        run: |
+          $epoch = [DateTime]::SpecifyKind([DateTime]::new(2020, 1, 1, 0, 0, 0), [DateTimeKind]::Utc)
+          Get-ChildItem -Path vendor -Recurse -File | ForEach-Object { $_.LastWriteTimeUtc = $epoch }
       - name: 准备 Rust 隔离环境
         shell: pwsh
         run: |
@@ -181,10 +224,18 @@ jobs:
           toolchain: '1.99.1'
           components: clippy
       - uses: taiki-e/install-action@nextest
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        id: cargo-cache
         with:
-          shared-key: rust-desktop
-          cache-on-failure: true
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug/build
+            target/debug/.fingerprint
+            target/debug/deps
+          key: rust-v3-${{ runner.os }}-desktop-1.99.1-${{ hashFiles('Cargo.lock', 'vendor/**') }}
+          restore-keys: |
+            rust-v3-${{ runner.os }}-desktop-1.99.1-
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -196,27 +247,33 @@ jobs:
           key: fonts-${{ hashFiles('src/web/frontend/scripts/prepare-fonts.mjs') }}
       - name: 准备共享字体资产
         run: node src/web/frontend/scripts/prepare-fonts.mjs
-      - name: 桌面端 Clippy 与隔离回归测试
+      - name: 桌面端与 E2E Clippy 检查
         shell: pwsh
         run: |
           cargo clippy -p cst-desktop --all-targets --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p cst-desktop --locked
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: 桌面端探针 Clippy 与回归测试
-        shell: pwsh
-        run: |
           cargo clippy -p cst-desktop --lib --locked --features test-support -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p cst-desktop --lib --locked --features test-support 'ux_probe::'
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: E2E 静态检查与桌面/内置 TUI 实栈测试
-        shell: pwsh
-        run: |
           cargo clippy -p cst-e2e --features desktop --lib --test desktop_tui_e2e --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 桌面端单元、集成与探针回归测试
+        shell: pwsh
+        run: |
+          cargo test -p cst-desktop --locked --features test-support
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 桌面与内置 TUI 实栈 E2E 测试
+        shell: pwsh
+        run: |
           pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope desktop -NextestProfile ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 精简工作区产物后再写入依赖缓存
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue target/debug/.fingerprint/cst-*, target/debug/.fingerprint/pi-*, target/debug/.fingerprint/xtask-*
+          Get-ChildItem -Path target/debug/deps -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.Extension -in @('.exe', '.pdb') -or $_.Name -match '^(lib)?(cst_|pi_|xtask)|desktop_tui_e2e'
+          } | Remove-Item -Force -ErrorAction SilentlyContinue
 
   web:
     name: Web 前端与工程检查
@@ -246,6 +303,12 @@ jobs:
       - run: node --test src/test/*.test.mjs
         env:
           CST_WEB_TEST_TMPDIR: ${{ runner.temp }}
+      - name: 固定 vendor 依赖时间戳以命中依赖缓存
+        if: inputs.full
+        shell: pwsh
+        run: |
+          $epoch = [DateTime]::SpecifyKind([DateTime]::new(2020, 1, 1, 0, 0, 0), [DateTimeKind]::Utc)
+          Get-ChildItem -Path vendor -Recurse -File | ForEach-Object { $_.LastWriteTimeUtc = $epoch }
       - run: npm run build --prefix src/web/frontend
         if: inputs.full
       - run: npm run test:fonts --prefix src/web/frontend
@@ -256,11 +319,19 @@ jobs:
           toolchain: '1.99.1'
       - uses: taiki-e/install-action@nextest
         if: inputs.full
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v4
+        id: cargo-cache
         if: inputs.full
         with:
-          shared-key: rust-web
-          cache-on-failure: true
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug/build
+            target/debug/.fingerprint
+            target/debug/deps
+          key: rust-v3-${{ runner.os }}-web-1.99.1-${{ hashFiles('Cargo.lock', 'vendor/**') }}
+          restore-keys: |
+            rust-v3-${{ runner.os }}-web-1.99.1-
       - name: Rust Web 后端测试与构建
         if: inputs.full
         shell: pwsh
@@ -286,3 +357,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope process -Filter real_server_binary -NextestProfile ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: 精简工作区产物后再写入依赖缓存
+        if: inputs.full && steps.cargo-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue target/debug/.fingerprint/cst-*, target/debug/.fingerprint/pi-*, target/debug/.fingerprint/xtask-*
+          Get-ChildItem -Path target/debug/deps -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.Extension -in @('.exe', '.pdb') -or $_.Name -match '^(lib)?(cst_|pi_|xtask)|_e2e'
+          } | Remove-Item -Force -ErrorAction SilentlyContinue
