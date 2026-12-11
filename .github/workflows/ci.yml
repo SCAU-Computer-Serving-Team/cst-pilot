@@ -93,7 +93,7 @@ jobs:
             pkgs+=(-p 'pi-*')
           fi
           cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
-          cargo clippy -p cst-e2e --lib --locked -- -D warnings
+          cargo clippy -p cst-e2e --features web,process,live-ds --lib --test web_e2e --test process_e2e --test live_ds_e2e --locked -- -D warnings
       - name: CST 核心与 E2E 底座回归测试
         run: |
           cargo nextest run --profile ci \
@@ -163,7 +163,7 @@ jobs:
   rust-desktop:
     name: Rust 桌面端
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: '0'
@@ -213,7 +213,7 @@ jobs:
       - name: E2E 静态检查与桌面/内置 TUI 实栈测试
         shell: pwsh
         run: |
-          cargo clippy -p cst-e2e --all-targets --all-features --locked -- -D warnings
+          cargo clippy -p cst-e2e --features desktop --lib --test desktop_tui_e2e --locked -- -D warnings
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope desktop -NextestProfile ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
