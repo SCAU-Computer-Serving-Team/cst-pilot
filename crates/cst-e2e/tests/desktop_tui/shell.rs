@@ -172,7 +172,7 @@ async fn session_sidebar_rename_tree_and_batch_selection(cx: &mut TestAppContext
     app.run(cx, async |app, cx| {
         app.wait_connected(cx, UI).await;
         app.enqueue_llm_turn(MockTurn::text("测试会话已建立"));
-        app.send_prompt(cx, "请检查队列");
+        app.send_prompt(cx, "请检查队列").await;
         let id = app.wait_for_assistant_text(cx, "测试会话已建立", UI).await;
         let menu = format!("sidebar-row-menu-btn-{id}");
         app.wait_for_element(cx, &menu, UI).await;
@@ -320,7 +320,7 @@ async fn sidebar_searches_pinyin_and_content_then_forks_active_session(cx: &mut 
     app.run(cx, async |app, cx| {
         app.wait_connected(cx, UI).await;
         app.enqueue_llm_turn(MockTurn::text("识别磁盘用量异常"));
-        app.send_prompt(cx, "系统巡检");
+        app.send_prompt(cx, "系统巡检").await;
         let id = app
             .wait_for_assistant_text(cx, "识别磁盘用量异常", UI)
             .await;

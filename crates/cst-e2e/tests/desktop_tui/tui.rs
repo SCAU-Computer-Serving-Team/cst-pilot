@@ -96,7 +96,7 @@ async fn tui_command_overlays_render_against_real_session_and_model_catalog(
     app.run(cx, async |app, cx| {
         app.wait_connected(cx, UI).await;
         app.enqueue_llm_turn(MockTurn::text("终端会话已建立"));
-        app.send_prompt(cx, "准备测试终端");
+        app.send_prompt(cx, "准备测试终端").await;
         let id = app.wait_for_assistant_text(cx, "终端会话已建立", UI).await;
         app.click(cx, "topbar-view-tui-btn");
         app.wait_for_element(cx, "tui-editor-region", UI).await;

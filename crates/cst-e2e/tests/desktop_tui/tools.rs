@@ -130,7 +130,7 @@ async fn bitlocker_reject_then_unlock_without_secret_leak(cx: &mut TestAppContex
             ));
             let reply = format!("{call} 已完成");
             app.enqueue_llm_turn(MockTurn::text(&reply));
-            app.send_prompt(cx, "请检查测试卷");
+            app.send_prompt(cx, "请检查测试卷").await;
             app.wait_for_element(cx, &format!("bitlocker-unlock-submit-btn-{call}"), UI)
                 .await;
             assert_eq!(
@@ -256,7 +256,7 @@ async fn runbook_confirmation_feedback_and_export_use_real_server(cx: &mut TestA
             ]
         }))]));
         app.enqueue_llm_turn(MockTurn::text("命令清单完成"));
-        app.send_prompt(cx, "生成测试清单");
+        app.send_prompt(cx, "生成测试清单").await;
         let id = app.wait_for_assistant_text(cx, "命令清单完成", UI).await;
         let client = app.client.clone();
         let button = "runbook-cmd-play-confirm-plan-0";
@@ -305,7 +305,7 @@ async fn runbook_confirmation_feedback_and_export_use_real_server(cx: &mut TestA
             json!({"action": "deprecate", "runbookId": runbook_id, "reason": "测试完成"}),
         )]));
         app.enqueue_llm_turn(MockTurn::text("测试清单已废弃"));
-        app.send_prompt(cx, "废弃刚才的测试清单");
+        app.send_prompt(cx, "废弃刚才的测试清单").await;
         app.wait_for_assistant_text(cx, "测试清单已废弃", UI).await;
         app.wait_for_element(cx, "runbook-deprecated-reason-confirm-plan", UI).await;
         app.frame(cx, |win, _| assert!(win.try_find(button).is_none()));
@@ -335,7 +335,7 @@ async fn real_read_only_tools_render_a_collapsed_group_and_structured_cards(
             ],
         ));
         app.enqueue_llm_turn(MockTurn::text("只读工具已完成"));
-        app.send_prompt(cx, "检查测试工具包");
+        app.send_prompt(cx, "检查测试工具包").await;
         let id = app.wait_for_assistant_text(cx, "只读工具已完成", UI).await;
         let snap = app.client.snapshot();
         let messages = &snap.loaded_sessions[&id].messages;

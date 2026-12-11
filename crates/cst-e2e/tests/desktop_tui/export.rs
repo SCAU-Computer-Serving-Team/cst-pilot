@@ -48,7 +48,7 @@ async fn export_preview_writes_artifact_and_appears_in_quick_open(cx: &mut TestA
     app.run(cx, async |app, cx| {
         app.wait_connected(cx, UI).await;
         app.enqueue_llm_turn(MockTurn::text("导出的会话正文"));
-        app.send_prompt(cx, "导出测试");
+        app.send_prompt(cx, "导出测试").await;
         let id = app.wait_for_assistant_text(cx, "导出的会话正文", UI).await;
         app.click(cx, "session-header-more-btn");
         app.click(cx, "session-header-export-btn");

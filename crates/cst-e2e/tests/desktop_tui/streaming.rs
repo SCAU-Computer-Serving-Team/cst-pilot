@@ -5,6 +5,7 @@ use gpui::EntityInputHandler;
 use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
 
 #[gpui_kit::test]
@@ -20,7 +21,7 @@ async fn home_chat_streams_over_real_server_and_persists_usage(cx: &mut TestAppC
 
         // 1. Verify Home view is mounted and submit the first message.
         app.wait_for_element(cx, "workspace-home-view", UI).await;
-        app.send_prompt(cx, "请检查一下 C 盘状态");
+        app.send_prompt(cx, "请检查一下 C 盘状态").await;
 
         // 2. Seamless Home -> Session transition and streamed reply over real HTTP/SSE.
         app.wait_for_element(cx, "workspace-session-view", UI).await;
@@ -112,7 +113,7 @@ async fn held_stream_keeps_draft_and_session_across_tui_and_aborts(cx: &mut Test
         // Establish and subscribe to the session first so the held stream's SSE deltas cannot race
         // with the initial 40ms session-subscription debounce.
         app.enqueue_llm_turn(MockTurn::text("初始化订阅会话"));
-        app.send_prompt(cx, "准备会话");
+        app.send_prompt(cx, "准备会话").await;
         app.wait_for_element(cx, "workspace-session-view", UI).await;
         let id = app.active_session_id();
         let client = app.client.clone();
@@ -133,39 +134,44 @@ async fn held_stream_keeps_draft_and_session_across_tui_and_aborts(cx: &mut Test
 
         let hold = Arc::new(Notify::new());
         let entered = Arc::new(Notify::new());
+        let entered_hit = Arc::new(AtomicBool::new(false));
+        let entered_notified = entered.clone().notified_owned();
+        {
+            let entered_hit = entered_hit.clone();
+            app.rt().spawn(async move {
+                entered_notified.await;
+                entered_hit.store(true, Ordering::Release);
+            });
+        }
         app.enqueue_llm_turn(MockTurn::Stream(MockStreamSpec {
             reasoning_chunks: vec!["分段思考".into()],
             content_chunks: vec!["实时增量测试".into()],
             hold_before_finish: Some(hold),
-            entered_hold: Some(entered.clone()),
+            entered_hold: Some(entered),
             ..Default::default()
         }));
-        app.send_prompt(cx, "验证运行中切换");
-        app.rt()
-            .block_on(async { tokio::time::timeout(UI, entered.notified()).await })
-            .unwrap();
+        app.send_prompt(cx, "验证运行中切换").await;
         app.wait_for(cx, UI, |_, _| {
-            client
-                .snapshot()
-                .loaded_sessions
-                .get(&id)
-                .is_some_and(|state| {
-                    state.running
-                        && (state
-                            .streaming_assistant
-                            .as_ref()
-                            .is_some_and(|message| message.to_string().contains("实时增量测试"))
-                            || state
+            entered_hit.load(Ordering::Acquire)
+                && client
+                    .snapshot()
+                    .loaded_sessions
+                    .get(&id)
+                    .is_some_and(|state| {
+                        state.running
+                            && (state.streaming_assistant.as_ref().is_some_and(|message| {
+                                message.to_string().contains("实时增量测试")
+                            }) || state
                                 .messages
                                 .iter()
                                 .any(|message| message.to_string().contains("实时增量测试")))
-                })
+                    })
         })
         .await;
         let queue = || {
             ParsedQueueSnapshot::from_json(client.snapshot().loaded_sessions[&id].queue.as_ref())
         };
-        app.send_prompt(cx, "队列第一条");
+        app.send_prompt(cx, "队列第一条").await;
         app.wait_for(cx, UI, |_, _| queue().items.len() == 1).await;
         client.with_workspace_mut(|ws| {
             ws.draft_mut(DraftKey::Session(id.clone())).text = "队列第二条".into();
@@ -255,7 +261,7 @@ async fn model_http_faults_keep_session_and_unsent_draft(cx: &mut TestAppContext
     app.run(cx, async |app, cx| {
         app.wait_connected(cx, UI).await;
         app.enqueue_llm_turn(MockTurn::text("建立可恢复的会话"));
-        app.send_prompt(cx, "开始故障恢复验证");
+        app.send_prompt(cx, "开始故障恢复验证").await;
         let id = app
             .wait_for_assistant_text(cx, "建立可恢复的会话", UI)
             .await;
@@ -263,7 +269,7 @@ async fn model_http_faults_keep_session_and_unsent_draft(cx: &mut TestAppContext
         for status in [429, 500] {
             let marker = format!("fixture error {status}");
             app.enqueue_llm_turn(MockTurn::http_error(status, "fixture_failure", &marker));
-            app.send_prompt(cx, "此请求将失败");
+            app.send_prompt(cx, "此请求将失败").await;
             app.set_draft(cx, "下一条草稿");
             app.wait_for(cx, UI, |win, _| {
                 let snapshot = client.snapshot();

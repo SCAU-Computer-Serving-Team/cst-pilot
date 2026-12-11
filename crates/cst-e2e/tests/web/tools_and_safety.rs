@@ -253,12 +253,9 @@ async fn runbook(page: &WebPage, server: &E2eServerHarness, opened: &Mutex<Vec<P
     page.click(".rb-exec-header[aria-expanded='true']")
         .await
         .unwrap();
-    // The disclosure heading overlaps the export control in pointer hit-testing.
-    // Focus the enabled control and use Chromium's native keyboard activation.
-    page.focus(".special-tool--runbook button.special-tool-footer-action:not(:disabled)")
+    page.click(".special-tool--runbook button.special-tool-footer-action:not(:disabled)")
         .await
         .unwrap();
-    page.press_key("Enter").await.unwrap();
     page.wait_for_text("已导出并打开").await.unwrap();
     let file = opened
         .lock()

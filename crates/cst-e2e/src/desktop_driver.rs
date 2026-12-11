@@ -247,7 +247,24 @@ impl DesktopHarness {
         .expect("press keystroke");
     }
 
-    pub fn send_prompt(&mut self, cx: &mut TestAppContext, prompt: &str) {
+    /// Waits until the active composer finishes any in-flight submit or model-change continuation
+    /// on the GPUI executor so the next Enter press is never silently dropped.
+    pub async fn wait_composer_ready(&self, cx: &mut TestAppContext, timeout: Duration) {
+        let shell = self.shell.clone();
+        self.wait_for(cx, timeout, move |win, cx| {
+            let wb = shell.read(cx).workbench().read(cx);
+            let composer = if win.try_find("workspace-session-view").is_some() {
+                wb.session_composer()
+            } else {
+                wb.home_composer()
+            };
+            !composer.read(cx).is_submitting()
+        })
+        .await;
+    }
+
+    pub async fn send_prompt(&mut self, cx: &mut TestAppContext, prompt: &str) {
+        self.wait_composer_ready(cx, Duration::from_secs(6)).await;
         self.set_draft(cx, prompt);
         self.press(cx, "enter");
     }
