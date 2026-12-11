@@ -175,8 +175,12 @@ impl DesktopHarness {
                                     s.runbook_executions
                                         .iter()
                                         .map(|r| format!(
-                                            "{}:{}:{:?}:{:?}",
-                                            r.step_index, r.status, r.exit_code, r.error_summary
+                                            "{}:{}:{:?}:{:?}:out={:?}",
+                                            r.step_index,
+                                            r.status,
+                                            r.exit_code,
+                                            r.error_summary,
+                                            r.output
                                         ))
                                         .collect::<Vec<_>>()
                                 )
