@@ -143,7 +143,18 @@ impl DesktopHarness {
                 .map(String::as_str)
                 .unwrap_or("launch");
             match self.write_failure_bundle(step, message, snapshot) {
-                Ok(path) => eprintln!("Failure bundle: {}", path.display()),
+                Ok(path) => {
+                    eprintln!("Failure bundle: {}", path.display());
+                    if std::env::var_os("CI").is_some()
+                        && let Ok(raw) = std::fs::read_to_string(&path)
+                        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+                    {
+                        eprintln!(
+                            "Failure summary: step={} trail={} logs={}",
+                            val["failed_step"], val["step_trail"], val["recent_logs"]
+                        );
+                    }
+                }
                 Err(error) => eprintln!("Failure bundle: {error}"),
             }
             resume_unwind(panic);
