@@ -8,6 +8,7 @@ use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::locks::{StorageError, atomic_write_json};
+pub(crate) use cst_kit::update::service::UpdateChannel;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -107,6 +108,8 @@ pub struct DesktopSettingsData {
     #[serde(default)]
     pub default_view: DesktopViewMode,
     #[serde(default)]
+    pub update_channel: UpdateChannel,
+    #[serde(default)]
     pub sidebar_collapsed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_hint: Option<String>,
@@ -130,6 +133,7 @@ pub struct DesktopSettingsPatch {
     pub theme: Option<ThemeMode>,
     pub keyboard_focus_style: Option<KeyboardFocusStyle>,
     pub default_view: Option<DesktopViewMode>,
+    pub update_channel: Option<UpdateChannel>,
     pub sidebar_collapsed: Option<bool>,
     pub display_hint: Option<String>,
     pub window_width: Option<u32>,
@@ -359,6 +363,11 @@ fn decode_desktop_map(map: &serde_json::Map<String, Value>) -> DesktopSettingsDa
         .and_then(Value::as_str)
         .and_then(DesktopViewMode::parse)
         .unwrap_or_default();
+    let update_channel = map
+        .get("updateChannel")
+        .and_then(Value::as_str)
+        .and_then(UpdateChannel::parse)
+        .unwrap_or_default();
     let sidebar_collapsed = map
         .get("sidebarCollapsed")
         .and_then(Value::as_bool)
@@ -398,6 +407,7 @@ fn decode_desktop_map(map: &serde_json::Map<String, Value>) -> DesktopSettingsDa
         theme,
         keyboard_focus_style,
         default_view,
+        update_channel,
         sidebar_collapsed,
         display_hint,
         window_width,
@@ -502,6 +512,10 @@ impl DesktopSettingsStore {
                     "defaultView".to_owned(),
                     Value::String(DesktopViewMode::Gui.as_str().to_owned()),
                 );
+                init.insert(
+                    "updateChannel".to_owned(),
+                    Value::String(UpdateChannel::Stable.as_str().to_owned()),
+                );
                 init.insert("sidebarCollapsed".to_owned(), Value::Bool(false));
                 init.insert("windowMaximized".to_owned(), Value::Bool(false));
                 init
@@ -538,6 +552,18 @@ impl DesktopSettingsStore {
             map.insert(
                 "defaultView".to_owned(),
                 Value::String(DesktopViewMode::Gui.as_str().to_owned()),
+            );
+        }
+
+        if let Some(update_channel) = patch.update_channel {
+            map.insert(
+                "updateChannel".to_owned(),
+                Value::String(update_channel.as_str().to_owned()),
+            );
+        } else if !map.contains_key("updateChannel") {
+            map.insert(
+                "updateChannel".to_owned(),
+                Value::String(UpdateChannel::Stable.as_str().to_owned()),
             );
         }
 

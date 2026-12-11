@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use cst_client::{
     ClientHandle, DefaultViewDto, DesktopSettingsPatchDto, KeyboardFocusStyleDto, ThemeModeDto,
-    UpdatePhaseDto,
+    UpdateChannelDto, UpdatePhaseDto,
 };
 use gpui::{FocusHandle, KeyDownEvent, MouseMoveEvent, Pixels, Point, ScrollHandle, point};
 use gpui_kit::assets::IconName;
@@ -25,7 +25,7 @@ use gpui_kit::{
 use crate::accessibility::A11yElementExt as _;
 use crate::settings::general_tab::{
     GeneralControlRow, GeneralTabKbdProps, general_focusable_rows, general_row_track_key,
-    is_update_row_actionable, render_general_tab,
+    is_update_channel_actionable, is_update_row_actionable, render_general_tab,
 };
 use crate::settings::preferences_tab::{PreferencesTabEvent, PreferencesTabView};
 use crate::settings::providers_tab::{ProvidersTabEvent, ProvidersTabView};
@@ -236,6 +236,9 @@ pub struct SettingsView {
     optimistic_default_view: Option<DefaultViewDto>,
     default_view_saving: bool,
     pending_default_view: Option<DefaultViewDto>,
+    optimistic_update_channel: Option<UpdateChannelDto>,
+    update_channel_saving: bool,
+    pending_update_channel: Option<UpdateChannelDto>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -387,6 +390,9 @@ impl SettingsView {
             optimistic_default_view: None,
             default_view_saving: false,
             pending_default_view: None,
+            optimistic_update_channel: None,
+            update_channel_saving: false,
+            pending_update_channel: None,
             _subscriptions: subs,
         }
     }
@@ -631,6 +637,41 @@ impl SettingsView {
                         cx.emit(SettingsViewEvent::ErrorMessage(err.to_string()));
                     } else if this.optimistic_default_view == Some(view) {
                         this.optimistic_default_view = None;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn save_update_channel(&mut self, channel: UpdateChannelDto, cx: &mut Context<Self>) {
+        self.optimistic_update_channel = Some(channel);
+        self.emit_desktop_setting_changed("updateChannel");
+        cx.notify();
+        if self.update_channel_saving {
+            self.pending_update_channel = Some(channel);
+            return;
+        }
+        self.update_channel_saving = true;
+        let client = self.client.clone();
+        cx.spawn(async move |weak, cx| {
+            let result = client
+                .patch_desktop_settings(DesktopSettingsPatchDto {
+                    update_channel: Some(channel),
+                    ..DesktopSettingsPatchDto::default()
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.update_channel_saving = false;
+                if let Some(next) = this.pending_update_channel.take() {
+                    this.save_update_channel(next, cx);
+                } else {
+                    if let Err(err) = result {
+                        this.optimistic_update_channel = None;
+                        cx.emit(SettingsViewEvent::ErrorMessage(err.to_string()));
+                    } else if this.optimistic_update_channel == Some(channel) {
+                        this.optimistic_update_channel = None;
                     }
                 }
                 cx.notify();
@@ -993,7 +1034,12 @@ impl SettingsView {
             .map(|u| u.status.phase)
             .unwrap_or(UpdatePhaseDto::Idle);
         let update_actionable = is_update_row_actionable(snap.update_state.as_deref());
-        let rows = general_focusable_rows(update_actionable, self.logs_fallback_path.is_some());
+        let update_channel_actionable = is_update_channel_actionable(snap.update_state.as_deref());
+        let rows = general_focusable_rows(
+            update_actionable,
+            update_channel_actionable,
+            self.logs_fallback_path.is_some(),
+        );
         let max_row = rows.len().saturating_sub(1);
         self.general_row_idx = self.general_row_idx.min(max_row);
         let current_row = rows[self.general_row_idx];
@@ -1086,6 +1132,19 @@ impl SettingsView {
                             self.save_default_view(next, cx);
                         }
                     }
+                    GeneralControlRow::UpdateChannel => {
+                        let effective_channel = self
+                            .optimistic_update_channel
+                            .unwrap_or(snap.desktop_settings.update_channel);
+                        let next = if forward {
+                            UpdateChannelDto::Beta
+                        } else {
+                            UpdateChannelDto::Stable
+                        };
+                        if next != effective_channel {
+                            self.save_update_channel(next, cx);
+                        }
+                    }
                     GeneralControlRow::RuntimeLogs
                     | GeneralControlRow::CopyLogsPath
                     | GeneralControlRow::SoftwareUpdate => {}
@@ -1133,6 +1192,16 @@ impl SettingsView {
                     GeneralControlRow::CopyLogsPath => {
                         self.copy_logs_fallback_path(cx);
                     }
+                    GeneralControlRow::UpdateChannel => {
+                        let effective_channel = self
+                            .optimistic_update_channel
+                            .unwrap_or(snap.desktop_settings.update_channel);
+                        let next = match effective_channel {
+                            UpdateChannelDto::Stable => UpdateChannelDto::Beta,
+                            UpdateChannelDto::Beta => UpdateChannelDto::Stable,
+                        };
+                        self.save_update_channel(next, cx);
+                    }
                     GeneralControlRow::SoftwareUpdate => {
                         if phase == UpdatePhaseDto::Preparing {
                             cx.emit(SettingsViewEvent::CancelUpdate);
@@ -1163,6 +1232,9 @@ impl SettingsView {
         }
         if let Some(v) = self.optimistic_default_view {
             effective.default_view = v;
+        }
+        if let Some(ch) = self.optimistic_update_channel {
+            effective.update_channel = ch;
         }
         let target_row = rows
             .get(self.general_row_idx)
@@ -1214,6 +1286,11 @@ impl Render for SettingsView {
         {
             self.optimistic_default_view = None;
         }
+        if !self.update_channel_saving
+            && self.optimistic_update_channel == Some(snap.desktop_settings.update_channel)
+        {
+            self.optimistic_update_channel = None;
+        }
         let mut effective_desktop_settings = snap.desktop_settings.clone();
         if let Some(theme) = self.optimistic_theme {
             effective_desktop_settings.theme = theme;
@@ -1223,6 +1300,9 @@ impl Render for SettingsView {
         }
         if let Some(view) = self.optimistic_default_view {
             effective_desktop_settings.default_view = view;
+        }
+        if let Some(channel) = self.optimistic_update_channel {
+            effective_desktop_settings.update_channel = channel;
         }
         let kbd_style = effective_desktop_settings.keyboard_focus_style;
 
@@ -1374,6 +1454,7 @@ impl Render for SettingsView {
         let e_theme = entity.clone();
         let e_kbd_style = entity.clone();
         let e_default_view = entity.clone();
+        let e_update_channel = entity.clone();
         let e_open_logs = entity.clone();
         let e_copy_logs = entity.clone();
         let e_check = entity.clone();
@@ -1383,6 +1464,7 @@ impl Render for SettingsView {
         let clamped_general_row = {
             let max_idx = general_focusable_rows(
                 is_update_row_actionable(snap.update_state.as_deref()),
+                is_update_channel_actionable(snap.update_state.as_deref()),
                 self.logs_fallback_path.is_some(),
             )
             .len()
@@ -1438,6 +1520,12 @@ impl Render for SettingsView {
                     e_default_view.update(cx, |this, cx| {
                         this.general_kbd_active = false;
                         this.save_default_view(view, cx);
+                    });
+                }),
+                Rc::new(move |channel: UpdateChannelDto, _, cx| {
+                    e_update_channel.update(cx, |this, cx| {
+                        this.general_kbd_active = false;
+                        this.save_update_channel(channel, cx);
                     });
                 }),
                 Rc::new(move |_, cx| {

@@ -23,8 +23,34 @@ pub const OFFICIAL_MANIFEST_URL: &str = "https://www.cstoa.top/api/agent/release
 pub const OFFICIAL_BETA_MANIFEST_URL: &str = "https://www.cstoa.top/api/agent/releases/beta";
 /// Built-in official 32-byte Ed25519 release verifying public key (44-char canonical Base64).
 pub const OFFICIAL_PUBLIC_KEY_B64: &str = "DWWitg4ipNgyWT/Yvpukel2sxQzP9plFgnv++do188E=";
-/// Expected 16-char lowercase hex SHA-256 prefix of [`OFFICIAL_PUBLIC_KEY_B64`].
+/// Built-in official 16-char lowercase hex SHA-256 prefix of [`OFFICIAL_PUBLIC_KEY_B64`].
 pub const OFFICIAL_PUBLIC_KEY_FINGERPRINT: &str = "146afb5bf759af97";
+
+/// Runtime release channel selected by the user (`stable` -> `/latest`, `beta` -> `/beta`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Beta,
+}
+
+impl UpdateChannel {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "stable" => Some(Self::Stable),
+            "beta" => Some(Self::Beta),
+            _ => None,
+        }
+    }
+}
 
 /// Delimited marker prefix embedded into compiled binaries for zero-execution static inspection.
 pub const UPDATE_ROOT_MARKER_PREFIX: &[u8] = b"CST_UPDATE_ROOT_V1\n";
@@ -553,6 +579,49 @@ pub fn compiled_manifest_url() -> Result<Url, String> {
     )
 }
 
+/// Derives the default runtime channel from a compiled manifest URL.
+pub fn default_channel_for_manifest_url(url: &Url) -> UpdateChannel {
+    if url.path().ends_with("/beta") {
+        UpdateChannel::Beta
+    } else {
+        UpdateChannel::Stable
+    }
+}
+
+/// Resolves the manifest URL for a runtime `UpdateChannel` under the same compiled-in trust root.
+///
+/// When `compiled_url` targets a `/latest` or `/beta` channel endpoint, switches only the final
+/// path segment between `/latest` (stable) and `/beta` (beta). Any custom non-channel URL stays
+/// pinned verbatim.
+pub fn resolve_manifest_url_for_channel(
+    compiled_url: &Url,
+    channel: UpdateChannel,
+) -> Result<Url, String> {
+    let raw = compiled_url.as_str();
+    let base = if let Some(prefix) = raw.strip_suffix("/latest") {
+        Some(prefix)
+    } else {
+        raw.strip_suffix("/beta")
+    };
+    let Some(base) = base else {
+        return Ok(compiled_url.clone());
+    };
+    let target = match channel {
+        UpdateChannel::Stable => format!("{base}/latest"),
+        UpdateChannel::Beta => format!("{base}/beta"),
+    };
+    let parsed = validate_release_url(&target)?;
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("升级源地址不允许包含查询参数或片段。".into());
+    }
+    Ok(parsed)
+}
+
+pub fn compiled_manifest_url_for_channel(channel: UpdateChannel) -> Result<Url, String> {
+    let base = compiled_manifest_url()?;
+    resolve_manifest_url_for_channel(&base, channel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -573,6 +642,53 @@ mod tests {
             resolve_compiled_manifest_url_from_opt(Some(OFFICIAL_BETA_MANIFEST_URL), None)
                 .expect("beta url override");
         assert_eq!(beta_url.as_str(), OFFICIAL_BETA_MANIFEST_URL);
+    }
+
+    #[test]
+    fn channel_url_resolution_switches_between_latest_and_beta_under_same_root() {
+        let stable_root = Url::parse(OFFICIAL_MANIFEST_URL).expect("stable url");
+        assert_eq!(
+            default_channel_for_manifest_url(&stable_root),
+            UpdateChannel::Stable
+        );
+        assert_eq!(
+            resolve_manifest_url_for_channel(&stable_root, UpdateChannel::Stable)
+                .unwrap()
+                .as_str(),
+            OFFICIAL_MANIFEST_URL
+        );
+        assert_eq!(
+            resolve_manifest_url_for_channel(&stable_root, UpdateChannel::Beta)
+                .unwrap()
+                .as_str(),
+            OFFICIAL_BETA_MANIFEST_URL
+        );
+
+        let beta_root = Url::parse(OFFICIAL_BETA_MANIFEST_URL).expect("beta url");
+        assert_eq!(
+            default_channel_for_manifest_url(&beta_root),
+            UpdateChannel::Beta
+        );
+        assert_eq!(
+            resolve_manifest_url_for_channel(&beta_root, UpdateChannel::Stable)
+                .unwrap()
+                .as_str(),
+            OFFICIAL_MANIFEST_URL
+        );
+        assert_eq!(
+            resolve_manifest_url_for_channel(&beta_root, UpdateChannel::Beta)
+                .unwrap()
+                .as_str(),
+            OFFICIAL_BETA_MANIFEST_URL
+        );
+
+        let custom = Url::parse("https://example.com/custom-manifest.json").expect("custom url");
+        assert_eq!(
+            resolve_manifest_url_for_channel(&custom, UpdateChannel::Beta)
+                .unwrap()
+                .as_str(),
+            custom.as_str()
+        );
     }
 
     #[test]

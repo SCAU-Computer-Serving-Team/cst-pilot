@@ -48412,103 +48412,28 @@
                                             },
                                             {
                                               "type": "frame",
-                                              "id": "d6HTL4",
-                                              "name": "行 · 软件更新下载进度",
+                                              "id": "x1veg2",
+                                              "name": "软件更新行列表",
                                               "width": "fill_container",
-                                              "height": 52,
-                                              "stroke": "$border-subtle",
-                                              "strokeWidth": {
-                                                "bottom": 1
-                                              },
-                                              "justifyContent": "space_between",
-                                              "alignItems": "center",
+                                              "layout": "vertical",
                                               "children": [
                                                 {
                                                   "type": "frame",
-                                                  "id": "uVRGL",
-                                                  "name": "下载状态与进度文案",
-                                                  "gap": "$space-component",
-                                                  "alignItems": "end",
-                                                  "children": [
-                                                    {
-                                                      "type": "frame",
-                                                      "id": "comgw",
-                                                      "name": "下载标题对齐槽",
-                                                      "alignItems": "center",
-                                                      "children": [
-                                                        {
-                                                          "type": "text",
-                                                          "id": "VY8k6",
-                                                          "name": "下载标题",
-                                                          "fill": "$text-primary",
-                                                          "content": "正在下载 v0.2.0",
-                                                          "lineHeight": 1.5,
-                                                          "fontFamily": "Source Han Sans CN",
-                                                          "fontSize": "$font-body",
-                                                          "fontWeight": "normal"
-                                                        }
-                                                      ]
-                                                    },
-                                                    {
-                                                      "type": "frame",
-                                                      "id": "eEUDR",
-                                                      "name": "进度数值基线槽",
-                                                      "padding": [
-                                                        0,
-                                                        0,
-                                                        1,
-                                                        0
-                                                      ],
-                                                      "alignItems": "center",
-                                                      "children": [
-                                                        {
-                                                          "type": "text",
-                                                          "id": "oEgPX",
-                                                          "name": "进度数值",
-                                                          "fill": "$text-muted",
-                                                          "content": "62% · 14.8 / 24.0 MB",
-                                                          "lineHeight": 1.4286,
-                                                          "fontFamily": "Source Han Sans CN",
-                                                          "fontSize": "$font-ui",
-                                                          "fontWeight": "normal"
-                                                        }
-                                                      ]
-                                                    }
-                                                  ]
-                                                },
-                                                {
-                                                  "type": "frame",
-                                                  "id": "E8Esvh",
-                                                  "name": "进度细轨与取消操作",
-                                                  "gap": "$space-section",
+                                                  "id": "L7Phkh",
+                                                  "name": "行 · 更新通道",
+                                                  "width": "fill_container",
+                                                  "height": 52,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": {
+                                                    "bottom": 1
+                                                  },
+                                                  "justifyContent": "space_between",
                                                   "alignItems": "center",
                                                   "children": [
                                                     {
                                                       "type": "frame",
-                                                      "id": "llyc4",
-                                                      "name": "紧凑下载进度细轨",
-                                                      "clip": true,
-                                                      "width": 120,
-                                                      "height": 4,
-                                                      "fill": "$bg-track-recess",
-                                                      "cornerRadius": "$radius-full",
-                                                      "alignItems": "center",
-                                                      "children": [
-                                                        {
-                                                          "type": "frame",
-                                                          "id": "mkCu4",
-                                                          "name": "已下载进度段",
-                                                          "width": 74,
-                                                          "height": 4,
-                                                          "fill": "$accent-solid",
-                                                          "cornerRadius": "$radius-full"
-                                                        }
-                                                      ]
-                                                    },
-                                                    {
-                                                      "type": "frame",
-                                                      "id": "IG41n",
-                                                      "name": "取消动作对齐槽",
+                                                      "id": "jAYMy",
+                                                      "name": "设置项标题对齐槽",
                                                       "padding": [
                                                         0,
                                                         0,
@@ -48519,14 +48444,231 @@
                                                       "children": [
                                                         {
                                                           "type": "text",
-                                                          "id": "zxw9v",
-                                                          "name": "取消动作",
-                                                          "fill": "$text-secondary",
-                                                          "content": "取消",
-                                                          "lineHeight": 1.4286,
+                                                          "id": "a8rfO",
+                                                          "name": "设置项标题",
+                                                          "fill": "$text-primary",
+                                                          "content": "更新通道",
+                                                          "lineHeight": 1.5,
                                                           "fontFamily": "Source Han Sans CN",
-                                                          "fontSize": "$font-ui",
+                                                          "fontSize": "$font-body",
                                                           "fontWeight": "normal"
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "FGjgT",
+                                                      "name": "更新通道轻块选项组",
+                                                      "gap": "$space-tight",
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "frame",
+                                                          "id": "TcUw1",
+                                                          "name": "选项 · 正式版",
+                                                          "height": 28,
+                                                          "fill": "$bg-surface",
+                                                          "cornerRadius": "$radius-control",
+                                                          "stroke": "$border-subtle",
+                                                          "strokeWidth": 1,
+                                                          "strokeAlignment": "inner",
+                                                          "gap": "$space-detail",
+                                                          "padding": [
+                                                            0,
+                                                            10
+                                                          ],
+                                                          "alignItems": "center",
+                                                          "children": [
+                                                            {
+                                                              "type": "frame",
+                                                              "id": "gqA7u",
+                                                              "name": "选项文案对齐槽",
+                                                              "padding": [
+                                                                0,
+                                                                0,
+                                                                "$space-micro",
+                                                                0
+                                                              ],
+                                                              "alignItems": "center",
+                                                              "children": [
+                                                                {
+                                                                  "type": "text",
+                                                                  "id": "mgMKb",
+                                                                  "name": "选项文案",
+                                                                  "fill": "$text-primary",
+                                                                  "content": "正式版",
+                                                                  "lineHeight": 1.4286,
+                                                                  "fontFamily": "Source Han Sans CN",
+                                                                  "fontSize": "$font-ui",
+                                                                  "fontWeight": "500"
+                                                                }
+                                                              ]
+                                                            }
+                                                          ]
+                                                        },
+                                                        {
+                                                          "type": "frame",
+                                                          "id": "odtMk",
+                                                          "name": "选项 · 测试版",
+                                                          "height": 28,
+                                                          "cornerRadius": "$radius-control",
+                                                          "gap": "$space-detail",
+                                                          "padding": [
+                                                            0,
+                                                            10
+                                                          ],
+                                                          "alignItems": "center",
+                                                          "children": [
+                                                            {
+                                                              "type": "frame",
+                                                              "id": "WZLjC",
+                                                              "name": "选项文案对齐槽",
+                                                              "padding": [
+                                                                0,
+                                                                0,
+                                                                "$space-micro",
+                                                                0
+                                                              ],
+                                                              "alignItems": "center",
+                                                              "children": [
+                                                                {
+                                                                  "type": "text",
+                                                                  "id": "tZcOK",
+                                                                  "name": "选项文案",
+                                                                  "fill": "$text-secondary",
+                                                                  "content": "测试版",
+                                                                  "lineHeight": 1.4286,
+                                                                  "fontFamily": "Source Han Sans CN",
+                                                                  "fontSize": "$font-ui",
+                                                                  "fontWeight": "normal"
+                                                                }
+                                                              ]
+                                                            }
+                                                          ]
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "d6HTL4",
+                                                  "name": "行 · 软件更新下载进度",
+                                                  "width": "fill_container",
+                                                  "height": 52,
+                                                  "stroke": "$border-subtle",
+                                                  "strokeWidth": {
+                                                    "bottom": 1
+                                                  },
+                                                  "justifyContent": "space_between",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "uVRGL",
+                                                      "name": "下载状态与进度文案",
+                                                      "gap": "$space-component",
+                                                      "alignItems": "end",
+                                                      "children": [
+                                                        {
+                                                          "type": "frame",
+                                                          "id": "comgw",
+                                                          "name": "下载标题对齐槽",
+                                                          "alignItems": "center",
+                                                          "children": [
+                                                            {
+                                                              "type": "text",
+                                                              "id": "VY8k6",
+                                                              "name": "下载标题",
+                                                              "fill": "$text-primary",
+                                                              "content": "正在下载 v0.2.0",
+                                                              "lineHeight": 1.5,
+                                                              "fontFamily": "Source Han Sans CN",
+                                                              "fontSize": "$font-body",
+                                                              "fontWeight": "normal"
+                                                            }
+                                                          ]
+                                                        },
+                                                        {
+                                                          "type": "frame",
+                                                          "id": "eEUDR",
+                                                          "name": "进度数值基线槽",
+                                                          "padding": [
+                                                            0,
+                                                            0,
+                                                            1,
+                                                            0
+                                                          ],
+                                                          "alignItems": "center",
+                                                          "children": [
+                                                            {
+                                                              "type": "text",
+                                                              "id": "oEgPX",
+                                                              "name": "进度数值",
+                                                              "fill": "$text-muted",
+                                                              "content": "62% · 14.8 / 24.0 MB",
+                                                              "lineHeight": 1.4286,
+                                                              "fontFamily": "Source Han Sans CN",
+                                                              "fontSize": "$font-ui",
+                                                              "fontWeight": "normal"
+                                                            }
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "E8Esvh",
+                                                      "name": "进度细轨与取消操作",
+                                                      "gap": "$space-section",
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "frame",
+                                                          "id": "llyc4",
+                                                          "name": "紧凑下载进度细轨",
+                                                          "clip": true,
+                                                          "width": 120,
+                                                          "height": 4,
+                                                          "fill": "$bg-track-recess",
+                                                          "cornerRadius": "$radius-full",
+                                                          "alignItems": "center",
+                                                          "children": [
+                                                            {
+                                                              "type": "frame",
+                                                              "id": "mkCu4",
+                                                              "name": "已下载进度段",
+                                                              "width": 74,
+                                                              "height": 4,
+                                                              "fill": "$accent-solid",
+                                                              "cornerRadius": "$radius-full"
+                                                            }
+                                                          ]
+                                                        },
+                                                        {
+                                                          "type": "frame",
+                                                          "id": "IG41n",
+                                                          "name": "取消动作对齐槽",
+                                                          "padding": [
+                                                            0,
+                                                            0,
+                                                            "$space-micro",
+                                                            0
+                                                          ],
+                                                          "alignItems": "center",
+                                                          "children": [
+                                                            {
+                                                              "type": "text",
+                                                              "id": "zxw9v",
+                                                              "name": "取消动作",
+                                                              "fill": "$text-secondary",
+                                                              "content": "取消",
+                                                              "lineHeight": 1.4286,
+                                                              "fontFamily": "Source Han Sans CN",
+                                                              "fontSize": "$font-ui",
+                                                              "fontWeight": "normal"
+                                                            }
+                                                          ]
                                                         }
                                                       ]
                                                     }
@@ -64038,7 +64180,10 @@
                       "x": 0,
                       "y": 0,
                       "width": 864,
-                      "height": 800
+                      "height": 800,
+                      "theme": {
+                        "mode": "light"
+                      }
                     },
                     {
                       "type": "frame",
@@ -64586,7 +64731,10 @@
                       "x": 0,
                       "y": 0,
                       "width": 864,
-                      "height": 800
+                      "height": 800,
+                      "theme": {
+                        "mode": "light"
+                      }
                     },
                     {
                       "type": "frame",
@@ -64939,7 +65087,10 @@
                       "x": 0,
                       "y": 0,
                       "width": 864,
-                      "height": 800
+                      "height": 800,
+                      "theme": {
+                        "mode": "light"
+                      }
                     },
                     {
                       "type": "frame",
@@ -65303,7 +65454,10 @@
                       "x": 0,
                       "y": 0,
                       "width": 864,
-                      "height": 800
+                      "height": 800,
+                      "theme": {
+                        "mode": "light"
+                      }
                     },
                     {
                       "type": "frame",
@@ -65767,7 +65921,10 @@
                       "x": 0,
                       "y": 0,
                       "width": 864,
-                      "height": 800
+                      "height": 800,
+                      "theme": {
+                        "mode": "light"
+                      }
                     },
                     {
                       "type": "frame",
@@ -66195,7 +66352,10 @@
                       "x": 0,
                       "y": 0,
                       "width": 864,
-                      "height": 800
+                      "height": 800,
+                      "theme": {
+                        "mode": "light"
+                      }
                     },
                     {
                       "type": "frame",
@@ -70114,7 +70274,10 @@
                       "x": 0,
                       "y": 0,
                       "width": 864,
-                      "height": 800
+                      "height": 800,
+                      "theme": {
+                        "mode": "dark"
+                      }
                     },
                     {
                       "type": "frame",
@@ -104344,13 +104507,19 @@
                       "id": "QnZtq",
                       "type": "ref",
                       "ref": "jzHSt",
-                      "name": "背景着色器 · 天空 · 镜像"
+                      "name": "背景着色器 · 天空 · 镜像",
+                      "theme": {
+                        "mode": "light"
+                      }
                     },
                     {
                       "id": "g1yRV",
                       "type": "ref",
                       "ref": "k6JMV",
-                      "name": "背景着色器 · 夜空 · 镜像"
+                      "name": "背景着色器 · 夜空 · 镜像",
+                      "theme": {
+                        "mode": "dark"
+                      }
                     }
                   ]
                 }
@@ -109223,7 +109392,7 @@
           "name": "CST Pilot · Storybook",
           "width": 1440,
           "height": 960,
-          "url": "storybook.html#/story/motion-interruptible",
+          "url": "storybook.html#/story/codemode-card",
           "cornerRadius": "$radius-row",
           "stroke": "$border-strong",
           "strokeWidth": 1

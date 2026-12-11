@@ -1374,6 +1374,24 @@ pub fn expected_channel_manifest_url(base_url: &str, channel: &str) -> Result<St
     }
 }
 
+/// Allowed compiled-in manifest URLs for a target publish channel:
+/// - `stable` only accepts `/latest` builds (rejects beta-only `/beta` builds);
+/// - `beta` accepts both `/beta` builds and formal `/latest` builds (since formal binaries support
+///   runtime channel switching and formal releases sync both `/latest` and `/beta` pointers).
+pub fn allowed_channel_manifest_urls(base_url: &str, channel: &str) -> Result<Vec<String>, String> {
+    let primary = expected_channel_manifest_url(base_url, channel)?;
+    match channel {
+        "stable" => Ok(vec![primary]),
+        "beta" => {
+            let stable_url = expected_channel_manifest_url(base_url, "stable")?;
+            Ok(vec![primary, stable_url])
+        }
+        other => Err(format!(
+            "不支持的发布通道：{other}（仅允许 stable 或 beta）。"
+        )),
+    }
+}
+
 pub fn run_keygen(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let mut out_path: Option<PathBuf> = None;
     while let Some(arg) = args.next() {
@@ -2739,13 +2757,27 @@ async fn publish_verified_bundle(
     }
     let public_base = public_base_url.trim().trim_end_matches('/');
     let expected_channel_url = expected_channel_manifest_url(public_base, channel)?;
-    verify_in_memory_zip_release_invariants(
-        zip_bytes,
-        &verified.info().version,
-        &expected_channel_url,
-        public_key_b64,
-        &release_key.fingerprint(),
-    )?;
+    let allowed_urls = allowed_channel_manifest_urls(public_base, channel)?;
+    let mut last_err = None;
+    let mut matched = false;
+    for candidate_url in &allowed_urls {
+        match verify_in_memory_zip_release_invariants(
+            zip_bytes,
+            &verified.info().version,
+            candidate_url,
+            public_key_b64,
+            &release_key.fingerprint(),
+        ) {
+            Ok(_) => {
+                matched = true;
+                break;
+            }
+            Err(err) => last_err = Some(err),
+        }
+    }
+    if !matched {
+        return Err(last_err.unwrap_or_else(|| "待上传 ZIP 内嵌通道地址校验失败。".to_owned()));
+    }
 
     let boundary = format!("cstpilot-{}", Uuid::new_v4().simple());
     let archive_filename = format!("cst-pilot-{}-windows-x64.zip", verified.info().version);
@@ -3861,6 +3893,7 @@ pub async fn execute_release(
         return Err("--public-base-url 不允许包含查询参数或片段。".into());
     }
     let expected_channel_url = expected_channel_manifest_url(base_url, &args.channel)?;
+    let allowed_channel_urls = allowed_channel_manifest_urls(base_url, &args.channel)?;
     let (_, _, signing_pub_b64, _, _) = load_signing_key(&args.private_key_file)?;
 
     let work_dir = TempWorkDir::create("cst-release-run")?;
@@ -3893,7 +3926,7 @@ pub async fn execute_release(
             expected_zip_sha256,
             &args.min_upgradable,
             base_url,
-            &expected_channel_url,
+            &allowed_channel_urls,
             &args.notes_file,
             &args.notes_inline,
             args.out_manifest.as_deref(),
@@ -3932,7 +3965,8 @@ pub async fn execute_release(
             .clone()
             .ok_or("缺少 --expected-commit。")?;
         let att = read_and_verify_build_attestation(&attestation_path, &exp_att_sha)?;
-        if att.manifest_url != expected_channel_url {
+        let allowed_urls = allowed_channel_manifest_urls(base_url, &args.channel)?;
+        if !allowed_urls.contains(&att.manifest_url) {
             return Err(format!(
                 "构建证明通道地址与目标发布通道 {}（期望 {expected_channel_url}）不一致，拒绝跨通道误发。",
                 args.channel
@@ -4159,7 +4193,7 @@ fn sign_digest_pinned_package(
     expected_archive_sha256: &str,
     min_upgradable: &str,
     base_url: &str,
-    expected_channel_url: &str,
+    allowed_channel_urls: &[String],
     notes_file: &Option<PathBuf>,
     notes_inline: &Option<String>,
     out_path: Option<&Path>,
@@ -4213,13 +4247,26 @@ fn sign_digest_pinned_package(
     }
 
     // Verify all PE64/.rdata/BUILD-INFO/defaults/licenses/SHA256SUMS invariants directly from `zip_bytes` in RAM!
-    let in_mem = verify_in_memory_zip_release_invariants(
-        zip_bytes,
-        &version,
-        expected_channel_url,
-        &signing_pub_b64,
-        &signing_pub_fp,
-    )?;
+    let mut in_mem_opt = None;
+    let mut last_err = None;
+    for candidate_url in allowed_channel_urls {
+        match verify_in_memory_zip_release_invariants(
+            zip_bytes,
+            &version,
+            candidate_url,
+            &signing_pub_b64,
+            &signing_pub_fp,
+        ) {
+            Ok(verified) => {
+                in_mem_opt = Some(verified);
+                break;
+            }
+            Err(err) => last_err = Some(err),
+        }
+    }
+    let in_mem = in_mem_opt.ok_or_else(|| {
+        last_err.unwrap_or_else(|| "待签归档内嵌通道地址与目标发布通道不匹配。".to_owned())
+    })?;
 
     // Also run clean-tree scan & canonical defaults check on `extracted_kit`.
     cst_updater::verify::verify_clean_dist_tree(&extracted_kit, &version)?;
@@ -4973,8 +5020,9 @@ mod tests {
             build_synthetic_dist(&dir, "v0.9.9", &pub_b64, &fp, TEST_COMMIT_SHA, None);
         let zip_sha256 = format!("{:x}", Sha256::digest(fs::read(&zip_path).unwrap()));
 
-        // 1. Cross-channel guard: pushing a `stable`-marked package to `beta` must fail in both modes!
-        let cross_err = execute_release(
+        // 1. Formal `stable`-marked package can sync to `beta` (runtime channel switcher), while
+        //    pushing a `beta`-marked package to `stable` must still fail in both modes!
+        execute_release(
             &ReleaseCommandArgs {
                 package_path: dir.clone(),
                 min_upgradable: "v0.9.0".into(),
@@ -5000,19 +5048,60 @@ mod tests {
             None,
         )
         .await
-        .expect_err("pushing stable-attested package to beta must fail");
+        .expect("formal stable-attested package may also sync to beta channel");
+
+        let beta_dir = dir.join("beta-only");
+        fs::create_dir_all(&beta_dir).unwrap();
+        let (_, beta_zip_path, _, beta_att_sha256, _) = build_synthetic_dist_with_channel(
+            &beta_dir,
+            "v0.9.9-beta.1",
+            &pub_b64,
+            &fp,
+            OFFICIAL_BETA_MANIFEST_URL,
+            TEST_COMMIT_SHA,
+            None,
+        );
+        let beta_zip_sha256 = format!("{:x}", Sha256::digest(fs::read(&beta_zip_path).unwrap()));
+
+        let cross_err = execute_release(
+            &ReleaseCommandArgs {
+                package_path: beta_dir.clone(),
+                min_upgradable: "v0.9.0".into(),
+                channel: "stable".into(),
+                version: None,
+                attestation_path: None,
+                expected_attestation_sha256: Some(beta_att_sha256),
+                expected_commit: Some(TEST_COMMIT_SHA.into()),
+                expected_archive_sha256: None,
+                notes_file: None,
+                notes_inline: None,
+                private_key_file: key_file.clone(),
+                out_manifest: None,
+                ssh_host: None,
+                ssh_remote_port: DEFAULT_SSH_REMOTE_PORT,
+                admin_url: None,
+                public_base_url: DEFAULT_PUBLIC_BASE_URL.into(),
+                public_manifest_url: None,
+                public_archive_url: None,
+                activate: true,
+                dry_run: true,
+            },
+            None,
+        )
+        .await
+        .expect_err("pushing beta-attested package to stable must fail");
         assert!(cross_err.contains("通道"));
 
         let cross_pinned_err = execute_release(
             &ReleaseCommandArgs {
-                package_path: zip_path.clone(),
+                package_path: beta_zip_path,
                 min_upgradable: "v0.9.0".into(),
-                channel: "beta".into(),
+                channel: "stable".into(),
                 version: None,
                 attestation_path: None,
                 expected_attestation_sha256: None,
                 expected_commit: None,
-                expected_archive_sha256: Some(zip_sha256.clone()),
+                expected_archive_sha256: Some(beta_zip_sha256),
                 notes_file: None,
                 notes_inline: None,
                 private_key_file: key_file.clone(),
@@ -5030,7 +5119,7 @@ mod tests {
         )
         .await
         .expect_err(
-            "pushing stable binary to beta in digest-pinned mode must fail static root check",
+            "pushing beta binary to stable in digest-pinned mode must fail static root check",
         );
         assert!(cross_pinned_err.contains("静态标记"));
 
@@ -5345,17 +5434,46 @@ mod tests {
                 notes_file: None,
                 notes_inline: Some("second write".into()),
                 out_path: nested_out_manifest,
-                private_key_file: key_file,
+                private_key_file: key_file.clone(),
             })
             .is_err()
         );
 
+        let beta_dir = dir.join("beta-only-pub");
+        fs::create_dir_all(&beta_dir).unwrap();
+        let (_, beta_zip_path, beta_att_path, beta_att_sha256, _) =
+            build_synthetic_dist_with_channel(
+                &beta_dir,
+                "v0.9.10-beta.1",
+                &pub_b64,
+                &fp,
+                OFFICIAL_BETA_MANIFEST_URL,
+                TEST_COMMIT_SHA,
+                None,
+            );
+        let beta_manifest = beta_dir.join("manifest.signed.json");
+        sign_release(&SignReleaseArgs {
+            dist_dir: None,
+            zip_path: beta_zip_path.clone(),
+            attestation_path: beta_att_path,
+            expected_attestation_sha256: beta_att_sha256,
+            expected_commit: TEST_COMMIT_SHA.into(),
+            version: None,
+            min_upgradable: "v0.9.0".into(),
+            base_url: DEFAULT_PUBLIC_BASE_URL.into(),
+            notes_file: None,
+            notes_inline: Some("beta notes".into()),
+            out_path: beta_manifest.clone(),
+            private_key_file: key_file,
+        })
+        .unwrap();
+
         let tok = Zeroizing::new("t".repeat(48));
         let wrong_ch_err = publish_release(
             &PublishReleaseArgs {
-                manifest_path: out_manifest.clone(),
-                zip_path: zip_path.clone(),
-                channel: "beta".into(),
+                manifest_path: beta_manifest,
+                zip_path: beta_zip_path,
+                channel: "stable".into(),
                 activate: false,
                 admin_url: "http://127.0.0.1:9/v1/admin/releases".into(),
                 public_base_url: DEFAULT_PUBLIC_BASE_URL.into(),
@@ -5366,7 +5484,7 @@ mod tests {
             &tok,
         )
         .await
-        .expect_err("publishing stable-marked archive to beta via publish-release must fail");
+        .expect_err("publishing beta-marked archive to stable via publish-release must fail");
         assert!(wrong_ch_err.contains("静态标记"));
 
         let bad_zip = dir.join("tampered.zip");

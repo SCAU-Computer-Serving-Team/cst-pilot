@@ -4187,6 +4187,7 @@ mod tests {
             current_version: "v0.9.5".into(),
             status: UpdateStatusDto {
                 phase,
+                channel: crate::state::UpdateChannelDto::Stable,
                 version: Some("v0.9.6".into()),
                 archive_bytes: None,
                 downloaded_bytes: None,
@@ -4247,6 +4248,7 @@ mod tests {
             &rev_tx,
             UpdateStatusDto {
                 phase: UpdatePhaseDto::Available,
+                channel: crate::state::UpdateChannelDto::Stable,
                 version: Some("v0.7.0-alpha.3".into()),
                 archive_bytes: Some(43_000_000),
                 downloaded_bytes: None,

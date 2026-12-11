@@ -2,8 +2,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use cst_client::{
-    DefaultViewDto, DesktopSettingsDto, KeyboardFocusStyleDto, ThemeModeDto, UpdatePhaseDto,
-    UpdateStateDto,
+    DefaultViewDto, DesktopSettingsDto, KeyboardFocusStyleDto, ThemeModeDto, UpdateChannelDto,
+    UpdatePhaseDto, UpdateStateDto,
 };
 use gpui::{FocusHandle, KeyDownEvent, MouseMoveEvent};
 use gpui_kit::assets::IconName;
@@ -28,6 +28,7 @@ use crate::theme::{
 pub type SelectThemeFn = Rc<dyn Fn(ThemeModeDto, &mut Window, &mut App)>;
 pub type SelectKbdFocusStyleFn = Rc<dyn Fn(KeyboardFocusStyleDto, &mut Window, &mut App)>;
 pub type SelectDefaultViewFn = Rc<dyn Fn(DefaultViewDto, &mut Window, &mut App)>;
+pub type SelectUpdateChannelFn = Rc<dyn Fn(UpdateChannelDto, &mut Window, &mut App)>;
 pub type UpdateCardActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type GeneralKeyDownFn = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 pub type GeneralMouseMoveFn = Rc<dyn Fn(&MouseMoveEvent, &mut Window, &mut App)>;
@@ -39,12 +40,14 @@ pub enum GeneralControlRow {
     DefaultView,
     RuntimeLogs,
     CopyLogsPath,
+    UpdateChannel,
     SoftwareUpdate,
 }
 
 /// Table-driven focusable control order for the `常规` settings tab (`q8TgB`).
 pub fn general_focusable_rows(
     update_actionable: bool,
+    update_channel_actionable: bool,
     has_logs_fallback: bool,
 ) -> Vec<GeneralControlRow> {
     let mut rows = vec![
@@ -56,10 +59,23 @@ pub fn general_focusable_rows(
     if has_logs_fallback {
         rows.push(GeneralControlRow::CopyLogsPath);
     }
+    if update_channel_actionable {
+        rows.push(GeneralControlRow::UpdateChannel);
+    }
     if update_actionable {
         rows.push(GeneralControlRow::SoftwareUpdate);
     }
     rows
+}
+
+pub fn is_update_channel_actionable(update_state: Option<&UpdateStateDto>) -> bool {
+    let phase = update_state
+        .map(|u| u.status.phase)
+        .unwrap_or(UpdatePhaseDto::Idle);
+    !matches!(
+        phase,
+        UpdatePhaseDto::Launching | UpdatePhaseDto::ExitRequired
+    )
 }
 
 pub fn is_update_row_actionable(update_state: Option<&UpdateStateDto>) -> bool {
@@ -107,6 +123,13 @@ pub fn general_row_track_key(
         }
         GeneralControlRow::RuntimeLogs => ("gen-open-logs", KbdRailPlacement::LeftOutside),
         GeneralControlRow::CopyLogsPath => ("gen-copy-logs", KbdRailPlacement::LeftOutside),
+        GeneralControlRow::UpdateChannel => {
+            let key = match desktop_settings.update_channel {
+                UpdateChannelDto::Stable => "gen-update-channel-stable",
+                UpdateChannelDto::Beta => "gen-update-channel-beta",
+            };
+            (key, KbdRailPlacement::BottomCenter)
+        }
         GeneralControlRow::SoftwareUpdate => ("gen-update", KbdRailPlacement::LeftOutside),
     }
 }
@@ -138,6 +161,7 @@ pub fn render_general_tab(
     on_select_theme: SelectThemeFn,
     on_select_kbd_focus_style: SelectKbdFocusStyleFn,
     on_select_default_view: SelectDefaultViewFn,
+    on_select_update_channel: SelectUpdateChannelFn,
     on_open_logs_folder: UpdateCardActionFn,
     on_copy_logs_path: UpdateCardActionFn,
     on_check_or_open_update: UpdateCardActionFn,
@@ -406,13 +430,19 @@ pub fn render_general_tab(
     let k_rail = Rc::clone(&on_select_kbd_focus_style);
     let v_gui = Rc::clone(&on_select_default_view);
     let v_tui = Rc::clone(&on_select_default_view);
+    let ch_stable = Rc::clone(&on_select_update_channel);
+    let ch_beta = Rc::clone(&on_select_update_channel);
     let brackets_active = desktop_settings.keyboard_focus_style == KeyboardFocusStyleDto::Brackets;
     let rail_active = desktop_settings.keyboard_focus_style == KeyboardFocusStyleDto::Rail;
     let gui_default_active = desktop_settings.default_view == DefaultViewDto::Gui;
     let tui_default_active = desktop_settings.default_view == DefaultViewDto::Tui;
+    let channel_stable_active = desktop_settings.update_channel == UpdateChannelDto::Stable;
+    let channel_beta_active = desktop_settings.update_channel == UpdateChannelDto::Beta;
+    let channel_actionable = is_update_channel_actionable(update_state);
 
     let focusable_rows = general_focusable_rows(
         is_update_row_actionable(update_state),
+        channel_actionable,
         logs_fallback_path.is_some(),
     );
     let active_kbd_spec = if kbd.kbd_active {
@@ -519,6 +549,73 @@ pub fn render_general_tab(
                     .child(cjk_inline_label("复制路径")),
             )
     });
+
+    let update_channel_row = div()
+        .id("settings-update-channel-row-l7phkh")
+        .test_support()
+        .a11y_region("settings-update-channel-row", "更新通道")
+        .w_full()
+        .h(px(52.0))
+        .border_b_1()
+        .border_color(palette.border_subtle)
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(
+            apply_scale(div(), scale::BODY)
+                .text_color(palette.text_primary)
+                .child(cjk_inline_label("更新通道")),
+        )
+        .child(render_gliding_chip_group(
+            "settings-update-channel-group",
+            if channel_beta_active { 1 } else { 0 },
+            false,
+            palette,
+            window,
+            cx,
+            |measured, window, cx| {
+                vec![
+                    light_chip_text(
+                        "settings-update-channel-stable",
+                        "gen-update-channel-stable",
+                        "正式版",
+                        channel_stable_active,
+                        !measured && channel_stable_active,
+                        !channel_actionable,
+                        kbd.kbd_active,
+                        palette,
+                        kbd.tracker.clone(),
+                        window,
+                        cx,
+                        move |w, cx| {
+                            if channel_actionable {
+                                (ch_stable)(UpdateChannelDto::Stable, w, cx);
+                            }
+                        },
+                    )
+                    .into_any_element(),
+                    light_chip_text(
+                        "settings-update-channel-beta",
+                        "gen-update-channel-beta",
+                        "测试版",
+                        channel_beta_active,
+                        !measured && channel_beta_active,
+                        !channel_actionable,
+                        kbd.kbd_active,
+                        palette,
+                        kbd.tracker.clone(),
+                        window,
+                        cx,
+                        move |w, cx| {
+                            if channel_actionable {
+                                (ch_beta)(UpdateChannelDto::Beta, w, cx);
+                            }
+                        },
+                    )
+                    .into_any_element(),
+                ]
+            },
+        ));
 
     let on_key = kbd.on_key_down;
     let on_move = kbd.on_mouse_move;
@@ -778,7 +875,14 @@ pub fn render_general_tab(
                                 .child(SharedString::from(ver_badge)),
                         ),
                 )
-                .child(update_row),
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .child(update_channel_row)
+                        .child(update_row),
+                ),
         )
         .child(render_gliding_dynamic_indicator(
             "settings-general",
@@ -1023,5 +1127,69 @@ fn light_chip_custom(
         .on_click(move |_, w, cx| on_click(w, cx))
         .on_prepaint(move |bounds, _, _| tracker.set(track_key, bounds))
         .child(icon_el)
+        .child(cjk_inline_label(label))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn light_chip_text(
+    id: &'static str,
+    track_key: &'static str,
+    label: &'static str,
+    active: bool,
+    paint_static_bg: bool,
+    disabled: bool,
+    kbd_active: bool,
+    palette: &DesktopPalette,
+    tracker: KbdDynamicBoundsTracker,
+    window: &mut Window,
+    cx: &mut App,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let active_t = motion::animated_state_progress(format!("{id}-fg"), active, window, cx);
+    let fg = if disabled {
+        palette.text_muted
+    } else {
+        motion::lerp_hsla(palette.text_secondary, palette.text_primary, active_t)
+    };
+    let mut base = apply_scale(div(), scale::UI_MEDIUM)
+        .relative()
+        .border_1()
+        .border_color(gpui_kit::transparent_black())
+        .bg(gpui_kit::transparent_black())
+        .text_color(fg);
+    if paint_static_bg {
+        base = base
+            .bg(palette.bg_surface)
+            .border_color(palette.border_subtle);
+    }
+
+    base.id(id)
+        .test_support()
+        .a11y_tab(id, label, active)
+        .h(height::COMPACT)
+        .px(px(10.0))
+        .rounded(radius::CONTROL)
+        .flex()
+        .items_center()
+        .hover(move |s| {
+            if disabled || active || kbd_active {
+                s
+            } else {
+                s.bg(palette.bg_item_hover).text_color(palette.text_primary)
+            }
+        })
+        .active(move |s| {
+            if disabled || active {
+                s
+            } else {
+                s.bg(palette.bg_active_press)
+            }
+        })
+        .on_click(move |_, w, cx| {
+            if !disabled {
+                on_click(w, cx);
+            }
+        })
+        .on_prepaint(move |bounds, _, _| tracker.set(track_key, bounds))
         .child(cjk_inline_label(label))
 }

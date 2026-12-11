@@ -43,6 +43,11 @@ description: Sign, verify, upload, and activate a CST-Pilot Windows x64 portable
        Remove-Item Env:CST_RELEASE_ADMIN_TOKEN -ErrorAction SilentlyContinue
    }
    ```
+   发布正式版（`stable`）后，同步将 `beta` 通道最新指针指向同一正式版本，确保桌面端「正式版 / 测试版」两个 `latest` 清单地址均指向当前正式版（预发布版本仅更新 `beta`）：
+   ```powershell
+   ssh cstoa "<telemetry-receiver> release activate --channel beta --version vX.Y.Z"
+   ```
+   随后分别请求 `https://www.cstoa.top/api/agent/releases/latest` 与 `https://www.cstoa.top/api/agent/releases/beta` 核对版本与 SHA-256。
 4. **紧急回滚通道指针**（切回已入库的历史版本后，重新请求公开清单确认）：
    ```powershell
    ssh <ssh-host> "<telemetry-receiver> release activate --channel stable --version <历史版本号>"

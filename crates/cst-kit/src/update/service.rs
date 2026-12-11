@@ -72,10 +72,13 @@ pub enum Phase {
     Failed,
 }
 
+pub use cst_updater::manifest::UpdateChannel;
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStatus {
     pub phase: Phase,
+    pub channel: UpdateChannel,
     pub version: Option<String>,
     pub archive_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,6 +109,10 @@ type StatusListener = Arc<dyn Fn(&UpdateStatus) + Send + Sync>;
 
 struct State {
     status: UpdateStatus,
+    channel: UpdateChannel,
+    channel_generation: u64,
+    client: Option<Arc<UpdateClient>>,
+    check_cancel: CancellationToken,
     release: Option<VerifiedRelease>,
     package: Option<VerifiedPackage>,
     active_prepare: Option<ActivePrepare>,
@@ -123,7 +130,7 @@ pub struct SessionRegistration {
 pub struct UpdateService {
     root: PathBuf,
     pub gate: Arc<ActivityGate>,
-    client: Option<Arc<UpdateClient>>,
+    is_compiled_mode: bool,
     launcher: Arc<dyn HandoffLauncher>,
     auto_download_on_available: bool,
     state: Mutex<State>,
@@ -150,6 +157,10 @@ impl UpdateService {
             options,
             UpdateOptions::Compiled | UpdateOptions::TrustedAutoDownload { .. }
         );
+        let default_channel = cst_updater::manifest::compiled_manifest_url()
+            .map(|url| cst_updater::manifest::default_channel_for_manifest_url(&url))
+            .unwrap_or(UpdateChannel::Stable);
+        let initial_channel = resolve_initial_update_channel(&root, default_channel);
         let (client, launcher, message): (_, Arc<dyn HandoffLauncher>, _) = match options {
             UpdateOptions::Disabled => (None, Arc::new(NativeLauncher), "此宿主已关闭升级检查。"),
             UpdateOptions::Trusted { client, launcher }
@@ -164,7 +175,7 @@ impl UpdateService {
                 } else if cst_os::KitLayout::new(&root).is_ok_and(|k| k.is_dev_workspace()) {
                     (None, Arc::new(NativeLauncher), "仅发行版支持")
                 } else {
-                    match compiled_client(&root) {
+                    match compiled_client_for_channel(&root, initial_channel) {
                         Ok(client) => (
                             Some(Arc::new(client)),
                             Arc::new(NativeLauncher),
@@ -175,18 +186,23 @@ impl UpdateService {
                 }
             }
         };
+        let stop = CancellationToken::new();
+        let initial_check_cancel = stop.child_token();
+        let has_client = client.is_some();
         let service = Arc::new(Self {
             gate,
             root,
+            is_compiled_mode,
             launcher,
             auto_download_on_available,
             state: Mutex::new(State {
                 status: UpdateStatus {
-                    phase: if client.is_some() {
+                    phase: if has_client {
                         Phase::Idle
                     } else {
                         Phase::Unavailable
                     },
+                    channel: initial_channel,
                     version: None,
                     archive_bytes: None,
                     downloaded_bytes: None,
@@ -196,6 +212,10 @@ impl UpdateService {
                     error_kind: None,
                     launch: None,
                 },
+                channel: initial_channel,
+                channel_generation: 0,
+                client,
+                check_cancel: initial_check_cancel.clone(),
                 release: None,
                 package: None,
                 active_prepare: None,
@@ -203,21 +223,23 @@ impl UpdateService {
             }),
             listeners: Mutex::new(Vec::new()),
             handoff_log_context: Mutex::new((None, None)),
-            client,
             operation: tokio::sync::Mutex::new(()),
             sessions: root_state.update_sessions.clone(),
-            stop: CancellationToken::new(),
+            stop,
         });
         if should_spawn_startup_check(
-            service.client.is_some(),
+            has_client,
             is_compiled_mode,
             cst_os::is_offline_env_enabled(),
         ) {
             let service = service.clone();
             tokio::spawn(async move {
-                if let Ok(status) = service.check_inner(service.stop.child_token(), true).await
+                if let Ok(status) = service
+                    .check_inner(initial_check_cancel.clone(), true)
+                    .await
                     && status.phase == Phase::Available
                     && service.auto_download_on_available
+                    && !initial_check_cancel.is_cancelled()
                     && !service.stop.is_cancelled()
                 {
                     // Silent background pre-download & verify: transitions to `Phase::Ready`
@@ -227,6 +249,123 @@ impl UpdateService {
             });
         }
         Ok(service)
+    }
+
+    pub fn channel(&self) -> UpdateChannel {
+        self.state.lock().expect("update state").channel
+    }
+
+    fn has_client(&self) -> bool {
+        self.state.lock().expect("update state").client.is_some()
+    }
+
+    fn current_client_and_gen(&self) -> Result<(Arc<UpdateClient>, u64), String> {
+        let state = self.state.lock().expect("update state");
+        let client = state
+            .client
+            .clone()
+            .ok_or_else(|| state.status.message.clone())?;
+        Ok((client, state.channel_generation))
+    }
+
+    /// Switches the runtime update channel (`stable` / `beta`), cancelling any stale in-flight
+    /// check or download from the previous channel and clearing cached release artifacts.
+    /// Returns `Ok(true)` when the channel actually changed.
+    pub fn set_channel(&self, channel: UpdateChannel) -> Result<bool, UpdateControlError> {
+        let (needs_compiled_client, current_channel, blocked) = {
+            let state = self.state.lock().expect("update state");
+            let blocked = matches!(state.status.phase, Phase::Launching | Phase::ExitRequired);
+            (
+                self.is_compiled_mode && state.client.is_some(),
+                state.channel,
+                blocked,
+            )
+        };
+        if blocked || self.gate.check().is_err() {
+            return Err(UpdateControlError::Busy(
+                "正在重启完成更新，暂无法切换更新通道。".into(),
+            ));
+        }
+        if current_channel == channel {
+            return Ok(false);
+        }
+        let replacement_client = if needs_compiled_client {
+            Some(Arc::new(
+                compiled_client_for_channel(&self.root, channel)
+                    .map_err(UpdateControlError::Failed)?,
+            ))
+        } else {
+            None
+        };
+        let status_snapshot = {
+            let mut state = self.state.lock().expect("update state");
+            if matches!(state.status.phase, Phase::Launching | Phase::ExitRequired) {
+                return Err(UpdateControlError::Busy(
+                    "正在重启完成更新，暂无法切换更新通道。".into(),
+                ));
+            }
+            if state.channel == channel {
+                return Ok(false);
+            }
+            if let Some(active) = state.active_prepare.take() {
+                active.cancel.cancel();
+            }
+            let old_check = std::mem::replace(&mut state.check_cancel, self.stop.child_token());
+            old_check.cancel();
+            state.channel = channel;
+            state.channel_generation = state.channel_generation.wrapping_add(1);
+            if let Some(new_client) = replacement_client {
+                state.client = Some(new_client);
+            }
+            state.release = None;
+            state.package = None;
+            state.status.channel = channel;
+            if state.status.phase != Phase::Unavailable {
+                state.status.phase = Phase::Idle;
+                state.status.version = None;
+                state.status.archive_bytes = None;
+                state.status.downloaded_bytes = None;
+                state.status.release_notes = None;
+                state.status.operation_id = None;
+                state.status.error_kind = None;
+                state.status.launch = None;
+                state.status.message = "尚未检查更新。".into();
+            }
+            state.status.clone()
+        };
+        for session in self.participants() {
+            session.ui.set_status("cst-update", None);
+        }
+        self.notify_listeners(&status_snapshot);
+        Ok(true)
+    }
+
+    /// Triggers a non-blocking background update check for the currently active channel.
+    pub fn spawn_channel_recheck(self: &Arc<Self>) {
+        if !should_spawn_startup_check(
+            self.has_client(),
+            self.is_compiled_mode,
+            cst_os::is_offline_env_enabled(),
+        ) {
+            return;
+        }
+        let check_cancel = self
+            .state
+            .lock()
+            .expect("update state")
+            .check_cancel
+            .clone();
+        let service = Arc::clone(self);
+        tokio::spawn(async move {
+            if let Ok(status) = service.check_inner(check_cancel.clone(), false).await
+                && status.phase == Phase::Available
+                && service.auto_download_on_available
+                && !check_cancel.is_cancelled()
+                && !service.stop.is_cancelled()
+            {
+                let _ = service.prepare_for_app_inner().await;
+            }
+        });
     }
 
     pub fn status(&self) -> UpdateStatus {
@@ -334,7 +473,7 @@ impl UpdateService {
         self: &Arc<Self>,
         cancel: CancellationToken,
     ) -> Result<UpdateStatus, UpdateControlError> {
-        if self.client.is_none() {
+        if !self.has_client() {
             return Ok(self.status());
         }
         let _serial = self
@@ -392,7 +531,7 @@ impl UpdateService {
             return Ok(self.status());
         }
         self.gate.check()?;
-        if self.client.is_none() {
+        if !self.has_client() {
             return Err(self.status().message);
         }
         if self.state.lock().expect("update state").package.is_some() {
@@ -423,7 +562,7 @@ impl UpdateService {
     }
 
     async fn run_check_locked(&self, cancel: CancellationToken) -> Result<UpdateStatus, String> {
-        let client = self.client.as_ref().ok_or_else(|| self.status().message)?;
+        let (client, generation) = self.current_client_and_gen()?;
         {
             let mut state = self.state.lock().expect("update state");
             state.status.downloaded_bytes = None;
@@ -436,6 +575,9 @@ impl UpdateService {
             client.check_detailed(&current, cancel).await
         }
         .await;
+        if self.state.lock().expect("update state").channel_generation != generation {
+            return Err("更新通道已切换。".into());
+        }
         match result {
             Ok(release) => {
                 let available = release.is_some();
@@ -530,7 +672,7 @@ impl UpdateService {
             .operation
             .try_lock()
             .map_err(|_| UpdateControlError::Busy("升级下载或交接正在进行中。".into()))?;
-        if self.client.is_none() {
+        if !self.has_client() {
             return Err(UpdateControlError::NotAvailable(self.status().message));
         }
         let staged = {
@@ -583,7 +725,7 @@ impl UpdateService {
         cancel: CancellationToken,
     ) -> Result<UpdateStatus, String> {
         let _activity = self.gate.enter()?;
-        let client = self.client.as_ref().ok_or_else(|| self.status().message)?;
+        let (client, generation) = self.current_client_and_gen()?;
         if self.state.lock().expect("update state").package.is_some() {
             self.revalidate_local_version_for_staged()?;
             return Ok(self.status());
@@ -620,6 +762,9 @@ impl UpdateService {
                 }
             })
             .await;
+        if self.state.lock().expect("update state").channel_generation != generation {
+            return Err("更新通道已切换。".into());
+        }
         match res {
             Ok(package) => {
                 {
@@ -793,12 +938,8 @@ impl UpdateService {
         {
             return Err("仍有会话运行、输入排队或资源重载，请结束后重试升级。".into());
         }
-        let key = self
-            .client
-            .as_ref()
-            .ok_or_else(|| self.status().message)?
-            .key()
-            .clone();
+        let (client, _) = self.current_client_and_gen()?;
+        let key = client.key().clone();
         let package = self
             .state
             .lock()
@@ -1056,8 +1197,41 @@ fn resolve_update_allow_tun(kit_layout: &cst_os::KitLayout) -> Result<bool, Stri
     Ok(cfg.ssrf.allow_ranges.iter().any(|r| r == "198.18.0.0/15"))
 }
 
-fn compiled_client(root: &Path) -> Result<UpdateClient, String> {
-    let source = cst_updater::manifest::compiled_manifest_url()?;
+fn resolve_initial_update_channel(root: &Path, default_channel: UpdateChannel) -> UpdateChannel {
+    use std::io::Read as _;
+
+    let Ok(storage) = Storage::new(root) else {
+        return default_channel;
+    };
+    let path = storage
+        .root
+        .join("data")
+        .join("config")
+        .join("desktop.json");
+    let Ok(Some(file)) = storage.open_read(&path) else {
+        return default_channel;
+    };
+    let mut bytes = Vec::new();
+    const MAX_BYTES: u64 = 256 * 1024;
+    if file.take(MAX_BYTES + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > MAX_BYTES {
+        return default_channel;
+    }
+    let trimmed = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    let Ok(value) = parse_strict_json(trimmed) else {
+        return default_channel;
+    };
+    value
+        .get("updateChannel")
+        .and_then(|v| v.as_str())
+        .and_then(UpdateChannel::parse)
+        .unwrap_or(default_channel)
+}
+
+fn compiled_client_for_channel(
+    root: &Path,
+    channel: UpdateChannel,
+) -> Result<UpdateClient, String> {
+    let source = cst_updater::manifest::compiled_manifest_url_for_channel(channel)?;
     let key = super::manifest::ReleaseKey::compiled()?;
     let kit_layout = cst_os::KitLayout::new(root)?;
     let allow_tun = resolve_update_allow_tun(&kit_layout)?;
@@ -1244,6 +1418,36 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&ext_base);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn initial_update_channel_reads_desktop_json_and_set_channel_updates_state() {
+        let dir =
+            std::env::temp_dir().join(format!("cst-update-channel-test-{}", uuid::Uuid::new_v4()));
+        let cfg_dir = dir.join("data").join("config");
+        std::fs::create_dir_all(&cfg_dir).unwrap();
+        assert_eq!(
+            resolve_initial_update_channel(&dir, UpdateChannel::Stable),
+            UpdateChannel::Stable
+        );
+
+        std::fs::write(cfg_dir.join("desktop.json"), br#"{"updateChannel":"beta"}"#).unwrap();
+        assert_eq!(
+            resolve_initial_update_channel(&dir, UpdateChannel::Stable),
+            UpdateChannel::Beta
+        );
+
+        let gate = ActivityGate::new();
+        let svc = UpdateService::new(&dir, "https://www.cstoa.top", gate, UpdateOptions::Disabled)
+            .expect("create update service");
+        assert_eq!(svc.channel(), UpdateChannel::Beta);
+        assert_eq!(svc.status().channel, UpdateChannel::Beta);
+        assert!(!svc.set_channel(UpdateChannel::Beta).unwrap());
+        assert!(svc.set_channel(UpdateChannel::Stable).unwrap());
+        assert_eq!(svc.channel(), UpdateChannel::Stable);
+        assert_eq!(svc.status().channel, UpdateChannel::Stable);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

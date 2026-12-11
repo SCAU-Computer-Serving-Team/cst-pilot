@@ -244,11 +244,24 @@ pub async fn handle_app_route(
                     "请求的桌面端设置无效",
                 )
             })?;
-            let updated = state
-                .desktop_settings
-                .patch(patch)
-                .await
-                .map_err(ApiError::from)?;
+            let prev_channel = state.host.updates().channel();
+            let channel_changed = match patch.update_channel {
+                Some(channel) => state
+                    .host
+                    .updates()
+                    .set_channel(channel)
+                    .map_err(map_update_error)?,
+                None => false,
+            };
+            let updated = match state.desktop_settings.patch(patch).await {
+                Ok(updated) => updated,
+                Err(err) => {
+                    if channel_changed {
+                        let _ = state.host.updates().set_channel(prev_channel);
+                    }
+                    return Err(ApiError::from(err));
+                }
+            };
             state.pool.global_events.publish(
                 "state",
                 &json!({
@@ -256,6 +269,9 @@ pub async fn handle_app_route(
                     "scope": "desktop",
                 }),
             );
+            if channel_changed {
+                state.host.updates().spawn_channel_recheck();
+            }
             return Ok(Some(json_response(
                 StatusCode::OK,
                 &serde_json::to_value(updated).unwrap_or(Value::Null),

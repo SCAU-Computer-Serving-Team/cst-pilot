@@ -47,6 +47,14 @@ pub enum DefaultViewDto {
     Tui,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateChannelDto {
+    #[default]
+    Stable,
+    Beta,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopSettingsDto {
@@ -56,6 +64,8 @@ pub struct DesktopSettingsDto {
     pub keyboard_focus_style: KeyboardFocusStyleDto,
     #[serde(default)]
     pub default_view: DefaultViewDto,
+    #[serde(default)]
+    pub update_channel: UpdateChannelDto,
     #[serde(default)]
     pub sidebar_collapsed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -80,6 +90,7 @@ impl Default for DesktopSettingsDto {
             theme: ThemeModeDto::Light,
             keyboard_focus_style: KeyboardFocusStyleDto::Brackets,
             default_view: DefaultViewDto::Gui,
+            update_channel: UpdateChannelDto::Stable,
             sidebar_collapsed: false,
             display_hint: None,
             window_width: None,
@@ -101,6 +112,8 @@ pub struct DesktopSettingsPatchDto {
     pub keyboard_focus_style: Option<KeyboardFocusStyleDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_view: Option<DefaultViewDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update_channel: Option<UpdateChannelDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sidebar_collapsed: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -321,6 +334,8 @@ pub enum UpdatePhaseDto {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStatusDto {
     pub phase: UpdatePhaseDto,
+    #[serde(default)]
+    pub channel: UpdateChannelDto,
     #[serde(default)]
     pub version: Option<String>,
     #[serde(default)]

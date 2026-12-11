@@ -348,6 +348,34 @@ async fn general_tab_runtime_logs_row_opens_existing_date_or_logs_root_and_falls
             assert_eq!(clip, fb);
         });
 
+        // 5) Continue downward to `更新通道` (`settings-update-channel-row-l7phkh`) and toggle
+        //    between `正式版` (`stable`) and `测试版` (`beta`) via keyboard and pointer.
+        cx.update_window(app.window, |_, window, cx| {
+            assert!(window.try_find("settings-update-channel-row-l7phkh").is_some());
+            assert!(window.try_find("settings-update-channel-stable").is_some());
+            assert!(window.try_find("settings-update-channel-beta").is_some());
+            window.press("down", cx);
+            window.press("right", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+
+        let client = app.client.clone();
+        app.wait_for(cx, UI, |_, _| {
+            client.snapshot().desktop_settings.update_channel
+                == cst_client::UpdateChannelDto::Beta
+        })
+        .await;
+        assert_eq!(config(app, "desktop.json")["updateChannel"], "beta");
+
+        app.click(cx, "settings-update-channel-stable");
+        app.wait_for(cx, UI, |_, _| {
+            client.snapshot().desktop_settings.update_channel
+                == cst_client::UpdateChannelDto::Stable
+        })
+        .await;
+        assert_eq!(config(app, "desktop.json")["updateChannel"], "stable");
+
     }).await;
 }
 

@@ -45,8 +45,8 @@ pub use state::{
     LifecycleReportDto, MAX_TUI_FONT_SIZE, MIN_TUI_FONT_SIZE, MissingKeyClaimDto, ModelChoiceDto,
     ModelScopeMatchDto, ModelScopeRuleDto, ModelsSnapshot, ProviderStatusDto, RecentExportFileDto,
     RecentExportSummary, RunbookExecutionDto, SessionSummary, ThemeModeDto, TuiSettingsDto,
-    TuiSettingsPatchDto, UiHintsDto, UpdatePhaseDto, UpdateStateDto, UpdateStatusDto, WebOpenDto,
-    WebSearchProvidersDto, WebSearchSettingsDto, WebSearchSsrfDto,
+    TuiSettingsPatchDto, UiHintsDto, UpdateChannelDto, UpdatePhaseDto, UpdateStateDto,
+    UpdateStatusDto, WebOpenDto, WebSearchProvidersDto, WebSearchSettingsDto, WebSearchSsrfDto,
 };
 pub use tool_presenter::{
     CardStatus, CodemodeNestedCallView, CommandItem, FieldRow, ListingItem, NoticeStatus,
