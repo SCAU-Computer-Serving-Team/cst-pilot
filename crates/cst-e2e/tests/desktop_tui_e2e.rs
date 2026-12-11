@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use cst_e2e::desktop_driver::DesktopHarness;
 
-const UI: Duration = Duration::from_secs(6);
+const UI: Duration = Duration::from_secs(15);
 
 #[path = "desktop_tui/export.rs"]
 mod export;

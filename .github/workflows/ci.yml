@@ -27,6 +27,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_OPT_LEVEL: '0'
       PI_OFFLINE: '1'
     steps:
       - uses: actions/checkout@v4
@@ -148,6 +149,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_OPT_LEVEL: '0'
       PI_OFFLINE: '1'
     steps:
       - uses: actions/checkout@v4
@@ -205,6 +207,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_OPT_LEVEL: '0'
       PI_OFFLINE: '1'
     steps:
       - uses: actions/checkout@v4
@@ -224,7 +227,7 @@ jobs:
           toolchain: '1.99.1'
           components: clippy
       - uses: taiki-e/install-action@nextest
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: cargo-cache
         with:
           path: |
@@ -267,13 +270,23 @@ jobs:
           pwsh -NoProfile -File scripts/dev/run-e2e.ps1 -Scope desktop -NextestProfile ci
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: 精简工作区产物后再写入依赖缓存
-        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue target/debug/.fingerprint/cst-*, target/debug/.fingerprint/pi-*, target/debug/.fingerprint/xtask-*
           Get-ChildItem -Path target/debug/deps -File -ErrorAction SilentlyContinue | Where-Object {
             $_.Extension -in @('.exe', '.pdb') -or $_.Name -match '^(lib)?(cst_|pi_|xtask)|desktop_tui_e2e'
           } | Remove-Item -Force -ErrorAction SilentlyContinue
+      - uses: actions/cache/save@v4
+        if: always() && steps.cargo-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug/build
+            target/debug/.fingerprint
+            target/debug/deps
+          key: rust-v3-${{ runner.os }}-desktop-1.99.1-${{ hashFiles('Cargo.lock', 'vendor/**') }}
 
   web:
     name: Web 前端与工程检查

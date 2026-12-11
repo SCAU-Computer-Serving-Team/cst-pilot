@@ -264,7 +264,7 @@ impl DesktopHarness {
     }
 
     pub async fn send_prompt(&mut self, cx: &mut TestAppContext, prompt: &str) {
-        self.wait_composer_ready(cx, Duration::from_secs(6)).await;
+        self.wait_composer_ready(cx, Duration::from_secs(15)).await;
         self.set_draft(cx, prompt);
         self.press(cx, "enter");
     }
