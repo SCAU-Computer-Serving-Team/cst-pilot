@@ -560,6 +560,17 @@ impl Agent {
             .enqueue(message.into());
     }
 
+    /// Drop selected unconsumed inputs without disturbing unrelated steering or follow-ups.
+    pub fn discard_steers(&self, mut discard: impl FnMut(&AgentMessage) -> bool) {
+        self.inner
+            .queues
+            .lock()
+            .expect("queues lock poisoned")
+            .steering
+            .messages
+            .retain(|message| !discard(message));
+    }
+
     pub fn clear_steering_queue(&self) {
         self.inner
             .queues

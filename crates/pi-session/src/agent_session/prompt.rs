@@ -46,13 +46,13 @@ impl AgentSession {
                 .expect("deferred lock")
                 .push(Box::new(move || {
                     Box::pin(async move {
-                        let _ = s.prompt_after_settled(t, o).await;
+                        let _ = s.prompt_after_settled(t, o, None).await;
                     })
                 }));
             return Ok(PromptDisposition::Started);
         }
 
-        self.prompt_after_settled(text, opts).await
+        self.prompt_after_settled(text, opts, None).await
     }
 
     pub(super) fn accept_input(
@@ -77,6 +77,7 @@ impl AgentSession {
         &self,
         text: String,
         opts: PromptOptions,
+        inbox_steer: Option<String>,
     ) -> Result<PromptDisposition, String> {
         if let Err(err) = self.ensure_external_open() {
             if let Some(cb) = &opts.on_admitted {
@@ -235,6 +236,10 @@ impl AgentSession {
             }
         }
 
+        if let Some(id) = inbox_steer {
+            self.enqueue_inbox_steer(id, current_text, current_images)?;
+            return Ok(PromptDisposition::Steered);
+        }
         if self.is_streaming() {
             let Some(behavior) = opts.streaming_behavior else {
                 let err = "Agent is already processing. Specify streaming_behavior ('steer' or 'followUp') to queue the message.".to_owned();
@@ -402,6 +407,65 @@ impl AgentSession {
         Ok(true)
     }
 
+    /// Insert an externally queued input into this run only. The inbox keeps ownership
+    /// until the user entry and its ID have been committed together.
+    pub async fn steer_from_inbox(
+        &self,
+        id: String,
+        text: String,
+        images: Vec<ImageContent>,
+        expand_skill: bool,
+    ) -> Result<(), String> {
+        self.ensure_external_open()?;
+        if expand_skill {
+            self.prompt_after_settled(
+                text,
+                PromptOptions {
+                    expand_prompt_templates: Some(true),
+                    images: Some(images),
+                    streaming_behavior: Some(StreamingInputBehavior::Steer),
+                    source: Some(InputSource::Rpc),
+                    ..Default::default()
+                },
+                Some(id),
+            )
+            .await?;
+            return Ok(());
+        }
+        self.validate_steer(&text)?;
+        self.enqueue_inbox_steer(id, text, Some(images))
+    }
+
+    pub fn inbox_steer_id(&self, timestamp: u64) -> Option<String> {
+        self.inner
+            .inbox_steers
+            .lock()
+            .expect("inbox steers")
+            .get(&timestamp)
+            .cloned()
+    }
+
+    fn enqueue_inbox_steer(
+        &self,
+        id: String,
+        text: String,
+        images: Option<Vec<ImageContent>>,
+    ) -> Result<(), String> {
+        {
+            let mut steers = self.inner.inbox_steers.lock().expect("inbox steers");
+            if !self.inner.is_agent_run_active.load(Ordering::SeqCst)
+                || self.inner.agent_run_abort_requested.load(Ordering::SeqCst)
+            {
+                return Err("本轮对话已结束，消息未插入。".to_owned());
+            }
+            let timestamp = self.input_timestamp();
+            steers.insert(timestamp, id);
+            self.push_steer(timestamp, text, images);
+        }
+        self.emit_queue_update();
+        Ok(())
+    }
+
     pub async fn steer(
         &self,
         text: impl Into<String>,
@@ -409,6 +473,12 @@ impl AgentSession {
     ) -> Result<(), String> {
         self.ensure_external_open()?;
         let text = text.into();
+        self.validate_steer(&text)?;
+        self.queue_steer(text, images);
+        Ok(())
+    }
+
+    fn validate_steer(&self, text: &str) -> Result<(), String> {
         if let Some(stripped) = text.strip_prefix('/') {
             let cmd_name = stripped.split_whitespace().next().unwrap_or_default();
             if self.extension_runner().get_command(cmd_name).is_some() {
@@ -417,7 +487,6 @@ impl AgentSession {
                 ));
             }
         }
-        self.queue_steer(text, images);
         Ok(())
     }
 
@@ -445,7 +514,10 @@ impl AgentSession {
         let steering = std::mem::take(&mut *self.inner.steering_messages.lock().expect("lock"));
         let follow_up = std::mem::take(&mut *self.inner.follow_up_messages.lock().expect("lock"));
         self.emit_queue_update();
-        (steering, follow_up)
+        (
+            steering.into_iter().map(|(_, text)| text).collect(),
+            follow_up,
+        )
     }
 
     fn queue_steer(&self, text: String, images: Option<Vec<ImageContent>>) {
@@ -466,12 +538,16 @@ impl AgentSession {
                 .expect("input correlations lock")
                 .insert(timestamp, (id, PromptDisposition::Steered));
         }
+        self.push_steer(timestamp, text, images);
+        self.emit_queue_update();
+    }
+
+    fn push_steer(&self, timestamp: u64, text: String, images: Option<Vec<ImageContent>>) {
         self.inner
             .steering_messages
             .lock()
             .expect("lock")
-            .push(text.clone());
-        self.emit_queue_update();
+            .push((timestamp, text.clone()));
         let mut blocks = vec![UserContentBlock::Text(TextContent::new(text))];
         if let Some(imgs) = images {
             blocks.extend(imgs.into_iter().map(UserContentBlock::Image));
@@ -517,7 +593,14 @@ impl AgentSession {
     }
 
     pub(super) fn emit_queue_update(&self) {
-        let steering = self.inner.steering_messages.lock().expect("lock").clone();
+        let steering = self
+            .inner
+            .steering_messages
+            .lock()
+            .expect("lock")
+            .iter()
+            .map(|(_, text)| text.clone())
+            .collect();
         let follow_up = self.inner.follow_up_messages.lock().expect("lock").clone();
         self.emit(AgentSessionEvent::QueueUpdate {
             steering,
@@ -1067,9 +1150,7 @@ impl AgentSession {
                 if let Some(cb) = on_admitted.take() {
                     cb(Err(err.clone()));
                 }
-                self.inner
-                    .is_agent_run_active
-                    .store(false, Ordering::SeqCst);
+                self.finish_inbox_steers();
                 self.flush_pending_bash_messages();
                 self.flush_pending_custom_messages();
                 self.inner.idle_notify.notify_waiters();
@@ -1087,9 +1168,7 @@ impl AgentSession {
             if let Some(cb) = on_admitted.take() {
                 cb(Err(err_str.clone()));
             }
-            self.inner
-                .is_agent_run_active
-                .store(false, Ordering::SeqCst);
+            self.finish_inbox_steers();
             self.inner.idle_notify.notify_waiters();
             return Err(err_str);
         }
@@ -1225,10 +1304,34 @@ impl AgentSession {
         false
     }
 
+    fn finish_inbox_steers(&self) {
+        let discarded = {
+            let mut steers = self.inner.inbox_steers.lock().expect("inbox steers");
+            self.inner
+                .is_agent_run_active
+                .store(false, Ordering::SeqCst);
+            if steers.is_empty() {
+                false
+            } else {
+                self.inner
+                    .agent
+                    .discard_steers(|msg| steers.contains_key(&msg.timestamp()));
+                self.inner
+                    .steering_messages
+                    .lock()
+                    .expect("lock")
+                    .retain(|(timestamp, _)| !steers.contains_key(timestamp));
+                steers.clear();
+                true
+            }
+        };
+        if discarded {
+            self.emit_queue_update();
+        }
+    }
+
     async fn emit_agent_settled(&self, aborted: bool) {
-        self.inner
-            .is_agent_run_active
-            .store(false, Ordering::SeqCst);
+        self.finish_inbox_steers();
         // 在清除流式运行标记之后再做一次收尾刷盘，彻底关闭 `is_streaming()` 检查与入队之间的并发窗口。
         self.flush_pending_bash_messages();
         self.flush_pending_custom_messages();

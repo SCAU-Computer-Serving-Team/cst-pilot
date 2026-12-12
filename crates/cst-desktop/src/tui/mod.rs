@@ -689,15 +689,18 @@ impl TuiView {
                         .max(1.0);
                     let cur_visual = cache.engine.scroll_visual_pos_rows();
                     let max_visual = cache.engine.conv_max_visual_top_rows();
+                    let dt0 = crate::theme::smooth_scroll::frame_dt0_secs(window, cx);
                     if let Some(next) = cache.smooth_scroll.animate_to_rows(
                         cx.background_executor().now(),
                         cur_visual,
                         max_visual,
                         max_visual,
                         ch,
+                        window.scale_factor(),
+                        dt0,
                     ) {
                         cache.engine.set_scroll_visual_pos_rows(next);
-                        window.request_animation_frame();
+                        window.refresh();
                     } else {
                         cache.engine.scroll_to_bottom();
                     }
@@ -842,13 +845,16 @@ impl TuiView {
                     let cur_visual = cache.engine.scroll_visual_pos_rows();
                     let max_visual = cache.engine.conv_max_visual_top_rows();
                     let viewport_rows = cache.engine.conv_viewport_rows();
-                    let next = cache.smooth_scroll.on_wheel_lines(
+                    let dt0 = crate::theme::smooth_scroll::frame_dt0_secs(window, cx);
+                    let next = cache.smooth_scroll.on_wheel_lines_configured(
                         cx.background_executor().now(),
                         delta_rows,
                         cur_visual,
                         max_visual,
                         viewport_rows,
                         ch,
+                        window.scale_factor(),
+                        dt0,
                     );
                     cache.engine.set_scroll_visual_pos_rows(next);
                 }

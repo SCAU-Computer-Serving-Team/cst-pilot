@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TreeNode } from "../tree/branch-tree";
 import { apiJson } from "./api";
 import { type BitLockerSnapshot, newestBitLocker } from "./bitlocker-state";
@@ -53,6 +53,7 @@ export type Question = {
 };
 export type SessionDetail = {
 	id: string;
+	streamingAssistant?: Message | null;
 	bitlocker?: BitLockerSnapshot;
 	messages: Message[];
 	entries: { id: string; parentId?: string | null; message: Message }[];
@@ -405,6 +406,7 @@ export function useSessionDetail(id: string | undefined) {
 	activeId.current = id;
 	const [detail, setDetail] = useState<SessionDetail | undefined>(() => sessionDetails.peek(id));
 	const [streaming, setStreaming] = useState<Message>();
+	const pacer = useMemo(() => new StreamPacer(setStreaming), []);
 	const bitlockerState = useRef<BitLockerSnapshot>(detail?.bitlocker ?? { revision: -1, requests: [] });
 	const [error, setError] = useState("");
 	const refresh = useCallback(async () => {
@@ -417,7 +419,15 @@ export function useSessionDetail(id: string | undefined) {
 			const next = { ...state, bitlocker: bitlockerState.current };
 			sessionDetails.put(next);
 			setDetail(next);
-			setStreaming((message) => (message && !containsAssistant(next, message) ? message : undefined));
+			const live = next.streamingAssistant;
+			if (next.running && live && !containsAssistant(next, live)) {
+				pacer.restore(live);
+			} else {
+				if (!next.running) pacer.reset();
+				setStreaming((message) =>
+					next.running && message && !containsAssistant(next, message) ? message : undefined,
+				);
+			}
 			setError("");
 		} catch (cause) {
 			if (
@@ -428,7 +438,7 @@ export function useSessionDetail(id: string | undefined) {
 				return;
 			setError(cause instanceof Error ? cause.message : "无法读取会话");
 		}
-	}, [id]);
+	}, [id, pacer]);
 	useEffect(() => {
 		const cached = sessionDetails.peek(id);
 		setDetail(cached);
@@ -437,7 +447,6 @@ export function useSessionDetail(id: string | undefined) {
 		bitlockerState.current = cached?.bitlocker ?? { revision: -1, requests: [] };
 		if (!id) return;
 		void refresh();
-		const pacer = new StreamPacer(setStreaming);
 		// 一次工具循环会连发 agent_start、message_start、message_end 等事件：尾随去抖合并成一次全量拉取。
 		let refreshTimer: number | undefined;
 		let sub: { close: () => void; reconnect: () => void } | undefined;
@@ -613,7 +622,7 @@ export function useSessionDetail(id: string | undefined) {
 			sub?.close();
 			sub = undefined;
 		};
-	}, [id, refresh]);
+	}, [id, refresh, pacer]);
 	const recordRunbookExecution = useCallback(
 		(execution: RunbookExecution) => {
 			if (!id || activeId.current !== id) return;

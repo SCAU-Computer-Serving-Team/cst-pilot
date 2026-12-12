@@ -547,6 +547,7 @@ async fn desktop_json_forward_compatibility_corruption_protection_and_health_enr
     assert_eq!(on_disk_after_patch["theme"], "future-oled");
     assert_eq!(on_disk_after_patch["defaultView"], "split-view");
     assert_eq!(on_disk_after_patch["futureNested"]["alpha"], 42);
+    assert!(on_disk_after_patch.get("updateChannel").is_none());
     assert_eq!(on_disk_after_patch["windowWidth"], 1360);
     assert_eq!(on_disk_after_patch["windowMaximized"], true);
 

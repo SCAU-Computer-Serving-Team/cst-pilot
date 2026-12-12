@@ -57,6 +57,8 @@ async fn web_streaming_queue_abort_ime_and_fault_recovery() {
         send(&page, "开始可中止请求").await;
         tokio::time::timeout(Duration::from_secs(10), entered.notified()).await.expect("mock enters mid-stream hold");
         page.wait_for_text("暂停在生成中").await.unwrap();
+        page.reload().await.unwrap();
+        page.wait_for_text("暂停在生成中").await.unwrap();
         send(&page, "等待编辑的排队消息").await;
         page.wait_for_selector(QUEUE).await.unwrap();
         page.wait_for_text("等待编辑的排队消息").await.unwrap();
@@ -68,9 +70,14 @@ async fn web_streaming_queue_abort_ime_and_fault_recovery() {
         page.click("button[aria-label='删除排队消息']").await.unwrap();
         page.wait_for("queued entry canceled", NO_QUEUE).await.unwrap();
         assert_eq!(mock.request_count(), 2);
+        send(&page, "中止前尚未消费的插入消息").await;
+        page.click("button[aria-label='立即发送']").await.unwrap();
+        page.wait_for("steer entered the running turn", NO_QUEUE).await.unwrap();
         page.click(STOP).await.unwrap();
         page.wait_for("stream stopped", "!document.querySelector('button[aria-label=\"停止生成\"], .assistant-turn[data-live]')").await.unwrap();
         hold.notify_one();
+        page.wait_for_text("投递失败").await.unwrap();
+        page.wait_for_text("中止前尚未消费的插入消息").await.unwrap();
         assert_eq!(mock.request_count(), 2);
 
         browser.step("composing Enter does not submit; normal Enter sends once");
@@ -90,6 +97,7 @@ async fn web_streaming_queue_abort_ime_and_fault_recovery() {
         page.press_key("Enter").await.unwrap();
         page.wait_for_text("输入法后续请求成功").await.unwrap();
         assert_eq!(mock.request_count(), 3);
+        assert!(!mock.recorded_requests()[2].body.to_string().contains("中止前尚未消费的插入消息"));
 
         for (status, reason, recovered) in [(429, "rate_limit_exceeded", "限流后恢复"), (500, "server_error", "模型服务故障后恢复")] {
             browser.step(format!("inject upstream HTTP {status}; then recover"));

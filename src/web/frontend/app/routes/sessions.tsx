@@ -9,6 +9,7 @@ import { SessionEntry } from "../shell/session-entry";
 import { groupSessions } from "../shell/session-list";
 import { SessionManagementToolbar } from "../shell/session-management";
 import { useWorkspaceSessions } from "../shell/sessions-context";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 import { SidebarHeaderToggle, useWorkspaceShell } from "../shell/workspace-shell-context";
 
 export default function Sessions() {
@@ -30,6 +31,7 @@ export default function Sessions() {
 	const sessions = useMemo(() => groups.flatMap((group) => group.sessions), [groups]);
 	const root = useRef<HTMLElement>(null);
 	const contentRef = useRef<HTMLElement>(null);
+	useSmoothWheel(contentRef);
 	useLayoutEffect(() => {
 		if (!preview) contentRef.current?.focus({ preventScroll: true });
 	}, [preview]);

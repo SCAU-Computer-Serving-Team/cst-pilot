@@ -15,7 +15,7 @@ use gpui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use crate::theme::smooth_scroll::SmoothScrollPhysics;
+use crate::theme::smooth_scroll::{SmoothScrollPhysics, is_high_res_line_pulse};
 use crate::tui::TuiView;
 use crate::tui::metrics::{
     CellDrawClass, CellMetrics, build_cjk_font, build_mono_font, classify_cell_symbol,
@@ -76,7 +76,9 @@ impl SmoothScrollState {
 
     /// Integrates one discrete mouse-wheel notch into the critically damped spring target.
     /// Single notches stay 1:1 precise; rapid same-direction flicks smoothly accelerate up to 2.6x;
+    /// high-resolution free-spin wheels keep 1:1 precision without streak boost;
     /// reversing direction immediately cancels prior momentum with zero lag.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn on_wheel_lines(
         &mut self,
         now: std::time::Instant,
@@ -86,15 +88,47 @@ impl SmoothScrollState {
         viewport_rows: usize,
         cell_h: f32,
     ) -> f64 {
+        self.on_wheel_lines_configured(
+            now,
+            delta_rows,
+            engine_visual_rows,
+            max_visual_rows,
+            viewport_rows,
+            cell_h,
+            1.0,
+            1.0 / 120.0,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_wheel_lines_configured(
+        &mut self,
+        now: std::time::Instant,
+        delta_rows: f64,
+        engine_visual_rows: f64,
+        max_visual_rows: f64,
+        viewport_rows: usize,
+        cell_h: f32,
+        scale_factor: f32,
+        dt0: f64,
+    ) -> f64 {
         let max_lead = (viewport_rows as f64 * 1.8).max(24.0);
-        let eps = (0.35 / f64::from(cell_h.max(1.0))).max(0.008);
-        let next = self.physics.on_wheel_delta_at(
+        let eps = (0.5 / (f64::from(cell_h.max(1.0)) * f64::from(scale_factor.max(1.0))))
+            .clamp(0.004, 0.015);
+        let wheel_dt = self
+            .physics
+            .last_wheel_at
+            .map_or(1.0, |t| now.saturating_duration_since(t).as_secs_f64());
+        let high_res = is_high_res_line_pulse(-(delta_rows as f32), wheel_dt);
+        let next = self.physics.on_wheel_delta_configured_at(
             now,
             delta_rows,
             engine_visual_rows,
             max_visual_rows,
             max_lead,
             eps,
+            dt0,
+            high_res,
         );
         self.sync_from_physics();
         next
@@ -102,22 +136,35 @@ impl SmoothScrollState {
 
     /// Advances the spring by one display vsync interval.
     /// Returns `Some((next_visual_rows, request_another_frame))` when active.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn advance_frame(
         &mut self,
         now: std::time::Instant,
         max_visual_rows: f64,
         cell_h: f32,
     ) -> Option<(f64, bool)> {
-        let eps = (0.35 / f64::from(cell_h.max(1.0))).max(0.008);
+        self.advance_frame_scaled(now, max_visual_rows, cell_h, 1.0)
+    }
+
+    pub fn advance_frame_scaled(
+        &mut self,
+        now: std::time::Instant,
+        max_visual_rows: f64,
+        cell_h: f32,
+        scale_factor: f32,
+    ) -> Option<(f64, bool)> {
+        let eps = (0.5 / (f64::from(cell_h.max(1.0)) * f64::from(scale_factor.max(1.0))))
+            .clamp(0.004, 0.015);
         let res = self
             .physics
-            .advance_frame_at(now, max_visual_rows, eps, 0.35);
+            .advance_frame_at(now, max_visual_rows, eps, 0.55);
         self.sync_from_physics();
         res
     }
 
     /// Launches a critically damped spring directly toward `target_rows` (e.g. clicking the
     /// scroll-to-bottom badge), interruptible immediately by user wheel/key/drag input.
+    #[allow(clippy::too_many_arguments)]
     pub fn animate_to_rows(
         &mut self,
         now: std::time::Instant,
@@ -125,11 +172,19 @@ impl SmoothScrollState {
         target_rows: f64,
         max_visual_rows: f64,
         cell_h: f32,
+        scale_factor: f32,
+        dt0: f64,
     ) -> Option<f64> {
-        let eps = (0.35 / f64::from(cell_h.max(1.0))).max(0.008);
-        let next = self
-            .physics
-            .animate_to_at(now, current_rows, target_rows, max_visual_rows, eps);
+        let eps = (0.5 / (f64::from(cell_h.max(1.0)) * f64::from(scale_factor.max(1.0))))
+            .clamp(0.004, 0.015);
+        let next = self.physics.animate_to_configured_at(
+            now,
+            current_rows,
+            target_rows,
+            max_visual_rows,
+            eps,
+            dt0,
+        );
         self.sync_from_physics();
         next
     }
@@ -539,11 +594,12 @@ impl Element for TuiViewportElement {
                 cache.smooth_scroll.current_rows = target;
                 cache.smooth_scroll.target_rows = target;
                 cache.engine.set_scroll_visual_pos_rows(target);
-            } else if let Some((next, request_next)) =
-                cache
-                    .smooth_scroll
-                    .advance_frame(cx.background_executor().now(), max_f, ch)
-            {
+            } else if let Some((next, request_next)) = cache.smooth_scroll.advance_frame_scaled(
+                cx.background_executor().now(),
+                max_f,
+                ch,
+                scale,
+            ) {
                 cache.engine.set_scroll_visual_pos_rows(next);
                 if request_next {
                     window.request_animation_frame();

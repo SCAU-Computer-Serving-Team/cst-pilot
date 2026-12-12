@@ -193,6 +193,7 @@ impl AppShell {
             pending_return_session_id: None,
             startup_missing_key_checked: false,
             update_dialog: UpdateDialogState::default(),
+            update_notes_markdown: crate::workbench::markdown_view::MarkdownStreamStore::default(),
             update_dialog_render_count: std::cell::Cell::new(0),
             branch_summarizing_sessions: BTreeSet::new(),
             session_subview_prior_focus: None,

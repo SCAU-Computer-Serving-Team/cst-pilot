@@ -350,6 +350,126 @@ fn build_markdown_style_with_scroll(palette: &DesktopPalette, interactive: bool)
         .with_dark(palette.mode.is_dark())
 }
 
+/// Compact desktop Markdown style for modal/card surfaces (e.g. Software Update release notes):
+/// reuses the same semantic `DesktopPalette` tokens as [`build_markdown_style`] while scaling
+/// typography to `$font-ui` (`14/22`) so headings remain subordinate to a `16px` modal title.
+pub fn build_compact_markdown_style(palette: &DesktopPalette) -> TextViewStyle {
+    build_compact_markdown_style_with_scroll(palette, true)
+}
+
+/// Visual-only compact Markdown style for `150ms` inert modal fade-out snapshots.
+pub fn build_compact_markdown_style_inert(palette: &DesktopPalette) -> TextViewStyle {
+    build_compact_markdown_style_with_scroll(palette, false)
+}
+
+fn build_compact_markdown_style_with_scroll(
+    palette: &DesktopPalette,
+    interactive: bool,
+) -> TextViewStyle {
+    let mut table_style = StyleRefinement::default().rounded(radius::ROW);
+    table_style.overflow.x = Some(if interactive {
+        Overflow::Scroll
+    } else {
+        Overflow::Hidden
+    });
+
+    let table_head_style = StyleRefinement::default()
+        .font_weight(FontWeight::MEDIUM)
+        .text_size(scale::CAPTION.font_size)
+        .line_height(px(18.0))
+        .text_color(palette.text_secondary);
+    let table_cell_style = StyleRefinement::default()
+        .text_size(scale::CAPTION.font_size)
+        .line_height(px(18.0))
+        .px(px(8.0))
+        .py(px(6.0))
+        .border_color(gpui::transparent_black());
+
+    let code_block_style = StyleRefinement::default()
+        .px(px(10.0))
+        .py(px(8.0))
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .text_size(scale::CAPTION.font_size)
+        .line_height(px(18.0));
+
+    let blockquote_style = StyleRefinement::default()
+        .border_l(px(3.0))
+        .border_color(palette.border_strong)
+        .bg(palette.bg_surface)
+        .rounded_tr(radius::CONTROL)
+        .rounded_br(radius::CONTROL)
+        .px(px(10.0))
+        .py(px(6.0))
+        .text_size(px(13.0))
+        .line_height(px(20.0))
+        .text_color(palette.text_secondary);
+
+    let list_style = StyleRefinement::default().text_color(palette.text_muted);
+
+    let border_subtle = palette.border_subtle;
+    let text_secondary = palette.text_secondary;
+
+    TextViewStyle::default()
+        .with_foreground(palette.text_primary)
+        .with_muted_foreground(palette.text_secondary)
+        .with_link(palette.accent_ink)
+        .with_code_background(palette.bg_surface)
+        .with_inline_code(HighlightStyle {
+            background_color: Some(palette.bg_surface),
+            color: Some(palette.text_primary),
+            ..Default::default()
+        })
+        .with_inline_code_style(
+            StyleRefinement::default()
+                .text_size(scale::CAPTION.font_size)
+                .px(px(4.0))
+                .py(px(0.5))
+                .rounded(radius::CONTROL)
+                .bg(palette.bg_surface)
+                .border_1()
+                .border_color(palette.border_subtle),
+        )
+        .with_list_style(list_style)
+        .with_blockquote_style(blockquote_style)
+        .with_border(palette.border_subtle)
+        .with_paragraph_gap(rems(0.55))
+        .with_heading(move |level| match level {
+            1 => StyleRefinement::default()
+                .text_size(px(15.0))
+                .line_height(px(22.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .pb(px(6.0))
+                .border_b_1()
+                .border_color(border_subtle),
+            2 => StyleRefinement::default()
+                .text_size(scale::UI.font_size)
+                .line_height(px(21.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .pt(px(4.0)),
+            3..=5 => StyleRefinement::default()
+                .text_size(scale::UI.font_size)
+                .line_height(scale::UI.line_height)
+                .font_weight(FontWeight::SEMIBOLD),
+            _ => StyleRefinement::default()
+                .text_size(px(13.0))
+                .line_height(px(18.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(text_secondary),
+        })
+        .with_table(table_style)
+        .with_table_head(table_head_style)
+        .with_table_cell(table_cell_style)
+        .with_table_row_hover(if interactive {
+            palette.bg_item_hover
+        } else {
+            gpui::transparent_black()
+        })
+        .with_code_block(code_block_style)
+        .with_dark(palette.mode.is_dark())
+}
+
 /// Renders a streaming or finalized assistant Markdown block backed by a stable `Entity<TextViewState>`.
 pub fn render_assistant_markdown(
     state: &Entity<TextViewState>,
@@ -389,6 +509,52 @@ pub fn render_assistant_markdown_with_copy_notice(
     reduce_motion: bool,
     palette: &DesktopPalette,
     style: TextViewStyle,
+    on_code_copied: Option<CodeCopiedCallback>,
+) -> impl IntoElement {
+    render_markdown_surface(
+        state,
+        is_streaming,
+        reduce_motion,
+        palette,
+        style,
+        scale::BODY.font_size,
+        px(26.0),
+        scale::BODY.weight,
+        on_code_copied,
+    )
+}
+
+/// Renders a compact desktop Markdown block (e.g. Software Update release notes) reusing the full
+/// desktop Markdown pipeline (`CjkBold`, syntax-highlighted fenced code blocks, copy buttons,
+/// inline code pills, links via trusted browser) at `$font-ui` (`14/22`) scale.
+pub fn render_compact_markdown(
+    state: &Entity<TextViewState>,
+    palette: &DesktopPalette,
+    style: TextViewStyle,
+) -> impl IntoElement {
+    render_markdown_surface(
+        state,
+        false,
+        true,
+        palette,
+        style,
+        scale::UI.font_size,
+        px(22.0),
+        scale::UI.weight,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_markdown_surface(
+    state: &Entity<TextViewState>,
+    is_streaming: bool,
+    reduce_motion: bool,
+    palette: &DesktopPalette,
+    style: TextViewStyle,
+    font_size: gpui::Pixels,
+    line_height: gpui::Pixels,
+    font_weight: FontWeight,
     on_code_copied: Option<CodeCopiedCallback>,
 ) -> impl IntoElement {
     let palette_copy = *palette;
@@ -621,9 +787,9 @@ pub fn render_assistant_markdown_with_copy_notice(
         });
 
     div()
-        .text_size(scale::BODY.font_size)
-        .line_height(px(26.0))
-        .font_weight(scale::BODY.weight)
+        .text_size(font_size)
+        .line_height(line_height)
+        .font_weight(font_weight)
         .w_full()
         .min_w_0()
         .text_color(palette.text_primary)
@@ -649,6 +815,40 @@ pub fn render_assistant_markdown_inert(
     state: &Entity<TextViewState>,
     palette: &DesktopPalette,
     style: TextViewStyle,
+) -> impl IntoElement {
+    render_markdown_surface_inert(
+        state,
+        palette,
+        style,
+        scale::BODY.font_size,
+        px(26.0),
+        scale::BODY.weight,
+    )
+}
+
+/// Visual-only inert compact Markdown snapshot for `150ms` modal close fade-out.
+pub fn render_compact_markdown_inert(
+    state: &Entity<TextViewState>,
+    palette: &DesktopPalette,
+    style: TextViewStyle,
+) -> impl IntoElement {
+    render_markdown_surface_inert(
+        state,
+        palette,
+        style,
+        scale::UI.font_size,
+        px(22.0),
+        scale::UI.weight,
+    )
+}
+
+fn render_markdown_surface_inert(
+    state: &Entity<TextViewState>,
+    palette: &DesktopPalette,
+    style: TextViewStyle,
+    font_size: gpui::Pixels,
+    line_height: gpui::Pixels,
+    font_weight: FontWeight,
 ) -> impl IntoElement {
     let palette_copy = *palette;
     let state_entity_id = state.entity_id();
@@ -787,9 +987,9 @@ pub fn render_assistant_markdown_inert(
         });
 
     div()
-        .text_size(scale::BODY.font_size)
-        .line_height(px(26.0))
-        .font_weight(scale::BODY.weight)
+        .text_size(font_size)
+        .line_height(line_height)
+        .font_weight(font_weight)
         .w_full()
         .min_w_0()
         .text_color(palette.text_primary)
@@ -980,6 +1180,23 @@ mod tests {
         assert_eq!(style.list_style().text.color, Some(light.text_muted));
         assert_eq!(style.heading(1).border_color, Some(light.border_subtle));
         assert_eq!(style.heading(6).text.color, Some(light.text_secondary));
+    }
+
+    #[test]
+    fn build_compact_markdown_style_preserves_desktop_tokens_at_modal_scale() {
+        let dark = DesktopPalette::dark();
+        let style = build_compact_markdown_style(&dark);
+        let inert = build_compact_markdown_style_inert(&dark);
+
+        assert_eq!(style.foreground(), dark.text_primary);
+        assert_eq!(style.muted_foreground(), dark.text_secondary);
+        assert_eq!(style.link(), dark.accent_ink);
+        assert_eq!(style.code_background(), dark.bg_surface);
+        assert_eq!(style.border(), dark.border_subtle);
+        assert_eq!(style.table_row_hover(), Some(dark.bg_item_hover));
+        assert_eq!(inert.table_row_hover(), Some(gpui::transparent_black()));
+        assert_eq!(style.heading(1).border_color, Some(dark.border_subtle));
+        assert_eq!(style.heading(6).text.color, Some(dark.text_secondary));
     }
 
     #[test]

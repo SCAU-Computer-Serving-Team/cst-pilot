@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::Instant;
 
 use cst_client::queue::ParsedQueueSnapshot;
@@ -144,7 +145,52 @@ pub struct ConvVisibleRow {
     /// `3` or `4` for vertically padded card rows (`1.5 * cell_h` / `2.0 * cell_h`).
     pub height_units: u8,
     pub meta: RowRenderMeta,
-    pub buffer: Buffer,
+    pub buffer: Arc<Buffer>,
+}
+
+const MAX_CONV_ROW_RASTER_CACHE: usize = 384;
+
+/// Bounded per-line rasterized `Buffer` cache for `conv_visible_rows`, eliminating per-frame
+/// `Buffer::empty` + `Block::render` + `Paragraph::render` churn during 160Hz sub-row scrolling.
+#[derive(Default)]
+struct ConvRowRasterCache {
+    width: u16,
+    bg_rgb: Option<Rgb>,
+    rows: HashMap<usize, Arc<Buffer>>,
+    order: VecDeque<usize>,
+}
+
+impl ConvRowRasterCache {
+    fn clear(&mut self) {
+        self.rows.clear();
+        self.order.clear();
+    }
+
+    fn sync_env(&mut self, width: u16, bg_rgb: Rgb) {
+        if self.width != width || self.bg_rgb != Some(bg_rgb) {
+            self.width = width;
+            self.bg_rgb = Some(bg_rgb);
+            self.clear();
+        }
+    }
+
+    fn get(&self, line_idx: usize) -> Option<Arc<Buffer>> {
+        self.rows.get(&line_idx).cloned()
+    }
+
+    fn insert(&mut self, line_idx: usize, buf: Arc<Buffer>) {
+        if let Some(row) = self.rows.get_mut(&line_idx) {
+            *row = buf;
+            return;
+        }
+        while self.order.len() >= MAX_CONV_ROW_RASTER_CACHE {
+            if let Some(oldest) = self.order.pop_front() {
+                self.rows.remove(&oldest);
+            }
+        }
+        self.order.push_back(line_idx);
+        self.rows.insert(line_idx, buf);
+    }
 }
 
 /// Fixed-position scroll-to-bottom badge rendered outside the scrolling conversation grid.
@@ -433,8 +479,9 @@ pub struct TuiEngine {
     scroll_visual_explicit: bool,
     conv_line_offsets: Vec<usize>,
     conv_visible_rows: Vec<ConvVisibleRow>,
+    conv_row_raster_cache: ConvRowRasterCache,
     scroll_to_bottom_badge: Option<ScrollToBottomBadge>,
-    conv_overflow_buf: Buffer,
+    conv_overflow_buf: Arc<Buffer>,
     conv_overflow_meta: RowRenderMeta,
     conv_overflow_present: bool,
     last_conv_viewport_rows: usize,
@@ -516,8 +563,9 @@ impl TuiEngine {
             scroll_visual_explicit: false,
             conv_line_offsets: vec![0],
             conv_visible_rows: Vec::new(),
+            conv_row_raster_cache: ConvRowRasterCache::default(),
             scroll_to_bottom_badge: None,
-            conv_overflow_buf: Buffer::empty(Rect::new(0, 0, cols.max(MIN_TUI_COLS), 1)),
+            conv_overflow_buf: Arc::new(Buffer::empty(Rect::new(0, 0, cols.max(MIN_TUI_COLS), 1))),
             conv_overflow_meta: RowRenderMeta::default(),
             conv_overflow_present: false,
             last_conv_viewport_rows: 1,
@@ -3848,6 +3896,7 @@ impl TuiEngine {
                 Some(&mut self.block_layout_cache),
             );
             self.cached_conv_lines = build_out.lines;
+            self.conv_row_raster_cache.clear();
             self.rebuild_conv_line_offsets();
             self.pending_bitlocker = build_out.pending_bitlocker;
             self.cached_conv_key = Some(next_key);
@@ -4609,11 +4658,15 @@ impl TuiEngine {
 
         self.conv_visible_rows.clear();
         if !self.cached_conv_lines.is_empty() && conv_rect_out.width > 0 {
+            self.conv_row_raster_cache
+                .sync_env(conv_rect_out.width, palette.bg_workspace);
             let start_unit = vis_top_units_f.floor() as usize;
             let vis_start = self.line_index_at_unit(start_unit);
             let end_unit_limit = vis_top_units_f + viewport_units as f64 + 0.05;
             let row_area = Rect::new(0, 0, conv_rect_out.width, 1);
             let sel_bg = palette.bg_selection.to_ratatui();
+            let ws_bg = palette.bg_workspace.to_ratatui();
+            let active_sel = self.conv_selection.filter(|s| !s.is_empty());
             let mut idx = vis_start;
             while idx < total_conv_lines {
                 let line_start_u = self.conv_line_offsets.get(idx).copied().unwrap_or(0) as f64;
@@ -4621,33 +4674,54 @@ impl TuiEngine {
                     break;
                 }
                 let cl = &self.cached_conv_lines[idx];
-                let mut rbuf = Buffer::empty(row_area);
-                Block::default()
-                    .style(Style::default().bg(palette.bg_workspace.to_ratatui()))
-                    .render(row_area, &mut rbuf);
-                Paragraph::new(vec![cl.line_for_spinner(spinner_frame, width_usize)])
-                    .render(row_area, &mut rbuf);
-                if let Some(ref focused_act) = self.focused_action {
-                    for h in &cl.hits {
-                        if &h.action == focused_act {
-                            let x0 = h.col_start.min(row_area.width);
-                            let x1 = h.col_end.min(row_area.width);
-                            for x in x0..x1 {
-                                rbuf[(x, 0)].set_bg(sel_bg);
+                let row_has_focus = self
+                    .focused_action
+                    .as_ref()
+                    .is_some_and(|focused_act| cl.hits.iter().any(|h| &h.action == focused_act));
+                let row_has_sel = active_sel.is_some_and(|csel| {
+                    let (lo, hi) = if csel.anchor_line <= csel.focus_line {
+                        (csel.anchor_line, csel.focus_line)
+                    } else {
+                        (csel.focus_line, csel.anchor_line)
+                    };
+                    idx >= lo && idx <= hi
+                });
+                let cacheable = !cl.is_dynamic() && !row_has_focus && !row_has_sel;
+                let rbuf_arc =
+                    if cacheable && let Some(cached) = self.conv_row_raster_cache.get(idx) {
+                        cached
+                    } else {
+                        let mut rbuf = Buffer::empty(row_area);
+                        Block::default()
+                            .style(Style::default().bg(ws_bg))
+                            .render(row_area, &mut rbuf);
+                        Paragraph::new(vec![cl.line_for_spinner(spinner_frame, width_usize)])
+                            .render(row_area, &mut rbuf);
+                        if row_has_focus && let Some(ref focused_act) = self.focused_action {
+                            for h in &cl.hits {
+                                if &h.action == focused_act {
+                                    let x0 = h.col_start.min(row_area.width);
+                                    let x1 = h.col_end.min(row_area.width);
+                                    for x in x0..x1 {
+                                        rbuf[(x, 0)].set_bg(sel_bg);
+                                    }
+                                }
                             }
                         }
-                    }
-                }
-                if let Some(csel) = self.conv_selection
-                    && !csel.is_empty()
-                {
-                    for x in 0..row_area.width {
-                        if csel.contains(conv_rect_out.x.saturating_add(x), idx) {
-                            rbuf[(x, 0)].set_bg(sel_bg);
+                        if row_has_sel && let Some(csel) = active_sel {
+                            for x in 0..row_area.width {
+                                if csel.contains(conv_rect_out.x.saturating_add(x), idx) {
+                                    rbuf[(x, 0)].set_bg(sel_bg);
+                                }
+                            }
                         }
-                    }
-                }
-                extend_wide_cell_backgrounds(&mut rbuf, sel_bg);
+                        extend_wide_cell_backgrounds(&mut rbuf, sel_bg);
+                        let arc = Arc::new(rbuf);
+                        if cacheable {
+                            self.conv_row_raster_cache.insert(idx, Arc::clone(&arc));
+                        }
+                        arc
+                    };
                 self.conv_visible_rows.push(ConvVisibleRow {
                     line_idx: idx,
                     y_units_rel: (line_start_u - vis_top_units_f) as f32,
@@ -4662,7 +4736,7 @@ impl TuiEngine {
                         card_border: cl.card_border,
                         branding_art: cl.branding_art,
                     },
-                    buffer: rbuf,
+                    buffer: rbuf_arc,
                 });
                 idx += 1;
             }
@@ -4673,14 +4747,28 @@ impl TuiEngine {
             && conv_rect_out.width > 0
             && let Some(cl) = self.cached_conv_lines.get(overflow_idx)
         {
-            let row_area = Rect::new(0, 0, conv_rect_out.width, 1);
-            let mut obuf = Buffer::empty(row_area);
-            Block::default()
-                .style(Style::default().bg(palette.bg_workspace.to_ratatui()))
-                .render(row_area, &mut obuf);
-            Paragraph::new(vec![cl.line.clone()]).render(row_area, &mut obuf);
-            extend_wide_cell_backgrounds(&mut obuf, palette.bg_selection.to_ratatui());
-            self.conv_overflow_buf = obuf;
+            self.conv_row_raster_cache
+                .sync_env(conv_rect_out.width, palette.bg_workspace);
+            let obuf_arc = if !cl.is_dynamic()
+                && let Some(cached) = self.conv_row_raster_cache.get(overflow_idx)
+            {
+                cached
+            } else {
+                let row_area = Rect::new(0, 0, conv_rect_out.width, 1);
+                let mut obuf = Buffer::empty(row_area);
+                Block::default()
+                    .style(Style::default().bg(palette.bg_workspace.to_ratatui()))
+                    .render(row_area, &mut obuf);
+                Paragraph::new(vec![cl.line.clone()]).render(row_area, &mut obuf);
+                extend_wide_cell_backgrounds(&mut obuf, palette.bg_selection.to_ratatui());
+                let arc = Arc::new(obuf);
+                if !cl.is_dynamic() {
+                    self.conv_row_raster_cache
+                        .insert(overflow_idx, Arc::clone(&arc));
+                }
+                arc
+            };
+            self.conv_overflow_buf = obuf_arc;
             self.conv_overflow_meta = RowRenderMeta {
                 heading_level: cl.heading_level,
                 compact_text: false,
@@ -5868,5 +5956,69 @@ mod tests {
         engine.resize_and_render(80, 20, &ctx);
         assert_eq!(engine.cached_conv_lines.as_ptr(), lines);
         assert_ne!(find_spinner(&engine).unwrap(), first);
+    }
+
+    #[test]
+    fn smooth_sub_row_scroll_reuses_rasterized_conv_row_buffers() {
+        let mut engine = TuiEngine::new(80, 20);
+        let snap = ClientSnapshot::default();
+        let draft = ComposerDraft::default();
+        let messages: Vec<_> = (0..25)
+            .map(|i| {
+                serde_json::json!({
+                    "role": if i % 2 == 0 { "user" } else { "assistant" },
+                    "content": format!("第 {i} 轮长对话内容用于验证高刷滚动时的行缓冲区复用")
+                })
+            })
+            .collect();
+        let session = SessionViewSnapshot::from_http_payload(
+            serde_json::json!({
+                "id": "s-scroll-cache",
+                "running": false,
+                "messages": messages,
+                "entries": []
+            }),
+            1,
+        )
+        .unwrap();
+        let ctx = TuiRenderContext {
+            snapshot: &snap,
+            active_session: Some(&session),
+            active_session_id: Some("s-scroll-cache"),
+            draft: &draft,
+            outbox_items: &[],
+            cwd: ".",
+            resolved_theme: ResolvedTuiTheme::Dark,
+            font_size: 16,
+            animations_frozen: true,
+            focused: true,
+            cursor_blink_on: true,
+        };
+        engine.resize_and_render(80, 20, &ctx);
+        let max_pos = engine.conv_max_visual_top_rows();
+        assert!(max_pos > 4.0);
+        engine.set_scroll_visual_pos_rows(max_pos - 2.25);
+        engine.resize_and_render(80, 20, &ctx);
+        let first_ptrs: HashMap<usize, *const Buffer> = engine
+            .conv_visible_rows()
+            .iter()
+            .map(|r| (r.line_idx, Arc::as_ptr(&r.buffer)))
+            .collect();
+        assert!(!first_ptrs.is_empty());
+
+        // Scroll slightly by 0.25 rows: overlapping lines must reuse the exact same Arc<Buffer>.
+        engine.set_scroll_visual_pos_rows(max_pos - 2.5);
+        engine.resize_and_render(80, 20, &ctx);
+        let mut reused = 0usize;
+        for row in engine.conv_visible_rows() {
+            if let Some(&prev_ptr) = first_ptrs.get(&row.line_idx) {
+                assert_eq!(Arc::as_ptr(&row.buffer), prev_ptr);
+                reused += 1;
+            }
+        }
+        assert!(
+            reused >= 5,
+            "expected overlapping visible rows to hit cache, got {reused}"
+        );
     }
 }

@@ -512,10 +512,6 @@ impl DesktopSettingsStore {
                     "defaultView".to_owned(),
                     Value::String(DesktopViewMode::Gui.as_str().to_owned()),
                 );
-                init.insert(
-                    "updateChannel".to_owned(),
-                    Value::String(UpdateChannel::Stable.as_str().to_owned()),
-                );
                 init.insert("sidebarCollapsed".to_owned(), Value::Bool(false));
                 init.insert("windowMaximized".to_owned(), Value::Bool(false));
                 init
@@ -559,11 +555,6 @@ impl DesktopSettingsStore {
             map.insert(
                 "updateChannel".to_owned(),
                 Value::String(update_channel.as_str().to_owned()),
-            );
-        } else if !map.contains_key("updateChannel") {
-            map.insert(
-                "updateChannel".to_owned(),
-                Value::String(UpdateChannel::Stable.as_str().to_owned()),
             );
         }
 

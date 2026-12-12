@@ -815,6 +815,15 @@ impl AgentSession {
             return Err(fatal);
         }
 
+        let inbox_steer = if let AgentMessage::User(_) = &message {
+            self.inner
+                .inbox_steers
+                .lock()
+                .expect("inbox steers")
+                .remove(&message.timestamp())
+        } else {
+            None
+        };
         let input_correlation = if message.role() == "user" {
             self.inner
                 .pending_input_correlations
@@ -899,7 +908,9 @@ impl AgentSession {
         // 将最终消息持久化到 SessionManager；失败时设置会话级终止标记并停止运行
         let persist_res: Result<String, SessionStoreError> =
             self.with_session_manager_internal(|sm| {
-                if let Some((client_id, _)) = &input_correlation {
+                if let Some(id) = &inbox_steer {
+                    sm.append_queued_user_message(message.clone(), id, Some(id))
+                } else if let Some((client_id, _)) = &input_correlation {
                     sm.append_queued_user_message(
                         message.clone(),
                         client_id,
@@ -1346,25 +1357,21 @@ impl AgentSession {
                             .collect::<Vec<_>>()
                             .join(""),
                     };
-                    if !text.is_empty() {
-                        let mut removed = false;
-                        {
-                            let mut steer = self.inner.steering_messages.lock().expect("lock");
-                            if let Some(pos) = steer.iter().position(|s| s == &text) {
-                                steer.remove(pos);
-                                removed = true;
-                            }
+                    let mut removed = {
+                        let mut steer = self.inner.steering_messages.lock().expect("lock");
+                        let before = steer.len();
+                        steer.retain(|(timestamp, _)| *timestamp != u.timestamp);
+                        steer.len() != before
+                    };
+                    if !removed && !text.is_empty() {
+                        let mut follow = self.inner.follow_up_messages.lock().expect("lock");
+                        if let Some(pos) = follow.iter().position(|s| s == &text) {
+                            follow.remove(pos);
+                            removed = true;
                         }
-                        if !removed {
-                            let mut follow = self.inner.follow_up_messages.lock().expect("lock");
-                            if let Some(pos) = follow.iter().position(|s| s == &text) {
-                                follow.remove(pos);
-                                removed = true;
-                            }
-                        }
-                        if removed {
-                            self.emit_queue_update();
-                        }
+                    }
+                    if removed {
+                        self.emit_queue_update();
                     }
                 }
                 let _ = self

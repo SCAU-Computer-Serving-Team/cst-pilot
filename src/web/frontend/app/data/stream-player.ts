@@ -83,6 +83,20 @@ export class StreamPacer {
 		};
 	}
 
+	/** 恢复已生成的前缀，避免刷新后从首字重播或覆盖请求期间收到的新帧。 */
+	restore(message: Message): void {
+		const text = playableText(message);
+		if (
+			this.message &&
+			(this.message.timestamp > message.timestamp ||
+				(this.message.timestamp === message.timestamp && this.projected.length >= text.length))
+		)
+			return;
+		this.message = message;
+		this.projected = text;
+		this.flush();
+	}
+
 	/** 收到新的全量快照：有未播放内容时立即走一步，并保持 24ms 步进直到追平。 */
 	update(message: Message): void {
 		if (this.message?.timestamp !== message.timestamp) {

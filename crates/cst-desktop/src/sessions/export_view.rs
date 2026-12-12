@@ -1,9 +1,10 @@
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use cst_client::ClientHandle;
 use cst_client::tool_presenter::{ToolCallInput, ToolResultInput, map_special_tool, map_tool};
-use gpui::{KeyDownEvent, MouseMoveEvent, Pixels, Point, ScrollHandle};
+use gpui::{KeyDownEvent, ListAlignment, ListState, MouseMoveEvent, Pixels, Point};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ElementExt, Icon};
 use gpui_kit::{
@@ -17,7 +18,7 @@ use crate::theme::kbd_focus::{
     KbdBoundsTracker, KbdControlSpec, KbdRailPlacement, KbdTone, pointer_moved_past_threshold,
     render_gliding_control_indicator,
 };
-use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
+use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_list};
 use crate::theme::{
     DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
     scale, space,
@@ -34,8 +35,40 @@ const SLOT_BTN_OPEN: usize = 7;
 use crate::tools::normal_card::render_normal_tool_card_with_args;
 use crate::tools::{SpecialToolDispatchProps, render_special_tool_component};
 use crate::workbench::turn_segments::{
-    ConversationPart, extract_message_text, group_turns_and_results, split_turn,
+    ConversationPart, ToolResults, Turn, extract_message_text, group_turns_and_results, split_turn,
 };
+
+struct ExportParsedPreview {
+    title: String,
+    turns: Vec<Turn>,
+    tool_results: ToolResults,
+    runbook_executions: Vec<cst_client::RunbookExecutionDto>,
+}
+
+impl ExportParsedPreview {
+    fn from_snapshot(snap: &Value) -> Option<Self> {
+        let entries = snap.get("entries").and_then(Value::as_array)?;
+        if entries.is_empty() {
+            return None;
+        }
+        let title = snap
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("会话导出")
+            .to_owned();
+        let runbook_executions: Vec<cst_client::RunbookExecutionDto> = snap
+            .get("runbookExecutions")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        let (turns, tool_results) = group_turns_and_results(entries);
+        Some(Self {
+            title,
+            turns,
+            tool_results,
+            runbook_executions,
+        })
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportFormatChoice {
@@ -98,7 +131,7 @@ pub struct ExportView {
     doc_theme: ExportDocTheme,
     include_thinking: bool,
     include_tools: bool,
-    preview_snapshot: Option<Value>,
+    preview_data: Option<Arc<ExportParsedPreview>>,
     preview_failed: bool,
     preview_task: Option<Task<()>>,
     export_task: Option<Task<()>>,
@@ -106,7 +139,7 @@ pub struct ExportView {
     last_completed_export_id: Option<String>,
     last_completed_dir: Option<String>,
     preview_reveal: motion::SurfaceReveal,
-    preview_scroll: ScrollHandle,
+    preview_list_state: ListState,
     preview_smooth_scroll: SmoothWheelController,
     focus_handle: FocusHandle,
     keyboard_active: bool,
@@ -131,7 +164,7 @@ impl ExportView {
             doc_theme: initial_doc_theme,
             include_thinking: true,
             include_tools: true,
-            preview_snapshot: None,
+            preview_data: None,
             preview_failed: false,
             preview_task: None,
             export_task: None,
@@ -139,7 +172,7 @@ impl ExportView {
             last_completed_export_id: None,
             last_completed_dir: None,
             preview_reveal: motion::SurfaceReveal::default(),
-            preview_scroll: ScrollHandle::new(),
+            preview_list_state: ListState::new(0, ListAlignment::Top, px(640.0)),
             preview_smooth_scroll: SmoothWheelController::new(),
             focus_handle: cx.focus_handle(),
             keyboard_active: false,
@@ -387,8 +420,10 @@ impl ExportView {
         self.preview_task = None;
         self.export_task = None;
         self.open_directory_task = None;
-        self.preview_snapshot = None;
+        self.preview_data = None;
         self.preview_failed = false;
+        self.preview_smooth_scroll.cancel();
+        self.preview_list_state.reset(0);
         self.last_completed_export_id = None;
         self.last_completed_dir = None;
         self.preview_reveal.clear();
@@ -420,22 +455,29 @@ impl ExportView {
             let _ = weak.update(cx, |this, cx| {
                 this.preview_task = None;
                 this.preview_failed = false;
-                this.preview_snapshot = match res {
+                this.preview_data = match res {
                     Ok(snapshot) => {
-                        let ready = snapshot
-                            .get("entries")
-                            .and_then(Value::as_array)
-                            .is_some_and(|entries| !entries.is_empty())
-                            .then_some(snapshot);
-                        if ready.is_some() {
+                        let parsed = ExportParsedPreview::from_snapshot(&snapshot).map(Arc::new);
+                        if let Some(ref data) = parsed {
+                            this.preview_smooth_scroll.cancel();
+                            this.preview_list_state.reset(1 + data.turns.len());
                             this.preview_reveal
                                 .start(Duration::from_millis(180), 4.0, 0.25, cx);
+                        } else {
+                            this.preview_smooth_scroll.cancel();
+                            this.preview_list_state.reset(0);
                         }
-                        ready
+                        parsed
                     }
-                    Err(err) if err.code() == "empty_export" => None,
+                    Err(err) if err.code() == "empty_export" => {
+                        this.preview_smooth_scroll.cancel();
+                        this.preview_list_state.reset(0);
+                        None
+                    }
                     Err(err) => {
                         this.preview_failed = true;
+                        this.preview_smooth_scroll.cancel();
+                        this.preview_list_state.reset(0);
                         cx.emit(ExportViewEvent::ErrorMessage(err.to_string()));
                         None
                     }
@@ -532,128 +574,226 @@ impl ExportView {
         cx.notify();
     }
 
-    fn render_readonly_preview(
+    #[allow(clippy::too_many_arguments)]
+    fn render_preview_row(
         &mut self,
+        ix: usize,
+        data: &ExportParsedPreview,
+        doc_palette: &DesktopPalette,
         mono_family: SharedString,
-        ui_palette: &DesktopPalette,
         scale_factor: f32,
+        preview_op: f32,
+        preview_dy: Pixels,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let doc_palette = self.doc_theme.palette();
-        let (preview_op, preview_dy) = self.preview_reveal.sample(window, cx);
+    ) -> gpui::AnyElement {
+        let total_rows = 1 + data.turns.len();
+        let top_pad = space::GROUP;
+        let bottom_pad = if ix + 1 == total_rows {
+            space::GROUP
+        } else {
+            px(0.0)
+        };
 
-        let viewport_el = if let Some(ref snap) = self.preview_snapshot {
-            let title = snap
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or("会话导出");
-            let entries = snap
-                .get("entries")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let runbook_executions: Vec<cst_client::RunbookExecutionDto> = snap
-                .get("runbookExecutions")
-                .and_then(|v| serde_json::from_value(v.clone()).ok())
-                .unwrap_or_default();
-            let (turns, tool_results) = group_turns_and_results(&entries);
-
-            let mut doc_col = div()
-                .relative()
-                .top(preview_dy)
-                .opacity(preview_op)
-                .w_full()
-                .max_w(px(760.0))
-                .mx_auto()
+        let inner: gpui::AnyElement = if ix == 0 {
+            div()
+                .pb(space::LG)
+                .border_b_1()
+                .border_color(doc_palette.border_subtle)
                 .flex()
-                .flex_col()
-                .gap(space::GROUP)
+                .items_center()
+                .justify_between()
+                .gap(space::SM)
                 .child(
                     div()
-                        .pb(space::LG)
-                        .border_b_1()
-                        .border_color(doc_palette.border_subtle)
+                        .min_w_0()
+                        .flex_1()
                         .flex()
                         .items_center()
-                        .justify_between()
                         .gap(space::SM)
                         .child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .flex()
-                                .items_center()
-                                .gap(space::SM)
-                                .child(
-                                    apply_scale(div(), scale::CAPTION_MEDIUM)
-                                        .px(space::SM)
-                                        .py(space::MICRO)
-                                        .rounded(radius::CONTROL)
-                                        .bg(doc_palette.bg_surface)
-                                        .text_color(doc_palette.text_secondary)
-                                        .flex_shrink_0()
-                                        .child("CST Pilot"),
-                                )
-                                .child(
-                                    apply_scale(div(), scale::TITLE)
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(doc_palette.text_primary)
-                                        .child(cjk_inline_label(title.to_owned())),
-                                ),
+                            apply_scale(div(), scale::CAPTION_MEDIUM)
+                                .px(space::SM)
+                                .py(space::MICRO)
+                                .rounded(radius::CONTROL)
+                                .bg(doc_palette.bg_surface)
+                                .text_color(doc_palette.text_secondary)
+                                .flex_shrink_0()
+                                .child("CST Pilot"),
                         )
-                        .children(self.preview_task.is_some().then(|| {
-                            apply_scale(div(), scale::CAPTION)
-                                .text_color(doc_palette.text_muted)
-                                .child(cjk_inline_label("正在更新预览…"))
-                        })),
-                );
+                        .child(
+                            apply_scale(div(), scale::TITLE)
+                                .min_w_0()
+                                .truncate()
+                                .text_color(doc_palette.text_primary)
+                                .child(cjk_inline_label(data.title.clone())),
+                        ),
+                )
+                .children(self.preview_task.is_some().then(|| {
+                    apply_scale(div(), scale::CAPTION)
+                        .text_color(doc_palette.text_muted)
+                        .child(cjk_inline_label("正在更新预览…"))
+                }))
+                .into_any_element()
+        } else {
+            let t_idx = ix - 1;
+            let Some(turn) = data.turns.get(t_idx) else {
+                return div().into_any_element();
+            };
+            let tool_results = &data.tool_results;
+            let runbook_executions = &data.runbook_executions;
+            let mut turn_box = div()
+                .id(SharedString::from(format!("export-preview-turn-{t_idx}")))
+                .test_support()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(space::MD);
 
-            for (t_idx, turn) in turns.iter().enumerate() {
-                let mut turn_box = div()
-                    .id(SharedString::from(format!("export-preview-turn-{t_idx}")))
-                    .test_support()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(space::MD);
+            if let Some(ref u) = turn.user {
+                let utext = extract_message_text(u.raw.get("message").unwrap_or(&u.raw));
+                if !utext.trim().is_empty() {
+                    turn_box = turn_box.child(
+                        div().w_full().flex().justify_end().child(
+                            apply_scale(div(), scale::BODY)
+                                .max_w(px(560.0))
+                                .px(space::LG)
+                                .py(space::SM)
+                                .rounded(radius::ROW)
+                                .bg(doc_palette.bg_surface)
+                                .text_color(doc_palette.text_primary)
+                                .child(SharedString::from(utext)),
+                        ),
+                    );
+                }
+            }
 
-                if let Some(ref u) = turn.user {
-                    let utext = extract_message_text(u.raw.get("message").unwrap_or(&u.raw));
-                    if !utext.trim().is_empty() {
-                        turn_box = turn_box.child(
-                            div().w_full().flex().justify_end().child(
-                                apply_scale(div(), scale::BODY)
-                                    .max_w(px(560.0))
-                                    .px(space::LG)
-                                    .py(space::SM)
+            if !turn.assistants.is_empty() {
+                let split = split_turn(&turn.assistants);
+                for part in split.process {
+                    match part.part {
+                        ConversationPart::Thinking(th) if !th.thinking.trim().is_empty() => {
+                            turn_box = turn_box.child(
+                                apply_scale(div(), scale::CAPTION)
+                                    .p(space::MD)
                                     .rounded(radius::ROW)
                                     .bg(doc_palette.bg_surface)
-                                    .text_color(doc_palette.text_primary)
-                                    .child(SharedString::from(utext)),
-                            ),
-                        );
-                    }
-                }
-
-                if !turn.assistants.is_empty() {
-                    let split = split_turn(&turn.assistants);
-                    for part in split.process {
-                        match part.part {
-                            ConversationPart::Thinking(th) if !th.thinking.trim().is_empty() => {
-                                turn_box = turn_box.child(
-                                    apply_scale(div(), scale::CAPTION)
-                                        .p(space::MD)
-                                        .rounded(radius::ROW)
-                                        .bg(doc_palette.bg_surface)
-                                        .text_color(doc_palette.text_secondary)
-                                        .child(SharedString::from(th.thinking)),
-                                );
+                                    .text_color(doc_palette.text_secondary)
+                                    .child(SharedString::from(th.thinking)),
+                            );
+                        }
+                        ConversationPart::Special { kind, call: tc } => {
+                            let res_val = tool_results.for_special(kind, &part.entry_key, &tc.id);
+                            let input = ToolCallInput {
+                                id: tc.id.clone(),
+                                name: tc.name.clone(),
+                                arguments: tc.arguments.as_object().cloned().unwrap_or_default(),
+                                execution: None,
+                            };
+                            let parsed = res_val.map(ToolResultInput::from_message_json);
+                            if let Some(mut special) =
+                                map_special_tool(&input, parsed.as_ref(), false)
+                            {
+                                if let cst_client::tool_presenter::SpecialToolView::Runbook {
+                                    runbook_id,
+                                    deprecated,
+                                    deprecated_reason,
+                                    ..
+                                } = &mut special
+                                    && let Some(reason_opt) = runbook_id
+                                        .as_deref()
+                                        .and_then(|rid| tool_results.deprecated_runbooks().get(rid))
+                                {
+                                    *deprecated = true;
+                                    *deprecated_reason = reason_opt.clone();
+                                }
+                                let entry_id = part.entry_key.as_str();
+                                let runbook_steps: Vec<
+                                    crate::tools::runbook_card::RunbookStepUi<'_>,
+                                > = if let cst_client::tool_presenter::SpecialToolView::Runbook {
+                                    commands,
+                                    step_policies,
+                                    runbook_id,
+                                    version,
+                                    ..
+                                } = &special
+                                {
+                                    let version_u64 = version.and_then(|v| u64::try_from(v).ok());
+                                    (0..commands.len())
+                                        .map(|idx| {
+                                            let policy = step_policies.get(idx);
+                                            let latest_exec = runbook_executions
+                                                .iter()
+                                                .filter(|ex| {
+                                                    ex.step_index == idx
+                                                        && ex.matches_card(
+                                                            entry_id,
+                                                            &tc.id,
+                                                            runbook_id.as_deref(),
+                                                            version_u64,
+                                                        )
+                                                })
+                                                .max_by(|a, b| a.started_at.cmp(&b.started_at));
+                                            let has_static_block = policy
+                                                .and_then(|p| p.blocked_reason.as_deref())
+                                                .is_some_and(|s| !s.is_empty());
+                                            crate::tools::runbook_card::RunbookStepUi {
+                                                policy,
+                                                execution: latest_exec,
+                                                confirming: false,
+                                                pending: false,
+                                                output_expanded: latest_exec.is_some()
+                                                    || has_static_block,
+                                                play_focus: None,
+                                            }
+                                        })
+                                        .collect()
+                                } else {
+                                    Vec::new()
+                                };
+                                turn_box = turn_box.child(render_special_tool_component(
+                                    SpecialToolDispatchProps {
+                                        session_id: &self.session_id,
+                                        entry_id,
+                                        call_id: &tc.id,
+                                        view: &special,
+                                        pending_bitlocker: None,
+                                        secret_input: None,
+                                        runbook_steps: &runbook_steps,
+                                        details_expanded: true,
+                                        warning_hovered: false,
+                                        transparency_enabled: false,
+                                        scale_factor,
+                                        running_light_allowed: false,
+                                        started_at: None,
+                                        animate_enter: false,
+                                        export_mode: true,
+                                        kbd_focus_style:
+                                            cst_client::KeyboardFocusStyleDto::Brackets,
+                                        scroll_handle: None,
+                                    },
+                                    self.client.clone(),
+                                    mono_family.clone(),
+                                    doc_palette,
+                                    &|_| false,
+                                    Rc::new(|_, _| {}),
+                                    Rc::new(|_, _, _, _| {}),
+                                    Rc::new(|_, _, _, _| {}),
+                                    Rc::new(|_, _, _, _| {}),
+                                    Rc::new(|_, _, _, _, _, _| {}),
+                                    Rc::new(|_, _, _| {}),
+                                    Rc::new(|_, _, _, _, _, _| {}),
+                                    Rc::new(|_, _, _, _, _| {}),
+                                    |_, _, _, _| {},
+                                    |_, _| {},
+                                    window,
+                                    cx,
+                                ));
                             }
-                            ConversationPart::Special { kind, call: tc } => {
-                                let res_val =
-                                    tool_results.for_special(kind, &part.entry_key, &tc.id);
+                        }
+                        ConversationPart::Tools(calls) => {
+                            for tc in calls {
+                                let res_val = tool_results.for_normal(&part.entry_key, &tc);
                                 let input = ToolCallInput {
                                     id: tc.id.clone(),
                                     name: tc.name.clone(),
@@ -665,205 +805,137 @@ impl ExportView {
                                     execution: None,
                                 };
                                 let parsed = res_val.map(ToolResultInput::from_message_json);
-                                if let Some(mut special) =
-                                    map_special_tool(&input, parsed.as_ref(), false)
-                                {
-                                    if let cst_client::tool_presenter::SpecialToolView::Runbook {
-                                        runbook_id,
-                                        deprecated,
-                                        deprecated_reason,
-                                        ..
-                                    } = &mut special
-                                        && let Some(reason_opt) =
-                                            runbook_id.as_deref().and_then(|rid| {
-                                                tool_results.deprecated_runbooks().get(rid)
-                                            })
-                                    {
-                                        *deprecated = true;
-                                        *deprecated_reason = reason_opt.clone();
-                                    }
-                                    let entry_id = part.entry_key.as_str();
-                                    let runbook_steps: Vec<
-                                        crate::tools::runbook_card::RunbookStepUi<'_>,
-                                    > = if let cst_client::tool_presenter::SpecialToolView::Runbook {
-                                        commands,
-                                        step_policies,
-                                        runbook_id,
-                                        version,
-                                        ..
-                                    } = &special
-                                    {
-                                        let version_u64 =
-                                            version.and_then(|v| u64::try_from(v).ok());
-                                        (0..commands.len())
-                                            .map(|idx| {
-                                                let policy = step_policies.get(idx);
-                                                let latest_exec = runbook_executions
-                                                    .iter()
-                                                    .filter(|ex| {
-                                                        ex.step_index == idx
-                                                            && ex.matches_card(entry_id, &tc.id, runbook_id.as_deref(), version_u64)
-                                                    })
-                                                    .max_by(|a, b| a.started_at.cmp(&b.started_at));
-                                                let has_static_block = policy
-                                                    .and_then(|p| p.blocked_reason.as_deref())
-                                                    .is_some_and(|s| !s.is_empty());
-                                                crate::tools::runbook_card::RunbookStepUi {
-                                                    policy,
-                                                    execution: latest_exec,
-                                                    confirming: false,
-                                                    pending: false,
-                                                    output_expanded: latest_exec.is_some()
-                                                        || has_static_block,
-                                                    play_focus: None,
-                                                }
-                                            })
-                                            .collect()
-                                    } else {
-                                        Vec::new()
-                                    };
-                                    turn_box = turn_box.child(render_special_tool_component(
-                                        SpecialToolDispatchProps {
-                                            session_id: &self.session_id,
-                                            entry_id,
-                                            call_id: &tc.id,
-                                            view: &special,
-                                            pending_bitlocker: None,
-                                            secret_input: None,
-                                            runbook_steps: &runbook_steps,
-                                            details_expanded: true,
-                                            warning_hovered: false,
-                                            transparency_enabled: false,
-                                            scale_factor,
-                                            running_light_allowed: false,
-                                            started_at: None,
-                                            animate_enter: false,
-                                            export_mode: true,
-                                            kbd_focus_style:
-                                                cst_client::KeyboardFocusStyleDto::Brackets,
-                                            scroll_handle: None,
-                                        },
-                                        self.client.clone(),
-                                        mono_family.clone(),
-                                        &doc_palette,
-                                        &|_| false,
-                                        Rc::new(|_, _| {}),
-                                        Rc::new(|_, _, _, _| {}),
-                                        Rc::new(|_, _, _, _| {}),
-                                        Rc::new(|_, _, _, _| {}),
-                                        Rc::new(|_, _, _, _, _, _| {}),
-                                        Rc::new(|_, _, _| {}),
-                                        Rc::new(|_, _, _, _, _, _| {}),
-                                        Rc::new(|_, _, _, _, _| {}),
-                                        |_, _, _, _| {},
-                                        |_, _| {},
-                                        window,
-                                        cx,
-                                    ));
-                                }
+                                let card_view = parsed.as_ref().map(|p| map_tool(&input, p));
+                                // Arguments came from the server's sanitized export snapshot.
+                                turn_box = turn_box.child(render_normal_tool_card_with_args(
+                                    &tc.id,
+                                    &tc.name,
+                                    Some(&tc.arguments),
+                                    None,
+                                    res_val.is_some(),
+                                    parsed.as_ref().is_some_and(|p| p.is_error),
+                                    false,
+                                    false,
+                                    None,
+                                    card_view.as_ref(),
+                                    true,
+                                    false,
+                                    mono_family.clone(),
+                                    doc_palette,
+                                    &|_| false,
+                                    Rc::new(|_, _, _| {}),
+                                    Rc::new(|_, _, _| {}),
+                                    Rc::new(|_, _, _| {}),
+                                    |_, _, _, _| {},
+                                    window,
+                                    cx,
+                                ));
                             }
-                            ConversationPart::Tools(calls) => {
-                                for tc in calls {
-                                    let res_val = tool_results.for_normal(&part.entry_key, &tc);
-                                    let input = ToolCallInput {
-                                        id: tc.id.clone(),
-                                        name: tc.name.clone(),
-                                        arguments: tc
-                                            .arguments
-                                            .as_object()
-                                            .cloned()
-                                            .unwrap_or_default(),
-                                        execution: None,
-                                    };
-                                    let parsed = res_val.map(ToolResultInput::from_message_json);
-                                    let card_view = parsed.as_ref().map(|p| map_tool(&input, p));
-                                    // Arguments came from the server's sanitized export snapshot.
-                                    turn_box = turn_box.child(render_normal_tool_card_with_args(
-                                        &tc.id,
-                                        &tc.name,
-                                        Some(&tc.arguments),
-                                        None,
-                                        res_val.is_some(),
-                                        parsed.as_ref().is_some_and(|p| p.is_error),
-                                        false,
-                                        false,
-                                        None,
-                                        card_view.as_ref(),
-                                        true,
-                                        false,
-                                        mono_family.clone(),
-                                        &doc_palette,
-                                        &|_| false,
-                                        Rc::new(|_, _, _| {}),
-                                        Rc::new(|_, _, _| {}),
-                                        Rc::new(|_, _, _| {}),
-                                        |_, _, _, _| {},
-                                        window,
-                                        cx,
-                                    ));
-                                }
-                            }
-                            ConversationPart::Text(txt) if !txt.trim().is_empty() => {
-                                turn_box = turn_box.child(
-                                    apply_scale(div(), scale::BODY)
-                                        .text_color(doc_palette.text_primary)
-                                        .child(SharedString::from(txt)),
-                                );
-                            }
-                            _ => {}
                         }
-                    }
-                    if !split.final_text.trim().is_empty() {
-                        turn_box = turn_box.child(
-                            apply_scale(div(), scale::BODY)
-                                .text_color(doc_palette.text_primary)
-                                .child(SharedString::from(split.final_text)),
-                        );
-                    }
-                    if let Some(ref err_pres) = split.assistant_error {
-                        let mut err_col = div()
-                            .id(SharedString::from(format!("export-preview-error-{t_idx}")))
-                            .test_support()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap(space::SM)
-                            .child(
+                        ConversationPart::Text(txt) if !txt.trim().is_empty() => {
+                            turn_box = turn_box.child(
                                 apply_scale(div(), scale::BODY)
                                     .text_color(doc_palette.text_primary)
-                                    .child(SharedString::from(err_pres.headline.clone())),
-                            );
-                        if let Some(ref raw_detail) = err_pres.raw_detail {
-                            err_col = err_col.child(
-                                div()
-                                    .w_full()
-                                    .p(space::MD)
-                                    .rounded(radius::ROW)
-                                    .bg(doc_palette.bg_surface)
-                                    .border_1()
-                                    .border_color(doc_palette.border_subtle)
-                                    .font_family(mono_family.clone())
-                                    .text_size(scale::CAPTION.font_size)
-                                    .line_height(scale::CAPTION.line_height)
-                                    .text_color(doc_palette.text_secondary)
-                                    .child(SharedString::from(raw_detail.clone())),
+                                    .child(SharedString::from(txt)),
                             );
                         }
-                        turn_box = turn_box.child(err_col);
-                    }
-                    if split.was_aborted {
-                        turn_box = turn_box.child(
-                            apply_scale(div(), scale::UI)
-                                .text_color(doc_palette.text_muted)
-                                .child("已停止生成"),
-                        );
+                        _ => {}
                     }
                 }
-                doc_col = doc_col.child(turn_box);
+                if !split.final_text.trim().is_empty() {
+                    turn_box = turn_box.child(
+                        apply_scale(div(), scale::BODY)
+                            .text_color(doc_palette.text_primary)
+                            .child(SharedString::from(split.final_text)),
+                    );
+                }
+                if let Some(ref err_pres) = split.assistant_error {
+                    let mut err_col = div()
+                        .id(SharedString::from(format!("export-preview-error-{t_idx}")))
+                        .test_support()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(space::SM)
+                        .child(
+                            apply_scale(div(), scale::BODY)
+                                .text_color(doc_palette.text_primary)
+                                .child(SharedString::from(err_pres.headline.clone())),
+                        );
+                    if let Some(ref raw_detail) = err_pres.raw_detail {
+                        err_col = err_col.child(
+                            div()
+                                .w_full()
+                                .p(space::MD)
+                                .rounded(radius::ROW)
+                                .bg(doc_palette.bg_surface)
+                                .border_1()
+                                .border_color(doc_palette.border_subtle)
+                                .font_family(mono_family.clone())
+                                .text_size(scale::CAPTION.font_size)
+                                .line_height(scale::CAPTION.line_height)
+                                .text_color(doc_palette.text_secondary)
+                                .child(SharedString::from(raw_detail.clone())),
+                        );
+                    }
+                    turn_box = turn_box.child(err_col);
+                }
+                if split.was_aborted {
+                    turn_box = turn_box.child(
+                        apply_scale(div(), scale::UI)
+                            .text_color(doc_palette.text_muted)
+                            .child("已停止生成"),
+                    );
+                }
             }
+            turn_box.into_any_element()
+        };
 
-            smooth_wheel_scroll(
-                &self.preview_scroll,
+        div()
+            .w_full()
+            .pt(top_pad)
+            .pb(bottom_pad)
+            .px(space::GROUP)
+            .relative()
+            .top(preview_dy)
+            .opacity(preview_op)
+            .child(div().w_full().max_w(px(760.0)).mx_auto().child(inner))
+            .into_any_element()
+    }
+
+    fn render_readonly_preview(
+        &mut self,
+        mono_family: SharedString,
+        ui_palette: &DesktopPalette,
+        scale_factor: f32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let doc_palette = self.doc_theme.palette();
+        let (preview_op, preview_dy) = self.preview_reveal.sample(window, cx);
+
+        let viewport_el = if let Some(ref data) = self.preview_data {
+            let data = Arc::clone(data);
+            let ent = cx.entity();
+            let list_el = gpui::list(self.preview_list_state.clone(), move |ix, window, cx| {
+                ent.update(cx, |this, cx| {
+                    this.render_preview_row(
+                        ix,
+                        &data,
+                        &doc_palette,
+                        mono_family.clone(),
+                        scale_factor,
+                        preview_op,
+                        preview_dy,
+                        window,
+                        cx,
+                    )
+                })
+            })
+            .size_full();
+
+            smooth_wheel_list(
+                &self.preview_list_state,
                 &self.preview_smooth_scroll,
                 cx.reduce_motion(),
                 div()
@@ -872,14 +944,12 @@ impl ExportView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .p(space::GROUP)
                     .rounded(radius::ROW)
                     .border_1()
                     .border_color(ui_palette.border_subtle)
-                    .overflow_y_scroll()
-                    .track_scroll(&self.preview_scroll)
                     .bg(doc_palette.bg_workspace)
-                    .child(doc_col),
+                    .overflow_hidden()
+                    .child(list_el),
             )
             .into_any_element()
         } else {
