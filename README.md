@@ -1,6 +1,6 @@
 # CST Pilot
 
-> Computer Service Team · Portable Diagnostics Kit
+> 华南农业大学计算机维护队 · 便携式 Windows 现场诊断工具
 
 <p align="center">
   <img src="assets/logo.png" alt="CST Pilot" width="820">
@@ -22,53 +22,90 @@
 </p>
 
 <p align="center">
-  <b>下载</b>：<a href="https://github.com/SCAU-Computer-Serving-Team/cst-pilot/releases/latest">最新发行版</a> · <a href="https://github.com/SCAU-Computer-Serving-Team/cst-pilot/releases">全部版本</a>
+  <b>官网</b>：<a href="https://cst-pilot.cstoa.top/">cst-pilot.cstoa.top</a> ·
+  <b>下载</b>：<a href="https://github.com/SCAU-Computer-Serving-Team/cst-pilot/releases/latest">最新发行版</a> ·
+  <a href="https://github.com/SCAU-Computer-Serving-Team/cst-pilot/releases">全部版本</a>
 </p>
 
-**CST Pilot** 是计算机维护队（Computer Service Team，**CST**）的便携式 Windows 现场诊断工具，基于自研 Rust Pi 核心构建，在机主电脑上即插即用，不向系统安装运行环境或驱动。
+**CST Pilot** 是计算机维护队（Computer Service Team，**CST**）打造的便携式 Windows 现场诊断工具，基于自研 Rust + GPUI 核心构建。工具包免安装放入 U 盘即可运行，不必安装依赖。通过统一的本机后台服务支撑桌面端、同窗内置终端（TUI）与网页端三个界面。
+
+## 快速开始
+
+1. 前往 [cst-pilot.cstoa.top](https://cst-pilot.cstoa.top/) 或 [GitHub Releases](https://github.com/SCAU-Computer-Serving-Team/cst-pilot/releases/latest) 下载 `cst-pilot-v0.7.0-windows-x64.zip`（约 `47.8 MiB`，适用于 Windows 10 / 11 x64）
+2. 解压到新目录后双击运行 `cst-pilot.exe`；使用说明与开源协议位于 `docs/`。
+3. 安装包不包含模型密钥，可在设置页配置服务商 API Key、自定义网关或使用 CSTOA 扫码登录。
 
 ## 核心能力
 
-1. **只读软硬件诊断**：覆盖整机负载、进程与 GPU 占用、硬件传感、开机自启、Windows 事件日志、设备与驱动，以及纯 Rust `$MFT` / Win32 并行磁盘扫描与全电脑文件检索。
-2. **受控修复交付**：常规修复由队员手动执行，工具按风险分档生成 `.txt` 命令清单至 `artifacts/<日期>/runbook/`，并支持一键在记事本打开。
-3. **BitLocker 受控操作**：支持只读状态查询，以及经本地隐藏输入或显式确认的恢复密码解锁与解密。
-4. **三端工作台**：公用后台服务同时支撑 GPUI 原生桌面端、同窗内置终端（TUI）与本机浏览器 Web 界面，支持会话长图 PNG 与离线 HTML 导出。
-5. **原位验签升级**：经双重 Ed25519 验签检查并原位升级只读程序区，保留全部配置与会话历史，异常时自动回滚。
+### 桌面、终端与网页工作台
 
-## 开发与启动
+- **原生桌面端**：双主题与窄屏自适应，支持图片拖放粘贴、工具卡片划词复制与高刷新率渲染，桌面端列表接入按需渲染与平滑滚动。
+- **三端随时切换**：顶栏可直接切换 GPUI 桌面端、Ratatui 同窗内置终端与本机网页端，三端共享全部会话记录、凭据与模型配置。
+- **跨会话检索与快捷键**：支持按关键词或拼音跨会话搜索并直接定位到命中消息行；常用操作支持纯键盘完成（`Ctrl+O` 打开会话或产物、`Ctrl+P` 唤起命令面板、`Ctrl+J` 聚焦输入框、方向键导航）。
+- **会话导出与原位更新**：支持预览并导出高清长图 PNG 或可离线展开详情的 HTML 文件；支持软件内检查更新并在「设置 · 常规 · 软件更新」切换「正式版 / 测试版」通道，经双重 Ed25519 验签后原位替换程序区并保留个人数据，异常时自动回滚。
 
-支持 Windows 10/11 x64。本机运行 Cargo 命令请通过 [cargo-safe.ps1](scripts/dev/cargo-safe.ps1)（自动预留 2 个逻辑核）：
+### 诊断工具与安全维护
+
+工具包固定开放 15 项只读与受控工具，禁用通用命令执行与文件写入：
+
+| 类别 | 工具与能力 | 说明 |
+|---|---|---|
+| 高速磁盘与文件检索 | `disk`、`ls`、`fffind`、`ffgrep`、`read` | 基于 `$MFT` 单遍流式快照与 Win32 并行接口，现代常见 NTFS 系统下首次建立整卷索引平均约 `0.3～0.6` 秒，缓存命中后查询在 `0.04` 秒以内 |
+| 硬件传感与系统诊断 | `sys`、`startup`、`eventlog`、`driver` | 读取 CPU、内存、GPU 负载与温度传感器、活动网络端口、进程状态、开机自启项、Windows 事件日志及驱动状态 |
+| 只读脚本分析 | `codemode` | 在只读 QuickJS 沙箱内并发调用只读工具筛选并汇总数据，支持将异常摘要或图像带入对话 |
+| 交互式修复清单 | `runbook` | 按「安全」「低风险」「需确认」分档展示，支持在界面点击执行单条 PowerShell 5.1 命令、高风险行内二次确认及导出 `.txt` 供记事本打开 |
+| BitLocker 控制 | `bitlocker` | 支持只读查询加密状态；解锁或解密时经本地隐藏输入框读取恢复密钥并关闭输入法，密钥不进入模型上下文、日志或遥测 |
+| 联网检索 | `web_search`、`web_fetch`、`get_search_content` | 断网环境下本地工具正常运行；联网支持 Exa 与 DeepSeek 检索，可在「设置 → 工具配置」放行 TUN 代理网段并测试连通 |
+
+### 模型接入与会话控制
+
+- **多服务商与登录**：基于开源项目 [pi](https://github.com/earendil-works/pi) 的核心架构，内置 26 家以上模型服务商（含 Google Vertex 与自定义网关），支持模型目录热更新、密钥连通性测试及 CSTOA 扫码查看额度。
+- **插队、排队与重试**：生成期间可直接插队（Steer）修正指令或排队等待发送，中止或退出时自动清理未发送项；网络异常自动重试并显示进度。
+- **分支树与上下文压缩**：通过 `/tree` 或 `/fork` 从任意历史节点分叉排查，或运行 `/compact` 压缩早期记录保留核心结论。
+
+## 目录分区与安全隔离
+
+工具包将运行状态限制在自身目录四个分区内：
+
+| 目录           | 用途                                        |
+| ------------ | ----------------------------------------- |
+| `app/`       | 只读程序区：后台服务、更新器、提示词、诊断技能、默认模板与共享字体         |
+| `data/`      | 用户持久数据：模型与外观配置、凭据、会话记录、收件箱、运行日志与遥测        |
+| `artifacts/` | 现场交付产物：按日期归档的命令清单 `.txt` 与会话导出 PNG / HTML |
+| `.state/`    | 运行态与锁文件：服务凭证、写锁与升级事务                      |
+
+
+## 源码开发与构建
+
+开发环境为 Windows 10/11 x64。本机运行 Cargo 命令须通过 [cargo-safe.ps1](scripts/dev/cargo-safe.ps1)（自动预留 2 个逻辑核）：
 
 ```powershell
-# 启动桌面端（顶栏可随时切换图形 / 终端视图，--release 启动优化版）
+# 启动桌面端（--release 启动优化版，顶栏可切换 TUI / 网页视图）
 .\pi-desktop.cmd
 
-# 构建前端并启动独立 Web 调试服务
+# 构建 Web 前端并启动独立 Web 调试服务
 npm run build --prefix src/web/frontend
 .\pi-web.cmd
 
-# 运行契约与文档链接检查
+# 检查工作区并运行文档、边界与单元测试
 node --test src/test/*.test.mjs
+pwsh -NoProfile -File scripts/dev/cargo-safe.ps1 check --workspace --all-targets --locked
+pwsh -NoProfile -File scripts/dev/cargo-safe.ps1 test --workspace --locked
 ```
 
-完整架构、模块源码入口与安全隔离边界见 [项目总览](doc/OVERVIEW.md)，测试与真机验收见 [测试与兼容手册](doc/TESTING.md)。
+| 目录                  | 用途                                                                                                                                       |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `crates/`           | Rust 工作区：通用核心 `pi-*`、诊断与业务核 `cst-kit`、后台服务 `cst-server`、桌面与终端 `cst-{client,desktop,tui}`、更新器 `cst-updater`、端到端测试 `cst-e2e` 与打包工具 `xtask` |
+| `src/web/frontend/` | React 19 本机 Web 工作台前端源码                                                                                                                  |
+| `src/test/`         | 架构边界、设计变量、工具契约与文档链接自动化测试                                                                                                                 |
+| `app/`              | 随包只读分发的运行期提示词、诊断技能、模板与遥测配置                                                                                                               |
+| `design/`           | 项目的设计资产                                                                                                                                  |
+| `doc/`              | 架构总览、决策记录、测试手册与外部协议文档                                                                                                                    |
+| `scripts/dev/`      | 本地构建、无回显填密与辅助脚本                                                                                                                          |
 
-## 顶层目录
+## 隐私与许可
 
-| 目录 | 用途 |
-|---|---|
-| `crates/` | Rust 工作区：通用核心 `pi-*`、原生诊断与业务核 `cst-kit`、后台服务 `cst-server`、桌面/终端 `cst-{client,desktop,tui}`、更新器 `cst-updater` 与构建工具 `xtask` |
-| `src/web/frontend/` | React 19 本机 Web 工作台前端源码 |
-| `src/test/` | 架构边界、设计令牌、工具契约与文档链接自动化测试 |
-| `app/` | 随发行包只读分发的运行期提示词、诊断技能、默认模板与遥测配置 |
-| `design/` | `.pen` 设计画布、[storybook.html](design/storybook.html) 与着色器资源 |
-| `doc/` | 精简项目文档（总览、待办、架构决策、测试手册与外部协议） |
-| `scripts/dev/` | 本地开发、无回显填密、录屏与 `cargo-safe.ps1` 辅助脚本 |
+- **匿名遥测**：默认启用，未登录时使用匿名安装签名，不采集对话正文、凭据与机主文件名，可在设置或 `data/config/telemetry.json` 中关闭，字段边界见 [信息收集契约](doc/contract.md)。
+- **开源许可**：采用 [MIT 许可证](LICENSE)，第三方声明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。项目名称中的 **pilot** 致敬所基于的开源项目 [pi](https://github.com/earendil-works/pi)。
 
-## 许可与隐私
-
-- 遥测默认启用，未登录时采用匿名安装签名，不采集对话正文、凭据与机主文件名，字段边界见 [信息收集契约](doc/contract.md)。
-- 本项目采用 [MIT 许可证](LICENSE)，第三方声明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
-- 名称中的 **pilot** 致敬本项目所基于的开源项目 [pi](https://github.com/earendil-works/pi)。
-
-[更新记录](CHANGELOG.md) · [项目总览](doc/OVERVIEW.md) · [待办议题](doc/TASKS.md) · [测试手册](doc/TESTING.md)
+[更新记录](CHANGELOG.md) · [项目总览](doc/OVERVIEW.md) 
