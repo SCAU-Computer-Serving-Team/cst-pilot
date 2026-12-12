@@ -121,6 +121,10 @@ impl ConvLine {
         cl
     }
 
+    pub(crate) fn is_dynamic(&self) -> bool {
+        self.spinner_span.is_some() || self.active_elapsed.is_some()
+    }
+
     pub(crate) fn line_for_spinner(&self, frame: usize, width: usize) -> Line<'static> {
         let mut line = self.line.clone();
         if let Some(index) = self.spinner_span {

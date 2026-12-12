@@ -99,9 +99,26 @@ impl SessionViewSnapshot {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let estimated_bytes = serde_json::to_vec(&messages_vec)
-            .map(|b| b.len())
-            .unwrap_or(1024)
+        let streaming_assistant = obj
+            .get("streamingAssistant")
+            .filter(|message| running && message["role"] == "assistant")
+            .cloned();
+        let active_tools = obj
+            .get("activeTools")
+            .and_then(Value::as_object)
+            .filter(|_| running)
+            .map(|tools| {
+                tools
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect::<BTreeMap<_, _>>()
+            })
+            .unwrap_or_default();
+        let estimated_bytes = streaming_assistant.as_ref().map_or(0, json_size)
+            + active_tools.values().map(json_size).sum::<usize>()
+            + serde_json::to_vec(&messages_vec)
+                .map(|b| b.len())
+                .unwrap_or(1024)
             + serde_json::to_vec(&entries_vec)
                 .map(|b| b.len())
                 .unwrap_or(512);
@@ -131,8 +148,8 @@ impl SessionViewSnapshot {
             bitlocker: obj.get("bitlocker").cloned(),
             runbook_executions: Arc::new(runbook_executions),
             runbook_exec_available,
-            streaming_assistant: None,
-            active_tools: Arc::new(BTreeMap::new()),
+            streaming_assistant,
+            active_tools: Arc::new(active_tools),
             active_turn_started_ms: running.then(now_epoch_ms),
             estimated_bytes,
         })
@@ -1192,6 +1209,20 @@ mod tests {
         let assistant = json!({"role": "assistant", "timestamp": 100, "content": [{"type": "text", "text": "完成"}]});
         let mut store = SessionStore::default();
         let g = store.begin_loading_if_absent("s1").unwrap();
+        let live = json!({"role": "assistant", "timestamp": 100, "content": "完"});
+        let FinishLoadingOutcome::Installed(partial) = store.finish_loading_snapshot(
+            "s1",
+            g,
+            json!({
+                "id": "s1", "eventCursor": "ep1:4", "running": true, "streamingAssistant": live,
+                "activeTools": {"tool-1": {"toolCallId": "tool-1"}}
+            }),
+        ) else {
+            panic!("expected in-progress snapshot")
+        };
+        assert_eq!(partial.streaming_assistant.as_ref(), Some(&live));
+        assert!(partial.active_tools.contains_key("tool-1"));
+        let g = store.reset_to_loading("s1");
         store.apply_session_event(
             "s1",
             Some(("ep1".into(), 5)),
@@ -1207,6 +1238,7 @@ mod tests {
         };
         assert_eq!(snap.messages.as_slice(), &[assistant]);
         assert_eq!(snap.event_cursor, Some(("ep1".into(), 5)));
+        assert!(snap.streaming_assistant.is_none() && snap.active_tools.is_empty());
     }
 
     #[test]

@@ -1,5 +1,4 @@
-use std::collections::{BTreeSet, HashSet, VecDeque};
-use std::future::Future;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,16 +9,14 @@ use pi_agent::{AgentMessage, BoxFuture};
 use pi_ai::{ImageContent, StopReason};
 use pi_session::{
     AgentSession, AgentSessionEvent, InputSource, PromptOptions, SessionEntry,
-    StreamingInputBehavior, parse_iso_timestamp_ms,
+    parse_iso_timestamp_ms,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::discovery::SessionOwnerLock;
 use crate::session::attachments::{ImageRef, ImageStore};
-use crate::session::decorators::{
-    INPUT_MESSAGE_CUSTOM_TYPE, MessageDecorators, is_browser_visible_message,
-};
+use crate::session::decorators::{MessageDecorators, is_browser_visible_message};
 use crate::session::events::{SessionEvents, sanitize_browser_json_in_place};
 use crate::session::inbox::{InboxError, InboxExecutor, SessionInbox};
 use crate::session::interactions::{BitLockerSessionBridge, ServerUiBridge};
@@ -63,98 +60,11 @@ impl CompactSessionError {
     }
 }
 
-/// Tracks durable inbox input acceptance directly from `AgentSession` entries and events,
-/// independent of UI `MessageDecorators`.
-#[derive(Clone, Default)]
-struct AcceptedInputTracker {
-    inner: Arc<Mutex<AcceptedInputState>>,
-}
-
-#[derive(Default)]
-struct AcceptedInputState {
-    pending: VecDeque<String>,
-    accepted: HashSet<String>,
-}
-
-impl AcceptedInputTracker {
-    fn from_session(session: &AgentSession) -> Self {
-        let mut accepted = HashSet::new();
-        let entries = session.with_session_manager(|sm| sm.get_entries());
-        for entry in entries {
-            if let SessionEntry::Custom(custom) = entry
-                && custom.custom_type == INPUT_MESSAGE_CUSTOM_TYPE
-                && let Some(id) = custom
-                    .data
-                    .as_ref()
-                    .and_then(|d| d.get("id"))
-                    .and_then(Value::as_str)
-            {
-                accepted.insert(id.to_owned());
-            }
-        }
-        Self {
-            inner: Arc::new(Mutex::new(AcceptedInputState {
-                pending: VecDeque::new(),
-                accepted,
-            })),
-        }
-    }
-
-    fn on_event(&self, event: &AgentSessionEvent) {
-        match event {
-            AgentSessionEvent::MessageStart {
-                message: AgentMessage::User(_),
-            } => {
-                let mut guard = self.inner.lock().expect("accepted_inputs lock");
-                if let Some(id) = guard.pending.pop_front() {
-                    guard.accepted.insert(id);
-                }
-            }
-            AgentSessionEvent::AgentEnd { .. } => {
-                self.inner
-                    .lock()
-                    .expect("accepted_inputs lock")
-                    .pending
-                    .clear();
-            }
-            _ => {}
-        }
-    }
-
-    async fn track<T, F, Fut>(&self, id: &str, deferred: bool, action: F) -> Result<T, String>
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output = Result<T, String>>,
-    {
-        self.inner
-            .lock()
-            .expect("accepted_inputs lock")
-            .pending
-            .push_back(id.to_owned());
-        let res = action().await;
-        if res.is_err() || !deferred {
-            let mut guard = self.inner.lock().expect("accepted_inputs lock");
-            if let Some(pos) = guard.pending.iter().position(|item| item == id) {
-                guard.pending.remove(pos);
-            }
-        }
-        res
-    }
-
-    fn contains(&self, id: &str) -> bool {
-        self.inner
-            .lock()
-            .expect("accepted_inputs lock")
-            .accepted
-            .contains(id)
-    }
-}
-
+#[derive(Clone)]
 struct SlotInboxExecutor {
     session_id: String,
     hosted: Arc<HostedSession>,
     decorators: MessageDecorators,
-    accepted_inputs: AcceptedInputTracker,
     images: ImageStore,
     global_events: SessionEvents,
     invalid_auth: Arc<Mutex<BTreeSet<String>>>,
@@ -244,23 +154,9 @@ impl InboxExecutor for SlotInboxExecutor {
         skill: Option<String>,
         message_id: String,
     ) -> BoxFuture<'static, Result<(), String>> {
-        let session_id = self.session_id.clone();
-        let hosted = self.hosted.clone();
-        let decorators = self.decorators.clone();
-        let accepted_inputs = self.accepted_inputs.clone();
-        let images_store = self.images.clone();
-        let global_events = self.global_events.clone();
-        let invalid_auth = self.invalid_auth.clone();
+        let exec = self.clone();
         Box::pin(async move {
-            let exec = SlotInboxExecutor {
-                session_id,
-                hosted: hosted.clone(),
-                decorators: decorators.clone(),
-                accepted_inputs: accepted_inputs.clone(),
-                images: images_store,
-                global_events,
-                invalid_auth,
-            };
+            let hosted = &exec.hosted;
             let session = hosted.session();
             let selected = session.model();
             if let Some(latest) = hosted
@@ -275,7 +171,6 @@ impl InboxExecutor for SlotInboxExecutor {
             let formatted = Self::format_skill_message(&text, skill.as_deref());
             let has_skill = skill.is_some();
             let session_clone = session.clone();
-            let msg_id_for_dec = message_id.clone();
             let attempt_error = Arc::new(Mutex::new(None));
             let seen_error = attempt_error.clone();
             let listener = AttemptListener(Some(session.subscribe(Arc::new(move |event| {
@@ -286,24 +181,21 @@ impl InboxExecutor for SlotInboxExecutor {
                     );
                 }
             }))));
-            let res = accepted_inputs
-                .track(&message_id, false, || async move {
-                    decorators
-                        .track_input(&msg_id_for_dec, false, move || async move {
-                            session_clone
-                                .prompt(
-                                    &formatted,
-                                    Some(PromptOptions {
-                                        expand_prompt_templates: Some(has_skill),
-                                        images: Some(image_blocks),
-                                        source: Some(InputSource::Rpc),
-                                        ..Default::default()
-                                    }),
-                                )
-                                .await
-                                .map(|_| ())
-                        })
+            let res = exec
+                .decorators
+                .track_input(&message_id, move || async move {
+                    session_clone
+                        .prompt(
+                            &formatted,
+                            Some(PromptOptions {
+                                expand_prompt_templates: Some(has_skill),
+                                images: Some(image_blocks),
+                                source: Some(InputSource::Rpc),
+                                ..Default::default()
+                            }),
+                        )
                         .await
+                        .map(|_| ())
                 })
                 .await;
 
@@ -315,17 +207,7 @@ impl InboxExecutor for SlotInboxExecutor {
                     .as_deref()
                     .or_else(|| res.as_ref().err().map(String::as_str)),
             );
-            match res {
-                Ok(()) => Ok(()),
-                Err(err) => {
-                    // If the user message was already persisted into the session, treat model error as `delivered`.
-                    if accepted_inputs.contains(&message_id) {
-                        Ok(())
-                    } else {
-                        Err(err)
-                    }
-                }
-            }
+            res
         })
     }
 
@@ -336,57 +218,23 @@ impl InboxExecutor for SlotInboxExecutor {
         skill: Option<String>,
         message_id: String,
     ) -> BoxFuture<'static, Result<(), String>> {
-        let session_id = self.session_id.clone();
-        let hosted = self.hosted.clone();
-        let decorators = self.decorators.clone();
-        let accepted_inputs = self.accepted_inputs.clone();
-        let images_store = self.images.clone();
-        let global_events = self.global_events.clone();
-        let invalid_auth = self.invalid_auth.clone();
+        let exec = self.clone();
         Box::pin(async move {
-            let exec = SlotInboxExecutor {
-                session_id,
-                hosted: hosted.clone(),
-                decorators: decorators.clone(),
-                accepted_inputs: accepted_inputs.clone(),
-                images: images_store,
-                global_events,
-                invalid_auth,
-            };
-            let image_blocks = exec.load_images(&images).await?;
-            let session_clone = hosted.session().clone();
-            let msg_id_for_dec = message_id.clone();
-            accepted_inputs
-                .track(&message_id, true, || async move {
-                    decorators
-                        .track_input(&msg_id_for_dec, true, move || async move {
-                            if let Some(ref s) = skill {
-                                let formatted = Self::format_skill_message(&text, Some(s));
-                                session_clone
-                                    .prompt(
-                                        &formatted,
-                                        Some(PromptOptions {
-                                            expand_prompt_templates: Some(true),
-                                            images: Some(image_blocks),
-                                            streaming_behavior: Some(StreamingInputBehavior::Steer),
-                                            source: Some(InputSource::Rpc),
-                                            ..Default::default()
-                                        }),
-                                    )
-                                    .await
-                                    .map(|_| ())
-                            } else {
-                                session_clone.steer(&text, Some(image_blocks)).await
-                            }
-                        })
-                        .await
-                })
+            let images = exec.load_images(&images).await?;
+            let formatted = Self::format_skill_message(&text, skill.as_deref());
+            exec.hosted
+                .session()
+                .steer_from_inbox(message_id, formatted, images, skill.is_some())
                 .await
         })
     }
 
     fn was_accepted(&self, id: &str) -> bool {
-        self.accepted_inputs.contains(id)
+        self.decorators.has_input_message(id)
+    }
+
+    fn is_streaming(&self) -> bool {
+        self.hosted.session().is_streaming()
     }
 }
 
@@ -479,7 +327,6 @@ impl SessionSlot {
     ) -> Result<Arc<Self>, String> {
         let session = hosted.session().clone();
         bitlocker.bind_session(session.clone());
-        let accepted_inputs = AcceptedInputTracker::from_session(&session);
         let decorators = MessageDecorators::attach(session.clone(), kit_root.clone());
         let events = SessionEvents::new();
         let hosted = Arc::new(hosted);
@@ -507,7 +354,6 @@ impl SessionSlot {
             session_id: id.clone(),
             hosted: hosted.clone(),
             decorators: decorators.clone(),
-            accepted_inputs: accepted_inputs.clone(),
             images,
             global_events: global_events.clone(),
             invalid_auth,
@@ -529,7 +375,6 @@ impl SessionSlot {
 
         let events_for_session = events.clone();
         let decorators_for_session = decorators.clone();
-        let accepted_for_session = accepted_inputs;
         let global_for_session = global_events;
         let hosted_for_session = hosted.clone();
         let inbox_for_session = inbox.clone();
@@ -539,7 +384,6 @@ impl SessionSlot {
         let auto_retry_for_session = auto_retry.clone();
 
         let unsub = session.subscribe(Arc::new(move |event| {
-            accepted_for_session.on_event(&event);
             {
                 let mut guard = auto_retry_for_session.lock().expect("auto_retry lock");
                 match &event {
@@ -612,7 +456,11 @@ impl SessionSlot {
             }
 
             match &event {
-                AgentSessionEvent::AgentStart | AgentSessionEvent::AgentSettled { .. } => {
+                AgentSessionEvent::AgentStart
+                | AgentSessionEvent::AgentSettled { .. }
+                | AgentSessionEvent::MessageEnd {
+                    message: AgentMessage::User(_),
+                } => {
                     let inbox_wake = inbox_for_session.clone();
                     tokio::spawn(async move {
                         tokio::task::yield_now().await;
@@ -812,7 +660,7 @@ impl SessionSlot {
 
     /// Builds the full `GET /api/sessions/:id` snapshot, decorated and sanitized via `browser_json_value`.
     pub async fn full_snapshot(&self) -> Result<Value, InboxError> {
-        let pre_seq = self.events.current_sequence();
+        let (pre_seq, streaming_assistant, active_tools) = self.events.live_snapshot();
         let event_cursor = format!("{}:{pre_seq}", self.events.epoch());
         let session = self.session();
         let state = session.state();
@@ -891,6 +739,8 @@ impl SessionSlot {
         let mut raw = json!({
             "id": self.id,
             "eventCursor": event_cursor,
+            "streamingAssistant": streaming_assistant,
+            "activeTools": active_tools,
             "cwd": session.with_session_manager(|manager| manager.get_cwd().to_owned()),
             "leafId": leaf_id,
             "bitlocker": self.bitlocker.snapshot(),

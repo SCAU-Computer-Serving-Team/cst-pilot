@@ -147,6 +147,9 @@ impl std::error::Error for InboxError {}
 
 pub trait InboxExecutor: Send + Sync {
     fn is_busy(&self) -> bool;
+    fn is_streaming(&self) -> bool {
+        self.is_busy()
+    }
     fn prompt(
         &self,
         text: String,
@@ -170,6 +173,7 @@ pub trait InboxExecutor: Send + Sync {
 struct DispatchCoord {
     dispatching: bool,
     wake_requested: bool,
+    awaiting_steers: HashSet<String>,
 }
 
 type InboxChangeCallback = Arc<dyn Fn(InboxSnapshot) + Send + Sync>;
@@ -216,6 +220,7 @@ impl SessionInbox {
             coord: Arc::new(Mutex::new(DispatchCoord {
                 dispatching: false,
                 wake_requested: false,
+                awaiting_steers: HashSet::new(),
             })),
             in_flight_count: Arc::new(AtomicUsize::new(0)),
             idle_notify: Arc::new(Notify::new()),
@@ -647,7 +652,40 @@ impl SessionInbox {
                 let Ok(current_ref) = self.ensure_loaded(&mut guard).await else {
                     return;
                 };
-                let current = current_ref.clone();
+                // A steer returns as soon as it enters the model queue. Reconcile on user
+                // commit and on settlement, even while dispatch is paused after Stop.
+                let mut current = current_ref.clone();
+                let mut finished = Vec::new();
+                {
+                    let coord = self.coord.lock().expect("dispatch coord");
+                    if !coord.awaiting_steers.is_empty() {
+                        let streaming = self.executor.is_streaming();
+                        for entry in &mut current.items {
+                            if !coord.awaiting_steers.contains(&entry.id) {
+                                continue;
+                            }
+                            if self.executor.was_accepted(&entry.id) {
+                                entry.status = ItemStatus::Delivered;
+                            } else if !streaming {
+                                entry.status = ItemStatus::Failed;
+                                entry.error = Some("本轮对话已结束，消息未插入。".to_owned());
+                            } else {
+                                continue;
+                            }
+                            finished.push(entry.id.clone());
+                        }
+                    }
+                }
+                if !finished.is_empty() {
+                    current.version += 1;
+                    if self.save_locked(&mut guard, current.clone()).await.is_err() {
+                        return;
+                    }
+                    let mut coord = self.coord.lock().expect("dispatch coord");
+                    for id in finished {
+                        coord.awaiting_steers.remove(&id);
+                    }
+                }
                 if current.paused {
                     None
                 } else {
@@ -791,6 +829,14 @@ impl SessionInbox {
                 .await
         };
 
+        if steering && exec_res.is_ok() && !self.executor.was_accepted(&item.id) {
+            self.coord
+                .lock()
+                .expect("dispatch coord")
+                .awaiting_steers
+                .insert(item.id);
+            return true;
+        }
         let accepted = exec_res.is_ok() || self.executor.was_accepted(&item.id);
         let error = exec_res
             .err()

@@ -157,10 +157,7 @@ impl UpdateService {
             options,
             UpdateOptions::Compiled | UpdateOptions::TrustedAutoDownload { .. }
         );
-        let default_channel = cst_updater::manifest::compiled_manifest_url()
-            .map(|url| cst_updater::manifest::default_channel_for_manifest_url(&url))
-            .unwrap_or(UpdateChannel::Stable);
-        let initial_channel = resolve_initial_update_channel(&root, default_channel);
+        let initial_channel = resolve_initial_update_channel(&root, UpdateChannel::default());
         let (client, launcher, message): (_, Arc<dyn HandoffLauncher>, _) = match options {
             UpdateOptions::Disabled => (None, Arc::new(NativeLauncher), "此宿主已关闭升级检查。"),
             UpdateOptions::Trusted { client, launcher }

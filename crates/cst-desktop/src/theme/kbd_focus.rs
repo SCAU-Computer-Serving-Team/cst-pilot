@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use cst_client::KeyboardFocusStyleDto;
 use gpui::{
-    AnyElement, Bounds, ContentMask, Corners, Entity, FocusHandle, KeyDownEvent, MouseMoveEvent,
-    PathBuilder, Point, ScrollHandle, canvas, fill,
+    AnyElement, Bounds, ContentMask, Corners, Entity, FocusHandle, KeyDownEvent, ListState,
+    MouseMoveEvent, PathBuilder, Point, ScrollHandle, canvas, fill,
 };
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::{
@@ -454,11 +454,42 @@ impl<const N: usize> KbdBoundsTracker<N> {
     }
 }
 
+/// Scroll container target for keyboard-focus scroll-into-view (`ScrollHandle` or virtualized `ListState`).
+#[derive(Clone)]
+pub enum KbdScrollTarget {
+    Scroll(ScrollHandle),
+    List(ListState),
+}
+
+impl From<&ScrollHandle> for KbdScrollTarget {
+    fn from(handle: &ScrollHandle) -> Self {
+        Self::Scroll(handle.clone())
+    }
+}
+
+impl From<ScrollHandle> for KbdScrollTarget {
+    fn from(handle: ScrollHandle) -> Self {
+        Self::Scroll(handle)
+    }
+}
+
+impl From<&ListState> for KbdScrollTarget {
+    fn from(state: &ListState) -> Self {
+        Self::List(state.clone())
+    }
+}
+
+impl From<ListState> for KbdScrollTarget {
+    fn from(state: ListState) -> Self {
+        Self::List(state)
+    }
+}
+
 /// Pending scroll-into-view request resolved on the exact prepaint/paint frame where the
 /// target key's layout bounds become available.
 struct PendingScrollRequest {
     key: SharedString,
-    scroll: ScrollHandle,
+    scroll: KbdScrollTarget,
     margin_px: f32,
     frames_left: u8,
 }
@@ -491,13 +522,13 @@ impl KbdDynamicBoundsTracker {
     /// Replaces any prior unconsumed request so newer input always wins.
     pub fn request_scroll(
         &self,
-        scroll: &ScrollHandle,
+        scroll: impl Into<KbdScrollTarget>,
         key: impl Into<SharedString>,
         margin_px: f32,
     ) {
         *self.pending_scroll.borrow_mut() = Some(PendingScrollRequest {
             key: key.into(),
-            scroll: scroll.clone(),
+            scroll: scroll.into(),
             margin_px,
             frames_left: 4,
         });
@@ -520,7 +551,7 @@ impl KbdDynamicBoundsTracker {
             let margin = req.margin_px;
             *pending = None;
             drop(pending);
-            if scroll_target_into_view(&scroll, bounds, margin) {
+            if scroll_container_target_into_view(&scroll, bounds, margin) {
                 window.refresh();
             }
             return;
@@ -592,19 +623,58 @@ pub fn scroll_target_into_view(
     true
 }
 
+/// Minimally scrolls a `ScrollHandle` or virtualized `ListState` so `target` sits within the
+/// viewport with `margin_px` top/bottom padding.
+pub fn scroll_container_target_into_view(
+    scroll: &KbdScrollTarget,
+    target: Bounds<Pixels>,
+    margin_px: f32,
+) -> bool {
+    match scroll {
+        KbdScrollTarget::Scroll(handle) => scroll_target_into_view(handle, target, margin_px),
+        KbdScrollTarget::List(list) => {
+            let vp = list.viewport_bounds();
+            let vp_h = f32::from(vp.size.height);
+            let target_h = f32::from(target.size.height);
+            if vp_h <= 1.0 || target_h <= 0.0 {
+                return false;
+            }
+            let margin = margin_px.max(0.0).min(vp_h * 0.45);
+            let vp_top = f32::from(vp.origin.y);
+            let safe_top = vp_top + margin;
+            let safe_bottom = vp_top + vp_h - margin;
+            let target_top = f32::from(target.origin.y);
+            let target_bottom = target_top + target_h;
+            let scroll_down_delta = if target_top < safe_top {
+                target_top - safe_top
+            } else if target_bottom > safe_bottom {
+                target_bottom - safe_bottom
+            } else {
+                return false;
+            };
+            if scroll_down_delta.abs() < 0.5 {
+                return false;
+            }
+            list.scroll_by(px(scroll_down_delta));
+            true
+        }
+    }
+}
+
 /// Scrolls a tracked dynamic control into view immediately when its bounds exist, or arms a
 /// prepaint-synced pending request consumed on the exact frame the newly mounted row lays out.
 pub fn scroll_dynamic_target_into_view(
-    scroll: &ScrollHandle,
+    scroll: impl Into<KbdScrollTarget>,
     tracker: &KbdDynamicBoundsTracker,
     key: impl Into<SharedString>,
     margin_px: f32,
     _window: &mut Window,
 ) {
+    let scroll = scroll.into();
     let key = key.into();
     if let Some(bounds) = tracker.get(key.as_ref()) {
         tracker.cancel_pending_scroll();
-        let _ = scroll_target_into_view(scroll, bounds, margin_px);
+        let _ = scroll_container_target_into_view(&scroll, bounds, margin_px);
         return;
     }
     tracker.request_scroll(scroll, key, margin_px);

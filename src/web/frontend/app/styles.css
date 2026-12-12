@@ -275,8 +275,9 @@ a.context-more[target="_blank"] { cursor: pointer; }
 .settings-header h1 { font-size: var(--font-body); font-weight: 600; line-height: var(--line-body); }
 .chat-header button { color: var(--text-secondary); }
 .preview-tag { margin-left: auto; color: var(--chat-muted); font-size: var(--font-caption); line-height: var(--line-caption); }
-.conversation { width: 100%; height: calc(100vh - 252px); margin: 30px 0 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: var(--space-group); padding-bottom: 20px; scrollbar-width: none; }
+.conversation { width: 100%; height: calc(100vh - 252px); margin: 30px 0 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior-y: contain; display: flex; flex-direction: column; gap: var(--space-group); padding-bottom: 20px; scrollbar-width: none; }
 .conversation::-webkit-scrollbar { width: 0; height: 0; }
+.conversation-virtual-track { display: flex; flex-direction: column; gap: var(--space-group); min-width: 0; }
 /* 正文、空态与输入框共用宽度上限、窗口留白和居中规则。 */
 .conversation > *, .chat-empty, .chat-composer-area { width: calc(100% - var(--chat-column-gutter) - var(--chat-column-gutter)); max-width: var(--chat-column-max-width); min-width: 0; box-sizing: border-box; padding-inline: 0; margin-inline: auto; }
 .user-line { display: flex; justify-content: end; }
@@ -436,7 +437,8 @@ a.context-more[target="_blank"] { cursor: pointer; }
 .connection-banner { padding: var(--space-inline) 36px; color: var(--text-primary); background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle); }
 .message-warning { color: var(--text-secondary); }
 /* 轮次结构：用户消息 + 一轮助手回答（过程折叠 + 最后正文） */
-.turn { display: flex; flex-direction: column; gap: var(--space-group); }
+.turn { display: flex; flex-direction: column; gap: var(--space-group); contain: layout style; }
+.turn-summary-wrap { contain: layout style; }
 .turn-process { width: 100%; }
 .turn-process .disclosure__heading { margin: 0; font: inherit; }
 .turn-process-head { display: flex; align-items: center; gap: var(--space-inline); width: 100%; padding: var(--space-tight) 0; border-bottom: 1px solid var(--border-subtle); color: var(--text-secondary); font-size: var(--font-body); font-variant-numeric: tabular-nums; text-align: left; cursor: default; transition: color var(--fast) var(--ease-out); line-height: var(--line-body); }

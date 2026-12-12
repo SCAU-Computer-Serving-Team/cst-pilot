@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use cst_client::tool_presenter::{FieldRow, SpecialToolView};
 use cst_client::{ClientHandle, KeyboardFocusStyleDto};
-use gpui::{FocusHandle, KeyDownEvent, Modifiers, ScrollHandle};
+use gpui::{FocusHandle, KeyDownEvent, Modifiers};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::Icon;
@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
-use crate::theme::kbd_focus::KbdDynamicBoundsTracker;
+use crate::theme::kbd_focus::{KbdDynamicBoundsTracker, KbdScrollTarget};
 use crate::theme::{DesktopPalette, apply_scale, cjk_inline_label, height, motion, scale, space};
 use crate::tools::bitlocker_card::{
     BitLockerCardProps, PendingBitLockerPrompt, SecretInput, render_bitlocker_card,
@@ -58,7 +58,7 @@ pub struct SpecialToolDispatchProps<'a> {
     pub animate_enter: bool,
     pub export_mode: bool,
     pub kbd_focus_style: KeyboardFocusStyleDto,
-    pub scroll_handle: Option<&'a ScrollHandle>,
+    pub scroll_handle: Option<KbdScrollTarget>,
 }
 
 /// Unified dispatcher for the 4 standalone special persistent components

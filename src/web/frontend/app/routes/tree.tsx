@@ -28,6 +28,7 @@ import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shel
 import { isNavigationKeyEvent, scrollRowIntoView } from "../shell/keyboard-navigation";
 import { Notification } from "../shell/notification";
 import { usePanelDismiss } from "../shell/panel-dismiss";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 import { usePresenceExit } from "../shell/use-presence-exit";
 import { SidebarHeaderToggle, useWorkspaceShell } from "../shell/workspace-shell-context";
 import { branchSummaryHref } from "../tree/branch-summary";
@@ -128,6 +129,7 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 	const clearKeyboard = useCallback(() => setKbdActive(false), []);
 	const kbdStyle = useKeyboardFocusStyle();
 	const listRef = useRef<HTMLUListElement>(null);
+	useSmoothWheel(listRef);
 	const rowRefs = useRef(new Map<string, HTMLLIElement>());
 	const mounted = useRef(false);
 	const initialLeafScrolled = useRef(false);

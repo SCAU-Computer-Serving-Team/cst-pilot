@@ -60,6 +60,7 @@ pub struct ToolExecutionRecord {
 struct DecoratorsInner {
     input_ids: HashMap<u64, String>,
     pending_inputs: VecDeque<String>,
+    pending_users: HashMap<u64, (String, bool)>,
     work_records: HashMap<u64, WorkDuration>,
     current_work_started_at: Option<u64>,
     tool_records: HashMap<String, ToolExecutionRecord>,
@@ -84,6 +85,7 @@ impl MessageDecorators {
         let mut inner = DecoratorsInner {
             input_ids: HashMap::new(),
             pending_inputs: VecDeque::new(),
+            pending_users: HashMap::new(),
             work_records: HashMap::new(),
             current_work_started_at: None,
             tool_records: HashMap::new(),
@@ -121,6 +123,19 @@ impl MessageDecorators {
                         continue;
                     };
                     match custom.custom_type.as_str() {
+                        pi_session::INPUT_CORRELATION_CUSTOM_TYPE => {
+                            if let (Some(id), Some(entry_id)) = (
+                                data["clientMessageId"].as_str(),
+                                data["userEntryId"].as_str(),
+                            ) && let Some(ts) =
+                                session.with_session_manager(|sm| match sm.get_entry(entry_id) {
+                                    Some(SessionEntry::Message(m)) => Some(m.message.timestamp()),
+                                    _ => None,
+                                })
+                            {
+                                inner.input_ids.insert(ts, id.to_owned());
+                            }
+                        }
                         INPUT_MESSAGE_CUSTOM_TYPE => {
                             if let (Some(id), Some(ts)) = (
                                 data.get("id").and_then(Value::as_str),
@@ -213,22 +228,35 @@ impl MessageDecorators {
             AgentSessionEvent::MessageStart {
                 message: AgentMessage::User(user),
             } => {
+                let steer_id = self.session.inbox_steer_id(user.timestamp);
                 let mut guard = self.inner.lock().expect("decorators lock");
-                if let Some(id) = guard.pending_inputs.pop_front() {
-                    guard.input_ids.insert(user.timestamp, id);
+                if let Some(id) = steer_id {
+                    guard.pending_users.insert(user.timestamp, (id, true));
+                } else if let Some(id) = guard.pending_inputs.pop_front() {
+                    guard.pending_users.insert(user.timestamp, (id, false));
                 }
                 guard.current_work_started_at = Some(user.timestamp);
             }
+            AgentSessionEvent::EntryAppended {
+                entry: SessionEntry::Message(entry),
+            } => {
+                if let AgentMessage::User(user) = &entry.message {
+                    let mut guard = self.inner.lock().expect("decorators lock");
+                    if let Some((id, _)) = guard.pending_users.get(&user.timestamp).cloned() {
+                        guard.input_ids.insert(user.timestamp, id);
+                    }
+                }
+            }
             AgentSessionEvent::MessageEnd { message } => match message {
                 AgentMessage::User(user) => {
-                    let id = self
+                    let pending = self
                         .inner
                         .lock()
                         .expect("decorators lock")
-                        .input_ids
-                        .get(&user.timestamp)
-                        .cloned();
-                    if let Some(id) = id {
+                        .pending_users
+                        .remove(&user.timestamp);
+                    // Steers already carry an atomic pi.input-correlation entry.
+                    if let Some((id, false)) = pending {
                         let _ = self.session.with_session_manager_mut(|sm| {
                             sm.append_custom_entry(
                                 INPUT_MESSAGE_CUSTOM_TYPE,
@@ -392,6 +420,7 @@ impl MessageDecorators {
                     let mut guard = self.inner.lock().expect("decorators lock");
                     if !*will_retry {
                         guard.pending_inputs.clear();
+                        guard.pending_users.clear();
                         guard.current_work_started_at = None;
                     }
                     let active_keys: Vec<String> =
@@ -419,12 +448,7 @@ impl MessageDecorators {
         }
     }
 
-    pub async fn track_input<T, F, Fut>(
-        &self,
-        id: &str,
-        deferred: bool,
-        action: F,
-    ) -> Result<T, String>
+    pub async fn track_input<T, F, Fut>(&self, id: &str, action: F) -> Result<T, String>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<T, String>>,
@@ -435,9 +459,7 @@ impl MessageDecorators {
             .pending_inputs
             .push_back(id.to_owned());
         let res = action().await;
-        if res.is_err() || !deferred {
-            self.forget_pending_input(id);
-        }
+        self.forget_pending_input(id);
         res
     }
 
@@ -530,7 +552,7 @@ impl MessageDecorators {
                     .map(|m| {
                         let mut val = serde_json::to_value(m).unwrap_or(Value::Null);
                         self.decorate_message_value(&mut val, false);
-                        strip_inline_codemode_images(&mut val);
+                        strip_inline_images(&mut val);
                         val
                     })
                     .collect();
@@ -549,18 +571,18 @@ impl MessageDecorators {
         let mut value = serde_json::to_value(event).unwrap_or(Value::Null);
         if let Some(msg) = value.get_mut("message") {
             self.decorate_message_value(msg, false);
-            strip_inline_codemode_images(msg);
+            strip_inline_images(msg);
         }
         if let Some(msg) = value
             .get_mut("entry")
             .and_then(|entry| entry.get_mut("message"))
         {
             self.decorate_message_value(msg, false);
-            strip_inline_codemode_images(msg);
+            strip_inline_images(msg);
         }
         if let Some(results) = value.get_mut("toolResults").and_then(Value::as_array_mut) {
             for result in results {
-                strip_inline_codemode_images(result);
+                strip_inline_images(result);
                 enrich_runbook_tool_result_value(result, &self.kit_root);
             }
         }
@@ -604,7 +626,10 @@ impl MessageDecorators {
 
         let guard = self.inner.lock().expect("decorators lock");
         if role == "user" {
-            if let Some(client_id) = guard.input_ids.get(&ts)
+            if let Some(client_id) = guard
+                .input_ids
+                .get(&ts)
+                .or_else(|| guard.pending_users.get(&ts).map(|(id, _)| id))
                 && let Some(obj) = msg.as_object_mut()
             {
                 obj.insert(
@@ -666,12 +691,13 @@ impl MessageDecorators {
     }
 }
 
-// Clients reload the full snapshot on tool completion. Keep inline images there so a
-// valid result larger than the SSE queue limit cannot disconnect every subscriber.
-fn strip_inline_codemode_images(message: &mut Value) {
-    // `turn_end.toolResults` carries untagged ToolResultMessage values.
-    if message.get("toolName").and_then(Value::as_str)
-        == Some(cst_kit::codemode::CODEMODE_TOOL_NAME)
+// User attachments and codemode results are available in the HTTP snapshot.
+// Sending their base64 payloads can overflow both the live and replay SSE queues.
+fn strip_inline_images(message: &mut Value) {
+    // turn_end.toolResults also carries untagged ToolResultMessage values.
+    if message.get("role").and_then(Value::as_str) == Some("user")
+        || message.get("toolName").and_then(Value::as_str)
+            == Some(cst_kit::codemode::CODEMODE_TOOL_NAME)
     {
         omit_image_blocks(message);
     }
@@ -792,16 +818,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn codemode_images_are_fetched_from_snapshots_instead_of_sse() {
-        let mut message = json!({
-            "role": "toolResult",
-            "toolName": "codemode",
-            "content": [{"type": "text", "text": "summary"}, {"type": "image", "data": "..."}],
-        });
-        strip_inline_codemode_images(&mut message);
-        assert_eq!(message["contentPending"], true);
-        assert_eq!(message["content"].as_array().unwrap().len(), 1);
-        assert_eq!(message["content"][0]["text"], "summary");
+    fn inline_images_are_fetched_from_snapshots_instead_of_sse() {
+        for mut message in [json!({"role": "user"}), json!({"toolName": "codemode"})] {
+            message["content"] =
+                json!([{"type": "text", "text": "summary"}, {"type": "image", "data": "..."}]);
+            strip_inline_images(&mut message);
+            assert_eq!(message["contentPending"], true);
+            assert_eq!(
+                message["content"],
+                json!([{"type": "text", "text": "summary"}])
+            );
+        }
     }
 
     #[test]

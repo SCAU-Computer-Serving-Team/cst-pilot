@@ -8,8 +8,8 @@ import { formatAutoRetryBadge } from "../data/error-presenter";
 import type { OutgoingMessage } from "../data/message-outbox";
 import type { AutoRetryState, Message, RunbookExecution } from "../data/web-state";
 import { IconSwap } from "../shell/icon-swap";
-import { readDurationMs } from "../shell/motion-tokens";
 import { setHardwareSamplingActive } from "../shell/shader-gate";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 import { ActionTooltip } from "../shell/tooltip-group";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { usePresenceExit } from "../shell/use-presence-exit";
@@ -24,6 +24,7 @@ import {
 	textOf,
 } from "./conversation-parts";
 import { SummaryEntry } from "./summary-entry";
+import { useVirtualTurns } from "./use-virtual-turns";
 import { type UserImagePart, UserMessage } from "./user-message";
 
 const NO_OUTGOING: readonly OutgoingMessage[] = [];
@@ -254,11 +255,12 @@ export function Conversation({
 }) {
 	const actionsDisabled = running || actionBusy;
 	const scroll = useRef<HTMLDivElement>(null);
-	const scrollAnimation = useRef<number | null>(null);
+	const scrollCheckRaf = useRef<number | null>(null);
 	const followingRef = useRef(true);
 	const lastScrollTopRef = useRef(0);
 	const [following, setFollowing] = useState(true);
 	const updateFollowing = useCallback((next: boolean) => {
+		if (followingRef.current === next) return;
 		followingRef.current = next;
 		setFollowing(next);
 	}, []);
@@ -333,27 +335,6 @@ export function Conversation({
 		}
 	}, [history.length, locateResolved, updateFollowing, visibleCount]);
 
-	const activeLocateNonce = activeLocate?.nonce ?? null;
-	// 定位高亮保持 1.3s，随后 500ms 平滑消退并恢复常态（共 1.8s）。
-	useEffect(() => {
-		if (activeLocateNonce === null) return;
-		const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-		const frame = requestAnimationFrame(() => {
-			const el = scroll.current?.querySelector<HTMLElement>('[data-located-turn="true"]');
-			el?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
-		});
-		const fadeTimer = window.setTimeout(() => {
-			setActiveLocate((cur) => (cur && cur.nonce === activeLocateNonce ? { ...cur, fading: true } : cur));
-		}, 1300);
-		const clearTimer = window.setTimeout(() => {
-			setActiveLocate((cur) => (cur && cur.nonce === activeLocateNonce ? null : cur));
-		}, 1800);
-		return () => {
-			cancelAnimationFrame(frame);
-			window.clearTimeout(fadeTimer);
-			window.clearTimeout(clearTimer);
-		};
-	}, [activeLocateNonce]);
 	const sliceStart = useMemo(() => {
 		let start = Math.max(0, history.length - visibleCount);
 		while (start > 0 && history[start]?.message.role === "assistant") start--;
@@ -396,84 +377,135 @@ export function Conversation({
 		setHardwareSamplingActive(hardwareSamplingActive);
 		return () => setHardwareSamplingActive(false);
 	}, [hardwareSamplingActive]);
-	const pendingTurns = outgoing.filter((item) => !history.some(({ message }) => message.clientMessageId === item.id));
-	const outgoingById = new Map(pendingTurns.map((item) => [item.id, item]));
-	const shownTurns: Turn[] = [
-		...turns,
-		...pendingTurns.map((item) => ({
-			user: {
-				message: { role: "user" as const, content: item.text, timestamp: item.createdAt, clientMessageId: item.id },
-			},
-			assistants: [],
-		})),
-	];
-	const cancelScroll = useCallback(() => {
-		if (scrollAnimation.current === null) return;
-		cancelAnimationFrame(scrollAnimation.current);
-		scrollAnimation.current = null;
-	}, []);
-	function goToBottom() {
-		const el = scroll.current;
-		if (!el) return;
-		cancelScroll();
-		if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-			el.scrollTop = el.scrollHeight;
-			lastScrollTopRef.current = el.scrollTop;
-			updateFollowing(true);
-			return;
-		}
-		const start = el.scrollTop;
-		const started = performance.now();
-		const duration = Math.max(1, readDurationMs(el, "--normal", 240));
-		const step = (now: number) => {
-			const progress = Math.min((now - started) / duration, 1);
-			const eased = 1 - (1 - progress) ** 3;
-			el.scrollTop = start + (el.scrollHeight - el.clientHeight - start) * eased;
-			lastScrollTopRef.current = el.scrollTop;
-			if (progress < 1) scrollAnimation.current = requestAnimationFrame(step);
-			else {
-				scrollAnimation.current = null;
+	const pendingTurns = useMemo(
+		() => outgoing.filter((item) => !history.some(({ message }) => message.clientMessageId === item.id)),
+		[history, outgoing],
+	);
+	const outgoingById = useMemo(() => new Map(pendingTurns.map((item) => [item.id, item])), [pendingTurns]);
+	const shownTurns: Turn[] = useMemo(
+		() => [
+			...turns,
+			...pendingTurns.map((item) => ({
+				user: {
+					message: {
+						role: "user" as const,
+						content: item.text,
+						timestamp: item.createdAt,
+						clientMessageId: item.id,
+					},
+				},
+				assistants: [],
+			})),
+		],
+		[pendingTurns, turns],
+	);
+	const turnKeys = useMemo(
+		() =>
+			shownTurns.map(
+				(turn, turnIndex) =>
+					`turn-${turn.user?.message.clientMessageId ?? turn.user?.message.timestamp ?? turn.summary?.message.timestamp ?? turn.assistants[0]?.message.timestamp ?? turnIndex}`,
+			),
+		[shownTurns],
+	);
+
+	const locateMatchId = activeLocate?.targetEntryId ?? activeLocate?.entryId;
+	const locatedTurnIndex = useMemo(() => {
+		if (!locateMatchId) return -1;
+		return shownTurns.findIndex(
+			(turn) =>
+				turn.summary?.id === locateMatchId ||
+				turn.user?.id === locateMatchId ||
+				turn.assistants.some((entry) => entry.id === locateMatchId),
+		);
+	}, [locateMatchId, shownTurns]);
+
+	const virtualTurns = useVirtualTurns({
+		containerRef: scroll,
+		keys: turnKeys,
+		gapPx: 24,
+		followingRef,
+		anchorKey: prependAnchor.current?.key,
+		resetKey: id,
+	});
+
+	const smoothWheel = useSmoothWheel(scroll, {
+		onUserWheel: (deltaY) => {
+			if (deltaY < 0) updateFollowing(false);
+		},
+		onUserInterrupt: (source, key) => {
+			if (source === "key" && key && ["ArrowUp", "PageUp", "Home"].includes(key)) {
+				updateFollowing(false);
+			}
+		},
+		onSettle: (settledTop, maxScroll, lastDeltaY) => {
+			lastScrollTopRef.current = settledTop;
+			if (lastDeltaY > 1 && maxScroll > 0.5 && maxScroll - settledTop <= 28) {
 				updateFollowing(true);
 			}
-		};
-		scrollAnimation.current = requestAnimationFrame(step);
-	}
+		},
+	});
+
+	const activeLocateNonce = activeLocate?.nonce ?? null;
+	const locatedTurnIndexRef = useRef(locatedTurnIndex);
+	locatedTurnIndexRef.current = locatedTurnIndex;
+	const virtualTurnsRef = useRef(virtualTurns);
+	virtualTurnsRef.current = virtualTurns;
+	// 定位高亮保持 1.3s，随后 500ms 平滑消退并恢复常态（共 1.8s）。
 	useEffect(() => {
-		const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-		const onChange = () => {
-			if (!motion.matches || scrollAnimation.current === null) return;
-			cancelScroll();
+		if (activeLocateNonce === null) return;
+		const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+		smoothWheel.cancel();
+		let refineFrame = 0;
+		const frame = requestAnimationFrame(() => {
+			const container = scroll.current;
+			const targetIdx = locatedTurnIndexRef.current;
+			if (container && targetIdx >= 0) {
+				const el = container.querySelector<HTMLElement>('[data-located-turn="true"]');
+				if (!el) {
+					const estTop = virtualTurnsRef.current.getEstimatedOffset(targetIdx);
+					container.scrollTop = Math.max(0, estTop - container.clientHeight * 0.35);
+					lastScrollTopRef.current = container.scrollTop;
+					virtualTurnsRef.current.syncNow();
+					refineFrame = requestAnimationFrame(() => {
+						const mounted = container.querySelector<HTMLElement>('[data-located-turn="true"]');
+						mounted?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+					});
+					return;
+				}
+				el.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+			}
+		});
+		const fadeTimer = window.setTimeout(() => {
+			setActiveLocate((cur) => (cur && cur.nonce === activeLocateNonce ? { ...cur, fading: true } : cur));
+		}, 1300);
+		const clearTimer = window.setTimeout(() => {
+			setActiveLocate((cur) => (cur && cur.nonce === activeLocateNonce ? null : cur));
+		}, 1800);
+		return () => {
+			cancelAnimationFrame(frame);
+			if (refineFrame) cancelAnimationFrame(refineFrame);
+			window.clearTimeout(fadeTimer);
+			window.clearTimeout(clearTimer);
+		};
+	}, [activeLocateNonce, smoothWheel]);
+
+	function goToBottom() {
+		smoothWheel.animateToBottom(() => {
 			if (scroll.current) {
-				scroll.current.scrollTop = scroll.current.scrollHeight;
 				lastScrollTopRef.current = scroll.current.scrollTop;
 			}
 			updateFollowing(true);
-		};
-		const el = scroll.current;
-		const onWheel = (event: WheelEvent) => {
-			cancelScroll();
-			if (event.deltaY < 0) updateFollowing(false);
-		};
-		const onKeyDown = (event: KeyboardEvent) => {
-			if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
-				cancelScroll();
-				if (["ArrowUp", "PageUp", "Home"].includes(event.key)) updateFollowing(false);
+		});
+	}
+
+	useEffect(() => {
+		return () => {
+			if (scrollCheckRaf.current !== null) {
+				cancelAnimationFrame(scrollCheckRaf.current);
+				scrollCheckRaf.current = null;
 			}
 		};
-		motion.addEventListener("change", onChange);
-		el?.addEventListener("wheel", onWheel, { passive: true });
-		el?.addEventListener("touchstart", cancelScroll, { passive: true });
-		el?.addEventListener("pointerdown", cancelScroll);
-		el?.addEventListener("keydown", onKeyDown);
-		return () => {
-			cancelScroll();
-			motion.removeEventListener("change", onChange);
-			el?.removeEventListener("wheel", onWheel);
-			el?.removeEventListener("touchstart", cancelScroll);
-			el?.removeEventListener("pointerdown", cancelScroll);
-			el?.removeEventListener("keydown", onKeyDown);
-		};
-	}, [cancelScroll, updateFollowing]);
+	}, []);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: visibleCount 增载后同步补偿滚动位置
 	useLayoutEffect(() => {
 		const anchor = prependAnchor.current;
@@ -487,6 +519,7 @@ export function Conversation({
 			container.scrollTop += delta;
 			lastScrollTopRef.current = container.scrollTop;
 		}
+		virtualTurns.syncNow(true);
 	}, [visibleCount]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: entries 与 streaming 只作为滚动触发信号，不在 effect 体内读取
 	useLayoutEffect(() => {
@@ -494,28 +527,37 @@ export function Conversation({
 		if (el && following && followingRef.current) {
 			el.scrollTo({ top: el.scrollHeight });
 			lastScrollTopRef.current = el.scrollTop;
+			virtualTurns.syncNow();
 		}
-	}, [entries, streaming, following, outgoing]);
+	}, [entries, streaming, following, outgoing, virtualTurns.endIndex]);
+	const mountedSlice =
+		virtualTurns.endIndex >= virtualTurns.startIndex
+			? shownTurns.slice(virtualTurns.startIndex, virtualTurns.endIndex + 1)
+			: [];
 	return (
 		<>
 			<div
 				className="conversation"
 				ref={scroll}
 				onScroll={() => {
-					const el = scroll.current;
-					if (!el) return;
-					const prevTop = lastScrollTopRef.current;
-					const curTop = el.scrollTop;
-					lastScrollTopRef.current = curTop;
-					if (scrollAnimation.current !== null) return;
-					const dist = el.scrollHeight - curTop - el.clientHeight;
-					if (curTop < prevTop - 0.5 && dist >= 0.5) {
-						updateFollowing(false);
-					} else if (!followingRef.current && curTop > prevTop + 0.5 && dist <= 2) {
-						updateFollowing(true);
-					} else if (followingRef.current && dist >= 100) {
-						updateFollowing(false);
-					}
+					if (scrollCheckRaf.current !== null) return;
+					scrollCheckRaf.current = requestAnimationFrame(() => {
+						scrollCheckRaf.current = null;
+						const el = scroll.current;
+						if (!el) return;
+						const prevTop = lastScrollTopRef.current;
+						const curTop = el.scrollTop;
+						lastScrollTopRef.current = curTop;
+						if (smoothWheel.isAnimating()) return;
+						const dist = el.scrollHeight - curTop - el.clientHeight;
+						if (curTop < prevTop - 0.5 && dist >= 0.5) {
+							updateFollowing(false);
+						} else if (!followingRef.current && curTop > prevTop + 0.5 && dist <= 2) {
+							updateFollowing(true);
+						} else if (followingRef.current && dist >= 100) {
+							updateFollowing(false);
+						}
+					});
 				}}
 			>
 				{sliceStart > 0 && (
@@ -525,6 +567,7 @@ export function Conversation({
 						onPress={() => {
 							const container = scroll.current;
 							if (container) {
+								smoothWheel.cancel();
 								const containerTop = container.getBoundingClientRect().top;
 								const firstVisible = [...container.querySelectorAll<HTMLElement>("[data-turn-key]")].find(
 									(node) => node.getBoundingClientRect().bottom > containerTop + 4,
@@ -543,74 +586,84 @@ export function Conversation({
 						显示更早的消息（剩余 {sliceStart} 条）
 					</Button>
 				)}
-				{shownTurns.map((turn, turnIndex) => {
-					const turnKey = `turn-${turn.user?.message.clientMessageId ?? turn.user?.message.timestamp ?? turn.summary?.message.timestamp ?? turn.assistants[0]?.message.timestamp ?? turnIndex}`;
-					const locateMatchId = activeLocate?.targetEntryId ?? activeLocate?.entryId;
-					if (turn.summary) {
-						const isLocatedSummary = Boolean(locateMatchId && turn.summary.id === locateMatchId);
+				<div
+					className="conversation-virtual-track"
+					style={{
+						paddingTop: virtualTurns.topSpacerPx > 0 ? virtualTurns.topSpacerPx : undefined,
+						paddingBottom: virtualTurns.bottomSpacerPx > 0 ? virtualTurns.bottomSpacerPx : undefined,
+					}}
+				>
+					{mountedSlice.map((turn, offsetIndex) => {
+						const turnIndex = virtualTurns.startIndex + offsetIndex;
+						const turnKey = turnKeys[turnIndex] ?? `turn-${turnIndex}`;
+						if (turn.summary) {
+							const isLocatedSummary = Boolean(locateMatchId && turn.summary.id === locateMatchId);
+							return (
+								<div
+									className="turn-summary-wrap"
+									key={turnKey}
+									ref={(node) => virtualTurns.observeTurnNode(turnKey, node)}
+									data-turn-key={turnKey}
+									data-located-turn={isLocatedSummary ? "true" : undefined}
+									data-locate-fading={isLocatedSummary && activeLocate?.fading ? "true" : undefined}
+								>
+									<SummaryEntry entry={turn.summary} forceOpen={isLocatedSummary} />
+								</div>
+							);
+						}
+						const live = turnIndex === active;
+						const isLocatedUser = Boolean(locateMatchId && turn.user?.id === locateMatchId);
+						const isLocatedAssistant = Boolean(
+							locateMatchId && turn.assistants.some((entry) => entry.id === locateMatchId),
+						);
+						const isLocatedTurn = isLocatedUser || isLocatedAssistant;
 						return (
 							<div
-								className="turn-summary-wrap"
+								className="turn"
 								key={turnKey}
+								ref={(node) => virtualTurns.observeTurnNode(turnKey, node)}
 								data-turn-key={turnKey}
-								data-located-turn={isLocatedSummary ? "true" : undefined}
-								data-locate-fading={isLocatedSummary && activeLocate?.fading ? "true" : undefined}
+								data-located-turn={isLocatedTurn ? "true" : undefined}
+								data-locate-fading={isLocatedTurn && activeLocate?.fading ? "true" : undefined}
 							>
-								<SummaryEntry entry={turn.summary} forceOpen={isLocatedSummary} />
+								{turn.user && (
+									<UserMessage
+										entryId={turn.user.id}
+										message={turn.user.message}
+										outgoing={outgoingById.get(turn.user.message.clientMessageId ?? "")}
+										fresh={turn.user.message.timestamp >= mountedAt - 2000}
+										running={actionsDisabled}
+										locateQuery={isLocatedUser ? activeLocate?.query : undefined}
+										locateFading={isLocatedUser && Boolean(activeLocate?.fading)}
+										onRetryTurn={onRetryTurn}
+										onNotice={onNotice}
+										onError={setError}
+									/>
+								)}
+								{(turn.assistants.length > 0 || live) && (
+									<AssistantTurn
+										id={id}
+										turn={turn}
+										live={live}
+										autoRetry={live ? autoRetry : null}
+										actionsDisabled={actionsDisabled}
+										resultsByTurn={resultsByTurn}
+										requests={requests}
+										runbookExecutions={runbookExecutions}
+										deprecatedRunbooks={deprecatedRunbooks}
+										onRunbookExecution={onRunbookExecution}
+										locateEntryId={isLocatedAssistant ? activeLocate?.entryId : undefined}
+										locateToolCallId={isLocatedAssistant ? activeLocate?.toolCallId : undefined}
+										onFork={onFork}
+										onRetryTurn={onRetryTurn}
+										onNotice={onNotice}
+										onError={setError}
+									/>
+								)}
 							</div>
 						);
-					}
-					const live = turnIndex === active;
-					const isLocatedUser = Boolean(locateMatchId && turn.user?.id === locateMatchId);
-					const isLocatedAssistant = Boolean(
-						locateMatchId && turn.assistants.some((entry) => entry.id === locateMatchId),
-					);
-					const isLocatedTurn = isLocatedUser || isLocatedAssistant;
-					return (
-						<div
-							className="turn"
-							key={turnKey}
-							data-turn-key={turnKey}
-							data-located-turn={isLocatedTurn ? "true" : undefined}
-							data-locate-fading={isLocatedTurn && activeLocate?.fading ? "true" : undefined}
-						>
-							{turn.user && (
-								<UserMessage
-									entryId={turn.user.id}
-									message={turn.user.message}
-									outgoing={outgoingById.get(turn.user.message.clientMessageId ?? "")}
-									fresh={turn.user.message.timestamp >= mountedAt - 2000}
-									running={actionsDisabled}
-									locateQuery={isLocatedUser ? activeLocate?.query : undefined}
-									locateFading={isLocatedUser && Boolean(activeLocate?.fading)}
-									onRetryTurn={onRetryTurn}
-									onNotice={onNotice}
-									onError={setError}
-								/>
-							)}
-							{(turn.assistants.length > 0 || live) && (
-								<AssistantTurn
-									id={id}
-									turn={turn}
-									live={live}
-									autoRetry={live ? autoRetry : null}
-									actionsDisabled={actionsDisabled}
-									resultsByTurn={resultsByTurn}
-									requests={requests}
-									runbookExecutions={runbookExecutions}
-									deprecatedRunbooks={deprecatedRunbooks}
-									onRunbookExecution={onRunbookExecution}
-									locateEntryId={isLocatedAssistant ? activeLocate?.entryId : undefined}
-									locateToolCallId={isLocatedAssistant ? activeLocate?.toolCallId : undefined}
-									onFork={onFork}
-									onRetryTurn={onRetryTurn}
-									onNotice={onNotice}
-									onError={setError}
-								/>
-							)}
-						</div>
-					);
-				})}
+					})}
+				</div>
 				{summarizing && (
 					<output className="summary-pending">
 						<GitBranch size={18} aria-hidden="true" />

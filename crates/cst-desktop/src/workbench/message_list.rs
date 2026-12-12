@@ -1,4 +1,6 @@
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,7 +16,7 @@ use cst_client::{
 };
 use gpui::{
     EntityInputHandler as _, FontWeight, HighlightStyle, Hsla, Image, ImageSource, KeyDownEvent,
-    ObjectFit, ScrollHandle, StyledImage as _, StyledText, TextRun,
+    ListAlignment, ListOffset, ListState, ObjectFit, Pixels, StyledImage as _, StyledText, TextRun,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::text::TextViewStyle;
@@ -29,9 +31,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::accessibility::A11yElementExt as _;
+use crate::theme::kbd_focus::KbdScrollTarget;
 use crate::theme::motion::{DesktopTooltipExt as _, IconPressExt as _};
 use crate::theme::smooth_scroll::{
-    SmoothWheelController, SmoothWheelEvent, SmoothWheelSettle, smooth_wheel_scroll,
+    SmoothWheelController, SmoothWheelEvent, SmoothWheelSettle, list_remaining_below_px,
+    smooth_wheel_list,
 };
 use crate::theme::{
     DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, layout, motion,
@@ -78,7 +82,8 @@ struct LocateTarget {
     turn_idx: usize,
     segment_anchor: Option<(usize, usize)>,
     tool_call_id: Option<String>,
-    is_compaction: bool,
+    row: MessageListRowKind,
+    codemode_page: Option<(String, usize)>,
 }
 
 fn find_locate_target(
@@ -106,72 +111,86 @@ fn find_locate_target(
         }
     });
 
-    for (idx, pt) in turns.iter().enumerate() {
-        if pt.turn.user.as_ref().and_then(|u| u.id.as_deref()) == Some(target_entry_id) {
-            return Some(LocateTarget {
-                turn_idx: idx,
-                segment_anchor: None,
-                tool_call_id: None,
-                is_compaction: false,
-            });
+    for (turn_idx, pt) in turns.iter().enumerate() {
+        let matches = |entry: &TurnEntry| entry.id.as_deref() == Some(target_entry_id);
+        let simple = |row| LocateTarget {
+            turn_idx,
+            segment_anchor: None,
+            tool_call_id: None,
+            row,
+            codemode_page: None,
+        };
+        if pt.turn.user.as_ref().is_some_and(matches) {
+            return Some(simple(MessageListRowKind::TurnUser { turn_idx }));
         }
-        if pt.turn.compaction.as_ref().and_then(|c| c.id.as_deref()) == Some(target_entry_id) {
-            return Some(LocateTarget {
-                turn_idx: idx,
-                segment_anchor: None,
-                tool_call_id: None,
-                is_compaction: true,
-            });
+        if pt.turn.compaction.as_ref().is_some_and(matches) {
+            return Some(simple(MessageListRowKind::TurnCompaction { turn_idx }));
         }
-        if pt.turn.summary.as_ref().and_then(|s| s.id.as_deref()) == Some(target_entry_id) {
-            return Some(LocateTarget {
-                turn_idx: idx,
-                segment_anchor: None,
-                tool_call_id: None,
-                is_compaction: false,
-            });
+        if pt.turn.summary.as_ref().is_some_and(matches) {
+            return Some(simple(MessageListRowKind::TurnSummary { turn_idx }));
         }
-        if let Some(ref tcid) = tool_call_id {
-            for seg in &pt.segments {
-                let matched = seg.parts.iter().any(|tp| match &tp.part {
-                    ConversationPart::Tools(calls) => calls.iter().any(|c| c.id == *tcid),
-                    ConversationPart::Special { call, .. } => call.id == *tcid,
+        let assistant = pt.turn.assistants.iter().any(matches);
+        if !assistant && tool_call_id.is_none() {
+            continue;
+        }
+        if pt.split.as_ref().is_some_and(|split| {
+            split.final_entry_id.as_deref() == Some(target_entry_id)
+                && !split.final_text.trim().is_empty()
+        }) {
+            return Some(simple(MessageListRowKind::TurnFinalMarkdown { turn_idx }));
+        }
+        for (seg_idx, segment) in pt.segments.iter().enumerate() {
+            let Some(part_idx) = segment.parts.iter().position(|part| match &tool_call_id {
+                None => part.entry_key == target_entry_id,
+                Some(id) => match &part.part {
+                    ConversationPart::Tools(calls) => calls.iter().any(|c| c.id == *id),
+                    ConversationPart::Special { call, .. } => call.id == *id,
                     _ => false,
-                });
-                if matched {
-                    return Some(LocateTarget {
-                        turn_idx: idx,
-                        segment_anchor: seg.expansion_anchor(),
-                        tool_call_id: Some(tcid.clone()),
-                        is_compaction: false,
-                    });
-                }
-            }
-        }
-        if pt
-            .turn
-            .assistants
-            .iter()
-            .any(|a| a.id.as_deref() == Some(target_entry_id))
-        {
-            let is_final_text_entry = pt.split.as_ref().is_some_and(|s| {
-                s.final_entry_id.as_deref() == Some(target_entry_id)
-                    && !s.final_text.trim().is_empty()
-            });
-            let segment_anchor = if !is_final_text_entry {
-                pt.segments.iter().find_map(|seg| {
-                    let has_entry = seg.parts.iter().any(|tp| tp.entry_key == target_entry_id);
-                    has_entry.then(|| seg.expansion_anchor()).flatten()
-                })
+                },
+            }) else {
+                continue;
+            };
+            let mut codemode_page = None;
+            let row = if segment.kind == TurnSegmentKind::Process {
+                MessageListRowKind::TurnProcessSegment { turn_idx, seg_idx }
             } else {
-                None
+                let Some(visible_idx) =
+                    pt.visible_groups[seg_idx]
+                        .iter()
+                        .position(|item| match item {
+                            PreparedVisibleItem::Single { part_idx: idx } => *idx == part_idx,
+                            PreparedVisibleItem::CodemodeGroup {
+                                group_key,
+                                part_indices,
+                            } => {
+                                if let Some(page) = part_indices.iter().position(|i| *i == part_idx)
+                                {
+                                    codemode_page = Some((group_key.clone(), page));
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                        })
+                else {
+                    continue;
+                };
+                MessageListRowKind::TurnVisibleItem {
+                    turn_idx,
+                    seg_idx,
+                    visible_idx,
+                }
             };
             return Some(LocateTarget {
-                turn_idx: idx,
-                segment_anchor,
-                tool_call_id: None,
-                is_compaction: false,
+                turn_idx,
+                segment_anchor: segment.expansion_anchor(),
+                tool_call_id,
+                row,
+                codemode_page,
             });
+        }
+        if assistant {
+            return Some(simple(MessageListRowKind::TurnAssistantError { turn_idx }));
         }
     }
     None
@@ -324,10 +343,22 @@ struct GroupedTurnCache {
     generation: u64,
 }
 
+#[derive(Clone)]
+enum PreparedVisibleItem {
+    Single {
+        part_idx: usize,
+    },
+    CodemodeGroup {
+        group_key: String,
+        part_indices: Vec<usize>,
+    },
+}
+
 struct PreparedTurn {
     turn: Turn,
     split: Option<SplitTurnOutput>,
     segments: Vec<TurnSegment>,
+    visible_groups: Vec<Vec<PreparedVisibleItem>>,
 }
 
 impl PreparedTurn {
@@ -337,16 +368,227 @@ impl PreparedTurn {
                 turn,
                 split: None,
                 segments: Vec::new(),
+                visible_groups: Vec::new(),
             };
         }
         let split = split_turn(&turn.assistants);
         let segments = build_turn_segments_with_results(split.process.clone(), tool_results);
+        let visible_groups = segments
+            .iter()
+            .map(|segment| {
+                if segment.kind != TurnSegmentKind::Visible {
+                    return Vec::new();
+                }
+                let mut out = Vec::new();
+                for visible in group_visible_parts(&segment.parts) {
+                    match visible {
+                        VisibleRenderPart::CodemodeGroup { group_key, items } => {
+                            let part_indices = items
+                                .iter()
+                                .filter_map(|(tp, _)| {
+                                    segment
+                                        .parts
+                                        .iter()
+                                        .position(|cand| std::ptr::eq(cand, *tp))
+                                })
+                                .collect();
+                            out.push(PreparedVisibleItem::CodemodeGroup {
+                                group_key,
+                                part_indices,
+                            });
+                        }
+                        VisibleRenderPart::Part { part_idx, part } => match &part.part {
+                            ConversationPart::Text(txt) if !txt.trim().is_empty() => {
+                                out.push(PreparedVisibleItem::Single { part_idx });
+                            }
+                            ConversationPart::Special { .. }
+                            | ConversationPart::Image(_)
+                            | ConversationPart::Tools(_) => {
+                                out.push(PreparedVisibleItem::Single { part_idx });
+                            }
+                            _ => {}
+                        },
+                    }
+                }
+                out
+            })
+            .collect();
         Self {
             turn,
             split: Some(split),
             segments,
+            visible_groups,
         }
     }
+}
+
+fn turn_stable_key(turn: &Turn, turn_idx: usize) -> String {
+    turn.user
+        .as_ref()
+        .map(TurnEntry::stable_key)
+        .or_else(|| turn.summary.as_ref().map(TurnEntry::stable_key))
+        .or_else(|| turn.compaction.as_ref().map(TurnEntry::stable_key))
+        .or_else(|| turn.assistants.first().map(TurnEntry::stable_key))
+        .unwrap_or_else(|| format!("idx-{turn_idx}"))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MessageListRowKind {
+    ShowEarlier {
+        hidden_count: usize,
+        batch: usize,
+    },
+    TurnCompaction {
+        turn_idx: usize,
+    },
+    TurnSummary {
+        turn_idx: usize,
+    },
+    TurnUser {
+        turn_idx: usize,
+    },
+    TurnProcessSegment {
+        turn_idx: usize,
+        seg_idx: usize,
+    },
+    TurnVisibleItem {
+        turn_idx: usize,
+        seg_idx: usize,
+        visible_idx: usize,
+    },
+    TurnFinalMarkdown {
+        turn_idx: usize,
+    },
+    TurnAssistantError {
+        turn_idx: usize,
+    },
+    TurnAssistantAborted {
+        turn_idx: usize,
+    },
+    TurnAssistantFooter {
+        turn_idx: usize,
+    },
+    Outbox {
+        outbox_idx: usize,
+    },
+    Compacting,
+}
+
+#[derive(Clone)]
+struct MessageListRow {
+    key: String,
+    height_sig: u64,
+    kind: MessageListRowKind,
+    top_gap: Pixels,
+    bottom_pad: Pixels,
+    turn_idx: Option<usize>,
+    /// `(alpha, is_primary_located_row, continue_bar_upward)`
+    locate_bar: Option<(f32, bool, bool)>,
+}
+
+struct VirtualRenderContext {
+    session: Arc<SessionViewSnapshot>,
+    prepared: Arc<PreparedSessionData>,
+    rows: Vec<MessageListRow>,
+    outbox_items: Vec<OutboxItem>,
+    live_turn_idx: Option<usize>,
+    active_locate: Option<(usize, String, String, f32)>,
+    mono_family: SharedString,
+    markdown_style: TextViewStyle,
+    reduce_motion: bool,
+    running_light_allowed: bool,
+    transparency_enabled: bool,
+    scale_factor: f32,
+    palette: DesktopPalette,
+    reveal_dy: Pixels,
+    reveal_op: f32,
+    entity: Entity<MessageListView>,
+}
+
+fn sync_virtual_list_state(
+    list_state: &ListState,
+    last_session_id: &mut Option<String>,
+    last_fingerprints: &mut Vec<(String, u64)>,
+    session_id: &str,
+    rows: &[MessageListRow],
+) -> bool {
+    let next_fingerprints: Vec<(String, u64)> = rows
+        .iter()
+        .map(|row| (row.key.clone(), row.height_sig))
+        .collect();
+    let session_changed = last_session_id.as_deref() != Some(session_id);
+    if session_changed || last_fingerprints.is_empty() || next_fingerprints.is_empty() {
+        list_state.reset(next_fingerprints.len());
+        *last_session_id = Some(session_id.to_owned());
+        *last_fingerprints = next_fingerprints;
+        return session_changed;
+    }
+
+    let old = last_fingerprints.as_slice();
+    let new = next_fingerprints.as_slice();
+    if old.len() == new.len() && old.iter().zip(new.iter()).all(|(a, b)| a.0 == b.0) {
+        let mut idx = 0;
+        while idx < new.len() {
+            if old[idx].1 != new[idx].1 {
+                let start = idx;
+                while idx < new.len() && old[idx].1 != new[idx].1 {
+                    idx += 1;
+                }
+                list_state.remeasure_items(start..idx);
+            } else {
+                idx += 1;
+            }
+        }
+        *last_fingerprints = next_fingerprints;
+        return false;
+    }
+
+    let min_len = old.len().min(new.len());
+    let mut prefix = 0;
+    while prefix < min_len && old[prefix].0 == new[prefix].0 {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < min_len - prefix
+        && old[old.len() - 1 - suffix].0 == new[new.len() - 1 - suffix].0
+    {
+        suffix += 1;
+    }
+
+    let old_mid_end = old.len() - suffix;
+    let new_mid_end = new.len() - suffix;
+    list_state.splice(prefix..old_mid_end, new_mid_end - prefix);
+
+    // Remeasure any surviving prefix/suffix rows whose content/expansion signature changed.
+    let mut idx = 0;
+    while idx < prefix {
+        if old[idx].1 != new[idx].1 {
+            let start = idx;
+            while idx < prefix && old[idx].1 != new[idx].1 {
+                idx += 1;
+            }
+            list_state.remeasure_items(start..idx);
+        } else {
+            idx += 1;
+        }
+    }
+    let mut s = 0;
+    while s < suffix {
+        let old_i = old_mid_end + s;
+        let new_i = new_mid_end + s;
+        if old[old_i].1 != new[new_i].1 {
+            let start = new_i;
+            while s < suffix && old[old_mid_end + s].1 != new[new_mid_end + s].1 {
+                s += 1;
+            }
+            list_state.remeasure_items(start..(new_mid_end + s));
+        } else {
+            s += 1;
+        }
+    }
+
+    *last_fingerprints = next_fingerprints;
+    false
 }
 
 struct PreparedSessionData {
@@ -509,7 +751,9 @@ pub struct MessageListView {
     session_id: Option<String>,
     last_observed_revision: u64,
     last_observed_leaf_id: Option<String>,
-    scroll_handle: ScrollHandle,
+    list_state: ListState,
+    last_list_session_id: Option<String>,
+    last_row_fingerprints: Vec<(String, u64)>,
     smooth_scroll: SmoothWheelController,
     auto_follow_bottom: bool,
     action_in_flight: bool,
@@ -563,7 +807,9 @@ impl MessageListView {
             session_id: None,
             last_observed_revision: 0,
             last_observed_leaf_id: None,
-            scroll_handle: ScrollHandle::new(),
+            list_state: ListState::new(0, ListAlignment::Top, px(640.0)),
+            last_list_session_id: None,
+            last_row_fingerprints: Vec::new(),
             smooth_scroll: SmoothWheelController::new(),
             auto_follow_bottom: true,
             action_in_flight: false,
@@ -729,8 +975,11 @@ impl MessageListView {
         self.attachment_cache.clear();
         self.attachment_loading.clear();
         self.attachment_generation = self.attachment_generation.wrapping_add(1);
+        self.last_list_session_id = None;
+        self.last_row_fingerprints.clear();
+        self.list_state.reset(0);
         if !keep_locate {
-            self.scroll_handle.scroll_to_bottom();
+            self.list_state.scroll_to_end();
         }
         cx.notify();
     }
@@ -741,6 +990,26 @@ impl MessageListView {
 
     pub fn zeroize_secret_inputs(&mut self, cx: &mut Context<Self>) {
         self.retain_seen_secret_inputs(false, cx);
+    }
+
+    fn retain_active_secret_inputs(
+        &mut self,
+        session: &SessionViewSnapshot,
+        tool_results: &ToolResults,
+        cx: &mut Context<Self>,
+    ) {
+        self.secret_inputs.retain(|call_id, input| {
+            let has_result = tool_results.by_call_id().contains_key(call_id);
+            let still_active =
+                find_pending_bitlocker_request(session.bitlocker.as_ref(), call_id, has_result)
+                    .is_some_and(|pending| pending.request_id == input.request_id);
+            if still_active {
+                true
+            } else {
+                input.entity.update(cx, |secret, cx| secret.clear(cx));
+                false
+            }
+        });
     }
 
     fn retain_seen_secret_inputs(&mut self, retain_seen: bool, cx: &mut Context<Self>) {
@@ -877,19 +1146,18 @@ impl MessageListView {
     pub fn scroll_to_bottom_and_follow(&mut self, cx: &mut Context<Self>) {
         self.smooth_scroll.cancel();
         self.auto_follow_bottom = true;
-        self.scroll_handle.scroll_to_bottom();
+        self.list_state.scroll_to_end();
         cx.notify();
     }
 
     pub fn smooth_scroll_to_bottom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let max_y = f32::from(self.scroll_handle.max_offset().y).max(0.0);
-        if cx.reduce_motion() || max_y <= 1.0 {
+        if cx.reduce_motion() {
             self.scroll_to_bottom_and_follow(cx);
             return;
         }
         let animating = self
             .smooth_scroll
-            .animate_to_y(&self.scroll_handle, max_y, window, cx);
+            .animate_list_to_bottom(&self.list_state, window, cx);
         if !animating {
             self.scroll_to_bottom_and_follow(cx);
             return;
@@ -900,7 +1168,10 @@ impl MessageListView {
     pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
         self.smooth_scroll.cancel();
         self.auto_follow_bottom = false;
-        self.scroll_handle.set_offset(gpui::point(px(0.0), px(0.0)));
+        self.list_state.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.0),
+        });
         cx.notify();
     }
 
@@ -2108,7 +2379,7 @@ impl MessageListView {
             };
 
         let kbd_focus_style = self.client.snapshot().desktop_settings.keyboard_focus_style;
-        let scroll_handle = &self.scroll_handle;
+        let scroll_target = KbdScrollTarget::from(&self.list_state);
         render_special_tool_component(
             SpecialToolDispatchProps {
                 session_id: &session.id,
@@ -2127,7 +2398,7 @@ impl MessageListView {
                 animate_enter: live,
                 export_mode: false,
                 kbd_focus_style,
-                scroll_handle: Some(scroll_handle),
+                scroll_handle: Some(scroll_target),
             },
             self.client.clone(),
             mono_family,
@@ -2617,40 +2888,815 @@ impl MessageListView {
         motion::animate_card_enter(enter_key, card_el, live, window, cx)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn render_turn_view(
-        &mut self,
+    fn resolve_turn_effective_error(
         session: &SessionViewSnapshot,
-        turn_idx: usize,
-        prepared_turn: &PreparedTurn,
+        turn: &Turn,
+        split: &SplitTurnOutput,
+        is_live_turn: bool,
+    ) -> Option<super::turn_segments::AssistantErrorPresentation> {
+        if is_live_turn
+            && let Some(ref retry) = session.auto_retry
+            && split.final_text.trim().is_empty()
+        {
+            let provider = turn
+                .assistants
+                .iter()
+                .rev()
+                .find_map(|entry| entry.provider.as_deref().filter(|s| !s.is_empty()))
+                .or(retry.provider.as_deref());
+            let raw_err = split
+                .assistant_error
+                .as_ref()
+                .and_then(|err| err.raw_detail.as_deref())
+                .unwrap_or(retry.error_message.as_str());
+            Some(super::turn_segments::format_assistant_error_with_retry(
+                provider,
+                raw_err,
+                Some(retry),
+                now_epoch_ms(),
+            ))
+        } else {
+            split.assistant_error.clone()
+        }
+    }
+
+    fn resolve_process_segment_sub_label(
+        session: &SessionViewSnapshot,
+        split: &SplitTurnOutput,
+        segment: &TurnSegment,
+        seg_idx: usize,
+        tool_results: &BTreeMap<String, Value>,
+        is_live_turn: bool,
+    ) -> Option<Option<String>> {
+        let sub_label = process_segment_label(&segment.parts, tool_results, is_live_turn);
+        let sub_label = if seg_idx == 0
+            && is_live_turn
+            && let Some(ref retry) = session.auto_retry
+        {
+            let badge = retry.progress_badge();
+            match sub_label {
+                Some(sub) => Some(format!("{sub} · {badge}")),
+                None => Some(badge),
+            }
+        } else {
+            sub_label
+        };
+        if seg_idx > 0 && sub_label.is_none() {
+            return None;
+        }
+        if seg_idx == 0 && !is_live_turn && segment.parts.is_empty() && split.total_duration_ms == 0
+        {
+            return None;
+        }
+        Some(sub_label)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_virtual_rows(
+        &self,
+        session: &SessionViewSnapshot,
+        turns: &[Arc<PreparedTurn>],
         all_tool_results: &ToolResults,
         messages_generation: u64,
-        is_live_turn: bool,
+        window_start: usize,
+        hidden_earlier_count: usize,
+        live_turn_idx: Option<usize>,
+        active_locate: Option<&(usize, String, String, f32)>,
+        outbox_items: &[OutboxItem],
+    ) -> Vec<MessageListRow> {
+        let tool_results = all_tool_results.by_call_id();
+        let mut rows = Vec::with_capacity(turns.len().saturating_sub(window_start) * 4 + 4);
+
+        if hidden_earlier_count > 0 {
+            let batch = hidden_earlier_count.min(DEFAULT_VISIBLE_TURN_WINDOW);
+            rows.push(MessageListRow {
+                key: "show-earlier".to_owned(),
+                height_sig: hidden_earlier_count as u64,
+                kind: MessageListRowKind::ShowEarlier {
+                    hidden_count: hidden_earlier_count,
+                    batch,
+                },
+                top_gap: space::GROUP,
+                bottom_pad: px(0.0),
+                turn_idx: None,
+                locate_bar: None,
+            });
+        }
+
+        for (turn_idx, prepared_turn) in turns.iter().enumerate().skip(window_start) {
+            let turn = &prepared_turn.turn;
+            let turn_key = turn_stable_key(turn, turn_idx);
+            let is_live_turn = live_turn_idx == Some(turn_idx);
+            let locate_alpha = active_locate
+                .filter(|(t_idx, _, _, _)| *t_idx == turn_idx)
+                .map(|(_, _, _, alpha)| *alpha);
+            let turn_start_row_idx = rows.len();
+
+            if turn.compaction.is_some() {
+                let comp_key = format!("compaction:{turn_key}");
+                let is_open = self.expanded_compactions.contains(&comp_key);
+                let mut h = DefaultHasher::new();
+                messages_generation.hash(&mut h);
+                is_open.hash(&mut h);
+                rows.push(MessageListRow {
+                    key: format!("c:{turn_key}"),
+                    height_sig: h.finish(),
+                    kind: MessageListRowKind::TurnCompaction { turn_idx },
+                    top_gap: space::GROUP,
+                    bottom_pad: px(0.0),
+                    turn_idx: Some(turn_idx),
+                    locate_bar: locate_alpha.map(|a| (a, true, false)),
+                });
+                continue;
+            }
+
+            if turn.summary.is_some() {
+                let mut h = DefaultHasher::new();
+                messages_generation.hash(&mut h);
+                rows.push(MessageListRow {
+                    key: format!("s:{turn_key}"),
+                    height_sig: h.finish(),
+                    kind: MessageListRowKind::TurnSummary { turn_idx },
+                    top_gap: space::GROUP,
+                    bottom_pad: px(0.0),
+                    turn_idx: Some(turn_idx),
+                    locate_bar: locate_alpha.map(|a| (a, true, false)),
+                });
+                continue;
+            }
+
+            let mut pushed_user = false;
+            if turn.user.is_some() {
+                let is_editing = self
+                    .inline_edit
+                    .as_ref()
+                    .is_some_and(|e| e.session_id == session.id && e.turn_key == turn_key);
+                let mut h = DefaultHasher::new();
+                messages_generation.hash(&mut h);
+                is_editing.hash(&mut h);
+                self.attachment_generation.hash(&mut h);
+                rows.push(MessageListRow {
+                    key: format!("u:{turn_key}"),
+                    height_sig: h.finish(),
+                    kind: MessageListRowKind::TurnUser { turn_idx },
+                    top_gap: space::GROUP,
+                    bottom_pad: px(0.0),
+                    turn_idx: Some(turn_idx),
+                    locate_bar: None,
+                });
+                pushed_user = true;
+            }
+
+            if !turn.assistants.is_empty() || is_live_turn {
+                let empty_split;
+                let split = match prepared_turn.split.as_ref() {
+                    Some(s) => s,
+                    None => {
+                        empty_split = split_turn(&turn.assistants);
+                        &empty_split
+                    }
+                };
+                let segments: &[TurnSegment] = if prepared_turn.split.is_some() {
+                    &prepared_turn.segments
+                } else {
+                    &[]
+                };
+                let mut pushed_assistant = false;
+                let next_asst_gap = |pushed_user: bool, pushed_assistant: &mut bool| {
+                    let gap = if !*pushed_assistant {
+                        if pushed_user { space::LG } else { space::GROUP }
+                    } else {
+                        space::MD
+                    };
+                    *pushed_assistant = true;
+                    gap
+                };
+
+                for (seg_idx, segment) in segments.iter().enumerate() {
+                    match segment.kind {
+                        TurnSegmentKind::Process => {
+                            if Self::resolve_process_segment_sub_label(
+                                session,
+                                split,
+                                segment,
+                                seg_idx,
+                                tool_results,
+                                is_live_turn,
+                            )
+                            .is_none()
+                            {
+                                continue;
+                            }
+                            let segment_id = format!("{turn_key}:{}", segment.key);
+                            let seg_expanded = segment.expansion_anchor().is_some_and(|anchor| {
+                                self.segment_expansion_overrides
+                                    .get(&(turn_key.clone(), anchor))
+                                    .copied()
+                                    .unwrap_or(is_live_turn)
+                            });
+                            let mut h = DefaultHasher::new();
+                            messages_generation.hash(&mut h);
+                            is_live_turn.hash(&mut h);
+                            seg_expanded.hash(&mut h);
+                            if seg_expanded {
+                                for (part_idx, tp) in segment.parts.iter().enumerate() {
+                                    match &tp.part {
+                                        ConversationPart::Thinking(_) => {
+                                            let think_key =
+                                                format!("{segment_id}:think:{part_idx}");
+                                            self.expanded_thinking
+                                                .contains(&think_key)
+                                                .hash(&mut h);
+                                        }
+                                        ConversationPart::Text(txt) => {
+                                            txt.len().hash(&mut h);
+                                        }
+                                        ConversationPart::Tools(calls) => {
+                                            if let Some(first) = calls.first() {
+                                                let gk = format!("tool-group-{}", first.id);
+                                                let g_open =
+                                                    self.expanded_tool_groups.contains(&gk);
+                                                g_open.hash(&mut h);
+                                                if g_open || calls.len() <= 1 {
+                                                    for c in calls {
+                                                        self.tool_card_expansion
+                                                            .get(&format!("tool-card-{}", c.id))
+                                                            .hash(&mut h);
+                                                        self.expanded_tool_raw
+                                                            .contains(&format!("tool-raw-{}", c.id))
+                                                            .hash(&mut h);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            let top_gap = next_asst_gap(pushed_user, &mut pushed_assistant);
+                            rows.push(MessageListRow {
+                                key: format!("p:{turn_key}:{}", segment.key),
+                                height_sig: h.finish(),
+                                kind: MessageListRowKind::TurnProcessSegment { turn_idx, seg_idx },
+                                top_gap,
+                                bottom_pad: px(0.0),
+                                turn_idx: Some(turn_idx),
+                                locate_bar: None,
+                            });
+                        }
+                        TurnSegmentKind::Visible => {
+                            let Some(items) = prepared_turn.visible_groups.get(seg_idx) else {
+                                continue;
+                            };
+                            for (visible_idx, item) in items.iter().enumerate() {
+                                let mut h = DefaultHasher::new();
+                                messages_generation.hash(&mut h);
+                                is_live_turn.hash(&mut h);
+                                let row_key = match item {
+                                    PreparedVisibleItem::CodemodeGroup {
+                                        group_key,
+                                        part_indices,
+                                    } => {
+                                        self.codemode_selected_index.get(group_key).hash(&mut h);
+                                        self.codemode_expanded_source
+                                            .contains(group_key)
+                                            .hash(&mut h);
+                                        for &p_idx in part_indices {
+                                            if let Some(tp) = segment.parts.get(p_idx)
+                                                && let ConversationPart::Special { call, .. } =
+                                                    &tp.part
+                                            {
+                                                self.codemode_expanded_nested
+                                                    .range((call.id.clone(), String::new())..)
+                                                    .take_while(|(cid, _)| cid == &call.id)
+                                                    .count()
+                                                    .hash(&mut h);
+                                            }
+                                        }
+                                        format!("vc:{turn_key}:{seg_idx}:{group_key}")
+                                    }
+                                    PreparedVisibleItem::Single { part_idx } => {
+                                        if let Some(tp) = segment.parts.get(*part_idx) {
+                                            match &tp.part {
+                                                ConversationPart::Text(txt) => {
+                                                    txt.len().hash(&mut h);
+                                                }
+                                                ConversationPart::Special { kind, call } => {
+                                                    let dkey =
+                                                        (tp.entry_key.clone(), call.id.clone());
+                                                    self.expanded_special_details
+                                                        .contains(&dkey)
+                                                        .hash(&mut h);
+                                                    if *kind == SpecialToolKind::Runbook {
+                                                        self.exported_runbooks
+                                                            .contains_key(&dkey)
+                                                            .hash(&mut h);
+                                                        self.runbook_confirming_order
+                                                            .iter()
+                                                            .filter(|(e, c, _)| {
+                                                                e == &tp.entry_key && c == &call.id
+                                                            })
+                                                            .count()
+                                                            .hash(&mut h);
+                                                        for ((e, c, step_i), exp) in
+                                                            &self.runbook_expanded_outputs
+                                                        {
+                                                            if e == &tp.entry_key && c == &call.id {
+                                                                step_i.hash(&mut h);
+                                                                exp.hash(&mut h);
+                                                            }
+                                                        }
+                                                        session
+                                                            .runbook_executions
+                                                            .len()
+                                                            .hash(&mut h);
+                                                    } else if *kind == SpecialToolKind::BitLocker {
+                                                        session.bitlocker.is_some().hash(&mut h);
+                                                    }
+                                                }
+                                                ConversationPart::Image(_) => {
+                                                    self.attachment_generation.hash(&mut h);
+                                                }
+                                                ConversationPart::Tools(calls) => {
+                                                    for c in calls {
+                                                        self.tool_card_expansion
+                                                            .get(&format!("tool-card-{}", c.id))
+                                                            .hash(&mut h);
+                                                        self.expanded_tool_raw
+                                                            .contains(&format!("tool-raw-{}", c.id))
+                                                            .hash(&mut h);
+                                                    }
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                        format!("vs:{turn_key}:{seg_idx}:{part_idx}")
+                                    }
+                                };
+                                let top_gap = next_asst_gap(pushed_user, &mut pushed_assistant);
+                                rows.push(MessageListRow {
+                                    key: row_key,
+                                    height_sig: h.finish(),
+                                    kind: MessageListRowKind::TurnVisibleItem {
+                                        turn_idx,
+                                        seg_idx,
+                                        visible_idx,
+                                    },
+                                    top_gap,
+                                    bottom_pad: px(0.0),
+                                    turn_idx: Some(turn_idx),
+                                    locate_bar: None,
+                                });
+                            }
+                        }
+                    }
+                }
+
+                if !split.final_text.trim().is_empty() {
+                    let mut h = DefaultHasher::new();
+                    messages_generation.hash(&mut h);
+                    is_live_turn.hash(&mut h);
+                    split.final_text.len().hash(&mut h);
+                    let top_gap = next_asst_gap(pushed_user, &mut pushed_assistant);
+                    rows.push(MessageListRow {
+                        key: format!("f:{turn_key}"),
+                        height_sig: h.finish(),
+                        kind: MessageListRowKind::TurnFinalMarkdown { turn_idx },
+                        top_gap,
+                        bottom_pad: px(0.0),
+                        turn_idx: Some(turn_idx),
+                        locate_bar: None,
+                    });
+                }
+
+                let effective_error =
+                    Self::resolve_turn_effective_error(session, turn, split, is_live_turn);
+                if effective_error.is_some() {
+                    let det_key = format!("err-detail:{turn_key}");
+                    let det_open = self.expanded_error_details.contains(&det_key);
+                    let mut h = DefaultHasher::new();
+                    messages_generation.hash(&mut h);
+                    is_live_turn.hash(&mut h);
+                    det_open.hash(&mut h);
+                    let top_gap = next_asst_gap(pushed_user, &mut pushed_assistant);
+                    rows.push(MessageListRow {
+                        key: format!("e:{turn_key}"),
+                        height_sig: h.finish(),
+                        kind: MessageListRowKind::TurnAssistantError { turn_idx },
+                        top_gap,
+                        bottom_pad: px(0.0),
+                        turn_idx: Some(turn_idx),
+                        locate_bar: None,
+                    });
+                }
+
+                if split.was_aborted {
+                    let top_gap = next_asst_gap(pushed_user, &mut pushed_assistant);
+                    rows.push(MessageListRow {
+                        key: format!("a:{turn_key}"),
+                        height_sig: 1,
+                        kind: MessageListRowKind::TurnAssistantAborted { turn_idx },
+                        top_gap,
+                        bottom_pad: px(0.0),
+                        turn_idx: Some(turn_idx),
+                        locate_bar: None,
+                    });
+                }
+
+                let top_gap = next_asst_gap(pushed_user, &mut pushed_assistant);
+                rows.push(MessageListRow {
+                    key: format!("ft:{turn_key}"),
+                    height_sig: u64::from(is_live_turn),
+                    kind: MessageListRowKind::TurnAssistantFooter { turn_idx },
+                    top_gap,
+                    bottom_pad: px(0.0),
+                    turn_idx: Some(turn_idx),
+                    locate_bar: None,
+                });
+            }
+
+            if let Some(alpha) = locate_alpha {
+                for (offset, row) in rows[turn_start_row_idx..].iter_mut().enumerate() {
+                    row.locate_bar = Some((alpha, offset == 0, offset > 0));
+                }
+            }
+        }
+
+        for (outbox_idx, ob_item) in outbox_items.iter().enumerate() {
+            let mut h = DefaultHasher::new();
+            ob_item.text.len().hash(&mut h);
+            ob_item.images.len().hash(&mut h);
+            matches!(ob_item.state, OutboxItemState::Failed { .. }).hash(&mut h);
+            rows.push(MessageListRow {
+                key: format!("ob:{}", ob_item.client_message_id),
+                height_sig: h.finish(),
+                kind: MessageListRowKind::Outbox { outbox_idx },
+                top_gap: space::GROUP,
+                bottom_pad: px(0.0),
+                turn_idx: None,
+                locate_bar: None,
+            });
+        }
+
+        if session.compacting {
+            rows.push(MessageListRow {
+                key: format!("compacting:{}", session.id),
+                height_sig: 1,
+                kind: MessageListRowKind::Compacting,
+                top_gap: space::GROUP,
+                bottom_pad: px(0.0),
+                turn_idx: None,
+                locate_bar: None,
+            });
+        }
+
+        if let Some(last) = rows.last_mut() {
+            last.bottom_pad = space::GROUP;
+        }
+        rows
+    }
+
+    fn render_virtual_row(
+        &mut self,
+        row: &MessageListRow,
+        rctx: &VirtualRenderContext,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let palette = &rctx.palette;
+        let session = &rctx.session;
+        let turns = &rctx.prepared.turns;
+        let all_tool_results = rctx.prepared.tool_results.as_ref();
+        let messages_generation = rctx.prepared.messages_generation;
+        let entity = &rctx.entity;
+
+        let inner: gpui::AnyElement = match row.kind {
+            MessageListRowKind::ShowEarlier {
+                hidden_count,
+                batch,
+            } => {
+                let ent_more = entity.clone();
+                let earlier_label = format!("显示更早的消息（还有 {hidden_count} 轮）");
+                div()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        apply_scale(div(), scale::CAPTION_MEDIUM)
+                            .id("show-earlier-turns-btn")
+                            .test_support()
+                            .a11y_button("show-earlier-turns-btn", earlier_label.clone())
+                            .h(height::CONTROL)
+                            .px(space::MD)
+                            .rounded(radius::FULL)
+                            .border_1()
+                            .border_color(palette.border_subtle)
+                            .bg(palette.bg_surface)
+                            .text_color(palette.text_secondary)
+                            .flex()
+                            .items_center()
+                            .hover(|s| s.bg(palette.bg_item_hover))
+                            .on_click(move |_, _, cx| {
+                                #[cfg(feature = "test-support")]
+                                crate::ux_probe::mark_input("show_earlier");
+                                ent_more.update(cx, |this, cx| {
+                                    this.visible_turn_limit += batch;
+                                    this.scroll_to_top(cx);
+                                    cx.notify();
+                                });
+                            })
+                            .child(cjk_inline_label(earlier_label)),
+                    )
+                    .into_any_element()
+            }
+            MessageListRowKind::TurnCompaction { turn_idx } => {
+                let Some(prepared_turn) = turns.get(turn_idx) else {
+                    return div().into_any_element();
+                };
+                let turn_key = turn_stable_key(&prepared_turn.turn, turn_idx);
+                let turn_locate = rctx
+                    .active_locate
+                    .as_ref()
+                    .filter(|(t_idx, _, _, _)| *t_idx == turn_idx)
+                    .map(|(_, eid, q, alpha)| (eid.as_str(), q.as_str(), *alpha));
+                self.render_turn_compaction_row(
+                    &prepared_turn.turn,
+                    &turn_key,
+                    turn_locate,
+                    rctx.mono_family.clone(),
+                    palette,
+                    entity,
+                    window,
+                    cx,
+                )
+            }
+            MessageListRowKind::TurnSummary { turn_idx } => {
+                let Some(prepared_turn) = turns.get(turn_idx) else {
+                    return div().into_any_element();
+                };
+                let turn_key = turn_stable_key(&prepared_turn.turn, turn_idx);
+                self.render_turn_summary_row(
+                    &prepared_turn.turn,
+                    &turn_key,
+                    rctx.mono_family.clone(),
+                    palette,
+                    window,
+                    cx,
+                )
+            }
+            MessageListRowKind::TurnUser { turn_idx } => {
+                let Some(prepared_turn) = turns.get(turn_idx) else {
+                    return div().into_any_element();
+                };
+                let Some(ref user_entry) = prepared_turn.turn.user else {
+                    return div().into_any_element();
+                };
+                let turn_key = turn_stable_key(&prepared_turn.turn, turn_idx);
+                let user_locate = rctx
+                    .active_locate
+                    .as_ref()
+                    .filter(|(t_idx, _, _, _)| *t_idx == turn_idx)
+                    .and_then(|(_, eid, q, alpha)| {
+                        (user_entry.id.as_deref() == Some(eid.as_str()))
+                            .then_some((q.as_str(), *alpha))
+                    });
+                self.render_user_bubble(
+                    &session.id,
+                    session.running,
+                    &turn_key,
+                    user_entry,
+                    user_locate,
+                    palette,
+                    entity,
+                    window,
+                    cx,
+                )
+            }
+            MessageListRowKind::TurnProcessSegment { turn_idx, seg_idx } => {
+                let Some(prepared_turn) = turns.get(turn_idx) else {
+                    return div().into_any_element();
+                };
+                let is_live_turn = rctx.live_turn_idx == Some(turn_idx);
+                self.render_turn_process_segment_row(
+                    session,
+                    turn_idx,
+                    prepared_turn,
+                    seg_idx,
+                    all_tool_results,
+                    messages_generation,
+                    is_live_turn,
+                    rctx.mono_family.clone(),
+                    &rctx.markdown_style,
+                    rctx.reduce_motion,
+                    rctx.running_light_allowed,
+                    palette,
+                    entity,
+                    window,
+                    cx,
+                )
+            }
+            MessageListRowKind::TurnVisibleItem {
+                turn_idx,
+                seg_idx,
+                visible_idx,
+            } => {
+                let Some(prepared_turn) = turns.get(turn_idx) else {
+                    return div().into_any_element();
+                };
+                let is_live_turn = rctx.live_turn_idx == Some(turn_idx);
+                self.render_turn_visible_item_row(
+                    session,
+                    turn_idx,
+                    prepared_turn,
+                    seg_idx,
+                    visible_idx,
+                    all_tool_results,
+                    messages_generation,
+                    is_live_turn,
+                    rctx.mono_family.clone(),
+                    &rctx.markdown_style,
+                    rctx.reduce_motion,
+                    rctx.running_light_allowed,
+                    rctx.transparency_enabled,
+                    rctx.scale_factor,
+                    palette,
+                    entity,
+                    window,
+                    cx,
+                )
+            }
+            MessageListRowKind::TurnFinalMarkdown { turn_idx } => {
+                let Some(prepared_turn) = turns.get(turn_idx) else {
+                    return div().into_any_element();
+                };
+                let is_live_turn = rctx.live_turn_idx == Some(turn_idx);
+                self.render_turn_final_markdown_row(
+                    turn_idx,
+                    prepared_turn,
+                    is_live_turn,
+                    &rctx.markdown_style,
+                    rctx.reduce_motion,
+                    palette,
+                    entity,
+                    cx,
+                )
+            }
+            MessageListRowKind::TurnAssistantError { turn_idx } => {
+                let Some(prepared_turn) = turns.get(turn_idx) else {
+                    return div().into_any_element();
+                };
+                let is_live_turn = rctx.live_turn_idx == Some(turn_idx);
+                self.render_turn_assistant_error_row(
+                    session,
+                    turn_idx,
+                    prepared_turn,
+                    is_live_turn,
+                    rctx.mono_family.clone(),
+                    palette,
+                    entity,
+                    window,
+                    cx,
+                )
+            }
+            MessageListRowKind::TurnAssistantAborted { turn_idx } => {
+                let Some(prepared_turn) = turns.get(turn_idx) else {
+                    return div().into_any_element();
+                };
+                let turn_key = turn_stable_key(&prepared_turn.turn, turn_idx);
+                apply_scale(div(), scale::UI)
+                    .id(SharedString::from(format!("assistant-aborted-{turn_key}")))
+                    .test_support()
+                    .text_color(palette.text_muted)
+                    .child("已停止生成")
+                    .into_any_element()
+            }
+            MessageListRowKind::TurnAssistantFooter { turn_idx } => {
+                let Some(prepared_turn) = turns.get(turn_idx) else {
+                    return div().into_any_element();
+                };
+                let is_live_turn = rctx.live_turn_idx == Some(turn_idx);
+                self.render_turn_assistant_footer_row(
+                    session,
+                    turn_idx,
+                    prepared_turn,
+                    is_live_turn,
+                    rctx.mono_family.clone(),
+                    palette,
+                    entity,
+                    window,
+                    cx,
+                )
+            }
+            MessageListRowKind::Outbox { outbox_idx } => {
+                let Some(ob_item) = rctx.outbox_items.get(outbox_idx) else {
+                    return div().into_any_element();
+                };
+                self.render_outbox_bubble(&session.id, ob_item, palette, entity, window, cx)
+            }
+            MessageListRowKind::Compacting => {
+                let now = cx.background_executor().now();
+                let started_instant = *self
+                    .turn_started_instants
+                    .entry(format!("compacting:{}", session.id))
+                    .or_insert(now);
+                div()
+                    .id("session-compacting-status")
+                    .test_support()
+                    .w_full()
+                    .h(height::COMPACT)
+                    .px(px(0.0))
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(motion::animated_spinner(
+                        format!("compacting-spin-{}", session.id),
+                        px(16.0),
+                        palette.accent_ink,
+                        rctx.running_light_allowed,
+                        window,
+                        cx,
+                    ))
+                    .child(render_running_light_label_with_scale(
+                        "正在压缩上下文…",
+                        rctx.running_light_allowed,
+                        started_instant,
+                        palette.text_secondary,
+                        palette.text_primary,
+                        scale::UI,
+                        window,
+                        cx,
+                    ))
+                    .into_any_element()
+            }
+        };
+
+        let content = if let Some((alpha, is_primary, continue_up)) = row.locate_bar {
+            let mut bar_color = palette.accent_ink;
+            bar_color.a *= alpha;
+            let bar = div()
+                .absolute()
+                .top(if continue_up { -row.top_gap } else { px(0.0) })
+                .bottom_0()
+                .left(px(-10.0))
+                .w(px(2.0))
+                .rounded(radius::FULL)
+                .bg(bar_color);
+            if is_primary {
+                div()
+                    .id("located-search-hit-turn")
+                    .test_support()
+                    .relative()
+                    .w_full()
+                    .child(bar)
+                    .child(inner)
+                    .into_any_element()
+            } else {
+                div()
+                    .relative()
+                    .w_full()
+                    .child(bar)
+                    .child(inner)
+                    .into_any_element()
+            }
+        } else {
+            inner
+        };
+
+        div()
+            .w_full()
+            .pt(row.top_gap)
+            .pb(row.bottom_pad)
+            .px(space::GROUP)
+            .relative()
+            .top(rctx.reveal_dy)
+            .opacity(rctx.reveal_op)
+            .child(
+                div()
+                    .w_full()
+                    .max_w(layout::CENTER_COLUMN_MAX_WIDTH)
+                    .mx_auto()
+                    .child(content),
+            )
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_turn_compaction_row(
+        &mut self,
+        turn: &Turn,
+        turn_key: &str,
         locate_highlight: Option<(&str, &str, f32)>,
         mono_family: SharedString,
-        markdown_style: &TextViewStyle,
-        reduce_motion: bool,
-        running_light_allowed: bool,
-        transparency_enabled: bool,
-        scale_factor: f32,
         palette: &DesktopPalette,
         entity: &Entity<Self>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let tool_results = all_tool_results.by_call_id();
-        let turn = &prepared_turn.turn;
-        let turn_key = turn
-            .user
-            .as_ref()
-            .map(TurnEntry::stable_key)
-            .or_else(|| turn.summary.as_ref().map(TurnEntry::stable_key))
-            .or_else(|| turn.compaction.as_ref().map(TurnEntry::stable_key))
-            .or_else(|| turn.assistants.first().map(TurnEntry::stable_key))
-            .unwrap_or_else(|| format!("idx-{turn_idx}"));
-
         // Standalone `compactionSummary` Assistant reply bubble (`ln9GA` / `z9Bj5e`, collapsed by default)
-        if let Some(ref comp_entry) = turn.compaction {
+        let Some(ref comp_entry) = turn.compaction else {
+            return div().into_any_element();
+        };
+        {
             let summary_raw = extract_message_text(&comp_entry.raw);
             let summary_text = if summary_raw.trim().is_empty() {
                 "已完成上下文压缩，较早对话已整理为摘要。".to_owned()
@@ -2892,85 +3938,83 @@ impl MessageListView {
                 container = container.child(animated_body);
             }
 
-            return container.into_any_element();
+            container.into_any_element()
         }
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    fn render_turn_summary_row(
+        &mut self,
+        turn: &Turn,
+        turn_key: &str,
+        mono_family: SharedString,
+        palette: &DesktopPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
         // Standalone `branchSummary` turn
-        if let Some(ref sum_entry) = turn.summary {
-            let sum_text = extract_message_text(&sum_entry.raw);
-            let blk_id = SharedString::from(format!("branch-summary-{turn_key}"));
-            let copied = self.copy_tracker.is_copied(blk_id.as_ref());
-            return div()
-                .id(SharedString::from(format!("turn-summary-{turn_key}")))
-                .test_support()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(space::XS)
-                .child(
-                    apply_scale(div(), scale::CAPTION_MEDIUM)
-                        .text_color(palette.text_secondary)
-                        .child("分支总结"),
-                )
-                .child(render_copyable_text_block(
-                    blk_id,
-                    sum_text,
-                    false,
-                    mono_family,
-                    copied,
-                    palette,
-                    |this, cid, _, cx| {
-                        this.record_copied(cid, "已复制分支总结", cx);
-                    },
-                    window,
-                    cx,
-                ))
-                .into_any_element();
-        }
-
-        let mut column = div()
-            .id(SharedString::from(format!("turn-row-{turn_key}")))
+        let Some(ref sum_entry) = turn.summary else {
+            return div().into_any_element();
+        };
+        let sum_text = extract_message_text(&sum_entry.raw);
+        let blk_id = SharedString::from(format!("branch-summary-{turn_key}"));
+        let copied = self.copy_tracker.is_copied(blk_id.as_ref());
+        div()
+            .id(SharedString::from(format!("turn-summary-{turn_key}")))
             .test_support()
             .w_full()
             .flex()
             .flex_col()
-            .gap(space::LG);
-
-        if let Some(ref user_entry) = turn.user {
-            let user_locate = locate_highlight.and_then(|(eid, q, alpha)| {
-                (user_entry.id.as_deref() == Some(eid)).then_some((q, alpha))
-            });
-            column = column.child(self.render_user_bubble(
-                &session.id,
-                session.running,
-                &turn_key,
-                user_entry,
-                user_locate,
+            .gap(space::XS)
+            .child(
+                apply_scale(div(), scale::CAPTION_MEDIUM)
+                    .text_color(palette.text_secondary)
+                    .child("分支总结"),
+            )
+            .child(render_copyable_text_block(
+                blk_id,
+                sum_text,
+                false,
+                mono_family,
+                copied,
                 palette,
-                entity,
+                |this, cid, _, cx| {
+                    this.record_copied(cid, "已复制分支总结", cx);
+                },
                 window,
                 cx,
-            ));
-        }
+            ))
+            .into_any_element()
+    }
 
-        if turn.assistants.is_empty() && !is_live_turn {
-            return column.into_any_element();
-        }
-
-        let empty_split;
-        let split = match prepared_turn.split.as_ref() {
-            Some(s) => s,
-            None => {
-                empty_split = split_turn(&turn.assistants);
-                &empty_split
-            }
+    #[allow(clippy::too_many_arguments)]
+    fn render_turn_process_segment_row(
+        &mut self,
+        session: &SessionViewSnapshot,
+        turn_idx: usize,
+        prepared_turn: &PreparedTurn,
+        seg_idx: usize,
+        all_tool_results: &ToolResults,
+        messages_generation: u64,
+        is_live_turn: bool,
+        mono_family: SharedString,
+        markdown_style: &TextViewStyle,
+        reduce_motion: bool,
+        running_light_allowed: bool,
+        palette: &DesktopPalette,
+        entity: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let tool_results = all_tool_results.by_call_id();
+        let turn = &prepared_turn.turn;
+        let turn_key = turn_stable_key(turn, turn_idx);
+        let Some(split) = prepared_turn.split.as_ref() else {
+            return div().into_any_element();
         };
-        let empty_segments;
-        let segments: &[TurnSegment] = if prepared_turn.split.is_some() {
-            &prepared_turn.segments
-        } else {
-            empty_segments = build_turn_segments_with_results(split.process.clone(), tool_results);
-            &empty_segments
+        let segments = &prepared_turn.segments;
+        let Some(segment) = segments.get(seg_idx) else {
+            return div().into_any_element();
         };
 
         // Track live elapsed instant for `RunningLight` sweep
@@ -2993,173 +4037,118 @@ impl MessageListView {
 
         let total_segments = segments.len();
         let has_final_text = !split.final_text.trim().is_empty();
-        let mut assistant_stack = div().w_full().flex().flex_col().gap(space::MD);
+        let Some(sub_label) = Self::resolve_process_segment_sub_label(
+            session,
+            split,
+            segment,
+            seg_idx,
+            tool_results,
+            is_live_turn,
+        ) else {
+            return div().into_any_element();
+        };
+        {
+            let segment_id = format!("{turn_key}:{}", segment.key);
+            let expansion_key = segment
+                .expansion_anchor()
+                .map(|anchor| (turn_key.clone(), anchor));
+            let has_expandable_parts = expansion_key.is_some();
+            // Parity with web `ProcessSegment`: live process segments expand by default
+            // so progress streams visibly and can be collapsed manually at any time;
+            // once settled, untouched segments auto-collapse cleanly.
+            let seg_expanded = expansion_key.as_ref().is_some_and(|key| {
+                self.segment_expansion_overrides
+                    .get(key)
+                    .copied()
+                    .unwrap_or(is_live_turn)
+            });
 
-        for (seg_idx, segment) in segments.iter().enumerate() {
-            match segment.kind {
-                TurnSegmentKind::Process => {
-                    let sub_label =
-                        process_segment_label(&segment.parts, tool_results, is_live_turn);
-                    let sub_label = if seg_idx == 0
-                        && is_live_turn
-                        && let Some(ref retry) = session.auto_retry
-                    {
-                        let badge = retry.progress_badge();
-                        match sub_label {
-                            Some(sub) => Some(format!("{sub} · {badge}")),
-                            None => Some(badge),
-                        }
-                    } else {
-                        sub_label
-                    };
-                    if seg_idx > 0 && sub_label.is_none() {
-                        continue;
-                    }
-                    if seg_idx == 0
-                        && !is_live_turn
-                        && segment.parts.is_empty()
-                        && split.total_duration_ms == 0
-                    {
-                        continue;
-                    }
+            let base_header = (seg_idx == 0).then(|| {
+                if is_live_turn {
+                    format!("工作中 {}", format_live_duration_zh(live_elapsed_ms))
+                } else {
+                    format!("已工作 {}", format_duration_zh(split.total_duration_ms))
+                }
+            });
+            let header_text = match (&base_header, &sub_label) {
+                (Some(base), Some(sub)) => format!("{base} · {sub}"),
+                (Some(base), None) => base.clone(),
+                (None, Some(sub)) => sub.clone(),
+                (None, None) => "处理过程".to_owned(),
+            };
 
-                    let segment_id = format!("{turn_key}:{}", segment.key);
-                    let expansion_key = segment
-                        .expansion_anchor()
-                        .map(|anchor| (turn_key.clone(), anchor));
-                    let has_expandable_parts = expansion_key.is_some();
-                    // Parity with web `ProcessSegment`: live process segments expand by default
-                    // so progress streams visibly and can be collapsed manually at any time;
-                    // once settled, untouched segments auto-collapse cleanly.
-                    let seg_expanded = expansion_key.as_ref().is_some_and(|key| {
-                        self.segment_expansion_overrides
-                            .get(key)
-                            .copied()
-                            .unwrap_or(is_live_turn)
-                    });
+            let header_id = SharedString::from(format!("process-hdr-{segment_id}"));
+            let (hdr_hovered, hdr_hs) =
+                motion::PointerFlag::keyed(format!("hover-process-hdr-{segment_id}"), window, cx);
+            let hdr_hover_t = motion::animated_state_progress(
+                format!("process-hdr-{segment_id}"),
+                hdr_hovered && has_expandable_parts,
+                window,
+                cx,
+            );
+            let hdr_fg =
+                motion::lerp_hsla(palette.text_secondary, palette.text_primary, hdr_hover_t);
+            let mut header = div()
+                .id(header_id.clone())
+                .test_support()
+                .w_full()
+                .h(height::CONTROL)
+                .border_b_1()
+                .border_color(palette.bg_surface)
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .text_color(hdr_fg);
 
-                    let base_header = (seg_idx == 0).then(|| {
-                        if is_live_turn {
-                            format!("工作中 {}", format_live_duration_zh(live_elapsed_ms))
+            if let Some(click_key) = expansion_key {
+                let expand_key = click_key.clone();
+                let collapse_key = click_key.clone();
+                let expand_view = entity.clone();
+                let collapse_view = entity.clone();
+                let current_expanded = seg_expanded;
+                header = header
+                    .a11y_toggle_button(header_id, header_text.clone(), seg_expanded)
+                    .aria_expanded(seg_expanded)
+                    .on_hover(move |active, w, cx| {
+                        if *active {
+                            motion::PointerFlag::enter(&hdr_hs, w, cx);
                         } else {
-                            format!("已工作 {}", format_duration_zh(split.total_duration_ms))
+                            motion::PointerFlag::set(&hdr_hs, false, cx);
                         }
-                    });
-                    let header_text = match (&base_header, &sub_label) {
-                        (Some(base), Some(sub)) => format!("{base} · {sub}"),
-                        (Some(base), None) => base.clone(),
-                        (None, Some(sub)) => sub.clone(),
-                        (None, None) => "处理过程".to_owned(),
-                    };
+                    })
+                    .on_a11y_action(gpui::AccessibleAction::Expand, move |_, _, cx| {
+                        expand_view.update(cx, |this, cx| {
+                            this.set_process_segment_expanded(&expand_key, true, cx);
+                        });
+                    })
+                    .on_a11y_action(gpui::AccessibleAction::Collapse, move |_, _, cx| {
+                        collapse_view.update(cx, |this, cx| {
+                            this.set_process_segment_expanded(&collapse_key, false, cx);
+                        });
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_process_segment_expanded(&click_key, !current_expanded, cx);
+                    }));
+            }
 
-                    let header_id = SharedString::from(format!("process-hdr-{segment_id}"));
-                    let (hdr_hovered, hdr_hs) = motion::PointerFlag::keyed(
-                        format!("hover-process-hdr-{segment_id}"),
-                        window,
-                        cx,
-                    );
-                    let hdr_hover_t = motion::animated_state_progress(
-                        format!("process-hdr-{segment_id}"),
-                        hdr_hovered && has_expandable_parts,
-                        window,
-                        cx,
-                    );
-                    let hdr_fg = motion::lerp_hsla(
-                        palette.text_secondary,
-                        palette.text_primary,
-                        hdr_hover_t,
-                    );
-                    let mut header = div()
-                        .id(header_id.clone())
-                        .test_support()
-                        .w_full()
-                        .h(height::CONTROL)
-                        .border_b_1()
-                        .border_color(palette.bg_surface)
+            let segment_active = is_live_turn
+                && (seg_idx == 0
+                    || segment_is_running(
+                        &segment.parts,
+                        tool_results,
+                        is_live_turn,
+                        seg_idx + 1 == total_segments,
+                        has_final_text,
+                    ));
+            let sweep_live = segment_active && running_light_allowed;
+            if let Some(base) = base_header {
+                let mut label_row =
+                    div()
                         .flex()
                         .items_center()
-                        .gap(space::SM)
-                        .text_color(hdr_fg);
-
-                    if let Some(click_key) = expansion_key {
-                        let expand_key = click_key.clone();
-                        let collapse_key = click_key.clone();
-                        let expand_view = entity.clone();
-                        let collapse_view = entity.clone();
-                        let current_expanded = seg_expanded;
-                        header = header
-                            .a11y_toggle_button(header_id, header_text.clone(), seg_expanded)
-                            .aria_expanded(seg_expanded)
-                            .on_hover(move |active, w, cx| {
-                                if *active {
-                                    motion::PointerFlag::enter(&hdr_hs, w, cx);
-                                } else {
-                                    motion::PointerFlag::set(&hdr_hs, false, cx);
-                                }
-                            })
-                            .on_a11y_action(gpui::AccessibleAction::Expand, move |_, _, cx| {
-                                expand_view.update(cx, |this, cx| {
-                                    this.set_process_segment_expanded(&expand_key, true, cx);
-                                });
-                            })
-                            .on_a11y_action(gpui::AccessibleAction::Collapse, move |_, _, cx| {
-                                collapse_view.update(cx, |this, cx| {
-                                    this.set_process_segment_expanded(&collapse_key, false, cx);
-                                });
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_process_segment_expanded(
-                                    &click_key,
-                                    !current_expanded,
-                                    cx,
-                                );
-                            }));
-                    }
-
-                    let segment_active = is_live_turn
-                        && (seg_idx == 0
-                            || segment_is_running(
-                                &segment.parts,
-                                tool_results,
-                                is_live_turn,
-                                seg_idx + 1 == total_segments,
-                                has_final_text,
-                            ));
-                    let sweep_live = segment_active && running_light_allowed;
-                    if let Some(base) = base_header {
-                        let mut label_row =
-                            div()
-                                .flex()
-                                .items_center()
-                                .child(motion::animated_status_label(
-                                    format!("process-hdr-base-{segment_id}"),
-                                    SharedString::from(base),
-                                    sweep_live,
-                                    started_instant,
-                                    hdr_fg,
-                                    palette.text_primary,
-                                    scale::BODY,
-                                    window,
-                                    cx,
-                                ));
-                        if let Some(sub) = sub_label {
-                            label_row = label_row.child(motion::animated_status_label(
-                                format!("process-hdr-sub-{segment_id}"),
-                                SharedString::from(format!(" · {sub}")),
-                                sweep_live,
-                                started_instant,
-                                hdr_fg,
-                                palette.text_primary,
-                                scale::BODY,
-                                window,
-                                cx,
-                            ));
-                        }
-                        header = header.child(label_row);
-                    } else {
-                        header = header.child(motion::animated_status_label(
-                            format!("process-hdr-label-{segment_id}"),
-                            SharedString::from(header_text),
+                        .child(motion::animated_status_label(
+                            format!("process-hdr-base-{segment_id}"),
+                            SharedString::from(base),
                             sweep_live,
                             started_instant,
                             hdr_fg,
@@ -3168,278 +4157,354 @@ impl MessageListView {
                             window,
                             cx,
                         ));
-                    }
-
-                    if has_expandable_parts {
-                        header = header.child(motion::animated_chevron(
-                            format!("process-hdr-{segment_id}"),
-                            seg_expanded,
-                            false,
-                            px(16.0),
-                            hdr_fg,
-                            window,
-                            cx,
-                        ));
-                    }
-
-                    let mut seg_box = div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(space::SM)
-                        .child(header);
-
-                    if has_expandable_parts
-                        && let Some(animated_body) = motion::animated_collapse_with_exit(
-                            format!("process-body-{segment_id}"),
-                            seg_expanded,
-                            window,
-                            cx,
-                            |interactive, window, cx| {
-                                let mut expanded_col =
-                                    div().w_full().flex().flex_col().gap(space::SM);
-                                if interactive {
-                                    let part_count = segment.parts.len();
-                                    for (part_idx, tp) in segment.parts.iter().enumerate() {
-                                        expanded_col =
-                                            expanded_col.child(self.render_process_part(
-                                                &turn_key,
-                                                &segment_id,
-                                                part_idx,
-                                                part_idx + 1 == part_count && !has_final_text,
-                                                tp,
-                                                all_tool_results,
-                                                messages_generation,
-                                                is_live_turn,
-                                                reduce_motion,
-                                                running_light_allowed,
-                                                started_instant,
-                                                mono_family.clone(),
-                                                markdown_style,
-                                                palette,
-                                                entity,
-                                                window,
-                                                cx,
-                                            ));
-                                    }
-                                } else {
-                                    let inert_md_style =
-                                        super::markdown_view::build_markdown_style_inert(palette);
-                                    for (part_idx, tp) in segment.parts.iter().enumerate() {
-                                        expanded_col =
-                                            expanded_col.child(self.render_process_part_inert(
-                                                &turn_key,
-                                                &segment_id,
-                                                part_idx,
-                                                tp,
-                                                all_tool_results,
-                                                messages_generation,
-                                                is_live_turn,
-                                                mono_family.clone(),
-                                                &inert_md_style,
-                                                palette,
-                                                cx,
-                                            ));
-                                    }
-                                }
-                                expanded_col.into_any_element()
-                            },
-                        )
-                    {
-                        seg_box = seg_box.child(animated_body);
-                    }
-
-                    assistant_stack = assistant_stack.child(seg_box);
+                if let Some(sub) = sub_label {
+                    label_row = label_row.child(motion::animated_status_label(
+                        format!("process-hdr-sub-{segment_id}"),
+                        SharedString::from(format!(" · {sub}")),
+                        sweep_live,
+                        started_instant,
+                        hdr_fg,
+                        palette.text_primary,
+                        scale::BODY,
+                        window,
+                        cx,
+                    ));
                 }
-                TurnSegmentKind::Visible => {
-                    for visible in group_visible_parts(&segment.parts) {
-                        match visible {
-                            VisibleRenderPart::CodemodeGroup { group_key, items } => {
-                                assistant_stack =
-                                    assistant_stack.child(self.render_codemode_group_surface(
-                                        session,
-                                        &group_key,
-                                        &items,
-                                        tool_results,
-                                        messages_generation,
-                                        is_live_turn,
-                                        running_light_allowed,
-                                        mono_family.clone(),
-                                        palette,
-                                        entity,
-                                        window,
-                                        cx,
-                                    ));
+                header = header.child(label_row);
+            } else {
+                header = header.child(motion::animated_status_label(
+                    format!("process-hdr-label-{segment_id}"),
+                    SharedString::from(header_text),
+                    sweep_live,
+                    started_instant,
+                    hdr_fg,
+                    palette.text_primary,
+                    scale::BODY,
+                    window,
+                    cx,
+                ));
+            }
+
+            if has_expandable_parts {
+                header = header.child(motion::animated_chevron(
+                    format!("process-hdr-{segment_id}"),
+                    seg_expanded,
+                    false,
+                    px(16.0),
+                    hdr_fg,
+                    window,
+                    cx,
+                ));
+            }
+
+            let mut seg_box = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(space::SM)
+                .child(header);
+
+            if has_expandable_parts
+                && let Some(animated_body) = motion::animated_collapse_with_exit(
+                    format!("process-body-{segment_id}"),
+                    seg_expanded,
+                    window,
+                    cx,
+                    |interactive, window, cx| {
+                        let mut expanded_col = div().w_full().flex().flex_col().gap(space::SM);
+                        if interactive {
+                            let part_count = segment.parts.len();
+                            for (part_idx, tp) in segment.parts.iter().enumerate() {
+                                expanded_col = expanded_col.child(self.render_process_part(
+                                    &turn_key,
+                                    &segment_id,
+                                    part_idx,
+                                    part_idx + 1 == part_count && !has_final_text,
+                                    tp,
+                                    all_tool_results,
+                                    messages_generation,
+                                    is_live_turn,
+                                    reduce_motion,
+                                    running_light_allowed,
+                                    started_instant,
+                                    mono_family.clone(),
+                                    markdown_style,
+                                    palette,
+                                    entity,
+                                    window,
+                                    cx,
+                                ));
                             }
-                            VisibleRenderPart::Part {
-                                part_idx: v_idx,
-                                part: tp,
-                            } => match &tp.part {
-                                ConversationPart::Text(txt) if !txt.trim().is_empty() => {
-                                    let stream_key = format!(
-                                        "mid:{turn_key}:{}:{seg_idx}:{v_idx}",
-                                        tp.entry_key
-                                    );
-                                    let md_entity =
-                                        self.markdown_store.sync_entry(&stream_key, txt, cx);
-                                    assistant_stack = assistant_stack.child(
-                                        super::markdown_view::render_assistant_markdown_with_copy_notice(
-                                            &md_entity,
-                                            is_live_turn && tp.is_final_entry,
-                                            reduce_motion,
-                                            palette,
-                                            markdown_style.clone(),
-                                            Some(Self::markdown_code_copied_callback(entity)),
-                                        ),
-                                    );
-                                }
-                                ConversationPart::Special { kind, call } => {
-                                    assistant_stack =
-                                        assistant_stack.child(self.render_special_tool_surface(
-                                            session,
-                                            &tp.entry_key,
-                                            *kind,
-                                            call,
-                                            all_tool_results.for_special(
-                                                *kind,
-                                                &tp.entry_key,
-                                                &call.id,
-                                            ),
-                                            all_tool_results.deprecated_runbooks(),
-                                            messages_generation,
-                                            is_live_turn
-                                                && (*kind != SpecialToolKind::Runbook
-                                                    || tp.is_final_entry),
-                                            running_light_allowed,
-                                            started_instant,
-                                            mono_family.clone(),
-                                            transparency_enabled,
-                                            scale_factor,
-                                            palette,
-                                            entity,
-                                            window,
-                                            cx,
+                        } else {
+                            let inert_md_style =
+                                super::markdown_view::build_markdown_style_inert(palette);
+                            for (part_idx, tp) in segment.parts.iter().enumerate() {
+                                expanded_col = expanded_col.child(self.render_process_part_inert(
+                                    &turn_key,
+                                    &segment_id,
+                                    part_idx,
+                                    tp,
+                                    all_tool_results,
+                                    messages_generation,
+                                    is_live_turn,
+                                    mono_family.clone(),
+                                    &inert_md_style,
+                                    palette,
+                                    cx,
+                                ));
+                            }
+                        }
+                        expanded_col.into_any_element()
+                    },
+                )
+            {
+                seg_box = seg_box.child(animated_body);
+            }
+
+            seg_box.into_any_element()
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_turn_visible_item_row(
+        &mut self,
+        session: &SessionViewSnapshot,
+        turn_idx: usize,
+        prepared_turn: &PreparedTurn,
+        seg_idx: usize,
+        visible_idx: usize,
+        all_tool_results: &ToolResults,
+        messages_generation: u64,
+        is_live_turn: bool,
+        mono_family: SharedString,
+        markdown_style: &TextViewStyle,
+        reduce_motion: bool,
+        running_light_allowed: bool,
+        transparency_enabled: bool,
+        scale_factor: f32,
+        palette: &DesktopPalette,
+        entity: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let tool_results = all_tool_results.by_call_id();
+        let turn_key = turn_stable_key(&prepared_turn.turn, turn_idx);
+        let Some(segment) = prepared_turn.segments.get(seg_idx) else {
+            return div().into_any_element();
+        };
+        let Some(item) = prepared_turn
+            .visible_groups
+            .get(seg_idx)
+            .and_then(|v| v.get(visible_idx))
+        else {
+            return div().into_any_element();
+        };
+        let now = cx.background_executor().now();
+        let started_instant = *self
+            .turn_started_instants
+            .entry(turn_key.clone())
+            .or_insert(now);
+
+        match item {
+            PreparedVisibleItem::CodemodeGroup {
+                group_key,
+                part_indices,
+            } => {
+                let items: Vec<(&TurnPart, &ToolCallPart)> = part_indices
+                    .iter()
+                    .filter_map(|&p_idx| {
+                        let tp = segment.parts.get(p_idx)?;
+                        let ConversationPart::Special { call, .. } = &tp.part else {
+                            return None;
+                        };
+                        Some((tp, call))
+                    })
+                    .collect();
+                self.render_codemode_group_surface(
+                    session,
+                    group_key,
+                    &items,
+                    tool_results,
+                    messages_generation,
+                    is_live_turn,
+                    running_light_allowed,
+                    mono_family,
+                    palette,
+                    entity,
+                    window,
+                    cx,
+                )
+            }
+            PreparedVisibleItem::Single { part_idx } => {
+                let v_idx = *part_idx;
+                let Some(tp) = segment.parts.get(v_idx) else {
+                    return div().into_any_element();
+                };
+                match &tp.part {
+                    ConversationPart::Text(txt) if !txt.trim().is_empty() => {
+                        let stream_key =
+                            format!("mid:{turn_key}:{}:{seg_idx}:{v_idx}", tp.entry_key);
+                        let md_entity = self.markdown_store.sync_entry(&stream_key, txt, cx);
+                        super::markdown_view::render_assistant_markdown_with_copy_notice(
+                            &md_entity,
+                            is_live_turn && tp.is_final_entry,
+                            reduce_motion,
+                            palette,
+                            markdown_style.clone(),
+                            Some(Self::markdown_code_copied_callback(entity)),
+                        )
+                        .into_any_element()
+                    }
+                    ConversationPart::Special { kind, call } => self.render_special_tool_surface(
+                        session,
+                        &tp.entry_key,
+                        *kind,
+                        call,
+                        all_tool_results.for_special(*kind, &tp.entry_key, &call.id),
+                        all_tool_results.deprecated_runbooks(),
+                        messages_generation,
+                        is_live_turn && (*kind != SpecialToolKind::Runbook || tp.is_final_entry),
+                        running_light_allowed,
+                        started_instant,
+                        mono_family,
+                        transparency_enabled,
+                        scale_factor,
+                        palette,
+                        entity,
+                        window,
+                        cx,
+                    ),
+                    ConversationPart::Image(img_part) => {
+                        if let Some(img_arc) = self.resolve_image_part(&session.id, img_part, cx) {
+                            let ent_open = entity.clone();
+                            let img_open = Arc::clone(&img_arc);
+                            let asst_img_id =
+                                SharedString::from(format!("assistant-img-{turn_key}-{v_idx}"));
+                            div()
+                                .id(asst_img_id.clone())
+                                .test_support()
+                                .a11y_button(asst_img_id, "预览诊断结果截图")
+                                .max_w(px(420.0))
+                                .rounded(radius::ROW)
+                                .border_1()
+                                .border_color(palette.border_subtle)
+                                .overflow_hidden()
+                                .on_click(move |_, w, cx| {
+                                    let prior = w.focused(cx);
+                                    ent_open.update(cx, |_, cx| {
+                                        cx.emit(MessageListEvent::OpenLightbox(
+                                            LightboxImageTarget {
+                                                title: SharedString::from("诊断结果截图"),
+                                                dimensions: None,
+                                                image: Arc::clone(&img_open),
+                                                prior_focus: prior,
+                                            },
                                         ));
-                                }
-                                ConversationPart::Image(img_part) => {
-                                    if let Some(img_arc) =
-                                        self.resolve_image_part(&session.id, img_part, cx)
-                                    {
-                                        let ent_open = entity.clone();
-                                        let img_open = Arc::clone(&img_arc);
-                                        let asst_img_id = SharedString::from(format!(
-                                            "assistant-img-{turn_key}-{v_idx}"
-                                        ));
-                                        assistant_stack = assistant_stack.child(
-                                            div()
-                                                .id(asst_img_id.clone())
-                                                .test_support()
-                                                .a11y_button(asst_img_id, "预览诊断结果截图")
-                                                .max_w(px(420.0))
-                                                .rounded(radius::ROW)
-                                                .border_1()
-                                                .border_color(palette.border_subtle)
-                                                .overflow_hidden()
-                                                .on_click(move |_, w, cx| {
-                                                    let prior = w.focused(cx);
-                                                    ent_open.update(cx, |_, cx| {
-                                                        cx.emit(MessageListEvent::OpenLightbox(
-                                                            LightboxImageTarget {
-                                                                title: SharedString::from(
-                                                                    "诊断结果截图",
-                                                                ),
-                                                                dimensions: None,
-                                                                image: Arc::clone(&img_open),
-                                                                prior_focus: prior,
-                                                            },
-                                                        ));
-                                                    });
-                                                })
-                                                .child(
-                                                    img(ImageSource::Image(img_arc))
-                                                        .max_h(px(280.0))
-                                                        .object_fit(ObjectFit::Contain),
-                                                ),
-                                        );
-                                    }
-                                }
-                                ConversationPart::Tools(calls) => {
-                                    let mut visible_tools =
-                                        div().w_full().flex().flex_col().gap(space::SM);
-                                    for call in calls {
-                                        visible_tools =
-                                            visible_tools.child(self.render_normal_tool_row(
-                                                call,
-                                                all_tool_results.for_normal(&tp.entry_key, call),
-                                                messages_generation,
-                                                is_live_turn,
-                                                running_light_allowed,
-                                                started_instant,
-                                                mono_family.clone(),
-                                                palette,
-                                                entity,
-                                                window,
-                                                cx,
-                                            ));
-                                    }
-                                    assistant_stack = assistant_stack.child(visible_tools);
-                                }
-                                _ => {}
-                            },
+                                    });
+                                })
+                                .child(
+                                    img(ImageSource::Image(img_arc))
+                                        .max_h(px(280.0))
+                                        .object_fit(ObjectFit::Contain),
+                                )
+                                .into_any_element()
+                        } else {
+                            div().into_any_element()
                         }
                     }
+                    ConversationPart::Tools(calls) => {
+                        let mut visible_tools = div().w_full().flex().flex_col().gap(space::SM);
+                        for call in calls {
+                            visible_tools = visible_tools.child(self.render_normal_tool_row(
+                                call,
+                                all_tool_results.for_normal(&tp.entry_key, call),
+                                messages_generation,
+                                is_live_turn,
+                                running_light_allowed,
+                                started_instant,
+                                mono_family.clone(),
+                                palette,
+                                entity,
+                                window,
+                                cx,
+                            ));
+                        }
+                        visible_tools.into_any_element()
+                    }
+                    _ => div().into_any_element(),
                 }
             }
         }
+    }
 
-        // Final assistant Markdown prose (`16px/24px`) backed by stable `Entity<TextViewState>`
-        if !split.final_text.trim().is_empty() {
-            let stream_key = split
-                .final_entry_id
-                .clone()
-                .unwrap_or_else(|| format!("final:{turn_key}"));
-            let md_entity = self
-                .markdown_store
-                .sync_entry(&stream_key, &split.final_text, cx);
-            assistant_stack = assistant_stack.child(
-                super::markdown_view::render_assistant_markdown_with_copy_notice(
-                    &md_entity,
-                    is_live_turn,
-                    reduce_motion,
-                    palette,
-                    markdown_style.clone(),
-                    Some(Self::markdown_code_copied_callback(entity)),
-                ),
-            );
-        }
-
-        let effective_error = if is_live_turn
-            && let Some(ref retry) = session.auto_retry
-            && split.final_text.trim().is_empty()
-        {
-            let provider = turn
-                .assistants
-                .iter()
-                .rev()
-                .find_map(|entry| entry.provider.as_deref().filter(|s| !s.is_empty()))
-                .or(retry.provider.as_deref());
-            let raw_err = split
-                .assistant_error
-                .as_ref()
-                .and_then(|err| err.raw_detail.as_deref())
-                .unwrap_or(retry.error_message.as_str());
-            Some(super::turn_segments::format_assistant_error_with_retry(
-                provider,
-                raw_err,
-                Some(retry),
-                now_epoch_ms(),
-            ))
-        } else {
-            split.assistant_error.clone()
+    #[allow(clippy::too_many_arguments)]
+    fn render_turn_final_markdown_row(
+        &mut self,
+        turn_idx: usize,
+        prepared_turn: &PreparedTurn,
+        is_live_turn: bool,
+        markdown_style: &TextViewStyle,
+        reduce_motion: bool,
+        palette: &DesktopPalette,
+        entity: &Entity<Self>,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let Some(split) = prepared_turn.split.as_ref() else {
+            return div().into_any_element();
         };
+        if split.final_text.trim().is_empty() {
+            return div().into_any_element();
+        }
+        let turn_key = turn_stable_key(&prepared_turn.turn, turn_idx);
+        let stream_key = split
+            .final_entry_id
+            .clone()
+            .unwrap_or_else(|| format!("final:{turn_key}"));
+        let md_entity = self
+            .markdown_store
+            .sync_entry(&stream_key, &split.final_text, cx);
+        super::markdown_view::render_assistant_markdown_with_copy_notice(
+            &md_entity,
+            is_live_turn,
+            reduce_motion,
+            palette,
+            markdown_style.clone(),
+            Some(Self::markdown_code_copied_callback(entity)),
+        )
+        .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_turn_assistant_error_row(
+        &mut self,
+        session: &SessionViewSnapshot,
+        turn_idx: usize,
+        prepared_turn: &PreparedTurn,
+        is_live_turn: bool,
+        mono_family: SharedString,
+        palette: &DesktopPalette,
+        entity: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let turn = &prepared_turn.turn;
+        let turn_key = turn_stable_key(turn, turn_idx);
+        let empty_split;
+        let split = match prepared_turn.split.as_ref() {
+            Some(s) => s,
+            None => {
+                empty_split = split_turn(&turn.assistants);
+                &empty_split
+            }
+        };
+        let effective_error =
+            Self::resolve_turn_effective_error(session, turn, split, is_live_turn);
 
         // Standard assistant error prose (`{服务名} {故障现象}，{处理指引}。` + single collapsed `详情` block)
-        if let Some(ref err_pres) = effective_error {
+        let Some(ref err_pres) = effective_error else {
+            return div().into_any_element();
+        };
+        {
             let mut err_col = div()
                 .id(SharedString::from(format!("assistant-error-{turn_key}")))
                 .test_support()
@@ -3527,23 +4592,39 @@ impl MessageListView {
                     err_col = err_col.child(animated_err);
                 }
             }
-            assistant_stack = assistant_stack.child(err_col);
+            err_col.into_any_element()
         }
+    }
 
-        // Manual stop marker (`已停止生成`)
-        if split.was_aborted {
-            assistant_stack = assistant_stack.child(
-                apply_scale(div(), scale::UI)
-                    .id(SharedString::from(format!("assistant-aborted-{turn_key}")))
-                    .test_support()
-                    .text_color(palette.text_muted)
-                    .child("已停止生成"),
-            );
-        }
+    #[allow(clippy::too_many_arguments)]
+    fn render_turn_assistant_footer_row(
+        &mut self,
+        session: &SessionViewSnapshot,
+        turn_idx: usize,
+        prepared_turn: &PreparedTurn,
+        is_live_turn: bool,
+        mono_family: SharedString,
+        palette: &DesktopPalette,
+        entity: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let turn = &prepared_turn.turn;
+        let turn_key = turn_stable_key(turn, turn_idx);
+        let empty_split;
+        let split = match prepared_turn.split.as_ref() {
+            Some(s) => s,
+            None => {
+                empty_split = split_turn(&turn.assistants);
+                &empty_split
+            }
+        };
+        let effective_error =
+            Self::resolve_turn_effective_error(session, turn, split, is_live_turn);
 
         // Persistent bottom `24px` action bar (`VS7mw`): disabled (`opacity: 0.35`) while generating,
         // unlocked with right-aligned `HH:mm` timestamp once turn finishes.
-        if is_live_turn || !turn.assistants.is_empty() {
+        {
             let copy_text = if !split.final_text.trim().is_empty() {
                 split.final_text.clone()
             } else if let Some(ref e) = effective_error {
@@ -3696,10 +4777,8 @@ impl MessageListView {
                         .child(cjk_inline_label(hhmm))
                 }));
 
-            assistant_stack = assistant_stack.child(assistant_actions);
+            assistant_actions.into_any_element()
         }
-
-        column.child(assistant_stack).into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4320,7 +5399,7 @@ impl Render for MessageListView {
         // Resolve search-hit locate target: expand turn window + collapsed groups, scroll into view,
         // and drive the smooth 1.3s hold + 500ms ease-out highlight fade (`pPhYS` / `vnuGq`).
         let mut active_locate: Option<(usize, String, String, f32)> = None;
-        let mut pending_scroll_turn_idx: Option<usize> = None;
+        let mut pending_scroll = None;
         let mut schedule_locate_timers = false;
         let mut clear_expired_locate = false;
 
@@ -4342,7 +5421,7 @@ impl Render for MessageListView {
                 .or_else(|| target_turn.compaction.as_ref().map(TurnEntry::stable_key))
                 .or_else(|| target_turn.assistants.first().map(TurnEntry::stable_key))
                 .unwrap_or_else(|| format!("idx-{}", target.turn_idx));
-            if target.is_compaction {
+            if matches!(target.row, MessageListRowKind::TurnCompaction { .. }) {
                 self.expanded_compactions
                     .insert(format!("compaction:{turn_key}"));
             }
@@ -4372,9 +5451,12 @@ impl Render for MessageListView {
                 now
             });
             if !lh.scroll_applied {
-                lh.scroll_applied = true;
+                if let Some((group, page)) = target.codemode_page {
+                    self.codemode_selected_index.insert(group.clone(), page);
+                    self.codemode_pinned_groups.insert(group);
+                }
                 self.auto_follow_bottom = false;
-                pending_scroll_turn_idx = Some(target.turn_idx);
+                pending_scroll = Some((target.turn_idx, target.row));
             }
             let elapsed_ms = now.saturating_duration_since(started).as_secs_f32() * 1000.0;
             if elapsed_ms >= LOCATE_TOTAL_MS as f32 {
@@ -4472,11 +5554,6 @@ impl Render for MessageListView {
         } else {
             self.live_elapsed_timer_task = None;
         }
-        if self.auto_follow_bottom && (revision_changed || live_turn_idx.is_some()) {
-            self.scroll_handle.scroll_to_bottom();
-        } else if !self.auto_follow_bottom {
-            self.scroll_handle.cancel_scroll_to_bottom();
-        }
         let running_light_allowed = !reduce_motion
             && snap.channel_mode != cst_client::ChannelModeDto::WebActive
             && !crate::background::has_active_hardware_diagnostic(&snap);
@@ -4488,206 +5565,122 @@ impl Render for MessageListView {
         let window_start = total_turns.saturating_sub(self.visible_turn_limit);
         let hidden_earlier_count = window_start;
 
-        if let Some(target_idx) = pending_scroll_turn_idx
-            && target_idx >= window_start
-        {
-            let child_idx = usize::from(hidden_earlier_count > 0) + (target_idx - window_start);
-            self.scroll_handle.scroll_to_item(child_idx);
-        }
-
         let outbox_items = self.client.with_outbox(|ob| ob.session_items(sid).to_vec());
+        self.retain_active_secret_inputs(&session, tool_results, cx);
 
-        let entity = cx.entity();
+        let rows = self.build_virtual_rows(
+            &session,
+            turns,
+            tool_results,
+            messages_generation,
+            window_start,
+            hidden_earlier_count,
+            live_turn_idx,
+            active_locate.as_ref(),
+            &outbox_items,
+        );
+        let list_session_changed = sync_virtual_list_state(
+            &self.list_state,
+            &mut self.last_list_session_id,
+            &mut self.last_row_fingerprints,
+            &session.id,
+            &rows,
+        );
 
-        let wrap_row = |child: gpui::AnyElement| {
-            div()
-                .w_full()
-                .px(space::GROUP)
-                .flex_shrink_0()
-                .relative()
-                .top(reveal_dy)
-                .opacity(reveal_op)
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(layout::CENTER_COLUMN_MAX_WIDTH)
-                        .mx_auto()
-                        .child(child),
-                )
-        };
-
-        let mut scroll_area = div()
-            .id("session-message-scroll-area")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll_handle)
-            .py(space::GROUP)
-            .flex()
-            .flex_col()
-            .gap(space::GROUP);
-
-        if hidden_earlier_count > 0 {
-            let ent_more = entity.clone();
-            let batch = hidden_earlier_count.min(DEFAULT_VISIBLE_TURN_WINDOW);
-            let earlier_label = format!("显示更早的消息（还有 {hidden_earlier_count} 轮）");
-            scroll_area = scroll_area.child(wrap_row(
-                div()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        apply_scale(div(), scale::CAPTION_MEDIUM)
-                            .id("show-earlier-turns-btn")
-                            .test_support()
-                            .a11y_button("show-earlier-turns-btn", earlier_label.clone())
-                            .h(height::CONTROL)
-                            .px(space::MD)
-                            .rounded(radius::FULL)
-                            .border_1()
-                            .border_color(palette.border_subtle)
-                            .bg(palette.bg_surface)
-                            .text_color(palette.text_secondary)
-                            .flex()
-                            .items_center()
-                            .hover(|s| s.bg(palette.bg_item_hover))
-                            .on_click(move |_, _, cx| {
-                                #[cfg(feature = "test-support")]
-                                crate::ux_probe::mark_input("show_earlier");
-                                ent_more.update(cx, |this, cx| {
-                                    this.visible_turn_limit += batch;
-                                    this.scroll_to_top(cx);
-                                    cx.notify();
-                                });
-                            })
-                            .child(cjk_inline_label(earlier_label)),
-                    )
-                    .into_any_element(),
-            ));
+        if self.auto_follow_bottom
+            && (list_session_changed || revision_changed || live_turn_idx.is_some())
+        {
+            self.list_state.scroll_to_end();
         }
 
-        for (idx, prepared_turn) in turns.iter().enumerate().skip(window_start) {
-            let is_live = live_turn_idx == Some(idx);
-            let turn_locate = active_locate
-                .as_ref()
-                .filter(|(t_idx, _, _, _)| *t_idx == idx)
-                .map(|(_, eid, q, alpha)| (eid.as_str(), q.as_str(), *alpha));
-            let turn_el = self.render_turn_view(
-                &session,
-                idx,
-                prepared_turn,
-                tool_results,
-                messages_generation,
-                is_live,
-                turn_locate,
-                mono_family.clone(),
-                &markdown_style,
-                reduce_motion,
-                running_light_allowed,
-                transparency_enabled,
-                scale_factor,
-                &palette,
-                &entity,
-                window,
-                cx,
-            );
-            let wrapped = if let Some((_, _, alpha)) = turn_locate {
-                let mut bar_color = palette.accent_ink;
-                bar_color.a *= alpha;
-                div()
-                    .id("located-search-hit-turn")
-                    .test_support()
-                    .relative()
-                    .w_full()
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(px(-10.0))
-                            .w(px(2.0))
-                            .rounded(radius::FULL)
-                            .bg(bar_color),
-                    )
-                    .child(turn_el)
-                    .into_any_element()
-            } else {
-                turn_el
-            };
-            scroll_area = scroll_area.child(wrap_row(wrapped));
-        }
-
-        self.retain_seen_secret_inputs(true, cx);
-
-        for ob_item in &outbox_items {
-            scroll_area = scroll_area.child(wrap_row(
-                self.render_outbox_bubble(sid, ob_item, &palette, &entity, window, cx),
-            ));
-        }
-
-        if session.compacting {
-            let now = cx.background_executor().now();
-            let started_instant = *self
-                .turn_started_instants
-                .entry(format!("compacting:{sid}"))
-                .or_insert(now);
-            scroll_area = scroll_area.child(wrap_row(
-                div()
-                    .id("session-compacting-status")
-                    .test_support()
-                    .w_full()
-                    .h(height::COMPACT)
-                    .px(px(0.0))
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(motion::animated_spinner(
-                        format!("compacting-spin-{sid}"),
-                        px(16.0),
-                        palette.accent_ink,
-                        running_light_allowed,
-                        window,
-                        cx,
-                    ))
-                    .child(render_running_light_label_with_scale(
-                        "正在压缩上下文…",
-                        running_light_allowed,
-                        started_instant,
-                        palette.text_secondary,
-                        palette.text_primary,
-                        scale::UI,
-                        window,
-                        cx,
-                    ))
-                    .into_any_element(),
-            ));
-        }
-
-        let show_scroll_bottom_btn =
-            !self.auto_follow_bottom && self.scroll_handle.max_offset().y > px(36.0);
-        #[cfg(feature = "test-support")]
-        if crate::ux_probe::is_enabled() {
-            crate::ux_probe::record_scroll(
-                f32::from(self.scroll_handle.offset().y),
-                f32::from(self.scroll_handle.max_offset().y),
-                self.auto_follow_bottom,
-                show_scroll_bottom_btn,
-            );
-            if let Some(layer) = crate::ux_probe::bounds_probe_layer("message_col", None) {
-                scroll_area = scroll_area.child(wrap_row(
-                    div()
-                        .relative()
-                        .w_full()
-                        .h(px(0.0))
-                        .child(layer)
-                        .into_any_element(),
-                ));
+        if let Some((turn_idx, kind)) = pending_scroll
+            && let Some(row_idx) = rows
+                .iter()
+                .position(|row| row.kind == kind)
+                .or_else(|| rows.iter().position(|row| row.turn_idx == Some(turn_idx)))
+            && let Some(locate) = self.locate_highlight.as_mut()
+        {
+            // Unmeasured rows have zero height after a session switch. Seek by index
+            // first, then verify the measured row against the viewport on the next frame.
+            let viewport = self.list_state.viewport_bounds();
+            let visible = self
+                .list_state
+                .bounds_for_item(row_idx)
+                .is_some_and(|bounds| {
+                    bounds.top() >= viewport.top()
+                        && bounds.top() < viewport.bottom()
+                        && (bounds.bottom() <= viewport.bottom() || bounds.top() == viewport.top())
+                });
+            if !visible {
+                self.list_state.scroll_to(ListOffset {
+                    item_ix: row_idx,
+                    offset_in_item: px(0.),
+                });
+            }
+            locate.scroll_applied = visible || !schedule_locate_timers;
+            if !locate.scroll_applied {
+                window.request_animation_frame();
             }
         }
 
+        let entity = cx.entity();
+        let remaining_below_px = list_remaining_below_px(&self.list_state);
+        let viewport_ready = f32::from(self.list_state.viewport_bounds().size.height) > 1.0;
+        let show_scroll_bottom_btn = !self.auto_follow_bottom
+            && match remaining_below_px {
+                Some(rem) => rem > 36.0,
+                None => viewport_ready && !rows.is_empty(),
+            };
+
+        #[cfg(feature = "test-support")]
+        if crate::ux_probe::is_enabled() {
+            crate::ux_probe::record_scroll(
+                f32::from(self.list_state.scroll_px_offset_for_scrollbar().y),
+                f32::from(self.list_state.max_offset_for_scrollbar().y),
+                self.auto_follow_bottom,
+                show_scroll_bottom_btn,
+            );
+        }
+
+        let render_ctx = Rc::new(VirtualRenderContext {
+            session,
+            prepared,
+            rows,
+            outbox_items,
+            live_turn_idx,
+            active_locate,
+            mono_family,
+            markdown_style,
+            reduce_motion,
+            running_light_allowed,
+            transparency_enabled,
+            scale_factor,
+            palette,
+            reveal_dy,
+            reveal_op,
+            entity: entity.clone(),
+        });
+
+        let list_el = gpui::list(self.list_state.clone(), move |ix, window, cx| {
+            let Some(row) = render_ctx.rows.get(ix) else {
+                return div().into_any_element();
+            };
+            let ent = render_ctx.entity.clone();
+            ent.update(cx, |this, cx| {
+                this.render_virtual_row(row, &render_ctx, window, cx)
+            })
+        })
+        .size_full();
+
+        let scroll_area = div()
+            .id("session-message-scroll-area")
+            .size_full()
+            .child(list_el);
+
         let ent_wheel = entity.clone();
         let ent_settle = entity.clone();
-        let smooth_scroll_area = smooth_wheel_scroll(
-            &self.scroll_handle,
+        let smooth_scroll_area = smooth_wheel_list(
+            &self.list_state,
             &self.smooth_scroll,
             reduce_motion,
             scroll_area,
@@ -4711,8 +5704,30 @@ impl Render for MessageListView {
             .w_full()
             .child(smooth_scroll_area);
         #[cfg(feature = "test-support")]
-        if let Some(layer) = crate::ux_probe::bounds_probe_layer("scroll_area", None) {
-            outer = outer.child(layer);
+        {
+            if let Some(layer) = crate::ux_probe::bounds_probe_layer("scroll_area", None) {
+                outer = outer.child(layer);
+            }
+            if let Some(layer) = crate::ux_probe::bounds_probe_layer("message_col", None) {
+                outer = outer.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(0.0))
+                        .px(space::GROUP)
+                        .child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .max_w(layout::CENTER_COLUMN_MAX_WIDTH)
+                                .mx_auto()
+                                .h(px(0.0))
+                                .child(layer),
+                        ),
+                );
+            }
         }
 
         let scroll_btn_progress = motion::surface_presence(
@@ -5364,8 +6379,99 @@ mod tests {
         );
         // Should retain pre-compaction turn + standalone compaction turn + post-compaction turn.
         assert_eq!(prepared.turns.len(), 3);
-        assert!(prepared.turns[0].turn.user.is_some());
-        assert!(prepared.turns[1].turn.compaction.is_some());
-        assert!(prepared.turns[2].turn.user.is_some());
+        let locate = |id| find_locate_target(&snap, &prepared.turns, id).unwrap().row;
+        assert_eq!(
+            locate("a1"),
+            MessageListRowKind::TurnFinalMarkdown { turn_idx: 0 }
+        );
+        assert_eq!(
+            locate("c1"),
+            MessageListRowKind::TurnCompaction { turn_idx: 1 }
+        );
+        assert_eq!(locate("u2"), MessageListRowKind::TurnUser { turn_idx: 2 });
+    }
+
+    #[test]
+    fn sync_virtual_list_state_preserves_stable_rows_and_splices_prefix_or_suffix() {
+        let row = |key: &str, sig: u64| MessageListRow {
+            key: key.to_owned(),
+            height_sig: sig,
+            kind: MessageListRowKind::Compacting,
+            top_gap: space::GROUP,
+            bottom_pad: px(0.0),
+            turn_idx: None,
+            locate_bar: None,
+        };
+        let list_state = ListState::new(0, ListAlignment::Top, px(640.0));
+        let mut last_sid = None;
+        let mut last_fp = Vec::new();
+
+        // Initial session load resets item count.
+        let r1 = vec![row("u:1", 1), row("f:1", 10), row("ft:1", 0)];
+        assert!(sync_virtual_list_state(
+            &list_state,
+            &mut last_sid,
+            &mut last_fp,
+            "s1",
+            &r1,
+        ));
+        assert_eq!(list_state.item_count(), 3);
+
+        // Scroll frame (identical keys & sigs): no reset, same count.
+        assert!(!sync_virtual_list_state(
+            &list_state,
+            &mut last_sid,
+            &mut last_fp,
+            "s1",
+            &r1,
+        ));
+        assert_eq!(list_state.item_count(), 3);
+
+        // Append tail rows (new turn streaming): suffix splice grows item count.
+        let r2 = vec![
+            row("u:1", 1),
+            row("f:1", 10),
+            row("ft:1", 0),
+            row("u:2", 2),
+            row("f:2", 20),
+        ];
+        assert!(!sync_virtual_list_state(
+            &list_state,
+            &mut last_sid,
+            &mut last_fp,
+            "s1",
+            &r2,
+        ));
+        assert_eq!(list_state.item_count(), 5);
+
+        // Prepend earlier turns ("show earlier"): prefix splice preserves tail.
+        let r3 = vec![
+            row("u:0", 0),
+            row("f:0", 5),
+            row("u:1", 1),
+            row("f:1", 10),
+            row("ft:1", 0),
+            row("u:2", 2),
+            row("f:2", 21),
+        ];
+        assert!(!sync_virtual_list_state(
+            &list_state,
+            &mut last_sid,
+            &mut last_fp,
+            "s1",
+            &r3,
+        ));
+        assert_eq!(list_state.item_count(), 7);
+
+        // Session switch resets cleanly.
+        let r4 = vec![row("u:9", 9)];
+        assert!(sync_virtual_list_state(
+            &list_state,
+            &mut last_sid,
+            &mut last_fp,
+            "s2",
+            &r4,
+        ));
+        assert_eq!(list_state.item_count(), 1);
     }
 }

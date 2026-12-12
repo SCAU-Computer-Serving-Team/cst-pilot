@@ -84,12 +84,20 @@ impl AppShell {
 
         // `384px` Software Update Dialog (`kOm7J` / `TqiZo`)
         let update_dialog_open = self.update_dialog.open || self.update_dialog.handoff_locked;
-        if update_dialog_open {
+        let update_notes_md = if update_dialog_open {
+            let notes_text = effective_release_notes(self.snapshot.update_state.as_deref());
+            let notes_md_state =
+                self.update_notes_markdown
+                    .sync_entry("update-dialog-notes", notes_text, cx);
             self.last_update_dialog = Some(UpdateDialogInertSnapshot::capture(
                 &self.update_dialog,
                 self.snapshot.update_state.as_deref(),
+                notes_md_state.clone(),
             ));
-        }
+            Some(notes_md_state)
+        } else {
+            None
+        };
         let update_dialog_p = motion::surface_presence(
             "update-dialog-scrim-p",
             update_dialog_open,
@@ -107,7 +115,7 @@ impl AppShell {
             window,
             cx,
         );
-        if update_dialog_open {
+        if let Some(ref notes_md_state) = update_notes_md {
             self.update_dialog_render_count
                 .set(self.update_dialog_render_count.get() + 1);
             let ent_later = entity.clone();
@@ -118,6 +126,7 @@ impl AppShell {
                 update_dialog_p,
                 &self.update_dialog,
                 self.snapshot.update_state.as_deref(),
+                notes_md_state,
                 mono_family,
                 &palette,
                 transparency_enabled,
@@ -155,6 +164,7 @@ impl AppShell {
             }
         } else {
             self.last_update_dialog = None;
+            self.update_notes_markdown.clear();
         }
 
         // Unsent draft confirmation before switching to Web mode (`384px`, `r: 8px`, `p: 20px`, `gap: 12px`)

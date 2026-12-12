@@ -27,12 +27,19 @@ pub const OFFICIAL_PUBLIC_KEY_B64: &str = "DWWitg4ipNgyWT/Yvpukel2sxQzP9plFgnv++
 pub const OFFICIAL_PUBLIC_KEY_FINGERPRINT: &str = "146afb5bf759af97";
 
 /// Runtime release channel selected by the user (`stable` -> `/latest`, `beta` -> `/beta`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UpdateChannel {
-    #[default]
     Stable,
     Beta,
+}
+
+impl Default for UpdateChannel {
+    fn default() -> Self {
+        compiled_manifest_url()
+            .map(|url| default_channel_for_manifest_url(&url))
+            .unwrap_or(Self::Stable)
+    }
 }
 
 impl UpdateChannel {

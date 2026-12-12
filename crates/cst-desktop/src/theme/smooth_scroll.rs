@@ -4,13 +4,36 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox,
-    HitboxBehavior, InspectorElementId, IntoElement, LayoutId, Pixels, Point, ScrollDelta,
-    ScrollEvent, Window, point, px,
+    HitboxBehavior, InspectorElementId, IntoElement, LayoutId, ListOffset, ListState, Pixels,
+    Point, ScrollDelta, ScrollEvent, Window, point, px,
 };
 use gpui_kit::base::ScrollbarHandle;
 
-/// Unit-agnostic critically damped spring with bounded rapid-flick wheel acceleration
-/// and instant direction reversal. Shared between TUI (in visual rows) and Desktop (in pixels).
+/// Virtual coordinate origin used for relative-delta spring integration on variable-height
+/// virtualized lists (`ListState`), keeping spring state strictly away from the `0.0` clamp
+/// regardless of scroll direction or lazy above-viewport item measurement.
+const RELATIVE_ORIGIN: f64 = 1_000_000_000.0;
+
+/// Returns the display's native frame interval in seconds (clamped to `[4ms, 16.67ms]`,
+/// i.e. 60Hz–250Hz) with an `8ms` (125Hz) fallback when the platform does not report one.
+pub(crate) fn frame_dt0_secs(window: &Window, cx: &App) -> f64 {
+    window
+        .refresh_interval(cx)
+        .map(|d| d.as_secs_f64().clamp(0.004, 1.0 / 60.0))
+        .unwrap_or(0.008)
+}
+
+/// Detects high-resolution / free-spin mouse wheels (e.g. Logitech SmartShift, Bluetooth smooth
+/// wheels) that emit sub-notch `ScrollDelta::Lines` pulses (`|lines| < 1.25`) at high cadence.
+pub(crate) fn is_high_res_line_pulse(lines_y: f32, wheel_dt_secs: f64) -> bool {
+    let abs_lines = lines_y.abs();
+    abs_lines > 1e-6 && abs_lines < 1.25 && wheel_dt_secs < 0.06
+}
+
+/// Unit-agnostic critically damped spring with bounded rapid-flick wheel acceleration,
+/// high-resolution wheel adaptation, and instant direction reversal.
+///
+/// Shared across Desktop (`ScrollHandle` & `ListState`, in pixels) and built-in TUI (in visual rows).
 #[derive(Debug, Clone)]
 pub struct SmoothScrollPhysics {
     pub active: bool,
@@ -22,10 +45,23 @@ pub struct SmoothScrollPhysics {
     pub last_wheel_dir: i8,
     pub wheel_streak: f64,
     pub just_stepped: bool,
+    /// Simulated frame-0 lead time already integrated during the input event; prevents both
+    /// double-stepping on fast prepaints and frame-1 freezes when frames exceed `dt0`.
+    pre_stepped_dt: f64,
+    /// Active angular frequency (`SPRING_OMEGA` for discrete clicks, `HIGH_RES_OMEGA` for smooth wheels).
+    omega: f64,
 }
 
 impl SmoothScrollPhysics {
-    pub const SPRING_OMEGA: f64 = 22.0;
+    /// Crisp critically damped spring angular frequency (`~200ms` settle, zero overshoot).
+    pub const SPRING_OMEGA: f64 = 26.0;
+    /// Tighter tracking angular frequency for high-resolution free-spin mouse wheels.
+    pub const HIGH_RES_OMEGA: f64 = 36.0;
+    /// Initial velocity ratio `k` in `v0 = k * omega * dist`.
+    /// Setting `k >= 0.5` ensures peak velocity occurs at `t = 0` (pure ease-out with zero ramp-up
+    /// lag) while `k <= 1.0` guarantees strict monotonicity and zero overshoot.
+    const INITIAL_VELOCITY_RATIO: f64 = 0.62;
+    const ANIMATE_TO_VELOCITY_RATIO: f64 = 0.65;
 
     pub fn new() -> Self {
         Self {
@@ -38,6 +74,8 @@ impl SmoothScrollPhysics {
             last_wheel_dir: 0,
             wheel_streak: 0.0,
             just_stepped: false,
+            pre_stepped_dt: 0.0,
+            omega: Self::SPRING_OMEGA,
         }
     }
 
@@ -48,6 +86,18 @@ impl SmoothScrollPhysics {
         self.last_wheel_dir = 0;
         self.last_wheel_at = None;
         self.just_stepped = false;
+        self.pre_stepped_dt = 0.0;
+        self.omega = Self::SPRING_OMEGA;
+    }
+
+    #[inline]
+    fn step_spring(cur: f64, target: f64, vel: f64, omega: f64, dt: f64) -> (f64, f64) {
+        let x0 = cur - target;
+        let e = (-omega * dt).exp();
+        let a = vel + omega * x0;
+        let next = target + (x0 + a * dt) * e;
+        let next_v = (vel - a * omega * dt) * e;
+        (next, next_v)
     }
 
     /// Integrates one discrete mouse-wheel notch into the critically damped spring target.
@@ -55,7 +105,7 @@ impl SmoothScrollPhysics {
     /// - Single notches stay 1:1 precise (`accel = 1.0`).
     /// - Rapid same-direction flicks (`dt < 0.22s`) smoothly accelerate up to `2.6x`.
     /// - Reversing direction immediately cancels prior momentum with zero lag.
-    /// - Velocity is clamped to `[0, SPRING_OMEGA * |dist|]` so the spring settles with zero overshoot.
+    /// - Velocity is clamped to `[0, omega * |dist|]` so the spring settles with zero overshoot.
     pub fn on_wheel_delta_at(
         &mut self,
         now: Instant,
@@ -64,6 +114,30 @@ impl SmoothScrollPhysics {
         max_pos: f64,
         max_lead: f64,
         eps: f64,
+    ) -> f64 {
+        self.on_wheel_delta_configured_at(
+            now,
+            delta,
+            current_pos,
+            max_pos,
+            max_lead,
+            eps,
+            0.008,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_wheel_delta_configured_at(
+        &mut self,
+        now: Instant,
+        delta: f64,
+        current_pos: f64,
+        max_pos: f64,
+        max_lead: f64,
+        eps: f64,
+        dt0: f64,
+        high_res_wheel: bool,
     ) -> f64 {
         let max_pos = max_pos.max(0.0);
         let dir = if delta > 0.0 { 1i8 } else { -1i8 };
@@ -83,15 +157,21 @@ impl SmoothScrollPhysics {
         let wheel_dt = self
             .last_wheel_at
             .map_or(1.0, |t| now.saturating_duration_since(t).as_secs_f64());
-        if !reversing && self.last_wheel_dir == dir && wheel_dt < 0.22 {
-            self.wheel_streak = (self.wheel_streak * (-wheel_dt / 0.14).exp() + 1.0).min(7.0);
-        } else {
+        if high_res_wheel {
             self.wheel_streak = 1.0;
+            self.omega = Self::HIGH_RES_OMEGA;
+        } else {
+            if !reversing && self.last_wheel_dir == dir && wheel_dt < 0.22 {
+                self.wheel_streak = (self.wheel_streak * (-wheel_dt / 0.14).exp() + 1.0).min(7.0);
+            } else {
+                self.wheel_streak = 1.0;
+            }
+            self.omega = Self::SPRING_OMEGA;
         }
         self.last_wheel_at = Some(now);
         self.last_wheel_dir = dir;
 
-        let accel = if self.wheel_streak <= 1.05 {
+        let accel = if high_res_wheel || self.wheel_streak <= 1.05 {
             1.0
         } else {
             (1.0 + 0.26 * (self.wheel_streak - 1.0).powf(1.1)).min(2.6)
@@ -113,38 +193,36 @@ impl SmoothScrollPhysics {
             self.target = target;
             self.velocity = 0.0;
             self.just_stepped = false;
+            self.pre_stepped_dt = 0.0;
             return target;
         }
 
-        let max_v = Self::SPRING_OMEGA * dist.abs();
+        let omega = self.omega;
+        let max_v = omega * dist.abs();
         if !was_active {
-            self.velocity = dist * Self::SPRING_OMEGA * 0.38;
+            self.velocity = dist * omega * Self::INITIAL_VELOCITY_RATIO;
         } else if dist > 0.0 {
-            self.velocity = self.velocity.clamp(dist * Self::SPRING_OMEGA * 0.25, max_v);
+            self.velocity = self.velocity.clamp(dist * omega * 0.35, max_v);
         } else {
-            self.velocity = self
-                .velocity
-                .clamp(-max_v, dist * Self::SPRING_OMEGA * 0.25);
+            self.velocity = self.velocity.clamp(-max_v, dist * omega * 0.35);
         }
 
         self.active = true;
         self.target = target;
         if !was_active {
+            let dt0 = dt0.clamp(0.003, 1.0 / 60.0);
             self.last_tick = now;
-            // Crisp immediate frame-0 displacement; `just_stepped` prevents double-stepping in prepaint.
-            let dt0 = 0.008_f64;
-            let x0 = cur - target;
-            let e = (-Self::SPRING_OMEGA * dt0).exp();
-            let a = self.velocity + Self::SPRING_OMEGA * x0;
-            let next = (target + (x0 + a * dt0) * e).clamp(0.0, max_pos);
-            let next_v = (self.velocity - a * Self::SPRING_OMEGA * dt0) * e;
+            let (raw_next, next_v) = Self::step_spring(cur, target, self.velocity, omega, dt0);
+            let next = raw_next.clamp(0.0, max_pos);
             self.current = next;
             self.velocity = next_v;
             self.just_stepped = true;
+            self.pre_stepped_dt = dt0;
             next
         } else {
             self.current = cur;
             self.just_stepped = false;
+            self.pre_stepped_dt = 0.0;
             cur
         }
     }
@@ -164,23 +242,36 @@ impl SmoothScrollPhysics {
         let max_pos = max_pos.max(0.0);
         self.target = self.target.clamp(0.0, max_pos);
         self.current = self.current.clamp(0.0, max_pos);
+        let raw_elapsed = now.saturating_duration_since(self.last_tick).as_secs_f64();
         if self.just_stepped {
             self.just_stepped = false;
+            let pre = self.pre_stepped_dt;
+            self.pre_stepped_dt = 0.0;
             self.last_tick = now;
-            return Some((self.current, true));
+            // If prepaint arrives within the pre-stepped frame-0 interval, keep the immediate
+            // frame-0 displacement without double-stepping; if a frame ran late (> dt0), advance
+            // the excess elapsed time immediately so there is never a frame-1 freeze.
+            let remainder = raw_elapsed - pre;
+            if remainder < 0.001 {
+                return Some((self.current, true));
+            }
+            return self.integrate_step(remainder.clamp(0.001, 0.05), max_pos, eps, vel_eps);
         }
-        let dt = now
-            .saturating_duration_since(self.last_tick)
-            .as_secs_f64()
-            .clamp(0.001, 0.05);
+        let dt = raw_elapsed.clamp(0.001, 0.05);
         self.last_tick = now;
+        self.integrate_step(dt, max_pos, eps, vel_eps)
+    }
 
-        let x0 = self.current - self.target;
-        let e = (-Self::SPRING_OMEGA * dt).exp();
-        let a = self.velocity + Self::SPRING_OMEGA * x0;
-        let raw_next = self.target + (x0 + a * dt) * e;
+    fn integrate_step(
+        &mut self,
+        dt: f64,
+        max_pos: f64,
+        eps: f64,
+        vel_eps: f64,
+    ) -> Option<(f64, bool)> {
+        let (raw_next, next_v) =
+            Self::step_spring(self.current, self.target, self.velocity, self.omega, dt);
         let next = raw_next.clamp(0.0, max_pos);
-        let next_v = (self.velocity - a * Self::SPRING_OMEGA * dt) * e;
         let hit_edge =
             (next <= 0.0 && self.target <= 0.0) || (next >= max_pos && self.target >= max_pos);
 
@@ -189,6 +280,7 @@ impl SmoothScrollPhysics {
             self.current = target;
             self.velocity = 0.0;
             self.active = false;
+            self.pre_stepped_dt = 0.0;
             Some((target, false))
         } else {
             self.current = next;
@@ -207,6 +299,18 @@ impl SmoothScrollPhysics {
         max_pos: f64,
         eps: f64,
     ) -> Option<f64> {
+        self.animate_to_configured_at(now, current_pos, target_pos, max_pos, eps, 0.008)
+    }
+
+    pub fn animate_to_configured_at(
+        &mut self,
+        now: Instant,
+        current_pos: f64,
+        target_pos: f64,
+        max_pos: f64,
+        eps: f64,
+        dt0: f64,
+    ) -> Option<f64> {
         let max_pos = max_pos.max(0.0);
         let cur = if self.active {
             self.current.clamp(0.0, max_pos)
@@ -222,22 +326,103 @@ impl SmoothScrollPhysics {
             return None;
         }
         self.active = true;
+        self.omega = Self::SPRING_OMEGA;
         self.target = target;
-        self.velocity = dist * Self::SPRING_OMEGA * 0.45;
+        self.velocity = dist * self.omega * Self::ANIMATE_TO_VELOCITY_RATIO;
         self.wheel_streak = 0.0;
         self.last_wheel_dir = if dist > 0.0 { 1 } else { -1 };
         self.last_wheel_at = None;
         self.last_tick = now;
-        let dt0 = 0.008_f64;
-        let x0 = cur - target;
-        let e = (-Self::SPRING_OMEGA * dt0).exp();
-        let a = self.velocity + Self::SPRING_OMEGA * x0;
-        let next = (target + (x0 + a * dt0) * e).clamp(0.0, max_pos);
-        let next_v = (self.velocity - a * Self::SPRING_OMEGA * dt0) * e;
+        let dt0 = dt0.clamp(0.003, 1.0 / 60.0);
+        let (raw_next, next_v) = Self::step_spring(cur, target, self.velocity, self.omega, dt0);
+        let next = raw_next.clamp(0.0, max_pos);
         self.current = next;
         self.velocity = next_v;
         self.just_stepped = true;
+        self.pre_stepped_dt = dt0;
         Some(next)
+    }
+
+    /// Relative-delta wheel integration for virtualized variable-height lists (`gpui::ListState`):
+    /// returns the immediate frame-0 relative displacement (`> 0` scrolls down, `< 0` scrolls up).
+    pub fn on_wheel_relative_at(
+        &mut self,
+        now: Instant,
+        delta: f64,
+        max_lead: f64,
+        eps: f64,
+        dt0: f64,
+        high_res_wheel: bool,
+    ) -> f64 {
+        let base = if self.active {
+            self.current
+        } else {
+            self.current = RELATIVE_ORIGIN;
+            self.target = RELATIVE_ORIGIN;
+            RELATIVE_ORIGIN
+        };
+        let next = self.on_wheel_delta_configured_at(
+            now,
+            delta,
+            base,
+            RELATIVE_ORIGIN * 2.0,
+            max_lead,
+            eps,
+            dt0,
+            high_res_wheel,
+        );
+        next - base
+    }
+
+    /// Advances a relative-delta spring by one display vsync interval, returning
+    /// `Some((relative_step_px, request_another_frame))`.
+    pub fn advance_relative_at(
+        &mut self,
+        now: Instant,
+        eps: f64,
+        vel_eps: f64,
+    ) -> Option<(f64, bool)> {
+        if !self.active {
+            return None;
+        }
+        let prev = self.current;
+        let (next, keep) = self.advance_frame_at(now, RELATIVE_ORIGIN * 2.0, eps, vel_eps)?;
+        Some((next - prev, keep))
+    }
+
+    /// Launches a relative-delta spring animation by `delta` units, returning frame-0 displacement.
+    pub fn animate_relative_at(
+        &mut self,
+        now: Instant,
+        delta: f64,
+        eps: f64,
+        dt0: f64,
+    ) -> Option<f64> {
+        let base = if self.active {
+            self.current
+        } else {
+            self.current = RELATIVE_ORIGIN;
+            self.target = RELATIVE_ORIGIN;
+            RELATIVE_ORIGIN
+        };
+        let next = self.animate_to_configured_at(
+            now,
+            base,
+            base + delta,
+            RELATIVE_ORIGIN * 2.0,
+            eps,
+            dt0,
+        )?;
+        Some(next - base)
+    }
+
+    /// Remaining displacement toward the active spring target (signed).
+    pub fn remaining(&self) -> f64 {
+        if self.active {
+            self.target - self.current
+        } else {
+            0.0
+        }
     }
 }
 
@@ -247,7 +432,7 @@ impl Default for SmoothScrollPhysics {
     }
 }
 
-/// Summary passed to optional `on_wheel` listeners on [`SmoothWheelScroll`].
+/// Summary passed to optional `on_wheel` listeners on [`SmoothWheelScroll`] / [`SmoothWheelList`].
 #[derive(Debug, Clone, Copy)]
 pub struct SmoothWheelEvent {
     /// Positive scrolls down toward bottom; negative scrolls up toward top.
@@ -258,7 +443,7 @@ pub struct SmoothWheelEvent {
     pub animating: bool,
 }
 
-/// Info delivered to [`SmoothWheelScroll::on_settle`] when spring inertia reaches rest.
+/// Info delivered to `on_settle` when spring inertia reaches rest.
 #[derive(Debug, Clone, Copy)]
 pub struct SmoothWheelSettle {
     pub settled_top_px: f32,
@@ -273,12 +458,16 @@ struct SmoothWheelControllerState {
     last_applied_y: Option<f32>,
     last_line_h: f32,
     last_delta_down_px: f32,
+    /// When animating a virtualized `ListState` toward bottom (e.g. "回到底部" pill),
+    /// snap `scroll_to_end()` cleanly when the spring settles or reaches the end.
+    snap_list_end_on_settle: bool,
 }
 
-/// Lightweight handle controlling smooth mouse-wheel inertia for a GPUI scrollable container.
+/// Lightweight handle controlling smooth mouse-wheel inertia for a GPUI scrollable container
+/// or virtualized [`gpui::ListState`].
 ///
-/// Hold alongside a [`gpui::ScrollHandle`] (or [`gpui_kit::base::VirtualListScrollHandle`]) and
-/// call [`Self::cancel`] before programmatic jumps (`scroll_to_bottom`, `scroll_to_top`, etc.).
+/// Hold alongside a [`gpui::ScrollHandle`], [`gpui_kit::base::VirtualListScrollHandle`], or
+/// [`gpui::ListState`], and call [`Self::cancel`] before programmatic jumps.
 #[derive(Clone, Default)]
 pub struct SmoothWheelController(Rc<RefCell<SmoothWheelControllerState>>);
 
@@ -292,6 +481,7 @@ impl SmoothWheelController {
         st.physics.cancel();
         st.last_applied_y = None;
         st.last_delta_down_px = 0.0;
+        st.snap_list_end_on_settle = false;
     }
 
     pub fn is_active(&self) -> bool {
@@ -317,15 +507,18 @@ impl SmoothWheelController {
             handle.set_offset(point(cur_offset.x, px(-target)));
             return false;
         }
+        let dt0 = frame_dt0_secs(window, cx);
         let mut st = self.0.borrow_mut();
         st.last_line_h = f32::from(window.line_height()).max(24.0);
         st.last_delta_down_px = dist;
-        if let Some(next) = st.physics.animate_to_at(
+        st.snap_list_end_on_settle = false;
+        if let Some(next) = st.physics.animate_to_configured_at(
             cx.background_executor().now(),
             f64::from(actual_top),
             f64::from(target),
             f64::from(max_scroll),
             0.5,
+            dt0,
         ) {
             let next_f32 = next as f32;
             handle.set_offset(point(cur_offset.x, px(-next_f32)));
@@ -339,6 +532,68 @@ impl SmoothWheelController {
             st.last_applied_y = None;
             st.last_delta_down_px = 0.0;
             handle.set_offset(point(cur_offset.x, px(-target)));
+            false
+        }
+    }
+
+    /// Launches an interruptible critically damped spring on a virtualized [`ListState`]
+    /// gliding cleanly into `scroll_to_end()`.
+    ///
+    /// When the tail is still unmeasured far below or beyond `2.5 × viewport_height`, snaps to
+    /// `scroll_to_end()` directly (or pre-positions onto a measured runway) so ultra-long jumps
+    /// never force measuring hundreds of skipped turns.
+    pub fn animate_list_to_bottom(
+        &self,
+        list_state: &ListState,
+        window: &mut Window,
+        cx: &App,
+    ) -> bool {
+        let viewport_h = f32::from(list_state.viewport_bounds().size.height).max(240.0);
+        let Some(raw_dist) = list_remaining_below_px(list_state) else {
+            // Tail item is not even within trailing overdraw yet: snap straight to the end
+            // so we avoid measuring hundreds of intermediate offscreen rows.
+            self.cancel();
+            list_state.scroll_to_end();
+            return false;
+        };
+
+        if cx.reduce_motion() || raw_dist <= 1.0 {
+            self.cancel();
+            list_state.scroll_to_end();
+            return false;
+        }
+
+        // For ultra-long jumps (>2.5 viewports), pre-position to a crisp 1.6-viewport runway
+        // before gliding smoothly into `scroll_to_end()`.
+        let runway_cap = (viewport_h * 2.5).max(960.0);
+        let dist = if raw_dist > runway_cap {
+            let runway = (viewport_h * 1.6).max(480.0).min(raw_dist);
+            list_state.scroll_by(px(raw_dist - runway));
+            runway
+        } else {
+            raw_dist
+        };
+
+        let dt0 = frame_dt0_secs(window, cx);
+        let mut st = self.0.borrow_mut();
+        st.physics.cancel();
+        st.last_line_h = f32::from(window.line_height()).max(24.0);
+        st.last_delta_down_px = dist;
+        st.last_applied_y = None;
+        st.snap_list_end_on_settle = true;
+        if let Some(step) = st.physics.animate_relative_at(
+            cx.background_executor().now(),
+            f64::from(dist),
+            0.5,
+            dt0,
+        ) {
+            list_state.scroll_by(px(step as f32));
+            window.refresh();
+            true
+        } else {
+            st.snap_list_end_on_settle = false;
+            st.last_delta_down_px = 0.0;
+            list_state.scroll_to_end();
             false
         }
     }
@@ -440,6 +695,8 @@ impl<H: ScrollbarHandle + Clone> Element for SmoothWheelScroll<H> {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let max_scroll = max_scroll_y(&self.handle);
+        let scale_factor = f64::from(window.scale_factor().max(1.0));
+        let pos_eps = (0.5 / scale_factor).clamp(0.2, 0.5);
         let mut settled: Option<SmoothWheelSettle> = None;
         {
             let mut st = self.controller.0.borrow_mut();
@@ -467,11 +724,11 @@ impl<H: ScrollbarHandle + Clone> Element for SmoothWheelScroll<H> {
                     });
                 } else {
                     let line_h = f64::from(st.last_line_h.max(24.0));
-                    let vel_eps = (0.35 * line_h).max(4.0);
+                    let vel_eps = (0.55 * line_h).max(10.0);
                     if let Some((next, request_next)) = st.physics.advance_frame_at(
                         cx.background_executor().now(),
                         f64::from(max_scroll),
-                        0.35,
+                        pos_eps,
                         vel_eps,
                     ) {
                         let next_f32 = next as f32;
@@ -522,6 +779,8 @@ impl<H: ScrollbarHandle + Clone> Element for SmoothWheelScroll<H> {
         let on_wheel = self.on_wheel.clone();
         let current_view = window.current_view();
         let line_h_px = f32::from(window.line_height()).max(24.0);
+        let dt0 = frame_dt0_secs(window, cx);
+        let pos_eps = (0.5 / f64::from(window.scale_factor().max(1.0))).clamp(0.2, 0.5);
         let offset_before: Rc<Cell<Option<Point<Pixels>>>> = Rc::new(Cell::new(None));
 
         // Register BEFORE painting child:
@@ -557,10 +816,16 @@ impl<H: ScrollbarHandle + Clone> Element for SmoothWheelScroll<H> {
                         let cur_top = (-f32::from(before.y)).clamp(0.0, max_scroll);
                         let max_lead =
                             (f64::from(viewport_h) * 1.8).max(24.0 * f64::from(line_h_px));
+                        let now = cx.background_executor().now();
                         let (next_top, target_top, animating) = {
                             let mut st = controller.0.borrow_mut();
                             st.last_line_h = line_h_px;
                             st.last_delta_down_px = delta_down_px;
+                            let wheel_dt = st
+                                .physics
+                                .last_wheel_at
+                                .map_or(1.0, |t| now.saturating_duration_since(t).as_secs_f64());
+                            let high_res = is_high_res_line_pulse(pt.y, wheel_dt);
                             // If external code moved the scroll handle while a previous spring was
                             // active, reset the spring anchor before integrating this notch.
                             if st.physics.active
@@ -570,13 +835,15 @@ impl<H: ScrollbarHandle + Clone> Element for SmoothWheelScroll<H> {
                             {
                                 st.physics.cancel();
                             }
-                            let next = st.physics.on_wheel_delta_at(
-                                cx.background_executor().now(),
+                            let next = st.physics.on_wheel_delta_configured_at(
+                                now,
                                 f64::from(delta_down_px),
                                 f64::from(cur_top),
                                 f64::from(max_scroll),
                                 max_lead,
-                                0.35,
+                                pos_eps,
+                                dt0,
+                                high_res,
                             );
                             let active = st.physics.active;
                             let target = st.physics.target;
@@ -647,6 +914,404 @@ impl<H: ScrollbarHandle + Clone> Element for SmoothWheelScroll<H> {
     }
 }
 
+/// Relative-delta smooth-wheel wrapper tailored for GPUI's virtualized variable-height
+/// [`gpui::List`] (`ListState`).
+///
+/// Unlike absolute-coordinate wrappers, this element drives `ListState::scroll_by(px(step))`
+/// in relative deltas, so lazy measurement of unmeasured offscreen items above the viewport
+/// never jumps the viewport or falsely cancels the spring.
+pub struct SmoothWheelList {
+    list_state: ListState,
+    controller: SmoothWheelController,
+    child: AnyElement,
+    reduce_motion: bool,
+    on_wheel: Option<WheelCallback>,
+    on_settle: Option<SettleCallback>,
+}
+
+/// Wraps a `gpui::list(list_state, ...)` element with relative-delta critically damped wheel physics.
+pub fn smooth_wheel_list(
+    list_state: &ListState,
+    controller: &SmoothWheelController,
+    reduce_motion: bool,
+    child: impl IntoElement,
+) -> SmoothWheelList {
+    SmoothWheelList {
+        list_state: list_state.clone(),
+        controller: controller.clone(),
+        child: child.into_any_element(),
+        reduce_motion,
+        on_wheel: None,
+        on_settle: None,
+    }
+}
+
+impl SmoothWheelList {
+    pub fn on_wheel(
+        mut self,
+        cb: impl Fn(SmoothWheelEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_wheel = Some(Rc::new(cb));
+        self
+    }
+
+    pub fn on_settle(
+        mut self,
+        cb: impl Fn(SmoothWheelSettle, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_settle = Some(Rc::new(cb));
+        self
+    }
+}
+
+impl IntoElement for SmoothWheelList {
+    type Element = Self;
+
+    fn into_element(self) -> Self::Element {
+        self
+    }
+}
+
+/// Exact remaining vertical pixels below the viewport bottom when the final list item is
+/// measured. Returns `None` when the tail item has not yet been measured below the viewport.
+pub(crate) fn list_remaining_below_px(list_state: &ListState) -> Option<f32> {
+    let count = list_state.item_count();
+    if count == 0 {
+        return Some(0.0);
+    }
+    let top = list_state.logical_scroll_top();
+    if top.item_ix >= count {
+        return Some(0.0);
+    }
+    let vp = list_state.viewport_bounds();
+    if f32::from(vp.size.height) <= 1.0 {
+        return None;
+    }
+    let last_bounds = list_state.bounds_for_item(count - 1)?;
+    Some((f32::from(last_bounds.bottom()) - f32::from(vp.bottom())).max(0.0))
+}
+
+fn list_metrics(list_state: &ListState) -> (f32, f32) {
+    let raw_max = f32::from(list_state.max_offset_for_scrollbar().y).max(0.0);
+    let cur_top = (-f32::from(list_state.scroll_px_offset_for_scrollbar().y)).max(0.0);
+    let viewport_h = f32::from(list_state.viewport_bounds().size.height).max(240.0);
+    let effective_max = match list_remaining_below_px(list_state) {
+        Some(rem) => (cur_top + rem).max(raw_max),
+        None => raw_max.max(cur_top + viewport_h.max(640.0)),
+    };
+    (cur_top.min(effective_max), effective_max)
+}
+
+fn list_at_top(list_state: &ListState) -> bool {
+    let top = list_state.logical_scroll_top();
+    top.item_ix == 0 && f32::from(top.offset_in_item) <= 0.5
+}
+
+fn list_at_bottom(list_state: &ListState) -> bool {
+    list_remaining_below_px(list_state).is_some_and(|rem| rem <= 1.0)
+}
+
+impl Element for SmoothWheelList {
+    type RequestLayoutState = ();
+    type PrepaintState = Hitbox;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        let scale_factor = f64::from(window.scale_factor().max(1.0));
+        let pos_eps = (0.5 / scale_factor).clamp(0.2, 0.5);
+        let mut settled: Option<SmoothWheelSettle> = None;
+        {
+            let mut st = self.controller.0.borrow_mut();
+            if st.physics.active {
+                if self.list_state.is_scrollbar_dragging() {
+                    st.physics.cancel();
+                    st.last_delta_down_px = 0.0;
+                    st.snap_list_end_on_settle = false;
+                } else if self.reduce_motion {
+                    let remaining = st.physics.remaining() as f32;
+                    let last_delta_down_px = st.last_delta_down_px;
+                    let snap_end = st.snap_list_end_on_settle;
+                    st.physics.cancel();
+                    st.last_delta_down_px = 0.0;
+                    st.snap_list_end_on_settle = false;
+                    if snap_end {
+                        self.list_state.scroll_to_end();
+                    } else if remaining.abs() > 0.1 {
+                        self.list_state.scroll_by(px(remaining));
+                    }
+                    let (cur_top, max_scroll) = list_metrics(&self.list_state);
+                    settled = Some(SmoothWheelSettle {
+                        settled_top_px: if snap_end { max_scroll } else { cur_top },
+                        max_scroll_px: max_scroll,
+                        last_delta_down_px,
+                    });
+                } else {
+                    let line_h = f64::from(st.last_line_h.max(24.0));
+                    let vel_eps = (0.55 * line_h).max(10.0);
+                    if let Some((step, request_next)) = st.physics.advance_relative_at(
+                        cx.background_executor().now(),
+                        pos_eps,
+                        vel_eps,
+                    ) {
+                        let step_f32 = step as f32;
+                        let mut hit_boundary = false;
+                        if step_f32.abs() > 1e-4 {
+                            if step_f32 < 0.0 {
+                                if list_at_top(&self.list_state) {
+                                    hit_boundary = true;
+                                } else {
+                                    self.list_state.scroll_by(px(step_f32));
+                                    if list_at_top(&self.list_state) {
+                                        hit_boundary = true;
+                                    }
+                                }
+                            } else {
+                                match list_remaining_below_px(&self.list_state) {
+                                    Some(rem) if rem <= 0.5 => {
+                                        hit_boundary = true;
+                                    }
+                                    Some(rem) => {
+                                        let applied = step_f32.min(rem);
+                                        self.list_state.scroll_by(px(applied));
+                                        if rem - applied <= 0.5 {
+                                            hit_boundary = true;
+                                        }
+                                    }
+                                    None => {
+                                        self.list_state.scroll_by(px(step_f32));
+                                    }
+                                }
+                            }
+                        }
+
+                        if request_next && !hit_boundary {
+                            window.request_animation_frame();
+                        } else {
+                            let last_delta_down_px = st.last_delta_down_px;
+                            let snap_end = st.snap_list_end_on_settle;
+                            st.physics.cancel();
+                            st.last_delta_down_px = 0.0;
+                            st.snap_list_end_on_settle = false;
+                            if snap_end {
+                                self.list_state.scroll_to_end();
+                            }
+                            let (cur_top, max_scroll) = list_metrics(&self.list_state);
+                            settled = Some(SmoothWheelSettle {
+                                settled_top_px: if snap_end { max_scroll } else { cur_top },
+                                max_scroll_px: max_scroll,
+                                last_delta_down_px,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(info) = settled
+            && let Some(ref on_settle) = self.on_settle
+        {
+            on_settle(info, window, cx);
+        }
+
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        self.child.prepaint(window, cx);
+        hitbox
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        hitbox: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let hitbox = hitbox.clone();
+        let list_state = self.list_state.clone();
+        let controller = self.controller.clone();
+        let reduce_motion = self.reduce_motion;
+        let on_wheel = self.on_wheel.clone();
+        let current_view = window.current_view();
+        let line_h_px = f32::from(window.line_height()).max(24.0);
+        let dt0 = frame_dt0_secs(window, cx);
+        let pos_eps = (0.5 / f64::from(window.scale_factor().max(1.0))).clamp(0.2, 0.5);
+        let before_anchor: Rc<Cell<Option<ListOffset>>> = Rc::new(Cell::new(None));
+
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+            if !hitbox.should_handle_scroll(window) {
+                if phase == DispatchPhase::Capture {
+                    before_anchor.set(None);
+                }
+                return;
+            }
+            if phase == DispatchPhase::Capture {
+                before_anchor.set(Some(list_state.logical_scroll_top()));
+                return;
+            }
+            let prev_anchor = before_anchor
+                .take()
+                .unwrap_or_else(|| list_state.logical_scroll_top());
+            let after_child_anchor = list_state.logical_scroll_top();
+            let viewport_h = f32::from(list_state.viewport_bounds().size.height).max(1.0);
+
+            match event.delta {
+                ScrollDelta::Lines(pt) if pt.y.abs() > 1e-6 => {
+                    let delta_down_px = -pt.y * line_h_px;
+                    // If GPUI `List` itself could not move further in this direction, we are at a
+                    // hard edge (top or bottom): stop inertia immediately without spinning frames.
+                    let at_edge = after_child_anchor == prev_anchor
+                        && ((delta_down_px < 0.0 && list_at_top(&list_state))
+                            || (delta_down_px > 0.0 && list_at_bottom(&list_state)));
+                    if at_edge {
+                        controller.cancel();
+                        let (cur_top, max_scroll) = list_metrics(&list_state);
+                        if let Some(ref cb) = on_wheel {
+                            cb(
+                                SmoothWheelEvent {
+                                    delta_down_px,
+                                    current_top_px: cur_top,
+                                    target_top_px: cur_top,
+                                    max_scroll_px: max_scroll,
+                                    animating: false,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+
+                    if !reduce_motion {
+                        // Undo `List`'s discrete raw wheel jump before applying frame-0 spring step.
+                        list_state.scroll_to(prev_anchor);
+                        let max_lead =
+                            (f64::from(viewport_h) * 2.0).max(24.0 * f64::from(line_h_px));
+                        let now = cx.background_executor().now();
+                        let (step_px, remaining_px, animating) = {
+                            let mut st = controller.0.borrow_mut();
+                            st.last_line_h = line_h_px;
+                            st.last_delta_down_px = delta_down_px;
+                            st.snap_list_end_on_settle = false;
+                            let wheel_dt = st
+                                .physics
+                                .last_wheel_at
+                                .map_or(1.0, |t| now.saturating_duration_since(t).as_secs_f64());
+                            let high_res = is_high_res_line_pulse(pt.y, wheel_dt);
+                            let step = st.physics.on_wheel_relative_at(
+                                now,
+                                f64::from(delta_down_px),
+                                max_lead,
+                                pos_eps,
+                                dt0,
+                                high_res,
+                            );
+                            (
+                                step as f32,
+                                st.physics.remaining() as f32,
+                                st.physics.active,
+                            )
+                        };
+                        if step_px.abs() > 1e-4 {
+                            let applied = if step_px > 0.0 {
+                                match list_remaining_below_px(&list_state) {
+                                    Some(rem) => step_px.min(rem),
+                                    None => step_px,
+                                }
+                            } else {
+                                step_px
+                            };
+                            if applied.abs() > 1e-4 {
+                                list_state.scroll_by(px(applied));
+                            }
+                        }
+                        cx.notify(current_view);
+                        let (cur_top, max_scroll) = list_metrics(&list_state);
+                        if let Some(ref cb) = on_wheel {
+                            cb(
+                                SmoothWheelEvent {
+                                    delta_down_px,
+                                    current_top_px: cur_top,
+                                    target_top_px: (cur_top + remaining_px).clamp(0.0, max_scroll),
+                                    max_scroll_px: max_scroll,
+                                    animating,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                        cx.stop_propagation();
+                    } else {
+                        controller.cancel();
+                        let (cur_top, max_scroll) = list_metrics(&list_state);
+                        if let Some(ref cb) = on_wheel {
+                            cb(
+                                SmoothWheelEvent {
+                                    delta_down_px,
+                                    current_top_px: cur_top,
+                                    target_top_px: cur_top,
+                                    max_scroll_px: max_scroll,
+                                    animating: false,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                    }
+                }
+                ScrollDelta::Pixels(pt) => {
+                    controller.cancel();
+                    if f32::from(pt.y).abs() > 1e-6
+                        && let Some(ref cb) = on_wheel
+                    {
+                        let (cur_top, max_scroll) = list_metrics(&list_state);
+                        cb(
+                            SmoothWheelEvent {
+                                delta_down_px: -f32::from(pt.y),
+                                current_top_px: cur_top,
+                                target_top_px: cur_top,
+                                max_scroll_px: max_scroll,
+                                animating: false,
+                            },
+                            window,
+                            cx,
+                        );
+                    }
+                }
+                ScrollDelta::Lines(_) => {}
+            }
+        });
+
+        self.child.paint(window, cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -661,18 +1326,20 @@ mod tests {
         assert!((p.target - 2328.0).abs() < 1e-6);
         assert!(pos0 < 2400.0 && pos0 > 2328.0);
 
-        // First advance after just_stepped keeps frame-0 displacement without double-stepping.
+        // Prepaint within pre-stepped `dt0` (8ms) keeps frame-0 displacement without double-stepping.
         let (first, more) = p
-            .advance_frame_at(t0 + Duration::from_millis(16), 4800.0, 0.35, 8.4)
+            .advance_frame_at(t0 + Duration::from_millis(4), 4800.0, 0.35, 13.0)
             .expect("spring active");
         assert!((first - pos0).abs() < 1e-9);
         assert!(more);
 
-        let mut cur_t = t0 + Duration::from_millis(16);
+        let mut cur_t = t0 + Duration::from_millis(4);
         let mut last = first;
+        let mut frames = 0usize;
         for _ in 0..80 {
-            cur_t += Duration::from_millis(16);
-            if let Some((next, keep)) = p.advance_frame_at(cur_t, 4800.0, 0.35, 8.4) {
+            cur_t += Duration::from_millis(6); // ~166Hz
+            frames += 1;
+            if let Some((next, keep)) = p.advance_frame_at(cur_t, 4800.0, 0.35, 13.0) {
                 assert!(next <= last + 1e-6, "must stay monotonic toward target");
                 assert!(next >= 2328.0 - 1e-6, "must never overshoot target");
                 last = next;
@@ -683,6 +1350,26 @@ mod tests {
         }
         assert!(!p.active);
         assert!((last - 2328.0).abs() < 1e-6);
+        assert!(
+            frames <= 45,
+            "single notch should settle crisply within ~270ms at 166Hz, took {frames} frames"
+        );
+    }
+
+    #[test]
+    fn smooth_scroll_physics_advances_immediately_when_frame1_exceeds_dt0() {
+        let mut p = SmoothScrollPhysics::new();
+        let t0 = Instant::now();
+        let pos0 = p.on_wheel_delta_at(t0, -72.0, 2400.0, 4800.0, 1200.0, 0.35);
+        // Frame 1 arrives 24ms late (> 8ms dt0): must advance remainder (16ms) instead of freezing!
+        let (next, more) = p
+            .advance_frame_at(t0 + Duration::from_millis(24), 4800.0, 0.35, 13.0)
+            .expect("spring active");
+        assert!(
+            next < pos0 - 5.0,
+            "late frame-1 must advance remaining elapsed time instead of stalling: pos0={pos0} next={next}"
+        );
+        assert!(more);
     }
 
     #[test]
@@ -713,6 +1400,50 @@ mod tests {
             "reversing wheel direction must immediately cancel prior momentum"
         );
         assert!(p.velocity <= 0.0);
+    }
+
+    #[test]
+    fn high_res_wheel_pulses_disable_streak_boost_for_1_to_1_precision() {
+        let mut p = SmoothScrollPhysics::new();
+        let mut t = Instant::now();
+        let mut total_delta = 0.0;
+        for _ in 0..10 {
+            let delta = 9.0; // sub-notch 0.375 lines * 24px
+            let _ = p.on_wheel_delta_configured_at(
+                t, delta, p.current, 10000.0, 2000.0, 0.35, 0.006, true,
+            );
+            total_delta += delta;
+            t += Duration::from_millis(12);
+        }
+        assert!(
+            (p.target - total_delta).abs() < 1e-6,
+            "high-res free-spin wheel must stay 1:1 without streak boost: target={} expected={total_delta}",
+            p.target
+        );
+    }
+
+    #[test]
+    fn relative_spring_integrates_exact_total_displacement_both_directions() {
+        let mut p = SmoothScrollPhysics::new();
+        let mut t = Instant::now();
+        let step0 = p.on_wheel_relative_at(t, -72.0, 1200.0, 0.35, 0.006, false);
+        assert!(step0 < 0.0 && step0 > -30.0);
+        let mut sum = step0;
+        for _ in 0..80 {
+            t += Duration::from_millis(6);
+            if let Some((step, keep)) = p.advance_relative_at(t, 0.35, 13.0) {
+                assert!(step <= 1e-9, "upward relative steps must be non-positive");
+                sum += step;
+                if !keep {
+                    break;
+                }
+            }
+        }
+        assert!(!p.active);
+        assert!(
+            (sum - (-72.0)).abs() < 1e-6,
+            "relative steps must sum exactly to -72px, got {sum}"
+        );
     }
 
     #[gpui_kit::test]
@@ -857,6 +1588,86 @@ mod tests {
         assert!(
             smooth.0.borrow().last_delta_down_px < -1.0,
             "upward wheel notch must record negative delta_down_px"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn smooth_wheel_list_drives_virtualized_list_in_relative_deltas(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui::{
+            AppContext as _, Context, ListAlignment, ParentElement as _, Render, ScrollSource,
+            Styled as _, TouchPhase, div, list,
+        };
+        use gpui_kit::test::TestWindowExt as _;
+
+        struct ListFixture {
+            list_state: ListState,
+            smooth: SmoothWheelController,
+        }
+
+        impl Render for ListFixture {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                let inner = list(self.list_state.clone(), |ix, _, _| {
+                    div()
+                        .w_full()
+                        .h(px(60.0 + (ix % 5) as f32 * 20.0))
+                        .into_any_element()
+                })
+                .size_full();
+                div().w(px(400.0)).h(px(300.0)).child(smooth_wheel_list(
+                    &self.list_state,
+                    &self.smooth,
+                    false,
+                    inner,
+                ))
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let list_state = ListState::new(120, ListAlignment::Top, px(240.0));
+        list_state.scroll_to_end();
+        let smooth = SmoothWheelController::new();
+        let ls_view = list_state.clone();
+        let sm_view = smooth.clone();
+        let window = cx.add_window(move |_, _| ListFixture {
+            list_state: ls_view,
+            smooth: sm_view,
+        });
+        let win_handle: gpui::AnyWindowHandle = window.into();
+        let mut vcx = gpui::VisualTestContext::from_window(win_handle, cx);
+        vcx.update_window(win_handle, |_, window, cx| {
+            window.render_frame(cx);
+        })
+        .unwrap();
+
+        let anchor_at_bottom = list_state.logical_scroll_top();
+        assert!(
+            anchor_at_bottom.item_ix > 90,
+            "scroll_to_end under ListAlignment::Top should resolve near end, got {anchor_at_bottom:?}"
+        );
+
+        // Upward discrete notch engages relative spring and moves smoothly upward
+        vcx.simulate_event(ScrollEvent {
+            position: point(px(120.0), px(120.0)),
+            delta: ScrollDelta::Lines(point(0.0, 3.0)),
+            modifiers: gpui::Modifiers::default(),
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        });
+        assert!(
+            smooth.is_active(),
+            "upward notch must engage ListState spring"
+        );
+        let after_notch = list_state.logical_scroll_top();
+        assert!(
+            after_notch.item_ix < anchor_at_bottom.item_ix
+                || after_notch.offset_in_item < anchor_at_bottom.offset_in_item,
+            "frame-0 must move upward immediately: before={anchor_at_bottom:?} after={after_notch:?}"
         );
     }
 }

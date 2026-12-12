@@ -59,7 +59,8 @@ use crate::sessions::all_sessions::{AllSessionsEvent, AllSessionsView};
 use crate::sessions::branch_tree::{BranchTreeEvent, BranchTreeView};
 use crate::sessions::export_view::{ExportView, ExportViewEvent};
 use crate::settings::update_dialog::{
-    UpdateDialogInertSnapshot, UpdateDialogState, render_update_dialog, render_update_dialog_inert,
+    UpdateDialogInertSnapshot, UpdateDialogState, effective_release_notes, render_update_dialog,
+    render_update_dialog_inert,
 };
 use crate::settings::{SettingsCategory, SettingsView, SettingsViewEvent};
 use crate::shell::exit_dialog::{render_exit_confirm_dialog, render_exit_confirm_dialog_inert};
@@ -212,6 +213,7 @@ pub struct AppShell {
     pending_return_session_id: Option<Option<String>>,
     startup_missing_key_checked: bool,
     update_dialog: UpdateDialogState,
+    update_notes_markdown: crate::workbench::markdown_view::MarkdownStreamStore,
     update_dialog_render_count: std::cell::Cell<usize>,
     branch_summarizing_sessions: BTreeSet<String>,
     session_subview_prior_focus: Option<FocusHandle>,

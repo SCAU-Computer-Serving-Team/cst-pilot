@@ -9,6 +9,7 @@ import { ExportSelect } from "../exports/export-select";
 import { ErrorNotice } from "../shell/error-notice";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { isNavigationKeyEvent } from "../shell/keyboard-navigation";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 import { SidebarHeaderToggle, useWorkspaceShell } from "../shell/workspace-shell-context";
 
 const EXPORT_FOCUS_KEYS = ["format", "theme", "thinking", "tools", "save", "open"] as const;
@@ -47,6 +48,8 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 	const key = useRef<string | undefined>(undefined);
 	const active = useRef(true);
 	const workspaceRef = useRef<HTMLElement>(null);
+	const layoutRef = useRef<HTMLDivElement>(null);
+	useSmoothWheel(layoutRef);
 	const controlsRef = useRef<HTMLElement>(null);
 	const itemRefs = useRef(new Map<string, HTMLElement>());
 	const kbdStyle = useKeyboardFocusStyle();
@@ -203,7 +206,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 				</Link>
 				<h1>导出会话</h1>
 			</header>
-			<div className="export-layout">
+			<div className="export-layout" ref={layoutRef}>
 				<section
 					className="export-controls kbd-focus-scope"
 					aria-label="导出选项"

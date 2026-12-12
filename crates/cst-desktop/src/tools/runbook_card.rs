@@ -10,7 +10,7 @@ use cst_client::tool_presenter::{
 use cst_client::{KeyboardFocusStyleDto, RunbookExecutionDto};
 use gpui::{
     CursorStyle, FocusHandle, Hsla, KeyDownEvent, Modifiers, MouseMoveEvent, PathBuilder, Point,
-    ScrollHandle, Transformation, canvas, point, rgba, size,
+    Transformation, canvas, point, rgba, size,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use crate::accessibility::A11yElementExt as _;
 use crate::theme::kbd_focus::{
-    KbdDynamicBoundsTracker, KbdDynamicSpec, KbdRailPlacement, KbdTone,
+    KbdDynamicBoundsTracker, KbdDynamicSpec, KbdRailPlacement, KbdScrollTarget, KbdTone,
     pointer_moved_past_threshold, render_gliding_dynamic_indicator,
     scroll_dynamic_target_into_view,
 };
@@ -74,7 +74,7 @@ pub struct RunbookCardProps<'a> {
     pub running_light_allowed: bool,
     pub export_mode: bool,
     pub kbd_focus_style: KeyboardFocusStyleDto,
-    pub scroll_handle: Option<&'a ScrollHandle>,
+    pub scroll_handle: Option<KbdScrollTarget>,
     pub deprecated: bool,
     pub deprecated_reason: Option<&'a str>,
 }
@@ -1904,7 +1904,7 @@ pub fn render_runbook_card<V: 'static>(
                 }
             });
             if should_scroll {
-                scroll_dynamic_target_into_view(scroll, &tracker, key, 24.0, window);
+                scroll_dynamic_target_into_view(scroll.clone(), &tracker, key, 24.0, window);
             }
         } else if active_kbd_spec.is_none() {
             st.update(cx, |s, _| s.last_scrolled_key = None);

@@ -16,6 +16,7 @@ import { hasActiveBlockingModal, hasActiveBlockingPopover } from "../shell/input
 import { usePointerMutex } from "../shell/kbd-focus";
 import { resolveToolbarNavKey } from "../shell/keyboard-navigation";
 import { hasOpenDismissiblePanel } from "../shell/panel-dismiss";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 import { SidebarHeaderToggle, useWorkspaceShell } from "../shell/workspace-shell-context";
 
 const tabs = [
@@ -45,6 +46,8 @@ export default function Settings() {
 			direction: index < 0 || navigation.index < 0 ? 0 : Math.sign(index - navigation.index),
 		});
 	}
+	const scrollRef = useRef<HTMLDivElement>(null);
+	useSmoothWheel(scrollRef);
 	const navRef = useRef<HTMLElement>(null);
 	const pagesRef = useRef<HTMLDivElement>(null);
 	const routeRef = useRef<HTMLDivElement>(null);
@@ -367,7 +370,7 @@ export default function Settings() {
 				<h1>设置</h1>
 			</header>
 			<SettingsFeedback>
-				<div className="settings-scroll">
+				<div className="settings-scroll" ref={scrollRef}>
 					<div className="settings-content settings-pages" ref={pagesRef}>
 						<nav
 							ref={navRef}

@@ -3,11 +3,12 @@ use std::rc::Rc;
 use cst_client::{KeyboardFocusStyleDto, UpdatePhaseDto, UpdateStateDto};
 use gpui::{KeyDownEvent, MouseMoveEvent};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::text::TextViewState;
 use gpui_kit::base::{ElementExt as _, FocusTrapElement as _};
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString,
+    App, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px, relative,
 };
 
@@ -17,6 +18,17 @@ use crate::theme::kbd_focus::{DialogActionNav, KbdTone};
 use crate::theme::{
     DesktopPalette, apply_scale, cjk_inline_label, height, layout, motion, radius, scale, space,
 };
+use crate::workbench::markdown_view::{
+    build_compact_markdown_style, build_compact_markdown_style_inert, render_compact_markdown,
+    render_compact_markdown_inert,
+};
+
+pub fn effective_release_notes(update_state: Option<&UpdateStateDto>) -> &str {
+    update_state
+        .and_then(|u| u.status.release_notes.as_deref())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("包含稳定性改进与诊断能力更新。")
+}
 
 #[derive(Debug, Clone)]
 pub struct UpdateDialogInertSnapshot {
@@ -26,12 +38,16 @@ pub struct UpdateDialogInertSnapshot {
     pub archive_bytes: Option<u64>,
     pub downloaded_bytes: Option<u64>,
     pub progress_ratio: f32,
-    pub release_notes: String,
+    pub notes_markdown: Entity<TextViewState>,
     pub busy_error: Option<SharedString>,
 }
 
 impl UpdateDialogInertSnapshot {
-    pub fn capture(dialog: &UpdateDialogState, update_state: Option<&UpdateStateDto>) -> Self {
+    pub fn capture(
+        dialog: &UpdateDialogState,
+        update_state: Option<&UpdateStateDto>,
+        notes_markdown: Entity<TextViewState>,
+    ) -> Self {
         let phase = update_state
             .map(|u| u.status.phase)
             .unwrap_or(UpdatePhaseDto::Available);
@@ -46,11 +62,6 @@ impl UpdateDialogInertSnapshot {
         } else {
             compute_update_progress_ratio(update_state).unwrap_or(0.5)
         };
-        let release_notes = update_state
-            .and_then(|u| u.status.release_notes.as_deref())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or("包含稳定性改进与诊断能力更新。")
-            .to_owned();
         Self {
             handoff_locked: dialog.handoff_locked
                 || dialog.launch_pending
@@ -63,7 +74,7 @@ impl UpdateDialogInertSnapshot {
             archive_bytes,
             downloaded_bytes,
             progress_ratio,
-            release_notes,
+            notes_markdown,
             busy_error: dialog.busy_error.clone(),
         }
     }
@@ -106,7 +117,7 @@ pub fn compute_update_progress_ratio(update_state: Option<&UpdateStateDto>) -> O
 }
 
 /// Renders the `384px` Software Update confirm / download-cancel / restart-handoff modal (`r: 8px` `K3x72`):
-/// - `Phase::Available` (`Pvhss` -> `kOm7J`): `16px` `$accent-ink` upgrade icon, target version, monospace archive MB, plain `releaseNotes`, `"稍后"` + `"更新并重启"`
+/// - `Phase::Available` (`Pvhss` -> `kOm7J`): `16px` `$accent-ink` upgrade icon, target version, monospace archive MB, Markdown `releaseNotes`, `"稍后"` + `"更新并重启"`
 /// - `Phase::Preparing` (`IHkDa` -> `TqiZo`): `6px` `$bg-surface` progress track, downloaded MB, `"稍后"` (background) + neutral outline `"取消"` (`s2CZVU`)
 /// - `Phase::Ready` / `handoff_locked`: `"立即重启更新"`, `409 session_busy_for_update` warning, or `"正在重启完成更新…"` lock screen.
 #[allow(clippy::too_many_arguments)]
@@ -114,6 +125,7 @@ pub fn render_update_dialog(
     scrim_progress: f32,
     dialog: &UpdateDialogState,
     update_state: Option<&UpdateStateDto>,
+    notes_markdown: &Entity<TextViewState>,
     _mono_family: SharedString,
     palette: &DesktopPalette,
     transparency_enabled: bool,
@@ -137,10 +149,6 @@ pub fn render_update_dialog(
         .unwrap_or("新版本");
     let archive_bytes = update_state.and_then(|u| u.status.archive_bytes);
     let downloaded_bytes = update_state.and_then(|u| u.status.downloaded_bytes);
-    let notes = update_state
-        .and_then(|u| u.status.release_notes.as_deref())
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("包含稳定性改进与诊断能力更新。");
 
     if dialog.handoff_locked
         || dialog.launch_pending
@@ -349,14 +357,21 @@ pub fn render_update_dialog(
                 ),
         );
     } else {
+        let notes_style = build_compact_markdown_style(palette);
         card = card.child(
-            apply_scale(div(), scale::UI)
+            div()
                 .id("update-dialog-notes-scroll")
+                .test_support()
                 .relative()
-                .max_h(px(160.0))
+                .w_full()
+                .min_w_0()
+                .max_h(px(240.0))
                 .overflow_y_scroll()
-                .text_color(palette.text_secondary)
-                .child(SharedString::from(notes.to_owned())),
+                .child(render_compact_markdown(
+                    notes_markdown,
+                    palette,
+                    notes_style,
+                )),
         );
     }
 
@@ -845,13 +860,19 @@ pub fn render_update_dialog_inert(
                 ),
         );
     } else {
+        let notes_style = build_compact_markdown_style_inert(palette);
         card = card.child(
-            apply_scale(div(), scale::UI)
+            div()
                 .relative()
-                .max_h(px(160.0))
+                .w_full()
+                .min_w_0()
+                .max_h(px(240.0))
                 .overflow_hidden()
-                .text_color(palette.text_secondary)
-                .child(SharedString::from(snapshot.release_notes.clone())),
+                .child(render_compact_markdown_inert(
+                    &snapshot.notes_markdown,
+                    palette,
+                    notes_style,
+                )),
         );
     }
 
@@ -933,4 +954,174 @@ pub fn render_update_dialog_inert(
         Vec::new(),
     ))
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cst_client::{UpdateChannelDto, UpdateStatusDto};
+    use gpui_kit::test::TestWindowExt;
+
+    use crate::workbench::markdown_view::MarkdownStreamStore;
+
+    struct UpdateDialogFixture {
+        inert: bool,
+        dialog: UpdateDialogState,
+        update_state: UpdateStateDto,
+        notes_markdown: Entity<TextViewState>,
+        trap_focus: FocusHandle,
+        dismiss_focus: FocusHandle,
+    }
+
+    impl gpui::Render for UpdateDialogFixture {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let palette = DesktopPalette::light();
+            if self.inert {
+                let snapshot = UpdateDialogInertSnapshot::capture(
+                    &self.dialog,
+                    Some(&self.update_state),
+                    self.notes_markdown.clone(),
+                );
+                return div().size_full().child(render_update_dialog_inert(
+                    &snapshot, 1.0, &palette, false, 1.0,
+                ));
+            }
+            let nav = crate::theme::kbd_focus::use_dialog_action_nav(
+                "update-dialog-test",
+                true,
+                0,
+                window,
+                cx,
+            );
+            div().size_full().child(render_update_dialog(
+                1.0,
+                &self.dialog,
+                Some(&self.update_state),
+                &self.notes_markdown,
+                SharedString::from("Consolas"),
+                &palette,
+                false,
+                1.0,
+                KeyboardFocusStyleDto::Brackets,
+                nav,
+                &self.trap_focus,
+                &self.dismiss_focus,
+                |_, _| {},
+                |_, _| {},
+                |_, _| {},
+                |_, _| {},
+                window,
+                cx,
+            ))
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn update_dialog_renders_release_notes_with_desktop_markdown_pipeline(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui::AppContext as _;
+        cx.update(gpui_kit::init);
+
+        let markdown_notes = concat!(
+            "# CST-Pilot v0.7.0\n\n",
+            "- **相比 `v0.7.0-beta.2` 补充改进**：支持运行期切换通道。\n\n",
+            "```powershell\n",
+            "Get-Date\n",
+            "```\n",
+        );
+        let update_state = UpdateStateDto {
+            current_version: "v0.7.0-beta.2".into(),
+            status: UpdateStatusDto {
+                phase: UpdatePhaseDto::Ready,
+                channel: UpdateChannelDto::Stable,
+                version: Some("v0.7.0".into()),
+                archive_bytes: Some(50_096_669),
+                downloaded_bytes: Some(50_096_669),
+                release_notes: Some(markdown_notes.into()),
+                operation_id: None,
+                message: String::new(),
+                error_kind: None,
+                launch: None,
+            },
+            last_report: None,
+        };
+
+        let mut store = MarkdownStreamStore::default();
+        let notes_state = cx.update(|cx| {
+            store.sync_entry(
+                "update-dialog-notes",
+                effective_release_notes(Some(&update_state)),
+                cx,
+            )
+        });
+        let code_block_start = markdown_notes.find("```powershell").unwrap();
+        let expected_code_block_id =
+            SharedString::from(format!("md-code-block-{code_block_start}"));
+        let expected_code_copy_id = SharedString::from(format!("md-code-copy-{code_block_start}"));
+
+        let dialog_state = UpdateDialogState {
+            open: true,
+            ..Default::default()
+        };
+        let state_for_live = notes_state.clone();
+        let update_for_live = update_state.clone();
+        let dialog_for_live = dialog_state.clone();
+        let live_window = cx
+            .add_window(move |_, cx| UpdateDialogFixture {
+                inert: false,
+                dialog: dialog_for_live,
+                update_state: update_for_live,
+                notes_markdown: state_for_live,
+                trap_focus: cx.focus_handle(),
+                dismiss_focus: cx.focus_handle(),
+            })
+            .into();
+        cx.update_window(live_window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+
+        cx.update_window(live_window, |_, window, cx| {
+            assert!(window.try_find("update-dialog-notes-scroll").is_some());
+            assert!(
+                window.try_find(expected_code_block_id.clone()).is_some(),
+                "expected desktop Markdown code block `{expected_code_block_id}` in update dialog"
+            );
+            assert!(window.try_find(expected_code_copy_id.clone()).is_some());
+
+            let rendered = notes_state.read(cx).rendered_text();
+            assert!(
+                rendered.as_str().contains("相比 v0.7.0-beta.2 补充改进"),
+                "expected Markdown bold and inline code to render cleanly: {}",
+                rendered.as_str()
+            );
+            assert!(
+                !rendered.as_str().contains("**相比"),
+                "raw Markdown delimiters should not leak into rendered text: {}",
+                rendered.as_str()
+            );
+        })
+        .unwrap();
+
+        let state_for_inert = notes_state.clone();
+        let inert_window = cx
+            .add_window(move |_, cx| UpdateDialogFixture {
+                inert: true,
+                dialog: dialog_state,
+                update_state,
+                notes_markdown: state_for_inert,
+                trap_focus: cx.focus_handle(),
+                dismiss_focus: cx.focus_handle(),
+            })
+            .into();
+        cx.update_window(inert_window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.update_window(inert_window, |_, window, _| {
+            assert!(window.try_find(expected_code_copy_id.clone()).is_none());
+        })
+        .unwrap();
+    }
 }

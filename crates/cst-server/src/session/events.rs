@@ -280,6 +280,8 @@ type MultiplexForwarder = Arc<dyn Fn(&SessionEvents, u64, &'static str, &str) + 
 
 struct SessionEventsInner {
     sequence: u64,
+    streaming_assistant: Option<Value>,
+    active_tools: BTreeMap<String, Value>,
     history: VecDeque<HistoryRecord>,
     subscribers: HashMap<u64, Arc<SseSubscriber>>,
     multiplex_forwarders: HashMap<u64, MultiplexForwarder>,
@@ -315,6 +317,8 @@ impl SessionEvents {
             heartbeat_interval,
             inner: Arc::new(Mutex::new(SessionEventsInner {
                 sequence: 0,
+                streaming_assistant: None,
+                active_tools: BTreeMap::new(),
                 history: VecDeque::with_capacity(RING_BUFFER_CAPACITY),
                 subscribers: HashMap::new(),
                 multiplex_forwarders: HashMap::new(),
@@ -329,6 +333,16 @@ impl SessionEvents {
 
     pub fn current_sequence(&self) -> u64 {
         self.inner.lock().expect("events lock").sequence
+    }
+
+    // The cursor and in-progress projections must include exactly the same SSE frames.
+    pub(super) fn live_snapshot(&self) -> (u64, Option<Value>, BTreeMap<String, Value>) {
+        let guard = self.inner.lock().expect("events lock");
+        (
+            guard.sequence,
+            guard.streaming_assistant.clone(),
+            guard.active_tools.clone(),
+        )
     }
 
     /// Total active subscribers (single-stream SSE connections + multiplex slot references).
@@ -368,9 +382,37 @@ impl SessionEvents {
     /// Publishes an event (`"state"`, `"session"`, or `"queue"`), sanitizing its JSON payload once
     /// and storing the immutable `Bytes` frame in the 256-entry ring buffer.
     pub fn publish(&self, event_name: &'static str, value: &Value) -> u64 {
-        let data_json: Arc<str> = browser_json_string(value).into();
+        let mut projected = browser_json_value(value);
+        let data_json: Arc<str> = serde_json::to_string(&projected)
+            .unwrap_or_else(|_| "{}".to_owned())
+            .into();
         let (seq, subs, forwarders) = {
             let mut guard = self.inner.lock().expect("events lock");
+            if event_name == "session" {
+                match projected.get("type").and_then(Value::as_str) {
+                    Some("message_start" | "message_update" | "message_end")
+                        if projected["message"]["role"] == "assistant" =>
+                    {
+                        guard.streaming_assistant = (projected["type"] != "message_end")
+                            .then(|| projected["message"].take());
+                    }
+                    Some("tool_execution_start" | "tool_execution_update") => {
+                        if let Some(id) = projected["toolCallId"].as_str() {
+                            guard.active_tools.insert(id.to_owned(), projected);
+                        }
+                    }
+                    Some("tool_execution_end") => {
+                        if let Some(id) = projected["toolCallId"].as_str() {
+                            guard.active_tools.remove(id);
+                        }
+                    }
+                    Some("agent_end" | "agent_settled") => {
+                        guard.streaming_assistant = None;
+                        guard.active_tools.clear();
+                    }
+                    _ => {}
+                }
+            }
             guard.sequence += 1;
             let seq = guard.sequence;
             let single_frame = Bytes::from(format!(
