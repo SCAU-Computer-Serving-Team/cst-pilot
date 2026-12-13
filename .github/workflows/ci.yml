@@ -189,7 +189,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p cst-kit --locked --test diagnostics storage_scan::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p cst-kit --locked --lib pwsh::
+          cargo test -p cst-kit --locked --lib pwsh:: -- --test-threads=2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p cst-updater --locked --test update_applier
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
