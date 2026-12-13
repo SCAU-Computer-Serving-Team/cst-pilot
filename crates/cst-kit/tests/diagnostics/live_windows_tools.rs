@@ -1294,7 +1294,7 @@ async fn live_runbook_bitlocker_status_and_web_contract() {
             .unwrap()
             .contains("evil")
     );
-    assert_eq!(OPEN_TOOL_NAMES.len(), 15);
+    assert_eq!(OPEN_TOOL_NAMES.len(), 16);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

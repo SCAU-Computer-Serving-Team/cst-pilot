@@ -92,8 +92,9 @@ fn allowlist_has_exactly_the_product_tools_without_execution_or_writes() {
         "web_fetch",
         "get_search_content",
         "codemode",
+        "pwsh",
     ];
-    assert_eq!(OPEN_TOOL_NAMES.len(), 15);
+    assert_eq!(OPEN_TOOL_NAMES.len(), 16);
     assert_eq!(
         OPEN_TOOL_NAMES.iter().copied().collect::<BTreeSet<_>>(),
         expected.into_iter().collect()

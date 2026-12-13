@@ -137,12 +137,17 @@ fn markdown_cjk_wrapping_and_tables_never_overflow_viewport_width() {
 fn slash_command_catalog_and_parser_cover_all_commands_skills_and_7_thinking_levels() {
     assert_eq!(ALL_THINKING_LEVELS.len(), 7);
     assert!(ALL_THINKING_LEVELS.contains(&"xhigh"));
-    // 18 commands + 11 skills = 29 total entries
-    assert_eq!(TUI_SLASH_CATALOG.len(), 29);
+    // 18 commands + 12 skills = 30 total entries
+    assert_eq!(TUI_SLASH_CATALOG.len(), 30);
     assert!(
         filter_slash_commands("/skill:codemode")
             .iter()
             .any(|s| s.command == "/skill:codemode")
+    );
+    assert!(
+        filter_slash_commands("/skill:pwsh")
+            .iter()
+            .any(|s| s.command == "/skill:pwsh")
     );
     assert!(
         filter_slash_commands("/skill:files")

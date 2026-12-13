@@ -52,6 +52,7 @@ pub const ALLOWED_NESTED_TOOLS: &[&str] = &[
     "startup",
     "eventlog",
     "driver",
+    "pwsh",
     "web_search",
     "web_fetch",
     "get_search_content",

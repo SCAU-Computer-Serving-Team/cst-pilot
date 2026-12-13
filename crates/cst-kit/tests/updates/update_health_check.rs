@@ -203,6 +203,10 @@ fn files() -> BTreeMap<String, Vec<u8>> {
             b"synthetic prompt".to_vec(),
         ),
         (
+            "app/tools/pwsh-bootstrap.ps1".into(),
+            b"# synthetic pwsh bootstrap".to_vec(),
+        ),
+        (
             "app/telemetry/timserver_1.crt".into(),
             b"synthetic public cert".to_vec(),
         ),

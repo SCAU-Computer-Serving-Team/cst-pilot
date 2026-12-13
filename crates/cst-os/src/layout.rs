@@ -13,6 +13,7 @@ pub const REQUIRED_SKILL_NAMES: &[&str] = &[
     "bitlocker",
     "web-search",
     "codemode",
+    "pwsh",
 ];
 
 /// Canonical four-zone path layout of a portable CST Pilot kit directory:

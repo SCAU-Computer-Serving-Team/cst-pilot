@@ -372,3 +372,156 @@ async fn real_read_only_tools_render_a_collapsed_group_and_structured_cards(
     })
     .await;
 }
+
+#[gpui_kit::test]
+#[cfg(windows)]
+async fn pwsh_real_execution_truncation_and_block_render_across_gui_and_tui(
+    cx: &mut TestAppContext,
+) {
+    if cst_kit::ps_common::resolve_powershell_51().is_none() {
+        return;
+    }
+    let mut app = DesktopHarness::launch(cx, "desktop_pwsh_e2e").unwrap();
+    app.run(cx, async |app, cx| {
+        app.wait_connected(cx, UI).await;
+        let auth_path = app.backend.fixture.config_dir().join("auth.json");
+        let auth_escaped = auth_path.to_string_lossy().replace('\'', "''");
+        app.enqueue_llm_turn(MockTurn::tool_calls(
+            None,
+            vec![
+                MockToolCall::new(
+                    "pwsh-net",
+                    "pwsh",
+                    json!({
+                        "code": "@(Get-NetIPAddress | Select-Object -First 2 IPAddress) | ConvertTo-Json -Compress"
+                    }),
+                ),
+                MockToolCall::new(
+                    "pwsh-trunc",
+                    "pwsh",
+                    json!({
+                        "code": "1..1200 | ForEach-Object { Write-Output ('ROW-' + $_ + '-' + ('Z' * 45)) }"
+                    }),
+                ),
+                MockToolCall::new(
+                    "pwsh-blocked",
+                    "pwsh",
+                    json!({
+                        "code": format!("Get-Content '{auth_escaped}'")
+                    }),
+                ),
+            ],
+        ));
+        app.enqueue_llm_turn(MockTurn::text("PowerShell 诊断已完成"));
+        app.send_prompt(cx, "用 pwsh 排查网卡与截断，并测试只读守卫").await;
+        let exec_timeout = std::time::Duration::from_secs(45);
+        let id = app
+            .wait_for_assistant_text(cx, "PowerShell 诊断已完成", exec_timeout)
+            .await;
+
+        let snap = app.client.snapshot();
+        let messages = &snap.loaded_sessions[&id].messages;
+        let find_result = |call_id: &str| {
+            messages
+                .iter()
+                .find(|msg| msg["toolCallId"] == call_id)
+                .unwrap_or_else(|| panic!("missing tool result for {call_id}"))
+        };
+        let r_net = find_result("pwsh-net");
+        assert_eq!(r_net["isError"], false, "pwsh-net: {r_net}");
+        assert!(r_net["details"]["data"].is_array() || r_net["details"]["data"].is_object());
+        assert!(
+            r_net["details"]["loadedModules"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|v| v == "NetTCPIP")),
+            "expected NetTCPIP in loadedModules: {r_net}"
+        );
+        let r_trunc = find_result("pwsh-trunc");
+        assert_eq!(r_trunc["isError"], false, "pwsh-trunc: {r_trunc}");
+        assert_eq!(r_trunc["details"]["outputTruncated"], true);
+
+        let r_blocked = find_result("pwsh-blocked");
+        assert_eq!(r_blocked["isError"], true, "pwsh-blocked: {r_blocked}");
+        assert_eq!(r_blocked["details"]["errorKind"], "blocked");
+        assert!(
+            !r_blocked.to_string().contains(cst_e2e::fixture::DEFAULT_MOCK_API_KEY),
+            "blocked pwsh result must never leak auth.json secret"
+        );
+
+        // Expand collapsed process group -> tool group -> inspect rendered normal cards
+        app.frame(cx, |win, cx| {
+            let ids = snapshots(win);
+            if !ids
+                .iter()
+                .any(|node| format!("{:?}", node.path()).contains("tool-group-hdr-pwsh-net"))
+                && let Some(node) = ids.iter().find(|node| {
+                    node.visible() && format!("{:?}", node.path()).contains("process-hdr-")
+                })
+            {
+                win.click(node.path().last().unwrap().clone(), cx);
+            }
+        });
+        app.wait_for_element(cx, "tool-group-hdr-pwsh-net", UI)
+            .await;
+        app.click(cx, "tool-group-hdr-pwsh-net");
+        app.wait_for_element(cx, "normal-tool-hdr-pwsh-net", UI)
+            .await;
+        app.wait_for_element(cx, "normal-tool-hdr-pwsh-trunc", UI)
+            .await;
+        app.wait_for_element(cx, "normal-tool-hdr-pwsh-blocked", UI)
+            .await;
+
+        // Open pwsh-net card to verify call capsule, single text copy button, and raw toggle
+        app.click(cx, "normal-tool-hdr-pwsh-net");
+        app.wait_for_element(cx, "norm-text-copy-pwsh-net-1", UI)
+            .await;
+        app.wait_for_element(cx, "normal-tool-raw-toggle-pwsh-net", UI)
+            .await;
+        app.frame(cx, |win, _| {
+            assert!(
+                win.try_find("norm-text-copy-pwsh-net-2").is_none(),
+                "pwsh card must render output text block once, not duplicated"
+            );
+        });
+
+        // Collapse pwsh-net and open pwsh-blocked card to verify error card renders cleanly
+        app.click(cx, "normal-tool-hdr-pwsh-net");
+        app.click(cx, "normal-tool-hdr-pwsh-blocked");
+        app.wait_for_element(cx, "normal-tool-raw-toggle-pwsh-blocked", UI)
+            .await;
+
+        // Switch to embedded TUI and confirm transcript renders cleanly without secret leakage
+        app.click(cx, "topbar-view-tui-btn");
+        app.wait_for_element(cx, "tui-editor-region", UI).await;
+        app.wait_for(cx, UI, |_, cx| {
+            let lines = app
+                .shell
+                .read(cx)
+                .tui_view()
+                .read(cx)
+                .rendered_plain_lines();
+            lines.iter().any(|l| l.contains("PowerShell 诊断已完成"))
+                && lines
+                    .iter()
+                    .all(|l| !l.contains(cst_e2e::fixture::DEFAULT_MOCK_API_KEY))
+        })
+        .await;
+        app.click(cx, "topbar-view-gui-btn");
+        app.wait_for_element(cx, "workspace-session-view", UI).await;
+
+        // Verify persisted session files contain tool results and zero secret leakage
+        let persisted_all: String = app
+            .backend
+            .fixture
+            .session_jsonl_files()
+            .into_iter()
+            .filter_map(|p| std::fs::read_to_string(p).ok())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(persisted_all.contains("pwsh-net"));
+        assert!(persisted_all.contains("pwsh-trunc"));
+        assert!(persisted_all.contains("pwsh-blocked"));
+        assert!(!persisted_all.contains(cst_e2e::fixture::DEFAULT_MOCK_API_KEY));
+    })
+    .await;
+}

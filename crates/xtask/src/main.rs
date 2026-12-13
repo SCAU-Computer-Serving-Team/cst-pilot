@@ -10,8 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{SecondsFormat, Utc};
 use cst_updater::layout::{
-    BUILD_INFO_PATH, DEFAULT_CONFIG_FILES, REQUIRED_FONT_FILES, REQUIRED_SKILL_NAMES,
-    SERVER_EXE_PATH, SHA256SUMS_PATH, UPDATER_EXE_PATH,
+    BUILD_INFO_PATH, DEFAULT_CONFIG_FILES, PWSH_BOOTSTRAP_PATH, REQUIRED_FONT_FILES,
+    REQUIRED_SKILL_NAMES, SERVER_EXE_PATH, SHA256SUMS_PATH, UPDATER_EXE_PATH,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -562,6 +562,10 @@ fn run_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
     copy_required_file(
         &root.join("app/prompts/APPEND_SYSTEM.md"),
         &kit_dir.join("app/prompts/APPEND_SYSTEM.md"),
+    )?;
+    copy_required_file(
+        &root.join(PWSH_BOOTSTRAP_PATH),
+        &kit_dir.join(PWSH_BOOTSTRAP_PATH),
     )?;
     for skill in REQUIRED_SKILL_NAMES {
         copy_required_file(

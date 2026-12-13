@@ -201,3 +201,33 @@ test("ffgrep maps skippedLargeFiles, skipped, match rows, and empty matches to C
 	assert.doesNotMatch(emptySerialized, /truncatedReason/);
 	assert.doesNotMatch(emptySerialized, /network_drive_skipped/);
 });
+
+test("pwsh renders output once as text, joins loadedModules, hides data/output fields, and shows truncation notice", () => {
+	const payload = mapTool(call("pwsh"), result({ data: { error: "diagnostic field" } }, ""));
+	assert.equal(payload.status, "success");
+	const view = mapTool(
+		{ ...call("pwsh"), arguments: { code: "Get-NetIPAddress | ConvertTo-Json -Compress" } },
+		result(
+			{
+				output: '{"ip":"192.168.1.10"}',
+				data: { ip: "192.168.1.10" },
+				outputTruncated: true,
+				truncatedBytes: 512,
+				loadedModules: ["NetTCPIP", "DnsClient"],
+				elapsedMs: 65,
+			},
+			'{"output":"{\\"ip\\":\\"192.168.1.10\\"}","outputTruncated":true}',
+		),
+	);
+	assert.equal(view.status, "success");
+	const textBlocks = view.blocks.filter((b) => b.kind === "text");
+	assert.equal(textBlocks.length, 1);
+	assert.equal(textBlocks[0].text, '{"ip":"192.168.1.10"}');
+	const serialized = JSON.stringify(view.blocks);
+	assert.match(serialized, /加载模块/);
+	assert.match(serialized, /NetTCPIP、DnsClient/);
+	assert.match(serialized, /省略字节/);
+	assert.match(serialized, /结果已截断/);
+	assert.doesNotMatch(serialized, /"label":"data"/);
+	assert.doesNotMatch(serialized, /"label":"output"/);
+});
