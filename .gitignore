@@ -9,7 +9,8 @@ src/web/frontend/.dev-server.log
 assets/fonts/
 design/fonts/
 app/fonts/
-app/tools/
+app/tools/*
+!app/tools/pwsh-bootstrap.ps1
 
 # ---- Rust 构建产物与四区隔离运行区 ----
 /target/
@@ -18,7 +19,7 @@ artifacts/
 .state/
 
 # ---- 可选随包运行时与本机杂项 ----
-pwsh/
+/pwsh/
 outbox/
 .audit/
 Thumbs.db

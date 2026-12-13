@@ -225,5 +225,12 @@ export const titles: Record<string, string> = {
 	truncatedBy: "截断方式",
 	totalLines: "总行数",
 	outputLines: "输出行数",
+	code: "脚本",
+	timeoutSec: "超时",
+	loadedModules: "加载模块",
+	truncatedBytes: "省略字节",
+	truncatedLines: "省略行数",
+	errorKind: "错误类型",
+	rule: "拦截规则",
 	error: "错误",
 };

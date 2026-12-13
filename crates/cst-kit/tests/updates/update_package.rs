@@ -125,6 +125,10 @@ fn defaults() -> BTreeMap<String, Vec<u8>> {
         "app/telemetry/timserver_1.crt".into(),
         b"mock public certificate".to_vec(),
     );
+    files.insert(
+        "app/tools/pwsh-bootstrap.ps1".into(),
+        b"# mock pwsh bootstrap".to_vec(),
+    );
     files
 }
 fn bundle(

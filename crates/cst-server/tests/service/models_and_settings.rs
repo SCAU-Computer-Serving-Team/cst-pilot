@@ -993,6 +993,10 @@ async fn app_update_routes_check_prepare_cancel_and_launch_guards() {
             b"CST Pilot Rules".to_vec(),
         ),
         (
+            "app/tools/pwsh-bootstrap.ps1".into(),
+            b"# synthetic pwsh bootstrap".to_vec(),
+        ),
+        (
             "app/telemetry/timserver_1.crt".into(),
             b"synthetic public certificate".to_vec(),
         ),

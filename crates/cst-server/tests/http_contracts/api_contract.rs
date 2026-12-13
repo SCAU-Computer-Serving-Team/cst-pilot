@@ -2133,6 +2133,7 @@ async fn create_session_distinguishes_omitted_fields_from_explicit_null_and_stat
             "/skill:eventlog",
             "/skill:files",
             "/skill:ls",
+            "/skill:pwsh",
             "/skill:runbook",
             "/skill:startup",
             "/skill:sys",

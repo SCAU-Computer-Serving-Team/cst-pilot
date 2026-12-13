@@ -19,7 +19,7 @@ description: codemode 只读 QuickJS 沙箱。Use when 并发调用 2+ 只读或
 
 | 项目 | 说明 |
 |---|---|
-| 可用子工具 | `read`（文本上限放宽至 `2 MiB / 20,000 行`）、`ls`、`fffind`、`ffgrep`、`disk`、`sys`、`startup`、`eventlog`、`driver`、`web_search`、`web_fetch`、`get_search_content`；禁止 `runbook`、`bitlocker`、`codemode` |
+| 可用子工具 | `read`（文本上限放宽至 `2 MiB / 20,000 行`）、`ls`、`fffind`、`ffgrep`、`disk`、`sys`、`startup`、`eventlog`、`driver`、`pwsh`、`web_search`、`web_fetch`、`get_search_content`；禁止 `runbook`、`bitlocker`、`codemode` |
 | 字段解包 | `await tools.<name>(args)` 自动解包 JSON。`eventlog`、`sys`、`driver`、`startup` 数据包在 `<scope>` 键下（如 `ev.recent.events`、`pr.proc.byMem`）；字段缺失先看 `await describeTool(name)` 或打印 `Object.keys(r)`，不直接断定工具返回空壳 |
 | 禁用能力 | 无 `import`/`export`、`setTimeout`、`fetch`、`fs`、`Buffer`、`process`；禁止写死循环或借子工具延时 |
 | 图片与状态 | `image(img)` 接受 `tools.read` 图片对象或 Base64 Data URI（不支持 HTTP 链接）。`store`/`load` 按分支隔离并在成功退出时落盘，异常或超时不保存 |

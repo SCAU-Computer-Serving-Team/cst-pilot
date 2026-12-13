@@ -165,6 +165,13 @@ pub const SLASH_CATALOG: &[SlashEntrySpec] = &[
         nav_target: None,
     },
     SlashEntrySpec {
+        command: "/skill:pwsh",
+        short_label: "pwsh",
+        description: "只读 Windows PowerShell 5.1 诊断与网络排障",
+        is_skill_or_token: true,
+        nav_target: None,
+    },
+    SlashEntrySpec {
         command: "/compact",
         short_label: "compact",
         description: "压缩当前会话上下文历史",
@@ -209,6 +216,7 @@ fn icon_for_token_key(key: &str) -> IconName {
         "startup" => IconName::Play,
         "eventlog" => IconName::FileText,
         "driver" => IconName::Settings2,
+        "pwsh" => IconName::FileTerminal,
         "runbook" => IconName::FileTerminal,
         "bitlocker" => IconName::LockKeyhole,
         "tree" => IconName::GitBranch,

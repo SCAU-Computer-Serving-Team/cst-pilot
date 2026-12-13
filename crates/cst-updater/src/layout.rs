@@ -10,6 +10,7 @@ pub const SHA256SUMS_PATH: &str = "app/SHA256SUMS";
 pub const BUILD_INFO_PATH: &str = "app/BUILD-INFO.json";
 pub const SERVER_EXE_PATH: &str = "app/cst-server.exe";
 pub const UPDATER_EXE_PATH: &str = "app/cst-updater.exe";
+pub const PWSH_BOOTSTRAP_PATH: &str = "app/tools/pwsh-bootstrap.ps1";
 pub const DOCS_DIR: &str = "docs";
 pub const LICENSE_PATH: &str = "docs/LICENSE";
 pub const THIRD_PARTY_NOTICES_PATH: &str = "docs/THIRD-PARTY-NOTICES.md";
@@ -410,6 +411,7 @@ pub fn validate_metadata(
         LICENSE_PATH,
         THIRD_PARTY_NOTICES_PATH,
         "app/prompts/APPEND_SYSTEM.md",
+        PWSH_BOOTSTRAP_PATH,
         "app/telemetry/timserver_1.crt",
         "app/telemetry/currency.json",
     ] {
@@ -463,6 +465,13 @@ pub fn validate_metadata(
         if lic_bytes.is_empty() {
             return Err("升级包第三方许可文件不能为空。".into());
         }
+    }
+    let _tools_pin = storage.pin_directory(Path::new("app/tools"), false)?;
+    let pwsh_bytes = storage
+        .read_limited(&root.join(PWSH_BOOTSTRAP_PATH), 512 * 1024)?
+        .ok_or("升级包缺少只读 PowerShell 引导脚本。")?;
+    if pwsh_bytes.is_empty() {
+        return Err("升级包只读 PowerShell 引导脚本不能为空。".into());
     }
     let _defaults_pin = storage.pin_directory(Path::new("app/defaults"), false)?;
     for default_cfg in DEFAULT_CONFIG_FILES {

@@ -91,6 +91,10 @@ fn load_shared_text_assets() -> Result<Vec<CachedFile>, String> {
         &repo.join("app/prompts/APPEND_SYSTEM.md"),
         "app/prompts/APPEND_SYSTEM.md",
     )?);
+    files.push(read_asset(
+        &repo.join("app/tools/pwsh-bootstrap.ps1"),
+        "app/tools/pwsh-bootstrap.ps1",
+    )?);
 
     for skill in cst_os::REQUIRED_SKILL_NAMES {
         let rel = format!("app/skills/{skill}/SKILL.md");
