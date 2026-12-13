@@ -1490,7 +1490,7 @@ pub fn map_tool(call: &ToolCallInput, result: &ToolResultInput) -> ToolCardView 
     if blocks.is_empty() {
         blocks.push(ToolBlock::Text {
             id: "fallback".into(),
-            text: if raw.is_empty() {
+            text: if raw.is_empty() || call.name == "pwsh" {
                 "结果为空".into()
             } else {
                 raw.clone()
@@ -3483,6 +3483,22 @@ mod tests {
             },
         );
         assert_eq!(payload.status, CardStatus::Success);
+        let empty = map_tool(
+            &call,
+            &ToolResultInput {
+                raw_text: r#"{"output":"","outputTruncated":false,"elapsedMs":18}"#.into(),
+                details: Some(json!({"output": "", "outputTruncated": false, "elapsedMs": 18})),
+                ..Default::default()
+            },
+        );
+        assert_eq!(empty.status, CardStatus::Success);
+        assert_eq!(
+            empty.blocks,
+            vec![ToolBlock::Text {
+                id: "fallback".into(),
+                text: "结果为空".into(),
+            }]
+        );
         let view = map_tool(
             &call,
             &ToolResultInput {

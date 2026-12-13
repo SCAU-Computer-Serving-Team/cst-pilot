@@ -154,6 +154,15 @@ try {
     foreach ($w in $script:DeniedWmiFileClassesList) { [void]$script:DeniedWmiFileClasses.Add($w) }
     $script:DeniedWmiClassRegex = '(?i)\b(' + (($script:DeniedWmiFileClassesList | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\b'
 
+    $script:DeniedWmiFileAssociations = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($a in @('Win32_LogicalDiskRootDirectory', 'CIM_DirectoryContainsFile', 'Win32_SubDirectory')) {
+        [void]$script:DeniedWmiFileAssociations.Add($a)
+    }
+    $script:DeniedWmiGenericBaseClasses = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($b in @('CIM_ManagedElement', 'CIM_ManagedSystemElement', 'CIM_LogicalElement')) {
+        [void]$script:DeniedWmiGenericBaseClasses.Add($b)
+    }
+
     $script:DynamicOrExternalDeny = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($x in @(
         'Invoke-Expression', 'iex',
@@ -756,7 +765,7 @@ try {
                     if ($lhs -isnot [System.Management.Automation.Language.IndexExpressionAst] -or
                         $lhs.Index -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
                         $lhs.Index.Value -notmatch '^[^:]+:[a-zA-Z]+$' -or
-                        $lhs.Index.Value -match ':(ComputerName|CimSession|PSSession|ClassName|ResultClassName|Query|Count|AsJob|Source|Credential|Name|Server)$') {
+                        $lhs.Index.Value -match ':(ComputerName|CimSession|PSSession|ClassName|ResultClassName|Association|Query|Count|AsJob|Source|Credential|Name|Server)$') {
                         return @{ ok = $false; rule = 'A4'; reason = '受检参数须在命令中显式指定。' }
                     }
                 }
@@ -896,15 +905,18 @@ try {
                 $namedParams += @{ name = $pName; arg = $pArg }
             }
 
-            # A5: Static ClassName/Query and WMI file-class block for Get-CimInstance / Get-CimAssociatedInstance
+            # A5: Static ClassName/ResultClassName/Association/Query and WMI file-class block for Get-CimInstance / Get-CimAssociatedInstance
             if ($isCimCmd) {
                 $hasClassName = $false
+                $hasResultClassName = $false
+                $hasAssociation = $false
                 $hasQuery = $false
                 $hasInputObject = $false
                 foreach ($np in $namedParams) {
                     $resolved = $np.name
                     if ($resolved -eq 'ClassName' -or $resolved -eq 'ResultClassName') {
                         $hasClassName = $true
+                        if ($resolved -eq 'ResultClassName') { $hasResultClassName = $true }
                         if ($null -eq $np.arg -or $np.arg -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) {
                             return @{
                                 ok     = $false
@@ -918,6 +930,30 @@ try {
                                 ok     = $false
                                 rule   = 'A5'
                                 reason = "禁止经 WMI 文件类（$clsVal）遍历本地文件，查本地文件请改用 read、ls、fffind、ffgrep。"
+                            }
+                        }
+                        if ($resolved -eq 'ResultClassName' -and $script:DeniedWmiGenericBaseClasses.Contains($clsVal)) {
+                            return @{
+                                ok     = $false
+                                rule   = 'A5'
+                                reason = "Get-CimAssociatedInstance -ResultClassName 禁止使用泛化根基类（$clsVal），请指定具体目标类。"
+                            }
+                        }
+                    } elseif ($resolved -eq 'Association') {
+                        $hasAssociation = $true
+                        if ($null -eq $np.arg -or $np.arg -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                            return @{
+                                ok     = $false
+                                rule   = 'A5'
+                                reason = "$normName -Association 必须使用静态字面量关联类名，禁止动态拼接或变量传参。"
+                            }
+                        }
+                        $assocVal = ([string]$np.arg.Value).Trim()
+                        if ($script:DeniedWmiFileAssociations.Contains($assocVal) -or $script:DeniedWmiFileClasses.Contains($assocVal)) {
+                            return @{
+                                ok     = $false
+                                rule   = 'A5'
+                                reason = "禁止经 WMI 文件关联类（$assocVal）遍历本地文件，查本地文件请改用 read、ls、fffind、ffgrep。"
                             }
                         }
                     } elseif ($resolved -eq 'Query') {
@@ -939,6 +975,34 @@ try {
                         }
                     } elseif ($resolved -eq 'InputObject') {
                         $hasInputObject = $true
+                    }
+                }
+                # Get-CimAssociatedInstance must declare explicit static -ResultClassName and cannot pass file associations positionally
+                if ($normName -ieq 'Get-CimAssociatedInstance') {
+                    if (-not $hasResultClassName) {
+                        return @{
+                            ok     = $false
+                            rule   = 'A5'
+                            reason = 'Get-CimAssociatedInstance 必须显式指定静态字面量 -ResultClassName，防止经关联类绕过本地文件类拦截。'
+                        }
+                    }
+                    if (-not $hasAssociation -and $positionals.Count -ge 2) {
+                        $posAssoc = $positionals[1]
+                        if ($posAssoc -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                            return @{
+                                ok     = $false
+                                rule   = 'A5'
+                                reason = 'Get-CimAssociatedInstance 关联类名必须为静态字面量。'
+                            }
+                        }
+                        $assocVal = ([string]$posAssoc.Value).Trim()
+                        if ($script:DeniedWmiFileAssociations.Contains($assocVal) -or $script:DeniedWmiFileClasses.Contains($assocVal)) {
+                            return @{
+                                ok     = $false
+                                rule   = 'A5'
+                                reason = "禁止经 WMI 文件关联类（$assocVal）遍历本地文件，查本地文件请改用 read、ls、fffind、ffgrep。"
+                            }
+                        }
                     }
                 }
                 # Positional argument 0 maps to -ClassName for Get-CimInstance when neither -ClassName/-Query/-InputObject is given

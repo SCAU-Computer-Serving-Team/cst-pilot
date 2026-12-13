@@ -205,6 +205,15 @@ test("ffgrep maps skippedLargeFiles, skipped, match rows, and empty matches to C
 test("pwsh renders output once as text, joins loadedModules, hides data/output fields, and shows truncation notice", () => {
 	const payload = mapTool(call("pwsh"), result({ data: { error: "diagnostic field" } }, ""));
 	assert.equal(payload.status, "success");
+	const empty = mapTool(
+		call("pwsh"),
+		result(
+			{ output: "", outputTruncated: false, elapsedMs: 18 },
+			'{"output":"","outputTruncated":false,"elapsedMs":18}',
+		),
+	);
+	assert.equal(empty.status, "success");
+	assert.deepEqual(empty.blocks, [{ kind: "text", id: "fallback", text: "结果为空" }]);
 	const view = mapTool(
 		{ ...call("pwsh"), arguments: { code: "Get-NetIPAddress | ConvertTo-Json -Compress" } },
 		result(
