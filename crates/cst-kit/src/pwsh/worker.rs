@@ -378,36 +378,46 @@ impl PwshRuntime {
             result = worker.exchange(line) => result,
         };
 
+        let emit_recycled = |kind: PwshErrorKind| {
+            if let Some(hub) = hub {
+                cst_collect::emit_collected!(
+                    hub,
+                    cst_collect::EventDomain::Lifecycle,
+                    cst_collect::SeverityLevel::Warn,
+                    "lifecycle.pwsh_worker_recycled",
+                    format!("只读 PowerShell Worker 已回收（{}）", kind.as_str()) => |d| d
+                        .with_attributes(cst_collect::CollectedPayload::lifecycle(
+                            cst_collect::LifecycleAttributes {
+                                worker_state: Some("recycled".to_owned()),
+                                ..Default::default()
+                            },
+                        ))
+                );
+            }
+        };
+
         let raw_line = match recv_outcome {
             Ok(l) => l,
             Err(err) => {
-                if let Some(hub) = hub {
-                    cst_collect::emit_collected!(
-                        hub,
-                        cst_collect::EventDomain::Lifecycle,
-                        cst_collect::SeverityLevel::Warn,
-                        "lifecycle.pwsh_worker_recycled",
-                        format!("只读 PowerShell Worker 已回收（{}）", err.kind.as_str()) => |d| d
-                            .with_attributes(cst_collect::CollectedPayload::lifecycle(
-                                cst_collect::LifecycleAttributes {
-                                    worker_state: Some("recycled".to_owned()),
-                                    ..Default::default()
-                                },
-                            ))
-                    );
-                }
+                emit_recycled(err.kind);
                 return Err(err);
             }
         };
 
-        let resp: QueryResponseFrame =
-            serde_json::from_str(&raw_line).map_err(|e| PwshExecError {
-                kind: PwshErrorKind::WorkerCrash,
-                rule: None,
-                message: format!("PowerShell 沙箱协议响应解析失败，已回收进程：{e}"),
-            })?;
+        let resp: QueryResponseFrame = match serde_json::from_str(&raw_line) {
+            Ok(frame) => frame,
+            Err(e) => {
+                emit_recycled(PwshErrorKind::WorkerCrash);
+                return Err(PwshExecError {
+                    kind: PwshErrorKind::WorkerCrash,
+                    rule: None,
+                    message: format!("PowerShell 沙箱协议响应解析失败，已回收进程：{e}"),
+                });
+            }
+        };
 
         if resp.id != req_id {
+            emit_recycled(PwshErrorKind::WorkerCrash);
             return Err(PwshExecError {
                 kind: PwshErrorKind::WorkerCrash,
                 rule: None,

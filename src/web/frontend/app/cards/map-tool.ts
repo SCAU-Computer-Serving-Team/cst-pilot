@@ -601,6 +601,6 @@ export function mapTool(call: Call, result: Message): CardView {
 	}));
 	if (call.name === "read") blocks.unshift(...imageBlocks);
 	else blocks.push(...imageBlocks);
-	if (!blocks.length) push({ kind: "text", id: "fallback", text: raw || "结果为空" });
+	if (!blocks.length) push({ kind: "text", id: "fallback", text: call.name === "pwsh" || !raw ? "结果为空" : raw });
 	return { status, blocks, raw };
 }

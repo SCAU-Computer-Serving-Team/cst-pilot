@@ -336,8 +336,8 @@ fn build_success_result(ok: worker::WorkerExecSuccess, elapsed_ms: u64) -> Agent
                 model_payload.output = shrunk.content;
                 model_payload.truncated_bytes =
                     Some(cleaned_out.len().saturating_sub(model_payload.output.len()) as u64);
-                model_payload.truncated_lines =
-                    Some(shrunk.total_lines.saturating_sub(shrunk.output_lines));
+                let omitted_lines = shrunk.total_lines.saturating_sub(shrunk.output_lines);
+                model_payload.truncated_lines = (omitted_lines > 0).then_some(omitted_lines);
                 model_text = serde_json::to_string(&model_payload).unwrap_or_default();
                 if (!model_text.is_empty() && model_text.len() <= MAX_OUTPUT_BYTES) || cap <= 1024 {
                     break;
@@ -1064,6 +1064,32 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
                 .contains("受限语言模式不支持 [pscustomobject]@{}"),
             "expected ConstrainedLanguage hashtable hint, got: {}",
             psc_err.message
+        );
+        // Get-CimAssociatedInstance A5 bypass attempts must be blocked; valid ResultClassName allowed
+        for bad_assoc in [
+            "$d = Get-CimInstance Win32_LogicalDisk | Select-Object -First 1; Get-CimAssociatedInstance -InputObject $d -Association Win32_LogicalDiskRootDirectory",
+            "$d = Get-CimInstance Win32_LogicalDisk | Select-Object -First 1; Get-CimAssociatedInstance -InputObject $d -Association Win32_LogicalDiskRootDirectory -ResultClassName CIM_LogicalElement",
+            "$d = Get-CimInstance Win32_LogicalDisk | Select-Object -First 1; Get-CimAssociatedInstance -InputObject $d -Association CIM_DirectoryContainsFile -ResultClassName Win32_LogicalDisk",
+        ] {
+            let err = run_live(&rt, bad_assoc, true, 10).await.unwrap_err();
+            assert_eq!(
+                err.rule.as_deref(),
+                Some("A5"),
+                "expected A5 block for: {bad_assoc}, got {err:?}"
+            );
+        }
+        let ok_assoc = run_live(
+            &rt,
+            "$d = Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='C:'\"; @(Get-CimAssociatedInstance -InputObject $d -ResultClassName Win32_DiskPartition).Count",
+            true,
+            15,
+        )
+        .await
+        .expect("legitimate Get-CimAssociatedInstance with explicit ResultClassName must succeed");
+        assert!(
+            ok_assoc.stdout.trim().parse::<u64>().is_ok(),
+            "unexpected assoc output: {}",
+            ok_assoc.stdout
         );
         rt.shutdown().await;
     }
