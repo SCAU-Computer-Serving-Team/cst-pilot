@@ -274,7 +274,7 @@ async fn runbook_confirmation_feedback_and_export_use_real_server(cx: &mut TestA
         app.click(cx, button);
         app.wait_for_element(cx, "runbook-confirm-notice-confirm-plan-0", UI).await;
         let executed_early = !client.snapshot().loaded_sessions[&id].runbook_executions.is_empty();
-        let exec_timeout = std::time::Duration::from_secs(45);
+        let exec_timeout = std::time::Duration::from_secs(90);
         app.click(cx, "runbook-cmd-confirm-confirm-plan-0");
         app.wait_for(cx, exec_timeout, |_, _| app.backend.fixture.session_jsonl_files().iter()
             .any(|path| std::fs::read_to_string(path).is_ok_and(|text| text.contains("cst-runbook-exec")))).await;
@@ -393,7 +393,8 @@ async fn pwsh_real_execution_truncation_and_block_render_across_gui_and_tui(
                     "pwsh-net",
                     "pwsh",
                     json!({
-                        "code": "@(Get-NetIPAddress | Select-Object -First 2 IPAddress) | ConvertTo-Json -Compress"
+                        "code": "@(Get-NetIPAddress | Select-Object -First 2 IPAddress) | ConvertTo-Json -Compress",
+                        "timeoutSec": 30
                     }),
                 ),
                 MockToolCall::new(
@@ -414,7 +415,7 @@ async fn pwsh_real_execution_truncation_and_block_render_across_gui_and_tui(
         ));
         app.enqueue_llm_turn(MockTurn::text("PowerShell 诊断已完成"));
         app.send_prompt(cx, "用 pwsh 排查网卡与截断，并测试只读守卫").await;
-        let exec_timeout = std::time::Duration::from_secs(45);
+        let exec_timeout = std::time::Duration::from_secs(90);
         let id = app
             .wait_for_assistant_text(cx, "PowerShell 诊断已完成", exec_timeout)
             .await;

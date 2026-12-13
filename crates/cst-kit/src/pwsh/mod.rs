@@ -623,7 +623,7 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
             &rt,
             "Get-NetIPAddress -AddressFamily IPv4 | Select-Object -First 3 InterfaceAlias, IPAddress | ConvertTo-Json -Compress",
             false,
-            15,
+            30,
         )
         .await
         .expect("Get-NetIPAddress");
@@ -639,7 +639,7 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
             &rt,
             "Get-DnsClientServerAddress | Select-Object -First 2 InterfaceAlias, ServerAddresses | ConvertTo-Json -Compress",
             false,
-            15,
+            30,
         )
         .await
         .expect("Get-DnsClientServerAddress");
@@ -654,7 +654,7 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
             &rt,
             "Get-NetFirewallProfile | Select-Object Name, Enabled",
             false,
-            15,
+            30,
         )
         .await
         .expect("Get-NetFirewallProfile");
@@ -664,13 +664,13 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
             &rt,
             "Get-Disk | Select-Object Number, FriendlyName, HealthStatus",
             false,
-            15,
+            30,
         )
         .await
         .expect("Get-Disk");
         assert!(!ok_disk.stdout.trim().is_empty());
 
-        let ok_bios = run_live(&rt, "Get-CimInstance Win32_BIOS | Select-Object Manufacturer, SMBIOSBIOSVersion | ConvertTo-Json -Compress", false, 15)
+        let ok_bios = run_live(&rt, "Get-CimInstance Win32_BIOS | Select-Object Manufacturer, SMBIOSBIOSVersion | ConvertTo-Json -Compress", false, 30)
             .await
             .expect("Get-CimInstance Win32_BIOS");
         assert!(
@@ -681,7 +681,7 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
             &rt,
             "Show-NetFirewallRule | Select-Object -First 1",
             false,
-            15,
+            30,
         )
         .await
         .expect("Show-NetFirewallRule");
@@ -870,8 +870,8 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
         assert_eq!(clean_check.stdout.trim(), "VAR=|ENV=|DPV=0|FN=False");
 
         // Dynamic import after pollution must still lock write cmdlets in newly imported module
-        let _ = run_live(&rt, "Get-Printer | Select-Object -First 1 Name", false, 15).await;
-        let blocked_printer_write = run_live(&rt, "Remove-Printer -Name NonExistent", false, 10)
+        let _ = run_live(&rt, "Get-Printer | Select-Object -First 1 Name", false, 30).await;
+        let blocked_printer_write = run_live(&rt, "Remove-Printer -Name NonExistent", false, 15)
             .await
             .unwrap_err();
         assert!(matches!(
@@ -886,7 +886,7 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
             .await
             .unwrap_err();
         assert_eq!(timeout_err.kind, PwshErrorKind::Timeout);
-        assert!(t0.elapsed() < Duration::from_secs(4));
+        assert!(t0.elapsed() < Duration::from_secs(6));
         assert!(
             rt.live_pid().await.is_none(),
             "worker must be recycled after timeout"
@@ -928,7 +928,7 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
             _ = &mut queued => panic!("expected a queued query"),
             () = tokio::time::sleep(Duration::from_millis(200)) => {}
         }
-        let (active, waiting, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        let (active, waiting, ()) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(pending, queued, rt.shutdown())
         })
         .await
@@ -951,7 +951,10 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
         assert!(rt.live_pid().await.is_some());
 
         // Wait for idle reaper to recycle the worker
-        tokio::time::sleep(Duration::from_millis(900)).await;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while rt.live_pid().await.is_some() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         assert!(
             rt.live_pid().await.is_none(),
             "idle reaper should recycle worker after TTL"

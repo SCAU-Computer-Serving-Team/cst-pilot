@@ -2,7 +2,7 @@
 //!
 //! Lifecycle state machine:
 //! - Cold -> Starting (SHA-256 + `FILE_SHARE_READ` lock held until `ready` frame) -> Ready
-//! - Starting -> Degraded (WDAC / missing PS 5.1 / 20s startup timeout -> 60s backoff)
+//! - Starting -> Degraded (WDAC / missing PS 5.1 / 45s startup timeout -> 60s backoff)
 //! - Ready -> Busy (serialized via `tokio::sync::Mutex`) -> Ready
 //! - Busy -> Recycling (timeout / cancel / pipe EOF / >4 MiB frame -> `TerminateJobObject`) -> Cold
 //! - Ready -> Recycling (5-minute idle timer -> graceful `exit` frame -> teardown) -> Cold
@@ -28,7 +28,7 @@ pub(crate) const BOOTSTRAP_REL_PATH: &str = "app/tools/pwsh-bootstrap.ps1";
 const EXPECTED_BOOTSTRAP_BYTES: &[u8] = include_bytes!("../../../../app/tools/pwsh-bootstrap.ps1");
 
 const MAX_BOOTSTRAP_FILE_BYTES: usize = 512 * 1024;
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(20);
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(45);
 pub(crate) const DEFAULT_IDLE_TTL: Duration = Duration::from_secs(300);
 const DEGRADED_BACKOFF: Duration = Duration::from_secs(60);
 const SHUTDOWN_GRACE_MS: u32 = 500;
