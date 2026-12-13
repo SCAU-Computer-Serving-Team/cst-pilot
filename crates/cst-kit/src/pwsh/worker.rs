@@ -604,6 +604,8 @@ async fn spawn_live_worker(kit_root: &Path, generation: u64) -> Result<LiveWorke
             OsString::from("-NoLogo"),
             OsString::from("-ExecutionPolicy"),
             OsString::from("Bypass"),
+            OsString::from("-InputFormat"),
+            OsString::from("None"),
             OsString::from("-OutputFormat"),
             OsString::from("Text"),
             OsString::from("-File"),
@@ -685,15 +687,28 @@ async fn spawn_live_worker(kit_root: &Path, generation: u64) -> Result<LiveWorke
     let ready_res = tokio::select! {
         biased;
         () = tokio::time::sleep(STARTUP_TIMEOUT) => {
+            let exit_before_kill = proc.wait_exit(0);
             proc.terminate_and_wait(200);
             drop(script_lock);
+            let err_bytes = stderr_buf.lock().map(|g| g.clone()).unwrap_or_default();
+            let err_text = crate::ps_common::normalize_console_output(
+                &crate::ps_common::decode_console_bytes(&err_bytes),
+                false,
+            );
+            let mut detail = format!(
+                "PowerShell 沙箱冷启动超过 {} 秒超时，请稍后重试。",
+                STARTUP_TIMEOUT.as_secs()
+            );
+            if let Some(code) = exit_before_kill {
+                detail.push_str(&format!("（子进程已退出：0x{code:08x}）"));
+            }
+            if !err_text.trim().is_empty() {
+                detail.push_str(&format!(" {}", err_text.trim()));
+            }
             return Err(PwshExecError {
                 kind: PwshErrorKind::Unavailable,
                 rule: None,
-                message: format!(
-                    "PowerShell 沙箱冷启动超过 {} 秒超时，请稍后重试。",
-                    STARTUP_TIMEOUT.as_secs()
-                ),
+                message: detail,
             });
         }
         msg = resp_rx.recv() => msg,
