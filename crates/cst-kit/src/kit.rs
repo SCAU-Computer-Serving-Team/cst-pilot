@@ -673,13 +673,41 @@ impl CachedKitResourceLoader {
         if read_pwsh_enabled(&self.kit.config_dir().join("settings.json")) {
             return resources.system_prompt.clone();
         }
-        resources
-            .system_prompt
+        strip_pwsh_prompt_guidance(&resources.system_prompt)
+    }
+}
+
+fn strip_pwsh_prompt_guidance(prompt: &str) -> String {
+    let mut out = String::with_capacity(prompt.len());
+    for line in prompt.split_inclusive('\n') {
+        if !line.contains("`tools.pwsh`") {
+            out.push_str(line);
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("- ") || trimmed.starts_with('|') {
+            continue;
+        }
+        let has_crlf = line.ends_with("\r\n");
+        let has_lf = line.ends_with('\n');
+        let body = line.trim_end_matches(&['\r', '\n'][..]);
+        let kept: String = body
             .split_inclusive('。')
             .filter(|sentence| !sentence.contains("`tools.pwsh`"))
-            .collect()
+            .collect();
+        if !kept.is_empty() {
+            out.push_str(&kept);
+            if has_crlf {
+                out.push_str("\r\n");
+            } else if has_lf {
+                out.push('\n');
+            }
+        }
     }
+    out
+}
 
+impl CachedKitResourceLoader {
     fn build_extensions_result(&self) -> Result<LoadExtensionsResult, String> {
         let cwd_str = self.cwd.to_string_lossy().into_owned();
         let instance = (self.factory)().map_err(|e| e.to_string())?;
@@ -1752,5 +1780,19 @@ mod tests {
         assert_eq!(resolved_agents, agents.canonicalize().unwrap());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn strip_pwsh_prompt_guidance_removes_list_item_and_legacy_sentence() {
+        let prompt = include_str!("../../../app/prompts/AGENTS.md");
+        let stripped = strip_pwsh_prompt_guidance(prompt);
+        assert!(!stripped.contains("tools.pwsh"));
+        assert!(!stripped.contains("`pwsh`"));
+        assert!(stripped.contains("查现状"));
+        assert!(stripped.contains("codemode"));
+        assert!(stripped.contains("runbook"));
+
+        let legacy = "前置句。调用只读 `pwsh`（支持 `tools.pwsh`）。后置句。\n";
+        assert_eq!(strip_pwsh_prompt_guidance(legacy), "前置句。后置句。\n");
     }
 }
