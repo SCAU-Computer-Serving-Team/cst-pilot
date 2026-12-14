@@ -59,7 +59,7 @@ pub struct PwshOutput {
     pub elapsed_ms: Option<u64>,
 }
 
-const PWSH_DESCRIPTION: &str = "在降权（Medium IL）且禁止子进程的只读 Windows PowerShell 5.1 沙箱中执行本机诊断与网络排障脚本（直接传原始 PS 5.1 代码，不包裹 Markdown 代码块）。自动按需加载系统 System32 内置只读模块（如 NetTCPIP、DnsClient、NetSecurity、Storage、PrintManagement、ConfigDefender、PnpDevice、ScheduledTasks、Appx、CimCmdlets），支持常见 Get-*、管道处理与瞬态网络探针（Test-Connection、Test-NetConnection、Resolve-DnsName）。\n- 输出自动脱敏并裁剪至 50 KiB / 2,000 行；若输出为未截断的合法 JSON 对象或数组，将自动解包至 data 字段，便于 codemode 内直接访问。\n- 已卸载 FileSystem/WSMan 提供程序，禁用写操作、文件重定向、Get-WmiObject、Get-Content、BitLocker、外部 .exe 及回环探测；查本地文件请用 read/ls/fffind/ffgrep，写修改命令请用 runbook。";
+const PWSH_DESCRIPTION: &str = "在降权（Medium IL）且禁止子进程的只读 Windows PowerShell 5.1 沙箱中执行本机诊断与网络排障脚本（直接传原始 PS 5.1 代码，不包裹 Markdown 代码块）。自动按需加载系统 System32 内置只读模块（如 NetTCPIP、DnsClient、NetSecurity、Storage、PrintManagement、ConfigDefender、PnpDevice、ScheduledTasks、Appx、CimCmdlets），支持常见 Get-*、管道处理与瞬态网络探针（Test-Connection、Test-NetConnection、Resolve-DnsName）。\n- 输出自动脱敏并裁剪至 50 KiB / 2,000 行；若输出为未截断的合法 JSON 对象或数组，将自动解包至 data 字段，便于 codemode 内直接访问。\n- 运行在受限语言模式（ConstrainedLanguage），不支持 [pscustomobject]@{} 与 New-Object，构造结构化对象请改用 @{}、[ordered]@{} 或 Select-Object。\n- 已卸载 FileSystem/WSMan 提供程序，禁用写操作、文件重定向、Get-WmiObject、Get-Content、BitLocker、外部 .exe 及回环探测；查本地文件请用 read/ls/fffind/ffgrep，写修改命令请用 runbook。";
 
 pub fn definition(
     root: &Path,
@@ -1095,6 +1095,16 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
             "expected ConstrainedLanguage hashtable hint, got: {}",
             psc_err.message
         );
+        for bl_cmd in ["Get-BitLockerVolume", "BitLocker\\Get-BitLockerVolume"] {
+            let bl_err = run_live(&rt, bl_cmd, true, 10).await.unwrap_err();
+            assert_eq!(bl_err.kind, PwshErrorKind::Blocked);
+            assert_eq!(bl_err.rule.as_deref(), Some("A2"));
+            assert!(
+                bl_err.message.contains("bitlocker 工具"),
+                "expected dedicated bitlocker hint for {bl_cmd}, got: {}",
+                bl_err.message
+            );
+        }
         // Get-CimAssociatedInstance A5 bypass attempts must be blocked; valid ResultClassName allowed
         for bad_assoc in [
             "$d = Get-CimInstance Win32_LogicalDisk | Select-Object -First 1; Get-CimAssociatedInstance -InputObject $d -Association Win32_LogicalDiskRootDirectory",

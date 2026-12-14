@@ -869,6 +869,16 @@ try {
                 }
             }
 
+            # Direct block for BitLocker module commands with dedicated tool pointer
+            if (-not $localFunctions.ContainsKey($rawName) -and
+                ($rawName -match '^(?i)BitLocker\\' -or $normName -match '^(?i)[A-Za-z]+-BitLocker')) {
+                return @{
+                    ok     = $false
+                    rule   = 'A2'
+                    reason = '已禁用 BitLocker 模块命令，查询卷加密状态、保护器或解锁请改用专用 bitlocker 工具。'
+                }
+            }
+
             if ($FinalPass -and $null -eq $cmdInfo -and -not $localFunctions.ContainsKey($rawName)) {
                 return @{
                     ok     = $false
