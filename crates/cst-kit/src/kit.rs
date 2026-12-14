@@ -1354,7 +1354,27 @@ impl CstPilotExtension {
             OPEN_TOOL_NAMES.iter().copied().collect::<BTreeSet<_>>(),
             "CstPilotExtension tool list must match OPEN_TOOL_NAMES"
         );
-        if !read_pwsh_enabled(&kit.config_dir().join("settings.json")) {
+        let pwsh_enabled = match read_pwsh_enabled_strict(&kit.config_dir().join("settings.json")) {
+            Ok(enabled) => enabled,
+            Err(reason) => {
+                cst_collect::emit_collected!(
+                    kit.collection_hub(),
+                    cst_collect::EventDomain::Lifecycle,
+                    cst_collect::SeverityLevel::Warn,
+                    "lifecycle.config_corrupt_fallback",
+                    reason => |d| d.with_attributes(
+                        cst_collect::CollectedPayload::lifecycle(
+                            cst_collect::LifecycleAttributes {
+                                config_file: Some("settings.json".to_owned()),
+                                ..Default::default()
+                            },
+                        )
+                    )
+                );
+                false
+            }
+        };
+        if !pwsh_enabled {
             tools.retain(|tool| tool.name != crate::pwsh::PWSH_TOOL_NAME);
         }
         kit.activity_gate().wrap(&mut tools);
@@ -1526,20 +1546,44 @@ impl SettingsStorage for KitSettingsStorage {
     }
 }
 
-/// Reads optional `pwsh.enabled` emergency kill-switch from `settings.json` (defaults to `true`).
-fn read_pwsh_enabled(settings_path: &Path) -> bool {
-    let Ok(raw) = std::fs::read_to_string(settings_path) else {
-        return true;
+/// Reads optional `pwsh.enabled` emergency kill-switch from `settings.json`.
+///
+/// Missing file or omitted `pwsh` / `pwsh.enabled` defaults to `Ok(true)`.
+/// Unreadable files, empty/corrupt JSON, or non-object/non-bool `pwsh.enabled` return `Err`
+/// so callers fail closed (`false`) instead of silently keeping `pwsh` enabled.
+fn read_pwsh_enabled_strict(settings_path: &Path) -> Result<bool, &'static str> {
+    let raw = match std::fs::read_to_string(settings_path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(_) => return Err("settings.json 无法读取，已降级关闭只读 PowerShell 工具"),
     };
     let clean = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw);
-    let Ok(value) = serde_json::from_str::<Value>(&strip_json_comments(clean)) else {
-        return true;
+    let stripped = strip_json_comments(clean);
+    if stripped.trim().is_empty() {
+        return Err("settings.json 内容为空，已降级关闭只读 PowerShell 工具");
+    }
+    let value: Value = serde_json::from_str(&stripped)
+        .map_err(|_| "settings.json 语法无效，已降级关闭只读 PowerShell 工具")?;
+    let Some(root) = value.as_object() else {
+        return Err("settings.json 根节点不是 JSON 对象，已降级关闭只读 PowerShell 工具");
     };
-    value
-        .get("pwsh")
-        .and_then(|v| v.get("enabled"))
-        .and_then(Value::as_bool)
-        .unwrap_or(true)
+    let Some(pwsh_val) = root.get("pwsh") else {
+        return Ok(true);
+    };
+    let Some(pwsh_obj) = pwsh_val.as_object() else {
+        return Err("settings.json 中 pwsh 配置格式无效，已降级关闭只读 PowerShell 工具");
+    };
+    let Some(enabled_val) = pwsh_obj.get("enabled") else {
+        return Ok(true);
+    };
+    enabled_val
+        .as_bool()
+        .ok_or("settings.json 中 pwsh.enabled 字段格式无效，已降级关闭只读 PowerShell 工具")
+}
+
+/// Reads optional `pwsh.enabled` emergency kill-switch from `settings.json`, failing closed on corrupt config.
+fn read_pwsh_enabled(settings_path: &Path) -> bool {
+    read_pwsh_enabled_strict(settings_path).unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -1584,17 +1628,20 @@ mod tests {
     }
 
     #[test]
-    fn pwsh_enabled_setting_defaults_true_and_respects_false() {
+    fn pwsh_enabled_setting_defaults_true_respects_false_and_fails_closed_on_corrupt_config() {
         let dir = std::env::temp_dir().join(format!("cst-pwsh-cfg-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let cfg = dir.join("settings.json");
 
         // Missing file -> default enabled
+        assert_eq!(read_pwsh_enabled_strict(&cfg), Ok(true));
         assert!(read_pwsh_enabled(&cfg));
 
-        // Unrelated JSON -> default enabled
+        // Unrelated JSON / empty pwsh section -> default enabled
         std::fs::write(&cfg, r#"{"codemode":{"enabled":true}}"#).unwrap();
-        assert!(read_pwsh_enabled(&cfg));
+        assert_eq!(read_pwsh_enabled_strict(&cfg), Ok(true));
+        std::fs::write(&cfg, r#"{"pwsh":{}}"#).unwrap();
+        assert_eq!(read_pwsh_enabled_strict(&cfg), Ok(true));
 
         // Explicit kill-switch false (with JSONC comment)
         std::fs::write(
@@ -1602,12 +1649,78 @@ mod tests {
             "// emergency disable\n{\"pwsh\": {\"enabled\": false}}\n",
         )
         .unwrap();
+        assert_eq!(read_pwsh_enabled_strict(&cfg), Ok(false));
         assert!(!read_pwsh_enabled(&cfg));
 
         // Explicit true
         std::fs::write(&cfg, r#"{"pwsh":{"enabled":true}}"#).unwrap();
-        assert!(read_pwsh_enabled(&cfg));
+        assert_eq!(read_pwsh_enabled_strict(&cfg), Ok(true));
 
+        // Corrupt JSON / empty file / non-object root / malformed pwsh fields -> fail closed
+        for bad in [
+            "",
+            "   \n// only comment\n",
+            r#"{"pwsh":{"enabled":false,}"#,
+            "[]",
+            r#"{"pwsh":false}"#,
+            r#"{"pwsh":{"enabled":"false"}}"#,
+            r#"{"pwsh":{"enabled":null}}"#,
+        ] {
+            std::fs::write(&cfg, bad).unwrap();
+            assert!(
+                read_pwsh_enabled_strict(&cfg).is_err(),
+                "expected Err for malformed settings.json: {bad:?}"
+            );
+            assert!(
+                !read_pwsh_enabled(&cfg),
+                "expected fail-closed false for malformed settings.json: {bad:?}"
+            );
+        }
+
+        // Non-NotFound read error (path is a directory) -> fail closed
+        let dir_as_file = dir.join("dir-settings");
+        std::fs::create_dir_all(&dir_as_file).unwrap();
+        assert!(read_pwsh_enabled_strict(&dir_as_file).is_err());
+        assert!(!read_pwsh_enabled(&dir_as_file));
+
+        // Extension initialization fails closed and records corrupt-config warning event
+        struct Probe(Arc<Mutex<Vec<String>>>);
+        impl cst_collect::EventSubscriber for Probe {
+            fn filter(&self) -> cst_collect::SubscriptionFilter {
+                cst_collect::SubscriptionFilter::all(cst_collect::SeverityLevel::Debug)
+            }
+            fn on_collected_event(&self, event: &cst_collect::CollectedEvent) {
+                self.0.lock().unwrap().push(event.event_name.to_string());
+            }
+        }
+        let root = std::env::temp_dir().join(format!("cst-pwsh-corrupt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("app/prompts")).unwrap();
+        std::fs::create_dir_all(root.join("data/config")).unwrap();
+        std::fs::write(
+            root.join("data/config/settings.json"),
+            r#"{"pwsh":{"enabled":false,}"#,
+        )
+        .unwrap();
+        let kit = Kit::new(&root).unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let _sub = kit
+            .collection_hub()
+            .subscribe(Arc::new(Probe(Arc::clone(&captured))));
+        let ext = CstPilotExtension::new(&kit).unwrap();
+        assert!(
+            !ext.tool_names().iter().any(|name| name == "pwsh"),
+            "corrupted settings.json must fail closed and drop pwsh tool"
+        );
+        assert!(
+            captured
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|name| name == "lifecycle.config_corrupt_fallback"),
+            "corrupted settings.json must emit lifecycle.config_corrupt_fallback"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
