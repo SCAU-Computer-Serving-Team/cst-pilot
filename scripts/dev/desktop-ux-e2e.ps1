@@ -259,7 +259,7 @@ function Expand-IsolatedKit {
         Set-Content -LiteralPath $verDst -Value 'cst-pilot 0.1.0' -Encoding utf8NoBOM
     }
     Copy-Item -Path (Join-Path $repoRoot 'assets\fonts\*') -Destination $fontsDir -Force
-    Copy-Item -LiteralPath (Join-Path $repoRoot 'app\prompts\APPEND_SYSTEM.md') -Destination (Join-Path $promptsDir 'APPEND_SYSTEM.md') -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'app\prompts\AGENTS.md') -Destination (Join-Path $promptsDir 'AGENTS.md') -Force
     Copy-Item -Path (Join-Path $repoRoot 'app\skills\*') -Destination $skillsDir -Recurse -Force
 
     # 1. Generate F-AuthAndModels + F-IconWall + F-LargeModels (400 enabled models catalog)

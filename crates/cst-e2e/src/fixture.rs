@@ -88,8 +88,8 @@ fn load_shared_text_assets() -> Result<Vec<CachedFile>, String> {
     });
 
     files.push(read_asset(
-        &repo.join("app/prompts/APPEND_SYSTEM.md"),
-        "app/prompts/APPEND_SYSTEM.md",
+        &repo.join("app/prompts/AGENTS.md"),
+        "app/prompts/AGENTS.md",
     )?);
     files.push(read_asset(
         &repo.join("app/tools/pwsh-bootstrap.ps1"),
@@ -368,7 +368,7 @@ mod tests {
 
         assert_ne!(f1.root(), f2.root());
         assert!(f1.root().join("VERSION").is_file());
-        assert!(f1.root().join("app/prompts/APPEND_SYSTEM.md").is_file());
+        assert!(f1.root().join("app/prompts/AGENTS.md").is_file());
         assert!(!f1.root().join("app/fonts/SourceHanSansCN-VF.otf").exists());
         assert!(f2.root().join("app/fonts/SourceHanSansCN-VF.otf").is_file());
 

@@ -36,7 +36,7 @@ impl Fixture {
                 &format!("---\nname: {name}\ndescription: {name} 指南\n---\n指南。"),
             );
         }
-        fixture.write("app/prompts/APPEND_SYSTEM.md", "CST Pilot 规则。");
+        fixture.write("app/prompts/AGENTS.md", "CST Pilot 规则。");
         std::fs::create_dir_all(fixture.path("host")).unwrap();
         fixture
     }

@@ -166,8 +166,8 @@ struct AuthHooks {
 #[derive(Clone)]
 struct StaticKitResources {
     skills: LoadSkillsResult,
-    append_system_prompt: String,
-    append_system_prompt_source: PathBuf,
+    system_prompt: String,
+    system_prompt_source: PathBuf,
     resource_count: usize,
 }
 
@@ -355,10 +355,14 @@ impl Kit {
     /// Validate local assembly during an updater-owned transaction without constructing all tools.
     pub(crate) fn check_resources(&self) -> Result<(), String> {
         self.activity_gate().check()?;
+        let app = self
+            .app_dir()
+            .canonicalize()
+            .map_err(|_| "工具包程序资源目录无法读取。")?;
         for name in SKILL_NAMES {
-            self.resource(&format!("skills/{name}/SKILL.md"))?;
+            Self::resource_in(&app, &format!("skills/{name}/SKILL.md"))?;
         }
-        self.resource("prompts/APPEND_SYSTEM.md")?;
+        Self::resolve_prompt_in(&app)?;
         WebAccess::from_config(&self.config_dir().join("web-search.json"))?;
         Ok(())
     }
@@ -576,10 +580,10 @@ impl Kit {
         for name in SKILL_NAMES {
             skill_paths.push(Self::resource_in(&app, &format!("skills/{name}/SKILL.md"))?);
         }
-        let prompt_path = Self::resource_in(&app, "prompts/APPEND_SYSTEM.md")?;
+        let prompt_path = Self::resolve_prompt_in(&app)?;
         let raw_prompt = std::fs::read_to_string(&prompt_path)
             .map_err(|_| "工具包系统提示词无法读取。".to_owned())?;
-        let append_system_prompt = raw_prompt
+        let system_prompt = raw_prompt
             .strip_prefix('\u{FEFF}')
             .unwrap_or(&raw_prompt)
             .to_owned();
@@ -592,8 +596,8 @@ impl Kit {
         });
         let loaded = Arc::new(StaticKitResources {
             skills,
-            append_system_prompt,
-            append_system_prompt_source: prompt_path,
+            system_prompt,
+            system_prompt_source: prompt_path,
             resource_count,
         });
         *self
@@ -603,12 +607,12 @@ impl Kit {
         Ok(loaded)
     }
 
-    fn resource(&self, relative: &str) -> Result<PathBuf, String> {
-        let app = self
-            .app_dir()
-            .canonicalize()
-            .map_err(|_| "工具包程序资源目录无法读取。")?;
-        Self::resource_in(&app, relative)
+    fn resolve_prompt_in(app: &Path) -> Result<PathBuf, String> {
+        let primary = app.join("prompts/AGENTS.md");
+        if std::fs::symlink_metadata(&primary).is_ok() {
+            return Self::resource_in(app, "prompts/AGENTS.md");
+        }
+        Self::resource_in(app, "prompts/APPEND_SYSTEM.md")
     }
 
     fn resource_in(app: &Path, relative: &str) -> Result<PathBuf, String> {
@@ -667,10 +671,10 @@ impl CachedKitResourceLoader {
 
     fn enabled_prompt(&self, resources: &StaticKitResources) -> String {
         if read_pwsh_enabled(&self.kit.config_dir().join("settings.json")) {
-            return resources.append_system_prompt.clone();
+            return resources.system_prompt.clone();
         }
         resources
-            .append_system_prompt
+            .system_prompt
             .split_inclusive('。')
             .filter(|sentence| !sentence.contains("`tools.pwsh`"))
             .collect()
@@ -733,7 +737,7 @@ impl ResourceLoader for CachedKitResourceLoader {
             self.static_res
                 .read()
                 .expect("static_res lock")
-                .append_system_prompt_source
+                .system_prompt_source
                 .clone(),
         )
     }
@@ -1722,5 +1726,31 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn system_prompt_prefers_agents_md_and_falls_back_to_legacy_append_system() {
+        let root = std::env::temp_dir().join(format!("cst-kit-prompt-{}", uuid::Uuid::new_v4()));
+        let app = root.join("app");
+        let prompts = app.join("prompts");
+        std::fs::create_dir_all(&prompts).unwrap();
+        let canonical_app = app.canonicalize().unwrap();
+
+        // Missing both -> Err
+        assert!(Kit::resolve_prompt_in(&canonical_app).is_err());
+
+        // Only legacy APPEND_SYSTEM.md -> fallback works
+        let legacy = prompts.join("APPEND_SYSTEM.md");
+        std::fs::write(&legacy, "legacy").unwrap();
+        let resolved_legacy = Kit::resolve_prompt_in(&canonical_app).unwrap();
+        assert_eq!(resolved_legacy, legacy.canonicalize().unwrap());
+
+        // Both present -> AGENTS.md takes precedence
+        let agents = prompts.join("AGENTS.md");
+        std::fs::write(&agents, "canonical").unwrap();
+        let resolved_agents = Kit::resolve_prompt_in(&canonical_app).unwrap();
+        assert_eq!(resolved_agents, agents.canonicalize().unwrap());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

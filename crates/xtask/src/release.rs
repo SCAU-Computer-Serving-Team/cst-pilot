@@ -4485,7 +4485,7 @@ mod tests {
                 "app/fonts/JetBrainsMono-OFL.txt".into(),
                 b"SIL OFL".to_vec(),
             ),
-            ("app/prompts/APPEND_SYSTEM.md".into(), b"prompt".to_vec()),
+            ("app/prompts/AGENTS.md".into(), b"prompt".to_vec()),
             (
                 "app/tools/pwsh-bootstrap.ps1".into(),
                 b"# bootstrap".to_vec(),

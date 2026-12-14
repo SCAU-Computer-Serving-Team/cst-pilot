@@ -30,7 +30,7 @@ impl PwshFixture {
                 &format!("---\nname: {name}\ndescription: {name} 指南\n---\n指南。"),
             );
         }
-        fixture.write("app/prompts/APPEND_SYSTEM.md", "CST Pilot 规则。");
+        fixture.write("app/prompts/AGENTS.md", "CST Pilot 规则。");
         let bootstrap_src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()
@@ -923,8 +923,8 @@ async fn pwsh_e2e_kill_switch_and_codemode_composite_pipeline() {
             r#"{"pwsh":{"enabled":false},"codemode":{"enabled":true}}"#,
         );
         fixture.write(
-            "app/prompts/APPEND_SYSTEM.md",
-            include_str!("../../../../app/prompts/APPEND_SYSTEM.md"),
+            "app/prompts/AGENTS.md",
+            include_str!("../../../../app/prompts/AGENTS.md"),
         );
         let (faux, created) = make_session(&fixture).await;
         assert!(
