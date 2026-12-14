@@ -1166,7 +1166,7 @@ pub fn map_tool(call: &ToolCallInput, result: &ToolResultInput) -> ToolCardView 
         .and_then(|d| Some((d.get("successful")?.as_f64()?, d.get("urlCount")?.as_f64()?)))
         .is_some_and(|(succ, cnt)| succ < cnt);
 
-    let status = if result.is_error || (has_error && !has_useful_data) {
+    let status = if result.is_error || (has_error && (call.name == "pwsh" || !has_useful_data)) {
         CardStatus::Error
     } else if has_error
         || partial_error
@@ -3483,6 +3483,16 @@ mod tests {
             },
         );
         assert_eq!(payload.status, CardStatus::Success);
+        let failed = map_tool(
+            &call,
+            &ToolResultInput {
+                details: Some(
+                    json!({"error": "blocked", "errorKind": "blocked", "rule": "A5", "elapsedMs": 1}),
+                ),
+                ..Default::default()
+            },
+        );
+        assert_eq!(failed.status, CardStatus::Error);
         let empty = map_tool(
             &call,
             &ToolResultInput {

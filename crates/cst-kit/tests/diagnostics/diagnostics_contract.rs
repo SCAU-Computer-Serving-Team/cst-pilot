@@ -307,6 +307,41 @@ fn overview_projects_units_and_preserves_partial_failures() {
     );
 }
 #[test]
+fn overview_schema_accepts_missing_memory_and_pool_values() {
+    let value = sys::run(&MockSource::default(), input(json!({})), &control()).unwrap();
+    let schema = sys::output_schema();
+    let overview = &schema["properties"]["overview"]["properties"];
+
+    for (group, fields) in [
+        ("mem", &["totalMB", "freeMB", "usedMB", "usedPct"][..]),
+        ("pool", &["nonpagedMB", "pagedMB"][..]),
+    ] {
+        for &field in fields {
+            assert!(value["overview"][group].get(field).unwrap().is_null());
+            assert_eq!(
+                overview[group]["properties"][field]["type"],
+                json!(["number", "null"]),
+                "{group}.{field}"
+            );
+        }
+    }
+    assert!(value["overview"]["uptime"].is_null());
+    assert_eq!(overview["uptime"]["type"], json!(["object", "null"]));
+    assert_eq!(
+        overview["uptime"]["properties"]["bootTime"]["type"],
+        json!(["string", "null"])
+    );
+    assert_eq!(
+        overview["uptime"]["properties"]["text"]["type"],
+        json!(["string", "null"])
+    );
+    assert_eq!(
+        overview["uptime"]["properties"]["totalHours"]["type"],
+        json!(["number", "null"])
+    );
+}
+
+#[test]
 fn process_differences_use_elapsed_cores_and_creation_identity() {
     let first = vec![
         process(10, 1, 10_000_000, 1),

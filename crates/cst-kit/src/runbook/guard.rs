@@ -1599,7 +1599,7 @@ fn backup_cmdlet_destination<'a>(
                 }
                 _ => {
                     return Err(format!(
-                        "{stem} 不支持参数 -{flag}；请改用单一本机绝对目标路径及 -Force/-Append/-Encoding/-ErrorAction 等受支持参数"
+                        "{stem} 含有不支持的参数，请使用单一本机绝对目标路径，并核对该命令允许的参数"
                     ));
                 }
             };
@@ -2891,6 +2891,17 @@ mod tests {
                 "expected cmd redline blocked: {bad_cmd}"
             );
         }
+    }
+
+    #[test]
+    fn backup_parameter_error_does_not_echo_the_rejected_word() {
+        let parsed =
+            tokenize_ps51(r#"Out-File -FilePath "C:\Temp\status.txt" -synthetic-private-value"#)
+                .unwrap();
+        let args: Vec<_> = parsed.iter().skip(1).collect();
+        let error = backup_cmdlet_destination("out-file", &args).unwrap_err();
+        assert!(error.contains("不支持的参数"));
+        assert!(!error.contains("synthetic-private-value"));
     }
 
     #[test]

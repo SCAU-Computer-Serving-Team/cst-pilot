@@ -12,7 +12,8 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex as StdMutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -33,7 +34,6 @@ pub(crate) const DEFAULT_IDLE_TTL: Duration = Duration::from_secs(300);
 const DEGRADED_BACKOFF: Duration = Duration::from_secs(60);
 const SHUTDOWN_GRACE_MS: u32 = 500;
 const MAX_RAW_RESPONSE_LINE_BYTES: usize = 4 * 1024 * 1024;
-const MAX_STDERR_CAPTURE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -122,7 +122,6 @@ struct LiveWorker {
     process: SandboxProcess,
     stdin: std::fs::File,
     resp_rx: mpsc::Receiver<Result<String, String>>,
-    stderr_buf: Arc<StdMutex<Vec<u8>>>,
     loaded_modules: HashSet<String>,
     next_req_id: u64,
     last_used: Instant,
@@ -131,20 +130,6 @@ struct LiveWorker {
 }
 
 impl LiveWorker {
-    fn stderr_summary(&self) -> String {
-        let bytes = self
-            .stderr_buf
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
-        if bytes.is_empty() {
-            return String::new();
-        }
-        let decoded = crate::ps_common::decode_console_bytes(&bytes);
-        let norm = crate::ps_common::normalize_console_output(&decoded, false);
-        crate::ps_common::redact_output(&norm, false)
-    }
-
     fn graceful_exit(&mut self) {
         let _ = self.stdin.write_all(b"{\"type\":\"exit\"}\n");
         let _ = self.stdin.flush();
@@ -174,10 +159,11 @@ impl LiveWorker {
                 rule: None,
                 message: match other {
                     Some(Err(message)) => message,
-                    _ => {
-                        let detail = self.stderr_summary();
-                        format!("PowerShell 沙箱子进程意外退出，下次调用将自动重建。{detail}")
-                    }
+                    _ => describe_worker_exit(
+                        "PowerShell 沙箱子进程意外退出，下次调用将自动重建。",
+                        self.process.wait_exit(0),
+                        false,
+                    ),
                 },
             }),
         }
@@ -414,7 +400,11 @@ impl PwshRuntime {
                 return Err(PwshExecError {
                     kind: PwshErrorKind::WorkerCrash,
                     rule: None,
-                    message: format!("PowerShell 沙箱协议响应解析失败，已回收进程：{e}"),
+                    message: format!(
+                        "PowerShell 沙箱协议响应解析失败（行 {}，列 {}），已回收进程。",
+                        e.line(),
+                        e.column()
+                    ),
                 });
             }
         };
@@ -652,8 +642,8 @@ async fn spawn_live_worker(kit_root: &Path, generation: u64) -> Result<LiveWorke
         message: "无法接管 PowerShell 沙箱标准流管道。".to_owned(),
     })?;
 
-    let stderr_buf = Arc::new(StdMutex::new(Vec::<u8>::new()));
-    let stderr_bg = Arc::clone(&stderr_buf);
+    let had_stderr = Arc::new(AtomicBool::new(false));
+    let stderr_bg = Arc::clone(&had_stderr);
     let pipe_thread_error = |e: std::io::Error| PwshExecError {
         kind: PwshErrorKind::Unavailable,
         rule: None,
@@ -667,14 +657,8 @@ async fn spawn_live_worker(kit_root: &Path, generation: u64) -> Result<LiveWorke
             loop {
                 match reader.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if let Ok(mut guard) = stderr_bg.lock() {
-                            let remain = MAX_STDERR_CAPTURE_BYTES.saturating_sub(guard.len());
-                            if remain > 0 {
-                                guard.extend_from_slice(&chunk[..n.min(remain)]);
-                            }
-                        }
-                    }
+                    // Drain the pipe without retaining unstructured, possibly sensitive output.
+                    Ok(_) => stderr_bg.store(true, Ordering::Relaxed),
                 }
             }
         })
@@ -708,25 +692,14 @@ async fn spawn_live_worker(kit_root: &Path, generation: u64) -> Result<LiveWorke
             let exit_before_kill = proc.wait_exit(0);
             proc.terminate_and_wait(200);
             drop(script_lock);
-            let err_bytes = stderr_buf.lock().map(|g| g.clone()).unwrap_or_default();
-            let err_text = crate::ps_common::normalize_console_output(
-                &crate::ps_common::decode_console_bytes(&err_bytes),
-                false,
-            );
-            let mut detail = format!(
-                "PowerShell 沙箱冷启动超过 {} 秒超时，请稍后重试。",
-                STARTUP_TIMEOUT.as_secs()
-            );
-            if let Some(code) = exit_before_kill {
-                detail.push_str(&format!("（子进程已退出：0x{code:08x}）"));
-            }
-            if !err_text.trim().is_empty() {
-                detail.push_str(&format!(" {}", err_text.trim()));
-            }
             return Err(PwshExecError {
                 kind: PwshErrorKind::Unavailable,
                 rule: None,
-                message: detail,
+                message: describe_worker_exit(
+                    &format!("PowerShell 沙箱冷启动超过 {} 秒超时，请稍后重试。", STARTUP_TIMEOUT.as_secs()),
+                    exit_before_kill,
+                    had_stderr.load(Ordering::Relaxed),
+                ),
             });
         }
         msg = resp_rx.recv() => msg,
@@ -746,20 +719,16 @@ async fn spawn_live_worker(kit_root: &Path, generation: u64) -> Result<LiveWorke
             });
         }
         None => {
+            let exit_before_kill = proc.wait_exit(0);
             proc.terminate_and_wait(200);
-            let err_bytes = stderr_buf.lock().map(|g| g.clone()).unwrap_or_default();
-            let err_text = crate::ps_common::normalize_console_output(
-                &crate::ps_common::decode_console_bytes(&err_bytes),
-                false,
-            );
             return Err(PwshExecError {
                 kind: PwshErrorKind::Unavailable,
                 rule: None,
-                message: if err_text.trim().is_empty() {
-                    "PowerShell 沙箱在就绪前意外退出（可能受系统安全策略或 WDAC 拦截）。".to_owned()
-                } else {
-                    format!("PowerShell 沙箱启动失败：{}", err_text.trim())
-                },
+                message: describe_worker_exit(
+                    "PowerShell 沙箱在就绪前意外退出（可能受系统安全策略或 WDAC 拦截）。",
+                    exit_before_kill,
+                    had_stderr.load(Ordering::Relaxed),
+                ),
             });
         }
     };
@@ -769,7 +738,11 @@ async fn spawn_live_worker(kit_root: &Path, generation: u64) -> Result<LiveWorke
         PwshExecError {
             kind: PwshErrorKind::Unavailable,
             rule: None,
-            message: format!("PowerShell 沙箱启动协议帧无效：{e}"),
+            message: format!(
+                "PowerShell 沙箱启动协议帧无效（行 {}，列 {}）。",
+                e.line(),
+                e.column()
+            ),
         }
     })?;
 
@@ -813,13 +786,23 @@ async fn spawn_live_worker(kit_root: &Path, generation: u64) -> Result<LiveWorke
         process: proc,
         stdin,
         resp_rx,
-        stderr_buf,
         loaded_modules,
         next_req_id: 1,
         last_used: Instant::now(),
         generation,
         reaper_cancel: CancellationToken::new(),
     })
+}
+
+fn describe_worker_exit(summary: &str, exit_code: Option<u32>, had_stderr: bool) -> String {
+    let mut message = summary.to_owned();
+    if let Some(code) = exit_code {
+        message.push_str(&format!("退出码：0x{code:08X}。"));
+    }
+    if had_stderr {
+        message.push_str("子进程产生了非协议错误输出。");
+    }
+    message
 }
 
 fn read_bounded_json_line<R: Read>(
@@ -871,6 +854,18 @@ fn read_bounded_json_line<R: Read>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_exit_description_exposes_only_diagnostic_metadata() {
+        assert_eq!(
+            describe_worker_exit("启动失败。", None, false),
+            "启动失败。"
+        );
+        assert_eq!(
+            describe_worker_exit("启动失败。", Some(0xc000_0142), true),
+            "启动失败。退出码：0xC0000142。子进程产生了非协议错误输出。"
+        );
+    }
 
     #[test]
     fn only_accept_complete_utf8_frames_within_the_byte_limit() {

@@ -150,18 +150,11 @@ try {
     $script:DeniedGet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($d in $script:DeniedGetList) { [void]$script:DeniedGet.Add($d) }
 
-    $script:DeniedWmiFileClasses = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($w in $script:DeniedWmiFileClassesList) { [void]$script:DeniedWmiFileClasses.Add($w) }
-    $script:DeniedWmiClassRegex = '(?i)\b(' + (($script:DeniedWmiFileClassesList | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\b'
-
-    $script:DeniedWmiFileAssociations = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($a in @('Win32_LogicalDiskRootDirectory', 'CIM_DirectoryContainsFile', 'Win32_SubDirectory')) {
-        [void]$script:DeniedWmiFileAssociations.Add($a)
-    }
-    $script:DeniedWmiGenericBaseClasses = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($b in @('CIM_ManagedElement', 'CIM_ManagedSystemElement', 'CIM_LogicalElement')) {
-        [void]$script:DeniedWmiGenericBaseClasses.Add($b)
-    }
+    $blockedWmiNames = $script:DeniedWmiFileClassesList + @(
+        'Win32_LogicalDiskRootDirectory', 'CIM_DirectoryContainsFile', 'Win32_SubDirectory',
+        'CIM_ManagedElement', 'CIM_ManagedSystemElement', 'CIM_LogicalElement'
+    )
+    $script:DeniedWmiClassRegex = '(?i)\b(?:' + (($blockedWmiNames | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\b'
 
     $script:DynamicOrExternalDeny = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     foreach ($x in @(
@@ -203,7 +196,12 @@ try {
         $modDir = Join-Path $script:SysModulesRoot $ModuleName
         if (-not (Test-NotReparsePoint -Path $modDir)) { return $null }
         $versions = Get-ChildItem -LiteralPath $modDir -Directory -ErrorAction Stop |
-            Where-Object { $_.Name -match '^\d+(\.\d+){1,3}$' -and (Test-NotReparsePoint $_.FullName) } |
+            Where-Object {
+                $parsedVersion = $null
+                $_.Name -match '^[0-9]+(\.[0-9]+){1,3}$' -and
+                    [version]::TryParse($_.Name, [ref]$parsedVersion) -and
+                    (Test-NotReparsePoint $_.FullName)
+            } |
             Sort-Object { [version]$_.Name } -Descending
         foreach ($dir in @($modDir) + @($versions | ForEach-Object { $_.FullName })) {
             if (-not $dir) { continue }
@@ -632,6 +630,45 @@ try {
         return $false
     }
 
+    function Get-AddressKey {
+        param([System.Net.IPAddress]$Address)
+        if ($Address.IsIPv4MappedToIPv6) { $Address = $Address.MapToIPv4() }
+        # Compare the address bytes independently of IPv6 zone identifiers.
+        return [System.BitConverter]::ToString($Address.GetAddressBytes())
+    }
+
+    function Get-LocalNetworkSnapshot {
+        $local = [System.Collections.Generic.HashSet[string]]::new()
+        foreach ($adapter in [System.Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+            $properties = $adapter.GetIPProperties()
+            foreach ($address in $properties.UnicastAddresses) {
+                [void]$local.Add((Get-AddressKey $address.Address))
+            }
+        }
+        return @{ addresses = $local }
+    }
+
+    function Test-ExternalProbeTarget {
+        param([string]$Target, $LocalNetwork)
+        if (Test-IsLoopbackOrUnspecifiedTarget -RawTarget $Target) { return $false }
+        $clean = $Target.Trim()
+        if ($clean.StartsWith('[') -and $clean.EndsWith(']') -and $clean.Length -ge 2) {
+            $clean = $clean.Substring(1, $clean.Length - 2)
+        }
+        $pctIdx = $clean.IndexOf('%')
+        if ($pctIdx -ge 0) {
+            $clean = $clean.Substring(0, $pctIdx)
+        }
+        $clean = $clean.TrimEnd('.')
+        if ([string]::IsNullOrWhiteSpace($clean)) { return $false }
+        $address = $null
+        if ([System.Net.IPAddress]::TryParse($clean, [ref]$address)) {
+            return (-not $LocalNetwork.addresses.Contains((Get-AddressKey $address)))
+        }
+        if ($clean.Split('.')[0] -ieq [System.Environment]::MachineName) { return $false }
+        return $true
+    }
+
     function Get-StaticString {
         param([System.Management.Automation.Language.Ast]$Expr)
         if ($Expr -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
@@ -761,26 +798,21 @@ try {
             foreach ($var in $lhs.FindAll({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] }, $true)) {
                 $vp = [string]$var.VariablePath.UserPath
                 if ($vp -match '^(?:(?:local|global|script|private):)?PSDefaultParameterValues$') {
-                    # Guarded arguments must be supplied explicitly, not as defaults.
+                    # Only common diagnostics defaults are independent of an individual cmdlet's aliases.
                     if ($lhs -isnot [System.Management.Automation.Language.IndexExpressionAst] -or
                         $lhs.Index -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
-                        $lhs.Index.Value -notmatch '^[^:]+:[a-zA-Z]+$' -or
-                        $lhs.Index.Value -match ':(ComputerName|CimSession|PSSession|ClassName|ResultClassName|Association|Query|Count|AsJob|Source|Credential|Name|Server)$') {
-                        $paramKey = if ($lhs -is [System.Management.Automation.Language.IndexExpressionAst] -and $lhs.Index -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
-                            $lhs.Index.Value
-                        } else {
-                            '$PSDefaultParameterValues'
-                        }
-                        return @{ ok = $false; rule = 'A4'; reason = "禁止通过 `$PSDefaultParameterValues 预设或整表覆盖受检参数（$paramKey），请直接在对应命令中显式传参。" }
+                        $lhs.Index.Value -notmatch '^[^:]+:(Verbose|Debug|ErrorAction|WarningAction|InformationAction)$') {
+                        return @{ ok = $false; rule = 'A4'; reason = '禁止通过 $PSDefaultParameterValues 预设或整表覆盖受检参数，请直接在对应命令中显式传参。' }
                     }
                 }
                 if ($vp -eq 'env:PSModulePath' -or ($var.VariablePath.IsDriveQualified -and $vp -notmatch '^env:')) {
-                    return @{ ok = $false; rule = 'A3'; reason = "禁止覆写模块路径或受保护驱动器作用域（$vp），请改用无作用域前缀的局部变量。" }
+                    return @{ ok = $false; rule = 'A3'; reason = '禁止覆写模块路径或受保护驱动器作用域，请改用无作用域前缀的局部变量。' }
                 }
             }
         }
 
         # Inspect every CommandAst for A2, A4, A5, A6, A7
+        $localNetwork = $null
         $commands = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)
         foreach ($cmd in $commands) {
             $elements = $cmd.CommandElements
@@ -930,18 +962,11 @@ try {
                             }
                         }
                         $clsVal = ([string]$np.arg.Value).Trim()
-                        if ($script:DeniedWmiFileClasses.Contains($clsVal)) {
+                        if ($clsVal -notmatch '^[A-Za-z_][A-Za-z0-9_]*$' -or $clsVal -match $script:DeniedWmiClassRegex) {
                             return @{
                                 ok     = $false
                                 rule   = 'A5'
-                                reason = "禁止经 WMI 文件类（$clsVal）遍历本地文件，查本地文件请改用 read、ls、fffind、ffgrep。"
-                            }
-                        }
-                        if ($resolved -eq 'ResultClassName' -and $script:DeniedWmiGenericBaseClasses.Contains($clsVal)) {
-                            return @{
-                                ok     = $false
-                                rule   = 'A5'
-                                reason = "Get-CimAssociatedInstance -ResultClassName 禁止使用泛化根基类（$clsVal），请指定具体目标类。"
+                                reason = 'WMI 查询必须指定具体的非文件类名；查本地文件请改用 read、ls、fffind、ffgrep。'
                             }
                         }
                     } elseif ($resolved -eq 'Association') {
@@ -954,11 +979,11 @@ try {
                             }
                         }
                         $assocVal = ([string]$np.arg.Value).Trim()
-                        if ($script:DeniedWmiFileAssociations.Contains($assocVal) -or $script:DeniedWmiFileClasses.Contains($assocVal)) {
+                        if ($assocVal -notmatch '^[A-Za-z_][A-Za-z0-9_]*$' -or $assocVal -match $script:DeniedWmiClassRegex) {
                             return @{
                                 ok     = $false
                                 rule   = 'A5'
-                                reason = "禁止经 WMI 文件关联类（$assocVal）遍历本地文件，查本地文件请改用 read、ls、fffind、ffgrep。"
+                                reason = 'WMI 查询必须指定具体的非文件关联类名；查本地文件请改用 read、ls、fffind、ffgrep。'
                             }
                         }
                     } elseif ($resolved -eq 'Query') {
@@ -971,15 +996,17 @@ try {
                             }
                         }
                         $qVal = [string]$np.arg.Value
-                        if ($qVal -match $script:DeniedWmiClassRegex) {
+                        if ($qVal -notmatch '^\s*SELECT\s' -or $qVal -match $script:DeniedWmiClassRegex) {
                             return @{
                                 ok     = $false
                                 rule   = 'A5'
-                                reason = "禁止在 WMI 查询中访问本地文件类（$($Matches[1])），查本地文件请改用 read、ls、fffind、ffgrep。"
+                                reason = 'WQL 仅允许对具体非文件类执行 SELECT；查本地文件请改用 read、ls、fffind、ffgrep。'
                             }
                         }
                     } elseif ($resolved -eq 'InputObject') {
                         $hasInputObject = $true
+                    } elseif ($resolved -eq 'ResourceUri') {
+                        return @{ ok = $false; rule = 'A5'; reason = 'WMI 查询须指定具体的本机类或 SELECT 查询，禁止使用 -ResourceUri。' }
                     }
                 }
                 # Get-CimAssociatedInstance must declare explicit static -ResultClassName and cannot pass file associations positionally
@@ -991,8 +1018,9 @@ try {
                             reason = 'Get-CimAssociatedInstance 必须显式指定静态字面量 -ResultClassName，防止经关联类绕过本地文件类拦截。'
                         }
                     }
-                    if (-not $hasAssociation -and $positionals.Count -ge 2) {
-                        $posAssoc = $positionals[1]
+                    $assocIndex = if ($hasInputObject) { 0 } else { 1 }
+                    if (-not $hasAssociation -and $positionals.Count -gt $assocIndex) {
+                        $posAssoc = $positionals[$assocIndex]
                         if ($posAssoc -isnot [System.Management.Automation.Language.StringConstantExpressionAst]) {
                             return @{
                                 ok     = $false
@@ -1001,11 +1029,11 @@ try {
                             }
                         }
                         $assocVal = ([string]$posAssoc.Value).Trim()
-                        if ($script:DeniedWmiFileAssociations.Contains($assocVal) -or $script:DeniedWmiFileClasses.Contains($assocVal)) {
+                        if ($assocVal -notmatch '^[A-Za-z_][A-Za-z0-9_]*$' -or $assocVal -match $script:DeniedWmiClassRegex) {
                             return @{
                                 ok     = $false
                                 rule   = 'A5'
-                                reason = "禁止经 WMI 文件关联类（$assocVal）遍历本地文件，查本地文件请改用 read、ls、fffind、ffgrep。"
+                                reason = 'WMI 查询必须指定具体的非文件关联类名；查本地文件请改用 read、ls、fffind、ffgrep。'
                             }
                         }
                     }
@@ -1021,18 +1049,23 @@ try {
                         }
                     }
                     $clsVal = ([string]$pos0.Value).Trim()
-                    if ($script:DeniedWmiFileClasses.Contains($clsVal)) {
+                    if ($clsVal -notmatch '^[A-Za-z_][A-Za-z0-9_]*$' -or $clsVal -match $script:DeniedWmiClassRegex) {
                         return @{
                             ok     = $false
                             rule   = 'A5'
-                            reason = "禁止经 WMI 文件类（$clsVal）遍历本地文件，查本地文件请改用 read、ls、fffind、ffgrep。"
+                            reason = 'WMI 查询必须指定具体的非文件类名；查本地文件请改用 read、ls、fffind、ffgrep。'
                         }
                     }
                 }
             }
 
-            # A7: Network probe offline, count/AsJob limits, static target & loopback guard
+            # A7: Network probe offline, count/AsJob limits, static target & loopback/local-host guard
             if ($isNetProbe) {
+                if ($null -eq $localNetwork) {
+                    try { $localNetwork = Get-LocalNetworkSnapshot } catch {
+                        return @{ ok = $false; rule = 'A7'; reason = '无法核验本机网卡地址，已拒绝网络探测。' }
+                    }
+                }
                 if ($normName -ieq 'Test-Connection') {
                     $targetAsts = @()
                     $hasNamedTarget = $false
@@ -1058,11 +1091,15 @@ try {
                             $targetAsts += $np.arg
                         }
                     }
+                    $targetPositionals = if ($hasNamedTarget) { 0 } else { 1 }
+                    if ($positionals.Count -gt $targetPositionals) {
+                        return @{ ok = $false; rule = 'A6'; reason = 'Test-Connection 不允许额外的位置参数，请仅指定本机发起的探测目标。' }
+                    }
                     if (-not $hasNamedTarget -and $positionals.Count -gt 0) {
                         $targetAsts += $positionals[0]
                     }
                     if ($targetAsts.Count -eq 0) {
-                        return @{ ok = $false; rule = 'A7'; reason = 'Test-Connection 必须指定静态字面量目标主机（网关或公网地址）。' }
+                        return @{ ok = $false; rule = 'A7'; reason = 'Test-Connection 必须指定静态字面量目标主机（网关、域名或公网地址）。' }
                     }
                     foreach ($tAst in $targetAsts) {
                         $vals = Get-StaticString -Expr $tAst
@@ -1070,8 +1107,8 @@ try {
                             return @{ ok = $false; rule = 'A7'; reason = 'Test-Connection 目标主机须为静态字面量（可先查出网关地址，再以字面量传入或经 codemode 组合调用）。' }
                         }
                         foreach ($v in $vals) {
-                            if (Test-IsLoopbackOrUnspecifiedTarget -RawTarget $v) {
-                                return @{ ok = $false; rule = 'A7'; reason = "禁止探测本机回环或未指定地址（$v），仅允许探测网关与外部目标。" }
+                            if (-not (Test-ExternalProbeTarget -Target $v -LocalNetwork $localNetwork)) {
+                                return @{ ok = $false; rule = 'A7'; reason = '禁止探测本机、回环或未指定地址，仅允许探测网关与外部目标。' }
                             }
                         }
                     }
@@ -1096,8 +1133,8 @@ try {
                             return @{ ok = $false; rule = 'A7'; reason = 'Test-NetConnection 目标主机须为静态字面量（可先查出地址，再以字面量传入或经 codemode 组合调用）。' }
                         }
                         foreach ($v in $vals) {
-                            if (Test-IsLoopbackOrUnspecifiedTarget -RawTarget $v) {
-                                return @{ ok = $false; rule = 'A7'; reason = "禁止探测本机回环或未指定地址（$v），仅允许探测网关与外部目标。" }
+                            if (-not (Test-ExternalProbeTarget -Target $v -LocalNetwork $localNetwork)) {
+                                return @{ ok = $false; rule = 'A7'; reason = '禁止探测本机、回环或未指定地址，仅允许探测网关与外部目标。' }
                             }
                         }
                     }
@@ -1124,8 +1161,11 @@ try {
                             return @{ ok = $false; rule = 'A7'; reason = "Resolve-DnsName -$($item.param) 必须使用静态字面量。" }
                         }
                         foreach ($v in $vals) {
-                            if (Test-IsLoopbackOrUnspecifiedTarget -RawTarget $v) {
-                                return @{ ok = $false; rule = 'A7'; reason = "禁止解析或指向本机回环地址（$v）。" }
+                            if (-not (Test-ExternalProbeTarget -Target $v -LocalNetwork $localNetwork)) {
+                                if ($item.param -eq 'Server') {
+                                    return @{ ok = $false; rule = 'A7'; reason = '禁止将本机或回环地址指定为 DNS 服务器。' }
+                                }
+                                return @{ ok = $false; rule = 'A7'; reason = '禁止查询本机或回环名称与地址。' }
                             }
                         }
                     }

@@ -1095,6 +1095,22 @@ fn u01_slash_completion_enter_executes_once_while_tab_completes() {
 }
 
 #[test]
+fn pwsh_completion_requires_the_server_capability() {
+    let mut engine = TuiEngine::new(100, 30);
+    let mut snapshot = ClientSnapshot::default();
+    engine.editor.insert_str("/skill:pwsh");
+    engine.refresh_inline_completion(&snapshot, None, &mut Vec::new());
+    assert!(engine.popup.is_none());
+
+    snapshot.commands = std::sync::Arc::new(vec!["/skill:pwsh".into()]);
+    engine.refresh_inline_completion(&snapshot, None, &mut Vec::new());
+    assert!(matches!(
+        engine.popup,
+        Some(TuiPopup::SlashCompletion { items, .. }) if items.iter().any(|item| item.command == "/skill:pwsh")
+    ));
+}
+
+#[test]
 fn u02_u11_tool_fields_show_group_titles_and_drag_select_does_not_toggle_fold() {
     let mut engine = TuiEngine::new(110, 34);
     let snap = ClientSnapshot::default();

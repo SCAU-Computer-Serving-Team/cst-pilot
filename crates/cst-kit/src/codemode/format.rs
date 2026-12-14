@@ -381,6 +381,7 @@ pub fn format_error_for_ui_and_model(
     error: &CodemodeError,
     calls: &[CodemodeNestedCallRecord],
 ) -> (String, String, String) {
+    let interrupted = error.message == "InternalError: interrupted";
     let (kind_str, ui_summary) = match error.kind {
         CodemodeErrorKind::Timeout => (
             "timeout".to_owned(),
@@ -388,10 +389,10 @@ pub fn format_error_for_ui_and_model(
         ),
         CodemodeErrorKind::Aborted => ("aborted".to_owned(), "脚本执行已中止。".to_owned()),
         CodemodeErrorKind::Sandbox => {
-            if error.message.contains("interrupted") {
+            if interrupted {
                 (
                     "timeout".to_owned(),
-                    "脚本指令步数超出上限，已强制中断。".to_owned(),
+                    "脚本超出沙箱执行预算，已中断。".to_owned(),
                 )
             } else {
                 (
@@ -416,13 +417,15 @@ pub fn format_error_for_ui_and_model(
     };
 
     let mut model_text = match error.kind {
-        CodemodeErrorKind::Sandbox if error.message.contains("interrupted") => {
-            "脚本同步指令步数超过沙箱上限（200,000 步）已被中断，请避免死循环或大数组全量循环，改用 ffgrep 或分页参数缩小数据量。".to_owned()
+        CodemodeErrorKind::Sandbox if interrupted => {
+            "脚本超出沙箱执行预算，已中断。请检查循环退出条件，或用检索过滤、分页参数缩小数据量。"
+                .to_owned()
         }
         CodemodeErrorKind::Timeout => {
             format!(
-                "{}（可在脚本首行 // @options 中将 timeout_ms 最高设至 120000，或拆分耗时子调用）",
-                redact_text(&error.message)
+                "{}（可在脚本首行 // @options 中将 timeout_ms 最高设至 {}，或拆分耗时子调用）",
+                redact_text(&error.message),
+                super::MAX_TIMEOUT_MS
             )
         }
         CodemodeErrorKind::Script => redact_text(
@@ -447,4 +450,27 @@ pub fn format_error_for_ui_and_model(
     }
     let (bounded_model_text, _) = format_head_tail_bounded(&model_text, 12_000, MAX_OUTPUT_BYTES);
     (kind_str, ui_summary, bounded_model_text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_runtime_interrupt_is_reported_as_budget_exhaustion() {
+        let mut error = CodemodeError {
+            kind: CodemodeErrorKind::Sandbox,
+            name: None,
+            message: "InternalError: interrupted".into(),
+            stack: None,
+        };
+        let (kind, ui, model) = format_error_for_ui_and_model(&error, &[]);
+        assert_eq!(kind, "timeout");
+        assert!(ui.contains("执行预算") && model.contains("执行预算"));
+
+        error.message = "background operation interrupted by host".into();
+        let (kind, _, model) = format_error_for_ui_and_model(&error, &[]);
+        assert_eq!(kind, "sandbox");
+        assert_eq!(model, error.message);
+    }
 }

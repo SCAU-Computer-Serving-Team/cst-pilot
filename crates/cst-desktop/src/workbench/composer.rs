@@ -1190,8 +1190,13 @@ impl ComposerView {
             && !overlaps_token(slash_start)
         {
             let query = query.to_ascii_lowercase();
+            let snapshot = self.client.snapshot();
             let items: Vec<_> = SLASH_CATALOG
                 .iter()
+                .filter(|item| {
+                    item.command != "/skill:pwsh"
+                        || snapshot.commands.iter().any(|name| name == item.command)
+                })
                 .filter(|item| {
                     item.command[1..].contains(&query)
                         || item.short_label.to_ascii_lowercase().contains(&query)

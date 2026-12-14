@@ -29,6 +29,14 @@ struct RegValue {
     kind: u32,
     bytes: Vec<u8>,
 }
+fn skipped_value_type(hive_label: &str, path: &str, kind: u32) -> NativeError {
+    NativeError {
+        source: format!(r"{hive_label}\{path}"),
+        code: None,
+        message: format!("自启命令的注册表值类型（{kind}）不是字符串，已跳过。"),
+    }
+}
+
 fn registry_error(hive_label: &str, path: &str, error: WIN32_ERROR) -> NativeError {
     NativeError {
         source: format!(r"{hive_label}\{path}"),
@@ -186,14 +194,8 @@ pub(super) fn snapshot(control: &Control) -> Result<StartupSnapshot, NativeError
     ] {
         for value in query(hive, label, &path, control, &mut out.errors) {
             if value.kind != REG_SZ.0 && value.kind != REG_EXPAND_SZ.0 {
-                out.errors.push(NativeError {
-                    source: format!(r"{label}\{path}"),
-                    code: None,
-                    message: format!(
-                        "自启项 \"{}\" 的注册表值类型（{}）不是字符串，已跳过。",
-                        value.name, value.kind
-                    ),
-                });
+                out.errors
+                    .push(skipped_value_type(label, &path, value.kind));
                 continue;
             }
             let disabled = approval_disabled(
@@ -270,4 +272,20 @@ pub(super) fn snapshot(control: &Control) -> Result<StartupSnapshot, NativeError
             .push(json!({"scope":scope,"path":path,"items":items}));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn skipped_registry_value_reports_only_key_and_type() {
+        let error = super::skipped_value_type("HKCU", "test-key", 3);
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            serde_json::json!({
+                "source": r"HKCU\test-key",
+                "code": null,
+                "message": "自启命令的注册表值类型（3）不是字符串，已跳过。"
+            })
+        );
+    }
 }

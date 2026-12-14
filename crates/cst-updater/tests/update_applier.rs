@@ -347,6 +347,44 @@ fn replaces_program_merges_defaults_preserves_users_and_removes_obsolete_resourc
 }
 
 #[test]
+fn prompt_bridge_replaces_a_coexisting_canonical_prompt_and_rolls_back_both_names() {
+    let canonical = cst_os::SYSTEM_PROMPT_REL_PATH;
+    let legacy = cst_os::LEGACY_SYSTEM_PROMPT_REL_PATH;
+    for fail in [false, true] {
+        let f = Fixture::new();
+        for (rel, content) in [(canonical, "old canonical"), (legacy, "old legacy")] {
+            let file = f.root.join(rel);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, content).unwrap();
+        }
+        let mut bridge = files();
+        bridge.remove(canonical).unwrap();
+        bridge.insert(legacy.into(), b"bridge prompt".to_vec());
+        let package = f.package_with(bridge);
+        let result = Applier::new(&f.root, key())
+            .unwrap()
+            .apply(
+                package,
+                &Host {
+                    fail,
+                    ..Default::default()
+                },
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        if fail {
+            assert_eq!(result, ApplyOutcome::RolledBack);
+            assert_eq!(f.read(canonical), b"old canonical");
+            assert_eq!(f.read(legacy), b"old legacy");
+        } else {
+            assert_eq!(result, ApplyOutcome::Updated { restarted: true });
+            assert!(!f.root.join(canonical).exists());
+            assert_eq!(f.read(legacy), b"bridge prompt");
+        }
+    }
+}
+
+#[test]
 fn health_failure_rolls_back_every_program_and_config_without_touching_users() {
     let f = Fixture::new();
     let old = f.old_program();

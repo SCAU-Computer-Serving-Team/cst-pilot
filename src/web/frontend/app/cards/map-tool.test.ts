@@ -205,6 +205,11 @@ test("ffgrep maps skippedLargeFiles, skipped, match rows, and empty matches to C
 test("pwsh renders output once as text, joins loadedModules, hides data/output fields, and shows truncation notice", () => {
 	const payload = mapTool(call("pwsh"), result({ data: { error: "diagnostic field" } }, ""));
 	assert.equal(payload.status, "success");
+	const failed = mapTool(
+		call("pwsh"),
+		result({ error: "blocked", errorKind: "blocked", rule: "A5", elapsedMs: 1 }, ""),
+	);
+	assert.equal(failed.status, "error");
 	const empty = mapTool(
 		call("pwsh"),
 		result(

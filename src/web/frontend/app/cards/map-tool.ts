@@ -246,7 +246,10 @@ export function mapTool(call: Call, result: Message): CardView {
 	const hasUsefulData = source && Object.entries(source).some(([key, value]) => !noticeKeys.has(key) && value != null);
 	const hasError = !!(detail?.error || source?.error);
 	const partialError =
-		(call.name !== "pwsh" && !!source && Object.values(source).some((value) => !!record(value)?.error)) ||
+		(!!source &&
+			Object.entries(source).some(
+				([key, value]) => !(call.name === "pwsh" && key === "data") && !!record(value)?.error,
+			)) ||
 		isNonEmptyError(source?.degradedFrom) ||
 		isNonEmptyError(source?.collectionErrors) ||
 		isNonEmptyError(source?.smartErrors) ||
@@ -256,7 +259,7 @@ export function mapTool(call: Call, result: Message): CardView {
 		typeof detail?.queryCount === "number" &&
 		detail.successfulQueries < detail.queryCount;
 	const status: CardView["status"] =
-		result.isError || (hasError && !hasUsefulData)
+		result.isError || (hasError && (call.name === "pwsh" || !hasUsefulData))
 			? "error"
 			: hasError ||
 					partialError ||
