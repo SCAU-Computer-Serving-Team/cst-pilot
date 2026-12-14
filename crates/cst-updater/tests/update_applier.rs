@@ -189,10 +189,7 @@ fn files() -> BTreeMap<String, Vec<u8>> {
             "app/fonts/JetBrainsMono-OFL.txt".into(),
             b"SIL OFL 1.1".to_vec(),
         ),
-        (
-            "app/prompts/APPEND_SYSTEM.md".into(),
-            b"synthetic prompt".to_vec(),
-        ),
+        ("app/prompts/AGENTS.md".into(), b"synthetic prompt".to_vec()),
         (
             "app/tools/pwsh-bootstrap.ps1".into(),
             b"# synthetic pwsh bootstrap".to_vec(),

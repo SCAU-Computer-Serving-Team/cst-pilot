@@ -30,7 +30,7 @@ async fn real_sdk_session_plans_and_exports_two_revisions_using_complete_tool_re
     }
     fs::create_dir_all(fixture.0.join("app/prompts")).unwrap();
     fs::write(
-        fixture.0.join("app/prompts/APPEND_SYSTEM.md"),
+        fixture.0.join("app/prompts/AGENTS.md"),
         "测试用维修交付规则。",
     )
     .unwrap();

@@ -51,7 +51,7 @@ impl TempKit {
         fs::create_dir_all(root.join("data/telemetry")).unwrap();
         fs::create_dir_all(root.join(".state")).unwrap();
         fs::write(root.join("VERSION"), "cst-pilot v0.9.5\n").unwrap();
-        fs::write(root.join("app/prompts/APPEND_SYSTEM.md"), "test").unwrap();
+        fs::write(root.join("app/prompts/AGENTS.md"), "test").unwrap();
         for skill in SKILL_NAMES {
             let p = root.join(format!("app/skills/{skill}/SKILL.md"));
             fs::create_dir_all(p.parent().unwrap()).unwrap();

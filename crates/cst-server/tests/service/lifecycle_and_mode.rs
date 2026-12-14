@@ -459,7 +459,7 @@ fn cst_server_health_check_cli_validates_kit_fonts_and_version_without_taking_lo
     fs::create_dir_all(dir.join("app/prompts")).unwrap();
     fs::create_dir_all(dir.join("data/config")).unwrap();
     fs::write(dir.join("VERSION"), "cst-pilot v0.9.4\n").unwrap();
-    fs::write(dir.join("app/prompts/APPEND_SYSTEM.md"), "测试系统规则。").unwrap();
+    fs::write(dir.join("app/prompts/AGENTS.md"), "测试系统规则。").unwrap();
     for name in SKILL_NAMES {
         let p = dir.join(format!("app/skills/{name}/SKILL.md"));
         fs::create_dir_all(p.parent().unwrap()).unwrap();

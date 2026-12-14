@@ -36,7 +36,7 @@ impl Fixture {
                 &format!("---\nname: {name}\ndescription: {name} 工具指南\n---\n维护指南。"),
             );
         }
-        fixture.write("app/prompts/APPEND_SYSTEM.md", "CST Pilot 固定诊断规则。");
+        fixture.write("app/prompts/AGENTS.md", "CST Pilot 固定诊断规则。");
         fixture
     }
     fn path(&self, path: &str) -> PathBuf {
@@ -960,8 +960,8 @@ async fn real_repo_skills_and_prompt_load_cleanly_across_different_cwd() {
     let fixture = Fixture::new();
     std::fs::create_dir_all(fixture.path("app/prompts")).unwrap();
     std::fs::copy(
-        repo_root.join("app/prompts/APPEND_SYSTEM.md"),
-        fixture.path("app/prompts/APPEND_SYSTEM.md"),
+        repo_root.join("app/prompts/AGENTS.md"),
+        fixture.path("app/prompts/AGENTS.md"),
     )
     .unwrap();
     for name in SKILL_NAMES {
@@ -1024,7 +1024,7 @@ async fn real_repo_skills_and_prompt_load_cleanly_across_different_cwd() {
     assert!(prompt.contains("<location>"));
     assert!(
         !prompt.contains("app/skills/<技能名>/SKILL.md"),
-        "APPEND_SYSTEM.md must direct model to <location> absolute path, not cwd-relative path"
+        "AGENTS.md must direct model to <location> absolute path, not cwd-relative path"
     );
 
     // Reading a skill via its absolute `<location>` from a different `cwd` must succeed.
