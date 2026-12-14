@@ -1136,7 +1136,7 @@ async fn live_runbook_bitlocker_status_and_web_contract() {
                 items: vec![RunbookItem {
                     summary: "刷新 DNS 缓存".into(),
                     command: "ipconfig /flushdns".into(),
-                    shell: Shell::Cmd,
+                    shell: Shell::Powershell,
                     admin: false,
                 }],
             },

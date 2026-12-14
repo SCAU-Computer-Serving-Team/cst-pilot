@@ -239,8 +239,11 @@ fn scan_segment<'a>(src: &'a str, out: &mut Vec<&'a str>, pending: &mut Vec<&'a 
             continue;
         }
 
-        // `+=` assignment after variable LHS
-        if b == b'+' && pending_assign_lhs && pos + 1 < bytes.len() && bytes[pos + 1] == b'=' {
+        // Compound assignments after a variable/member/index LHS.
+        if matches!(b, b'+' | b'-' | b'*' | b'/' | b'%')
+            && pending_assign_lhs
+            && bytes.get(pos + 1) == Some(&b'=')
+        {
             expect_cmd = true;
             pending_assign_lhs = false;
             pos += 2;
@@ -263,12 +266,7 @@ fn scan_segment<'a>(src: &'a str, out: &mut Vec<&'a str>, pending: &mut Vec<&'a 
 
         // Variable at statement head (`$x = Get-Foo`)
         if b == b'$' {
-            pos += 1;
-            while pos < bytes.len()
-                && (bytes[pos].is_ascii_alphanumeric() || matches!(bytes[pos], b'_' | b':'))
-            {
-                pos += 1;
-            }
+            pos = skip_variable(src, pos);
             if expect_cmd {
                 pending_assign_lhs = true;
                 expect_cmd = false;
@@ -312,12 +310,13 @@ fn scan_segment<'a>(src: &'a str, out: &mut Vec<&'a str>, pending: &mut Vec<&'a 
                 pos = skip_double_quoted_string(src, pos, pending);
                 continue;
             }
-            if pos < bytes.len() && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_') {
-                while pos < bytes.len()
-                    && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_')
-                {
-                    pos += 1;
-                }
+            if bytes.get(pos) == Some(&b'$') {
+                pos = skip_variable(src, pos);
+                continue;
+            }
+            let after = skip_name(src, pos, false);
+            if after != pos {
+                pos = after;
                 continue;
             }
             pending_assign_lhs = false;
@@ -367,6 +366,34 @@ fn is_cmd_start_byte(b: u8) -> bool {
     b.is_ascii_alphabetic() || matches!(b, b'_' | b'\\')
 }
 
+fn skip_name(src: &str, mut pos: usize, scoped: bool) -> usize {
+    for ch in src[pos..].chars() {
+        if ch.is_alphanumeric() || ch == '_' || (scoped && ch == ':') {
+            pos += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    pos
+}
+
+fn skip_variable(src: &str, start: usize) -> usize {
+    let bytes = src.as_bytes();
+    let mut pos = start + 1;
+    if bytes.get(pos) != Some(&b'{') {
+        return skip_name(src, pos, true);
+    }
+    pos += 1;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            b'}' => return pos + 1,
+            b'`' => pos = (pos + 2).min(bytes.len()),
+            _ => pos += 1,
+        }
+    }
+    pos
+}
+
 fn next_non_ws_is_single_eq(bytes: &[u8], mut pos: usize) -> bool {
     while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
         pos += 1;
@@ -408,6 +435,28 @@ fn skip_bracket_expr<'a>(src: &'a str, mut pos: usize, pending: &mut Vec<&'a str
             }
             b'\'' => pos = skip_single_quoted_string(bytes, pos),
             b'"' => pos = skip_double_quoted_string(src, pos, pending),
+            b'(' => {
+                let start = pos + 1;
+                let end = find_matching_paren(bytes, start);
+                pending.push(&src[start..end]);
+                pos = (end + 1).min(bytes.len());
+            }
+            b'<' if bytes.get(pos + 1) == Some(&b'#') => pos = skip_block_comment(bytes, pos),
+            b'#' => {
+                while pos < bytes.len() && !matches!(bytes[pos], b'\r' | b'\n') {
+                    pos += 1;
+                }
+            }
+            b'@' if bytes
+                .get(pos + 1)
+                .is_some_and(|&b| matches!(b, b'\'' | b'"')) =>
+            {
+                if let Some(after_nl) = skip_here_string_header(bytes, pos + 2) {
+                    pos = skip_here_string_body(src, after_nl, bytes[pos + 1], pending);
+                } else {
+                    pos += 1;
+                }
+            }
             _ => pos += 1,
         }
     }
@@ -741,6 +790,9 @@ $r.adapters = Get-NetAdapter | Select-Object Name
 $r.nested.ip = Get-NetIPConfiguration
 $r['dns'] = Get-DnsClientServerAddress -AddressFamily IPv4
 $r["route"] = Get-NetRoute -DestinationPrefix "0.0.0.0/0"
+$r[(Get-DnsClient)] = 1
+$r.适配器 += Get-NetAdapterStatistics
+${network state}['options' <# [ ] #>] = Get-DnsClientGlobalSetting
 $r.'probe' = Resolve-DnsName -Name 'example.com'
 [array]$fw = Get-NetFirewallProfile
 $h = @{ 'tasks' = Get-ScheduledTask; "def" = Get-MpComputerStatus }
@@ -755,6 +807,9 @@ try { $r.tnc = Test-NetConnection example.com -Port 443 } catch {}
             "get-netipconfiguration",
             "get-dnsclientserveraddress",
             "get-netroute",
+            "get-dnsclient",
+            "get-netadapterstatistics",
+            "get-dnsclientglobalsetting",
             "resolve-dnsname",
             "get-netfirewallprofile",
             "get-scheduledtask",
@@ -772,6 +827,9 @@ try { $r.tnc = Test-NetConnection example.com -Port 443 } catch {}
         for probe in [
             "$r.ping = Test-Connection 223.5.5.5 -Count 1",
             "$r['dns'] = Resolve-DnsName example.com",
+            "$r[(Resolve-DnsName example.com)] = 1",
+            "$r.结果 += Test-Connection example.com",
+            "${dns state}['ping'] = Test-Connection example.com",
             "[object]$x = Test-NetConnection example.com -Port 443",
         ] {
             let err = precheck_script_with_offline(probe, &idx, true).unwrap_err();

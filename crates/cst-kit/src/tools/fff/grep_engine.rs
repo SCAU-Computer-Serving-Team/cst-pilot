@@ -1096,7 +1096,7 @@ fn run_grep_single_file(
                 "目标文件为受限重解析点或符号链接，不支持检索内容。".to_owned()
             }
             SearchGuardError::CloudPlaceholder => {
-                "目标文件为未本地驻留的云占位文件，已拒绝读取以避免触发在线下载。".to_owned()
+                "目标文件未在本地驻留（云占位或离线项），已跳过以避免触发下载。".to_owned()
             }
             SearchGuardError::IoOrAccess => {
                 "目标文件无法打开（可能无读取权限、被其他进程独占锁定或路径已失效）。".to_owned()

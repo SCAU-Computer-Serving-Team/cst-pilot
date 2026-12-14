@@ -36,7 +36,7 @@ pub fn resolve_powershell_51() -> Option<PathBuf> {
 pub(crate) fn encode_windows_env_block(mut entries: Vec<(String, std::ffi::OsString)>) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
 
-    entries.sort_by_key(|a| a.0.to_ascii_uppercase());
+    entries.sort_by_key(|(key, _)| env_key(key).encode_utf16().collect::<Vec<_>>());
     let mut block = Vec::new();
     for (k, v) in entries {
         block.extend(k.encode_utf16());
@@ -61,7 +61,10 @@ pub(crate) fn encode_windows_env_block(mut entries: Vec<(String, std::ffi::OsStr
 ///   on stock Windows machines without passing `-ExecutionPolicy Bypass`.
 /// - Strips `CST_*`, `PI_*`, proxy settings, and AI/cloud/auth credential variables.
 #[cfg(windows)]
-pub(crate) fn build_runbook_env_block(system_dir: &Path, kit_root: &Path) -> Vec<u16> {
+pub(crate) fn read_runbook_env(
+    system_dir: &Path,
+    kit_root: &Path,
+) -> Result<Vec<(String, OsString)>, String> {
     let windows_dir = cst_os::windows_directory().unwrap_or_else(|_| {
         system_dir
             .parent()
@@ -83,16 +86,40 @@ pub(crate) fn build_runbook_env_block(system_dir: &Path, kit_root: &Path) -> Vec
         windows::Win32::System::Registry::HKEY_CURRENT_USER,
         "Environment",
     );
-    let entries = build_runbook_env_entries(
+    build_runbook_env_entries(
         system_dir,
         &windows_dir,
         kit_root,
-        &process_env,
-        &machine_env,
-        &volatile_user_env,
-        &user_env,
-    );
-    encode_windows_env_block(entries)
+        RunbookEnvSources {
+            process: &process_env,
+            machine: &machine_env,
+            volatile_user: &volatile_user_env,
+            user: &user_env,
+        },
+        can_create_temp_file,
+    )
+}
+
+#[cfg(windows)]
+fn can_create_temp_file(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::{FILE_ADD_FILE, FILE_FLAG_BACKUP_SEMANTICS};
+
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_ADD_FILE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)
+        .and_then(|file| file.metadata())
+        .is_ok_and(|meta| meta.is_dir())
+}
+
+#[cfg(any(windows, test))]
+pub(crate) struct RunbookEnvSources<'a> {
+    pub process: &'a [(String, OsString)],
+    // The last field is true only for REG_EXPAND_SZ.
+    pub machine: &'a [(String, String, bool)],
+    pub volatile_user: &'a [(String, String, bool)],
+    pub user: &'a [(String, String, bool)],
 }
 
 #[cfg(any(windows, test))]
@@ -100,65 +127,111 @@ pub(crate) fn build_runbook_env_entries(
     system_dir: &Path,
     windows_dir: &Path,
     kit_root: &Path,
-    process_env: &[(String, OsString)],
-    machine_env: &[(String, String)],
-    volatile_user_env: &[(String, String)],
-    user_env: &[(String, String)],
-) -> Vec<(String, OsString)> {
+    sources: RunbookEnvSources<'_>,
+    temp_usable: impl Fn(&Path) -> bool,
+) -> Result<Vec<(String, OsString)>, String> {
+    let RunbookEnvSources {
+        process: process_env,
+        machine: machine_env,
+        volatile_user: volatile_user_env,
+        user: user_env,
+    } = sources;
     let clean_system = cst_os::strip_windows_verbatim_prefix(system_dir);
     let clean_windows = cst_os::strip_windows_verbatim_prefix(windows_dir);
-    let clean_kit = normalize_win_dir_key(&cst_os::strip_windows_verbatim_prefix(kit_root));
+    let kit_key = |p: &Path| local_win_dir_key(cst_os::strip_windows_verbatim_prefix(p).to_str()?);
+    let clean_kit = kit_key(kit_root);
+    let canonical_kit = std::fs::canonicalize(kit_root)
+        .ok()
+        .as_deref()
+        .and_then(kit_key);
+    let path_outside_kit = |candidate: &str| {
+        let key = local_win_dir_key(candidate)?;
+        let under_kit = |key: &str| {
+            [&clean_kit, &canonical_kit]
+                .into_iter()
+                .flatten()
+                .any(|root| is_same_or_under_win_dir(key, root))
+        };
+        if under_kit(&key) {
+            return None;
+        }
+        let resolved = resolve_existing_path_prefix(Path::new(candidate));
+        let resolved_key = match resolved {
+            Some(path) => {
+                local_win_dir_key(cst_os::strip_windows_verbatim_prefix(&path).to_str()?)?
+            }
+            None => key,
+        };
+        (!under_kit(&resolved_key)).then_some(resolved_key)
+    };
 
     let mut env_map: BTreeMap<String, (String, OsString)> = BTreeMap::new();
+    let mut expandable = HashSet::new();
 
     // Layer 1 (lowest precedence): Machine registry environment.
     // Skip `USERNAME` because HKLM stores `USERNAME=SYSTEM` for non-interactive services.
-    for (k, v) in machine_env {
-        if k.is_empty() || k.starts_with('=') {
+    for (k, v, expand) in machine_env {
+        if k.is_empty() || k.contains(['=', '\0']) {
             continue;
         }
-        let upper = k.to_ascii_uppercase();
+        let upper = env_key(k);
         if upper == "USERNAME" || is_blocked_runbook_env_key(&upper) {
             continue;
+        }
+        if *expand {
+            expandable.insert(upper.clone());
+        } else {
+            expandable.remove(&upper);
         }
         env_map.insert(upper, (k.clone(), OsString::from(v)));
     }
 
     // Layer 2: Safe inherited process environment variables from the host session.
     for (k, v) in process_env {
-        if k.is_empty() || k.starts_with('=') {
+        if k.is_empty() || k.contains(['=', '\0']) {
             continue;
         }
-        let upper = k.to_ascii_uppercase();
+        let upper = env_key(k);
         if is_blocked_runbook_env_key(&upper) {
             continue;
         }
+        expandable.remove(&upper);
         env_map.insert(upper, (k.clone(), v.clone()));
     }
 
     // Layer 3: Interactive user logon session variables (`HKCU\Volatile Environment`),
     // restoring `HOMEDRIVE`, `HOMEPATH`, `LOGONSERVER`, `USERNAME`, `USERPROFILE`, etc.
     // even when `cst-server` was launched with `--sanitize-env`.
-    for (k, v) in volatile_user_env {
-        if k.is_empty() || k.starts_with('=') {
+    for (k, v, expand) in volatile_user_env {
+        if k.is_empty() || k.contains(['=', '\0']) {
             continue;
         }
-        let upper = k.to_ascii_uppercase();
+        let upper = env_key(k);
         if is_blocked_runbook_env_key(&upper) {
             continue;
+        }
+        if *expand {
+            expandable.insert(upper.clone());
+        } else {
+            expandable.remove(&upper);
         }
         env_map.insert(upper, (k.clone(), OsString::from(v)));
     }
 
     // Layer 4: Persistent user registry variables (`HKCU\Environment`: `PNPM_HOME`,
     // `GOPATH`, `JAVA_HOME`, `CARGO_HOME`, `OneDrive`, etc.). Never override session `USERNAME`.
-    for (k, v) in user_env {
-        if k.is_empty() || k.starts_with('=') {
+    for (k, v, expand) in user_env {
+        if k.is_empty() || k.contains(['=', '\0']) {
             continue;
         }
-        let upper = k.to_ascii_uppercase();
+        let upper = env_key(k);
         if upper == "USERNAME" || is_blocked_runbook_env_key(&upper) {
             continue;
+        }
+        if *expand {
+            expandable.insert(upper.clone());
+        } else {
+            expandable.remove(&upper);
         }
         env_map.insert(upper, (k.clone(), OsString::from(v)));
     }
@@ -178,21 +251,46 @@ pub(crate) fn build_runbook_env_entries(
             clean_windows.as_os_str().to_os_string(),
         ),
     );
-    if !env_map.contains_key("SYSTEMDRIVE")
-        && let Some(drive) = extract_drive_prefix(&clean_windows)
-    {
+    if let Some(drive) = extract_drive_prefix(&clean_windows) {
+        expandable.remove("SYSTEMDRIVE");
         env_map.insert(
             "SYSTEMDRIVE".to_owned(),
             ("SystemDrive".to_owned(), OsString::from(drive)),
         );
     }
-    if !env_map.contains_key("ALLUSERSPROFILE")
-        && let Some((_, prog_data)) = env_map.get("PROGRAMDATA").cloned()
+    if !env_map.contains_key("USERPROFILE")
+        && env_map.contains_key("HOMEDRIVE")
+        && env_map.contains_key("HOMEPATH")
     {
-        env_map.insert(
-            "ALLUSERSPROFILE".to_owned(),
-            ("ALLUSERSPROFILE".to_owned(), prog_data),
-        );
+        let key = "USERPROFILE".to_owned();
+        expandable.insert(key.clone());
+        env_map.insert(key.clone(), (key, OsString::from("%HOMEDRIVE%%HOMEPATH%")));
+    }
+    if let Some(profile) = env_map
+        .get("USERPROFILE")
+        .and_then(|(_, value)| value.to_str())
+        .filter(|path| local_win_dir_key(path).is_some())
+        .map(str::to_owned)
+    {
+        for (key, value) in [("HOMEDRIVE", &profile[..2]), ("HOMEPATH", &profile[2..])] {
+            env_map
+                .entry(key.to_owned())
+                .or_insert_with(|| (key.to_owned(), OsString::from(value)));
+        }
+    }
+    for (key, anchor, value) in [
+        ("APPDATA", "USERPROFILE", r"%USERPROFILE%\AppData\Roaming"),
+        (
+            "LOCALAPPDATA",
+            "USERPROFILE",
+            r"%USERPROFILE%\AppData\Local",
+        ),
+        ("ALLUSERSPROFILE", "PROGRAMDATA", "%PROGRAMDATA%"),
+    ] {
+        if env_map.contains_key(anchor) && !env_map.contains_key(key) {
+            expandable.insert(key.to_owned());
+            env_map.insert(key.to_owned(), (key.to_owned(), OsString::from(value)));
+        }
     }
     if !env_map.contains_key("PUBLIC")
         && let Some((_, sys_drive)) = env_map.get("SYSTEMDRIVE")
@@ -207,76 +305,62 @@ pub(crate) fn build_runbook_env_entries(
         );
     }
 
-    // Resolve `%VAR%` placeholders inside merged values in bounded passes (handles nested refs
-    // such as `%PNPM_HOME%` -> `%LOCALAPPDATA%\pnpm` -> `C:\Users\...\AppData\Local\pnpm`).
-    for _ in 0..4 {
-        let snapshot: BTreeMap<String, String> = env_map
-            .iter()
-            .filter_map(|(upper, (_, v))| Some((upper.clone(), v.to_str()?.to_owned())))
-            .collect();
-        let mut changed = false;
-        for (_, val) in env_map.values_mut() {
-            if let Some(text) = val.to_str()
-                && text.contains('%')
-            {
-                let expanded = expand_percent_vars(text, &snapshot);
-                if expanded != text {
-                    *val = OsString::from(expanded);
-                    changed = true;
-                }
-            }
-        }
-        if !changed {
-            break;
+    let snapshot: BTreeMap<String, String> = env_map
+        .iter()
+        .filter_map(|(upper, (_, v))| Some((upper.clone(), v.to_str()?.to_owned())))
+        .collect();
+    for key in &expandable {
+        if let Some(text) = snapshot.get(key)
+            && text.contains('%')
+            && let Some((_, value)) = env_map.get_mut(key)
+        {
+            *value = OsString::from(expand_percent_vars(text, &snapshot, Some(&expandable)));
         }
     }
 
-    let lookup: BTreeMap<String, String> = env_map
+    let mut lookup: BTreeMap<String, String> = env_map
         .iter()
         .filter_map(|(upper, (_, v))| Some((upper.clone(), v.to_str()?.to_owned())))
         .collect();
 
-    // Resolve real host user `TEMP` / `TMP`, never redirecting into `<kit_root>\.state\tmp`.
-    let temp_dir = resolve_host_temp_dir(
-        "TEMP",
-        &clean_windows,
-        &clean_kit,
-        process_env,
-        machine_env,
-        user_env,
-        &lookup,
-    );
-    let tmp_dir = resolve_host_temp_dir(
-        "TMP",
-        &clean_windows,
-        &clean_kit,
-        process_env,
-        machine_env,
-        user_env,
-        &lookup,
-    )
-    .or_else(|| temp_dir.clone())
-    .unwrap_or_else(|| clean_windows.join("Temp").to_string_lossy().into_owned());
+    // Use the session's real temp directories if available. Do not inherit a kit
+    // temp path or start a command with a nonexistent or unwritable directory.
+    let resolve_temp = |key| {
+        [
+            find_env_value_ci(user_env, key),
+            find_env_value_ci(volatile_user_env, key),
+            find_os_env_value_ci(process_env, key),
+            lookup
+                .get("LOCALAPPDATA")
+                .map(|s| format!(r"{}\Temp", s.trim_end_matches(['\\', '/']))),
+            find_env_value_ci(machine_env, key),
+            Some(clean_windows.join("Temp").to_string_lossy().into_owned()),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|value| {
+            let expanded = expand_percent_vars(&value, &lookup, None);
+            let path = expanded.trim().trim_matches('"').trim();
+            (path_outside_kit(path).is_some() && temp_usable(Path::new(path)))
+                .then(|| path.to_owned())
+        })
+    };
+    let temp_dir = resolve_temp("TEMP");
+    let tmp_dir = resolve_temp("TMP").or_else(|| temp_dir.clone());
+    let tmp_dir = tmp_dir.ok_or("找不到工具包外可写的宿主 TEMP/TMP 目录。")?;
     let temp_dir = temp_dir.unwrap_or_else(|| tmp_dir.clone());
+    lookup.insert("TEMP".into(), temp_dir.clone());
+    lookup.insert("TMP".into(), tmp_dir.clone());
 
-    // Build System32-first `PATH`: trusted Windows directories first, followed by Machine,
-    // User, and inherited non-kit local absolute paths (deduplicated case-insensitively).
+    // Keep System32 first, then add the system, user and inherited local directories.
     let ps_dir = clean_system.join("WindowsPowerShell").join("v1.0");
     let mut path_parts: Vec<String> = Vec::new();
     let mut seen_paths: HashSet<String> = HashSet::new();
-    let mut push_path_dir = |candidate: &str, allow_kit: bool| {
+    let mut push_path_dir = |candidate: &str| {
         let trimmed = candidate.trim().trim_matches('"').trim();
-        if trimmed.is_empty() || trimmed.contains('%') || !is_absolute_local_win_path(trimmed) {
-            return;
-        }
-        let key = normalize_win_dir_key(Path::new(trimmed));
-        if key.is_empty() {
-            return;
-        }
-        if !allow_kit && !clean_kit.is_empty() && is_same_or_under_win_dir(&key, &clean_kit) {
-            return;
-        }
-        if seen_paths.insert(key) {
+        if let Some(key) = path_outside_kit(trimmed)
+            && seen_paths.insert(key)
+        {
             path_parts.push(trimmed.to_owned());
         }
     };
@@ -287,20 +371,21 @@ pub(crate) fn build_runbook_env_entries(
         clean_system.join("Wbem").to_string_lossy().into_owned(),
         ps_dir.to_string_lossy().into_owned(),
     ] {
-        push_path_dir(&core, true);
+        push_path_dir(&core);
     }
 
     for raw_path in [
         find_env_value_ci(machine_env, "PATH"),
+        find_env_value_ci(volatile_user_env, "PATH"),
         find_env_value_ci(user_env, "PATH"),
         find_os_env_value_ci(process_env, "PATH"),
     ]
     .into_iter()
     .flatten()
     {
-        let expanded = expand_percent_vars_bounded(&raw_path, &lookup);
+        let expanded = expand_percent_vars(&raw_path, &lookup, None);
         for segment in expanded.split(';') {
-            push_path_dir(segment, false);
+            push_path_dir(segment);
         }
     }
 
@@ -317,15 +402,21 @@ pub(crate) fn build_runbook_env_entries(
         ("TMP", OsString::from(tmp_dir)),
     ];
     for (k, v) in pinned {
-        env_map.insert(k.to_ascii_uppercase(), (k.to_owned(), v));
+        env_map.insert(env_key(k), (k.to_owned(), v));
     }
 
-    env_map.into_values().collect()
+    Ok(env_map.into_values().collect())
 }
 
 #[cfg(any(windows, test))]
 fn is_blocked_runbook_env_key(upper: &str) -> bool {
-    if upper.starts_with("CST_") || upper.starts_with("PI_") {
+    if upper.starts_with("CST_")
+        || upper.starts_with("PI_")
+        || upper.starts_with("PROXY_")
+        || upper.ends_with("_PROXY")
+        || upper.starts_with("GIT_CONFIG_KEY_")
+        || upper.starts_with("GIT_CONFIG_VALUE_")
+    {
         return true;
     }
     if matches!(
@@ -346,6 +437,15 @@ fn is_blocked_runbook_env_key(upper: &str) -> bool {
             | "NO_PROXY"
             | "SOCKS_PROXY"
             | "KUBECONFIG"
+            | "GIT_CONFIG_COUNT"
+            | "GIT_CONFIG_PARAMETERS"
+            | "DATABASE_URL"
+            | "REDIS_URL"
+            | "MONGODB_URI"
+            | "AZURE_STORAGE_CONNECTION_STRING"
+            | "AZURE_STORAGE_SAS"
+            | "SLACK_WEBHOOK_URL"
+            | "DISCORD_WEBHOOK_URL"
     ) {
         return true;
     }
@@ -414,12 +514,25 @@ fn is_blocked_runbook_env_key(upper: &str) -> bool {
 }
 
 #[cfg(any(windows, test))]
-fn find_env_value_ci(entries: &[(String, String)], target: &str) -> Option<String> {
+fn env_key(key: &str) -> String {
+    key.chars()
+        .map(|ch| {
+            let mut upper = ch.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(folded), None) => folded,
+                _ => ch,
+            }
+        })
+        .collect()
+}
+
+#[cfg(any(windows, test))]
+fn find_env_value_ci(entries: &[(String, String, bool)], target: &str) -> Option<String> {
     entries
         .iter()
         .rev()
-        .find(|(k, _)| k.eq_ignore_ascii_case(target))
-        .map(|(_, v)| v.clone())
+        .find(|(k, _, _)| k.eq_ignore_ascii_case(target))
+        .map(|(_, v, _)| v.clone())
 }
 
 #[cfg(any(windows, test))]
@@ -432,86 +545,75 @@ fn find_os_env_value_ci(entries: &[(String, OsString)], target: &str) -> Option<
 }
 
 #[cfg(any(windows, test))]
-fn resolve_host_temp_dir(
-    key: &str,
-    clean_windows: &Path,
-    clean_kit: &str,
-    process_env: &[(String, OsString)],
-    machine_env: &[(String, String)],
-    user_env: &[(String, String)],
-    lookup: &BTreeMap<String, String>,
-) -> Option<String> {
-    let valid = |raw: &str| -> Option<String> {
-        let expanded = expand_percent_vars_bounded(raw, lookup);
-        let trimmed = expanded.trim().trim_matches('"').trim();
-        if trimmed.is_empty() || trimmed.contains('%') || !is_absolute_local_win_path(trimmed) {
+fn expand_percent_vars(
+    input: &str,
+    values: &BTreeMap<String, String>,
+    expandable: Option<&HashSet<String>>,
+) -> String {
+    const MAX_BYTES: usize = 96 * 1024;
+    const MAX_UNITS: usize = 32_766;
+    fn push(out: &mut String, text: &str) -> Option<()> {
+        if text.len() > MAX_BYTES - out.len() {
             return None;
         }
-        let dir_key = normalize_win_dir_key(Path::new(trimmed));
-        if !clean_kit.is_empty() && is_same_or_under_win_dir(&dir_key, clean_kit) {
-            return None;
-        }
-        Some(trimmed.to_owned())
-    };
+        out.push_str(text);
+        Some(())
+    }
 
-    if let Some(u) = find_env_value_ci(user_env, key).and_then(|v| valid(&v)) {
-        return Some(u);
-    }
-    if let Some(local) = lookup.get("LOCALAPPDATA") {
-        let candidate = format!("{}\\Temp", local.trim_end_matches(['\\', '/']));
-        if let Some(v) = valid(&candidate) {
-            return Some(v);
-        }
-    }
-    if let Some(m) = find_env_value_ci(machine_env, key).and_then(|v| valid(&v)) {
-        return Some(m);
-    }
-    if let Some(p) = find_os_env_value_ci(process_env, key).and_then(|v| valid(&v)) {
-        return Some(p);
-    }
-    let fallback = clean_windows.join("Temp");
-    Some(fallback.to_string_lossy().into_owned())
-}
-
-#[cfg(any(windows, test))]
-fn expand_percent_vars_bounded(input: &str, vars: &BTreeMap<String, String>) -> String {
-    let mut cur = input.to_owned();
-    for _ in 0..4 {
-        if !cur.contains('%') {
-            break;
-        }
-        let next = expand_percent_vars(&cur, vars);
-        if next == cur {
-            break;
-        }
-        cur = next;
-    }
-    cur
-}
-
-#[cfg(any(windows, test))]
-fn expand_percent_vars(input: &str, vars: &BTreeMap<String, String>) -> String {
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && let Some(end_rel) = input[i + 1..].find('%')
-        {
-            let name = &input[i + 1..i + 1 + end_rel];
-            if !name.is_empty()
-                && let Some(val) = vars.get(&name.to_ascii_uppercase())
-            {
-                out.push_str(val);
-                i = i + 2 + end_rel;
-                continue;
+    fn expand(
+        mut rest: &str,
+        values: &BTreeMap<String, String>,
+        expandable: Option<&HashSet<String>>,
+        stack: &mut Vec<String>,
+        budget: &mut usize,
+        out: &mut String,
+    ) -> Option<()> {
+        while let Some((prefix, tail)) = rest.split_once('%') {
+            let Some((name, after)) = tail.split_once('%') else {
+                break;
+            };
+            *budget = budget.checked_sub(1)?;
+            push(out, prefix)?;
+            let key = env_key(name);
+            if let Some(value) = values.get(&key).filter(|_| !key.is_empty()) {
+                if expandable.is_some_and(|keys| keys.contains(&key)) {
+                    if stack.len() >= 16 || stack.contains(&key) {
+                        push(out, &rest[prefix.len()..rest.len() - after.len()])?;
+                    } else {
+                        stack.push(key);
+                        expand(value, values, expandable, stack, budget, out)?;
+                        stack.pop();
+                    }
+                } else {
+                    push(out, value)?;
+                }
+            } else {
+                push(out, &rest[prefix.len()..rest.len() - after.len()])?;
             }
+            rest = after;
         }
-        let ch = input[i..].chars().next().expect("valid utf-8 boundary");
-        out.push(ch);
-        i += ch.len_utf8();
+        push(out, rest)
     }
-    out
+
+    // Expand only registry values marked REG_EXPAND_SZ. Unknown and cyclic references
+    // stay visible for the caller to reject when a fully resolved path is required.
+    let mut out = String::new();
+    let mut budget = 2048;
+    if expand(
+        input,
+        values,
+        expandable,
+        &mut Vec::new(),
+        &mut budget,
+        &mut out,
+    )
+    .is_some()
+        && out.encode_utf16().count() <= MAX_UNITS
+    {
+        out
+    } else {
+        input.to_owned()
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -526,22 +628,56 @@ fn extract_drive_prefix(path: &Path) -> Option<String> {
 }
 
 #[cfg(any(windows, test))]
-fn is_absolute_local_win_path(raw: &str) -> bool {
+fn local_win_dir_key(raw: &str) -> Option<String> {
     let b = raw.as_bytes();
-    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+    if !(b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
+        || raw[2..].contains(['%', ':', '"', '<', '>', '|', '*', '?', ';', '\0'])
+    {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+        const DRIVE_REMOTE: u32 = 4;
+        use windows::core::PCWSTR;
+
+        let root = [b[0] as u16, b':' as u16, b'\\' as u16, 0];
+        // SAFETY: `root` is a NUL-terminated drive root.
+        if unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } == DRIVE_REMOTE {
+            return None;
+        }
+    }
+    let mut components = Vec::new();
+    for component in raw[3..].split(['\\', '/']) {
+        match component.trim_end_matches(' ') {
+            "" | "." => (),
+            ".." => {
+                components.pop();
+            }
+            part => {
+                let part = part.trim_end_matches('.');
+                if part.is_empty() {
+                    return None;
+                }
+                components.push(part);
+            }
+        }
+    }
+    Some(format!(
+        "{}\\{}",
+        raw[..2].to_ascii_lowercase(),
+        components.join("\\").to_lowercase()
+    ))
 }
 
 #[cfg(any(windows, test))]
-fn normalize_win_dir_key(path: &Path) -> String {
-    let s = path
-        .to_string_lossy()
-        .replace('/', "\\")
-        .to_ascii_lowercase();
-    if s.len() <= 3 {
-        s
-    } else {
-        s.trim_end_matches('\\').to_owned()
+fn resolve_existing_path_prefix(path: &Path) -> Option<PathBuf> {
+    for prefix in path.ancestors() {
+        if let Ok(resolved) = std::fs::canonicalize(prefix) {
+            return Some(resolved.join(path.strip_prefix(prefix).ok()?));
+        }
     }
+    None
 }
 
 #[cfg(any(windows, test))]
@@ -558,16 +694,17 @@ fn is_same_or_under_win_dir(candidate_key: &str, root_key: &str) -> bool {
 fn read_windows_registry_env(
     root: windows::Win32::System::Registry::HKEY,
     subkey: &str,
-) -> Vec<(String, String)> {
+) -> Vec<(String, String, bool)> {
     use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS};
     use windows::Win32::System::Registry::{
-        HKEY, KEY_READ, KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
+        HKEY, KEY_QUERY_VALUE, KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
         RegEnumValueW, RegOpenKeyExW,
     };
     use windows::core::{PCWSTR, PWSTR};
 
     const MAX_VALUE_BYTES: usize = 64 * 1024;
-    const MAX_NAME_CHARS: usize = 1024;
+    // Registry value names can have up to 16,383 UTF-16 units, plus the terminator.
+    const MAX_NAME_CHARS: usize = 16_384;
 
     let subkey_w: Vec<u16> = subkey.encode_utf16().chain([0]).collect();
     let mut key = HKEY::default();
@@ -577,7 +714,7 @@ fn read_windows_registry_env(
             root,
             PCWSTR(subkey_w.as_ptr()),
             Some(0),
-            KEY_READ | KEY_WOW64_64KEY,
+            KEY_QUERY_VALUE | KEY_WOW64_64KEY,
             &mut key,
         )
     };
@@ -622,44 +759,102 @@ fn read_windows_registry_env(
             break;
         }
         if res == ERROR_MORE_DATA {
-            let need_name = (name_len as usize).saturating_add(1).min(MAX_NAME_CHARS);
-            let need_data = (data_len as usize).min(MAX_VALUE_BYTES);
-            let grew = (need_name > name_buf.len()) || (need_data > data_buf.len());
-            if !grew {
+            let need_data = data_len as usize;
+            if need_data > MAX_VALUE_BYTES {
                 index += 1;
-                continue;
-            }
-            if need_name > name_buf.len() {
-                name_buf.resize(need_name, 0);
-            }
-            if need_data > data_buf.len() {
+            } else if need_data > data_buf.len() {
                 data_buf.resize(need_data, 0);
+            } else if name_buf.len() < MAX_NAME_CHARS {
+                // RegEnumValueW need not write the name length when the buffer is too small.
+                name_buf.resize((name_buf.len() * 2).min(MAX_NAME_CHARS), 0);
+            } else {
+                index += 1;
             }
             continue;
+        }
+        if res.is_err() {
+            // A key deleted during enumeration, or another persistent I/O error,
+            // must not keep the loop spinning on every subsequent index.
+            break;
         }
         index += 1;
-        if res.is_err() {
-            continue;
-        }
         if value_type != REG_SZ && value_type != REG_EXPAND_SZ {
             continue;
         }
-        let name = String::from_utf16_lossy(&name_buf[..(name_len as usize).min(name_buf.len())]);
-        let byte_len = (data_len as usize).min(data_buf.len()) & !1;
-        let wide: Vec<u16> = data_buf[..byte_len]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&c| u16::from_le_bytes(c))
-            .take_while(|&u| u != 0)
-            .collect();
-        let value = String::from_utf16_lossy(&wide);
-        if !name.is_empty() {
-            out.push((name, value));
+        if let (Some(name), Some(data)) = (
+            name_buf.get(..name_len as usize),
+            data_buf.get(..data_len as usize),
+        ) && let Ok(name) = String::from_utf16(name)
+            && !name.is_empty()
+            && !name.contains(['\0', '='])
+            && let Some(value) = decode_registry_env_value(data)
+        {
+            out.push((name, value, value_type == REG_EXPAND_SZ));
         }
     }
 
     out
+}
+
+#[cfg(test)]
+mod runbook_environment_tests {
+    use super::*;
+
+    #[test]
+    fn registry_value_decoding_checks_utf16_and_terminators() {
+        let bytes = |units: &[u16]| {
+            units
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            decode_registry_env_value(&bytes(&[0x4E2D, 0, 0])).as_deref(),
+            Some("中")
+        );
+        assert_eq!(
+            decode_registry_env_value(&bytes(&[65])).as_deref(),
+            Some("A")
+        );
+        assert!(decode_registry_env_value(&[65]).is_none());
+        assert!(decode_registry_env_value(&bytes(&[0xD800, 0])).is_none());
+        assert!(decode_registry_env_value(&bytes(&[65, 0, 66])).is_none());
+    }
+
+    #[test]
+    fn percent_expansion_keeps_unknown_pairs_and_bounds_growth() {
+        let lookup = BTreeMap::from([
+            ("VAR".into(), "中文".into()),
+            ("A".into(), "%B%".into()),
+            ("B".into(), "%A%".into()),
+            ("BIG".into(), "x".repeat(50_000)),
+        ]);
+        assert_eq!(
+            expand_percent_vars("%MISSING%%VAR%/%%VAR%%/", &lookup, None),
+            "%MISSING%中文/%%VAR%%/"
+        );
+        let expandable = HashSet::from(["A".into(), "B".into()]);
+        assert!(expand_percent_vars("%A%/x", &lookup, Some(&expandable)).contains('%'));
+        assert_eq!(expand_percent_vars("%A%/x", &lookup, None), "%B%/x");
+        assert_eq!(
+            expand_percent_vars("%BIG%%BIG%", &lookup, None),
+            "%BIG%%BIG%"
+        );
+    }
+}
+
+#[cfg(any(windows, test))]
+fn decode_registry_env_value(data: &[u8]) -> Option<String> {
+    let (units, remainder) = data.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return None;
+    }
+    let wide: Vec<_> = units.iter().copied().map(u16::from_le_bytes).collect();
+    let end = wide.iter().position(|&u| u == 0).unwrap_or(wide.len());
+    if end > 32_766 || wide[end..].iter().any(|&u| u != 0) {
+        return None;
+    }
+    String::from_utf16(&wide[..end]).ok()
 }
 
 /// Three-stage console byte decoder:

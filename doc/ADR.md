@@ -382,6 +382,6 @@
 ## ADR-054：Runbook 还原宿主环境、收口纯 PowerShell 5.1 引导并修正跳过与输出
 
 - **日期 / 状态**：`2026-12-14` · 已拍板
-- **结论**：Runbook 沿用宿主权限，从注册表还原 `PATH`（`System32` 优先）、真实 `%TEMP%`、`.BAT/.CMD` 与 `RemoteSigned`（剥离工具包与凭据变量）；CWD 迁至 `.state/tmp`，改用 `$host.SetShouldExit` 并对 `-ErrorAction Ignore` 跳过按成功附说明收口；提示词禁向清单写 `cmd`。
+- **结论**：Runbook 沿用宿主权限，从注册表还原 `PATH`（`System32` 优先）、真实 `%TEMP%`、`.BAT/.CMD` 与 `RemoteSigned`（剥离工具包与凭据变量）；工作目录固定在 `.state/tmp`，用 `$host.SetShouldExit` 保留格式化输出。单条 `Remove-Item` 显式抑制错误时，仅缺失或占用记作跳过成功。新建清单硬拒绝 `cmd`（保留旧记录回放兼容）。
 - **依据**：修复 `--sanitize-env` 找不到 `pnpm`、`%TEMP%` 自锁、`Format-Table` 吞输出与误降级 `cmd`。
 - **放弃**：对 Runbook 降权或裁剪 `PATH`；命令行传 `-ExecutionPolicy Bypass`。

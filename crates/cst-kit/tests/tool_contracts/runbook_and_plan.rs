@@ -286,6 +286,14 @@ async fn validation_rejects_multiline_out_of_range_and_mismatched_action_fields(
         bad[field] = value;
         assert!(serde_json::from_value::<PlanInput>(bad).is_err());
     }
+    let mut cmd_plan = input();
+    cmd_plan["items"] =
+        json!([{"shell":"cmd","command":"ipconfig /flushdns","summary":"刷新 DNS"}]);
+    let cmd_err = store
+        .plan(decode(cmd_plan), CancellationToken::new())
+        .await
+        .expect_err("new runbook plan must reject shell=cmd");
+    assert!(cmd_err.contains("PowerShell 5.1"));
     assert!(
         serde_json::from_value::<RunbookToolInput>(json!({
             "action": "plan",

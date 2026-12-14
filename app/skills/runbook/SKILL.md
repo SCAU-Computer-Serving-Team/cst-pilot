@@ -12,7 +12,7 @@ description: runbook 命令清单管理：新建（plan）、废弃（deprecate�
 1. **按风险档拆批**：同批同档合并为 1 份清单，不同档分别创建并说明执行顺序。同类多路径清理合并单行（如 `Remove-Item "a", "b" -Recurse -Force -ErrorAction Ignore`）。
 2. **新建与替换**：`plan` 总是签发新 `runbookId` 并绑定本机指纹。调整旧方案时先新建，再对旧 `runbookId` 调 `deprecate`（可选 1–80 字 `reason`）。废弃后卡片置灰并禁运行按钮，历史输出仍可查。
 3. **仅按需导出**：默认 `export: false` 仅随会话树保存。队员需要 `.txt` 文件时传 `export: true` 或调 `action: "export"`，导出至 `artifacts/<日期>/runbook/`，已修改文件拒绝覆盖。
-4. **仅用 PowerShell 5.1 与运行口径**：清单全部条目固定设 `shell: "powershell"` 并兼容 Windows PowerShell 5.1。禁止往 `runbook` 写入 `cmd`，也不得因命令报错改用 `cmd` 清单。确须 `cmd` 专属内置命令（如 `mklink`）时，直接写入正文并标明「管理员/普通权限 cmd」交队员手跑，不走清单。卡片随宿主权限运行，自动还原系统与用户 `PATH`、真实 `%TEMP%` 及 `.cmd`/`.bat`/`.ps1` 命令垫片；带 `-ErrorAction Ignore` 跳过占用项时按成功收口并附说明，尾部输出（`2,000 行 / 50 KiB`）与完整日志路径自动回注会话。
+4. **仅用 PowerShell 5.1 与运行口径**：清单全部条目固定设 `shell: "powershell"` 并兼容 Windows PowerShell 5.1。禁止往 `runbook` 写入 `cmd`，也不得因命令报错改用 `cmd` 清单。确须 `cmd` 专属内置命令（如 `mklink`）时，直接写入正文并标明「管理员/普通权限 cmd」交队员手跑，不走清单。历史 `cmd` 条目仅可复制或导出。卡片随宿主权限运行，恢复系统与用户 `PATH`，并选用工具包外可写的 `TEMP` 和 `TMP`。单条 `Remove-Item` 显式设 `-ErrorAction Ignore` 或 `SilentlyContinue` 时，只有目标不存在或被占用才可按跳过成功记录；权限错误仍记为失败。尾部输出（`2,000 行 / 50 KiB`）及存在的完整日志路径自动回注会话。
 5. **完成判据**：核对返回 `runbookId` 与条数，正文简述所需权限、影响范围以及执行顺序和跳过规则，不在正文贴整段重复命令。已导出时原样转述 `file` 路径。
 
 ## 风险分档

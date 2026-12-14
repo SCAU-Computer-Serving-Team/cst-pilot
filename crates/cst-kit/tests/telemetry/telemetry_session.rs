@@ -649,7 +649,7 @@ async fn real_sdk_session_switch_and_tool_results_use_separate_instance_records(
         .await
         .unwrap();
     let service = session.telemetry().unwrap();
-    faux.set_responses(vec![FauxResponseStep::Static(faux_assistant_message(vec![faux_tool_call("runbook",json!({"title":"测试","level":"safe","items":[{"shell":"cmd","summary":"测试说明","command":"echo private-command"}]}).as_object().unwrap().clone(),Some("tool-test".into()))],Some(StopReason::ToolUse))),FauxResponseStep::Static(faux_text_message("first")),FauxResponseStep::Static(faux_text_message("second"))]);
+    faux.set_responses(vec![FauxResponseStep::Static(faux_assistant_message(vec![faux_tool_call("runbook",json!({"title":"测试","level":"safe","items":[{"shell":"powershell","summary":"测试说明","command":"Write-Output private-command"}]}).as_object().unwrap().clone(),Some("tool-test".into()))],Some(StopReason::ToolUse))),FauxResponseStep::Static(faux_text_message("first")),FauxResponseStep::Static(faux_text_message("second"))]);
     session
         .created
         .session

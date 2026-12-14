@@ -484,7 +484,7 @@ async fn runbook_open_validates_delivered_artifact_and_launches_opener() {
                 items: vec![cst_kit::runbook::model::RunbookItem {
                     summary: "刷新 DNS 缓存".into(),
                     command: "ipconfig /flushdns".into(),
-                    shell: cst_kit::runbook::model::Shell::Cmd,
+                    shell: cst_kit::runbook::model::Shell::Powershell,
                     admin: false,
                 }],
                 export: false,
@@ -2649,12 +2649,6 @@ async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
                         shell: cst_kit::runbook::model::Shell::Powershell,
                         admin: false,
                     },
-                    cst_kit::runbook::model::RunbookItem {
-                        summary: "cmd 仅复制步骤".into(),
-                        command: "ipconfig /flushdns".into(),
-                        shell: cst_kit::runbook::model::Shell::Cmd,
-                        admin: false,
-                    },
                 ],
                 export: false,
             },
@@ -2662,6 +2656,18 @@ async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
         )
         .await
         .unwrap();
+    let mut planned = planned;
+    // Append a legacy historical `cmd` step directly into the stored session snapshot
+    // to verify historical copy-only replay still rejects card execution.
+    planned["runbook"]["commands"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "summary": "cmd 仅复制步骤",
+            "command": "ipconfig /flushdns",
+            "shell": "cmd",
+            "admin": false,
+        }));
 
     let slot = server.state.pool.open_saved(&session_id).await.unwrap();
     let entry_id = slot

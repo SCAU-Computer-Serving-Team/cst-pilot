@@ -12,15 +12,15 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::storage::{Storage, StorageAtomicExt};
-#[cfg(windows)]
-use crate::ps_common::build_runbook_env_block;
 pub use crate::ps_common::{
     MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, TailTruncation, decode_console_bytes,
     normalize_console_output, redact_output, resolve_powershell_51, strip_clixml,
     truncate_tail_output,
 };
 #[cfg(test)]
-use crate::ps_common::{REDACTED_SECRET, build_runbook_env_entries};
+use crate::ps_common::{REDACTED_SECRET, RunbookEnvSources, build_runbook_env_entries};
+#[cfg(windows)]
+use crate::ps_common::{encode_windows_env_block, read_runbook_env};
 
 pub const RUNBOOK_EXEC_CUSTOM_TYPE: &str = "cst-runbook-exec";
 pub const DEFAULT_TIMEOUT_SECS: u64 = 300;
@@ -380,25 +380,81 @@ fn neutralize_spotlighting_markers(output: &str) -> String {
         .replace(">>>", "> > >")
 }
 
-/// Builds the UTF-16LE Base64 encoded PowerShell 5.1 wrapper script.
-/// Uses `$host.SetShouldExit(...)` instead of `exit` so PowerShell flushes buffered
-/// `Format-Table` / object output through `Out-Default` before exiting, while keeping
-/// native stdout pipes untouched (preserving UTF-16LE decoding and real-time streaming).
-/// Propagates non-zero native `$LASTEXITCODE`, and when native exit is `0` or unset,
-/// reflects PowerShell cmdlet success `$?` so compound commands do not mask cmdlet errors.
-pub fn encode_powershell_script(user_command: &str) -> String {
-    let script = format!(
-        "$ErrorActionPreference = 'Continue'\n\
-         $ProgressPreference = 'SilentlyContinue'\n\
-         [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)\n\
-         [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n\
-         $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n\
-         $global:LASTEXITCODE = $null\n\
-         {user_command}\n\
-         $__cst_ok = $?\n\
-         $__cst_code = if ($null -ne $global:LASTEXITCODE -and ([int]$global:LASTEXITCODE) -ne 0) {{ [int]$global:LASTEXITCODE }} elseif ($__cst_ok) {{ 0 }} else {{ 1 }}\n\
-         $host.SetShouldExit($__cst_code)\n"
+/// Keep top-level output formatting and native stdout streaming intact via SetShouldExit.
+#[cfg(windows)]
+fn encode_status_tracking_script(user_command: &str, event_handle: usize) -> (String, bool) {
+    let captured = super::guard::capture_remove_item_errors(user_command);
+    // An inherited event separates wrapper evidence from user stdout and process exit codes.
+    let signal = format!(
+        r#"$__cst_event = [System.Threading.EventWaitHandle]::new($false, [System.Threading.EventResetMode]::ManualReset)
+$__cst_event.SafeWaitHandle = [Microsoft.Win32.SafeHandles.SafeWaitHandle]::new([IntPtr]{event_handle}, $false)
+[void]$__cst_event.Set()
+"#
     );
+    let script = if let Some(command) = &captured {
+        // Ignore drops ErrorRecords altogether. SilentlyContinue keeps them out of stderr
+        // while ErrorVariable retains every record, including errors evicted from $Error.
+        format!(
+            r#"{PS51_PROLOGUE}
+try {{
+    {command}
+    $__cst_ok = $?
+}} catch {{
+    throw
+}}
+$__cst_failed = $false
+foreach ($__cst_err in $__cst_remove_errors) {{
+    if ($__cst_err.FullyQualifiedErrorId -eq 'PathNotFound,Microsoft.PowerShell.Commands.RemoveItemCommand') {{
+        continue
+    }}
+    if ($__cst_err.FullyQualifiedErrorId -eq 'RemoveFileSystemItemIOError,Microsoft.PowerShell.Commands.RemoveItemCommand' -and
+        $__cst_err.Exception.HResult -in @(-2147024864, -2147024863)) {{
+        continue
+    }}
+    $__cst_failed = $true
+    Microsoft.PowerShell.Utility\Write-Error -ErrorRecord $__cst_err -ErrorAction Continue
+}}
+if ($__cst_failed) {{ $host.SetShouldExit(1) }}
+elseif ($__cst_remove_errors.Count -gt 0) {{
+    {signal}
+    $host.SetShouldExit(1)
+}}
+elseif ($__cst_ok) {{ $host.SetShouldExit(0) }}
+else {{ $host.SetShouldExit(1) }}
+"#
+        )
+    } else {
+        let condition = match super::guard::single_native_success_stem(user_command) {
+            Some("robocopy") => Some("$__cst_code -ge 1 -and $__cst_code -le 7"),
+            Some("reboot") => Some("$__cst_code -eq 3010"),
+            _ => None,
+        };
+        let native_status = condition.map(|condition| format!(
+            "if ($null -ne $global:LASTEXITCODE -and $Error.Count -eq 0 -and ({condition})) {{\n{signal}}}"
+        )).unwrap_or_default();
+        ordinary_powershell_script(user_command, &native_status)
+    };
+    (encode_ps51_utf16le(&script), captured.is_some())
+}
+
+/// Encodes a PowerShell 5.1 command for a caller that does not track Runbook status.
+pub fn encode_powershell_script(user_command: &str) -> String {
+    encode_ps51_utf16le(&ordinary_powershell_script(user_command, ""))
+}
+
+fn ordinary_powershell_script(user_command: &str, native_status: &str) -> String {
+    format!(
+        r#"{PS51_PROLOGUE}
+{user_command}
+$__cst_ok = $?
+$__cst_code = if ($null -ne $global:LASTEXITCODE -and ([int]$global:LASTEXITCODE) -ne 0) {{ [int]$global:LASTEXITCODE }} elseif ($__cst_ok -and $Error.Count -eq 0) {{ 0 }} else {{ 1 }}
+{native_status}
+$host.SetShouldExit($__cst_code)
+"#
+    )
+}
+
+fn encode_ps51_utf16le(script: &str) -> String {
     let mut utf16le = Vec::with_capacity(script.len() * 2);
     for unit in script.encode_utf16() {
         utf16le.extend_from_slice(&unit.to_le_bytes());
@@ -406,11 +462,28 @@ pub fn encode_powershell_script(user_command: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(utf16le)
 }
 
+const PS51_PROLOGUE: &str = r#"$ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$global:LASTEXITCODE = $null
+$Error.Clear()
+"#;
+
 /// Executes a validated Windows PowerShell 5.1 command in an isolated temp directory,
 /// sanitized environment, `NUL` stdin, and dedicated `KILL_ON_JOB_CLOSE` Job Object.
 pub async fn execute_powershell_step(
     req: RunbookExecRequest,
     on_output: Option<StreamOutputCallback>,
+) -> Result<RunbookExecutionDetails, String> {
+    execute_powershell_step_inner(req, on_output, true).await
+}
+
+async fn execute_powershell_step_inner(
+    req: RunbookExecRequest,
+    on_output: Option<StreamOutputCallback>,
+    verify_paths: bool,
 ) -> Result<RunbookExecutionDetails, String> {
     let exe = resolve_powershell_51()
         .ok_or_else(|| "当前系统未检测到 Windows PowerShell 5.1，仅支持复制命令。".to_owned())?;
@@ -435,6 +508,7 @@ pub async fn execute_powershell_step(
             timeout,
             &cancel,
             on_output.as_ref(),
+            verify_paths,
         )
     })
     .await
@@ -491,9 +565,12 @@ pub async fn execute_powershell_step(
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ProcessOutcome {
     Exited(i32),
+    NativeSuccess(i32),
+    RemoveItemSkipped,
+    Blocked(String),
     TimedOut,
     Cancelled,
 }
@@ -510,15 +587,11 @@ fn classify_outcome(
     outcome: ProcessOutcome,
     output: &str,
 ) -> (String, Option<i32>, Option<String>, Option<String>) {
-    // Classify using parsed command-head stems instead of substring search,
-    // so `Remove-Item robocopy.log` is never misclassified as `robocopy`.
+    // Only servicing commands need a warning after cancellation or timeout.
     let stems = super::guard::primary_command_stems(command);
     let is_servicing = stems
         .iter()
         .any(|s| matches!(s.as_str(), "dism" | "sfc" | "msiexec" | "chkdsk"));
-    let last_stem = stems.last().map(String::as_str);
-    let is_dism_or_msi = matches!(last_stem, Some("dism" | "msiexec"));
-    let is_robocopy = matches!(last_stem, Some("robocopy"));
 
     match outcome {
         ProcessOutcome::Cancelled => {
@@ -550,54 +623,27 @@ fn classify_outcome(
                 note,
             )
         }
+        ProcessOutcome::Blocked(reason) => ("blocked".to_owned(), None, Some(reason), None),
+        ProcessOutcome::RemoveItemSkipped => (
+            "succeeded".to_owned(),
+            Some(0),
+            None,
+            Some("清理已完成，部分被占用或不存在的项目已按 -ErrorAction 跳过".to_owned()),
+        ),
+        ProcessOutcome::NativeSuccess(code) => {
+            let note = if code == 3010 {
+                "命令已完成，需要重启系统生效（退出码 3010）".to_owned()
+            } else {
+                format!("文件同步完成（robocopy 退出码 {code}）")
+            };
+            ("succeeded".to_owned(), Some(code), None, Some(note))
+        }
+        ProcessOutcome::Exited(0) => ("succeeded".to_owned(), Some(0), None, None),
         ProcessOutcome::Exited(code) => {
-            if code == 0 {
-                return ("succeeded".to_owned(), Some(0), None, None);
-            }
-            if is_dism_or_msi && code == 3010 {
-                return (
-                    "succeeded".to_owned(),
-                    Some(3010),
-                    None,
-                    Some("命令已完成，需要重启系统生效（退出码 3010）".to_owned()),
-                );
-            }
-            if is_robocopy && (1..=7).contains(&code) {
-                return (
-                    "succeeded".to_owned(),
-                    Some(code),
-                    None,
-                    Some(format!("文件同步完成（robocopy 退出码 {code}）")),
-                );
-            }
-            if code == 1
-                && !looks_like_powershell_error_output(output)
-                && let Some(kind) = super::guard::best_effort_error_action_cmdlet(command)
-            {
-                let note = match kind {
-                    super::guard::BestEffortErrorAction::RemoveItem => {
-                        "清理已完成，部分被占用或不存在的项目已按 -ErrorAction 跳过"
-                    }
-                    super::guard::BestEffortErrorAction::OtherCmdlet => {
-                        "命令已完成，部分未命中或被占用的目标已按 -ErrorAction 跳过"
-                    }
-                };
-                return ("succeeded".to_owned(), Some(0), None, Some(note.to_owned()));
-            }
             let summary = summarize_failure(code, output);
             ("failed".to_owned(), Some(code), Some(summary), None)
         }
     }
-}
-
-fn looks_like_powershell_error_output(output: &str) -> bool {
-    output.lines().any(|line| {
-        let trimmed = line.trim();
-        trimmed.starts_with("At line:")
-            || trimmed.starts_with("所在位置 ")
-            || trimmed.contains("CategoryInfo")
-            || trimmed.contains("FullyQualifiedErrorId")
-    })
 }
 
 fn summarize_failure(code: i32, output: &str) -> String {
@@ -668,6 +714,7 @@ fn run_windows_ps51_blocking(
     timeout: Duration,
     cancel: &CancellationToken,
     on_output: Option<&StreamOutputCallback>,
+    verify_paths: bool,
 ) -> Result<BlockingExecResult, String> {
     use std::ffi::{OsStr, OsString};
     use std::fs::File;
@@ -719,18 +766,6 @@ fn run_windows_ps51_blocking(
             let _ = unsafe { SetThreadErrorMode(self.0, None) };
         }
     }
-    struct TempDirGuard(PathBuf);
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            for attempt in 0..5 {
-                if std::fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(25 * (attempt + 1)));
-            }
-        }
-    }
-
     fn wide(value: &OsStr) -> Result<Vec<u16>, String> {
         let mut text: Vec<u16> = value.encode_wide().collect();
         if text.contains(&0) {
@@ -783,44 +818,27 @@ fn run_windows_ps51_blocking(
         return Ok(cancelled());
     }
 
-    // Create an exclusively owned isolated empty working directory under `<kit_root>\.state\tmp`
-    // (never inside user `%TEMP%`, so `Remove-Item "$env:TEMP\*"` never collides with its own locked CWD,
-    // and strip `\\?\` so `.cmd` shims like `pnpm`/`corepack` never complain about verbatim paths).
-    let cwd_nonce = Uuid::new_v4().simple();
-    let temp_cwd = create_isolated_runbook_cwd(kit_root, &format!("cst-rb-{cwd_nonce}"))?;
-    let _cwd_guard = TempDirGuard(temp_cwd.clone());
-    let cwd_wide = wide(temp_cwd.as_os_str())?;
-
-    let encoded = encode_powershell_script(user_command);
-    let args: [OsString; 9] = [
-        OsString::from("-NoProfile"),
-        OsString::from("-NonInteractive"),
-        OsString::from("-NoLogo"),
-        OsString::from("-InputFormat"),
-        OsString::from("None"),
-        OsString::from("-OutputFormat"),
-        OsString::from("Text"),
-        OsString::from("-EncodedCommand"),
-        OsString::from(encoded),
-    ];
-
-    let application = wide(exe.as_os_str())?;
-    let mut cmd_line = OsString::new();
-    for part in std::iter::once(exe.as_os_str()).chain(args.iter().map(OsString::as_os_str)) {
-        if !cmd_line.is_empty() {
-            cmd_line.push(" ");
-        }
-        cmd_line.push(quote_arg(part));
-    }
-    let mut cmd_wide = wide(&cmd_line)?;
-    if cmd_wide.len() > 32767 {
-        return Err("PowerShell 编码命令行超过 Windows 32767 字符上限。".into());
-    }
-
     let system_dir = cst_os::system_directory()?;
-    let env_block = build_runbook_env_block(&system_dir, kit_root);
+    let env = read_runbook_env(&system_dir, kit_root)?;
+    if verify_paths
+        && let super::guard::GuardDecision::Block { reason } =
+            super::guard::inspect_with_runbook_environment(user_command, kit_root, &env)
+    {
+        return Ok(BlockingExecResult {
+            outcome: ProcessOutcome::Blocked(reason),
+            raw_output: Vec::new(),
+            raw_overflow: false,
+            total_raw_bytes: 0,
+        });
+    }
+    let env_block = encode_windows_env_block(env);
 
-    // SAFETY: The job and pipe handles are owned, and the initialized Win32 records, UTF-16 strings,
+    // This directory stays pinned through process teardown and is never placed inside user Temp.
+    let cwd_nonce = Uuid::new_v4().simple();
+    let cwd = create_isolated_runbook_cwd(kit_root, &format!("cst-rb-{cwd_nonce}"))?;
+    let cwd_wide = wide(cwd.process_path().as_os_str())?;
+
+    // SAFETY: The job, event and pipe handles are owned, and the initialized Win32 records, UTF-16 strings,
     // environment and attribute buffers stay live for their synchronous calls.
     unsafe {
         let old_err_mode = THREAD_ERROR_MODE(GetThreadErrorMode());
@@ -847,6 +865,37 @@ fn run_windows_ps51_blocking(
             bInheritHandle: true.into(),
             ..Default::default()
         };
+        let wrapper_event = Handle(
+            CreateEventW(Some(&security), true, false, PCWSTR::null())
+                .map_err(|e| format!("无法创建 PowerShell 退出状态事件：{e}"))?,
+        );
+        let (encoded, capture_remove_item) =
+            encode_status_tracking_script(user_command, wrapper_event.0.0 as usize);
+        let args: [OsString; 9] = [
+            OsString::from("-NoProfile"),
+            OsString::from("-NonInteractive"),
+            OsString::from("-NoLogo"),
+            OsString::from("-InputFormat"),
+            OsString::from("None"),
+            OsString::from("-OutputFormat"),
+            OsString::from("Text"),
+            OsString::from("-EncodedCommand"),
+            OsString::from(encoded),
+        ];
+
+        let application = wide(exe.as_os_str())?;
+        let mut cmd_line = OsString::new();
+        for part in std::iter::once(exe.as_os_str()).chain(args.iter().map(OsString::as_os_str)) {
+            if !cmd_line.is_empty() {
+                cmd_line.push(" ");
+            }
+            cmd_line.push(quote_arg(part));
+        }
+        let mut cmd_wide = wide(&cmd_line)?;
+        if cmd_wide.len() > 32767 {
+            return Err("PowerShell 编码命令行超过 Windows 32767 字符上限。".into());
+        }
+
         let mut read_h = HANDLE::default();
         let mut write_h = HANDLE::default();
         CreatePipe(&mut read_h, &mut write_h, Some(&security), 0)
@@ -876,11 +925,11 @@ fn run_windows_ps51_blocking(
         let attr_ptr = LPPROC_THREAD_ATTRIBUTE_LIST(attr_mem.as_mut_ptr().cast());
         InitializeProcThreadAttributeList(Some(attr_ptr), 1, None, &mut attr_size)
             .map_err(|e| format!("无法初始化进程属性列表：{e}"))?;
+        let inherit_handles = [nul_stdin.0, writer.0, wrapper_event.0];
         let attributes = Attributes {
             ptr: attr_ptr,
             _memory: attr_mem,
         };
-        let inherit_handles = [nul_stdin.0, writer.0];
         UpdateProcThreadAttribute(
             attributes.ptr,
             0,
@@ -926,14 +975,17 @@ fn run_windows_ps51_blocking(
 
         if let Err(e) = AssignProcessToJobObject(job.0, process.0) {
             let _ = TerminateProcess(process.0, 1);
+            let _ = WaitForSingleObject(process.0, 500);
             return Err(format!("无法将子进程绑定至作业对象：{e}"));
         }
-        if cancel.is_cancelled() {
+        if cancel.is_cancelled() || ResumeThread(thread.0) == u32::MAX {
+            let was_cancelled = cancel.is_cancelled();
             let _ = TerminateJobObject(job.0, 1);
-            return Ok(cancelled());
-        }
-        if ResumeThread(thread.0) == u32::MAX {
-            let _ = TerminateJobObject(job.0, 1);
+            drop(job);
+            let _ = WaitForSingleObject(process.0, 500);
+            if was_cancelled {
+                return Ok(cancelled());
+            }
             return Err("无法恢复 PowerShell 5.1 子进程运行。".into());
         }
 
@@ -1020,7 +1072,18 @@ fn run_windows_ps51_blocking(
                 WAIT_OBJECT_0 => {
                     let mut code = 0u32;
                     break GetExitCodeProcess(process.0, &mut code)
-                        .map(|()| ProcessOutcome::Exited(code as i32))
+                        .map(|()| {
+                            let code = code as i32;
+                            if WaitForSingleObject(wrapper_event.0, 0) == WAIT_OBJECT_0 {
+                                if capture_remove_item && code == 1 {
+                                    return ProcessOutcome::RemoveItemSkipped;
+                                }
+                                if !capture_remove_item && matches!(code, 1..=7 | 3010) {
+                                    return ProcessOutcome::NativeSuccess(code);
+                                }
+                            }
+                            ProcessOutcome::Exited(code)
+                        })
                         .map_err(|e| format!("无法读取子进程退出码：{e}"));
                 }
                 WAIT_TIMEOUT => continue,
@@ -1084,22 +1147,66 @@ fn append_tail_bounded(buf: &mut Vec<u8>, chunk: &[u8], cap: usize, overflow: &m
 }
 
 #[cfg(windows)]
-fn create_isolated_runbook_cwd(kit_root: &Path, leaf: &str) -> Result<PathBuf, String> {
-    if let Ok(storage) = Storage::new(kit_root) {
-        let rel = Path::new(".state").join("tmp");
-        if let Ok(_lease) = storage.pin_directory(&rel, true)
-            && let Ok(parent) = storage.directory(&rel, false)
-        {
-            let clean_parent = cst_os::strip_windows_verbatim_prefix(&parent);
-            let candidate = clean_parent.join(leaf);
-            if std::fs::create_dir(&candidate).is_ok() {
-                return Ok(candidate);
+struct IsolatedRunbookCwd {
+    path: PathBuf,
+    leaf: Option<super::storage::DirectoryLease>,
+    parent: super::storage::DirectoryLease,
+}
+
+#[cfg(windows)]
+impl IsolatedRunbookCwd {
+    fn process_path(&self) -> PathBuf {
+        use std::path::{Component, Prefix};
+
+        if matches!(
+            self.path.components().next(),
+            Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(..))
+        ) {
+            let clean = cst_os::strip_windows_verbatim_prefix(&self.path);
+            if self
+                .leaf
+                .as_ref()
+                .is_some_and(|lease| lease.leaf_same_handle(&clean).unwrap_or(false))
+            {
+                return clean;
+            }
+        }
+        self.path.clone()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for IsolatedRunbookCwd {
+    fn drop(&mut self) {
+        drop(self.leaf.take());
+        for attempt in 0..5 {
+            match std::fs::remove_dir_all(&self.path) {
+                Ok(()) => return,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) if attempt < 4 => {
+                    std::thread::sleep(Duration::from_millis(25 * (attempt + 1)));
+                }
+                Err(e) => eprintln!("Runbook working directory cleanup failed: {e}"),
             }
         }
     }
-    let fallback = cst_os::strip_windows_verbatim_prefix(&std::env::temp_dir()).join(leaf);
-    std::fs::create_dir(&fallback).map_err(|e| format!("无法创建隔离临时工作目录：{e}"))?;
-    Ok(fallback)
+}
+
+#[cfg(windows)]
+fn create_isolated_runbook_cwd(kit_root: &Path, leaf: &str) -> Result<IsolatedRunbookCwd, String> {
+    let storage = Storage::new(kit_root)?;
+    let rel = Path::new(".state").join("tmp");
+    let parent = storage.pin_directory(&rel, true)?;
+    let path = storage.root.join(rel).join(leaf);
+    std::fs::create_dir(&path).map_err(|e| format!("无法创建隔离临时工作目录：{e}"))?;
+    let mut cwd = IsolatedRunbookCwd {
+        path,
+        leaf: None,
+        parent,
+    };
+    cwd.leaf = Some(storage.pin_directory_from_lease(&cwd.parent, Path::new(leaf), false)?);
+    Ok(cwd)
 }
 
 #[cfg(not(windows))]
@@ -1110,6 +1217,7 @@ fn run_windows_ps51_blocking(
     _: Duration,
     _: &CancellationToken,
     _: Option<&StreamOutputCallback>,
+    _: bool,
 ) -> Result<BlockingExecResult, String> {
     Err("交互式 Runbook 仅支持 Windows PowerShell 5.1。".into())
 }
@@ -1385,36 +1493,49 @@ mod tests {
             (
                 "Path".into(),
                 r"C:\Program Files\nodejs;%JAVA_HOME%\bin;X:\TestWindows\System32".into(),
+                true,
             ),
-            ("USERNAME".into(), "SYSTEM".into()),
-            ("JAVA_HOME".into(), r"C:\JDK21".into()),
-            ("NPM_TOKEN".into(), "npm-secret".into()),
+            ("USERNAME".into(), "SYSTEM".into(), false),
+            ("JAVA_HOME".into(), r"C:\JDK21".into(), false),
+            ("NPM_TOKEN".into(), "npm-secret".into(), false),
         ];
         let volatile_user_env = vec![
-            ("USERNAME".into(), "Demo".into()),
-            ("HOMEDRIVE".into(), "C:".into()),
-            ("HOMEPATH".into(), r"\Users\Demo".into()),
+            ("USERNAME".into(), "Demo".into(), false),
+            ("HOMEDRIVE".into(), "C:".into(), false),
+            ("HOMEPATH".into(), r"\Users\Demo".into(), false),
         ];
         let user_env = vec![
-            ("PNPM_HOME".into(), r"%LOCALAPPDATA%\pnpm".into()),
+            ("PNPM_HOME".into(), r"%LOCALAPPDATA%\pnpm".into(), true),
             (
                 "Path".into(),
-                r"%PNPM_HOME%;%LOCALAPPDATA%\Microsoft\WindowsApps;.\rel;\\evil\share;D:\Portable\cst-pilot\bin"
+                r"%PNPM_HOME%;%LOCALAPPDATA%\Microsoft\WindowsApps;.\rel;\\host\share;D:\Portable\cst-pilot\bin;D:\Portable\elsewhere\..\CST-PILOT\bin;D:\Portable\cst-pilot.\bin;D:\Portable\cst-pilot2\bin"
                     .into(),
+                true,
             ),
-            ("TEMP".into(), r"%USERPROFILE%\AppData\Local\Temp".into()),
-            ("GITHUB_TOKEN".into(), "ghp_secret".into()),
+            ("TEMP".into(), r"%USERPROFILE%\AppData\Local\Temp".into(), true),
+            ("TMP".into(), r"D:\Portable\other\..\cst-pilot\.state\tmp".into(), false),
+            ("GITHUB_TOKEN".into(), "dummy".into(), false),
+            ("DATABASE_URL".into(), "dummy".into(), false),
+            ("WS_PROXY".into(), "dummy".into(), false),
+            ("GIT_CONFIG_PARAMETERS".into(), "dummy".into(), false),
+            ("KEY=INVALID".into(), "dummy".into(), false),
+            ("CARGO_HOME".into(), r"C:\Cargo\%literal%".into(), false),
+            ("LITERAL".into(), r"%USERPROFILE%".into(), false),
         ];
 
         let entries = build_runbook_env_entries(
             system_dir,
             windows_dir,
             kit_root,
-            &process_env,
-            &machine_env,
-            &volatile_user_env,
-            &user_env,
-        );
+            RunbookEnvSources {
+                process: &process_env,
+                machine: &machine_env,
+                volatile_user: &volatile_user_env,
+                user: &user_env,
+            },
+            |path| path == Path::new(r"C:\Users\Demo\AppData\Local\Temp"),
+        )
+        .unwrap();
         let find = |key: &str| {
             entries
                 .iter()
@@ -1422,7 +1543,7 @@ mod tests {
                 .map(|(_, v)| v.to_string_lossy().into_owned())
         };
 
-        let path = find("PATH").expect("PATH present");
+        let path = find("PATH").expect("PATH present").replace('/', "\\");
         let segments: Vec<&str> = path.split(';').collect();
         assert_eq!(
             &segments[..4],
@@ -1437,13 +1558,21 @@ mod tests {
         assert!(segments.contains(&r"C:\JDK21\bin"));
         assert!(segments.contains(&r"C:\Users\Demo\AppData\Local\pnpm"));
         assert!(segments.contains(&r"C:\Users\Demo\AppData\Local\Microsoft\WindowsApps"));
-        assert!(!segments.iter().any(|s| s.contains("cst-pilot")));
+        assert!(segments.contains(&r"D:\Portable\cst-pilot2\bin"));
+        assert!(
+            !segments
+                .iter()
+                .any(|s| s.to_ascii_lowercase().contains("cst-pilot\\"))
+        );
+        assert!(!segments.iter().any(|s| s.contains("cst-pilot.")));
         assert!(!segments.iter().any(|s| s.starts_with('.')));
         assert!(!segments.iter().any(|s| s.starts_with(r"\\")));
 
         assert_eq!(find("PATHEXT").as_deref(), Some(".COM;.EXE;.BAT;.CMD"));
         assert_eq!(
-            find("PSModulePath").as_deref(),
+            find("PSModulePath")
+                .map(|p| p.replace('/', "\\"))
+                .as_deref(),
             Some(r"X:\TestWindows\System32\WindowsPowerShell\v1.0\Modules")
         );
         assert_eq!(
@@ -1466,7 +1595,13 @@ mod tests {
         assert_eq!(find("USERNAME").as_deref(), Some("Demo"));
         assert_eq!(find("HOMEDRIVE").as_deref(), Some("C:"));
         assert_eq!(find("HOMEPATH").as_deref(), Some(r"\Users\Demo"));
+        assert_eq!(find("CARGO_HOME").as_deref(), Some(r"C:\Cargo\%literal%"));
+        assert_eq!(find("LITERAL").as_deref(), Some(r"%USERPROFILE%"));
         for blocked in [
+            "KEY=INVALID",
+            "GIT_CONFIG_PARAMETERS",
+            "WS_PROXY",
+            "DATABASE_URL",
             "CST_PILOT_ROOT",
             "PI_OFFLINE",
             "OPENAI_API_KEY",
@@ -1478,54 +1613,152 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
-    fn classifies_best_effort_error_action_skip_without_hiding_real_errors() {
-        let (st, code, err, note) = classify_outcome(
-            r#"Remove-Item "$env:TEMP\*" -Recurse -Force -ErrorAction Ignore"#,
-            ProcessOutcome::Exited(1),
-            "",
+    fn live_ps51_distinguishes_binding_and_pipeline_errors_from_missing_items() {
+        let root = std::env::temp_dir().join(format!("cst-rb-status-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let exe = resolve_powershell_51().unwrap();
+        let cancel = CancellationToken::new();
+        let absent = root.join("absent.txt");
+        let readonly = root.join("readonly.txt");
+        std::fs::write(&readonly, "test").unwrap();
+        let original_perms = std::fs::metadata(&readonly).unwrap().permissions();
+        let mut perms = original_perms.clone();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&readonly, perms).unwrap();
+        let source = root.join("source");
+        let dest = root.join("destination");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("example.txt"), "copy").unwrap();
+
+        for (command, expected) in [
+            (
+                format!(
+                    r#"robocopy "{}" "{}" /R:0 /W:0"#,
+                    source.display(),
+                    dest.display()
+                ),
+                ProcessOutcome::NativeSuccess(1),
+            ),
+            (
+                format!(
+                    r#"{} "{}" "{}""#,
+                    root.join("missing/robocopy.exe").display(),
+                    source.display(),
+                    dest.display()
+                ),
+                ProcessOutcome::Exited(1),
+            ),
+            (
+                format!(
+                    r#"Remove-Item -LiteralPath "{}" -ea Ignore"#,
+                    absent.display()
+                ),
+                ProcessOutcome::RemoveItemSkipped,
+            ),
+            (
+                format!(
+                    r#"Remove-Item -LiteralPath "{}", "{}" -ea Ignore"#,
+                    absent.display(),
+                    readonly.display()
+                ),
+                ProcessOutcome::Exited(1),
+            ),
+            (
+                "Remove-Item -NoSuchParameter x -ea Ignore".to_owned(),
+                ProcessOutcome::Exited(1),
+            ),
+            (
+                "Write-Error 'example' | Select-Object -First 1 -ErrorAction Ignore".to_owned(),
+                ProcessOutcome::Exited(1),
+            ),
+            (
+                "cmd.exe /d /c exit 1; Write-Output after".to_owned(),
+                ProcessOutcome::Exited(1),
+            ),
+            ("exit 7".to_owned(), ProcessOutcome::Exited(7)),
+        ] {
+            let run = run_windows_ps51_blocking(
+                &exe,
+                &command,
+                &root,
+                Duration::from_secs(10),
+                &cancel,
+                None,
+                false,
+            )
+            .unwrap();
+            assert_eq!(
+                run.outcome,
+                expected,
+                "{command}: {}",
+                decode_console_bytes(&run.raw_output)
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(dest.join("example.txt")).unwrap(),
+            "copy"
         );
-        assert_eq!(st, "succeeded");
+        let timed_out = run_windows_ps51_blocking(
+            &exe,
+            "Start-Sleep -Seconds 3",
+            &root,
+            Duration::from_millis(5),
+            &cancel,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(timed_out.outcome, ProcessOutcome::TimedOut);
+        std::fs::set_permissions(&readonly, original_perms).unwrap();
+        assert_eq!(
+            std::fs::read_dir(root.join(".state/tmp")).unwrap().count(),
+            0
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn only_structured_remove_item_skip_overrides_an_exit_failure() {
+        let command = r#"Remove-Item "$env:TEMP\*" -Recurse -Force -ErrorAction Ignore"#;
+        let (status, code, error, note) =
+            classify_outcome(command, ProcessOutcome::RemoveItemSkipped, "");
+        assert_eq!(status, "succeeded");
         assert_eq!(code, Some(0));
-        assert!(err.is_none());
+        assert!(error.is_none());
         assert!(note.unwrap().contains("跳过"));
 
-        let (st_compound, code_compound, _, note_compound) = classify_outcome(
-            r#"Stop-Service DoSvc -ErrorAction Ignore; Remove-Item "C:\Temp\*" -Recurse -Force -ea SilentlyContinue"#,
-            ProcessOutcome::Exited(1),
-            "",
-        );
-        assert_eq!(st_compound, "succeeded");
-        assert_eq!(code_compound, Some(0));
-        assert!(note_compound.unwrap().contains("跳过"));
+        for output in ["", "拒绝访问", "parameter binding failed"] {
+            let (status, code, error, note) =
+                classify_outcome(command, ProcessOutcome::Exited(1), output);
+            assert_eq!(status, "failed");
+            assert_eq!(code, Some(1));
+            assert!(error.is_some());
+            assert!(note.is_none());
+        }
+    }
 
-        let (st_proc, code_proc, _, note_proc) = classify_outcome(
-            r#"Stop-Process -Name "nonexistent" -ErrorAction SilentlyContinue"#,
-            ProcessOutcome::Exited(1),
-            "",
+    #[test]
+    fn remove_item_capture_preserves_arguments_and_excludes_compound_commands() {
+        use crate::runbook::guard::capture_remove_item_errors;
+        let command = r#"Remove-Item 'a', 'b' -ea:'Ignore' -Force"#;
+        assert_eq!(
+            capture_remove_item_errors(command).as_deref(),
+            Some(
+                "Remove-Item 'a', 'b' -ea:SilentlyContinue -Force -ErrorVariable __cst_remove_errors"
+            ),
         );
-        assert_eq!(st_proc, "succeeded");
-        assert_eq!(code_proc, Some(0));
-        assert!(note_proc.unwrap().contains("跳过"));
-
-        // Binding/terminating error printed to stderr must stay `failed` even with `-ErrorAction Ignore`.
-        let (st_bad_flag, code_bad_flag, err_bad_flag, _) = classify_outcome(
-            r#"Remove-Item -BogusFlag foo -ErrorAction Ignore"#,
-            ProcessOutcome::Exited(1),
-            "Remove-Item : A parameter cannot be found\nAt line:1 char:1\n    + CategoryInfo : InvalidArgument",
-        );
-        assert_eq!(st_bad_flag, "failed");
-        assert_eq!(code_bad_flag, Some(1));
-        assert!(err_bad_flag.is_some());
-
-        // Native binary failure before a cmdlet must stay `failed`.
-        let (st_native, code_native, _, _) = classify_outcome(
-            r#"cmd.exe /c exit 1; Remove-Item "$env:TEMP\*" -Recurse -Force -ErrorAction Ignore"#,
-            ProcessOutcome::Exited(1),
-            "",
-        );
-        assert_eq!(st_native, "failed");
-        assert_eq!(code_native, Some(1));
+        for command in [
+            "Stop-Process missing -ErrorAction Ignore",
+            "Remove-Item a -ea Ignore; Write-Output after",
+            "Remove-Item a -ea Ignore | Out-Null",
+            "Remove-Item a -ea Ignore -ErrorVariable existing",
+            "Remove-Item a -ea Ignore -ErrorAction Stop",
+            "Remove-Item a '-ea' Ignore",
+        ] {
+            assert!(capture_remove_item_errors(command).is_none(), "{command}");
+        }
     }
 
     #[test]
@@ -1595,7 +1828,7 @@ mod tests {
     fn classifies_dism_3010_and_robocopy_exit_codes_without_substring_false_positives() {
         let (st, code, err, note) = classify_outcome(
             "DISM /Online /Cleanup-Image /StartComponentCleanup",
-            ProcessOutcome::Exited(3010),
+            ProcessOutcome::NativeSuccess(3010),
             "The operation completed successfully.",
         );
         assert_eq!(st, "succeeded");
@@ -1604,7 +1837,7 @@ mod tests {
         assert!(note.unwrap().contains("3010"));
 
         let (st2, code2, _, note2) =
-            classify_outcome("robocopy C:\\a D:\\b", ProcessOutcome::Exited(3), "");
+            classify_outcome("robocopy C:\\a D:\\b", ProcessOutcome::NativeSuccess(3), "");
         assert_eq!(st2, "succeeded");
         assert_eq!(code2, Some(3));
         assert!(note2.unwrap().contains("3"));
@@ -1770,7 +2003,9 @@ mod tests {
             timeout: Duration::from_secs(30),
             cancel: CancellationToken::new(),
         };
-        let res = execute_powershell_step(req, None).await.unwrap();
+        let res = execute_powershell_step_inner(req, None, false)
+            .await
+            .unwrap();
         assert_eq!(res.status, "succeeded");
         assert_eq!(res.exit_code, Some(0));
         assert!(res.output.contains("中文路径 '单引号' 测试"));
@@ -1791,7 +2026,9 @@ mod tests {
             timeout: Duration::from_secs(30),
             cancel: CancellationToken::new(),
         };
-        let res_compound = execute_powershell_step(req_compound, None).await.unwrap();
+        let res_compound = execute_powershell_step_inner(req_compound, None, false)
+            .await
+            .unwrap();
         assert_eq!(res_compound.status, "failed");
         assert_eq!(res_compound.exit_code, Some(1));
 
@@ -1831,7 +2068,9 @@ mod tests {
             timeout: Duration::from_secs(30),
             cancel: CancellationToken::new(),
         };
-        let res_big = execute_powershell_step(req_big, None).await.unwrap();
+        let res_big = execute_powershell_step_inner(req_big, None, false)
+            .await
+            .unwrap();
         assert_eq!(res_big.status, "succeeded");
         assert!(res_big.truncated);
         assert!(!res_big.output.contains("TopSecretValue999"));
@@ -1898,7 +2137,9 @@ mod tests {
             timeout: Duration::from_secs(30),
             cancel: CancellationToken::new(),
         };
-        let res_env = execute_powershell_step(req_env, None).await.unwrap();
+        let res_env = execute_powershell_step_inner(req_env, None, false)
+            .await
+            .unwrap();
         assert_eq!(res_env.status, "succeeded");
         assert!(res_env.output.contains(".state\\tmp\\cst-rb-"));
         assert!(res_env.output.contains("PATHEXT=.COM;.EXE;.BAT;.CMD"));
@@ -1963,6 +2204,12 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&lock_dir);
 
+        assert_eq!(
+            std::fs::read_dir(kit_root.join(".state/tmp"))
+                .unwrap()
+                .count(),
+            0
+        );
         let _ = std::fs::remove_dir_all(&kit_root);
     }
 }

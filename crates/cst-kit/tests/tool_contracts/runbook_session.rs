@@ -106,7 +106,7 @@ async fn real_sdk_session_plans_and_exports_two_revisions_using_complete_tool_re
                 json!({
                     "title": "测试命令第一批",
                     "level": "safe",
-                    "items": [{"summary": "输出测试文字，无系统改动。", "command": "echo first", "shell": "cmd"}]
+                    "items": [{"summary": "输出测试文字，无系统改动。", "command": "Write-Output first", "shell": "powershell"}]
                 }),
             ),
             1 => {
@@ -142,7 +142,7 @@ async fn real_sdk_session_plans_and_exports_two_revisions_using_complete_tool_re
                         "title": "测试命令第二批",
                         "level": "safe",
                         "export": true,
-                        "items": [{"summary": "输出第二批测试文字。", "command": "echo second", "shell": "cmd"}]
+                        "items": [{"summary": "输出第二批测试文字。", "command": "Write-Output second", "shell": "powershell"}]
                     }),
                 )
             }
@@ -185,7 +185,10 @@ async fn real_sdk_session_plans_and_exports_two_revisions_using_complete_tool_re
     assert_eq!(results.len(), 2);
     assert_ne!(results[0]["runbookId"], results[1]["runbookId"]);
     assert!(!fixture.0.join("data/plans").exists());
-    for (plan, expected) in results.iter().zip(["echo first", "echo second"]) {
+    for (plan, expected) in results
+        .iter()
+        .zip(["Write-Output first", "Write-Output second"])
+    {
         let file = PathBuf::from(plan["file"].as_str().unwrap());
         assert!(file.starts_with(&fixture.0));
         assert!(fs::read_to_string(file).unwrap().contains(expected));
