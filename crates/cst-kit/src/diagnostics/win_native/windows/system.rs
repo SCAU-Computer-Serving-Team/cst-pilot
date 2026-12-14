@@ -569,7 +569,7 @@ pub(super) fn auto_services(control: &Control) -> Result<Vec<Value>, NativeError
     Err(NativeError {
         source: "EnumServicesStatusExW".into(),
         code: Some(ERROR_MORE_DATA.0),
-        message: "SCM 服务分页次数超过上限，可改用 pwsh 核查 Get-Service。".into(),
+        message: "SCM 服务分页次数超过上限。".into(),
     })
 }
 

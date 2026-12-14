@@ -750,13 +750,6 @@ fn base_field_title(key: &str) -> Option<&'static str> {
         "truncatedBy" => "截断方式",
         "totalLines" => "总行数",
         "outputLines" => "输出行数",
-        "code" => "脚本",
-        "timeoutSec" => "超时",
-        "loadedModules" => "加载模块",
-        "truncatedBytes" => "省略字节",
-        "truncatedLines" => "省略行数",
-        "errorKind" => "错误类型",
-        "rule" => "拦截规则",
         "error" => "错误",
         _ => return None,
     })
@@ -999,7 +992,6 @@ fn is_hidden_key(tool_name: &str, key: &str) -> bool {
         "read" => matches!(key, "content" | "path"),
         "fetch_content" | "web_fetch" => key == "responseId",
         "get_search_content" => matches!(key, "responseId" | "content"),
-        "pwsh" => matches!(key, "output" | "data"),
         _ => false,
     }
 }
@@ -1030,13 +1022,7 @@ fn is_diagnostic_tool(name: &str) -> bool {
 fn is_text_tool(name: &str) -> bool {
     matches!(
         name,
-        "read"
-            | "ffgrep"
-            | "fffind"
-            | "web_fetch"
-            | "fetch_content"
-            | "get_search_content"
-            | "pwsh"
+        "read" | "ffgrep" | "fffind" | "web_fetch" | "fetch_content" | "get_search_content"
     )
 }
 
@@ -1138,10 +1124,7 @@ pub fn map_tool(call: &ToolCallInput, result: &ToolResultInput) -> ToolCardView 
             .and_then(|s| s.get("error"))
             .is_some_and(is_js_truthy);
     let partial_error = source.is_some_and(|src| {
-        src.iter().any(|(key, v)| {
-            if call.name == "pwsh" && key == "data" {
-                return false;
-            }
+        src.values().any(|v| {
             v.as_object()
                 .and_then(|o| o.get("error"))
                 .is_some_and(is_js_truthy)
@@ -1166,7 +1149,7 @@ pub fn map_tool(call: &ToolCallInput, result: &ToolResultInput) -> ToolCardView 
         .and_then(|d| Some((d.get("successful")?.as_f64()?, d.get("urlCount")?.as_f64()?)))
         .is_some_and(|(succ, cnt)| succ < cnt);
 
-    let status = if result.is_error || (has_error && (call.name == "pwsh" || !has_useful_data)) {
+    let status = if result.is_error || (has_error && !has_useful_data) {
         CardStatus::Error
     } else if has_error
         || partial_error
@@ -1338,15 +1321,6 @@ pub fn map_tool(call: &ToolCallInput, result: &ToolResultInput) -> ToolCardView 
                     text: content.to_owned(),
                 });
             }
-        } else if call.name == "pwsh"
-            && let Some(output) = detail.and_then(|d| d.get("output")).and_then(Value::as_str)
-        {
-            if !output.is_empty() {
-                blocks.push(ToolBlock::Text {
-                    id: "content".into(),
-                    text: output.to_owned(),
-                });
-            }
         } else if !raw.is_empty()
             && !(call.name == "read"
                 && (read_kind == Some("image")
@@ -1490,7 +1464,7 @@ pub fn map_tool(call: &ToolCallInput, result: &ToolResultInput) -> ToolCardView 
     if blocks.is_empty() {
         blocks.push(ToolBlock::Text {
             id: "fallback".into(),
-            text: if raw.is_empty() || call.name == "pwsh" {
+            text: if raw.is_empty() {
                 "结果为空".into()
             } else {
                 raw.clone()
@@ -1548,10 +1522,7 @@ fn append_group(
             continue;
         }
         if let Some(arr) = value.as_array() {
-            if matches!(
-                key.as_str(),
-                "scannedRoots" | "partialRoots" | "loadedModules"
-            ) {
+            if matches!(key.as_str(), "scannedRoots" | "partialRoots") {
                 if !arr.is_empty() {
                     let joined = arr
                         .iter()
@@ -3462,94 +3433,6 @@ mod tests {
         let view_aborted = map_special_tool(&running_call, Some(&aborted), false).unwrap();
         assert_eq!(view_aborted.status(), SpecialStatus::Interrupted);
         assert_eq!(view_aborted.summary(), "已中止");
-    }
-
-    #[test]
-    fn pwsh_presenter_renders_single_text_joins_modules_and_hides_raw_fields() {
-        let call = ToolCallInput {
-            id: "pwsh-1".into(),
-            name: "pwsh".into(),
-            arguments: json!({"code": "Get-NetIPAddress | ConvertTo-Json -Compress"})
-                .as_object()
-                .unwrap()
-                .clone(),
-            execution: None,
-        };
-        let payload = map_tool(
-            &call,
-            &ToolResultInput {
-                details: Some(json!({"data": {"error": "diagnostic field"}})),
-                ..Default::default()
-            },
-        );
-        assert_eq!(payload.status, CardStatus::Success);
-        let failed = map_tool(
-            &call,
-            &ToolResultInput {
-                details: Some(
-                    json!({"error": "blocked", "errorKind": "blocked", "rule": "A5", "elapsedMs": 1}),
-                ),
-                ..Default::default()
-            },
-        );
-        assert_eq!(failed.status, CardStatus::Error);
-        let empty = map_tool(
-            &call,
-            &ToolResultInput {
-                raw_text: r#"{"output":"","outputTruncated":false,"elapsedMs":18}"#.into(),
-                details: Some(json!({"output": "", "outputTruncated": false, "elapsedMs": 18})),
-                ..Default::default()
-            },
-        );
-        assert_eq!(empty.status, CardStatus::Success);
-        assert_eq!(
-            empty.blocks,
-            vec![ToolBlock::Text {
-                id: "fallback".into(),
-                text: "结果为空".into(),
-            }]
-        );
-        let view = map_tool(
-            &call,
-            &ToolResultInput {
-                raw_text: r#"{"output":"{\"ip\":\"192.168.1.10\"}","outputTruncated":true}"#.into(),
-                details: Some(json!({
-                    "output": r#"{"ip":"192.168.1.10"}"#,
-                    "data": { "ip": "192.168.1.10" },
-                    "outputTruncated": true,
-                    "truncatedBytes": 512,
-                    "loadedModules": ["NetTCPIP", "DnsClient"],
-                    "elapsedMs": 65
-                })),
-                ..Default::default()
-            },
-        );
-        assert_eq!(view.status, CardStatus::Success);
-        let text_blocks: Vec<&str> = view
-            .blocks
-            .iter()
-            .filter_map(|b| match b {
-                ToolBlock::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(text_blocks, vec![r#"{"ip":"192.168.1.10"}"#]);
-        let serialized = serde_json::to_string(&view.blocks).unwrap();
-        assert!(serialized.contains("加载模块"), "blocks={serialized}");
-        assert!(
-            serialized.contains("NetTCPIP、DnsClient"),
-            "blocks={serialized}"
-        );
-        assert!(serialized.contains("省略字节"), "blocks={serialized}");
-        assert!(serialized.contains("结果已截断"), "blocks={serialized}");
-        assert!(
-            !serialized.contains("\"label\":\"data\""),
-            "blocks={serialized}"
-        );
-        assert!(
-            !serialized.contains("\"label\":\"output\""),
-            "blocks={serialized}"
-        );
     }
 }
 

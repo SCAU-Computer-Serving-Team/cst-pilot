@@ -31,13 +31,7 @@ fn check(code: u32) -> Result<(), String> {
     if code == 0 {
         Ok(())
     } else {
-        let hint = match code {
-            0xC000_0BB8 => "（计数器对象不存在）",
-            0xC000_0BB9 => "（计数器未找到或未注册）",
-            0x8000_07D5 => "（采样窗内无有效样本）",
-            _ => "",
-        };
-        Err(format!("PDH 错误 0x{code:08X}{hint}"))
+        Err(format!("PDH 错误 0x{code:08X}"))
     }
 }
 fn aligned(bytes: u32) -> Result<Vec<usize>, String> {
@@ -180,7 +174,7 @@ fn values(counter: PDH_HCOUNTER, key: &str) -> Result<(Vec<CounterSample>, usize
         }
         return Ok((samples, invalid));
     }
-    Err("PDH 实例持续变化，无法读取完整快照，请重试。".into())
+    Err("PDH 实例持续变化，无法读取完整快照。".into())
 }
 pub(super) fn sample(
     set: CounterSet,

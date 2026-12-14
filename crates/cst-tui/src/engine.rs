@@ -3267,10 +3267,7 @@ impl TuiEngine {
         actions: &mut Vec<TuiAction>,
     ) {
         if let Some((start, end, q)) = self.editor.active_slash_query() {
-            let mut items = filter_slash_commands(&q);
-            if !snapshot.commands.iter().any(|name| name == "/skill:pwsh") {
-                items.retain(|item| item.command != "/skill:pwsh");
-            }
+            let items = filter_slash_commands(&q);
             if items.is_empty() {
                 self.popup = None;
             } else {

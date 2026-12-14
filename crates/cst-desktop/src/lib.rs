@@ -198,7 +198,15 @@ pub fn run_desktop_health_check(
     // 3. Kit prompt & skill assets under `app/`
     let storage = Storage::new(layout.root())?;
     let _app = storage.pin_directory(Path::new("app"), false)?;
-    storage.read_system_prompt()?;
+    if storage
+        .read_limited(
+            &storage.root.join("app/prompts/APPEND_SYSTEM.md"),
+            4 * 1024 * 1024,
+        )?
+        .is_none()
+    {
+        return Err("健康检查缺少 app/prompts/APPEND_SYSTEM.md。".into());
+    }
     for skill in REQUIRED_SKILL_NAMES {
         let rel = format!("app/skills/{skill}/SKILL.md");
         if storage

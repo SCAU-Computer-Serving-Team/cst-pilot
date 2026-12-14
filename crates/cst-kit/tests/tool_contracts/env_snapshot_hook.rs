@@ -25,7 +25,11 @@ fn setup_kit_fixture() -> Fixture {
         .unwrap();
     }
     fs::create_dir_all(fixture.0.join("app/prompts")).unwrap();
-    fs::write(fixture.0.join("app/prompts/AGENTS.md"), "测试附加提示词。").unwrap();
+    fs::write(
+        fixture.0.join("app/prompts/APPEND_SYSTEM.md"),
+        "测试附加提示词。",
+    )
+    .unwrap();
     fixture
 }
 

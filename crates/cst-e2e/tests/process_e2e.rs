@@ -314,7 +314,12 @@ async fn wait_for_desktop_hwnd(winapp: &Path, pid: u32, timeout: Duration) -> Re
 fn process_lane_fixture_and_invariants_compile_without_heavy_deps() {
     let fixture = KitFixture::new("process_lane_smoke").expect("create zero-copy kit fixture");
     assert!(fixture.root().join("VERSION").is_file());
-    assert!(fixture.root().join("app/prompts/AGENTS.md").is_file());
+    assert!(
+        fixture
+            .root()
+            .join("app/prompts/APPEND_SYSTEM.md")
+            .is_file()
+    );
     assert_zero_leftover_processes(&[]).expect("empty leftover list passes");
 }
 

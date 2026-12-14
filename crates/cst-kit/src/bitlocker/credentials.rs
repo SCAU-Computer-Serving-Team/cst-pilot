@@ -262,7 +262,7 @@ impl Vault {
         let saved = self.0.lock().expect("credential vault").calls.remove(id);
         if let Some(saved) = saved {
             if saved.created.elapsed() > TTL {
-                return Err("BitLocker 凭据已过期（超过 180 秒），请省略 recoveryPassword 改由用户本地重新输入。".into());
+                return Err("BitLocker 凭据已过期，请重新输入。".into());
             }
             if saved.scope != "unlock" || scope != "unlock" || saved.drive.as_deref() != drive {
                 return Err("BitLocker 凭据与目标调用不匹配。".into());
@@ -270,7 +270,7 @@ impl Vault {
             return Ok(Some(saved.password));
         }
         if provided.as_deref().is_some_and(|s| s.as_str() == HIDDEN) {
-            return Err("BitLocker 凭据已过期或已被隐私策略脱敏，请省略 recoveryPassword 改由用户本地重新输入。".into());
+            return Err("BitLocker 凭据已过期，请重新输入。".into());
         }
         Ok(provided)
     }

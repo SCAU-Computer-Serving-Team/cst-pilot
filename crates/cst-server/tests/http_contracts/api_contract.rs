@@ -2102,33 +2102,6 @@ async fn browser_sse_single_and_multiplex_streams_filter_system_messages_across_
 }
 
 #[tokio::test]
-async fn state_commands_hide_pwsh_on_disabled_or_invalid_config() {
-    let fixture = ContractFixture::new();
-    let server = fixture.start_server(true).await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let config_dir = Kit::new(&fixture.root.0).unwrap().config_dir();
-    fs::create_dir_all(&config_dir).unwrap();
-    let settings = config_dir.join("settings.json");
-    for config in [r#"{"pwsh":{"enabled":false}}"#, r#"{"pwsh":"invalid"}"#] {
-        std::fs::write(&settings, config).unwrap();
-        let state: Value = client
-            .get(format!("{}/api/state", server.base_url()))
-            .send()
-            .await
-            .unwrap()
-            .error_for_status()
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
-        let commands = state["commands"].as_array().unwrap();
-        assert!(!commands.contains(&json!("/skill:pwsh")));
-        assert!(commands.contains(&json!("/skill:sys")));
-    }
-    server.shutdown().await;
-}
-
-#[tokio::test]
 async fn create_session_distinguishes_omitted_fields_from_explicit_null_and_state_commands_match_skills()
  {
     let fixture = ContractFixture::new();
@@ -2160,7 +2133,6 @@ async fn create_session_distinguishes_omitted_fields_from_explicit_null_and_stat
             "/skill:eventlog",
             "/skill:files",
             "/skill:ls",
-            "/skill:pwsh",
             "/skill:runbook",
             "/skill:startup",
             "/skill:sys",

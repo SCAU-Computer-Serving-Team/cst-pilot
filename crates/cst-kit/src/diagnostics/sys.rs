@@ -266,14 +266,7 @@ fn overview(source: &dyn DiagnosticSource, control: &Control) -> Result<Value, S
                 || native.uptime.is_some()
                 || native.cpu.is_some();
             if !has_any && !errors.is_empty() {
-                let summary = errors
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("；");
-                return Err(format!(
-                    "整机信息采集全部失败（{summary}），请检查系统性能数据权限或 WMI 服务状态。"
-                ));
+                return Err("整机信息采集全部失败。".into());
             }
             let mut result = json!({
                 "cpuTotalPct": native.cpu_total_pct,
@@ -562,32 +555,11 @@ pub fn output_schema() -> Value {
                 "properties": {
                     "cpuTotalPct": { "type": ["number", "null"] },
                     "logicalCores": { "type": ["number", "null"] },
-                    "mem": {
-                        "type": "object",
-                        "properties": {
-                            "totalMB": { "type": ["number", "null"] },
-                            "freeMB": { "type": ["number", "null"] },
-                            "usedMB": { "type": ["number", "null"] },
-                            "usedPct": { "type": ["number", "null"] }
-                        }
-                    },
+                    "mem": { "type": "object", "properties": { "totalMB": { "type": "number" }, "freeMB": { "type": "number" }, "usedMB": { "type": "number" }, "usedPct": { "type": "number" } } },
                     "pagefile": { "type": "array", "items": { "type": "object" } },
-                    "pool": {
-                        "type": "object",
-                        "properties": {
-                            "nonpagedMB": { "type": ["number", "null"] },
-                            "pagedMB": { "type": ["number", "null"] }
-                        }
-                    },
+                    "pool": { "type": "object", "properties": { "nonpagedMB": { "type": "number" }, "pagedMB": { "type": "number" } } },
                     "machine": { "type": "object" },
-                    "uptime": {
-                        "type": ["object", "null"],
-                        "properties": {
-                            "bootTime": { "type": ["string", "null"] },
-                            "text": { "type": ["string", "null"] },
-                            "totalHours": { "type": ["number", "null"] }
-                        }
-                    },
+                    "uptime": { "type": ["string", "null"] },
                     "notice": { "type": "string" }
                 }
             },

@@ -4485,11 +4485,7 @@ mod tests {
                 "app/fonts/JetBrainsMono-OFL.txt".into(),
                 b"SIL OFL".to_vec(),
             ),
-            ("app/prompts/AGENTS.md".into(), b"prompt".to_vec()),
-            (
-                "app/tools/pwsh-bootstrap.ps1".into(),
-                b"# bootstrap".to_vec(),
-            ),
+            ("app/prompts/APPEND_SYSTEM.md".into(), b"prompt".to_vec()),
             ("app/telemetry/timserver_1.crt".into(), b"cert".to_vec()),
             ("app/telemetry/currency.json".into(), b"{}".to_vec()),
             ("app/defaults/settings.json".into(), b"{}".to_vec()),

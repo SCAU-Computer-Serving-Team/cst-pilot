@@ -5,8 +5,8 @@ use crate::mode::{CallerIdentity, ChannelMode};
 use crate::routes::{ApiError, SseOrBytesBody, json_response, read_json_body};
 use crate::state::ServerState;
 
-fn state_commands(kit: &cst_kit::Kit) -> Vec<String> {
-    let mut skills: Vec<&str> = kit.enabled_skill_names().collect();
+fn state_commands() -> Vec<String> {
+    let mut skills: Vec<&str> = cst_kit::SKILL_NAMES.to_vec();
     skills.sort_unstable();
     let mut commands = vec![
         "/compact".to_owned(),
@@ -69,7 +69,7 @@ pub async fn handle_lifecycle_route(
                 "channelMode": mode_snap.mode.as_str(),
                 "multiplexStream": true,
                 "connected": true,
-                "commands": state_commands(state.host.kit()),
+                "commands": state_commands(),
             }),
             method,
         )));

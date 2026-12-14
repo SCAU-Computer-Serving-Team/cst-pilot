@@ -23,7 +23,7 @@ impl Fixture {
     }
     fn resources(&self) {
         fs::create_dir_all(self.0.join("app/prompts")).unwrap();
-        fs::write(self.0.join("app/prompts/AGENTS.md"), "固定规则。").unwrap();
+        fs::write(self.0.join("app/prompts/APPEND_SYSTEM.md"), "固定规则。").unwrap();
         for name in SKILL_NAMES {
             let dir = self.0.join(format!("app/skills/{name}"));
             fs::create_dir_all(&dir).unwrap();

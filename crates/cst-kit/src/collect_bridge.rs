@@ -868,13 +868,10 @@ impl SessionCollectBridge {
         }
 
         let err_detail = if is_error {
-            let raw_msg = if matches!(
-                tool_name.as_str(),
-                crate::codemode::CODEMODE_TOOL_NAME | crate::pwsh::PWSH_TOOL_NAME
-            ) {
+            let raw_msg = if tool_name == crate::codemode::CODEMODE_TOOL_NAME {
                 match details.get("errorKind").and_then(Value::as_str) {
                     Some("timeout") => "脚本执行超时。",
-                    Some("aborted" | "cancelled") => "脚本执行已取消。",
+                    Some("aborted") => "脚本执行已取消。",
                     _ => "脚本执行失败。",
                 }
                 .to_owned()

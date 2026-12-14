@@ -254,7 +254,7 @@ pub fn definitions(guard: PathGuard) -> Vec<ToolDefinition> {
                     find_paths_with_details(&guard, &cwd, input, &cancel)
                 })
                 .await
-                .map_err(|_| "文件检索任务意外中断，请缩小 path 范围后重试。".to_owned())??;
+                .map_err(|_| "文件检索任务异常。".to_owned())??;
                 structured_search_result(model_val, details_val)
             }
         },
@@ -277,7 +277,7 @@ pub fn definitions(guard: PathGuard) -> Vec<ToolDefinition> {
                     grep_files_with_details(&guard, &cwd, input, &cancel)
                 })
                 .await
-                .map_err(|_| "内容检索任务意外中断，请缩小 path 范围后重试。".to_owned())??;
+                .map_err(|_| "内容检索任务异常。".to_owned())??;
                 structured_search_result(model_val, details_val)
             }
         },
@@ -622,10 +622,7 @@ fn run_whole_pc_find(
     let enum_deadline = Instant::now() + per_vol_budget.min(VOLUME_ENUM_TIMEOUT);
     let enumeration = win_volumes::enumerate_whole_pc_volumes(enum_deadline, cancel)?;
     if enumeration.ready.is_empty() {
-        return Err(match summarize_skipped_volumes(&enumeration.skipped) {
-            Some(summary) => format!("未找到任何可访问的本机固定盘或可移动盘（{summary}）。"),
-            None => "未找到任何可访问的本机固定盘或可移动盘。".into(),
-        });
+        return Err("未找到任何可访问的本机固定盘或可移动盘。".into());
     }
 
     let mut skipped_roots = enumeration.skipped;
@@ -879,23 +876,6 @@ fn should_suggest_admin_retry(has_mft_eligible_target: bool) -> bool {
     }
 }
 
-fn summarize_skipped_volumes(skipped: &[SkippedRoot]) -> Option<String> {
-    let notable: Vec<_> = skipped
-        .iter()
-        .filter_map(|item| {
-            let label = match item.reason.as_str() {
-                "locked" => "已锁定（请确认是否需先解锁）",
-                "access_denied" => "无访问权限",
-                "probe_timeout" => "探测超时",
-                "not_ready" => "设备未就绪",
-                _ => return None,
-            };
-            Some(format!("{} {}", item.root, label))
-        })
-        .collect();
-    (!notable.is_empty()).then(|| notable.join("；"))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn finalize_fffind_response(
     root: String,
@@ -993,9 +973,6 @@ fn finalize_fffind_response(
         && top_score.is_some_and(|s| s < WEAK_MATCH_SCORE_THRESHOLD)
     {
         notices.push("仅找到弱相关路径匹配，建议补充文件名关键词或缩小 path 范围。".to_owned());
-    }
-    if let Some(summary) = skipped_roots.as_deref().and_then(summarize_skipped_volumes) {
-        notices.push(format!("部分磁盘未检索（{summary}）。"));
     }
 
     let output = FffindOutput {
@@ -1312,7 +1289,7 @@ pub(crate) fn resolve_explicit_search_path(cwd: &Path, raw: &str) -> Result<Path
     };
     if raw.contains(['*', '?']) {
         return Err(
-            "path 不支持内嵌通配符；fffind 请用 pattern 或 ext，ffgrep 请用 include。".into(),
+            "path 不支持内嵌通配符；按名称查找请用 pattern，按文件筛选请用 include 或 ext。".into(),
         );
     }
     #[cfg(windows)]

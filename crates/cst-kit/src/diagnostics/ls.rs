@@ -62,10 +62,7 @@ pub fn run_with_filter(
     let meta =
         fs::symlink_metadata(target).map_err(|err| super::walk::map_dir_metadata_err(&err))?;
     if linked(&meta) || !meta.is_dir() {
-        return Err(
-            "目标路径不是普通目录（可能是文件、符号链接、目录联接或云占位目录），请改查真实目标目录。"
-                .into(),
-        );
+        return Err("目标必须是目录且不能是链接或重解析点。".into());
     }
     let mut budget = WalkBudget::new(limits);
 

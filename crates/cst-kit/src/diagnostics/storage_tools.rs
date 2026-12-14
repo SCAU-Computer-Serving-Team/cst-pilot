@@ -374,15 +374,11 @@ fn resolve(cwd: &Path, input: &str) -> Result<PathBuf, String> {
     let meta = std::fs::symlink_metadata(&target)
         .map_err(|err| super::walk::map_dir_metadata_err(&err))?;
     if super::walk::linked(&meta) || !meta.is_dir() {
-        return Err(
-            "目标路径不是普通目录（可能是文件、符号链接、目录联接或云占位目录），请改查真实目标目录或上级目录。"
-                .into(),
-        );
+        return Err("目标必须是目录且不能是链接或重解析点。".into());
     }
-    target.canonicalize().map_err(|_| {
-        "目标目录路径无法解析（可能存在失效挂载点、权限受限或非法路径段），请核对路径后重试。"
-            .into()
-    })
+    target
+        .canonicalize()
+        .map_err(|_| "目标目录无法解析。".into())
 }
 
 #[cfg(test)]
