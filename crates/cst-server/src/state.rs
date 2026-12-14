@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 
+use crate::capture::CaptureService;
 use crate::discovery::{
     cleanup_discovery_file, generate_random_hex_token, strip_windows_verbatim_prefix,
 };
@@ -43,6 +44,7 @@ pub struct ServerConfig {
     pub mode_config: ModeControllerConfig,
     pub max_idle_sessions: usize,
     pub acquire_instance_lock: bool,
+    pub disable_global_hotkeys: bool,
     pub open_runbook: Option<RunbookOpenerFn>,
     pub export_renderer: Option<Arc<dyn ExportRenderer>>,
     pub open_export_directory: Option<ExportDirectoryOpenerFn>,
@@ -61,6 +63,7 @@ impl ServerConfig {
             mode_config: ModeControllerConfig::default(),
             max_idle_sessions: DEFAULT_MAX_IDLE_SESSIONS,
             acquire_instance_lock: true,
+            disable_global_hotkeys: false,
             open_runbook: None,
             export_renderer: None,
             open_export_directory: None,
@@ -89,6 +92,7 @@ pub struct ServerState {
     pub desktop_settings: DesktopSettingsStore,
     pub tui_settings: TuiSettingsStore,
     pub ui_hints: UiHintsStore,
+    pub capture: CaptureService,
     pub oauth_flows: OAuthFlowManager,
     pub file_cache: ProjectFileCache,
     pub exports: SessionExportStore,
@@ -138,6 +142,16 @@ impl ServerState {
         let desktop_settings = DesktopSettingsStore::new(&config_dir);
         let tui_settings = TuiSettingsStore::new(&config_dir);
         let ui_hints = UiHintsStore::new(&kit_root);
+        let data_dir = strip_windows_verbatim_prefix(host.kit().data_dir());
+        let capture = CaptureService::new(
+            kit_root.clone(),
+            data_dir,
+            config_dir.clone(),
+            fonts_dir.clone(),
+            mode.clone(),
+            pool.global_events.clone(),
+        )
+        .with_collection_hub(host.collection_hub().clone());
 
         let global_for_updates = pool.global_events.clone();
         host.updates().subscribe_status(Arc::new(move |status| {
@@ -250,6 +264,7 @@ impl ServerState {
             desktop_settings,
             tui_settings,
             ui_hints,
+            capture,
             oauth_flows,
             file_cache: ProjectFileCache::new(),
             exports,
@@ -313,7 +328,9 @@ impl ServerState {
 
     pub fn set_bound_port(&self, port: u16) {
         self.port.store(port, Ordering::SeqCst);
-        self.exports.set_origin(&format!("http://127.0.0.1:{port}"));
+        let origin = format!("http://127.0.0.1:{port}");
+        self.exports.set_origin(&origin);
+        self.capture.set_web_origin(origin);
     }
 
     pub fn app_token(&self) -> &str {
@@ -456,6 +473,7 @@ impl ServerState {
                 msg,
             ));
         }
+        self.capture.shutdown().await;
         self.oauth_flows.close_all().await;
         self.exports.close().await;
         cleanup_discovery_file(&self.kit_root, std::process::id(), self.port());

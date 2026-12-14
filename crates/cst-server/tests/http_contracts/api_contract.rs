@@ -84,6 +84,7 @@ impl BitLockerSource for MockBitLockerVolumes {
 struct ContractFixture {
     root: TempDir,
     opened_runbooks: Arc<Mutex<Vec<PathBuf>>>,
+    opened_exports: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 impl ContractFixture {
@@ -102,6 +103,7 @@ impl ContractFixture {
         Self {
             root,
             opened_runbooks: Arc::new(Mutex::new(Vec::new())),
+            opened_exports: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -133,6 +135,7 @@ impl ContractFixture {
         .with_bitlocker_executor(Executor::new(mock_bl));
 
         let opened = self.opened_runbooks.clone();
+        let opened_exports = self.opened_exports.clone();
         let mut cfg = ServerConfig::new(&self.root.0);
         cfg.port = Some(0);
         cfg.static_dir = Some(self.root.0.join("static"));
@@ -145,9 +148,256 @@ impl ContractFixture {
                 Ok(())
             })
         }));
+        cfg.open_export_directory = Some(Arc::new(move |path| {
+            let opened_exports = opened_exports.clone();
+            Box::pin(async move {
+                opened_exports.lock().unwrap().push(path);
+                Ok(())
+            })
+        }));
 
         RunningServer::start(host, cfg).await.unwrap()
     }
+}
+
+async fn authorized_browser(server: &RunningServer) -> reqwest::Client {
+    let (_, ticket) = server.state.mode.open_web(server.port()).await.unwrap();
+    let cookie = server.state.mode.redeem_ticket(&ticket).await.unwrap();
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        "cookie",
+        format!("cst-web-session={cookie}").parse().unwrap(),
+    );
+    reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(headers)
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn standalone_ticket_is_single_use_and_capture_is_isolated_between_clients() {
+    let fixture = ContractFixture::new();
+    let server = fixture.start_server(true).await;
+    let base = server.base_url();
+    let guest = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    for path in ["/", "/chat/deep", "/?other=1"] {
+        let res = guest
+            .get(format!("{base}{path}"))
+            .header("accept", "text/html")
+            .send()
+            .await
+            .unwrap();
+        assert!(res.status().is_success());
+        assert!(!res.headers().contains_key("set-cookie"));
+    }
+    let (launch, _) = server.state.mode.open_web(server.port()).await.unwrap();
+    let res = client.get(&launch.url).send().await.unwrap();
+    assert_eq!(res.status(), 303);
+    assert_eq!(res.headers()["location"], "/");
+    let cookie = res.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    assert_eq!(guest.get(&launch.url).send().await.unwrap().status(), 403);
+    assert!(!server.state.capture.hotkey_status().available);
+    let url = format!("{base}/api/capture/demo");
+    let payload = cst_capture::CapturedPayload {
+        id: "demo".into(),
+        trigger: cst_capture::CaptureTrigger::Quick,
+        mime_type: "image/png".into(),
+        data_base64: "aW1n".into(),
+        width: 1,
+        height: 1,
+        bytes: 3,
+        original_bytes: 3,
+        sha256: "0".repeat(64),
+        staged_path: Some("private".into()),
+        env_context: Some(cst_capture::CapturedEnvContext {
+            captured_at_ms: 123,
+            ..Default::default()
+        }),
+        copied_to_clipboard: false,
+        focus_app: false,
+        notify: false,
+    };
+    server
+        .state
+        .capture
+        .staging
+        .stage_payload(
+            &payload,
+            cst_server::capture::CaptureTargetChannel::Web { cookie_epoch: 1 },
+        )
+        .await
+        .unwrap();
+    for path in [
+        "/api/events",
+        "/api/events/stream?clientId=guest",
+        "/api/settings/capture",
+        "/api/capture/demo",
+        "/api/capture/demo/staged",
+    ] {
+        for fake in ["", "cst-web-session=1.forged"] {
+            assert_eq!(
+                guest
+                    .get(format!("{base}{path}"))
+                    .header("cookie", fake)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                403,
+                "{path}"
+            );
+        }
+    }
+    let patch = |client: &reqwest::Client| {
+        client
+            .patch(format!("{base}/api/settings/capture"))
+            .header("origin", &base)
+            .header("x-cst-web-request", "1")
+            .header("Idempotency-Key", "capture-test")
+            .json(&json!({"enabled":false}))
+    };
+    assert_eq!(patch(&guest).send().await.unwrap().status(), 403);
+    assert_eq!(
+        patch(&client)
+            .header("cookie", cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        client
+            .get(format!("{base}/api/events"))
+            .header("cookie", cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        guest
+            .delete(&url)
+            .header("origin", &base)
+            .header("x-cst-web-request", "1")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        client
+            .head(&url)
+            .header("cookie", cookie)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    let get = |suffix: &str| {
+        client
+            .get(format!("{url}{suffix}"))
+            .header("cookie", cookie)
+    };
+    for _ in 0..2 {
+        let image = get("?claimant=page-a")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert!(image.get("stagedPath").is_none());
+        assert_eq!(image["dataBase64"], "aW1n");
+        assert_eq!(get("?claimant=page-b").send().await.unwrap().status(), 409);
+    }
+    let ack = |owner: &str| {
+        client
+            .post(format!("{url}/ack?claimant={owner}"))
+            .header("cookie", cookie)
+            .header("origin", &base)
+            .header("x-cst-web-request", "1")
+    };
+    assert_eq!(ack("page-b").send().await.unwrap().status(), 409);
+    for _ in 0..2 {
+        assert_eq!(ack("page-a").send().await.unwrap().status(), 200);
+    }
+    // Owner can idempotently retry GET even after ACK wrote Held state (P1-06).
+    assert_eq!(get("?claimant=page-a").send().await.unwrap().status(), 200);
+    assert_eq!(get("?claimant=page-b").send().await.unwrap().status(), 409);
+    // `/staged` recovery enforces owner identity (missing or mismatched claimant -> 409).
+    assert_eq!(get("/staged").send().await.unwrap().status(), 409);
+    assert_eq!(
+        get("/staged?claimant=page-b")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    let restored = get("/staged?claimant=page-a")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(restored["envContext"]["capturedAtMs"], 123);
+    assert_eq!(restored["dataBase64"], "aW1n");
+    assert!(restored.get("stagedPath").is_none());
+    assert_eq!(get("").send().await.unwrap().status(), 409);
+    // Wrong claimant cannot delete another tab's staged capture.
+    assert_eq!(
+        client
+            .delete(format!("{url}?claimant=page-b"))
+            .header("cookie", cookie)
+            .header("origin", &base)
+            .header("x-cst-web-request", "1")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    assert_eq!(
+        client
+            .delete(format!("{url}?claimant=page-a"))
+            .header("cookie", cookie)
+            .header("origin", &base)
+            .header("x-cst-web-request", "1")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        get("/staged?claimant=page-a")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    server.shutdown().await;
 }
 
 #[tokio::test]
@@ -156,7 +406,16 @@ async fn standalone_browser_logging_requires_a_cookie_and_limits_the_current_epo
     let server = fixture.start_server(true).await;
     let base = server.base_url();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let response = client.get(&base).send().await.unwrap();
+    let (launch, _) = server.state.mode.open_web(server.port()).await.unwrap();
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .get(launch.url)
+        .send()
+        .await
+        .unwrap();
     let cookie = response.headers()["set-cookie"].to_str().unwrap();
     let cookie = cookie.split(';').next().unwrap().to_owned();
     let url = format!("{base}/api/logs/web");
@@ -785,7 +1044,8 @@ async fn slow_tcp_sse_client_exceeding_8mib_budget_is_forcibly_disconnected_via_
     // Open a raw TCP connection to `/api/events` and NEVER read from the socket after sending the HTTP request!
     let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let req_bytes = format!(
-        "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: text/event-stream\r\n\r\n"
+        "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: text/event-stream\r\nCookie: cst-web-session={}\r\n\r\n",
+        server.state.mode.issue_cookie_for_current_epoch().await
     );
     tcp.write_all(req_bytes.as_bytes()).await.unwrap();
 
@@ -1000,7 +1260,7 @@ async fn multiplex_subscriptions_pin_all_32_sessions_and_reject_missing_sources_
                 .clone(),
         );
     }
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = authorized_browser(&server).await;
     let url = format!(
         "{}/api/events/stream/bulk-client/subscriptions",
         server.base_url()
@@ -1830,7 +2090,7 @@ async fn browser_sse_single_and_multiplex_streams_filter_system_messages_across_
     let port = server.port();
     let host_header = format!("127.0.0.1:{port}");
     let origin_header = format!("http://127.0.0.1:{port}");
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = authorized_browser(&server).await;
 
     let create_res: Value = client
         .post(format!("{}/api/sessions", server.base_url()))
@@ -3094,5 +3354,269 @@ async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
     assert!(!slot.runbook_execs.has_active());
     assert!(!fixture.root.0.join("data/plans").exists());
 
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn p1_07_raw_overlay_submit_handles_oversized_lossless_and_12_mib_boundary() {
+    use base64::Engine as _;
+    use sha2::{Digest as _, Sha256};
+
+    let fixture = ContractFixture::new();
+    let server = fixture.start_server(false).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let base = server.base_url();
+    let host_header = format!("127.0.0.1:{}", server.port());
+
+    // Keep an App keepalive SSE stream connected so POST /api/capture/trigger delegates to desktop
+    // instead of launching a live overlay subprocess.
+    let app_sse = client
+        .get(format!("{base}/api/app/events"))
+        .header("Host", &host_header)
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .send()
+        .await
+        .expect("open app SSE");
+    assert_eq!(app_sse.status(), http::StatusCode::OK);
+    for _ in 0..40 {
+        if server.state.mode.active_app_connections() > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(server.state.mode.active_app_connections() > 0);
+
+    // 1) App channel: submit 24 MiB lossless capture via /api/capture/submit-raw -> capture_oversized.
+    let req_app = "req-app-24m".to_owned();
+    server
+        .state
+        .capture
+        .register_delegated_overlay_request(req_app.clone())
+        .expect("register app overlay request");
+
+    let big_bytes: Vec<u8> = (0..(24 * 1024 * 1024))
+        .map(|i| ((i * 31 + 17) % 251) as u8)
+        .collect();
+    let big_sha = format!("{:x}", Sha256::digest(&big_bytes));
+    let meta_app = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&json!({
+            "requestId": req_app,
+            "id": "cap-24m-app",
+            "trigger": "region",
+            "mimeType": "image/png",
+            "width": 3840,
+            "height": 2160,
+            "originalBytes": big_bytes.len(),
+            "sha256": big_sha,
+            "focusApp": true,
+            "notify": false,
+        }))
+        .unwrap(),
+    );
+    let submit_big = client
+        .post(format!("{base}/api/capture/submit-raw"))
+        .header("Host", &host_header)
+        .header("X-CST-Client", "app")
+        .header("Content-Type", "application/octet-stream")
+        .header("X-CST-Capture-Meta", meta_app)
+        .bearer_auth(server.app_token())
+        .body(big_bytes.clone())
+        .send()
+        .await
+        .expect("submit 24 MiB raw capture");
+    assert_eq!(submit_big.status(), http::StatusCode::OK);
+    let big_res: Value = submit_big.json().await.unwrap();
+    assert_eq!(big_res["type"], "capture_oversized");
+    assert_eq!(big_res["target"], "app");
+    assert_eq!(big_res["bytes"], big_bytes.len());
+    assert_eq!(big_res["maxBytes"], cst_capture::MAX_COMPOSER_CAPTURE_BYTES);
+    assert!(
+        big_res["savedPath"].as_str().is_some_and(|p| !p.is_empty()),
+        "App channel should receive savedPath"
+    );
+    let app_cap_id = big_res["captureId"].as_str().unwrap().to_owned();
+    let app_download_url = big_res["downloadUrl"].as_str().unwrap().to_owned();
+
+    // Must NOT enter composer staging slot.
+    let not_staged = client
+        .get(format!("{base}/api/capture/{app_cap_id}"))
+        .header("Host", &host_header)
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(not_staged.status(), http::StatusCode::NOT_FOUND);
+
+    // App downloads exact 24 MiB original bytes and opens directory targeting exact saved file.
+    let dl_app = client
+        .get(format!("{base}{app_download_url}"))
+        .header("Host", &host_header)
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_app.status(), http::StatusCode::OK);
+    assert!(
+        dl_app
+            .headers()
+            .get(http::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("attachment;"))
+    );
+    assert_eq!(
+        dl_app
+            .headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("default-src 'none'; sandbox")
+    );
+    assert_eq!(dl_app.bytes().await.unwrap().as_ref(), big_bytes.as_slice());
+
+    let open_app = client
+        .post(format!(
+            "{base}/api/capture/saved/{app_cap_id}/open-directory"
+        ))
+        .header("Host", &host_header)
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(open_app.status(), http::StatusCode::OK);
+    assert_eq!(fixture.opened_exports.lock().unwrap().len(), 1);
+    assert!(fixture.opened_exports.lock().unwrap()[0].is_file());
+
+    // 2) Exact 12 MiB payload via /api/capture/submit-raw -> capture_ready and staged cleanly.
+    let req_12m = "req-app-12m".to_owned();
+    server
+        .state
+        .capture
+        .register_delegated_overlay_request(req_12m.clone())
+        .expect("register 12m overlay request");
+    let exact_12m = vec![0x77u8; cst_capture::MAX_COMPOSER_CAPTURE_BYTES];
+    let exact_sha = format!("{:x}", Sha256::digest(&exact_12m));
+    let meta_12m = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&json!({
+            "requestId": req_12m,
+            "id": "cap-12m-exact",
+            "trigger": "region",
+            "mimeType": "image/png",
+            "width": 2560,
+            "height": 1440,
+            "originalBytes": exact_12m.len(),
+            "sha256": exact_sha,
+            "focusApp": true,
+            "notify": false,
+        }))
+        .unwrap(),
+    );
+    let submit_12m = client
+        .post(format!("{base}/api/capture/submit-raw"))
+        .header("Host", &host_header)
+        .header("X-CST-Client", "app")
+        .header("Content-Type", "application/octet-stream")
+        .header("X-CST-Capture-Meta", meta_12m)
+        .bearer_auth(server.app_token())
+        .body(exact_12m)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(submit_12m.status(), http::StatusCode::OK);
+    let res_12m: Value = submit_12m.json().await.unwrap();
+    assert_eq!(res_12m["type"], "capture_ready");
+    assert_eq!(res_12m["bytes"], cst_capture::MAX_COMPOSER_CAPTURE_BYTES);
+    let head_12m = client
+        .head(format!("{base}/api/capture/cap-12m-exact"))
+        .header("Host", &host_header)
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head_12m.status(), http::StatusCode::OK);
+
+    // 3) Switch to Web mode: Web cannot access App's saved capture; Web's own oversized capture omits savedPath and downloads with Web cookie only.
+    let (_, ticket) = server.state.mode.open_web(server.port()).await.unwrap();
+    let web_cookie = server.state.mode.redeem_ticket(&ticket).await.unwrap();
+    let web_cookie_hdr = format!("cst-web-session={web_cookie}");
+
+    let cross_channel_dl = client
+        .get(format!("{base}{app_download_url}"))
+        .header("Host", &host_header)
+        .header("Cookie", &web_cookie_hdr)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_channel_dl.status(), http::StatusCode::FORBIDDEN);
+
+    let req_web = "req-web-oversized".to_owned();
+    server
+        .state
+        .capture
+        .register_delegated_overlay_request(req_web.clone())
+        .expect("register web overlay request");
+
+    let web_big = vec![0x33u8; cst_capture::MAX_COMPOSER_CAPTURE_BYTES + 4096];
+    let web_sha = format!("{:x}", Sha256::digest(&web_big));
+    let meta_web = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&json!({
+            "requestId": req_web,
+            "id": "cap-web-oversized",
+            "trigger": "region",
+            "mimeType": "image/png",
+            "width": 3840,
+            "height": 2160,
+            "originalBytes": web_big.len(),
+            "sha256": web_sha,
+            "focusApp": true,
+            "notify": false,
+        }))
+        .unwrap(),
+    );
+    let submit_web = client
+        .post(format!("{base}/api/capture/submit-raw"))
+        .header("Host", &host_header)
+        .header("X-CST-Client", "app")
+        .header("Content-Type", "application/octet-stream")
+        .header("X-CST-Capture-Meta", meta_web)
+        .bearer_auth(server.app_token())
+        .body(web_big.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(submit_web.status(), http::StatusCode::OK);
+    let web_res: Value = submit_web.json().await.unwrap();
+    assert_eq!(web_res["type"], "capture_oversized");
+    assert_eq!(web_res["target"], "web");
+    assert!(
+        web_res.get("savedPath").is_none(),
+        "Web channel must not receive local filesystem savedPath"
+    );
+    let web_dl_url = web_res["downloadUrl"].as_str().unwrap().to_owned();
+
+    // Missing cookie -> 403; valid Web cookie -> 200 with exact bytes.
+    let unauth_dl = client
+        .get(format!("{base}{web_dl_url}"))
+        .header("Host", &host_header)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth_dl.status(), http::StatusCode::FORBIDDEN);
+
+    let auth_dl = client
+        .get(format!("{base}{web_dl_url}"))
+        .header("Host", &host_header)
+        .header("Cookie", &web_cookie_hdr)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(auth_dl.status(), http::StatusCode::OK);
+    assert_eq!(auth_dl.bytes().await.unwrap().as_ref(), web_big.as_slice());
+
+    drop(app_sse);
     server.shutdown().await;
 }

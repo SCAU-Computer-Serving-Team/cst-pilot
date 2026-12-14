@@ -31,8 +31,14 @@ fn encode_png(width: u32, height: u32, fill_seed: u8) -> Vec<u8> {
 
 #[test]
 fn shared_workspace_switches_views_and_enforces_48mib_image_budget_with_drop_reclamation() {
-    // Use a 4 MiB test pool to deterministically exercise budget exhaustion and Drop reclamation
-    let pool = Arc::new(ImageBudgetPool::with_budget(4 * 1024 * 1024));
+    let png_a = encode_png(512, 512, 7);
+    let png_b = encode_png(512, 512, 22);
+    let png_c = encode_png(512, 512, 99);
+    let png_d = encode_png(512, 512, 144);
+    let tight_budget = png_a.len() + png_b.len() + png_c.len() + (png_d.len() / 2);
+
+    // Use a tight test pool to deterministically exercise compressed-byte budget exhaustion and Drop reclamation
+    let pool = Arc::new(ImageBudgetPool::with_budget(tight_budget));
     let mut ws = WorkspaceState::new(pool.clone());
     assert_eq!(ws.active_view(), WorkspaceView::Gui);
     assert_eq!(ws.active_draft_key(), DraftKey::NewSession);
@@ -49,20 +55,20 @@ fn shared_workspace_switches_views_and_enforces_48mib_image_budget_with_drop_rec
     );
 
     // 3. Duplicate image bytes deduplicate by SHA-256 without double-charging budget
-    let png_a = encode_png(512, 512, 7); // decoded RGBA = 1 MiB
+    let expected_a_bytes = png_a.len();
     let h1 = pool
         .admit_image(png_a.clone(), Some("a.png".into()))
         .unwrap();
     let used_after_h1 = pool.used_bytes();
-    assert!(used_after_h1 > 1024 * 1024);
+    assert_eq!(used_after_h1, expected_a_bytes);
     let h1_dup = pool.admit_image(png_a, Some("a-copy.png".into())).unwrap();
     assert_eq!(h1.sha256(), h1_dup.sha256());
     assert_eq!(pool.used_bytes(), used_after_h1);
 
-    // 4. Add distinct 512x512 (~1 MiB decoded each) images until 4 MiB budget rejects the 4th
-    let h2 = pool.admit_image(encode_png(512, 512, 22), None).unwrap();
-    let h3 = pool.admit_image(encode_png(512, 512, 99), None).unwrap();
-    let over = pool.admit_image(encode_png(512, 512, 144), None);
+    // 4. Add distinct images until the compressed-byte budget rejects the 4th
+    let h2 = pool.admit_image(png_b, None).unwrap();
+    let h3 = pool.admit_image(png_c, None).unwrap();
+    let over = pool.admit_image(png_d, None);
     assert_eq!(over.unwrap_err().code(), "image_budget_exceeded");
 
     // 5. Attach to GUI draft, switch to TUI with settled IME text, verify shared state
@@ -93,6 +99,38 @@ fn shared_workspace_switches_views_and_enforces_48mib_image_budget_with_drop_rec
     // 6. Clearing the draft drops the last SharedImageHandle and returns pool used_bytes to 0!
     let taken = ws.take_draft(&DraftKey::NewSession);
     drop(taken);
+    assert_eq!(pool.used_bytes(), 0);
+}
+
+#[test]
+fn compressed_2k_screenshots_charge_compressed_bytes_not_decoded_rgba() {
+    // 2560x1440 RGBA decoded frame is ~14.06 MiB; 20 distinct compressed PNGs should all fit comfortably inside 48 MiB.
+    let pool = ImageBudgetPool::default();
+    let mut handles = Vec::new();
+    let mut expected_bytes = 0usize;
+    for idx in 0u8..20 {
+        let mut img =
+            RgbaImage::from_pixel(2560, 1440, image::Rgba([24, 32, idx.wrapping_mul(11), 255]));
+        // Put a distinct pixel band so every capture has a unique SHA-256 while remaining highly compressed
+        for x in 0..256u32 {
+            img.put_pixel(
+                x,
+                idx as u32,
+                image::Rgba([idx, (x & 0xFF) as u8, 200, 255]),
+            );
+        }
+        let mut buf = Cursor::new(Vec::new());
+        img.write_to(&mut buf, ImageFormat::Png).unwrap();
+        let bytes = buf.into_inner();
+        expected_bytes += bytes.len();
+        let handle = pool
+            .admit_image(bytes, Some(format!("cap-{idx}.png")))
+            .expect("compressed 2K screenshot must fit in 48 MiB pool");
+        handles.push(handle);
+    }
+    assert_eq!(pool.used_bytes(), expected_bytes);
+    assert!(pool.used_bytes() < 8 * 1024 * 1024);
+    drop(handles);
     assert_eq!(pool.used_bytes(), 0);
 }
 

@@ -415,3 +415,47 @@ test("verifyWritable 按完整记录长度校验存储配额并在正常探测�
 	assert.throws(() => corrupted.verifyWritable());
 	assert.equal(storage.value, "{broken");
 });
+
+test("统一终态生命周期回调覆盖首次成功、查询确认、手动移除与转编辑转移（B06）", async () => {
+	const terminal: Array<{ id: string; reason: string }> = [];
+	const storage = new MemoryStorage();
+	let lookupHit = false;
+	const outbox = new MessageOutbox(
+		storage,
+		{
+			create: async () => "s1",
+			send: async (item) => {
+				if (item.id === "lost") throw new Error("响应丢失");
+				if (item.id === "fail-rm" || item.id === "fail-edit") throw new Rejected("拒绝");
+				return receipt(item.id);
+			},
+			lookup: async (item) => ({ item: lookupHit && item.id === "lost" ? receipt(item.id) : null }),
+			isRejection: (error) => error instanceof Rejected,
+		},
+		undefined,
+		(item, reason) => terminal.push({ id: item.id, reason }),
+	);
+
+	outbox.enqueue(input("ok-first"));
+	await tick();
+	outbox.enqueue(input("lost", "s2"));
+	await tick();
+	lookupHit = true;
+	await outbox.check("lost");
+
+	outbox.enqueue(input("fail-rm", "s3"));
+	await tick();
+	outbox.remove("fail-rm");
+
+	outbox.enqueue(input("fail-edit", "s4"));
+	await tick();
+	outbox.beginEdit("fail-edit");
+	outbox.completeEdit("fail-edit");
+
+	assert.deepEqual(terminal, [
+		{ id: "ok-first", reason: "accepted" },
+		{ id: "lost", reason: "accepted" },
+		{ id: "fail-rm", reason: "removed" },
+		{ id: "fail-edit", reason: "edited" },
+	]);
+});

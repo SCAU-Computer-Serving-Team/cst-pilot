@@ -67,6 +67,755 @@ fn capture_windows(pid: u32) -> Result<Option<ProcessIdentity>, String> {
     Ok(Some(ProcessIdentity { pid, created }))
 }
 
+/// Result of attempting entry-point administrator elevation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElevationOutcome {
+    /// Current process already holds an elevated administrator token.
+    AlreadyElevated,
+    /// Caller explicitly opted into unelevated execution via `CST_ALLOW_UNELEVATED=1`.
+    AllowedUnelevated,
+    /// An elevated child instance was launched via UAC; the current process should exit cleanly.
+    RelaunchedElevated,
+    /// Elevation was unavailable in the current environment; caller should continue in degraded mode.
+    DegradedUnelevated,
+}
+
+/// Ensures the current executable runs as Administrator by default (both desktop and standalone web),
+/// preserving `CST_ALLOW_UNELEVATED=1` and non-interactive fallback degradation.
+///
+/// Dynamically resolves `ShellExecuteExW` from `shell32.dll` at runtime so headless binaries
+/// (`cst-server`, `cst-updater`) keep a minimal PE import table on WinPE.
+pub fn ensure_process_elevated(
+    working_dir: &Path,
+    extra_args: &[OsString],
+    allow_degrade_on_unavailable: bool,
+) -> Result<ElevationOutcome, String> {
+    if std::env::var("CST_ALLOW_UNELEVATED").as_deref() == Ok("1") {
+        return Ok(ElevationOutcome::AllowedUnelevated);
+    }
+    match is_elevated() {
+        Ok(true) => return Ok(ElevationOutcome::AlreadyElevated),
+        Ok(false) => {}
+        Err(_) if allow_degrade_on_unavailable => return Ok(ElevationOutcome::DegradedUnelevated),
+        Err(err) => return Err(err),
+    }
+
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows::Win32::Foundation::{
+            ERROR_CANCELLED, FreeLibrary, GetLastError, HINSTANCE, HWND,
+        };
+        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        use windows::core::{PCSTR, PCWSTR};
+
+        fn quote_win32_arg(value: &OsStr) -> OsString {
+            let mut out = vec![b'"' as u16];
+            let mut slashes = 0usize;
+            for unit in value.encode_wide() {
+                if unit == b'\\' as u16 {
+                    slashes += 1;
+                    continue;
+                }
+                let repeat = if unit == b'"' as u16 {
+                    slashes * 2 + 1
+                } else {
+                    slashes
+                };
+                out.extend(std::iter::repeat_n(b'\\' as u16, repeat));
+                slashes = 0;
+                out.push(unit);
+            }
+            out.extend(std::iter::repeat_n(b'\\' as u16, slashes * 2));
+            out.push(b'"' as u16);
+            OsString::from_wide(&out)
+        }
+
+        #[repr(C)]
+        struct ShellExecuteInfoW {
+            cb_size: u32,
+            f_mask: u32,
+            hwnd: HWND,
+            lp_verb: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show: i32,
+            h_inst_app: HINSTANCE,
+            lp_id_list: *mut std::ffi::c_void,
+            lp_class: *const u16,
+            hkey_class: *mut std::ffi::c_void,
+            dw_hot_key: u32,
+            h_icon_or_monitor: *mut std::ffi::c_void,
+            h_process: *mut std::ffi::c_void,
+        }
+
+        type ShellExecuteExWFn = unsafe extern "system" fn(*mut ShellExecuteInfoW) -> i32;
+
+        let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径：{e}"))?;
+        let mut joined_params = OsString::new();
+        let all_args = std::env::args_os()
+            .skip(1)
+            .chain(extra_args.iter().cloned());
+        for (idx, arg) in all_args.enumerate() {
+            if idx > 0 {
+                joined_params.push(" ");
+            }
+            joined_params.push(quote_win32_arg(&arg));
+        }
+
+        let dll_name: Vec<u16> = OsStr::new("shell32.dll").encode_wide().chain([0]).collect();
+        // SAFETY: `dll_name` is a NUL-terminated UTF-16 system DLL name.
+        let module = match unsafe { LoadLibraryW(PCWSTR(dll_name.as_ptr())) } {
+            Ok(m) => m,
+            Err(_) if allow_degrade_on_unavailable => {
+                return Ok(ElevationOutcome::DegradedUnelevated);
+            }
+            Err(e) => return Err(format!("无法加载 shell32.dll 以发起管理员提权：{e}")),
+        };
+        // SAFETY: `module` is a live HMODULE returned by `LoadLibraryW` and the symbol name is NUL-terminated.
+        let proc = unsafe { GetProcAddress(module, PCSTR(c"ShellExecuteExW".as_ptr().cast())) };
+        let Some(raw_fn) = proc else {
+            // SAFETY: `module` was loaded above and is freed once before returning.
+            unsafe {
+                let _ = FreeLibrary(module);
+            }
+            if allow_degrade_on_unavailable {
+                return Ok(ElevationOutcome::DegradedUnelevated);
+            }
+            return Err("无法解析 ShellExecuteExW 以发起管理员提权。".to_owned());
+        };
+        // SAFETY: `ShellExecuteExW` matches the documented Win32 stdcall signature.
+        let shell_execute_ex: ShellExecuteExWFn = unsafe { std::mem::transmute(raw_fn) };
+
+        let verb_w: Vec<u16> = OsStr::new("runas").encode_wide().chain([0]).collect();
+        let file_w: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+        let params_w: Vec<u16> = joined_params.as_os_str().encode_wide().chain([0]).collect();
+        let dir_w: Vec<u16> = working_dir.as_os_str().encode_wide().chain([0]).collect();
+
+        let mut sei = ShellExecuteInfoW {
+            cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+            f_mask: 0,
+            hwnd: HWND::default(),
+            lp_verb: verb_w.as_ptr(),
+            lp_file: file_w.as_ptr(),
+            lp_parameters: params_w.as_ptr(),
+            lp_directory: dir_w.as_ptr(),
+            n_show: 1, // SW_SHOWNORMAL
+            h_inst_app: HINSTANCE::default(),
+            lp_id_list: std::ptr::null_mut(),
+            lp_class: std::ptr::null(),
+            hkey_class: std::ptr::null_mut(),
+            dw_hot_key: 0,
+            h_icon_or_monitor: std::ptr::null_mut(),
+            h_process: std::ptr::null_mut(),
+        };
+
+        // SAFETY: `sei` has exact layout/size and all UTF-16 buffers stay live for the call.
+        let ok = unsafe { shell_execute_ex(&mut sei) } != 0;
+        // SAFETY: `GetLastError` reads thread-local Win32 error state.
+        let last_err = unsafe { GetLastError() };
+        // SAFETY: `module` was loaded above and is freed once after the call finishes.
+        unsafe {
+            let _ = FreeLibrary(module);
+        }
+
+        if ok {
+            Ok(ElevationOutcome::RelaunchedElevated)
+        } else if allow_degrade_on_unavailable {
+            // Includes `ERROR_CANCELLED` (user declined UAC) as well as restricted/non-interactive
+            // environments: degrade cleanly to unelevated mode instead of exiting with a dialog.
+            Ok(ElevationOutcome::DegradedUnelevated)
+        } else if last_err == ERROR_CANCELLED {
+            Err("需要管理员权限以运行诊断与全局截图能力，UAC 授权已取消。".to_owned())
+        } else {
+            Err(format!("发起管理员提权失败（错误码 {}）。", last_err.0))
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (working_dir, extra_args, allow_degrade_on_unavailable);
+        Ok(ElevationOutcome::DegradedUnelevated)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeElevationOutcome {
+    AlreadyUnelevated,
+    KeptElevated,
+    RelaunchedUnelevated,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeElevationDecision {
+    AlreadyUnelevated,
+    KeptElevated,
+    RelaunchRequired,
+    FailAlreadyRetried,
+}
+
+#[allow(dead_code)]
+fn decide_gui_deelevation(
+    allow_elevated_gui: bool,
+    already_retried: bool,
+    split_full: bool,
+    split_limited: bool,
+    token_elevated: bool,
+) -> DeElevationDecision {
+    if allow_elevated_gui {
+        return DeElevationDecision::KeptElevated;
+    }
+    if split_limited || (!split_full && !token_elevated) {
+        return DeElevationDecision::AlreadyUnelevated;
+    }
+    if !split_full {
+        // Built-in Administrator / UAC disabled / WinPE (`TokenElevationTypeDefault` + elevated).
+        return DeElevationDecision::KeptElevated;
+    }
+    if already_retried {
+        return DeElevationDecision::FailAlreadyRetried;
+    }
+    DeElevationDecision::RelaunchRequired
+}
+
+/// If the current desktop GUI process was launched from an elevated parent under a UAC split token
+/// (`TokenElevationTypeFull`), re-launches the exact same executable and arguments at Medium
+/// Integrity Level so Windows UIPI never blocks third-party screenshot hotkeys (`Snowshot`,
+/// `WeChat`, `QQ`, `Snipaste`) or Explorer drag-and-drop.
+///
+/// Strategy 1 uses Explorer's unelevated shell token (`CreateProcessWithTokenW`); Strategy 2 falls
+/// back to Windows SAFER (`SAFER_LEVELID_NORMALUSER`) with explicit `WinMediumLabelSid` integrity
+/// (`CreateProcessAsUserW`). If both fail under a UAC split token, returns an actionable error
+/// instead of silently launching a High-IL GUI.
+///
+/// Safe on WinPE and built-in Administrator accounts (`TokenElevationTypeDefault` returns
+/// `KeptElevated` without relaunching). Dynamically loads `user32.dll` and `advapi32.dll` from
+/// `System32` so headless binaries keep a minimal PE import table.
+pub fn relaunch_gui_unelevated_via_shell(working_dir: &Path) -> Result<DeElevationOutcome, String> {
+    let allow_elevated_gui = std::env::var("CST_ALLOW_ELEVATED_GUI").as_deref() == Ok("1");
+    if allow_elevated_gui {
+        return Ok(DeElevationOutcome::KeptElevated);
+    }
+
+    #[cfg(windows)]
+    {
+        use std::ffi::{OsStr, c_void};
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows::Win32::Foundation::{CloseHandle, FreeLibrary, GetLastError, HANDLE, HWND};
+        use windows::Win32::Security::{
+            CreateWellKnownSid, DuplicateTokenEx, GetTokenInformation, PSID, SID_AND_ATTRIBUTES,
+            SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
+            TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION,
+            TOKEN_ELEVATION_TYPE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenElevation,
+            TokenElevationType, TokenElevationTypeFull, TokenElevationTypeLimited,
+            TokenIntegrityLevel, TokenPrimary, WinMediumLabelSid,
+        };
+        use windows::Win32::System::LibraryLoader::{
+            GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+        };
+        use windows::Win32::System::Threading::{
+            CREATE_UNICODE_ENVIRONMENT, GetCurrentProcess, OpenProcess, OpenProcessToken,
+            PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+        };
+        use windows::core::{PCSTR, PCWSTR};
+
+        fn query_token_elevation(token: HANDLE) -> Result<(TOKEN_ELEVATION_TYPE, bool), String> {
+            let mut elev_type = TOKEN_ELEVATION_TYPE::default();
+            let mut ret_len = 0u32;
+            // SAFETY: `token` is valid with `TOKEN_QUERY` and `elev_type` has exact size.
+            unsafe {
+                GetTokenInformation(
+                    token,
+                    TokenElevationType,
+                    Some((&mut elev_type as *mut TOKEN_ELEVATION_TYPE).cast()),
+                    std::mem::size_of::<TOKEN_ELEVATION_TYPE>() as u32,
+                    &mut ret_len,
+                )
+            }
+            .map_err(|e| format!("无法查询当前进程令牌提升类型：{e}"))?;
+
+            let mut elev = TOKEN_ELEVATION::default();
+            let mut elev_len = 0u32;
+            // SAFETY: `token` is valid with `TOKEN_QUERY` and `elev` has exact size.
+            unsafe {
+                GetTokenInformation(
+                    token,
+                    TokenElevation,
+                    Some((&mut elev as *mut TOKEN_ELEVATION).cast()),
+                    std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                    &mut elev_len,
+                )
+            }
+            .map_err(|e| format!("无法查询当前进程提权状态：{e}"))?;
+
+            Ok((elev_type, elev.TokenIsElevated != 0))
+        }
+
+        // 1. Inspect current actual token elevation & split-token state.
+        let mut raw_self_token = HANDLE::default();
+        // SAFETY: `GetCurrentProcess` returns a valid pseudo-handle and `raw_self_token` is writable.
+        unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_self_token) }
+            .map_err(|e| format!("无法打开当前进程访问令牌：{e}"))?;
+        // SAFETY: `OpenProcessToken` returned an owned token handle.
+        let self_token = unsafe { OwnedHandle::from_raw_handle(raw_self_token.0) };
+        let (elev_type, token_elevated) =
+            query_token_elevation(HANDLE(self_token.as_raw_handle()))?;
+
+        let already_retried = std::env::var("CST_GUI_DEELEVATED").as_deref() == Ok("1");
+        match decide_gui_deelevation(
+            allow_elevated_gui,
+            already_retried,
+            elev_type == TokenElevationTypeFull,
+            elev_type == TokenElevationTypeLimited,
+            token_elevated,
+        ) {
+            DeElevationDecision::AlreadyUnelevated => {
+                return Ok(DeElevationOutcome::AlreadyUnelevated);
+            }
+            DeElevationDecision::KeptElevated => return Ok(DeElevationOutcome::KeptElevated),
+            DeElevationDecision::FailAlreadyRetried => {
+                return Err(
+                    "已尝试降权重启桌面进程，但新进程仍处于高完整性管理员令牌。请从普通权限窗口启动，或显式设置 CST_ALLOW_ELEVATED_GUI=1 后重试。"
+                        .to_owned(),
+                );
+            }
+            DeElevationDecision::RelaunchRequired => {}
+        }
+
+        // 2. Prepare shared child command line, environment block, and startup info.
+        let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径：{e}"))?;
+        let exe_w: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+
+        fn quote_wide_arg(value: &OsStr, out: &mut Vec<u16>) {
+            out.push(b'"' as u16);
+            let mut slashes = 0usize;
+            for unit in value.encode_wide() {
+                if unit == b'\\' as u16 {
+                    slashes += 1;
+                    continue;
+                }
+                let repeat = if unit == b'"' as u16 {
+                    slashes * 2 + 1
+                } else {
+                    slashes
+                };
+                out.extend(std::iter::repeat_n(b'\\' as u16, repeat));
+                slashes = 0;
+                out.push(unit);
+            }
+            out.extend(std::iter::repeat_n(b'\\' as u16, slashes * 2));
+            out.push(b'"' as u16);
+        }
+
+        let mut base_cmdline_w = Vec::new();
+        quote_wide_arg(exe.as_os_str(), &mut base_cmdline_w);
+        for arg in std::env::args_os().skip(1) {
+            base_cmdline_w.push(b' ' as u16);
+            quote_wide_arg(&arg, &mut base_cmdline_w);
+        }
+        base_cmdline_w.push(0);
+
+        // Build sorted UTF-16 environment block preserving parent overrides + loop guard.
+        let mut env_pairs: Vec<(OsString, OsString)> = std::env::vars_os()
+            .filter(|(k, _)| !k.eq_ignore_ascii_case("CST_GUI_DEELEVATED"))
+            .collect();
+        env_pairs.push((OsString::from("CST_GUI_DEELEVATED"), OsString::from("1")));
+        env_pairs.sort_by(|(a, _), (b, _)| {
+            a.to_string_lossy()
+                .to_ascii_uppercase()
+                .cmp(&b.to_string_lossy().to_ascii_uppercase())
+        });
+        let mut env_block: Vec<u16> = Vec::with_capacity(4096);
+        for (k, v) in env_pairs {
+            env_block.extend(k.encode_wide());
+            env_block.push(b'=' as u16);
+            env_block.extend(v.encode_wide());
+            env_block.push(0);
+        }
+        env_block.push(0);
+        let dir_w: Vec<u16> = working_dir.as_os_str().encode_wide().chain([0]).collect();
+
+        // 3. Dynamically load System32 DLLs (`advapi32.dll` required; `user32.dll` optional for Strategy 1).
+        let advapi32_w: Vec<u16> = OsStr::new("advapi32.dll")
+            .encode_wide()
+            .chain([0])
+            .collect();
+        // SAFETY: `advapi32.dll` is a NUL-terminated System32 module name.
+        let advapi32 = unsafe {
+            LoadLibraryExW(
+                PCWSTR(advapi32_w.as_ptr()),
+                None,
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        }
+        .map_err(|e| {
+            format!(
+                "无法加载系统库 advapi32.dll 以执行桌面降权重启（{e}）。请改用普通权限窗口启动，或显式设置 CST_ALLOW_ELEVATED_GUI=1。"
+            )
+        })?;
+
+        let user32_w: Vec<u16> = OsStr::new("user32.dll").encode_wide().chain([0]).collect();
+        // SAFETY: `user32.dll` is a NUL-terminated System32 module name.
+        let user32 = unsafe {
+            LoadLibraryExW(
+                PCWSTR(user32_w.as_ptr()),
+                None,
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        }
+        .ok();
+
+        type GetShellWindowFn = unsafe extern "system" fn() -> HWND;
+        type GetWindowThreadProcessIdFn = unsafe extern "system" fn(HWND, *mut u32) -> u32;
+        type CreateProcessWithTokenWFn = unsafe extern "system" fn(
+            HANDLE,
+            u32,
+            *const u16,
+            *mut u16,
+            u32,
+            *const c_void,
+            *const u16,
+            *const STARTUPINFOW,
+            *mut PROCESS_INFORMATION,
+        ) -> i32;
+        type SaferCreateLevelFn =
+            unsafe extern "system" fn(u32, u32, u32, *mut *mut c_void, *mut c_void) -> i32;
+        type SaferComputeTokenFromLevelFn =
+            unsafe extern "system" fn(*mut c_void, HANDLE, *mut HANDLE, u32, *mut c_void) -> i32;
+        type SaferCloseLevelFn = unsafe extern "system" fn(*mut c_void) -> i32;
+        type CreateProcessAsUserWFn = unsafe extern "system" fn(
+            HANDLE,
+            *const u16,
+            *mut u16,
+            *const c_void,
+            *const c_void,
+            i32,
+            u32,
+            *const c_void,
+            *const u16,
+            *const STARTUPINFOW,
+            *mut PROCESS_INFORMATION,
+        ) -> i32;
+
+        let result = (|| -> Result<DeElevationOutcome, String> {
+            // Strategy 1: Explorer shell unelevated token (`CreateProcessWithTokenW`).
+            let shell_attempt = (|| -> Result<(), String> {
+                let user32_mod = user32.ok_or_else(|| "无法加载 user32.dll".to_owned())?;
+                // SAFETY: Both modules are live and symbol names are NUL-terminated ASCII.
+                let (Some(get_shell_raw), Some(get_tid_raw), Some(create_proc_raw)) = (unsafe {
+                    (
+                        GetProcAddress(user32_mod, PCSTR(c"GetShellWindow".as_ptr().cast())),
+                        GetProcAddress(
+                            user32_mod,
+                            PCSTR(c"GetWindowThreadProcessId".as_ptr().cast()),
+                        ),
+                        GetProcAddress(advapi32, PCSTR(c"CreateProcessWithTokenW".as_ptr().cast())),
+                    )
+                }) else {
+                    return Err("缺少 Shell 降权入口".to_owned());
+                };
+                // SAFETY: Signature matches Win32 `GetShellWindow` ABI.
+                let get_shell_window: GetShellWindowFn =
+                    unsafe { std::mem::transmute(get_shell_raw) };
+                // SAFETY: Signature matches Win32 `GetWindowThreadProcessId` ABI.
+                let get_window_tid: GetWindowThreadProcessIdFn =
+                    unsafe { std::mem::transmute(get_tid_raw) };
+                // SAFETY: Signature matches Win32 `CreateProcessWithTokenW` ABI.
+                let create_proc_with_token: CreateProcessWithTokenWFn =
+                    unsafe { std::mem::transmute(create_proc_raw) };
+
+                // SAFETY: Querying desktop shell window has no preconditions.
+                let shell_hwnd = unsafe { get_shell_window() };
+                if shell_hwnd.is_invalid() {
+                    return Err("未检测到桌面外壳进程 Explorer".to_owned());
+                }
+                let mut shell_pid = 0u32;
+                // SAFETY: `shell_hwnd` is valid and `shell_pid` is writable.
+                let _ = unsafe { get_window_tid(shell_hwnd, &mut shell_pid) };
+                if shell_pid == 0 {
+                    return Err("无法解析 Explorer 进程号".to_owned());
+                }
+                // SAFETY: Opening Explorer with minimal query access.
+                let shell_proc_raw =
+                    unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, shell_pid) }
+                        .map_err(|e| format!("无法打开 Explorer 进程：{e}"))?;
+                // SAFETY: `OpenProcess` transferred ownership of a valid handle.
+                let shell_proc = unsafe { OwnedHandle::from_raw_handle(shell_proc_raw.0) };
+
+                let mut shell_tok_raw = HANDLE::default();
+                // SAFETY: `shell_proc` is live and `shell_tok_raw` is writable.
+                unsafe {
+                    OpenProcessToken(
+                        HANDLE(shell_proc.as_raw_handle()),
+                        TOKEN_DUPLICATE | TOKEN_QUERY,
+                        &mut shell_tok_raw,
+                    )
+                }
+                .map_err(|e| format!("无法打开 Explorer 令牌：{e}"))?;
+                // SAFETY: `OpenProcessToken` transferred ownership of a valid token handle.
+                let shell_tok = unsafe { OwnedHandle::from_raw_handle(shell_tok_raw.0) };
+
+                // Ensure Explorer's own token is actually unelevated; otherwise fall through to SAFER.
+                let (shell_elev_type, shell_elevated) =
+                    query_token_elevation(HANDLE(shell_tok.as_raw_handle()))?;
+                if shell_elev_type == TokenElevationTypeFull || shell_elevated {
+                    return Err("Explorer 当前也处于管理员提权状态".to_owned());
+                }
+
+                let mut primary_raw = HANDLE::default();
+                let desired = TOKEN_ASSIGN_PRIMARY
+                    | TOKEN_DUPLICATE
+                    | TOKEN_QUERY
+                    | TOKEN_ADJUST_DEFAULT
+                    | TOKEN_ADJUST_SESSIONID;
+                // SAFETY: `shell_tok` is live with `TOKEN_DUPLICATE`, and `primary_raw` is writable.
+                unsafe {
+                    DuplicateTokenEx(
+                        HANDLE(shell_tok.as_raw_handle()),
+                        desired,
+                        None,
+                        SecurityImpersonation,
+                        TokenPrimary,
+                        &mut primary_raw,
+                    )
+                }
+                .map_err(|e| format!("复制 Explorer 主令牌失败：{e}"))?;
+                // SAFETY: `DuplicateTokenEx` returned an owned primary token.
+                let primary_tok = unsafe { OwnedHandle::from_raw_handle(primary_raw.0) };
+
+                let mut cmdline_w = base_cmdline_w.clone();
+                let startup_info = STARTUPINFOW {
+                    cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+                    ..Default::default()
+                };
+                let mut proc_info = PROCESS_INFORMATION::default();
+                // SAFETY: All wide buffers stay live through the call; `cmdline_w` is mutable.
+                let ok = unsafe {
+                    create_proc_with_token(
+                        HANDLE(primary_tok.as_raw_handle()),
+                        0,
+                        exe_w.as_ptr(),
+                        cmdline_w.as_mut_ptr(),
+                        CREATE_UNICODE_ENVIRONMENT.0,
+                        env_block.as_ptr().cast(),
+                        dir_w.as_ptr(),
+                        &startup_info,
+                        &mut proc_info,
+                    )
+                } != 0;
+                if ok {
+                    // SAFETY: Closing handles returned by successful `CreateProcessWithTokenW`.
+                    unsafe {
+                        if !proc_info.hThread.is_invalid() {
+                            let _ = CloseHandle(proc_info.hThread);
+                        }
+                        if !proc_info.hProcess.is_invalid() {
+                            let _ = CloseHandle(proc_info.hProcess);
+                        }
+                    }
+                    Ok(())
+                } else {
+                    // SAFETY: `GetLastError` reads thread-local last error immediately after API failure.
+                    let code = unsafe { GetLastError().0 };
+                    Err(format!("CreateProcessWithTokenW 失败（错误码 {code}）"))
+                }
+            })();
+
+            if shell_attempt.is_ok() {
+                return Ok(DeElevationOutcome::RelaunchedUnelevated);
+            }
+            let shell_err = shell_attempt.unwrap_err();
+
+            // Strategy 2: Trusted same-user Windows SAFER (`SAFER_LEVELID_NORMALUSER`) + explicit
+            // Medium Integrity Level (`WinMediumLabelSid`) + `CreateProcessAsUserW` (P1-09).
+            let safer_attempt = (|| -> Result<(), String> {
+                const SAFER_SCOPEID_USER: u32 = 2;
+                const SAFER_LEVELID_NORMALUSER: u32 = 0x0002_0000;
+                const SAFER_LEVEL_OPEN: u32 = 1;
+                const SE_GROUP_INTEGRITY: u32 = 0x0000_0020;
+
+                // SAFETY: `advapi32` is live and symbol names are NUL-terminated ASCII.
+                let (
+                    Some(create_level_raw),
+                    Some(compute_tok_raw),
+                    Some(close_level_raw),
+                    Some(create_as_user_raw),
+                ) = (unsafe {
+                    (
+                        GetProcAddress(advapi32, PCSTR(c"SaferCreateLevel".as_ptr().cast())),
+                        GetProcAddress(
+                            advapi32,
+                            PCSTR(c"SaferComputeTokenFromLevel".as_ptr().cast()),
+                        ),
+                        GetProcAddress(advapi32, PCSTR(c"SaferCloseLevel".as_ptr().cast())),
+                        GetProcAddress(advapi32, PCSTR(c"CreateProcessAsUserW".as_ptr().cast())),
+                    )
+                })
+                else {
+                    return Err("系统缺少 SAFER 降权 API".to_owned());
+                };
+                // SAFETY: Signatures match Win32 SAFER and `CreateProcessAsUserW` ABIs.
+                let safer_create_level: SaferCreateLevelFn =
+                    unsafe { std::mem::transmute(create_level_raw) };
+                // SAFETY: Signature matches `SaferComputeTokenFromLevel`.
+                let safer_compute_token: SaferComputeTokenFromLevelFn =
+                    unsafe { std::mem::transmute(compute_tok_raw) };
+                // SAFETY: Signature matches `SaferCloseLevel`.
+                let safer_close_level: SaferCloseLevelFn =
+                    unsafe { std::mem::transmute(close_level_raw) };
+                // SAFETY: Signature matches `CreateProcessAsUserW`.
+                let create_proc_as_user: CreateProcessAsUserWFn =
+                    unsafe { std::mem::transmute(create_as_user_raw) };
+
+                let mut raw_dup_self = HANDLE::default();
+                let self_rights = TOKEN_QUERY
+                    | TOKEN_DUPLICATE
+                    | TOKEN_ASSIGN_PRIMARY
+                    | TOKEN_ADJUST_DEFAULT
+                    | TOKEN_ADJUST_SESSIONID;
+                // SAFETY: Opening current process token with rights needed by SAFER computation.
+                unsafe { OpenProcessToken(GetCurrentProcess(), self_rights, &mut raw_dup_self) }
+                    .map_err(|e| format!("无法打开当前进程主令牌：{e}"))?;
+                // SAFETY: `OpenProcessToken` transferred ownership of a valid token handle.
+                let dup_self_tok = unsafe { OwnedHandle::from_raw_handle(raw_dup_self.0) };
+
+                let mut level_handle: *mut c_void = std::ptr::null_mut();
+                // SAFETY: `level_handle` is writable and reserved pointer is null per Win32 docs.
+                if unsafe {
+                    safer_create_level(
+                        SAFER_SCOPEID_USER,
+                        SAFER_LEVELID_NORMALUSER,
+                        SAFER_LEVEL_OPEN,
+                        &mut level_handle,
+                        std::ptr::null_mut(),
+                    )
+                } == 0
+                    || level_handle.is_null()
+                {
+                    // SAFETY: `GetLastError` reads thread-local error immediately after failure.
+                    let code = unsafe { GetLastError().0 };
+                    return Err(format!("SaferCreateLevel 失败（错误码 {code}）"));
+                }
+
+                let mut safer_tok_raw = HANDLE::default();
+                // SAFETY: `level_handle` and `dup_self_tok` are valid; `safer_tok_raw` is writable.
+                let computed = unsafe {
+                    safer_compute_token(
+                        level_handle,
+                        HANDLE(dup_self_tok.as_raw_handle()),
+                        &mut safer_tok_raw,
+                        0,
+                        std::ptr::null_mut(),
+                    )
+                } != 0;
+                // SAFETY: `level_handle` was created above and is closed exactly once.
+                unsafe {
+                    let _ = safer_close_level(level_handle);
+                }
+                if !computed || safer_tok_raw.is_invalid() {
+                    // SAFETY: `GetLastError` reads thread-local error immediately after failure.
+                    let code = unsafe { GetLastError().0 };
+                    return Err(format!("SaferComputeTokenFromLevel 失败（错误码 {code}）"));
+                }
+                // SAFETY: `SaferComputeTokenFromLevel` returned an owned primary token handle.
+                let safer_tok = unsafe { OwnedHandle::from_raw_handle(safer_tok_raw.0) };
+
+                // Pin explicit Medium Integrity Level (`S-1-16-8192`) on the SAFER token so UIPI
+                // matches standard desktop apps even if SAFER retained High mandatory label.
+                let mut sid_buf = [0u32; 17];
+                let mut sid_size = std::mem::size_of_val(&sid_buf) as u32;
+                let medium_sid = PSID(sid_buf.as_mut_ptr().cast());
+                // SAFETY: `sid_buf` is aligned and large enough for a well-known integrity SID.
+                unsafe {
+                    CreateWellKnownSid(WinMediumLabelSid, None, Some(medium_sid), &mut sid_size)
+                }
+                .map_err(|e| format!("构造中完整性 SID 失败：{e}"))?;
+                let mandatory = TOKEN_MANDATORY_LABEL {
+                    Label: SID_AND_ATTRIBUTES {
+                        Sid: medium_sid,
+                        Attributes: SE_GROUP_INTEGRITY,
+                    },
+                };
+                // SAFETY: `safer_tok` is live and `mandatory` + `medium_sid` stay live for the call.
+                unsafe {
+                    SetTokenInformation(
+                        HANDLE(safer_tok.as_raw_handle()),
+                        TokenIntegrityLevel,
+                        (&mandatory as *const TOKEN_MANDATORY_LABEL).cast(),
+                        std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32,
+                    )
+                }
+                .map_err(|e| format!("设置中完整性级别失败：{e}"))?;
+
+                let mut cmdline_w = base_cmdline_w.clone();
+                let startup_info = STARTUPINFOW {
+                    cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+                    ..Default::default()
+                };
+                let mut proc_info = PROCESS_INFORMATION::default();
+                // SAFETY: All pointers and UTF-16 buffers remain live for `CreateProcessAsUserW`.
+                let ok = unsafe {
+                    create_proc_as_user(
+                        HANDLE(safer_tok.as_raw_handle()),
+                        exe_w.as_ptr(),
+                        cmdline_w.as_mut_ptr(),
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        0,
+                        CREATE_UNICODE_ENVIRONMENT.0,
+                        env_block.as_ptr().cast(),
+                        dir_w.as_ptr(),
+                        &startup_info,
+                        &mut proc_info,
+                    )
+                } != 0;
+                if ok {
+                    // SAFETY: Closing handles returned by successful `CreateProcessAsUserW`.
+                    unsafe {
+                        if !proc_info.hThread.is_invalid() {
+                            let _ = CloseHandle(proc_info.hThread);
+                        }
+                        if !proc_info.hProcess.is_invalid() {
+                            let _ = CloseHandle(proc_info.hProcess);
+                        }
+                    }
+                    Ok(())
+                } else {
+                    // SAFETY: `GetLastError` reads thread-local error immediately after failure.
+                    let code = unsafe { GetLastError().0 };
+                    Err(format!("CreateProcessAsUserW 失败（错误码 {code}）"))
+                }
+            })();
+
+            if safer_attempt.is_ok() {
+                return Ok(DeElevationOutcome::RelaunchedUnelevated);
+            }
+            let safer_err = safer_attempt.unwrap_err();
+            Err(format!(
+                "桌面界面需以普通权限运行以避免拦截第三方截图与文件拖拽，但自动降权重启失败（Shell：{shell_err}；SAFER：{safer_err}）。请改用普通权限窗口启动，或显式设置 CST_ALLOW_ELEVATED_GUI=1 后重试。"
+            ))
+        })();
+
+        // SAFETY: Modules loaded above are freed once before returning.
+        unsafe {
+            let _ = FreeLibrary(advapi32);
+            if let Some(user32_mod) = user32 {
+                let _ = FreeLibrary(user32_mod);
+            }
+        }
+        result
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = working_dir;
+        Ok(DeElevationOutcome::AlreadyUnelevated)
+    }
+}
+
 /// Checks whether the current process token is a member of the local Administrators group (UAC elevated).
 pub fn is_elevated() -> Result<bool, String> {
     #[cfg(windows)]
@@ -835,5 +1584,38 @@ mod tests {
     fn attach_parent_console_preserves_existing_std_handles() {
         // Under cargo test, stdout/stderr are connected to a console or redirected pipe.
         assert!(!attach_parent_console_if_stdio_missing());
+    }
+
+    #[test]
+    fn gui_deelevation_policy_enforces_token_integrity_without_silent_fallback() {
+        // Unelevated split-token user or standard non-admin / SAFER-restricted child -> OK
+        assert_eq!(
+            decide_gui_deelevation(false, false, false, true, false),
+            DeElevationDecision::AlreadyUnelevated
+        );
+        assert_eq!(
+            decide_gui_deelevation(false, true, false, false, false),
+            DeElevationDecision::AlreadyUnelevated
+        );
+        // Built-in Administrator / UAC disabled / WinPE (no split token) -> KeptElevated
+        assert_eq!(
+            decide_gui_deelevation(false, false, false, false, true),
+            DeElevationDecision::KeptElevated
+        );
+        // Elevated split-token parent -> must relaunch unelevated
+        assert_eq!(
+            decide_gui_deelevation(false, false, true, false, true),
+            DeElevationDecision::RelaunchRequired
+        );
+        // Elevated split-token AFTER a relaunch attempt -> must fail cleanly instead of silent High-IL GUI
+        assert_eq!(
+            decide_gui_deelevation(false, true, true, false, true),
+            DeElevationDecision::FailAlreadyRetried
+        );
+        // Explicit opt-in override
+        assert_eq!(
+            decide_gui_deelevation(true, false, true, false, true),
+            DeElevationDecision::KeptElevated
+        );
     }
 }

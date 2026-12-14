@@ -3,10 +3,11 @@ import { CodemodeGroupCard } from "../cards/codemode-card";
 import { SpecialTool } from "../cards/special-tool";
 import type { PendingBitLocker } from "../data/bitlocker-state";
 import type { AutoRetryState, Message, RunbookExecution } from "../data/web-state";
+import type { PreviewQueueItem } from "../images/image-preview";
 import { ErrorNotice } from "../shell/error-notice";
 import { assistantErrors, splitTurn, type Turn } from "./conversation-parts";
 import { Markdown } from "./markdown";
-import { MessageImage } from "./message-image";
+import { MessageImage, SUPPORTED_MESSAGE_IMAGE_MIME } from "./message-image";
 import { ProcessSegment } from "./process-segment";
 import type { TranscriptFormat } from "./transcript-disclosure";
 import { groupVisibleParts, processSegmentLabel, turnSegments } from "./turn-segments";
@@ -52,10 +53,27 @@ export function AssistantContent({
 	return (
 		<article className="assistant-block assistant-turn" data-live={live || undefined}>
 			{turnSegments(process).map((segment, index) => {
-				if (segment.kind === "visible")
+				if (segment.kind === "visible") {
+					const groupedVisible = groupVisibleParts(segment.parts);
+					const segmentImages: PreviewQueueItem[] = [];
+					const imageQueueIndexByPart = new Map<string, number>();
+					for (const visible of groupedVisible) {
+						if (visible.kind === "codemode-group") continue;
+						const { entry, part } = visible.item;
+						if (part.kind === "image" && SUPPORTED_MESSAGE_IMAGE_MIME.has(part.part.mimeType)) {
+							const key = `${entry.id ?? entry.message.timestamp}-${visible.partIndex}`;
+							imageQueueIndexByPart.set(key, segmentImages.length);
+							segmentImages.push({
+								id: key,
+								src: `data:${part.part.mimeType};base64,${part.part.data}`,
+								alt: `附图 ${segmentImages.length + 1}`,
+								envContext: part.part.envContext,
+							});
+						}
+					}
 					return (
 						<div className="turn-visible" key={segment.key}>
-							{groupVisibleParts(segment.parts).map((visible) => {
+							{groupedVisible.map((visible) => {
 								if (visible.kind === "codemode-group") {
 									return (
 										<CodemodeGroupCard
@@ -73,6 +91,8 @@ export function AssistantContent({
 								}
 								const { entry, final, part } = visible.item;
 								const partIndex = visible.partIndex;
+								const imageKey = `${entry.id ?? entry.message.timestamp}-${partIndex}`;
+								const qIdx = imageQueueIndexByPart.get(imageKey) ?? 0;
 								return part.kind === "special" ? (
 									<SpecialTool
 										key={`${entry.message.timestamp}-${part.call.id}`}
@@ -90,7 +110,14 @@ export function AssistantContent({
 										format={format}
 									/>
 								) : part.kind === "image" ? (
-									<MessageImage key={`${entry.id}-image-${partIndex}`} part={part.part} format={format} />
+									<MessageImage
+										key={`${entry.id}-image-${partIndex}`}
+										part={part.part}
+										index={qIdx}
+										format={format}
+										queue={segmentImages}
+										queueIndex={qIdx}
+									/>
 								) : part.kind === "text" && part.text.trim() ? (
 									<Markdown
 										key={`${entry.id ?? entry.message.timestamp}-text-${partIndex}`}
@@ -101,6 +128,7 @@ export function AssistantContent({
 							})}
 						</div>
 					);
+				}
 				const label = index === 0 ? firstProcessLabel : processSegmentLabel(segment.parts, resultsByTurn, live);
 				const segmentHasLocate = Boolean(
 					(locateToolCallId &&

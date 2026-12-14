@@ -1,6 +1,14 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useLocation, useNavigate } from "react-router";
-import { collectDraftImages, encodeImages, loadImages } from "../composer/draft-images";
+import { parseStagedImageRef } from "../composer/draft-image-references";
+import {
+	collectDraftImages,
+	deleteOutboxImageMeta,
+	deleteStagedCaptureIfUnreferenced,
+	encodeImages,
+	getOutboxImageMeta,
+	loadImages,
+} from "../composer/draft-images";
 import { draftKey } from "../composer/drafts";
 import { ApiFailure, apiJson, sessionPath } from "./api";
 import { MessageOutbox, type OutgoingMessage, parseMessageReceipt } from "./message-outbox";
@@ -35,7 +43,8 @@ export function messageOutbox() {
 			},
 			async send(item) {
 				if (!item.sessionId) throw new Error("会话尚未确认");
-				const images = await loadImages(item.images);
+				const metas = getOutboxImageMeta(item.id);
+				const images = await loadImages(item.images, metas);
 				try {
 					if (images.length !== item.images.length)
 						throw new SendPreparationError("待发送图片不完整，请恢复图片后重新提交。");
@@ -75,6 +84,23 @@ export function messageOutbox() {
 		},
 		() => {
 			void collectDraftImages().catch(() => {});
+		},
+		(item, reason) => {
+			const metas = getOutboxImageMeta(item.id);
+			deleteOutboxImageMeta(item.id);
+			// 转回草稿编辑时仅转移所有权，不删除服务端暂存截图文件（B06）
+			if (reason === "edited") return;
+			const stagedIds = new Set<string>();
+			for (const ref of item.images) {
+				const parsed = parseStagedImageRef(ref);
+				if (parsed) stagedIds.add(parsed.captureId);
+			}
+			for (const meta of metas ?? []) {
+				if (meta?.captureId) stagedIds.add(meta.captureId);
+			}
+			for (const captureId of stagedIds) {
+				deleteStagedCaptureIfUnreferenced(captureId, item.id);
+			}
 		},
 	);
 	// 页面在保存发送记录后中断时，移除同 ID 的原草稿副本，保留后续新草稿。

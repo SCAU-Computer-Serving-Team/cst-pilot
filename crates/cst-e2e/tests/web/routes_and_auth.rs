@@ -54,7 +54,12 @@ async fn web_route_registry_renders_every_route() {
                 "[aria-label='快捷键列表']",
                 "快捷键",
             ),
-            ("/settings/tools", "", "[aria-label='脚本沙箱']", "脚本沙箱"),
+            (
+                "/settings/tools",
+                "",
+                "[aria-label='截图与热键']",
+                "截图与热键",
+            ),
         ] {
             browser.step(format!("render {template}"));
             let path = template.replace(":sessionId", &session);

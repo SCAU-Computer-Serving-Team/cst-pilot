@@ -1,3 +1,4 @@
+import { getWebCaptureClaimantId } from "../composer/draft-images";
 import {
 	EventStreamCoordinator,
 	type PortLike,
@@ -22,6 +23,7 @@ class PageEventStreamClient {
 
 	private transportSend: ((msg: WorkerIncomingMessage) => void) | null = null;
 	private lifecycleBound = false;
+	private lastActivitySentAt = 0;
 
 	private ensureTransport(): void {
 		if (this.transportSend) return;
@@ -56,13 +58,27 @@ class PageEventStreamClient {
 		};
 		this.transportSend = (msg) => {
 			if (msg.type === "subscribe") {
-				coordinator.updatePort(localPort, msg.global, msg.sessions);
+				coordinator.updatePort(localPort, msg.global, msg.sessions, msg.visible, msg.tabId);
+			} else if (msg.type === "activity") {
+				coordinator.updatePortActivity(localPort, msg.visible, msg.activeAt);
 			} else if (msg.type === "disconnect") {
 				coordinator.removePort(localPort);
 			} else if (msg.type === "resume") {
 				coordinator.resumeFromStandby();
 			}
 		};
+	}
+
+	private reportActivity(force = false): void {
+		if (!this.transportSend || typeof document === "undefined") return;
+		const now = Date.now();
+		if (!force && now - this.lastActivitySentAt < 250) return;
+		this.lastActivitySentAt = now;
+		this.transportSend({
+			type: "activity",
+			visible: document.visibilityState === "visible",
+			activeAt: now,
+		});
 	}
 
 	private bindPageLifecycle(): void {
@@ -76,6 +92,9 @@ class PageEventStreamClient {
 				this.pushSubscriptionState();
 			}
 		});
+		window.addEventListener("focus", () => this.reportActivity(true));
+		document.addEventListener("visibilitychange", () => this.reportActivity(true));
+		window.addEventListener("pointerdown", () => this.reportActivity(false), { passive: true });
 	}
 
 	private pushSubscriptionState(): void {
@@ -90,7 +109,10 @@ class PageEventStreamClient {
 			type: "subscribe",
 			global,
 			sessions,
+			visible: typeof document === "undefined" ? true : document.visibilityState === "visible",
+			tabId: getWebCaptureClaimantId(),
 		});
+		this.reportActivity(true);
 	}
 
 	private onWorkerMessage(msg: WorkerOutgoingMessage): void {

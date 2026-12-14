@@ -1,19 +1,44 @@
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use cst_client::SharedImageHandle;
-use gpui::{Image, ImageFormat, ImageSource, ObjectFit, Pixels, Size, StyledImage as _};
+use gpui::{
+    Bounds, ClipboardItem, CursorStyle, FontWeight, Image, ImageFormat, ImageSource, KeyDownEvent,
+    KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels,
+    Point, ScrollDelta, ScrollEvent, Size, StyledImage as _,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::FocusTrapElement;
-use gpui_kit::component::Icon;
+use gpui_kit::base::motion::{Transition, transition};
+use gpui_kit::component::{ElementExt as _, Icon};
 use gpui_kit::{
     App, FocusHandle, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, TestSupportExt, Window, div, img, px,
 };
+use serde_json::Value;
 
 use crate::accessibility::A11yElementExt as _;
 use crate::background::{FrostedGlassSpec, render_frosted_scrim};
-use crate::theme::{DesktopPalette, height, motion, radius, space};
+use crate::theme::{DesktopPalette, apply_scale, cjk_inline_label, motion, radius, scale, space};
+
+pub type LightboxActionCb = Rc<dyn Fn(&mut Window, &mut App)>;
+
+#[derive(Debug, Clone)]
+pub struct LightboxQueueEntry {
+    pub title: SharedString,
+    pub dimensions: Option<(u32, u32)>,
+    pub image: Arc<Image>,
+    pub env_context: Option<Value>,
+}
+
+/// 历史消息 / 待发消息只读多图队列（B13：支持 `←`/`→` 与 `i / N`，不提供删除/剥离）。
+#[derive(Debug, Clone)]
+pub struct LightboxReadOnlyQueue {
+    pub entries: Arc<Vec<LightboxQueueEntry>>,
+    pub index: usize,
+}
 
 #[derive(Debug, Clone)]
 pub struct LightboxImageTarget {
@@ -21,6 +46,70 @@ pub struct LightboxImageTarget {
     pub dimensions: Option<(u32, u32)>,
     pub image: Arc<Image>,
     pub prior_focus: Option<FocusHandle>,
+    pub env_context: Option<Value>,
+    /// Present only for unsent draft/floating images so the lightbox drawer can downgrade or delete.
+    pub draft_image_handle: Option<SharedImageHandle>,
+    /// Present for multi-image historical/outgoing bubbles so the lightbox supports read-only `←`/`→`.
+    pub readonly_queue: Option<LightboxReadOnlyQueue>,
+}
+
+/// Optional queue navigation & delete hooks for isolated queues (Floating Queue vs Composer Media Queue).
+pub struct LightboxQueueNav {
+    pub index: usize,
+    pub total: usize,
+    pub show_blank_env_panel: bool,
+    pub on_prev: Option<LightboxActionCb>,
+    pub on_next: Option<LightboxActionCb>,
+    pub on_delete: Option<LightboxActionCb>,
+}
+
+#[derive(Debug, Clone)]
+struct LightboxUiState {
+    zoom_scale: f32,
+    pan_x: f32,
+    pan_y: f32,
+    space_held: bool,
+    dragging: bool,
+    drag_start_pointer: Option<Point<Pixels>>,
+    drag_start_pan: (f32, f32),
+    env_panel_open: bool,
+    last_item_key: SharedString,
+    last_index: usize,
+    last_image: Option<Arc<Image>>,
+    outgoing_image: Option<Arc<Image>>,
+    slide_dir: i8,
+    slide_started_at: Option<Instant>,
+    stage_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    image_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    copied_image_until: Option<Instant>,
+    copy_image_failed_until: Option<Instant>,
+    copied_env_until: Option<Instant>,
+}
+
+const LIGHTBOX_MIN_ZOOM: f32 = 0.25;
+const LIGHTBOX_MAX_ZOOM: f32 = 5.0;
+const LIGHTBOX_SLIDE_DURATION: Duration = Duration::from_millis(180);
+const LIGHTBOX_SLIDE_DISTANCE: f32 = 28.0;
+
+fn lightbox_ease_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    1.0 - inv * inv * inv
+}
+
+pub(crate) fn format_image_byte_size(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        let kb = bytes as f64 / 1024.0;
+        if kb < 10.0 {
+            format!("{kb:.1} KB")
+        } else {
+            format!("{} KB", kb.round() as u64)
+        }
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
 }
 
 pub fn gpui_image_from_bytes(mime_type: &str, bytes: Vec<u8>) -> Arc<Image> {
@@ -28,12 +117,1655 @@ pub fn gpui_image_from_bytes(mime_type: &str, bytes: Vec<u8>) -> Arc<Image> {
     Arc::new(Image::from_bytes(format, bytes))
 }
 
-pub fn gpui_image_from_handle(handle: &SharedImageHandle) -> Arc<Image> {
-    gpui_image_from_bytes(handle.mime_type(), handle.compressed_bytes().to_vec())
+const MAX_CACHED_HANDLE_IMAGES: usize = 32;
+const MAX_CACHED_HANDLE_BYTES: usize = 24 * 1024 * 1024;
+
+#[derive(Default)]
+struct BoundedHandleImageCache {
+    entries: Vec<(u64, usize, Arc<Image>)>,
+    total_bytes: usize,
 }
 
-/// Full-window Tier 3 frosted-glass lightbox modal (`K3x72` + `DZ0Fp` backdrop) for original-aspect
-/// preview of composer draft thumbnails, message attachments, and `read` tool images.
+impl BoundedHandleImageCache {
+    fn get(&mut self, inst_id: u64) -> Option<Arc<Image>> {
+        let pos = self.entries.iter().position(|(id, _, _)| *id == inst_id)?;
+        let entry = self.entries.remove(pos);
+        let cloned = Arc::clone(&entry.2);
+        self.entries.push(entry);
+        Some(cloned)
+    }
+
+    fn insert(&mut self, inst_id: u64, bytes_len: usize, image: Arc<Image>) {
+        if let Some(pos) = self.entries.iter().position(|(id, _, _)| *id == inst_id) {
+            let old = self.entries.remove(pos);
+            self.total_bytes = self.total_bytes.saturating_sub(old.1);
+        }
+        if bytes_len > MAX_CACHED_HANDLE_BYTES {
+            return;
+        }
+        while self.entries.len() >= MAX_CACHED_HANDLE_IMAGES
+            || self.total_bytes.saturating_add(bytes_len) > MAX_CACHED_HANDLE_BYTES
+        {
+            if self.entries.is_empty() {
+                break;
+            }
+            let evicted = self.entries.remove(0);
+            self.total_bytes = self.total_bytes.saturating_sub(evicted.1);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(bytes_len);
+        self.entries.push((inst_id, bytes_len, image));
+    }
+
+    fn remove(&mut self, inst_id: u64) {
+        if let Some(pos) = self.entries.iter().position(|(id, _, _)| *id == inst_id) {
+            let removed = self.entries.remove(pos);
+            self.total_bytes = self.total_bytes.saturating_sub(removed.1);
+        }
+    }
+}
+
+thread_local! {
+    static HANDLE_IMAGE_CACHE: std::cell::RefCell<BoundedHandleImageCache> =
+        std::cell::RefCell::new(BoundedHandleImageCache::default());
+}
+
+/// 按附件实例 ID 缓存 GPUI `Arc<Image>`，受 32 张与 24 MiB 统一字节预算约束（C01 / P2-08）。
+pub fn gpui_image_from_handle(handle: &SharedImageHandle) -> Arc<Image> {
+    let inst_id = handle.instance_id();
+    HANDLE_IMAGE_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(img) = cache.get(inst_id) {
+            return img;
+        }
+        let raw = handle.compressed_bytes();
+        let bytes_len = raw.len();
+        let img = gpui_image_from_bytes(handle.mime_type(), raw.to_vec());
+        cache.insert(inst_id, bytes_len, Arc::clone(&img));
+        img
+    })
+}
+
+/// 附件或浮窗项被移除时主动释放对应 GPUI 预览缓存副本（P2-08）。
+pub fn evict_gpui_image_cache_handle(instance_id: u64) {
+    HANDLE_IMAGE_CACHE.with(|cell| {
+        cell.borrow_mut().remove(instance_id);
+    });
+}
+
+/// 在后台线程把大图压缩成 `<= 320px` 有界缩略图供悬浮窗展示，避免浮窗持有整张 4K 副本（P2-08）。
+pub fn build_bounded_dock_thumbnail_bytes(
+    mime_type: &str,
+    raw_bytes: &[u8],
+) -> Option<(String, Vec<u8>)> {
+    if raw_bytes.is_empty() {
+        return None;
+    }
+    if raw_bytes.len() <= 96 * 1024 {
+        return Some((mime_type.to_owned(), raw_bytes.to_vec()));
+    }
+    let decoded = image::load_from_memory(raw_bytes).ok()?;
+    let thumb = if decoded.width() > 320 || decoded.height() > 320 {
+        decoded.thumbnail(320, 320)
+    } else {
+        decoded
+    };
+    let mut out = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut out);
+    thumb.write_to(&mut cursor, image::ImageFormat::Png).ok()?;
+    Some(("image/png".to_owned(), out))
+}
+
+/// Compact bottom-left corner "环境" badge (`cst-pilot-desktop.pen` `s7lysV` / `tuufL` / `cl0IV`):
+/// `h: 18px`, `px: 5px`, `gap: 3px`, `$bg-modal` fill + `1px $border-subtle` + `10px Layers` `$accent-ink` + `10px/500` `$accent-ink` label.
+pub fn render_env_corner_badge(palette: &DesktopPalette) -> impl IntoElement {
+    render_env_corner_badge_scaled(palette, 1.0)
+}
+
+pub fn render_env_corner_badge_scaled(
+    palette: &DesktopPalette,
+    badge_scale: f32,
+) -> impl IntoElement {
+    let s = badge_scale.clamp(0.75, 1.45);
+    let offset = (4.0 * s).round();
+    let h = (18.0 * s).round();
+    let pad_x = (5.0 * s).round();
+    let gap = (3.0 * s).round();
+    let icon_sz = (10.0 * s).clamp(8.5, 13.0).round();
+    let font_sz = (10.0 * s).clamp(8.5, 13.0).round();
+    let line_h = (12.0 * s).clamp(10.0, 16.0).round();
+    div()
+        .absolute()
+        .left(px(offset))
+        .bottom(px(offset))
+        .h(px(h))
+        .px(px(pad_x))
+        .rounded(radius::CONTROL)
+        .bg(palette.bg_modal)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .flex()
+        .items_center()
+        .gap(px(gap))
+        .child(
+            Icon::new(IconName::Layers)
+                .size(px(icon_sz))
+                .text_color(palette.accent_ink),
+        )
+        .child(
+            div()
+                .pb(px(1.0))
+                .text_size(px(font_sz))
+                .line_height(px(line_h))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(palette.accent_ink)
+                .child("环境"),
+        )
+}
+
+fn format_env_copy_text(ctx_val: &Value) -> String {
+    if let Some(summary) = ctx_val
+        .get("summaryText")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        return summary.to_owned();
+    }
+    let mut lines = Vec::new();
+    if let Some(fw) = ctx_val.get("foregroundWindow") {
+        let title = fw.get("title").and_then(Value::as_str).unwrap_or("");
+        let proc = fw.get("processName").and_then(Value::as_str).unwrap_or("");
+        let pid = fw.get("pid").and_then(Value::as_u64).unwrap_or(0);
+        let exe = fw
+            .get("executablePath")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !title.is_empty() || !proc.is_empty() {
+            lines.push(format!("前台窗口：{title} | 进程：{proc} (PID {pid})"));
+        }
+        if !exe.is_empty() {
+            lines.push(format!("路径：{exe}"));
+        }
+    }
+    if let Some(arr) = ctx_val.get("uiTextSummary").and_then(Value::as_array) {
+        let ui: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
+        if !ui.is_empty() {
+            lines.push("界面文本摘要：".to_owned());
+            for item in ui {
+                lines.push(format!("- {item}"));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+fn copy_image_bytes_to_clipboard(
+    bytes: Vec<u8>,
+) -> tokio::sync::oneshot::Receiver<Result<(), String>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let spawn_res = std::thread::Builder::new()
+        .name("cst-lightbox-copy".into())
+        .spawn(move || {
+            let result = cst_image::decode_to_rgba(&bytes)
+                .map_err(|err| err.to_string())
+                .and_then(|(rgba, w, h)| {
+                    let is_png = bytes.starts_with(b"\x89PNG\r\n\x1a\n");
+                    let png_opt = is_png.then_some(bytes.as_slice());
+                    cst_capture::clipboard::write_image_to_clipboard(png_opt, &rgba, w, h)
+                        .map_err(|err| err.to_string())
+                });
+            let _ = tx.send(result);
+        });
+    if let Err(err) = spawn_res {
+        let (err_tx, err_rx) = tokio::sync::oneshot::channel();
+        let _ = err_tx.send(Err(err.to_string()));
+        return err_rx;
+    }
+    rx
+}
+
+fn render_kv_row(
+    label: &'static str,
+    value: String,
+    mono: bool,
+    palette: &DesktopPalette,
+) -> impl IntoElement {
+    let mut val_el = apply_scale(div(), scale::CAPTION)
+        .flex_1()
+        .min_w_0()
+        .text_color(palette.text_primary)
+        .child(SharedString::from(value));
+    if mono {
+        val_el = val_el.font_family(crate::theme::typography::MONO_FONT_FAMILY);
+    }
+    div()
+        .w_full()
+        .flex()
+        .items_start()
+        .gap(px(8.0))
+        .child(
+            apply_scale(div(), scale::CAPTION)
+                .w(px(36.0))
+                .flex_shrink_0()
+                .text_color(palette.text_muted)
+                .child(cjk_inline_label(label)),
+        )
+        .child(val_el)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_env_context_card(
+    ctx_opt: Option<&Value>,
+    can_strip: bool,
+    copied_env: bool,
+    palette: &DesktopPalette,
+    on_copy_env: Option<LightboxActionCb>,
+    on_strip_env: Option<LightboxActionCb>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    // 卡片内部始终锁定 340px，由外层壳裁切宽度，展开/收起时不发生重排抖动（C05）
+    let mut drawer = div()
+        .id("image-lightbox-env-drawer")
+        .test_support()
+        .w(px(340.0))
+        .h_full()
+        .flex_shrink_0()
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .bg(palette.bg_modal)
+        .shadow(palette.craft_lift_shadows())
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .overflow_hidden()
+        .on_click(|_, _, cx| cx.stop_propagation());
+
+    // Header (`ZK1jD`: left `[Layers] 附带环境信息`, right `[Copy 26×26]` + `[移出文本]`)
+    let mut right_actions = div().flex().items_center().gap(px(6.0)).flex_shrink_0();
+    if ctx_opt.is_some() {
+        if let Some(copy_cb) = on_copy_env {
+            let copy_icon = motion::animated_icon_swap(
+                "lightbox-env-copy-swap",
+                copied_env,
+                IconName::Copy,
+                IconName::Check,
+                px(13.0),
+                palette.text_secondary,
+                palette.status_success,
+                window,
+                cx,
+            );
+            right_actions = right_actions.child(
+                div()
+                    .id("lightbox-copy-env-btn")
+                    .test_support()
+                    .a11y_button("lightbox-copy-env-btn", "复制附带环境文本")
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .w(px(26.0))
+                    .h(px(26.0))
+                    .rounded(radius::CONTROL)
+                    .bg(palette.bg_surface)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .hover(|s| s.bg(palette.bg_item_hover))
+                    .active(|s| s.bg(palette.bg_active_press))
+                    .on_click(move |_, w, cx| {
+                        cx.stop_propagation();
+                        copy_cb(w, cx);
+                    })
+                    .child(copy_icon),
+            );
+        }
+        if can_strip && let Some(strip_cb) = on_strip_env {
+            right_actions = right_actions.child(
+                apply_scale(div(), scale::CAPTION)
+                    .id("lightbox-strip-env-btn")
+                    .test_support()
+                    .a11y_button("lightbox-strip-env-btn", "移出附带环境文本")
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .h(px(26.0))
+                    .px(px(8.0))
+                    .rounded(radius::CONTROL)
+                    .border_1()
+                    .border_color(palette.border_subtle)
+                    .bg(palette.bg_surface)
+                    .text_color(palette.status_danger)
+                    .flex()
+                    .items_center()
+                    .hover(|s| s.bg(palette.status_danger_subtle))
+                    .active(|s| s.bg(palette.bg_active_press))
+                    .on_click(move |_, w, cx| {
+                        cx.stop_propagation();
+                        strip_cb(w, cx);
+                    })
+                    .child(cjk_inline_label("移出文本")),
+            );
+        }
+    }
+
+    let header = div()
+        .w_full()
+        .pb(px(10.0))
+        .border_b_1()
+        .border_color(palette.border_subtle)
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(space::SM)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .min_w_0()
+                .child(
+                    Icon::new(IconName::Layers)
+                        .size(px(15.0))
+                        .text_color(palette.accent_ink),
+                )
+                .child(
+                    apply_scale(div(), scale::UI_MEDIUM)
+                        .text_color(palette.text_primary)
+                        .child(cjk_inline_label("附带环境信息")),
+                ),
+        )
+        .child(right_actions);
+
+    drawer = drawer.child(header);
+
+    // Scrollable body (`P1-29`: full text, structured 3 sections matching `BMALi` / `dEfYg`)
+    let mut body = div()
+        .id("image-lightbox-env-scroll")
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap(px(14.0));
+
+    let Some(ctx_val) = ctx_opt else {
+        body = body.child(
+            apply_scale(div(), scale::CAPTION)
+                .py(px(24.0))
+                .text_color(palette.text_muted)
+                .child(cjk_inline_label("该图片未附带环境信息")),
+        );
+        return drawer.child(body);
+    };
+
+    let fw = ctx_val.get("foregroundWindow");
+    let win_title = fw
+        .and_then(|v| v.get("title"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("（无标题）");
+    let proc_name = fw
+        .and_then(|v| v.get("processName"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let pid = fw
+        .and_then(|v| v.get("pid"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let win_w = fw
+        .and_then(|v| v.get("width"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let win_h = fw
+        .and_then(|v| v.get("height"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let win_dpi = fw
+        .and_then(|v| v.get("dpi"))
+        .and_then(Value::as_u64)
+        .unwrap_or(96);
+    let exe_path = fw
+        .and_then(|v| v.get("executablePath"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    let ui_lines: Vec<String> = ctx_val
+        .get("uiTextSummary")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let sys = ctx_val.get("systemState");
+    let os_summary = sys
+        .and_then(|v| v.get("osSummary"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let cpu_pct = sys
+        .and_then(|v| v.get("cpuUsedPercent"))
+        .and_then(Value::as_u64);
+    let mem_used = sys
+        .and_then(|v| v.get("memoryUsedMb"))
+        .and_then(Value::as_u64);
+    let mem_total = sys
+        .and_then(|v| v.get("memoryTotalMb"))
+        .and_then(Value::as_u64);
+    let net_summary = sys
+        .and_then(|v| v.get("networkSummary"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let monitors: Vec<String> = sys
+        .and_then(|v| v.get("monitors"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    // Section 1: 前台窗口 (4-row KV table)
+    let scale_pct = ((win_dpi as f64 / 96.0) * 100.0).round() as u32;
+    let mut sec1 = div()
+        .pb(px(12.0))
+        .border_b_1()
+        .border_color(palette.border_subtle)
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            apply_scale(div(), scale::CAPTION_MEDIUM)
+                .text_color(palette.text_secondary)
+                .child(cjk_inline_label("前台窗口")),
+        )
+        .child(render_kv_row("标题", win_title.to_owned(), false, palette));
+    if !proc_name.is_empty() {
+        sec1 = sec1.child(render_kv_row(
+            "进程",
+            format!("{proc_name} (PID {pid})"),
+            true,
+            palette,
+        ));
+    }
+    if !exe_path.is_empty() {
+        sec1 = sec1.child(render_kv_row("路径", exe_path.to_owned(), true, palette));
+    }
+    if win_w > 0 && win_h > 0 {
+        sec1 = sec1.child(render_kv_row(
+            "尺寸",
+            format!("{win_w} × {win_h} · {scale_pct}% DPI"),
+            true,
+            palette,
+        ));
+    }
+    body = body.child(sec1);
+
+    // Section 2: 无障碍文本摘要 (rounded `$bg-surface` box matching `BMALi`)
+    let mut ui_box = div()
+        .w_full()
+        .p(px(10.0))
+        .rounded(radius::CONTROL)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .bg(palette.bg_surface)
+        .flex()
+        .flex_col()
+        .gap(px(4.0));
+    if ui_lines.is_empty() {
+        ui_box = ui_box.child(
+            apply_scale(div(), scale::CAPTION)
+                .text_color(palette.text_muted)
+                .child(cjk_inline_label("无可提取文本")),
+        );
+    } else {
+        for line in ui_lines {
+            ui_box = ui_box.child(
+                apply_scale(div(), scale::CAPTION)
+                    .w_full()
+                    .text_color(palette.text_primary)
+                    .child(SharedString::from(line)),
+            );
+        }
+    }
+    let sec2 = div()
+        .pb(px(12.0))
+        .border_b_1()
+        .border_color(palette.border_subtle)
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            apply_scale(div(), scale::CAPTION_MEDIUM)
+                .text_color(palette.text_secondary)
+                .child(cjk_inline_label("无障碍文本摘要")),
+        )
+        .child(ui_box);
+    body = body.child(sec2);
+
+    // Section 3: 系统瞬时状态 (structured KV rows matching `BMALi` / `dEfYg`)
+    let mut sec3 = div().flex().flex_col().gap(px(6.0)).child(
+        apply_scale(div(), scale::CAPTION_MEDIUM)
+            .text_color(palette.text_secondary)
+            .child(cjk_inline_label("系统瞬时状态")),
+    );
+    let mut load_parts = Vec::new();
+    if let Some(cpu) = cpu_pct {
+        load_parts.push(format!("CPU {cpu}%"));
+    }
+    if let (Some(u), Some(t)) = (mem_used, mem_total) {
+        load_parts.push(format!(
+            "内存 {:.1} / {:.1} GB",
+            u as f64 / 1024.0,
+            t as f64 / 1024.0
+        ));
+    }
+    if !load_parts.is_empty() {
+        sec3 = sec3.child(render_kv_row("负载", load_parts.join(" · "), true, palette));
+    }
+    if !net_summary.is_empty() {
+        sec3 = sec3.child(render_kv_row("网络", net_summary.to_owned(), true, palette));
+    }
+    if !monitors.is_empty() {
+        sec3 = sec3.child(render_kv_row("屏幕", monitors.join(" / "), true, palette));
+    }
+    if !os_summary.is_empty() {
+        sec3 = sec3.child(render_kv_row("系统", os_summary.to_owned(), false, palette));
+    }
+    body = body.child(sec3);
+
+    drawer.child(body)
+}
+
+fn render_lightbox_inert_env_card(
+    ctx_opt: Option<&Value>,
+    palette: &DesktopPalette,
+) -> impl IntoElement {
+    let mut drawer = div()
+        .w(px(340.0))
+        .h_full()
+        .flex_shrink_0()
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .bg(palette.bg_modal)
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .overflow_hidden();
+
+    let header = div()
+        .w_full()
+        .pb(px(10.0))
+        .border_b_1()
+        .border_color(palette.border_subtle)
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            Icon::new(IconName::Layers)
+                .size(px(15.0))
+                .text_color(palette.accent_ink),
+        )
+        .child(
+            apply_scale(div(), scale::UI_MEDIUM)
+                .text_color(palette.text_primary)
+                .child(cjk_inline_label("附带环境信息")),
+        );
+    drawer = drawer.child(header);
+    if ctx_opt.is_none() {
+        drawer = drawer.child(
+            apply_scale(div(), scale::CAPTION)
+                .py(px(24.0))
+                .text_color(palette.text_muted)
+                .child(cjk_inline_label("该图片未附带环境信息")),
+        );
+    }
+    drawer
+}
+
+/// Renders the unified dual-queue image lightbox (`cst-pilot-desktop.pen` `Ym16b` / `W2qoUw` / `rbsQe`):
+/// - Centered `i / N` queue pill seated `10px` above the cards (dismiss via `Esc` or outside scrim click)
+/// - Two separated rounded cards (`gap: 16px`): left image card with unified bottom toolbar (`文件大小` / `适应窗口` /
+///   `复制图片` / `删除` | `环境信息` toggle) + right collapsible structured env card
+/// - Pointer-anchored `Ctrl+Wheel` zoom (strictly inside image canvas), PS/Figma `Space` grab cursor,
+///   directional `←`/`→` slide crossfade (`180ms ease_out`), and interruptible drawer slide (`240ms`/`150ms`)
+#[allow(clippy::too_many_arguments)]
+pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'static>(
+    scrim_progress: f32,
+    target: &LightboxImageTarget,
+    palette: &DesktopPalette,
+    transparency_enabled: bool,
+    scale_factor: f32,
+    viewport_size: Size<Pixels>,
+    trap_focus: &FocusHandle,
+    close_focus: &FocusHandle,
+    on_close: T,
+    on_strip_env: Option<LightboxActionCb>,
+    queue_nav: Option<LightboxQueueNav>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<T> {
+    let has_env = target.env_context.is_some();
+    let total = queue_nav.as_ref().map_or(1, |q| q.total.max(1));
+    let cur_index = queue_nav.as_ref().map_or(0, |q| q.index);
+    let show_env_toggle = has_env || queue_nav.as_ref().is_some_and(|q| q.show_blank_env_panel);
+
+    let img_ptr_id = Arc::as_ptr(&target.image) as usize;
+    let item_key = SharedString::from(format!(
+        "{}#{cur_index}/{total}@{img_ptr_id:x}",
+        target.title
+    ));
+    let ui_state = window.use_keyed_state("image-lightbox-ui-state", cx, |_, _| LightboxUiState {
+        zoom_scale: 1.0,
+        pan_x: 0.0,
+        pan_y: 0.0,
+        space_held: false,
+        dragging: false,
+        drag_start_pointer: None,
+        drag_start_pan: (0.0, 0.0),
+        env_panel_open: has_env,
+        last_item_key: item_key.clone(),
+        last_index: cur_index,
+        last_image: Some(Arc::clone(&target.image)),
+        outgoing_image: None,
+        slide_dir: 0,
+        slide_started_at: None,
+        stage_bounds: Rc::new(Cell::new(None)),
+        image_bounds: Rc::new(Cell::new(None)),
+        copied_image_until: None,
+        copy_image_failed_until: None,
+        copied_env_until: None,
+    });
+    let now = Instant::now();
+    let mut state_snap = ui_state.read(cx).clone();
+    if state_snap.last_item_key != item_key {
+        let should_open = has_env || state_snap.env_panel_open && show_env_toggle;
+        let same_img = state_snap
+            .last_image
+            .as_ref()
+            .is_some_and(|prev| Arc::ptr_eq(prev, &target.image));
+        let dir: i8 = if same_img {
+            0
+        } else if cur_index < state_snap.last_index {
+            -1
+        } else {
+            1
+        };
+        let prev_img = if same_img {
+            None
+        } else {
+            state_snap.last_image.clone()
+        };
+        ui_state.update(cx, |s, _| {
+            s.zoom_scale = 1.0;
+            s.pan_x = 0.0;
+            s.pan_y = 0.0;
+            s.space_held = false;
+            s.dragging = false;
+            s.drag_start_pointer = None;
+            s.drag_start_pan = (0.0, 0.0);
+            s.env_panel_open = should_open;
+            s.last_item_key = item_key.clone();
+            s.last_index = cur_index;
+            s.outgoing_image = prev_img;
+            s.last_image = Some(Arc::clone(&target.image));
+            if dir != 0 {
+                s.slide_dir = dir;
+                s.slide_started_at = Some(now);
+            } else {
+                s.slide_dir = 0;
+                s.slide_started_at = None;
+            }
+            s.copied_image_until = None;
+            s.copy_image_failed_until = None;
+            s.copied_env_until = None;
+        });
+        state_snap = ui_state.read(cx).clone();
+    } else if !window.is_window_active() && (state_snap.space_held || state_snap.dragging) {
+        ui_state.update(cx, |s, _| {
+            s.space_held = false;
+            s.dragging = false;
+            s.drag_start_pointer = None;
+        });
+        state_snap = ui_state.read(cx).clone();
+    }
+
+    let reduce_motion = cx.reduce_motion();
+    let slide_progress = if let Some(started) = state_snap.slide_started_at {
+        if reduce_motion {
+            let elapsed = now.saturating_duration_since(started).as_secs_f32();
+            let raw = (elapsed / 0.12).clamp(0.0, 1.0);
+            if raw < 1.0 {
+                window.request_animation_frame();
+            }
+            raw
+        } else {
+            let elapsed = now.saturating_duration_since(started).as_secs_f32();
+            let dur = LIGHTBOX_SLIDE_DURATION.as_secs_f32();
+            let raw = (elapsed / dur).clamp(0.0, 1.0);
+            if raw < 1.0 {
+                window.request_animation_frame();
+            }
+            lightbox_ease_out(raw)
+        }
+    } else {
+        1.0
+    };
+    if slide_progress >= 1.0 && state_snap.outgoing_image.is_some() {
+        ui_state.update(cx, |s, _| {
+            s.outgoing_image = None;
+            s.slide_started_at = None;
+            s.slide_dir = 0;
+        });
+        state_snap.outgoing_image = None;
+        state_snap.slide_started_at = None;
+        state_snap.slide_dir = 0;
+    }
+
+    let copied_image = state_snap.copied_image_until.is_some_and(|t| now < t);
+    let copy_image_failed = state_snap.copy_image_failed_until.is_some_and(|t| now < t);
+    let copied_env = state_snap.copied_env_until.is_some_and(|t| now < t);
+    let drawer_open = show_env_toggle && state_snap.env_panel_open;
+
+    let drawer_p = transition(
+        "lightbox-env-drawer-presence",
+        if drawer_open { 1.0_f32 } else { 0.0_f32 },
+        Transition::new(if drawer_open {
+            motion::NORMAL
+        } else {
+            motion::SURFACE_CLOSE
+        })
+        .ease(motion::ease_out()),
+        window,
+        cx,
+    )
+    .clamp(0.0, 1.0);
+    let drawer_w = motion::snap_device_px(340.0 * drawer_p, scale_factor);
+
+    let meta_label = match target.dimensions {
+        Some((w, h)) => format!("{} · {w}×{h}", target.title),
+        None => target.title.to_string(),
+    };
+
+    let close_cb: LightboxActionCb = Rc::new(on_close);
+    let close_scrim = Rc::clone(&close_cb);
+    let close_key = Rc::clone(&close_cb);
+
+    let ui_scrim_click = ui_state.clone();
+    let ui_scrim_move = ui_state.clone();
+    let ui_scrim_up = ui_state.clone();
+    let ui_scrim_up_out = ui_state.clone();
+    let mut scrim = render_frosted_scrim(
+        "image-lightbox-scrim",
+        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
+        palette.bg_scrim,
+        transparency_enabled,
+        scale_factor,
+    )
+    .id("image-lightbox-scrim")
+    .absolute()
+    .top_0()
+    .left_0()
+    .right_0()
+    .bottom_0()
+    .flex()
+    .items_center()
+    .justify_center()
+    .on_click(move |_, w, cx| {
+        cx.stop_propagation();
+        if ui_scrim_click.read(cx).dragging {
+            return;
+        }
+        close_scrim(w, cx);
+    })
+    .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
+        if !ui_scrim_move.read(cx).dragging {
+            return;
+        }
+        ui_scrim_move.update(cx, |s, cx| {
+            if !ev.dragging() {
+                s.dragging = false;
+                s.drag_start_pointer = None;
+                cx.notify();
+                return;
+            }
+            if let Some(start) = s.drag_start_pointer {
+                let dx = f32::from(ev.position.x - start.x);
+                let dy = f32::from(ev.position.y - start.y);
+                s.pan_x = (s.drag_start_pan.0 + dx).clamp(-3200.0, 3200.0);
+                s.pan_y = (s.drag_start_pan.1 + dy).clamp(-3200.0, 3200.0);
+                cx.notify();
+            }
+        });
+    })
+    .on_mouse_up(MouseButton::Left, move |_: &MouseUpEvent, _, cx| {
+        if ui_scrim_up.read(cx).dragging {
+            ui_scrim_up.update(cx, |s, cx| {
+                s.dragging = false;
+                s.drag_start_pointer = None;
+                cx.notify();
+            });
+        }
+    })
+    .on_mouse_up_out(MouseButton::Left, move |_: &MouseUpEvent, _, cx| {
+        if ui_scrim_up_out.read(cx).dragging {
+            ui_scrim_up_out.update(cx, |s, cx| {
+                s.dragging = false;
+                s.drag_start_pointer = None;
+                cx.notify();
+            });
+        }
+    });
+    if state_snap.dragging {
+        scrim = scrim.child(
+            gpui::canvas(
+                |_, _, _| {},
+                |_, (), window, _| {
+                    window.set_window_cursor_style(CursorStyle::ClosedHand);
+                },
+            )
+            .absolute()
+            .size(px(0.0)),
+        );
+    }
+
+    let on_prev = queue_nav.as_ref().and_then(|q| q.on_prev.clone());
+    let on_next = queue_nav.as_ref().and_then(|q| q.on_next.clone());
+    let on_delete = queue_nav.as_ref().and_then(|q| q.on_delete.clone());
+    let on_prev_key = on_prev.clone();
+    let on_next_key = on_next.clone();
+
+    let ui_copy_img = ui_state.clone();
+    let img_arc_for_copy = Arc::clone(&target.image);
+    let expected_copy_key = item_key.clone();
+    // 仅在点击复制/Ctrl+C 时提取字节，并等待剪贴板写入真实成功后再点亮对勾（B11 / C01）
+    let trigger_copy_image: LightboxActionCb = Rc::new(move |_window, cx| {
+        let bytes = img_arc_for_copy.bytes().to_vec();
+        let rx = copy_image_bytes_to_clipboard(bytes);
+        let ui_res = ui_copy_img.clone();
+        let expected_key = expected_copy_key.clone();
+        cx.spawn(async move |cx| {
+            let ok = matches!(rx.await, Ok(Ok(())));
+            let until = Instant::now() + motion::ICON_SWAP_RESTORE;
+            let should_clear = ui_res.update(cx, |s, cx| {
+                if s.last_item_key != expected_key {
+                    return false;
+                }
+                if ok {
+                    s.copied_image_until = Some(until);
+                    s.copy_image_failed_until = None;
+                } else {
+                    s.copied_image_until = None;
+                    s.copy_image_failed_until = Some(until);
+                }
+                cx.notify();
+                true
+            });
+            if !should_clear {
+                return;
+            }
+            cx.background_executor()
+                .timer(motion::ICON_SWAP_RESTORE)
+                .await;
+            ui_res.update(cx, |s, cx| {
+                let now = Instant::now();
+                let mut changed = false;
+                if s.copied_image_until.is_some_and(|t| now >= t) {
+                    s.copied_image_until = None;
+                    changed = true;
+                }
+                if s.copy_image_failed_until.is_some_and(|t| now >= t) {
+                    s.copy_image_failed_until = None;
+                    changed = true;
+                }
+                if changed {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    });
+    let copy_img_key = Rc::clone(&trigger_copy_image);
+
+    let on_copy_env: Option<LightboxActionCb> = target.env_context.as_ref().map(|ctx_val| {
+        let text = format_env_copy_text(ctx_val);
+        let ui_copy_env = ui_state.clone();
+        Rc::new(move |_window: &mut Window, cx: &mut App| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+            let until = Instant::now() + motion::ICON_SWAP_RESTORE;
+            ui_copy_env.update(cx, |s, cx| {
+                s.copied_env_until = Some(until);
+                cx.notify();
+            });
+            let ui_clear = ui_copy_env.clone();
+            cx.spawn(async move |cx| {
+                cx.background_executor()
+                    .timer(motion::ICON_SWAP_RESTORE)
+                    .await;
+                ui_clear.update(cx, |s, cx| {
+                    if s.copied_env_until.is_some_and(|t| Instant::now() >= t) {
+                        s.copied_env_until = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }) as LightboxActionCb
+    });
+
+    // Counter pill seated `10px` above the cards (`lSY1f` / `Cd59u`); no `×` button (Esc or scrim click closes).
+    let counter_pill = (total > 1).then(|| {
+        apply_scale(div(), scale::CAPTION_MEDIUM)
+            .id("image-lightbox-counter")
+            .h(px(28.0))
+            .px(px(12.0))
+            .rounded(radius::FULL)
+            .bg(palette.bg_elevated)
+            .border_1()
+            .border_color(palette.border_subtle)
+            .shadow(palette.craft_lift_shadows())
+            .flex()
+            .items_center()
+            .font_family(crate::theme::typography::MONO_FONT_FAMILY)
+            .text_color(palette.text_primary)
+            .opacity(0.01 + 0.99 * scrim_progress.clamp(0.0, 1.0))
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(SharedString::from(format!("{} / {total}", cur_index + 1)))
+    });
+
+    // Left card: image canvas + floating `<` / `>` arrows + bottom toolbar (`RrXJk` / `zTG0b`)
+    let stage_h = (f32::from(viewport_size.height) - if total > 1 { 126.0 } else { 88.0 })
+        .clamp(240.0, 680.0);
+    let drawer_reserve = if drawer_w > 1.0 { drawer_w + 16.0 } else { 0.0 };
+    let fallback_stage_w =
+        (f32::from(viewport_size.width) - 112.0 - drawer_reserve).clamp(180.0, 1080.0);
+    let fallback_stage_h = (stage_h - 66.0).clamp(160.0, 620.0);
+    let (stage_w, stage_h_inner) = match state_snap.stage_bounds.get() {
+        Some(b) if f32::from(b.size.width) > 32.0 && f32::from(b.size.height) > 32.0 => {
+            (f32::from(b.size.width), f32::from(b.size.height))
+        }
+        _ => (fallback_stage_w, fallback_stage_h),
+    };
+    let zoom_scale = state_snap
+        .zoom_scale
+        .clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+    let is_fit = (zoom_scale - 1.0).abs() < 0.005
+        && state_snap.pan_x.abs() < 0.5
+        && state_snap.pan_y.abs() < 0.5;
+    let (fit_w, fit_h) = match target.dimensions {
+        Some((iw, ih)) if iw > 0 && ih > 0 => {
+            let ratio = (stage_w / iw as f32)
+                .min(stage_h_inner / ih as f32)
+                .min(1.0);
+            ((iw as f32 * ratio).max(1.0), (ih as f32 * ratio).max(1.0))
+        }
+        _ => (stage_w, stage_h_inner),
+    };
+
+    // 抓手仅在图像可见区域内生效；留白画布背景在未按下时保持默认箭头，按下后全局保持紧握抓手（P2-01）。
+    let bg_cursor = if state_snap.dragging {
+        CursorStyle::ClosedHand
+    } else {
+        CursorStyle::Arrow
+    };
+    let image_cursor = if state_snap.dragging {
+        CursorStyle::ClosedHand
+    } else if state_snap.space_held {
+        CursorStyle::OpenHand
+    } else {
+        CursorStyle::Arrow
+    };
+
+    let slide_dx = if reduce_motion || state_snap.slide_dir == 0 || slide_progress >= 1.0 {
+        0.0
+    } else {
+        motion::snap_device_px(
+            state_snap.slide_dir as f32 * LIGHTBOX_SLIDE_DISTANCE * (1.0 - slide_progress),
+            scale_factor,
+        )
+    };
+    let incoming_opacity = if state_snap.slide_started_at.is_some() && slide_progress < 1.0 {
+        (0.05 + 0.95 * slide_progress).clamp(0.05, 1.0)
+    } else {
+        1.0
+    };
+
+    let outgoing_layer = if let Some(ref prev_img) = state_snap.outgoing_image {
+        if slide_progress < 1.0 {
+            let out_dx = if reduce_motion || state_snap.slide_dir == 0 {
+                0.0
+            } else {
+                motion::snap_device_px(
+                    -(state_snap.slide_dir as f32)
+                        * (LIGHTBOX_SLIDE_DISTANCE * 0.72)
+                        * slide_progress,
+                    scale_factor,
+                )
+            };
+            let out_op = ((1.0 - slide_progress) * 0.9).clamp(0.0, 1.0);
+            Some(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .cursor(bg_cursor)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .opacity(out_op)
+                    .child(
+                        div().relative().left(px(out_dx)).cursor(bg_cursor).child(
+                            img(ImageSource::Image(Arc::clone(prev_img)))
+                                .max_w(px(stage_w))
+                                .max_h(px(stage_h_inner))
+                                .object_fit(ObjectFit::Contain),
+                        ),
+                    ),
+            )
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let img_bounds_prepaint = Rc::clone(&state_snap.image_bounds);
+    let img_view = if is_fit {
+        let img_box = div()
+            .relative()
+            .left(px(slide_dx))
+            .cursor(image_cursor)
+            .on_prepaint(move |bounds, _, _| {
+                img_bounds_prepaint.set(Some(bounds));
+            });
+        let img_box = if target.dimensions.is_some() {
+            img_box.w(px(fit_w)).h(px(fit_h)).child(
+                img(ImageSource::Image(Arc::clone(&target.image)))
+                    .w(px(fit_w))
+                    .h(px(fit_h))
+                    .object_fit(ObjectFit::Contain),
+            )
+        } else {
+            img_box.child(
+                img(ImageSource::Image(Arc::clone(&target.image)))
+                    .max_w(px(stage_w))
+                    .max_h(px(stage_h_inner))
+                    .object_fit(ObjectFit::Contain),
+            )
+        };
+        div()
+            .id("lightbox-fit-stage")
+            .size_full()
+            .cursor(bg_cursor)
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(incoming_opacity)
+            .child(img_box)
+    } else {
+        let scaled_w = (fit_w * zoom_scale).max(16.0);
+        let scaled_h = (fit_h * zoom_scale).max(16.0);
+        div()
+            .id("lightbox-transform-stage")
+            .size_full()
+            .overflow_hidden()
+            .cursor(bg_cursor)
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(incoming_opacity)
+            .child(
+                div()
+                    .relative()
+                    .left(px(state_snap.pan_x + slide_dx))
+                    .top(px(state_snap.pan_y))
+                    .w(px(scaled_w))
+                    .h(px(scaled_h))
+                    .flex_shrink_0()
+                    .cursor(image_cursor)
+                    .on_prepaint(move |bounds, _, _| {
+                        img_bounds_prepaint.set(Some(bounds));
+                    })
+                    .child(
+                        img(ImageSource::Image(Arc::clone(&target.image)))
+                            .w(px(scaled_w))
+                            .h(px(scaled_h))
+                            .object_fit(ObjectFit::Contain),
+                    ),
+            )
+    };
+
+    let ui_wheel = ui_state.clone();
+    let ui_mdown = ui_state.clone();
+    let bounds_prepaint = Rc::clone(&state_snap.stage_bounds);
+    let bounds_wheel = Rc::clone(&state_snap.stage_bounds);
+    let bounds_img_down = Rc::clone(&state_snap.image_bounds);
+    let focus_on_stage = close_focus.clone();
+
+    let mut image_stage = div()
+        .id("lightbox-image-area")
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .w_full()
+        .rounded(radius::CONTROL)
+        .bg(palette.bg_workspace)
+        .overflow_hidden()
+        .cursor(bg_cursor)
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_prepaint(move |bounds, _, _| {
+            bounds_prepaint.set(Some(bounds));
+        })
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .on_scroll(move |ev: &ScrollEvent, _, cx| {
+            if !(ev.modifiers.control || ev.modifiers.platform) {
+                return;
+            }
+            let Some(bounds) = bounds_wheel.get() else {
+                return;
+            };
+            if !bounds.contains(&ev.position) {
+                return;
+            }
+            let dy = match ev.delta {
+                ScrollDelta::Lines(p) => p.y,
+                ScrollDelta::Pixels(p) => f32::from(p.y) / 40.0,
+            };
+            if dy.abs() <= f32::EPSILON {
+                return;
+            }
+            cx.stop_propagation();
+            let factor = 1.15_f32.powf(dy.clamp(-3.0, 3.0));
+            let cx_px = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+            let cy_px = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+            let mx = f32::from(ev.position.x) - cx_px;
+            let my = f32::from(ev.position.y) - cy_px;
+            ui_wheel.update(cx, |s, cx| {
+                let old_z = s.zoom_scale.clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+                let new_z = (old_z * factor).clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+                if (new_z - old_z).abs() < 1e-4 {
+                    return;
+                }
+                let ratio = new_z / old_z;
+                s.pan_x = (mx - (mx - s.pan_x) * ratio).clamp(-3200.0, 3200.0);
+                s.pan_y = (my - (my - s.pan_y) * ratio).clamp(-3200.0, 3200.0);
+                s.zoom_scale = new_z;
+                cx.notify();
+            });
+        })
+        .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, w, cx| {
+            cx.stop_propagation();
+            focus_on_stage.focus(w, cx);
+            let on_image = bounds_img_down
+                .get()
+                .is_none_or(|b| b.contains(&ev.position));
+            ui_mdown.update(cx, |s, cx| {
+                if ev.click_count >= 2 {
+                    s.zoom_scale = 1.0;
+                    s.pan_x = 0.0;
+                    s.pan_y = 0.0;
+                    s.dragging = false;
+                    s.drag_start_pointer = None;
+                    cx.notify();
+                    return;
+                }
+                if on_image && (s.space_held || (s.zoom_scale - 1.0).abs() >= 0.005) {
+                    s.dragging = true;
+                    s.drag_start_pointer = Some(ev.position);
+                    s.drag_start_pan = (s.pan_x, s.pan_y);
+                    cx.notify();
+                }
+            });
+        })
+        .children(outgoing_layer)
+        .child(img_view);
+
+    if total > 1 {
+        let can_prev = on_prev.is_some();
+        let prev_cb = on_prev.clone();
+        image_stage = image_stage.child(
+            div()
+                .id("image-lightbox-prev-btn")
+                .test_support()
+                .a11y_button("image-lightbox-prev-btn", "上一张图片")
+                .tab_index(0)
+                .cursor_pointer()
+                .absolute()
+                .left(px(12.0))
+                .w(px(34.0))
+                .h(px(34.0))
+                .rounded(radius::FULL)
+                .bg(palette.bg_elevated)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .shadow(palette.craft_lift_shadows())
+                .opacity(if can_prev { 1.0 } else { 0.35 })
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |s| {
+                    if can_prev {
+                        s.bg(palette.bg_surface)
+                    } else {
+                        s
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, w, cx| {
+                    cx.stop_propagation();
+                    if let Some(ref cb) = prev_cb {
+                        cb(w, cx);
+                    }
+                })
+                .child(
+                    Icon::new(IconName::ChevronLeft)
+                        .size(px(16.0))
+                        .text_color(palette.text_primary),
+                ),
+        );
+
+        let can_next = on_next.is_some();
+        let next_cb = on_next.clone();
+        image_stage = image_stage.child(
+            div()
+                .id("image-lightbox-next-btn")
+                .test_support()
+                .a11y_button("image-lightbox-next-btn", "下一张图片")
+                .tab_index(0)
+                .cursor_pointer()
+                .absolute()
+                .right(px(12.0))
+                .w(px(34.0))
+                .h(px(34.0))
+                .rounded(radius::FULL)
+                .bg(palette.bg_elevated)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .shadow(palette.craft_lift_shadows())
+                .opacity(if can_next { 1.0 } else { 0.35 })
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |s| {
+                    if can_next {
+                        s.bg(palette.bg_surface)
+                    } else {
+                        s
+                    }
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, w, cx| {
+                    cx.stop_propagation();
+                    if let Some(ref cb) = next_cb {
+                        cb(w, cx);
+                    }
+                })
+                .child(
+                    Icon::new(IconName::ChevronRight)
+                        .size(px(16.0))
+                        .text_color(palette.text_primary),
+                ),
+        );
+    }
+
+    // Bottom toolbar (`zTG0b` / `LVBGX` / `gLTv9` / `APLUA`: unified `$bg-surface` + `1px $border-subtle` + `28px` + `CAPTION_MEDIUM`)
+    let ui_zoom_fit = ui_state.clone();
+    let copy_img_click = Rc::clone(&trigger_copy_image);
+    let file_size_text = format_image_byte_size(target.image.bytes().len());
+
+    let file_size_pill = apply_scale(div(), scale::CAPTION_MEDIUM)
+        .id("image-lightbox-file-size")
+        .test_support()
+        .h(px(28.0))
+        .px(px(10.0))
+        .rounded(radius::CONTROL)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .bg(palette.bg_surface)
+        .font_family(crate::theme::typography::MONO_FONT_FAMILY)
+        .text_color(palette.text_primary)
+        .flex()
+        .items_center()
+        .child(SharedString::from(file_size_text));
+
+    let zoom_fit_btn = apply_scale(div(), scale::CAPTION_MEDIUM)
+        .id("image-lightbox-zoom-fit-btn")
+        .test_support()
+        .a11y_button("image-lightbox-zoom-fit-btn", "适应窗口")
+        .tab_index(0)
+        .cursor_pointer()
+        .h(px(28.0))
+        .px(px(10.0))
+        .rounded(radius::CONTROL)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .bg(palette.bg_surface)
+        .text_color(palette.text_primary)
+        .flex()
+        .items_center()
+        .hover(|s| s.bg(palette.bg_item_hover))
+        .active(|s| s.bg(palette.bg_active_press))
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            ui_zoom_fit.update(cx, |s, cx| {
+                s.zoom_scale = 1.0;
+                s.pan_x = 0.0;
+                s.pan_y = 0.0;
+                s.dragging = false;
+                s.drag_start_pointer = None;
+                cx.notify();
+            });
+        })
+        .child(cjk_inline_label("适应窗口"));
+
+    let copy_img_icon = motion::animated_icon_swap(
+        "lightbox-img-copy-swap",
+        copied_image,
+        IconName::Copy,
+        IconName::Check,
+        px(13.0),
+        palette.text_primary,
+        palette.status_success,
+        window,
+        cx,
+    );
+    let copy_img_btn = apply_scale(div(), scale::CAPTION_MEDIUM)
+        .id("image-lightbox-copy-btn")
+        .test_support()
+        .a11y_button("image-lightbox-copy-btn", "复制图片")
+        .tab_index(0)
+        .cursor_pointer()
+        .h(px(28.0))
+        .px(px(10.0))
+        .rounded(radius::CONTROL)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .bg(palette.bg_surface)
+        .text_color(if copied_image {
+            palette.status_success
+        } else if copy_image_failed {
+            palette.status_danger
+        } else {
+            palette.text_primary
+        })
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .hover(|s| s.bg(palette.bg_item_hover))
+        .active(|s| s.bg(palette.bg_active_press))
+        .on_click(move |_, w, cx| {
+            cx.stop_propagation();
+            copy_img_click(w, cx);
+        })
+        .child(copy_img_icon)
+        .child(cjk_inline_label(if copied_image {
+            "已复制"
+        } else if copy_image_failed {
+            "复制失败"
+        } else {
+            "复制图片"
+        }));
+
+    let mut bottom_left = div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(file_size_pill)
+        .child(zoom_fit_btn)
+        .child(copy_img_btn);
+
+    if let Some(del_cb) = on_delete {
+        bottom_left = bottom_left.child(
+            apply_scale(div(), scale::CAPTION_MEDIUM)
+                .id("image-lightbox-delete-btn")
+                .test_support()
+                .a11y_button("image-lightbox-delete-btn", "删除当前图片")
+                .tab_index(0)
+                .cursor_pointer()
+                .h(px(28.0))
+                .px(px(10.0))
+                .rounded(radius::CONTROL)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .bg(palette.bg_surface)
+                .text_color(palette.status_danger)
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .hover(|s| s.bg(palette.status_danger_subtle))
+                .active(|s| s.bg(palette.bg_active_press))
+                .on_click(move |_, w, cx| {
+                    cx.stop_propagation();
+                    del_cb(w, cx);
+                })
+                .child(
+                    Icon::new(IconName::Trash)
+                        .size(px(13.0))
+                        .text_color(palette.status_danger),
+                )
+                .child(cjk_inline_label("删除")),
+        );
+    }
+
+    let mut bottom_bar = div()
+        .w_full()
+        .h(px(32.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(space::SM)
+        .child(bottom_left);
+
+    if show_env_toggle {
+        let ui_env_toggle = ui_state.clone();
+        bottom_bar = bottom_bar.child(
+            apply_scale(div(), scale::CAPTION_MEDIUM)
+                .id("image-lightbox-env-toggle-btn")
+                .test_support()
+                .a11y_button("image-lightbox-env-toggle-btn", "切换附带环境信息面板")
+                .tab_index(0)
+                .cursor_pointer()
+                .h(px(28.0))
+                .px(px(10.0))
+                .rounded(radius::CONTROL)
+                .border_1()
+                .border_color(if drawer_open {
+                    palette.accent_ink
+                } else {
+                    palette.border_subtle
+                })
+                .bg(if drawer_open {
+                    palette.accent_subtle
+                } else {
+                    palette.bg_surface
+                })
+                .text_color(if drawer_open {
+                    palette.accent_ink
+                } else {
+                    palette.text_secondary
+                })
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .hover(|s| s.bg(palette.bg_item_hover))
+                .active(|s| s.bg(palette.bg_active_press))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    ui_env_toggle.update(cx, |s, cx| {
+                        s.env_panel_open = !s.env_panel_open;
+                        cx.notify();
+                    });
+                })
+                .child(
+                    Icon::new(IconName::Layers)
+                        .size(px(13.0))
+                        .text_color(if drawer_open {
+                            palette.accent_ink
+                        } else {
+                            palette.text_secondary
+                        }),
+                )
+                .child(cjk_inline_label("环境信息")),
+        );
+    }
+
+    let left_card = div()
+        .id("image-lightbox-left-card")
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .rounded(radius::ROW)
+        .border_1()
+        .border_color(palette.border_subtle)
+        .bg(palette.bg_elevated)
+        .shadow(palette.craft_lift_shadows())
+        .p(px(12.0))
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .overflow_hidden()
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .child(image_stage)
+        .child(bottom_bar);
+
+    let drawer_gap = motion::snap_device_px(16.0 * drawer_p, scale_factor);
+    let mut split_body = div()
+        .id("image-lightbox-body")
+        .w_full()
+        .h(px(stage_h))
+        .max_w(px(1160.0))
+        .min_w_0()
+        .min_h_0()
+        .flex()
+        .items_stretch()
+        .gap(px(drawer_gap))
+        .child(left_card);
+
+    if drawer_w > 0.5 {
+        split_body = split_body.child(
+            div()
+                .id("image-lightbox-env-drawer-shell")
+                .w(px(drawer_w))
+                .h_full()
+                .flex_shrink_0()
+                .overflow_hidden()
+                .opacity(0.01 + 0.99 * drawer_p)
+                .child(render_env_context_card(
+                    target.env_context.as_ref(),
+                    target.draft_image_handle.is_some(),
+                    copied_env,
+                    palette,
+                    on_copy_env,
+                    on_strip_env,
+                    window,
+                    cx,
+                )),
+        );
+    }
+
+    let modal_stack = div()
+        .w_full()
+        .max_w(px(1160.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(10.0))
+        .children(counter_pill)
+        .child(split_body);
+
+    let ui_space_down = ui_state.clone();
+    let ui_space_up = ui_state.clone();
+    let card = div()
+        .id("image-lightbox-card")
+        .test_support()
+        .a11y_dialog("image-lightbox-card", format!("图片预览：{meta_label}"))
+        .track_focus(close_focus)
+        .relative()
+        .size_full()
+        .p(space::GROUP)
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .tab_stop(false)
+        .capture_key_down(move |ev: &KeyDownEvent, window, cx| {
+            if ev.keystroke.key.as_str() == "space"
+                && !ev.keystroke.modifiers.control
+                && !ev.keystroke.modifiers.alt
+                && !ev.keystroke.modifiers.platform
+            {
+                cx.stop_propagation();
+                window.prevent_default();
+                if !ui_space_down.read(cx).space_held {
+                    ui_space_down.update(cx, |s, cx| {
+                        s.space_held = true;
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .capture_key_up(move |ev: &KeyUpEvent, _, cx| {
+            if ev.keystroke.key.as_str() == "space" {
+                ui_space_up.update(cx, |s, cx| {
+                    // 空格仅控制进入抓手状态；松开空格不中断已经开始的拖图，拖图由松鼠/失焦结束（P2-01）
+                    if s.space_held {
+                        s.space_held = false;
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .on_key_down(move |ev: &KeyDownEvent, w, cx| {
+            if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
+                && !ev.keystroke.modifiers.alt
+                && ev.keystroke.key.eq_ignore_ascii_case("c")
+            {
+                cx.stop_propagation();
+                copy_img_key(w, cx);
+                return;
+            }
+            match ev.keystroke.key.as_str() {
+                "left" => {
+                    if let Some(ref cb) = on_prev_key {
+                        cx.stop_propagation();
+                        cb(w, cx);
+                    }
+                }
+                "right" => {
+                    if let Some(ref cb) = on_next_key {
+                        cx.stop_propagation();
+                        cb(w, cx);
+                    }
+                }
+                "escape" => {
+                    cx.stop_propagation();
+                    close_key(w, cx);
+                }
+                _ => {}
+            }
+        })
+        .child(motion::apply_modal_motion(
+            modal_stack,
+            scrim_progress,
+            scale_factor,
+            Vec::new(),
+        ));
+
+    scrim.child(card.focus_trap("image-lightbox-focus-trap", trap_focus))
+}
+
+/// Backwards-compatible wrapper for single-image previews (`message_list`, `normal_card`).
 #[allow(clippy::too_many_arguments)]
 pub fn render_image_lightbox_modal(
     scrim_progress: f32,
@@ -45,114 +1777,24 @@ pub fn render_image_lightbox_modal(
     trap_focus: &FocusHandle,
     close_focus: &FocusHandle,
     on_close: impl Fn(&mut Window, &mut App) + 'static,
+    on_strip_env: Option<LightboxActionCb>,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement {
-    let on_close = Rc::new(on_close);
-    let close_scrim = Rc::clone(&on_close);
-    let close_btn = Rc::clone(&on_close);
-    let close_img = Rc::clone(&on_close);
-
-    let meta_label = match target.dimensions {
-        Some((w, h)) => SharedString::from(format!("{} · {w}×{h}", target.title)),
-        None => target.title.clone(),
-    };
-
-    let scrim = render_frosted_scrim(
-        "image-lightbox-scrim",
-        FrostedGlassSpec::scrim(palette).with_opacity(scrim_progress),
-        palette.bg_scrim,
+    render_image_lightbox_modal_with_nav(
+        scrim_progress,
+        target,
+        palette,
         transparency_enabled,
         scale_factor,
-    )
-    .test_support()
-    .absolute()
-    .top_0()
-    .left_0()
-    .right_0()
-    .bottom_0()
-    .flex()
-    .items_center()
-    .justify_center()
-    .occlude()
-    .on_click(move |_, w, cx| close_scrim(w, cx));
-
-    let max_image_w = (f32::from(viewport_size.width) - 58.0).clamp(160.0, 960.0);
-    let max_image_h = (f32::from(viewport_size.height) - 98.0).clamp(160.0, 680.0);
-
-    let close_circle_btn = div()
-        .id("image-lightbox-close-btn")
-        .test_support()
-        .a11y_button("image-lightbox-close-btn", "关闭图片预览")
-        .track_focus(close_focus)
-        .tab_index(0)
-        .absolute()
-        .top(space::GROUP)
-        .right(space::GROUP)
-        .w(height::FIELD)
-        .h(height::FIELD)
-        .rounded(radius::FULL)
-        .bg(palette.bg_elevated)
-        .border_1()
-        .border_color(palette.border_subtle)
-        .shadow(palette.craft_lift_shadows())
-        .flex()
-        .items_center()
-        .justify_center()
-        .hover(|s| s.bg(palette.bg_surface))
-        .on_click(move |_, w, cx| {
-            cx.stop_propagation();
-            close_btn(w, cx);
-        })
-        .child(
-            Icon::new(IconName::X)
-                .size(px(22.0))
-                .text_color(palette.text_secondary),
-        );
-
-    let image_frame = div()
-        .id("image-lightbox-body")
-        .max_w_full()
-        .max_h_full()
-        .min_w_0()
-        .min_h_0()
-        .rounded(radius::ROW)
-        .border_1()
-        .border_color(palette.border_subtle)
-        .bg(palette.bg_surface)
-        .overflow_hidden()
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_click(move |_, w, cx| {
-            cx.stop_propagation();
-            close_img(w, cx);
-        })
-        .child(
-            img(ImageSource::Image(Arc::clone(&target.image)))
-                .max_w(px(max_image_w))
-                .max_h(px(max_image_h))
-                .object_fit(ObjectFit::Contain),
-        );
-
-    scrim.child(
-        div()
-            .id("image-lightbox-card")
-            .test_support()
-            .a11y_dialog("image-lightbox-card", format!("图片预览：{meta_label}"))
-            .relative()
-            .size_full()
-            .p(space::GROUP)
-            .flex()
-            .items_center()
-            .justify_center()
-            .tab_stop(false)
-            .child(motion::apply_modal_motion(
-                image_frame,
-                scrim_progress,
-                scale_factor,
-                Vec::new(),
-            ))
-            .child(close_circle_btn.opacity(0.01 + 0.99 * scrim_progress.clamp(0.0, 1.0)))
-            .focus_trap("image-lightbox-focus-trap", trap_focus),
+        viewport_size,
+        trap_focus,
+        close_focus,
+        on_close,
+        on_strip_env,
+        None,
+        window,
+        cx,
     )
 }
 
@@ -165,51 +1807,58 @@ pub fn render_image_lightbox_modal_inert(
     scale_factor: f32,
     viewport_size: Size<Pixels>,
 ) -> impl IntoElement {
-    let max_image_w = (f32::from(viewport_size.width) - 58.0).clamp(160.0, 960.0);
-    let max_image_h = (f32::from(viewport_size.height) - 98.0).clamp(160.0, 680.0);
+    let has_drawer = target.env_context.is_some();
+    let stage_h = (f32::from(viewport_size.height) - 88.0).clamp(240.0, 680.0);
+    let drawer_reserve = if has_drawer { 356.0 } else { 0.0 };
+    let max_image_w =
+        (f32::from(viewport_size.width) - 112.0 - drawer_reserve).clamp(180.0, 1080.0);
+    let max_image_h = (stage_h - 66.0).clamp(160.0, 620.0);
 
-    let close_circle_btn = div()
-        .absolute()
-        .top(space::GROUP)
-        .right(space::GROUP)
-        .w(height::FIELD)
-        .h(height::FIELD)
-        .rounded(radius::FULL)
-        .bg(palette.bg_elevated)
-        .border_1()
-        .border_color(palette.border_subtle)
-        .shadow(motion::scale_shadows(
-            palette.craft_lift_shadows(),
-            scrim_progress * scrim_progress,
-        ))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            Icon::new(IconName::X)
-                .size(px(22.0))
-                .text_color(palette.text_secondary),
-        );
-
-    let image_frame = div()
-        .max_w_full()
-        .max_h_full()
+    let left_card = div()
+        .flex_1()
         .min_w_0()
-        .min_h_0()
+        .h_full()
         .rounded(radius::ROW)
         .border_1()
         .border_color(palette.border_subtle)
-        .bg(palette.bg_surface)
-        .overflow_hidden()
+        .bg(palette.bg_elevated)
+        .p(px(12.0))
         .flex()
-        .items_center()
-        .justify_center()
+        .flex_col()
+        .gap(px(10.0))
+        .overflow_hidden()
         .child(
-            img(ImageSource::Image(Arc::clone(&target.image)))
-                .max_w(px(max_image_w))
-                .max_h(px(max_image_h))
-                .object_fit(ObjectFit::Contain),
-        );
+            div()
+                .flex_1()
+                .min_h_0()
+                .rounded(radius::CONTROL)
+                .bg(palette.bg_workspace)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    img(ImageSource::Image(Arc::clone(&target.image)))
+                        .max_w(px(max_image_w))
+                        .max_h(px(max_image_h))
+                        .object_fit(ObjectFit::Contain),
+                ),
+        )
+        .child(div().h(px(32.0)));
+
+    let mut split_body = div()
+        .w_full()
+        .h(px(stage_h))
+        .max_w(px(1160.0))
+        .min_w_0()
+        .min_h_0()
+        .flex()
+        .items_stretch()
+        .gap(if has_drawer { px(16.0) } else { px(0.0) })
+        .child(left_card);
+
+    if let Some(ref env_ctx) = target.env_context {
+        split_body = split_body.child(render_lightbox_inert_env_card(Some(env_ctx), palette));
+    }
 
     render_frosted_scrim(
         "image-lightbox-scrim-exit",
@@ -232,14 +1881,14 @@ pub fn render_image_lightbox_modal_inert(
             .size_full()
             .p(space::GROUP)
             .flex()
+            .flex_col()
             .items_center()
             .justify_center()
             .child(motion::apply_modal_motion(
-                image_frame,
+                split_body,
                 scrim_progress,
                 scale_factor,
                 Vec::new(),
-            ))
-            .child(close_circle_btn.opacity(0.01 + 0.99 * scrim_progress.clamp(0.0, 1.0))),
+            )),
     )
 }

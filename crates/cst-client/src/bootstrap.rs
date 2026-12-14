@@ -26,6 +26,7 @@ pub type CurrentTokenFn = Arc<dyn Fn() -> Result<ProcessTokenInfo, String> + Sen
 pub struct BootstrapOptions {
     pub require_elevation: bool,
     pub allow_uac_server_spawn: bool,
+    pub fallback_unelevated_on_uac_cancel: bool,
     pub expected_desktop_exe: Option<PathBuf>,
     pub expected_server_exe: Option<PathBuf>,
     pub expected_updater_exe: Option<PathBuf>,
@@ -43,6 +44,7 @@ impl Default for BootstrapOptions {
         Self {
             require_elevation: true,
             allow_uac_server_spawn: false,
+            fallback_unelevated_on_uac_cancel: false,
             expected_desktop_exe: None,
             expected_server_exe: None,
             expected_updater_exe: None,
@@ -303,15 +305,115 @@ pub enum ServerLaunchOutcome {
     Spawned(PendingServerLaunch),
 }
 
+#[cfg(test)]
+type TestUnelevatedSpawner =
+    Arc<dyn Fn(&Path, &BootstrapOptions) -> Result<SpawnedServerHandle, ClientError> + Send + Sync>;
+
 pub struct PendingServerLaunch {
     canonical_root: PathBuf,
     self_token: ProcessTokenInfo,
     options: BootstrapOptions,
     spawned: SpawnedServerHandle,
+    spawned_via_uac: bool,
     deadline: Instant,
+    #[cfg(test)]
+    test_unelevated_spawner: Option<TestUnelevatedSpawner>,
 }
 
 impl PendingServerLaunch {
+    async fn try_degrade_mismatched_uac_child(&mut self) -> Result<bool, ClientError> {
+        if !self.spawned_via_uac || !self.options.fallback_unelevated_on_uac_cancel {
+            return Ok(false);
+        }
+        let Some(spawned_pid) = self.spawned.pid() else {
+            return Ok(false);
+        };
+        let Some(record) = read_discovery_file(&self.canonical_root) else {
+            return Ok(false);
+        };
+        // Only touch the exact child process spawned by this UAC launch; never terminate an
+        // unrelated pre-existing cross-session server (P1-10).
+        if record.pid != spawned_pid {
+            return Ok(false);
+        }
+
+        if let Some(hub) = &self.options.collection_hub {
+            cst_collect::emit_collected!(
+                hub,
+                cst_collect::EventDomain::Client,
+                cst_collect::SeverityLevel::Warn,
+                "client.uac_elevation",
+                format!(
+                    "UAC 授权拉起的后台服务（PID {spawned_pid}）属于其他登录账号，正在安全停止并降级为当前用户普通权限运行"
+                ) => |d| d.with_attributes(cst_collect::CollectedPayload::client(
+                    cst_collect::ClientAttributes {
+                        elevation_result: Some("other_account_degraded".to_owned()),
+                        server_pid: Some(spawned_pid),
+                        ..Default::default()
+                    },
+                ))
+            );
+        }
+
+        // 1. Prefer cooperative HTTP shutdown via the discovery record token after verifying
+        // `/api/health` belongs to this exact PID and kit root (Medium IL cannot TerminateProcess
+        // a different-account High IL child).
+        if let Ok(http) = AppHttpClient::new(record.port, record.token.clone())
+            && let Ok(health) = http.health(Duration::from_millis(800)).await
+        {
+            let root_matches = health.kit_root.as_deref().is_none_or(|reported| {
+                let expected = normalize_canonical_path_for_hash(&self.canonical_root).ok();
+                let actual = Path::new(reported)
+                    .canonicalize()
+                    .ok()
+                    .and_then(|p| normalize_canonical_path_for_hash(&p).ok())
+                    .or_else(|| normalize_canonical_path_for_hash(Path::new(reported)).ok());
+                expected.is_some() && expected == actual
+            });
+            if health.pid == Some(spawned_pid) && root_matches {
+                let _ = http.lifecycle_exit(Duration::from_secs(2)).await;
+            }
+        }
+
+        let stop_deadline = Instant::now() + Duration::from_secs(2);
+        let mut exited = self.spawned.try_exited().is_some();
+        while !exited && Instant::now() < stop_deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            exited = self.spawned.try_exited().is_some();
+        }
+        if !exited {
+            self.spawned.terminate_best_effort();
+            let kill_deadline = Instant::now() + Duration::from_millis(500);
+            while !exited && Instant::now() < kill_deadline {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                exited = self.spawned.try_exited().is_some();
+            }
+        }
+        if !exited {
+            return Ok(false);
+        }
+
+        if let Ok(_lock) = cst_os::ServerInstanceLock::acquire(&self.canonical_root) {
+            cst_os::cleanup_discovery_file(&self.canonical_root, spawned_pid, record.port);
+        }
+
+        self.options.require_elevation = false;
+        self.spawned_via_uac = false;
+        let server_exe = self.options.server_exe_for(&self.canonical_root);
+        #[cfg(test)]
+        let next_handle = if let Some(spawner) = &self.test_unelevated_spawner {
+            spawner(&self.canonical_root, &self.options)?
+        } else {
+            spawn_direct_server_process(&server_exe, &self.canonical_root, &self.options, true)?
+        };
+        #[cfg(not(test))]
+        let next_handle =
+            spawn_direct_server_process(&server_exe, &self.canonical_root, &self.options, true)?;
+        self.spawned = next_handle;
+        self.deadline = Instant::now() + self.options.startup_timeout;
+        Ok(true)
+    }
+
     pub async fn wait_until_ready(mut self) -> Result<VerifiedServerEndpoint, ClientError> {
         const POLL_BACKOFF_MS: &[u64] = &[5, 8, 12, 20, 35, 50];
         let mut poll_step = 0usize;
@@ -339,6 +441,13 @@ impl PendingServerLaunch {
                         );
                     }
                     return Ok(endpoint);
+                }
+                ProbeOutcome::Fatal(err @ ClientError::CrossSessionInstance(_)) => {
+                    if self.try_degrade_mismatched_uac_child().await? {
+                        poll_step = 0;
+                        continue;
+                    }
+                    return Err(err);
                 }
                 ProbeOutcome::Fatal(err) => return Err(err),
                 ProbeOutcome::Stopping(_) | ProbeOutcome::AbsentOrStale => {}
@@ -467,14 +576,16 @@ pub async fn probe_or_spawn_server(
         )));
     }
 
-    let spawned = if options.require_elevation && !self_token.elevated {
+    let mut effective_options = options.clone();
+    let (spawned, spawned_via_uac) = if effective_options.require_elevation && !self_token.elevated
+    {
         match spawn_elevated_server_via_uac(
             &server_exe,
             &canonical_root,
-            &options.server_extra_args,
+            &effective_options.server_extra_args,
         ) {
             Ok(h) => {
-                if let Some(hub) = &options.collection_hub {
+                if let Some(hub) = &effective_options.collection_hub {
                     cst_collect::emit_collected!(
                         hub,
                         cst_collect::EventDomain::Client,
@@ -488,10 +599,10 @@ pub async fn probe_or_spawn_server(
                         )
                     );
                 }
-                h
+                (h, true)
             }
             Err(err) => {
-                if let Some(hub) = &options.collection_hub {
+                if let Some(hub) = &effective_options.collection_hub {
                     cst_collect::emit_collected!(
                         hub,
                         cst_collect::EventDomain::Client,
@@ -507,37 +618,70 @@ pub async fn probe_or_spawn_server(
                             .with_error(cst_collect::ErrorDetail::new("uac_failed", err.to_string()))
                     );
                 }
-                return Err(err);
+                if !effective_options.fallback_unelevated_on_uac_cancel {
+                    return Err(err);
+                }
+                effective_options.require_elevation = false;
+                let handle = spawn_direct_server_process(
+                    &server_exe,
+                    &canonical_root,
+                    &effective_options,
+                    true,
+                )?;
+                (handle, false)
             }
         }
     } else {
-        let mut cmd = Command::new(&server_exe);
-        apply_portable_sanitized_env(&mut cmd, &canonical_root)?;
-        cmd.args(&options.server_extra_args)
-            .current_dir(&canonical_root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            // CREATE_NO_WINDOW (0x0800_0000) | CREATE_NEW_PROCESS_GROUP (0x0000_0200)
-            cmd.creation_flags(0x0800_0200);
-        }
-
-        let child = cmd.spawn().map_err(|e| {
-            ClientError::BootstrapFailed(format!("无法启动本机后台服务 cst-server.exe：{e}"))
-        })?;
-        SpawnedServerHandle::Direct(child)
+        let handle =
+            spawn_direct_server_process(&server_exe, &canonical_root, &effective_options, false)?;
+        (handle, false)
     };
 
     Ok(ServerLaunchOutcome::Spawned(PendingServerLaunch {
         canonical_root,
         self_token,
-        options: options.clone(),
+        options: effective_options,
         spawned,
+        spawned_via_uac,
         deadline: Instant::now() + options.startup_timeout,
+        #[cfg(test)]
+        test_unelevated_spawner: None,
     }))
+}
+
+fn spawn_direct_server_process(
+    server_exe: &Path,
+    canonical_root: &Path,
+    options: &BootstrapOptions,
+    allow_unelevated: bool,
+) -> Result<SpawnedServerHandle, ClientError> {
+    let mut cmd = Command::new(server_exe);
+    apply_portable_sanitized_env(&mut cmd, canonical_root)?;
+    if allow_unelevated {
+        cmd.env("CST_ALLOW_UNELEVATED", "1");
+    }
+    if cfg!(test) || cst_os::global_hotkey_opt_out() {
+        cmd.env("CST_DISABLE_GLOBAL_HOTKEYS", "1");
+    }
+    cmd.args(&options.server_extra_args)
+        .current_dir(canonical_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW (0x0800_0000) | CREATE_NEW_PROCESS_GROUP (0x0000_0200)
+        cmd.creation_flags(0x0800_0200);
+    }
+    let child = cmd.spawn().map_err(|e| {
+        ClientError::BootstrapFailed(if allow_unelevated {
+            format!("无法以降级普通权限启动本机后台服务 cst-server.exe：{e}")
+        } else {
+            format!("无法启动本机后台服务 cst-server.exe：{e}")
+        })
+    })?;
+    Ok(SpawnedServerHandle::Direct(child))
 }
 
 /// Discovers and bidirectionally verifies `.state/server.json` + Win32 process/token + `GET /api/health`,
@@ -556,9 +700,31 @@ enum SpawnedServerHandle {
     Direct(std::process::Child),
     #[cfg(windows)]
     Elevated(std::os::windows::io::OwnedHandle),
+    #[cfg(test)]
+    Mock {
+        pid: u32,
+        exited: Arc<AtomicBool>,
+        terminated: Arc<AtomicBool>,
+    },
 }
 
 impl SpawnedServerHandle {
+    fn pid(&self) -> Option<u32> {
+        match self {
+            Self::Direct(child) => Some(child.id()),
+            #[cfg(windows)]
+            Self::Elevated(handle) => {
+                use std::os::windows::io::AsRawHandle;
+                use windows::Win32::{Foundation::HANDLE, System::Threading::GetProcessId};
+                // SAFETY: `handle` owns a live process handle returned by `ShellExecuteExW`.
+                let pid = unsafe { GetProcessId(HANDLE(handle.as_raw_handle())) };
+                (pid != 0).then_some(pid)
+            }
+            #[cfg(test)]
+            Self::Mock { pid, .. } => Some(*pid),
+        }
+    }
+
     fn try_exited(&mut self) -> Option<String> {
         match self {
             Self::Direct(child) => child
@@ -584,6 +750,10 @@ impl SpawnedServerHandle {
                     None
                 }
             }
+            #[cfg(test)]
+            Self::Mock { exited, .. } => exited
+                .load(Ordering::SeqCst)
+                .then(|| "模拟退出码：0".to_owned()),
         }
     }
 
@@ -599,6 +769,13 @@ impl SpawnedServerHandle {
                 use windows::Win32::{Foundation::HANDLE, System::Threading::TerminateProcess};
                 // SAFETY: `handle` owns the elevated child process handle returned by ShellExecuteExW.
                 let _ = unsafe { TerminateProcess(HANDLE(handle.as_raw_handle()), 1) };
+            }
+            #[cfg(test)]
+            Self::Mock {
+                exited, terminated, ..
+            } => {
+                terminated.store(true, Ordering::SeqCst);
+                exited.store(true, Ordering::SeqCst);
             }
         }
     }
@@ -647,6 +824,11 @@ fn spawn_elevated_server_via_uac(
 
         let mut params = OsString::new();
         params.push(quote_win32_arg(OsStr::new("--sanitize-env")));
+        if (cfg!(test) || cst_os::global_hotkey_opt_out())
+            && !extra_args.iter().any(|a| a == "--disable-global-hotkeys")
+        {
+            params.push(" --disable-global-hotkeys");
+        }
         params.push(" ");
         if cst_os::is_offline_env_enabled() {
             params.push(quote_win32_arg(OsStr::new("--offline")));
@@ -788,7 +970,10 @@ async fn probe_existing_server(
         ));
     }
 
-    if options.require_elevation && !server_token_info.elevated {
+    if options.require_elevation
+        && !options.fallback_unelevated_on_uac_cancel
+        && !server_token_info.elevated
+    {
         return ProbeOutcome::Fatal(ClientError::PrivilegeMismatch(
             "检测到未提权的残留后台服务进程正在运行，请先安全关闭旧后台服务后再重新打开。".into(),
         ));
@@ -965,6 +1150,11 @@ pub fn apply_portable_sanitized_env(
         "PROCESSOR_ARCHITECTURE",
         "CST_PILOT_DATA_DIR",
         "CST_LOG",
+        "CST_ALLOW_UNELEVATED",
+        "CST_DISABLE_GLOBAL_HOTKEY",
+        "CST_DISABLE_GLOBAL_HOTKEYS",
+        "CST_DESKTOP_UX_PROBE",
+        "CST_E2E_ISOLATED",
     ] {
         if let Some(val) = std::env::var_os(passthrough)
             && !val.is_empty()
@@ -1260,4 +1450,338 @@ fn activate_existing_windows_desktop_instance(
     Err(ClientError::BootstrapFailed(
         "已有桌面实例未确认唤醒请求。".into(),
     ))
+}
+
+#[cfg(all(test, windows))]
+mod uac_fallback_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn mock_token(sid: &[u8], session_id: u32, logon_id: u64, elevated: bool) -> ProcessTokenInfo {
+        ProcessTokenInfo {
+            session_id,
+            logon_id,
+            user_sid: sid.to_vec(),
+            elevated,
+        }
+    }
+
+    async fn spawn_mock_server(
+        kit_root: PathBuf,
+        pid: u32,
+        process_created: u64,
+        token: String,
+        elevated: bool,
+        exited: Arc<AtomicBool>,
+    ) -> u16 {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let auth_ok = req.contains(&format!("Authorization: Bearer {token}"))
+                    || req.contains(&format!("authorization: Bearer {token}"));
+                let (status, body) = if !auth_ok {
+                    (
+                        "401 Unauthorized",
+                        r#"{"error":{"code":"unauthorized"}}"#.to_owned(),
+                    )
+                } else if req.starts_with("GET /api/health") {
+                    (
+                        "200 OK",
+                        serde_json::json!({
+                            "connected": true,
+                            "stopping": false,
+                            "pid": pid,
+                            "processCreated": process_created,
+                            "kitRoot": kit_root.to_string_lossy(),
+                            "version": "test",
+                            "elevated": elevated,
+                        })
+                        .to_string(),
+                    )
+                } else if req.starts_with("POST /api/lifecycle/exit") {
+                    exited.store(true, Ordering::SeqCst);
+                    ("200 OK", r#"{"exited":true}"#.to_owned())
+                } else {
+                    (
+                        "404 Not Found",
+                        r#"{"error":{"code":"not_found"}}"#.to_owned(),
+                    )
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                if exited.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
+        });
+        port
+    }
+
+    #[tokio::test]
+    async fn other_admin_uac_child_is_stopped_and_degraded_to_same_user_unelevated() {
+        let root = std::env::temp_dir().join(format!("cst-p1-10-other-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join(".state")).unwrap();
+        let canonical = canonicalize_kit_root(&root).unwrap();
+        let current_exe = std::env::current_exe().unwrap();
+        let my_pid = std::process::id();
+        let my_created = ProcessIdentity::capture(my_pid).unwrap().unwrap().created;
+
+        let uac_exited = Arc::new(AtomicBool::new(false));
+        let uac_terminated = Arc::new(AtomicBool::new(false));
+        let uac_port = spawn_mock_server(
+            canonical.clone(),
+            my_pid,
+            my_created,
+            "tok-other-admin".into(),
+            true,
+            uac_exited.clone(),
+        )
+        .await;
+        cst_os::write_discovery_file_with_timestamp(
+            &canonical,
+            uac_port,
+            "tok-other-admin",
+            "2026-01-01T00:00:00Z".into(),
+        )
+        .unwrap();
+
+        let fallback_spawned = Arc::new(AtomicBool::new(false));
+        let fallback_exited = Arc::new(AtomicBool::new(false));
+        let fallback_port = spawn_mock_server(
+            canonical.clone(),
+            my_pid,
+            my_created,
+            "tok-same-user".into(),
+            false,
+            fallback_exited.clone(),
+        )
+        .await;
+
+        let phase_fallback = fallback_spawned.clone();
+        let self_token = mock_token(b"S-1-5-21-user-a", 1, 100, false);
+        let options = BootstrapOptions {
+            require_elevation: true,
+            allow_uac_server_spawn: true,
+            fallback_unelevated_on_uac_cancel: true,
+            expected_server_exe: Some(current_exe),
+            startup_timeout: Duration::from_secs(5),
+            query_token_fn: Arc::new(move |_| {
+                if phase_fallback.load(Ordering::SeqCst) {
+                    Ok(Some(mock_token(b"S-1-5-21-user-a", 1, 100, false)))
+                } else {
+                    Ok(Some(mock_token(b"S-1-5-21-admin-b", 1, 200, true)))
+                }
+            }),
+            current_token_fn: Arc::new({
+                let t = self_token.clone();
+                move || Ok(t.clone())
+            }),
+            ..BootstrapOptions::default()
+        };
+
+        let fallback_spawned_cb = fallback_spawned.clone();
+        let fallback_exited_cb = fallback_exited.clone();
+        let pending = PendingServerLaunch {
+            canonical_root: canonical.clone(),
+            self_token,
+            options,
+            spawned: SpawnedServerHandle::Mock {
+                pid: my_pid,
+                exited: uac_exited.clone(),
+                terminated: uac_terminated.clone(),
+            },
+            spawned_via_uac: true,
+            deadline: Instant::now() + Duration::from_secs(5),
+            test_unelevated_spawner: Some(Arc::new(move |kit, opts| {
+                assert!(!opts.require_elevation);
+                fallback_spawned_cb.store(true, Ordering::SeqCst);
+                cst_os::write_discovery_file_with_timestamp(
+                    kit,
+                    fallback_port,
+                    "tok-same-user",
+                    "2026-01-01T00:00:01Z".into(),
+                )
+                .unwrap();
+                Ok(SpawnedServerHandle::Mock {
+                    pid: my_pid,
+                    exited: fallback_exited_cb.clone(),
+                    terminated: Arc::new(AtomicBool::new(false)),
+                })
+            })),
+        };
+
+        let endpoint = pending
+            .wait_until_ready()
+            .await
+            .expect("should degrade cleanly");
+        assert!(
+            uac_exited.load(Ordering::SeqCst),
+            "other-account UAC child must be stopped"
+        );
+        assert!(
+            !uac_terminated.load(Ordering::SeqCst),
+            "cooperative /api/lifecycle/exit should stop child without force-kill"
+        );
+        assert!(
+            fallback_spawned.load(Ordering::SeqCst),
+            "unelevated same-user server must be spawned"
+        );
+        assert_eq!(endpoint.port, fallback_port);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn unrelated_cross_session_server_is_not_terminated_on_uac_wait() {
+        let root = std::env::temp_dir().join(format!("cst-p1-10-unrel-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join(".state")).unwrap();
+        let canonical = canonicalize_kit_root(&root).unwrap();
+        let current_exe = std::env::current_exe().unwrap();
+        let my_pid = std::process::id();
+
+        cst_os::write_discovery_file_with_timestamp(
+            &canonical,
+            45123,
+            "tok-unrelated",
+            "2026-01-01T00:00:00Z".into(),
+        )
+        .unwrap();
+
+        let uac_exited = Arc::new(AtomicBool::new(false));
+        let uac_terminated = Arc::new(AtomicBool::new(false));
+        let self_token = mock_token(b"S-1-5-21-user-a", 1, 100, false);
+        let options = BootstrapOptions {
+            require_elevation: true,
+            allow_uac_server_spawn: true,
+            fallback_unelevated_on_uac_cancel: true,
+            expected_server_exe: Some(current_exe),
+            startup_timeout: Duration::from_secs(2),
+            query_token_fn: Arc::new(|_| Ok(Some(mock_token(b"S-1-5-21-other", 2, 300, true)))),
+            current_token_fn: Arc::new({
+                let t = self_token.clone();
+                move || Ok(t.clone())
+            }),
+            ..BootstrapOptions::default()
+        };
+
+        let pending = PendingServerLaunch {
+            canonical_root: canonical.clone(),
+            self_token,
+            options,
+            spawned: SpawnedServerHandle::Mock {
+                pid: my_pid.wrapping_add(9999),
+                exited: uac_exited.clone(),
+                terminated: uac_terminated.clone(),
+            },
+            spawned_via_uac: true,
+            deadline: Instant::now() + Duration::from_secs(2),
+            test_unelevated_spawner: Some(Arc::new(|_, _| {
+                panic!("must not spawn fallback for unrelated cross-session server")
+            })),
+        };
+
+        let err = pending
+            .wait_until_ready()
+            .await
+            .expect_err("unrelated cross-session server must fail cleanly");
+        assert!(matches!(err, ClientError::CrossSessionInstance(_)));
+        assert!(!uac_terminated.load(Ordering::SeqCst));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn same_user_elevated_uac_child_verifies_without_degradation() {
+        let root = std::env::temp_dir().join(format!("cst-p1-10-same-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join(".state")).unwrap();
+        let canonical = canonicalize_kit_root(&root).unwrap();
+        let current_exe = std::env::current_exe().unwrap();
+        let my_pid = std::process::id();
+        let my_created = ProcessIdentity::capture(my_pid).unwrap().unwrap().created;
+
+        let exited = Arc::new(AtomicBool::new(false));
+        let port = spawn_mock_server(
+            canonical.clone(),
+            my_pid,
+            my_created,
+            "tok-same-elevated".into(),
+            true,
+            exited.clone(),
+        )
+        .await;
+        cst_os::write_discovery_file_with_timestamp(
+            &canonical,
+            port,
+            "tok-same-elevated",
+            "2026-01-01T00:00:00Z".into(),
+        )
+        .unwrap();
+
+        let self_token = mock_token(b"S-1-5-21-user-a", 1, 100, false);
+        let options = BootstrapOptions {
+            require_elevation: true,
+            allow_uac_server_spawn: true,
+            fallback_unelevated_on_uac_cancel: true,
+            expected_server_exe: Some(current_exe),
+            startup_timeout: Duration::from_secs(3),
+            query_token_fn: Arc::new(|_| Ok(Some(mock_token(b"S-1-5-21-user-a", 1, 101, true)))),
+            current_token_fn: Arc::new({
+                let t = self_token.clone();
+                move || Ok(t.clone())
+            }),
+            ..BootstrapOptions::default()
+        };
+
+        let pending = PendingServerLaunch {
+            canonical_root: canonical.clone(),
+            self_token,
+            options,
+            spawned: SpawnedServerHandle::Mock {
+                pid: my_pid,
+                exited: exited.clone(),
+                terminated: Arc::new(AtomicBool::new(false)),
+            },
+            spawned_via_uac: true,
+            deadline: Instant::now() + Duration::from_secs(3),
+            test_unelevated_spawner: Some(Arc::new(|_, _| {
+                panic!("same-user elevated UAC child must not degrade")
+            })),
+        };
+
+        let endpoint = pending.wait_until_ready().await.unwrap();
+        assert_eq!(endpoint.port, port);
+        assert!(!exited.load(Ordering::SeqCst));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn unelevated_without_uac_spawn_returns_not_elevated() {
+        let root = std::env::temp_dir().join(format!("cst-p1-10-deny-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let options = BootstrapOptions {
+            require_elevation: true,
+            allow_uac_server_spawn: false,
+            fallback_unelevated_on_uac_cancel: false,
+            current_token_fn: Arc::new(|| Ok(mock_token(b"S-1-5-21-user-a", 1, 100, false))),
+            ..BootstrapOptions::default()
+        };
+        let err = probe_or_spawn_server(&root, &options)
+            .await
+            .err()
+            .expect("must reject unelevated without UAC");
+        assert!(matches!(err, ClientError::NotElevated(_)));
+        let _ = fs::remove_dir_all(&root);
+    }
 }

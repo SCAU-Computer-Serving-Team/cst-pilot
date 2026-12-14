@@ -22,7 +22,7 @@ import {
 import { StreamHealth } from "./stream-health";
 import { StreamPacer } from "./stream-player";
 import { scalarSpansToUtf16 } from "./text-spans";
-import type { Message, RunbookExecution } from "./types";
+import type { CapturedEnvContext, Message, RunbookExecution } from "./types";
 
 export type { AutoRetryState } from "./error-presenter";
 export type { ContentPart, Message, RunbookExecution } from "./types";
@@ -37,7 +37,7 @@ export type QueueItem = {
 	skill?: string;
 	status: "pending" | "delivering" | "delivered" | "failed" | "cancelled";
 	delivery: "direct" | "queue" | "steer";
-	images: { id: string; mimeType: string }[];
+	images: { id: string; mimeType: string; envContext?: CapturedEnvContext }[];
 	sequence: number;
 	uncertain?: boolean;
 	error?: string;

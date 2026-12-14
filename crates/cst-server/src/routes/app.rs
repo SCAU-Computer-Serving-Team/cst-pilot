@@ -149,6 +149,7 @@ pub async fn handle_app_route(
         }
         let port = state.port();
         let (open_res, _ticket) = state.mode.open_web(port).await.map_err(ApiError::from)?;
+        state.capture.channel_changed().await;
         cst_collect::emit_collected!(
             state.host.collection_hub(),
             cst_collect::EventDomain::Server,
@@ -186,6 +187,7 @@ pub async fn handle_app_route(
             .enter()
             .map_err(|msg| ApiError::from(ModeRejection::Updating(msg)))?;
         let _new_epoch = state.mode.close_web().await.map_err(ApiError::from)?;
+        state.capture.channel_changed().await;
         cst_collect::emit_collected!(
             state.host.collection_hub(),
             cst_collect::EventDomain::Server,

@@ -339,6 +339,7 @@ async fn failed_delivery_keeps_input_without_blocking_queue_and_accepted_errors_
         id: "unreadable-image".into(),
         mime_type: "image/png".into(),
         bytes: 64,
+        env_context: None,
     };
     inbox
         .accept(
@@ -560,5 +561,93 @@ async fn image_store_validates_magic_headers_and_stores_by_sha256() {
         store.read("sess-img", &refs[0].id).await,
         Err(AttachmentError::NotFound)
     ));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn cold_start_inbox_recovery_preserves_newly_accepted_image_attachment() {
+    struct ColdRecoveryExec;
+    impl InboxExecutor for ColdRecoveryExec {
+        fn is_busy(&self) -> bool {
+            true
+        }
+        fn prompt(
+            &self,
+            _text: String,
+            _images: Vec<cst_server::session::attachments::ImageRef>,
+            _skill: Option<String>,
+            _message_id: String,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn steer(
+            &self,
+            _text: String,
+            _images: Vec<cst_server::session::attachments::ImageRef>,
+            _skill: Option<String>,
+            _message_id: String,
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'static>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn was_accepted(&self, id: &str) -> bool {
+            id == "old"
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("cst-server-cold-inbox-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let images = ImageStore::new(dir.join("attachments"));
+    let sid = "cold-sess";
+    let inbox = SessionInbox::new(&dir, sid, Arc::new(ColdRecoveryExec), None)
+        .unwrap()
+        .with_image_store(images.clone());
+    // Seed an on-disk inbox containing a stale `delivering` item whose message was already accepted.
+    let old = json!({
+        "id": "old",
+        "sequence": 1,
+        "text": "seen",
+        "delivery": "direct",
+        "acceptedText": "seen",
+        "acceptedDelivery": "queue",
+        "status": "delivering",
+        "images": [],
+        "acceptedAt": 123
+    });
+    fs::write(
+        inbox.file_path(),
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "nextSequence": 2,
+            "items": [old],
+            "paused": true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Immediately accept a brand-new message with an image BEFORE calling `snapshot()`.
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let raw_images = json!([{ "mimeType": "image/png", "data": png_b64 }]);
+    let item = inbox
+        .accept_with_raw_images("new-msg", "new", Delivery::Queue, &raw_images, None)
+        .await
+        .expect("cold-start accept must succeed");
+    assert_eq!(item.images.len(), 1);
+    let bytes = images
+        .read(sid, &item.images[0].id)
+        .await
+        .expect("cold-start recovery pruning must NEVER delete newly accepted attachment");
+    assert!(!bytes.is_empty());
+
+    // Conflicting duplicate ID must fail without leaving orphan files behind.
+    let err = inbox
+        .accept_with_raw_images("old", "different", Delivery::Queue, &raw_images, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        cst_server::session::inbox::InboxError::Conflict(_)
+    ));
+
     let _ = fs::remove_dir_all(&dir);
 }

@@ -25,13 +25,30 @@ use crate::theme::{
 };
 
 const SLOT_FMT_PNG: usize = 0;
-const SLOT_FMT_HTML: usize = 1;
-const SLOT_THEME_LIGHT: usize = 2;
-const SLOT_THEME_DARK: usize = 3;
-const SLOT_CHK_THINK: usize = 4;
-const SLOT_CHK_TOOLS: usize = 5;
-const SLOT_BTN_SAVE: usize = 6;
-const SLOT_BTN_OPEN: usize = 7;
+const SLOT_FMT_WEBP: usize = 1;
+const SLOT_FMT_JPEG: usize = 2;
+const SLOT_FMT_HTML: usize = 3;
+const SLOT_PRESET_LOW: usize = 4;
+const SLOT_PRESET_MEDIUM: usize = 5;
+const SLOT_PRESET_HIGH: usize = 6;
+const SLOT_PRESET_LOSSLESS: usize = 7;
+const SLOT_THEME_LIGHT: usize = 8;
+const SLOT_THEME_DARK: usize = 9;
+const SLOT_CHK_THINK: usize = 10;
+const SLOT_CHK_TOOLS: usize = 11;
+const SLOT_BTN_SAVE: usize = 12;
+const SLOT_BTN_OPEN: usize = 13;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExportFocusRow {
+    Format,
+    Preset,
+    Theme,
+    Thinking,
+    Tools,
+    Save,
+    Open,
+}
 use crate::tools::normal_card::render_normal_tool_card_with_args;
 use crate::tools::{SpecialToolDispatchProps, render_special_tool_component};
 use crate::workbench::turn_segments::{
@@ -73,6 +90,8 @@ impl ExportParsedPreview {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportFormatChoice {
     Png,
+    Webp,
+    Jpeg,
     Html,
 }
 
@@ -80,15 +99,23 @@ impl ExportFormatChoice {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Png => "png",
+            Self::Webp => "webp",
+            Self::Jpeg => "jpeg",
             Self::Html => "html",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Png => "PNG 长图",
-            Self::Html => "HTML 离线文档",
+            Self::Png => "PNG",
+            Self::Webp => "WebP",
+            Self::Jpeg => "JPEG",
+            Self::Html => "HTML",
         }
+    }
+
+    pub fn is_image(self) -> bool {
+        !matches!(self, Self::Html)
     }
 }
 
@@ -128,12 +155,15 @@ pub struct ExportView {
     client: ClientHandle,
     session_id: String,
     format: ExportFormatChoice,
+    global_default_preset: Option<cst_image::CompressionPreset>,
+    user_override_preset: Option<cst_image::CompressionPreset>,
     doc_theme: ExportDocTheme,
     include_thinking: bool,
     include_tools: bool,
     preview_data: Option<Arc<ExportParsedPreview>>,
     preview_failed: bool,
     preview_task: Option<Task<()>>,
+    capture_defaults_task: Option<Task<()>>,
     export_task: Option<Task<()>>,
     open_directory_task: Option<Task<()>>,
     last_completed_export_id: Option<String>,
@@ -145,7 +175,7 @@ pub struct ExportView {
     keyboard_active: bool,
     focus_idx: usize,
     last_pointer_pos: Option<Point<Pixels>>,
-    bounds_tracker: KbdBoundsTracker<8>,
+    bounds_tracker: KbdBoundsTracker<14>,
 }
 
 impl EventEmitter<ExportViewEvent> for ExportView {}
@@ -161,12 +191,15 @@ impl ExportView {
             client,
             session_id,
             format: ExportFormatChoice::Png,
+            global_default_preset: None,
+            user_override_preset: None,
             doc_theme: initial_doc_theme,
             include_thinking: true,
             include_tools: true,
             preview_data: None,
             preview_failed: false,
             preview_task: None,
+            capture_defaults_task: None,
             export_task: None,
             open_directory_task: None,
             last_completed_export_id: None,
@@ -180,6 +213,7 @@ impl ExportView {
             last_pointer_pos: None,
             bounds_tracker: KbdBoundsTracker::new(),
         };
+        this.load_global_capture_defaults(cx);
         this.reload_preview(cx);
         this
     }
@@ -231,29 +265,117 @@ impl ExportView {
         self.open_directory_task.is_some()
     }
 
-    fn max_focus_idx(&self) -> usize {
-        if self.last_completed_export_id.is_some() {
-            5
-        } else {
-            4
+    fn clamp_preset_for_format(
+        format: ExportFormatChoice,
+        preset: Option<cst_image::CompressionPreset>,
+    ) -> Option<cst_image::CompressionPreset> {
+        if !format.is_image() {
+            return None;
         }
+        preset.map(|p| {
+            if format == ExportFormatChoice::Jpeg && p == cst_image::CompressionPreset::Lossless {
+                cst_image::CompressionPreset::High
+            } else {
+                p
+            }
+        })
+    }
+
+    /// 供界面高亮展示的有效质量档（仅临时映射 JPEG 的无损回退，不覆写原始默认或用户选择，P1-12）。
+    fn displayed_preset(&self) -> Option<cst_image::CompressionPreset> {
+        Self::clamp_preset_for_format(
+            self.format,
+            self.user_override_preset.or(self.global_default_preset),
+        )
+    }
+
+    /// 供提交导出请求的显式覆盖参数：未手动修改时返回 `None`，交由服务端按权威配置解析（P1-12）。
+    fn submitted_preset_override(&self) -> Option<String> {
+        Self::clamp_preset_for_format(self.format, self.user_override_preset)
+            .map(|p| p.as_str().to_owned())
+    }
+
+    fn load_global_capture_defaults(&mut self, cx: &mut Context<Self>) {
+        let client = self.client.clone();
+        self.capture_defaults_task = Some(cx.spawn(async move |weak, cx| {
+            let res = client.get_capture_settings().await;
+            let _ = weak.update(cx, |this, cx| {
+                this.capture_defaults_task = None;
+                if let Ok(val) = res
+                    && let Some(settings_val) = val.get("settings")
+                    && let Ok(parsed) =
+                        serde_json::from_value::<cst_capture::CaptureSettings>(settings_val.clone())
+                {
+                    let base = if parsed.export_compress_enabled {
+                        parsed.compression.preset
+                    } else {
+                        cst_image::CompressionPreset::Lossless
+                    };
+                    this.global_default_preset = Some(base);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn visible_focus_rows(&self) -> Vec<ExportFocusRow> {
+        let mut rows = vec![ExportFocusRow::Format];
+        if self.format.is_image() {
+            rows.push(ExportFocusRow::Preset);
+        }
+        rows.push(ExportFocusRow::Theme);
+        rows.push(ExportFocusRow::Thinking);
+        rows.push(ExportFocusRow::Tools);
+        rows.push(ExportFocusRow::Save);
+        if self.last_completed_export_id.is_some() {
+            rows.push(ExportFocusRow::Open);
+        }
+        rows
+    }
+
+    fn focus_idx_of(&self, target: ExportFocusRow) -> usize {
+        self.visible_focus_rows()
+            .iter()
+            .position(|row| *row == target)
+            .unwrap_or(0)
+    }
+
+    fn active_focus_row(&self) -> Option<ExportFocusRow> {
+        let rows = self.visible_focus_rows();
+        rows.get(self.focus_idx.min(rows.len().saturating_sub(1)))
+            .copied()
     }
 
     fn current_kbd_spec(&self) -> Option<KbdControlSpec> {
         if !self.keyboard_active {
             return None;
         }
-        let idx = self.focus_idx.min(self.max_focus_idx());
-        let (slot, tone, rail) = match idx {
-            0 => (
+        let row = self.active_focus_row()?;
+        let (slot, tone, rail) = match row {
+            ExportFocusRow::Format => (
                 match self.format {
                     ExportFormatChoice::Png => SLOT_FMT_PNG,
+                    ExportFormatChoice::Webp => SLOT_FMT_WEBP,
+                    ExportFormatChoice::Jpeg => SLOT_FMT_JPEG,
                     ExportFormatChoice::Html => SLOT_FMT_HTML,
                 },
                 KbdTone::Neutral,
                 KbdRailPlacement::BottomCenter,
             ),
-            1 => (
+            ExportFocusRow::Preset => (
+                match self
+                    .displayed_preset()
+                    .unwrap_or(cst_image::CompressionPreset::Medium)
+                {
+                    cst_image::CompressionPreset::Low => SLOT_PRESET_LOW,
+                    cst_image::CompressionPreset::Medium => SLOT_PRESET_MEDIUM,
+                    cst_image::CompressionPreset::High => SLOT_PRESET_HIGH,
+                    cst_image::CompressionPreset::Lossless => SLOT_PRESET_LOSSLESS,
+                },
+                KbdTone::Neutral,
+                KbdRailPlacement::BottomCenter,
+            ),
+            ExportFocusRow::Theme => (
                 match self.doc_theme {
                     ExportDocTheme::Light => SLOT_THEME_LIGHT,
                     ExportDocTheme::Dark => SLOT_THEME_DARK,
@@ -261,27 +383,26 @@ impl ExportView {
                 KbdTone::Neutral,
                 KbdRailPlacement::BottomCenter,
             ),
-            2 => (
+            ExportFocusRow::Thinking => (
                 SLOT_CHK_THINK,
                 KbdTone::Neutral,
                 KbdRailPlacement::LeftInside,
             ),
-            3 => (
+            ExportFocusRow::Tools => (
                 SLOT_CHK_TOOLS,
                 KbdTone::Neutral,
                 KbdRailPlacement::LeftInside,
             ),
-            4 => (
+            ExportFocusRow::Save => (
                 SLOT_BTN_SAVE,
                 KbdTone::Accent,
                 KbdRailPlacement::LeftOutside,
             ),
-            5 if self.last_completed_export_id.is_some() => (
+            ExportFocusRow::Open => (
                 SLOT_BTN_OPEN,
                 KbdTone::Neutral,
                 KbdRailPlacement::LeftOutside,
             ),
-            _ => return None,
         };
         Some(KbdControlSpec {
             slot,
@@ -306,14 +427,19 @@ impl ExportView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers != gpui::Modifiers::default()
-            || !self.focus_handle.is_focused(window)
-        {
+        let mods = event.keystroke.modifiers;
+        let plain_or_shift = !mods.control && !mods.alt && !mods.platform && !mods.function;
+        if !plain_or_shift || !self.focus_handle.is_focused(window) {
             return;
         }
         let key = event.keystroke.key.as_str();
-        let max_idx = self.max_focus_idx();
+        let rows = self.visible_focus_rows();
+        let max_idx = rows.len().saturating_sub(1);
         let cur = self.focus_idx.min(max_idx);
+        let cur_row = rows.get(cur).copied();
+        if mods.shift {
+            return;
+        }
         let handled = match key {
             "up" => {
                 self.focus_idx = if self.keyboard_active {
@@ -352,26 +478,64 @@ impl ExportView {
                 self.keyboard_active = true;
                 self.last_pointer_pos = Some(window.mouse_position());
                 let is_left = key == "left";
-                if cur == 0 {
-                    let next = if is_left {
-                        ExportFormatChoice::Png
-                    } else {
-                        ExportFormatChoice::Html
-                    };
-                    if self.format != next {
-                        self.format = next;
-                        self.reload_preview(cx);
+                match cur_row {
+                    Some(ExportFocusRow::Format) => {
+                        let order: &[ExportFormatChoice] = &[
+                            ExportFormatChoice::Png,
+                            ExportFormatChoice::Webp,
+                            ExportFormatChoice::Jpeg,
+                            ExportFormatChoice::Html,
+                        ];
+                        let idx = order.iter().position(|f| *f == self.format).unwrap_or(0);
+                        let next = if is_left {
+                            order[idx.saturating_sub(1)]
+                        } else {
+                            order[(idx + 1).min(order.len() - 1)]
+                        };
+                        if self.format != next {
+                            self.format = next;
+                            self.reload_preview(cx);
+                        }
                     }
-                } else if cur == 1 {
-                    let next = if is_left {
-                        ExportDocTheme::Light
-                    } else {
-                        ExportDocTheme::Dark
-                    };
-                    if self.doc_theme != next {
-                        self.doc_theme = next;
-                        self.reload_preview(cx);
+                    Some(ExportFocusRow::Preset) => {
+                        let order: &[cst_image::CompressionPreset] =
+                            if self.format == ExportFormatChoice::Jpeg {
+                                &[
+                                    cst_image::CompressionPreset::Low,
+                                    cst_image::CompressionPreset::Medium,
+                                    cst_image::CompressionPreset::High,
+                                ]
+                            } else {
+                                &[
+                                    cst_image::CompressionPreset::Low,
+                                    cst_image::CompressionPreset::Medium,
+                                    cst_image::CompressionPreset::High,
+                                    cst_image::CompressionPreset::Lossless,
+                                ]
+                            };
+                        let current = self
+                            .displayed_preset()
+                            .unwrap_or(cst_image::CompressionPreset::Medium);
+                        let idx = order.iter().position(|p| *p == current).unwrap_or(0);
+                        let next = if is_left {
+                            order[idx.saturating_sub(1)]
+                        } else {
+                            order[(idx + 1).min(order.len() - 1)]
+                        };
+                        self.user_override_preset = Some(next);
                     }
+                    Some(ExportFocusRow::Theme) => {
+                        let next = if is_left {
+                            ExportDocTheme::Light
+                        } else {
+                            ExportDocTheme::Dark
+                        };
+                        if self.doc_theme != next {
+                            self.doc_theme = next;
+                            self.reload_preview(cx);
+                        }
+                    }
+                    _ => {}
                 }
                 true
             }
@@ -379,17 +543,17 @@ impl ExportView {
                 self.focus_idx = cur;
                 self.keyboard_active = true;
                 self.last_pointer_pos = Some(window.mouse_position());
-                match cur {
-                    2 => {
+                match cur_row {
+                    Some(ExportFocusRow::Thinking) => {
                         self.include_thinking = !self.include_thinking;
                         self.reload_preview(cx);
                     }
-                    3 => {
+                    Some(ExportFocusRow::Tools) => {
                         self.include_tools = !self.include_tools;
                         self.reload_preview(cx);
                     }
-                    4 => self.start_generate_and_save(cx),
-                    5 if self.last_completed_export_id.is_some() => {
+                    Some(ExportFocusRow::Save) => self.start_generate_and_save(cx),
+                    Some(ExportFocusRow::Open) => {
                         self.open_export_directory(false, cx);
                     }
                     _ => {}
@@ -411,6 +575,9 @@ impl ExportView {
     pub fn set_session_id(&mut self, session_id: String, cx: &mut Context<Self>) {
         self.stop();
         self.session_id = session_id;
+        self.global_default_preset = None;
+        self.user_override_preset = None;
+        self.load_global_capture_defaults(cx);
         self.reload_preview(cx);
     }
 
@@ -418,6 +585,7 @@ impl ExportView {
         // Dropping the tasks cancels UI polling and prevents obsolete jobs from opening Explorer.
         // An export already accepted by the service may still finish writing its files.
         self.preview_task = None;
+        self.capture_defaults_task = None;
         self.export_task = None;
         self.open_directory_task = None;
         self.preview_data = None;
@@ -501,11 +669,19 @@ impl ExportView {
         let thm = self.doc_theme.as_str().to_owned();
         let inc_think = self.include_thinking;
         let inc_tools = self.include_tools;
+        let compression_preset = self.submitted_preset_override();
 
         self.export_task = Some(cx.spawn(async move |weak, cx| {
             let result = async {
                 let created = client
-                    .create_session_export(sid, fmt, thm, inc_think, inc_tools)
+                    .create_session_export_with_compression(
+                        sid,
+                        fmt,
+                        thm,
+                        inc_think,
+                        inc_tools,
+                        compression_preset,
+                    )
                     .await
                     .map_err(|err| err.to_string())?;
                 let job_id = created
@@ -1071,7 +1247,13 @@ impl Render for ExportView {
         tracker.clear();
         let t_open = tracker.clone();
         let t_png = tracker.clone();
+        let t_webp = tracker.clone();
+        let t_jpeg = tracker.clone();
         let t_html = tracker.clone();
+        let t_preset_low = tracker.clone();
+        let t_preset_mid = tracker.clone();
+        let t_preset_high = tracker.clone();
+        let t_preset_lossless = tracker.clone();
         let t_light = tracker.clone();
         let t_dark = tracker.clone();
         let t_think = tracker.clone();
@@ -1115,7 +1297,7 @@ impl Render for ExportView {
                         .justify_center()
                         .hover(|s| s.bg(palette.bg_item_hover))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.focus_idx = 5;
+                            this.focus_idx = this.focus_idx_of(ExportFocusRow::Open);
                             this.keyboard_active = false;
                             this.focus_handle.focus(window, cx);
                             this.open_export_directory(false, cx);
@@ -1125,8 +1307,13 @@ impl Render for ExportView {
                 )
         });
 
-        let fmt_kbd_hint = self.keyboard_active && self.focus_idx == 0;
-        let theme_kbd_hint = self.keyboard_active && self.focus_idx == 1;
+        let active_row = self.active_focus_row();
+        let fmt_kbd_hint = self.keyboard_active && active_row == Some(ExportFocusRow::Format);
+        let preset_kbd_hint = self.keyboard_active && active_row == Some(ExportFocusRow::Preset);
+        let theme_kbd_hint = self.keyboard_active && active_row == Some(ExportFocusRow::Theme);
+        let current_preset = self.displayed_preset();
+        let is_jpeg = self.format == ExportFormatChoice::Jpeg;
+        let entity_for_preset = cx.entity().clone();
         let kbd_overlay = render_gliding_control_indicator(
             "export-options",
             kbd_style,
@@ -1135,6 +1322,160 @@ impl Render for ExportView {
             &palette,
             window,
             cx,
+        );
+
+        let quality_section_opt = motion::animated_collapse_with_exit(
+            "export-image-quality-collapse",
+            self.format.is_image(),
+            window,
+            cx,
+            move |interactive, _window, _cx| {
+                let make_tier = |id: &'static str,
+                                 label: &'static str,
+                                 tier: cst_image::CompressionPreset,
+                                 slot: usize,
+                                 tr: KbdBoundsTracker<14>,
+                                 disabled: bool| {
+                    let selected = current_preset == Some(tier);
+                    let ent = entity_for_preset.clone();
+                    let mut btn = apply_scale(
+                        div(),
+                        if selected {
+                            scale::CAPTION_MEDIUM
+                        } else {
+                            scale::CAPTION
+                        },
+                    )
+                    .id(id)
+                    .test_support()
+                    .a11y_tab(
+                        id,
+                        if disabled {
+                            "无损（JPEG 不支持）"
+                        } else {
+                            label
+                        },
+                        selected,
+                    )
+                    .flex_1()
+                    .h(px(26.0))
+                    .px(px(6.0))
+                    .rounded(radius::CONTROL)
+                    .bg(if selected {
+                        palette.bg_elevated
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .text_color(if disabled {
+                        palette.text_muted
+                    } else if selected {
+                        palette.text_primary
+                    } else {
+                        palette.text_secondary
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(cjk_inline_label(label))
+                    .on_prepaint(move |bounds, _, _| {
+                        if interactive {
+                            tr.set(slot, bounds);
+                        }
+                    });
+                    if selected {
+                        btn = btn.shadow(palette.craft_lift_shadows());
+                    }
+                    if disabled {
+                        btn = btn.opacity(0.45);
+                    } else if interactive {
+                        btn = btn
+                            .cursor_pointer()
+                            .hover(move |s| {
+                                if selected {
+                                    s
+                                } else {
+                                    s.text_color(palette.text_primary)
+                                }
+                            })
+                            .on_click(move |_, window, cx| {
+                                ent.update(cx, |this, cx| {
+                                    this.user_override_preset = Some(tier);
+                                    this.focus_idx = this.focus_idx_of(ExportFocusRow::Preset);
+                                    this.keyboard_active = false;
+                                    this.focus_handle.focus(window, cx);
+                                    cx.notify();
+                                });
+                            });
+                    }
+                    btn
+                };
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::XS)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                apply_scale(div(), scale::CAPTION_MEDIUM)
+                                    .text_color(palette.text_secondary)
+                                    .child(cjk_inline_label("图像质量")),
+                            )
+                            .children(preset_kbd_hint.then(|| {
+                                apply_scale(div(), scale::CAPTION)
+                                    .text_color(palette.text_muted)
+                                    .child(cjk_inline_label("← → 切换"))
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("export-quality-segmented")
+                            .w_full()
+                            .h(px(32.0))
+                            .p(px(3.0))
+                            .gap(px(2.0))
+                            .rounded(radius::ROW)
+                            .bg(palette.bg_track_recess)
+                            .flex()
+                            .items_center()
+                            .child(make_tier(
+                                "export-preset-low-btn",
+                                "低",
+                                cst_image::CompressionPreset::Low,
+                                SLOT_PRESET_LOW,
+                                t_preset_low,
+                                false,
+                            ))
+                            .child(make_tier(
+                                "export-preset-medium-btn",
+                                "中",
+                                cst_image::CompressionPreset::Medium,
+                                SLOT_PRESET_MEDIUM,
+                                t_preset_mid,
+                                false,
+                            ))
+                            .child(make_tier(
+                                "export-preset-high-btn",
+                                "高",
+                                cst_image::CompressionPreset::High,
+                                SLOT_PRESET_HIGH,
+                                t_preset_high,
+                                false,
+                            ))
+                            .child(make_tier(
+                                "export-preset-lossless-btn",
+                                "无损",
+                                cst_image::CompressionPreset::Lossless,
+                                SLOT_PRESET_LOSSLESS,
+                                t_preset_lossless,
+                                is_jpeg,
+                            )),
+                    )
+                    .into_any_element()
+            },
         );
 
         let left_options = div()
@@ -1152,7 +1493,7 @@ impl Render for ExportView {
                     .text_color(palette.text_primary)
                     .child(cjk_inline_label("导出选项")),
             )
-            // Format selector (`PNG / HTML`)
+            // Format selector (`PNG / WebP / JPEG / HTML`)
             .child(
                 div()
                     .flex()
@@ -1166,7 +1507,7 @@ impl Render for ExportView {
                             .child(
                                 apply_scale(div(), scale::CAPTION_MEDIUM)
                                     .text_color(palette.text_secondary)
-                                    .child(cjk_inline_label("导出格式")),
+                                    .child(cjk_inline_label("格式")),
                             )
                             .children(fmt_kbd_hint.then(|| {
                                 apply_scale(div(), scale::CAPTION)
@@ -1194,6 +1535,36 @@ impl Render for ExportView {
                                 }),
                             ))
                             .child(export_seg_btn(
+                                "export-format-webp-btn",
+                                ExportFormatChoice::Webp.label(),
+                                self.format == ExportFormatChoice::Webp,
+                                &palette,
+                                SLOT_FMT_WEBP,
+                                t_webp,
+                                cx.listener(|this, _, window, cx| {
+                                    this.focus_idx = 0;
+                                    this.keyboard_active = false;
+                                    this.focus_handle.focus(window, cx);
+                                    this.format = ExportFormatChoice::Webp;
+                                    this.reload_preview(cx);
+                                }),
+                            ))
+                            .child(export_seg_btn(
+                                "export-format-jpeg-btn",
+                                ExportFormatChoice::Jpeg.label(),
+                                self.format == ExportFormatChoice::Jpeg,
+                                &palette,
+                                SLOT_FMT_JPEG,
+                                t_jpeg,
+                                cx.listener(|this, _, window, cx| {
+                                    this.focus_idx = 0;
+                                    this.keyboard_active = false;
+                                    this.focus_handle.focus(window, cx);
+                                    this.format = ExportFormatChoice::Jpeg;
+                                    this.reload_preview(cx);
+                                }),
+                            ))
+                            .child(export_seg_btn(
                                 "export-format-html-btn",
                                 ExportFormatChoice::Html.label(),
                                 self.format == ExportFormatChoice::Html,
@@ -1210,6 +1581,8 @@ impl Render for ExportView {
                             )),
                     ),
             )
+            // 图像质量四档分段（低 / 中 / 高 / 无损），HTML 格式下平滑隐藏
+            .children(quality_section_opt)
             // Document theme selector (`日间 / 夜间`)
             .child(
                 div()
@@ -1244,7 +1617,7 @@ impl Render for ExportView {
                                 SLOT_THEME_LIGHT,
                                 t_light,
                                 cx.listener(|this, _, window, cx| {
-                                    this.focus_idx = 1;
+                                    this.focus_idx = this.focus_idx_of(ExportFocusRow::Theme);
                                     this.keyboard_active = false;
                                     this.focus_handle.focus(window, cx);
                                     this.doc_theme = ExportDocTheme::Light;
@@ -1259,7 +1632,7 @@ impl Render for ExportView {
                                 SLOT_THEME_DARK,
                                 t_dark,
                                 cx.listener(|this, _, window, cx| {
-                                    this.focus_idx = 1;
+                                    this.focus_idx = this.focus_idx_of(ExportFocusRow::Theme);
                                     this.keyboard_active = false;
                                     this.focus_handle.focus(window, cx);
                                     this.doc_theme = ExportDocTheme::Dark;
@@ -1282,7 +1655,7 @@ impl Render for ExportView {
                         SLOT_CHK_THINK,
                         t_think,
                         cx.listener(|this, _, window, cx| {
-                            this.focus_idx = 2;
+                            this.focus_idx = this.focus_idx_of(ExportFocusRow::Thinking);
                             this.keyboard_active = false;
                             this.focus_handle.focus(window, cx);
                             this.include_thinking = !this.include_thinking;
@@ -1299,7 +1672,7 @@ impl Render for ExportView {
                         SLOT_CHK_TOOLS,
                         t_tools,
                         cx.listener(|this, _, window, cx| {
-                            this.focus_idx = 3;
+                            this.focus_idx = this.focus_idx_of(ExportFocusRow::Tools);
                             this.keyboard_active = false;
                             this.focus_handle.focus(window, cx);
                             this.include_tools = !this.include_tools;
@@ -1338,7 +1711,7 @@ impl Render for ExportView {
                             .justify_center()
                             .hover(|s| s.bg(palette.accent_hover))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.focus_idx = 4;
+                                this.focus_idx = this.focus_idx_of(ExportFocusRow::Save);
                                 this.keyboard_active = false;
                                 this.focus_handle.focus(window, cx);
                                 this.start_generate_and_save(cx);
@@ -1390,7 +1763,7 @@ fn export_seg_btn<F>(
     active: bool,
     palette: &DesktopPalette,
     slot: usize,
-    tracker: KbdBoundsTracker<8>,
+    tracker: KbdBoundsTracker<14>,
     on_click: F,
 ) -> impl IntoElement
 where
@@ -1436,7 +1809,7 @@ fn export_check_row<F>(
     checked: bool,
     palette: &DesktopPalette,
     slot: usize,
-    tracker: KbdBoundsTracker<8>,
+    tracker: KbdBoundsTracker<14>,
     on_click: F,
     window: &mut Window,
     cx: &mut gpui_kit::App,

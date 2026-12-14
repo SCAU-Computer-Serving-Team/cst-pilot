@@ -1,18 +1,44 @@
 use std::rc::Rc;
 
+use cst_capture::{CaptureSettings, HotkeySpec, HotkeyStatus};
 use gpui::{FocusHandle, KeyDownEvent};
 use gpui_kit::{
-    App, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, TestSupportExt,
-    Window, div, px,
+    App, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, TestSupportExt, Window, div, px,
 };
 
 use crate::accessibility::A11yElementExt as _;
 use crate::theme::kbd_focus::{kbd_bracket_color, kbd_rail_color};
-use crate::theme::{DesktopPalette, apply_scale, cjk_inline_label, render_kbd_zcgs3, scale, space};
+use crate::theme::{
+    DesktopPalette, apply_scale, cjk_inline_label, radius, render_kbd_zcgs3, scale, space,
+};
 
 pub type ShortcutsKeyDownFn = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
+pub type HotkeyRecordFn = Rc<dyn Fn(&'static str, &mut Window, &mut App)>;
+pub type HotkeyResetFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
+pub struct ShortcutsCaptureProps<'a> {
+    pub settings: &'a CaptureSettings,
+    pub status: &'a HotkeyStatus,
+    pub recording_field: Option<&'static str>,
+    pub on_toggle_record: HotkeyRecordFn,
+    pub on_reset_defaults: HotkeyResetFn,
+}
+
+fn format_hotkey_display(raw: &str) -> String {
+    if matches!(HotkeySpec::parse(raw), Ok(HotkeySpec::DualCtrl)) {
+        return "左 Ctrl + 右 Ctrl".to_owned();
+    }
+    raw.split('+')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn render_shortcuts_tab(
+    capture: ShortcutsCaptureProps<'_>,
     mono_family: SharedString,
     palette: &DesktopPalette,
     focus_handle: &FocusHandle,
@@ -48,6 +74,8 @@ pub fn render_shortcuts_tab(
         cst_client::KeyboardFocusStyleDto::Rail => kbd_rail_color(palette),
     };
 
+    let capture_section = render_capture_shortcuts_group(capture, mono_family.clone(), palette);
+
     div()
         .id("settings-shortcuts-tab")
         .test_support()
@@ -69,6 +97,7 @@ pub fn render_shortcuts_tab(
                 .rounded(px(1.5))
                 .bg(focus_bar_color)
         }))
+        .child(capture_section)
         .child(shortcut_group_list(
             "全局与窗口",
             &global_shortcuts,
@@ -87,6 +116,203 @@ pub fn render_shortcuts_tab(
             mono_family,
             palette,
         ))
+}
+
+fn render_capture_shortcuts_group(
+    props: ShortcutsCaptureProps<'_>,
+    mono_family: SharedString,
+    palette: &DesktopPalette,
+) -> impl IntoElement {
+    let on_reset = props.on_reset_defaults;
+    let is_custom = props.settings.region_hotkey != "F1"
+        || !matches!(
+            HotkeySpec::parse(&props.settings.quick_hotkey),
+            Ok(HotkeySpec::DualCtrl)
+        );
+    let status_note = props.status.unavailable_reason.clone().or_else(|| {
+        (!props.status.elevated)
+            .then(|| "当前以普通权限降级运行，仅支持捕获非管理员窗口".to_owned())
+    });
+
+    let rows: [(&'static str, &'static str, &str, Option<&str>); 2] = [
+        (
+            "regionHotkey",
+            "全局框选截图与轻量标注（复制至剪贴板）",
+            &props.settings.region_hotkey,
+            props.status.region_conflict.as_deref(),
+        ),
+        (
+            "quickHotkey",
+            "全局快速截图并收集环境信息，写入输入框或悬浮窗",
+            &props.settings.quick_hotkey,
+            props.status.quick_conflict.as_deref(),
+        ),
+    ];
+
+    let mut table = div().w_full().flex().flex_col();
+    for (field, desc, current_key, conflict) in rows {
+        let recording = props.recording_field == Some(field);
+        let on_record = Rc::clone(&props.on_toggle_record);
+        let display_key = if recording {
+            "按下组合键…（Esc 取消）".to_owned()
+        } else {
+            format_hotkey_display(current_key)
+        };
+        let row_id = SharedString::from(format!("shortcut-capture-{field}"));
+
+        let mut left = div()
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                apply_scale(div(), scale::BODY)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(palette.text_primary)
+                    .child(cjk_inline_label(desc)),
+            );
+        if let Some(msg) = conflict {
+            left = left.child(
+                apply_scale(div(), scale::CAPTION)
+                    .text_color(palette.status_danger)
+                    .child(SharedString::from(msg.to_owned())),
+            );
+        } else if !props.settings.enabled {
+            left = left.child(
+                apply_scale(div(), scale::CAPTION)
+                    .text_color(palette.text_muted)
+                    .child(cjk_inline_label("全局热键已在截图设置中关闭")),
+            );
+        }
+
+        let badge = div()
+            .id(row_id)
+            .test_support()
+            .a11y_button(
+                if field == "regionHotkey" {
+                    "shortcut-record-region"
+                } else {
+                    "shortcut-record-quick"
+                },
+                if recording {
+                    "取消快捷键录制"
+                } else {
+                    "点击修改快捷键"
+                },
+            )
+            .flex_shrink_0()
+            .h(px(28.0))
+            .px(px(10.0))
+            .rounded(radius::CONTROL)
+            .border_1()
+            .border_color(if recording {
+                palette.accent_solid
+            } else {
+                palette.border_subtle
+            })
+            .bg(if recording {
+                palette.bg_item_active
+            } else {
+                palette.bg_surface
+            })
+            .flex()
+            .items_center()
+            .justify_center()
+            .font_family(mono_family.clone())
+            .text_size(scale::CAPTION.font_size)
+            .line_height(scale::CAPTION.line_height)
+            .text_color(if recording {
+                palette.accent_solid
+            } else {
+                palette.text_primary
+            })
+            .hover(|s| {
+                s.border_color(palette.border_strong)
+                    .bg(palette.bg_item_hover)
+            })
+            .on_click(move |_, w, cx| {
+                on_record(field, w, cx);
+            })
+            .child(SharedString::from(display_key));
+
+        table = table.child(
+            div()
+                .w_full()
+                .min_h(px(52.0))
+                .py(px(8.0))
+                .border_b_1()
+                .border_color(palette.border_subtle)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(space::LG)
+                .child(left)
+                .child(badge),
+        );
+    }
+
+    let mut header = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(space::MD)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .child(
+                    apply_scale(div(), scale::BODY_SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child(cjk_inline_label("全局截图")),
+                )
+                .child(
+                    apply_scale(div(), scale::CAPTION)
+                        .text_color(palette.text_muted)
+                        .child(cjk_inline_label("点击右侧按键可重新录制")),
+                ),
+        );
+    if is_custom {
+        header = header.child(
+            apply_scale(div(), scale::CAPTION_MEDIUM)
+                .id("shortcuts-capture-reset-btn")
+                .test_support()
+                .a11y_button("shortcuts-capture-reset-btn", "恢复默认截图快捷键")
+                .h(px(26.0))
+                .px(px(10.0))
+                .rounded(radius::CONTROL)
+                .border_1()
+                .border_color(palette.border_subtle)
+                .bg(palette.bg_surface)
+                .text_color(palette.text_secondary)
+                .flex()
+                .items_center()
+                .hover(|s| {
+                    s.border_color(palette.border_strong)
+                        .bg(palette.bg_item_hover)
+                        .text_color(palette.text_primary)
+                })
+                .on_click(move |_, w, cx| {
+                    on_reset(w, cx);
+                })
+                .child(cjk_inline_label("恢复默认")),
+        );
+    }
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::SM)
+        .child(header)
+        .children(status_note.map(|note| {
+            apply_scale(div(), scale::CAPTION)
+                .text_color(palette.status_warning)
+                .child(SharedString::from(note))
+        }))
+        .child(table)
 }
 
 fn shortcut_group_list(

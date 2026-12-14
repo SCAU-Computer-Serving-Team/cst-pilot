@@ -3,20 +3,36 @@ import { type ClipboardEvent, type DragEvent, useEffect, useRef, useState } from
 import { EDIT_OUTGOING_EVENT } from "../conversation/outgoing-message";
 import { EDIT_QUEUE_ITEM_EVENT, type EditQueueItemDetail } from "../conversation/queue-panel";
 import { apiJson, sessionPath } from "../data/api";
+import type { CapturedEnvContext } from "../data/types";
 import { messageOutbox } from "../data/use-message-outbox";
 import { useFlipList } from "../shell/use-flip-list";
-import { parseImageHashes } from "./draft-image-references";
-import { addImage, collectDraftImages, type DraftImage, loadImages, releaseImageHolds } from "./draft-images";
+import { formatStagedImageRef, parseImageHashes } from "./draft-image-references";
+import {
+	addImage,
+	collectDraftImages,
+	type DraftImage,
+	type DraftImageMeta,
+	deleteStagedCaptureIfUnreferenced,
+	getOutboxImageMeta,
+	loadImages,
+	readDraftKeyImageMeta,
+	releaseImageHolds,
+	setDraftKeyImageMeta,
+} from "./draft-images";
 import { readSavedDrafts, type SavedDraft } from "./drafts";
 export function useComposerDraftImages({
 	draftKey,
 	sending,
+	submitLock,
+	editorRevision,
 	restoring,
 	setMessageId,
 	setError,
 }: {
 	draftKey: string;
 	sending: boolean;
+	submitLock: RefObject<boolean>;
+	editorRevision: RefObject<number>;
 	restoring: RefObject<boolean>;
 	setMessageId: (id: string) => void;
 	setError: (error: string) => void;
@@ -39,11 +55,23 @@ export function useComposerDraftImages({
 		setImagesLoading(true);
 		void Promise.resolve()
 			.then(() => parseImageHashes(sessionStorage.getItem(`${draftKey}:images`)))
-			.then(loadImages)
-			.then((loaded) => {
+			.then(async (hashes) => {
+				const loaded = await loadImages(hashes, readDraftKeyImageMeta(draftKey, hashes));
+				return { hashes, loaded };
+			})
+			.then(({ hashes, loaded }) => {
 				if (active) {
 					imagesRef.current = loaded;
 					setImages(loaded);
+					if (loaded.length < hashes.length) {
+						setDraftKeyImageMeta(draftKey, loaded);
+						if (loaded.length > 0) {
+							sessionStorage.setItem(`${draftKey}:images`, JSON.stringify(loaded.map((image) => image.hash)));
+						} else {
+							sessionStorage.removeItem(`${draftKey}:images`);
+						}
+						setError("部分暂存截图已失效或被清理，请重新截图");
+					}
 				} else
 					loaded.forEach((image) => {
 						URL.revokeObjectURL(image.url);
@@ -63,16 +91,21 @@ export function useComposerDraftImages({
 			});
 		};
 	}, [draftKey, setError]);
-	async function attach(files: File[]) {
-		if (attachmentBusy.current || imagesLoading || sending || restoring.current) return;
+	async function attach(
+		files: File[],
+		envContexts?: readonly (CapturedEnvContext | undefined)[],
+		captureIds?: readonly (string | undefined)[],
+	): Promise<boolean> {
+		if (attachmentBusy.current || imagesLoading || sending || submitLock.current || restoring.current) return false;
 		attachmentBusy.current = true;
 		setAttaching(true);
 		const generation = imageGeneration.current;
 		const added: DraftImage[] = [];
 		try {
 			let total = imagesRef.current.reduce((sum, image) => sum + image.blob.size, 0);
-			for (const file of files) {
-				const image = await addImage(file, total);
+			for (let idx = 0; idx < files.length; idx++) {
+				const file = files[idx]!;
+				const image = await addImage(file, total, envContexts?.[idx], captureIds?.[idx]);
 				total += file.size;
 				added.push(image);
 			}
@@ -80,38 +113,46 @@ export function useComposerDraftImages({
 				added.forEach((image) => {
 					URL.revokeObjectURL(image.url);
 				});
-				return;
+				return false;
 			}
 			const next = [...imagesRef.current, ...added];
+			editorRevision.current++;
+			setDraftKeyImageMeta(draftKey, next);
 			sessionStorage.setItem(`${draftKey}:images`, JSON.stringify(next.map((image) => image.hash)));
 			draftImageFlip.capture();
 			imagesRef.current = next;
 			setImages(next);
 			setMessageId(crypto.randomUUID());
 			setError("");
+			return true;
 		} catch (cause) {
 			added.forEach((image) => {
 				URL.revokeObjectURL(image.url);
 			});
 			if (generation === imageGeneration.current) setError(cause instanceof Error ? cause.message : "无法添加图片");
+			return false;
 		} finally {
 			await releaseImageHolds(added).catch(() => {});
 			attachmentBusy.current = false;
 			setAttaching(false);
 		}
 	}
-	function removeImage(index: number) {
-		if (sending || attaching || restoring.current) return;
+	function removeImage(index: number): boolean {
+		if (sending || submitLock.current || attaching || restoring.current) return false;
 		const removed = imagesRef.current[index];
-		if (!removed) return;
+		if (!removed) return false;
 		URL.revokeObjectURL(removed.url);
 		const next = imagesRef.current.filter((_, at) => at !== index);
+		editorRevision.current++;
+		setDraftKeyImageMeta(draftKey, next);
 		sessionStorage.setItem(`${draftKey}:images`, JSON.stringify(next.map((image) => image.hash)));
+		deleteStagedCaptureIfUnreferenced(removed.captureId);
 		draftImageFlip.capture();
 		imagesRef.current = next;
 		setImages(next);
 		void collectDraftImages().catch(() => {});
 		setMessageId(crypto.randomUUID());
+		return true;
 	}
 	function hasDraggedFiles(event: DragEvent<HTMLElement>): boolean {
 		return (
@@ -161,6 +202,28 @@ export function useComposerDraftImages({
 		}
 	}
 
+	function stripImageEnv(index: number): boolean {
+		if (sending || submitLock.current || attaching || restoring.current) return false;
+		const target = imagesRef.current[index];
+		if (!target?.envContext) return false;
+		const next = imagesRef.current.map((img, idx) =>
+			idx === index
+				? {
+						...img,
+						hash: img.captureId ? formatStagedImageRef(img.captureId, true) : img.hash,
+						envContext: undefined,
+					}
+				: img,
+		);
+		editorRevision.current++;
+		setDraftKeyImageMeta(draftKey, next);
+		sessionStorage.setItem(`${draftKey}:images`, JSON.stringify(next.map((image) => image.hash)));
+		imagesRef.current = next;
+		setImages(next);
+		setMessageId(crypto.randomUUID());
+		return true;
+	}
+
 	return {
 		images,
 		draftImageFlip,
@@ -173,6 +236,7 @@ export function useComposerDraftImages({
 		setImages,
 		attach,
 		removeImage,
+		stripImageEnv,
 		dragEnter,
 		dragOver,
 		dragLeave,
@@ -217,7 +281,12 @@ export function useComposerDraftEditing({
 	const [pendingEditId, setPendingEditId] = useState<string | null>(null);
 	const [pendingQueueEdit, setPendingQueueEdit] = useState<EditQueueItemDetail | null>(null);
 	const queueEditBusy = useRef(false);
-	async function replaceDraft(draft: SavedDraft, saveCurrent: boolean, removeFromQueue?: () => Promise<unknown>) {
+	async function replaceDraft(
+		draft: SavedDraft,
+		saveCurrent: boolean,
+		removeFromQueue?: () => Promise<unknown>,
+		imageMetas?: readonly (DraftImageMeta | undefined)[],
+	) {
 		if (restoring.current || submitLock.current || imagesLoading || attachmentBusy.current)
 			throw new Error("请等待当前操作完成");
 		restoring.current = true;
@@ -225,7 +294,7 @@ export function useComposerDraftEditing({
 		const generation = imageGeneration.current;
 		let loaded: DraftImage[] = [];
 		try {
-			loaded = await loadImages(draft.images);
+			loaded = await loadImages(draft.images, imageMetas);
 			if (loaded.length !== draft.images.length) throw new Error("图片不完整，请保留发送记录并重新添加图片。");
 			if (revision !== editorRevision.current || generation !== imageGeneration.current)
 				throw new Error("草稿已更新，请重新点击编辑。");
@@ -243,6 +312,7 @@ export function useComposerDraftEditing({
 			sessionStorage.setItem(`${draftKey}:saved`, JSON.stringify(saved));
 			sessionStorage.setItem(draftKey, draft.text);
 			sessionStorage.setItem(`${draftKey}:images`, JSON.stringify(draft.images));
+			setDraftKeyImageMeta(draftKey, loaded);
 			for (const image of imagesRef.current) URL.revokeObjectURL(image.url);
 			imagesRef.current = loaded;
 			setImages(loaded);
@@ -267,7 +337,7 @@ export function useComposerDraftEditing({
 			setError(cause instanceof Error ? cause.message : "消息状态已变化");
 			return;
 		}
-		void replaceDraft({ text: item.serialized, images: item.images }, true)
+		void replaceDraft({ text: item.serialized, images: item.images }, true, undefined, getOutboxImageMeta(item.id))
 			.then(() => outbox.completeEdit(item.id))
 			.catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "无法恢复消息"))
 			.finally(() => outbox.endEdit(item.id));
@@ -288,18 +358,25 @@ export function useComposerDraftEditing({
 				const response = await fetch(sessionPath(sessionId, `/attachments/${encodeURIComponent(image.id)}`));
 				if (!response.ok) throw new Error("无法读取排队消息的附图");
 				const file = new File([await response.blob()], image.id, { type: image.mimeType });
-				held.push(await addImage(file, totalBytes));
+				held.push(await addImage(file, totalBytes, image.envContext));
 				totalBytes += file.size;
 			}
 			if (revision !== editorRevision.current || generation !== imageGeneration.current) {
 				throw new Error("草稿已更新，请重新点击编辑。");
 			}
 			const serialized = detail.skill ? `/skill:${detail.skill} ${detail.text}` : detail.text;
-			await replaceDraft({ text: serialized, images: held.map((image) => image.hash) }, true, () =>
-				apiJson(sessionPath(detail.sessionId, `/queue/${encodeURIComponent(detail.itemId)}`), {
-					method: "DELETE",
-					body: { version: detail.version },
-				}),
+			const metas: (DraftImageMeta | undefined)[] = held.map((img) =>
+				img.envContext ? { envContext: img.envContext } : undefined,
+			);
+			await replaceDraft(
+				{ text: serialized, images: held.map((image) => image.hash) },
+				true,
+				() =>
+					apiJson(sessionPath(detail.sessionId, `/queue/${encodeURIComponent(detail.itemId)}`), {
+						method: "DELETE",
+						body: { version: detail.version },
+					}),
+				metas,
 			);
 		} catch (cause) {
 			setError(cause instanceof Error ? cause.message : "无法编辑排队消息");

@@ -998,6 +998,7 @@ impl ClientHandle {
             .expect("outbox lock")
             .take_settled_item(session_id, client_message_id)?;
         bump_revision(&self.core, &self.core.revision_tx);
+        delivery::release_staged(&self.core, &removed);
         Ok(removed)
     }
 
@@ -1504,14 +1505,36 @@ impl ClientHandle {
         include_thinking: bool,
         include_tools: bool,
     ) -> Result<Value, ClientError> {
+        self.create_session_export_with_compression(
+            session_id,
+            format,
+            theme,
+            include_thinking,
+            include_tools,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_session_export_with_compression(
+        &self,
+        session_id: String,
+        format: String,
+        theme: String,
+        include_thinking: bool,
+        include_tools: bool,
+        compression_preset: Option<String>,
+    ) -> Result<Value, ClientError> {
         let http = self.core.http.clone();
         self.spawn_tokio(async move {
-            http.create_session_export(
+            http.create_session_export_with_compression(
                 &session_id,
                 &format,
                 &theme,
                 include_thinking,
                 include_tools,
+                compression_preset.as_deref(),
             )
             .await
         })
@@ -1783,6 +1806,130 @@ impl ClientHandle {
                 gateway_id.as_deref(),
             )
             .await
+        })
+        .await
+    }
+
+    pub async fn get_capture_settings(&self) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.get_capture_settings().await })
+            .await
+    }
+
+    pub async fn patch_capture_settings(&self, patch: Value) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.patch_capture_settings(&patch).await })
+            .await
+    }
+
+    pub async fn trigger_capture(
+        &self,
+        mode: impl Into<String>,
+        hide_window: bool,
+        dark_mode: bool,
+        origin_draft_key: Option<String>,
+    ) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        let mode = mode.into();
+        self.spawn_tokio(async move {
+            http.trigger_capture(&mode, hide_window, dark_mode, origin_draft_key.as_deref())
+                .await
+        })
+        .await
+    }
+
+    pub async fn fetch_capture_payload(
+        &self,
+        capture_id: impl Into<String>,
+    ) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        let capture_id = capture_id.into();
+        self.spawn_tokio(async move { http.fetch_capture_payload(&capture_id).await })
+            .await
+    }
+
+    pub async fn ack_capture_payload(
+        &self,
+        capture_id: impl Into<String>,
+    ) -> Result<(), ClientError> {
+        let http = self.core.http.clone();
+        let capture_id = capture_id.into();
+        self.spawn_tokio(async move { http.ack_capture_payload(&capture_id).await })
+            .await
+    }
+
+    pub async fn get_capture_payload(
+        &self,
+        capture_id: impl Into<String>,
+    ) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        let capture_id = capture_id.into();
+        self.spawn_tokio(async move { http.get_capture_payload(&capture_id).await })
+            .await
+    }
+
+    pub async fn delete_staged_capture(
+        &self,
+        capture_id: impl Into<String>,
+    ) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        let capture_id = capture_id.into();
+        self.spawn_tokio(async move { http.delete_staged_capture(&capture_id).await })
+            .await
+    }
+
+    /// Fire-and-forget cleanup of a staged capture disk file on the client's Tokio runtime.
+    pub fn delete_staged_capture_bg(&self, capture_id: impl Into<String>) {
+        let http = self.core.http.clone();
+        let capture_id = capture_id.into();
+        self.core.rt_handle.spawn(async move {
+            let _ = http.delete_staged_capture(&capture_id).await;
+        });
+    }
+
+    pub async fn submit_capture_payload(
+        &self,
+        request_id: impl Into<String>,
+        payload: Value,
+    ) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        let request_id = request_id.into();
+        self.spawn_tokio(async move { http.submit_capture_payload(&request_id, &payload).await })
+            .await
+    }
+
+    pub async fn submit_capture_raw(
+        &self,
+        meta: Value,
+        raw_bytes: Vec<u8>,
+    ) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        self.spawn_tokio(async move { http.submit_capture_raw(&meta, raw_bytes).await })
+            .await
+    }
+
+    pub async fn open_saved_capture_directory(
+        &self,
+        capture_id: impl Into<String>,
+    ) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        let capture_id = capture_id.into();
+        self.spawn_tokio(async move { http.open_saved_capture_directory(&capture_id).await })
+            .await
+    }
+
+    pub async fn complete_capture_overlay(
+        &self,
+        request_id: impl Into<String>,
+        status: impl Into<String>,
+        error: Option<String>,
+    ) -> Result<Value, ClientError> {
+        let http = self.core.http.clone();
+        let request_id = request_id.into();
+        let status = status.into();
+        self.spawn_tokio(async move {
+            http.complete_capture_overlay(&request_id, &status, error.as_deref())
+                .await
         })
         .await
     }
@@ -2454,7 +2601,7 @@ async fn run_state_reducer_loop(
                             if let Some(cmid) = committed_message
                                 .and_then(|m| m.get("clientMessageId"))
                                 .and_then(Value::as_str)
-                                && core.outbox.lock().expect("outbox lock").mark_accepted(&session_id, cmid)
+                                && delivery::accept(&core,&session_id,cmid)
                             {
                                 session_dirty = true;
                                 needs_immediate_publish = true;
@@ -2519,12 +2666,7 @@ async fn run_state_reducer_loop(
                                         .collect()
                                 })
                                 .unwrap_or_default();
-                            if !ids.is_empty() {
-                                core.outbox
-                                    .lock()
-                                    .expect("outbox lock")
-                                    .reconcile_server_inbox_ids(&session_id, &ids);
-                            }
+                            for id in &ids{delivery::accept(&core,&session_id,id);}
                             if session_store.apply_queue_snapshot(&session_id, session_cursor, queue, approx_bytes) {
                                 session_dirty = true;
                                 needs_immediate_publish = true;
@@ -2943,7 +3085,7 @@ async fn run_state_reducer_loop(
                                 }
                                 let inbox_ids = loaded.server_inbox_ids();
                                 if !inbox_ids.is_empty() {
-                                    core.outbox.lock().expect("outbox lock").reconcile_server_inbox_ids(&session_id, &inbox_ids);
+                                    for id in &inbox_ids{delivery::accept(&core,&session_id,id);}
                                 }
                                 let pinned = collect_pinned_sessions(&core);
                                 session_store.evict_lru(&pinned);
@@ -3847,6 +3989,16 @@ fn handle_global_state_payload(
             Some("tui") => dirty.tui_settings = true,
             Some("shared") => dirty.models = true,
             Some("web-search") | Some("codemode") => bump_web_search_rev(),
+            Some("capture") => {
+                let mut guard = core.snapshot.lock().expect("snapshot lock");
+                let mut next = (**guard).clone();
+                next.capture_settings_revision = next.capture_settings_revision.wrapping_add(1);
+                next.revision = next.revision.wrapping_add(1);
+                let r = next.revision;
+                *guard = Arc::new(next);
+                drop(guard);
+                notify_revision(revision_tx, r);
+            }
             Some("web") => {}
             _ => {
                 dirty.desktop_settings = true;
@@ -3907,6 +4059,43 @@ fn handle_global_state_payload(
             } else {
                 dirty.update_status = true;
             }
+        }
+        "capture_overlay_cancel" => {
+            if let Some(id) = payload.get("requestId").and_then(Value::as_str) {
+                cst_os::overlay_control::cancel(id);
+            }
+        }
+        "capture_started"
+        | "capture_ready"
+        | "capture_oversized"
+        | "capture_overlay_request"
+        | "capture_blocked"
+        | "capture_failed" => {
+            if ev_type == "capture_overlay_request"
+                && let Some(id) = payload.get("requestId").and_then(Value::as_str)
+                && !cst_os::overlay_control::begin(id)
+            {
+                return None;
+            }
+            const MAX_CAPTURE_EVENTS: usize = 32;
+            let mut guard = core.snapshot.lock().expect("snapshot lock");
+            let mut next = (**guard).clone();
+            let seq = next.capture_revision.wrapping_add(1);
+            let ev = Arc::new(payload.clone());
+            let mut queue = (*next.capture_events).clone();
+            queue.push((seq, ev.clone()));
+            if queue.len() > MAX_CAPTURE_EVENTS {
+                let excess = queue.len() - MAX_CAPTURE_EVENTS;
+                queue.drain(..excess);
+            }
+            next.capture_events = Arc::new(queue);
+            next.last_capture_event = Some(ev);
+            next.capture_revision = seq;
+            next.revision = next.revision.wrapping_add(1);
+            let r = next.revision;
+            *guard = Arc::new(next);
+            drop(guard);
+            notify_revision(revision_tx, r);
         }
         "oauth_state" | "oauth_device_code" | "oauth_result" => {
             let mut guard = core.snapshot.lock().expect("snapshot lock");

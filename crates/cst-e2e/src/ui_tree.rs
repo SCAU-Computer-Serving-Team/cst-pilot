@@ -17,8 +17,14 @@ pub const DESKTOP_SHELL_ROUTES: &[&str] = &[
 
 pub const DESKTOP_SESSION_SUBVIEWS: &[&str] = &["Chat", "Tree", "Export"];
 
-pub const DESKTOP_SETTINGS_TABS: &[&str] =
-    &["General", "Providers", "Preferences", "Tools", "Shortcuts"];
+pub const DESKTOP_SETTINGS_TABS: &[&str] = &[
+    "General",
+    "Providers",
+    "Preferences",
+    "Tools",
+    "Capture",
+    "Shortcuts",
+];
 
 pub const DESKTOP_MODALS: &[&str] = &[
     "command_palette",
@@ -77,6 +83,7 @@ pub const WEB_ROUTES: &[&str] = &[
     "/sessions",
     "/settings",
     "/settings/add",
+    "/settings/capture",
     "/settings/custom",
     "/settings/general",
     "/settings/models",
@@ -116,6 +123,7 @@ pub fn desktop_settings_tab_key(tab: cst_desktop::settings::SettingsCategory) ->
         SettingsCategory::Providers => "Providers",
         SettingsCategory::Preferences => "Preferences",
         SettingsCategory::Tools => "Tools",
+        SettingsCategory::Capture => "Capture",
         SettingsCategory::Shortcuts => "Shortcuts",
     }
 }

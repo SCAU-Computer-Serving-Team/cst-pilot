@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use crate::locks::{StorageError, atomic_write_json};
-use crate::session::attachments::{ImageRef, is_valid_session_id_key};
+use crate::session::attachments::{ImageRef, ImageStore, is_valid_session_id_key};
 
 /// Best-effort count of unresolved items for an unloaded session's inbox file.
 pub fn read_unresolved_inbox_count_sync(path: &Path) -> usize {
@@ -164,6 +164,7 @@ pub trait InboxExecutor: Send + Sync {
         skill: Option<String>,
         message_id: String,
     ) -> BoxFuture<'static, Result<(), String>>;
+    fn release_input(&self, _id: &str) {}
     fn was_accepted(&self, id: &str) -> bool {
         let _ = id;
         false
@@ -188,6 +189,7 @@ pub struct SessionInbox {
     serial: Arc<AsyncMutex<Option<InboxSnapshot>>>,
     executor: Arc<dyn InboxExecutor>,
     on_change: Option<InboxChangeCallback>,
+    image_store: Option<ImageStore>,
     collection_hub: Option<Arc<cst_collect::CollectionHub>>,
     closed: Arc<AtomicBool>,
     prompting: Arc<AtomicBool>,
@@ -214,6 +216,7 @@ impl SessionInbox {
             serial: Arc::new(AsyncMutex::new(None)),
             executor,
             on_change,
+            image_store: None,
             collection_hub: None,
             closed: Arc::new(AtomicBool::new(false)),
             prompting: Arc::new(AtomicBool::new(false)),
@@ -230,6 +233,40 @@ impl SessionInbox {
     pub fn with_collection_hub(mut self, hub: Arc<cst_collect::CollectionHub>) -> Self {
         self.collection_hub = Some(hub);
         self
+    }
+
+    pub fn with_image_store(mut self, store: ImageStore) -> Self {
+        self.image_store = Some(store);
+        self
+    }
+
+    async fn prune_unreferenced_images_locked(
+        &self,
+        snapshot: &InboxSnapshot,
+        released_candidates: Option<HashSet<String>>,
+    ) {
+        let Some(ref store) = self.image_store else {
+            return;
+        };
+        if let Some(ref c) = released_candidates
+            && c.is_empty()
+        {
+            return;
+        }
+        let active_ids: HashSet<String> = snapshot
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item.status,
+                    ItemStatus::Pending | ItemStatus::Delivering | ItemStatus::Failed
+                )
+            })
+            .flat_map(|item| item.images.iter().map(|img| img.id.clone()))
+            .collect();
+        store
+            .prune_unreferenced_attachments(&self.session_id, active_ids, released_candidates)
+            .await;
     }
 
     fn emit_inbox_transition(
@@ -306,6 +343,7 @@ impl SessionInbox {
             .await
             .map_err(|_| InboxError::Corrupted("读取输入收件箱任务异常结束".to_owned()))??;
             let mut recovered = false;
+            let mut recovered_delivered = false;
             for item in &mut loaded.items {
                 if item.status == ItemStatus::Delivering {
                     recovered = true;
@@ -313,6 +351,10 @@ impl SessionInbox {
                         item.status = ItemStatus::Delivered;
                         item.uncertain = None;
                         item.error = None;
+                        for img in &mut item.images {
+                            img.env_context = None;
+                        }
+                        recovered_delivered = true;
                     } else {
                         item.status = ItemStatus::Failed;
                         item.uncertain = Some(true);
@@ -322,7 +364,10 @@ impl SessionInbox {
             }
             if recovered {
                 loaded.version += 1;
-                self.save_locked(guard, loaded).await?;
+                self.save_locked(guard, loaded.clone()).await?;
+                if recovered_delivered {
+                    self.prune_unreferenced_images_locked(&loaded, None).await;
+                }
             } else {
                 *guard = Some(loaded);
             }
@@ -375,8 +420,98 @@ impl SessionInbox {
             .any(|item| item.status == ItemStatus::Delivering))
     }
 
+    /// Atomically accepts raw JSON images and registers the inbox item under the SAME `serial`
+    /// mutex that guards background delivery/cancellation attachment pruning (`P0-08`).
+    pub async fn accept_with_raw_images(
+        &self,
+        id: &str,
+        text: &str,
+        delivery: Delivery,
+        raw_images: &serde_json::Value,
+        skill: Option<String>,
+    ) -> Result<InboxItem, InboxError> {
+        if let Some(ref s) = skill
+            && !SKILL_NAMES.contains(&s.as_str())
+        {
+            return Err(InboxError::InvalidInput("技能名称无效".to_owned()));
+        }
+        if !is_valid_session_id_key(id) || text.chars().count() > MAX_MESSAGE_TEXT_CHARS {
+            return Err(InboxError::InvalidInput("消息格式无效".to_owned()));
+        }
+        let mut guard = self.serial.lock().await;
+        // Load & run any cold-start recovery pruning BEFORE staging new attachment bytes on disk,
+        // otherwise cold-start `prune_unreferenced_images_locked` would delete the new image.
+        let _ = self.ensure_loaded(&mut guard).await?;
+        let images = if let Some(ref store) = self.image_store {
+            store
+                .accept(&self.session_id, raw_images)
+                .await
+                .map_err(|err| match err {
+                    crate::session::attachments::AttachmentError::InvalidInput(m) => {
+                        InboxError::InvalidInput(m)
+                    }
+                    crate::session::attachments::AttachmentError::Storage(s) => {
+                        InboxError::Storage(s)
+                    }
+                    crate::session::attachments::AttachmentError::NotFound => {
+                        InboxError::InvalidInput("图片附件不存在".to_owned())
+                    }
+                })?
+        } else {
+            Vec::new()
+        };
+        let staged_ids: HashSet<String> = images.iter().map(|img| img.id.clone()).collect();
+        let res = self
+            .accept_locked(&mut guard, id, text, delivery, images, skill)
+            .await;
+        match res {
+            Ok(item) => {
+                // If an idempotent duplicate hit an already-delivered item that no longer
+                // references the newly written bytes, prune any unreferenced staged IDs now.
+                if !staged_ids.is_empty()
+                    && let Some(snap) = guard.as_ref()
+                {
+                    let snap_clone = snap.clone();
+                    self.prune_unreferenced_images_locked(&snap_clone, Some(staged_ids))
+                        .await;
+                }
+                drop(guard);
+                self.schedule();
+                Ok(item)
+            }
+            Err(err) => {
+                if !staged_ids.is_empty()
+                    && let Some(snap) = guard.as_ref()
+                {
+                    let snap_clone = snap.clone();
+                    self.prune_unreferenced_images_locked(&snap_clone, Some(staged_ids))
+                        .await;
+                }
+                Err(err)
+            }
+        }
+    }
+
     pub async fn accept(
         &self,
+        id: &str,
+        text: &str,
+        delivery: Delivery,
+        images: Vec<ImageRef>,
+        skill: Option<String>,
+    ) -> Result<InboxItem, InboxError> {
+        let item = {
+            let mut guard = self.serial.lock().await;
+            self.accept_locked(&mut guard, id, text, delivery, images, skill)
+                .await?
+        };
+        self.schedule();
+        Ok(item)
+    }
+
+    async fn accept_locked(
+        &self,
+        guard: &mut Option<InboxSnapshot>,
         id: &str,
         text: &str,
         delivery: Delivery,
@@ -396,59 +531,64 @@ impl SessionInbox {
             return Err(InboxError::InvalidInput("消息格式无效".to_owned()));
         }
 
-        let item = {
-            let mut guard = self.serial.lock().await;
-            let current = self.ensure_loaded(&mut guard).await?.clone();
-            if let Some(existing) = current.items.iter().find(|entry| entry.id == id) {
-                if existing.accepted_text != text
-                    || existing.accepted_delivery != delivery
-                    || existing.images != images
-                    || existing.skill != skill
-                {
-                    return Err(InboxError::Conflict("消息 ID 已用于其他内容".to_owned()));
-                }
-                existing.clone()
-            } else {
-                let direct = delivery == Delivery::Queue
-                    && !current.paused
-                    && !self.prompting.load(Ordering::SeqCst)
-                    && !self.executor.is_busy()
-                    && !current.items.iter().any(|entry| {
-                        matches!(entry.status, ItemStatus::Pending | ItemStatus::Delivering)
-                    });
-                let added = InboxItem {
-                    id: id.to_owned(),
-                    sequence: current.next_sequence,
-                    text: text.to_owned(),
-                    delivery: if direct {
-                        ItemDelivery::Direct
-                    } else {
-                        ItemDelivery::from(delivery)
-                    },
-                    accepted_text: text.to_owned(),
-                    accepted_delivery: delivery,
-                    images,
-                    skill,
-                    status: ItemStatus::Pending,
-                    uncertain: None,
-                    error: None,
-                    accepted_at: now_ms(),
-                };
-                let mut items = current.items;
-                items.push(added.clone());
-                let next = InboxSnapshot {
-                    version: current.version + 1,
-                    next_sequence: current.next_sequence + 1,
-                    paused: false,
-                    items,
-                };
-                self.save_locked(&mut guard, next).await?;
-                added
+        let current = self.ensure_loaded(guard).await?.clone();
+        if let Some(existing) = current.items.iter().find(|entry| entry.id == id) {
+            let images_match = existing.images.len() == images.len()
+                && existing.images.iter().zip(images.iter()).all(|(a, b)| {
+                    a.id == b.id
+                        && a.mime_type == b.mime_type
+                        && a.bytes == b.bytes
+                        && (matches!(
+                            existing.status,
+                            ItemStatus::Delivered | ItemStatus::Cancelled
+                        ) || a.env_context == b.env_context)
+                });
+            if existing.accepted_text != text
+                || existing.accepted_delivery != delivery
+                || !images_match
+                || existing.skill != skill
+            {
+                return Err(InboxError::Conflict("消息 ID 已用于其他内容".to_owned()));
             }
-        };
+            return Ok(existing.clone());
+        }
 
-        self.schedule();
-        Ok(item)
+        let direct = delivery == Delivery::Queue
+            && !current.paused
+            && !self.prompting.load(Ordering::SeqCst)
+            && !self.executor.is_busy()
+            && !current
+                .items
+                .iter()
+                .any(|entry| matches!(entry.status, ItemStatus::Pending | ItemStatus::Delivering));
+        let added = InboxItem {
+            id: id.to_owned(),
+            sequence: current.next_sequence,
+            text: text.to_owned(),
+            delivery: if direct {
+                ItemDelivery::Direct
+            } else {
+                ItemDelivery::from(delivery)
+            },
+            accepted_text: text.to_owned(),
+            accepted_delivery: delivery,
+            images,
+            skill,
+            status: ItemStatus::Pending,
+            uncertain: None,
+            error: None,
+            accepted_at: now_ms(),
+        };
+        let mut items = current.items;
+        items.push(added.clone());
+        let next = InboxSnapshot {
+            version: current.version + 1,
+            next_sequence: current.next_sequence + 1,
+            paused: false,
+            items,
+        };
+        self.save_locked(guard, next).await?;
+        Ok(added)
     }
 
     pub async fn pause(&self) -> Result<(), InboxError> {
@@ -502,6 +642,7 @@ impl SessionInbox {
                 return Err(InboxError::InvalidInput("消息格式无效".to_owned()));
             }
 
+            let mut released: HashSet<String> = HashSet::new();
             let items = current
                 .items
                 .into_iter()
@@ -517,6 +658,10 @@ impl SessionInbox {
                         }
                         if edit.remove || edit.retry {
                             item.status = if edit.remove {
+                                for img in &mut item.images {
+                                    released.insert(img.id.clone());
+                                    img.env_context = None;
+                                }
                                 ItemStatus::Cancelled
                             } else {
                                 ItemStatus::Pending
@@ -537,6 +682,9 @@ impl SessionInbox {
             };
             self.save_locked(&mut guard, next.clone()).await?;
             if edit.remove {
+                self.executor.release_input(id);
+                self.prune_unreferenced_images_locked(&next, Some(released))
+                    .await;
                 self.emit_inbox_transition(id, "cancelled", cst_collect::SeverityLevel::Info, None);
             } else if edit.retry {
                 self.emit_inbox_transition(id, "pending", cst_collect::SeverityLevel::Info, None);
@@ -609,7 +757,10 @@ impl SessionInbox {
             }
             notified.await;
         }
-        let _ = self.serial.lock().await;
+        let _guard = self.serial.lock().await;
+        for id in self.coord.lock().unwrap().awaiting_steers.drain() {
+            self.executor.release_input(&id);
+        }
     }
 
     pub fn wake(&self) {
@@ -656,6 +807,7 @@ impl SessionInbox {
                 // commit and on settlement, even while dispatch is paused after Stop.
                 let mut current = current_ref.clone();
                 let mut finished = Vec::new();
+                let mut released = HashSet::new();
                 {
                     let coord = self.coord.lock().expect("dispatch coord");
                     if !coord.awaiting_steers.is_empty() {
@@ -666,9 +818,16 @@ impl SessionInbox {
                             }
                             if self.executor.was_accepted(&entry.id) {
                                 entry.status = ItemStatus::Delivered;
+                                for img in &mut entry.images {
+                                    released.insert(img.id.clone());
+                                    img.env_context = None;
+                                }
                             } else if !streaming {
                                 entry.status = ItemStatus::Failed;
                                 entry.error = Some("本轮对话已结束，消息未插入。".to_owned());
+                                for img in &entry.images {
+                                    released.insert(img.id.clone());
+                                }
                             } else {
                                 continue;
                             }
@@ -681,8 +840,11 @@ impl SessionInbox {
                     if self.save_locked(&mut guard, current.clone()).await.is_err() {
                         return;
                     }
+                    self.prune_unreferenced_images_locked(&current, Some(released))
+                        .await;
                     let mut coord = self.coord.lock().expect("dispatch coord");
                     for id in finished {
+                        self.executor.release_input(&id);
                         coord.awaiting_steers.remove(&id);
                     }
                 }
@@ -838,6 +1000,7 @@ impl SessionInbox {
             return true;
         }
         let accepted = exec_res.is_ok() || self.executor.was_accepted(&item.id);
+        self.executor.release_input(&item.id);
         let error = exec_res
             .err()
             .map(|msg| msg.chars().take(500).collect::<String>());
@@ -847,8 +1010,13 @@ impl SessionInbox {
         };
         let mut updated = current.clone();
         updated.version += 1;
+        let mut released: HashSet<String> = HashSet::new();
         if let Some(entry) = updated.items.iter_mut().find(|entry| entry.id == item.id) {
             entry.status = if accepted {
+                for img in &mut entry.images {
+                    released.insert(img.id.clone());
+                    img.env_context = None;
+                }
                 ItemStatus::Delivered
             } else {
                 ItemStatus::Failed
@@ -856,8 +1024,12 @@ impl SessionInbox {
             entry.uncertain = None;
             entry.error = if accepted { None } else { error.clone() };
         }
-        if self.save_locked(&mut guard, updated).await.is_err() {
+        if self.save_locked(&mut guard, updated.clone()).await.is_err() {
             return false;
+        }
+        if accepted {
+            self.prune_unreferenced_images_locked(&updated, Some(released))
+                .await;
         }
         self.emit_inbox_transition(
             &item.id,

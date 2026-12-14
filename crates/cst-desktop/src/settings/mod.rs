@@ -1,3 +1,5 @@
+pub mod capture_section;
+pub mod capture_tab;
 pub mod general_tab;
 pub mod preferences_tab;
 pub mod providers_tab;
@@ -23,13 +25,14 @@ use gpui_kit::{
 };
 
 use crate::accessibility::A11yElementExt as _;
+use crate::settings::capture_tab::{CaptureTabEvent, CaptureTabView};
 use crate::settings::general_tab::{
     GeneralControlRow, GeneralTabKbdProps, general_focusable_rows, general_row_track_key,
     is_update_channel_actionable, is_update_row_actionable, render_general_tab,
 };
 use crate::settings::preferences_tab::{PreferencesTabEvent, PreferencesTabView};
 use crate::settings::providers_tab::{ProvidersTabEvent, ProvidersTabView};
-use crate::settings::shortcuts_tab::render_shortcuts_tab;
+use crate::settings::shortcuts_tab::{ShortcutsCaptureProps, render_shortcuts_tab};
 use crate::settings::tools_tab::{ToolsTabEvent, ToolsTabView};
 use crate::theme::kbd_focus::{
     DialogNavStep, KbdDynamicBoundsTracker, pointer_moved_past_threshold, resolve_dialog_nav_key,
@@ -45,6 +48,64 @@ pub(crate) fn activates_button(event: &gpui::KeyDownEvent) -> bool {
     !event.is_held
         && event.keystroke.modifiers == gpui::Modifiers::default()
         && matches!(event.keystroke.key.as_str(), "enter" | "space")
+}
+
+pub(super) fn keystroke_to_hotkey_spec(ks: &gpui::Keystroke) -> Option<String> {
+    let raw = ks.key.as_str().to_ascii_lowercase();
+    if matches!(
+        raw.as_str(),
+        "control" | "shift" | "alt" | "platform" | "meta" | "super" | "win" | "capslock"
+    ) {
+        return None;
+    }
+
+    let (main_key, allows_bare) = if let Some(rest) = raw.strip_prefix('f')
+        && let Ok(num) = rest.parse::<u32>()
+        && (1..=24).contains(&num)
+    {
+        (format!("F{num}"), true)
+    } else if raw.len() == 1 {
+        let ch = raw.as_bytes()[0].to_ascii_uppercase();
+        if ch.is_ascii_uppercase() || ch.is_ascii_digit() {
+            ((ch as char).to_string(), false)
+        } else {
+            return None;
+        }
+    } else {
+        match raw.as_str() {
+            "printscreen" | "snapshot" | "prtsc" => ("PrtSc".to_owned(), true),
+            "pause" => ("Pause".to_owned(), true),
+            "insert" => ("Insert".to_owned(), false),
+            "delete" => ("Delete".to_owned(), false),
+            "home" => ("Home".to_owned(), false),
+            "end" => ("End".to_owned(), false),
+            "pageup" => ("PageUp".to_owned(), false),
+            "pagedown" => ("PageDown".to_owned(), false),
+            "space" => ("Space".to_owned(), false),
+            "scrolllock" => ("ScrollLock".to_owned(), true),
+            _ => return None,
+        }
+    };
+
+    let has_mod = ks.modifiers.control || ks.modifiers.alt || ks.modifiers.shift;
+    if !allows_bare && !has_mod {
+        return None;
+    }
+
+    let mut parts = Vec::with_capacity(4);
+    if ks.modifiers.control {
+        parts.push("Ctrl");
+    }
+    if ks.modifiers.alt {
+        parts.push("Alt");
+    }
+    if ks.modifiers.shift {
+        parts.push("Shift");
+    }
+    parts.push(&main_key);
+    let spec = parts.join("+");
+    cst_capture::HotkeySpec::parse(&spec).ok()?;
+    Some(spec)
 }
 
 pub(crate) fn move_picker_cursor(
@@ -75,15 +136,17 @@ pub enum SettingsCategory {
     Providers,
     Preferences,
     Tools,
+    Capture,
     Shortcuts,
 }
 
 impl SettingsCategory {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::General,
         Self::Providers,
         Self::Preferences,
         Self::Tools,
+        Self::Capture,
         Self::Shortcuts,
     ];
 
@@ -93,7 +156,8 @@ impl SettingsCategory {
             Self::Providers => 1,
             Self::Preferences => 2,
             Self::Tools => 3,
-            Self::Shortcuts => 4,
+            Self::Capture => 4,
+            Self::Shortcuts => 5,
         }
     }
 
@@ -103,6 +167,7 @@ impl SettingsCategory {
             Self::Providers => "提供商",
             Self::Preferences => "模型偏好",
             Self::Tools => "工具配置",
+            Self::Capture => "截图设置",
             Self::Shortcuts => "快捷键",
         }
     }
@@ -113,6 +178,7 @@ impl SettingsCategory {
             Self::Providers => "settings-tab-providers",
             Self::Preferences => "settings-tab-preferences",
             Self::Tools => "settings-tab-tools",
+            Self::Capture => "settings-tab-capture",
             Self::Shortcuts => "settings-tab-shortcuts",
         }
     }
@@ -211,7 +277,7 @@ pub struct SettingsView {
     page_slide: motion::PageSlide,
     body_scroll: ScrollHandle,
     body_smooth_scroll: SmoothWheelController,
-    tab_rects: Rc<[Cell<(f32, f32)>; 5]>,
+    tab_rects: Rc<[Cell<(f32, f32)>; 6]>,
     tab_bar_focus: FocusHandle,
     tab_kbd_active: bool,
     suppress_focus_kbd_for: Option<FocusHandle>,
@@ -226,9 +292,11 @@ pub struct SettingsView {
     logs_layout_override: Option<cst_os::KitLayout>,
     shortcuts_focus: FocusHandle,
     shortcuts_kbd_active: bool,
+    recording_hotkey: Option<&'static str>,
     providers_tab: Entity<ProvidersTabView>,
     preferences_tab: Entity<PreferencesTabView>,
     tools_tab: Entity<ToolsTabView>,
+    capture_tab: Entity<CaptureTabView>,
     optimistic_theme: Option<ThemeModeDto>,
     optimistic_keyboard_style: Option<KeyboardFocusStyleDto>,
     keyboard_style_saving: bool,
@@ -253,6 +321,7 @@ impl SettingsView {
             cx.new(|cx| PreferencesTabView::new(client.clone(), body_scroll.clone(), window, cx));
         let tools_tab =
             cx.new(|cx| ToolsTabView::new(client.clone(), body_scroll.clone(), window, cx));
+        let capture_tab = cx.new(|cx| CaptureTabView::new(client.clone(), window, cx));
 
         let tab_bar_focus = cx.focus_handle().tab_stop(true);
         let general_focus = cx.focus_handle().tab_stop(true);
@@ -308,6 +377,25 @@ impl SettingsView {
                 }
             }),
         );
+        subs.push(cx.observe(&tools_tab, |_, _, cx| {
+            cx.notify();
+        }));
+        subs.push(
+            cx.subscribe_in(&capture_tab, window, |this, _, ev, window, cx| match ev {
+                CaptureTabEvent::ReturnToTabBar => {
+                    this.focus_tab_bar_from_content(window, cx);
+                }
+                CaptureTabEvent::Notice(msg) => {
+                    cx.emit(SettingsViewEvent::Notice(msg.clone()));
+                }
+                CaptureTabEvent::ErrorMessage(msg) => {
+                    cx.emit(SettingsViewEvent::ErrorMessage(msg.clone()));
+                }
+            }),
+        );
+        subs.push(cx.observe(&capture_tab, |_, _, cx| {
+            cx.notify();
+        }));
         subs.push(cx.on_focus(&tab_bar_focus, window, |this, window, cx| {
             let suppressed = this
                 .suppress_focus_kbd_for
@@ -353,8 +441,15 @@ impl SettingsView {
             cx.notify();
         }));
         subs.push(cx.on_blur(&shortcuts_focus, window, |this, _, cx| {
+            let mut changed = false;
             if this.shortcuts_kbd_active {
                 this.shortcuts_kbd_active = false;
+                changed = true;
+            }
+            if this.recording_hotkey.take().is_some() {
+                changed = true;
+            }
+            if changed {
                 cx.notify();
             }
         }));
@@ -380,9 +475,11 @@ impl SettingsView {
             logs_layout_override: None,
             shortcuts_focus,
             shortcuts_kbd_active: false,
+            recording_hotkey: None,
             providers_tab,
             preferences_tab,
             tools_tab,
+            capture_tab,
             optimistic_theme: None,
             optimistic_keyboard_style: None,
             keyboard_style_saving: false,
@@ -429,6 +526,12 @@ impl SettingsView {
         &self.tools_tab
     }
 
+    pub fn is_recording_hotkey(&self, cx: &gpui::App) -> bool {
+        (self.category == SettingsCategory::Shortcuts && self.recording_hotkey.is_some())
+            || (self.category == SettingsCategory::Capture
+                && self.capture_tab.read(cx).is_recording_hotkey())
+    }
+
     pub fn focus_on_enter(
         &mut self,
         from_keyboard: bool,
@@ -438,6 +541,7 @@ impl SettingsView {
         self.body_scroll.set_offset(point(px(0.0), px(0.0)));
         self.general_kbd_active = false;
         self.shortcuts_kbd_active = false;
+        self.recording_hotkey = None;
         self.suppress_focus_kbd_for = (!from_keyboard && !self.tab_bar_focus.is_focused(window))
             .then(|| self.tab_bar_focus.clone());
         self.tab_kbd_active = from_keyboard;
@@ -450,7 +554,13 @@ impl SettingsView {
     fn refresh_entered_category(&self, cx: &mut Context<Self>) {
         match self.category {
             SettingsCategory::General => self.sync_update_status(cx),
-            SettingsCategory::Tools => self.tools_tab.update(cx, |tab, cx| tab.reload_settings(cx)),
+            SettingsCategory::Tools => {
+                self.tools_tab.update(cx, |tab, cx| tab.reload_settings(cx));
+            }
+            SettingsCategory::Capture | SettingsCategory::Shortcuts => {
+                self.capture_tab
+                    .update(cx, |tab, cx| tab.reload_settings(cx));
+            }
             _ => {}
         }
     }
@@ -492,6 +602,7 @@ impl SettingsView {
     fn focus_tab_bar_from_content(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.general_kbd_active = false;
         self.shortcuts_kbd_active = false;
+        self.recording_hotkey = None;
         self.suppress_focus_kbd_for = None;
         self.tab_kbd_active = true;
         self.tab_last_pointer = Some(window.mouse_position());
@@ -511,7 +622,9 @@ impl SettingsView {
             SettingsCategory::Tools => self
                 .tools_tab
                 .update(cx, |tab, cx| tab.is_any_input_composing(window, cx)),
-            SettingsCategory::General | SettingsCategory::Shortcuts => false,
+            SettingsCategory::General | SettingsCategory::Capture | SettingsCategory::Shortcuts => {
+                false
+            }
         }
     }
 
@@ -529,7 +642,8 @@ impl SettingsView {
                 self.tools_tab
                     .update(cx, |tab, cx| tab.consume_composing_escape(window, cx));
             }
-            SettingsCategory::General | SettingsCategory::Shortcuts => {}
+            SettingsCategory::General | SettingsCategory::Capture | SettingsCategory::Shortcuts => {
+            }
         }
     }
 
@@ -704,6 +818,7 @@ impl SettingsView {
         // Only dismiss transient popovers when switching between settings tabs; preserve any
         // in-progress custom provider form so returning to `提供商` never discards unsaved edits.
         self.dismiss_click_outside_dropdowns(cx);
+        self.recording_hotkey = None;
         self.body_scroll.set_offset(point(px(0.0), px(0.0)));
         let old_idx = self.category.index();
         let new_idx = category.index();
@@ -724,6 +839,7 @@ impl SettingsView {
     pub fn leave(&mut self, cx: &mut Context<Self>) {
         self.page_slide = motion::PageSlide::default();
         self.suppress_focus_kbd_for = None;
+        self.recording_hotkey = None;
         self.general_tracker.cancel_pending_scroll();
         self.close_tab_surfaces(cx);
     }
@@ -731,6 +847,8 @@ impl SettingsView {
     fn close_tab_surfaces(&mut self, cx: &mut Context<Self>) {
         self.providers_tab.update(cx, ProvidersTabView::leave);
         self.preferences_tab.update(cx, PreferencesTabView::leave);
+        self.tools_tab.update(cx, ToolsTabView::leave);
+        self.capture_tab.update(cx, CaptureTabView::leave);
     }
 
     pub fn dismiss_dropdowns_on_scroll(
@@ -744,13 +862,21 @@ impl SettingsView {
         let b = self
             .providers_tab
             .update(cx, |pt, cx| pt.dismiss_dropdowns_on_scroll(window, cx));
-        a || b
+        let c = self
+            .tools_tab
+            .update(cx, |tt, cx| tt.dismiss_dropdowns_on_scroll(window, cx));
+        let d = self
+            .capture_tab
+            .update(cx, |ct, cx| ct.dismiss_dropdowns_on_scroll(window, cx));
+        a || b || c || d
     }
 
     pub fn has_dropdown(&self, cx: &gpui::App) -> bool {
         match self.category {
             SettingsCategory::Preferences => self.preferences_tab.read(cx).has_dropdown(),
             SettingsCategory::Providers => self.providers_tab.read(cx).has_dropdown(),
+            SettingsCategory::Tools => self.tools_tab.read(cx).has_dropdown(),
+            SettingsCategory::Capture => self.capture_tab.read(cx).has_dropdown(),
             _ => false,
         }
     }
@@ -766,6 +892,14 @@ impl SettingsView {
             SettingsCategory::Tools => self
                 .tools_tab
                 .update(cx, |tt, cx| tt.dismiss_topmost(window, cx)),
+            SettingsCategory::Capture => self
+                .capture_tab
+                .update(cx, |ct, cx| ct.dismiss_topmost(window, cx)),
+            SettingsCategory::Shortcuts if self.recording_hotkey.is_some() => {
+                self.recording_hotkey = None;
+                cx.notify();
+                true
+            }
             _ => false,
         }
     }
@@ -791,6 +925,10 @@ impl SettingsView {
             SettingsCategory::Tools => {
                 self.tools_tab
                     .update(cx, |tt, cx| tt.focus_from_tabbar(window, cx));
+            }
+            SettingsCategory::Capture => {
+                self.capture_tab
+                    .update(cx, |ct, cx| ct.focus_from_tabbar(window, cx));
             }
             SettingsCategory::Shortcuts => {
                 self.shortcuts_kbd_active = true;
@@ -849,6 +987,29 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(field) = self.recording_hotkey {
+            cx.stop_propagation();
+            if event.is_held {
+                return;
+            }
+            if event.keystroke.key.as_str() == "escape" {
+                self.recording_hotkey = None;
+                cx.notify();
+                return;
+            }
+            if let Some(spec) = keystroke_to_hotkey_spec(&event.keystroke) {
+                self.recording_hotkey = None;
+                self.capture_tab.update(cx, |tab, cx| {
+                    tab.patch_settings_external(
+                        serde_json::json!({ field: spec }),
+                        Some(format!("快捷键已更新为 {spec}")),
+                        cx,
+                    );
+                });
+                cx.notify();
+            }
+            return;
+        }
         if !self.shortcuts_focus.is_focused(window)
             || event.keystroke.modifiers != gpui::Modifiers::default()
         {
@@ -1258,6 +1419,12 @@ impl SettingsView {
         closed |= self
             .providers_tab
             .update(cx, |pt, cx| pt.dismiss_click_outside_dropdowns(cx));
+        closed |= self
+            .tools_tab
+            .update(cx, |tt, cx| tt.dismiss_click_outside_dropdowns(cx));
+        closed |= self
+            .capture_tab
+            .update(cx, |ct, cx| ct.dismiss_click_outside_dropdowns(cx));
         closed
     }
 
@@ -1312,6 +1479,7 @@ impl Render for SettingsView {
             self.tab_rects[2].get(),
             self.tab_rects[3].get(),
             self.tab_rects[4].get(),
+            self.tab_rects[5].get(),
         ];
         let tabs_measured = rects.iter().all(|&(_, w)| w > 0.0);
         let active_rect = rects[self.category.index()];
@@ -1319,14 +1487,14 @@ impl Render for SettingsView {
 
         let mut tab_bar = div()
             .on_children_prepainted(move |bounds, window, _| {
-                // Five in-flow tabs, optionally followed by the absolute indicator.
-                let [first, second, third, fourth, fifth, ..] = bounds.as_slice() else {
+                // Six in-flow tabs, optionally followed by the absolute indicator.
+                let [first, second, third, fourth, fifth, sixth, ..] = bounds.as_slice() else {
                     return;
                 };
                 let mut changed = false;
                 for (rect, tab) in rects_capture
                     .iter()
-                    .zip([first, second, third, fourth, fifth])
+                    .zip([first, second, third, fourth, fifth, sixth])
                 {
                     let next = (
                         f32::from(tab.origin.x - first.origin.x),
@@ -1557,9 +1725,54 @@ impl Render for SettingsView {
             SettingsCategory::Providers => self.providers_tab.clone().into_any_element(),
             SettingsCategory::Preferences => self.preferences_tab.clone().into_any_element(),
             SettingsCategory::Tools => self.tools_tab.clone().into_any_element(),
+            SettingsCategory::Capture => self.capture_tab.clone().into_any_element(),
             SettingsCategory::Shortcuts => {
+                // 跨端修改热键后停留在快捷键页也能即时同步最新配置（P1-26）
+                self.capture_tab.update(cx, |tab, cx| {
+                    tab.sync_if_stale(cx);
+                });
                 let e_short_key = entity.clone();
+                let e_record = entity.clone();
+                let e_reset = entity.clone();
+                let (cap_settings, cap_status) = {
+                    let t = self.capture_tab.read(cx);
+                    (t.settings().clone(), t.status().clone())
+                };
                 render_shortcuts_tab(
+                    ShortcutsCaptureProps {
+                        settings: &cap_settings,
+                        status: &cap_status,
+                        recording_field: self.recording_hotkey,
+                        on_toggle_record: Rc::new(move |field, w, cx| {
+                            e_record.update(cx, |this, cx| {
+                                if this.recording_hotkey == Some(field) {
+                                    this.recording_hotkey = None;
+                                } else {
+                                    this.recording_hotkey = Some(field);
+                                    this.suppress_focus_kbd_for =
+                                        Some(this.shortcuts_focus.clone());
+                                    this.shortcuts_focus.focus(w, cx);
+                                }
+                                cx.notify();
+                            });
+                        }),
+                        on_reset_defaults: Rc::new(move |_, cx| {
+                            e_reset.update(cx, |this, cx| {
+                                this.recording_hotkey = None;
+                                this.capture_tab.update(cx, |tab, cx| {
+                                    tab.patch_settings_external(
+                                        serde_json::json!({
+                                            "regionHotkey": "F1",
+                                            "quickHotkey": "LCtrl+RCtrl",
+                                        }),
+                                        Some("已恢复默认截图快捷键。".to_owned()),
+                                        cx,
+                                    );
+                                });
+                                cx.notify();
+                            });
+                        }),
+                    },
                     mono_family,
                     &palette,
                     &self.shortcuts_focus,
@@ -1590,6 +1803,23 @@ impl Render for SettingsView {
                 this.consume_composing_escape(window, cx);
             }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.category == SettingsCategory::Shortcuts && this.recording_hotkey.is_some() {
+                    window.prevent_default();
+                    this.handle_shortcuts_key(ev, window, cx);
+                    return;
+                }
+                if this.category == SettingsCategory::Capture
+                    && this.capture_tab.read(cx).is_recording_hotkey()
+                {
+                    let handled = this
+                        .capture_tab
+                        .update(cx, |tab, cx| tab.handle_recorded_hotkey(ev, window, cx));
+                    if handled {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        return;
+                    }
+                }
                 if ev.keystroke.key.as_str() == "tab"
                     && !ev.keystroke.modifiers.control
                     && !ev.keystroke.modifiers.alt

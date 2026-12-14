@@ -2117,6 +2117,18 @@ impl SessionManager {
         client_message_id: &str,
         queue_item_id: Option<&str>,
     ) -> Result<String, SessionStoreError> {
+        self.append_input_with_metadata(message, client_message_id, queue_item_id, None)
+    }
+
+    /// The optional host metadata is part of the same rewrite as the user and
+    /// deduplication entries. Only the store assigns userEntryId.
+    pub fn append_input_with_metadata(
+        &mut self,
+        message: AgentMessage,
+        client_message_id: &str,
+        queue_item_id: Option<&str>,
+        metadata: Option<(String, JsonValue)>,
+    ) -> Result<String, SessionStoreError> {
         if message.role() != "user" || self.store.is_poisoned() {
             return Err(SessionStoreError::InvalidOperation(
                 "Correlated input requires a user message and a writable store".to_owned(),
@@ -2141,6 +2153,19 @@ impl SessionManager {
                 "queueItemId": queue_item_id,
             })),
         }));
+        if let Some((custom_type, mut data)) = metadata {
+            let fields = data.as_object_mut().ok_or_else(|| {
+                SessionStoreError::InvalidOperation("Input metadata must be an object".into())
+            })?;
+            fields.insert("userEntryId".into(), JsonValue::String(id.clone()));
+            candidate.push_entry_in_memory(SessionEntry::Custom(CustomEntry {
+                id: candidate.next_id(),
+                parent_id: candidate.leaf_id.clone(),
+                timestamp: now_iso_timestamp(),
+                custom_type,
+                data: Some(data),
+            }));
+        }
         self.store.rewrite_all(
             &candidate.file_entries,
             self.store.is_persisted() && !candidate.flushed,

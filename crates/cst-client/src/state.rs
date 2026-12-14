@@ -664,6 +664,8 @@ impl Default for WebSearchSettingsDto {
 pub struct ClientSnapshot {
     pub revision: u64,
     pub web_search_revision: u64,
+    pub capture_settings_revision: u64,
+    pub capture_revision: u64,
     pub connected: bool,
     pub reconnecting: bool,
     pub channel_mode: ChannelModeDto,
@@ -681,6 +683,10 @@ pub struct ClientSnapshot {
     pub tui_settings_corrupt: bool,
     pub update_state: Option<Arc<UpdateStateDto>>,
     pub last_oauth_event: Option<Arc<Value>>,
+    /// Bounded FIFO queue `(seq, event)` of recent capture SSE events so rapid consecutive
+    /// dual-Ctrl shots never overwrite each other before the UI loop wakes (`P1-16`).
+    pub capture_events: Arc<Vec<(u64, Arc<Value>)>>,
+    pub last_capture_event: Option<Arc<Value>>,
 }
 
 impl Default for ClientSnapshot {
@@ -688,6 +694,8 @@ impl Default for ClientSnapshot {
         Self {
             revision: 0,
             web_search_revision: 0,
+            capture_settings_revision: 0,
+            capture_revision: 0,
             connected: false,
             reconnecting: false,
             channel_mode: ChannelModeDto::AppActive,
@@ -705,6 +713,8 @@ impl Default for ClientSnapshot {
             tui_settings_corrupt: false,
             update_state: None,
             last_oauth_event: None,
+            capture_events: Arc::new(Vec::new()),
+            last_capture_event: None,
         }
     }
 }

@@ -5,6 +5,7 @@ use cst_client::{ContentSearchMatchDto, SessionSummary, TitleSearchMatchDto};
 use cst_search::{MatchSpan, match_query};
 use gpui::{HighlightStyle, ScrollHandle, StyledText};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Input, InputState};
@@ -191,8 +192,21 @@ pub fn render_sidebar(
             let on_menu_rclick = Rc::clone(&cb.on_open_session_menu);
             let on_menu_btn = Rc::clone(&cb.on_open_session_menu);
             let sid_click = sid.clone();
+            let sid_prepaint = sid.clone();
             let sid_rclick = sid.clone();
             let sid_menu = sid.clone();
+            let is_drop_target = !batch_mode
+                && cx
+                    .try_global::<super::floating_capture::FloatingCaptureDropTargets>()
+                    .is_some_and(|g| {
+                        g.dragging
+                            && matches!(
+                                g.hovered,
+                                Some(super::floating_capture::FloatingDropTarget::SidebarSession(
+                                    ref target_id
+                                )) if target_id == &sid
+                            )
+                    });
             let row_group = SharedString::from(format!("sidebar-row-grp-{sid}"));
 
             let row_a11y_id = SharedString::from(format!("sidebar-session-row-{sid}"));
@@ -235,10 +249,35 @@ pub fn render_sidebar(
                 .h(row_height)
                 .px(space::MD)
                 .rounded(radius::CONTROL)
-                .bg(animated_row_bg)
-                .text_color(animated_row_fg)
+                .bg(if is_drop_target {
+                    palette.accent_subtle
+                } else {
+                    animated_row_bg
+                })
+                .border_1()
+                .border_color(if is_drop_target {
+                    palette.accent_ink
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_color(if is_drop_target {
+                    palette.accent_ink
+                } else {
+                    animated_row_fg
+                })
                 .flex()
                 .items_center()
+                .on_prepaint(move |bounds, _, cx| {
+                    if !batch_mode
+                        && cx.has_global::<super::floating_capture::FloatingCaptureDropTargets>()
+                    {
+                        let g =
+                            cx.global_mut::<super::floating_capture::FloatingCaptureDropTargets>();
+                        if g.dragging {
+                            g.sidebar_rows.push((sid_prepaint.clone(), bounds));
+                        }
+                    }
+                })
                 .on_hover(move |active, w, cx| {
                     if *active {
                         motion::PointerFlag::enter(&row_hover_flag, w, cx);
@@ -339,6 +378,16 @@ pub fn render_sidebar(
                         .truncate()
                         .child(cjk_inline_label(title_text)),
                 )
+                .children(is_drop_target.then(|| {
+                    div()
+                        .flex_shrink_0()
+                        .pl(px(6.0))
+                        .text_size(px(11.0))
+                        .line_height(px(14.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(palette.accent_ink)
+                        .child("松开插入")
+                }))
                 .child(
                     div()
                         .id(menu_btn_id.clone())

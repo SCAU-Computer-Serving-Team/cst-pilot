@@ -11,7 +11,7 @@ export function ExportDocument({ snapshot, preview = false }: { snapshot: Export
 	const results = matchToolResults(snapshot.entries);
 	const deprecatedRunbooks = collectDeprecatedRunbooks(snapshot.entries, snapshot.deprecatedRunbooks);
 	const turns = groupTurns(snapshot.entries.filter(({ message }) => isConversationMessage(message)));
-	const format = snapshot.options.format;
+	const format = snapshot.options.format === "html" ? "html" : "png";
 	return (
 		<main className="export-document" data-format={format} data-preview={preview || undefined}>
 			<header className="export-heading">

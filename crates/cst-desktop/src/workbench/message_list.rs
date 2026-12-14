@@ -19,6 +19,7 @@ use gpui::{
     ListAlignment, ListOffset, ListState, ObjectFit, Pixels, StyledImage as _, StyledText, TextRun,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::base::text::TextViewStyle;
 use gpui_kit::component::input::{Enter, Textarea, TextareaState};
 use gpui_kit::component::{Icon, Sizable as _};
@@ -48,7 +49,8 @@ use crate::tools::codemode_card::{CodemodeCardProps, render_codemode_card};
 use crate::tools::normal_card::{render_normal_tool_card_with_args, render_normal_tool_row_inert};
 use crate::tools::{SpecialToolDispatchProps, render_special_tool_component};
 use crate::workbench::image_viewer::{
-    LightboxImageTarget, gpui_image_from_bytes, gpui_image_from_handle,
+    LightboxImageTarget, LightboxQueueEntry, LightboxReadOnlyQueue, gpui_image_from_bytes,
+    gpui_image_from_handle, render_env_corner_badge,
 };
 use crate::workbench::markdown_view::{
     CopyFeedbackTracker, MarkdownStreamStore, build_markdown_style, render_copyable_text_block,
@@ -1523,49 +1525,241 @@ impl MessageListView {
             .flatten();
 
         let img_row_opt = (!images.is_empty()).then(|| {
+            let resolved: Vec<(usize, LightboxQueueEntry)> = images
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, part)| {
+                    let img_arc = self.resolve_image_part(session_id, part, cx)?;
+                    Some((
+                        idx,
+                        LightboxQueueEntry {
+                            title: SharedString::from(format!("用户消息附图 {}", idx + 1)),
+                            dimensions: None,
+                            image: img_arc,
+                            env_context: part.env_context.clone(),
+                        },
+                    ))
+                })
+                .collect();
+            let queue_entries: Arc<Vec<LightboxQueueEntry>> =
+                Arc::new(resolved.iter().map(|(_, e)| e.clone()).collect());
             let mut img_row = div().flex().flex_wrap().gap(space::SM);
-            for (idx, part) in images.iter().enumerate() {
-                if let Some(img_arc) = self.resolve_image_part(session_id, part, cx) {
-                    let ent_open = entity.clone();
-                    let img_open = Arc::clone(&img_arc);
-                    let user_img_id = SharedString::from(format!("user-msg-img-{turn_key}-{idx}"));
-                    img_row = img_row.child(
-                        div()
-                            .id(user_img_id.clone())
-                            .test_support()
-                            .a11y_button(user_img_id, "预览用户消息附图")
-                            .w(px(120.0))
-                            .h(px(88.0))
-                            .rounded(radius::ROW)
-                            .border_1()
-                            .border_color(palette.border_subtle)
-                            .overflow_hidden()
-                            .on_click(move |_, w, cx| {
-                                let prior = w.focused(cx);
-                                let target = LightboxImageTarget {
-                                    title: SharedString::from("用户消息附图"),
-                                    dimensions: None,
-                                    image: Arc::clone(&img_open),
-                                    prior_focus: prior,
-                                };
-                                ent_open.update(cx, |_, cx| {
-                                    cx.emit(MessageListEvent::OpenLightbox(target));
-                                });
-                            })
-                            .child(
-                                img(ImageSource::Image(img_arc))
-                                    .size_full()
-                                    .object_fit(ObjectFit::Cover),
-                            ),
-                    );
-                }
+            for (q_idx, (idx, entry)) in resolved.into_iter().enumerate() {
+                let ent_open = entity.clone();
+                let img_arc = Arc::clone(&entry.image);
+                let img_open = Arc::clone(&entry.image);
+                let env_ctx = entry.env_context.clone();
+                let has_env = env_ctx.is_some();
+                let title_open = entry.title.clone();
+                let ro_queue = (queue_entries.len() > 1).then(|| LightboxReadOnlyQueue {
+                    entries: Arc::clone(&queue_entries),
+                    index: q_idx,
+                });
+                let user_img_id = SharedString::from(format!("user-msg-img-{turn_key}-{idx}"));
+                img_row = img_row.child(
+                    div()
+                        .id(user_img_id.clone())
+                        .test_support()
+                        .a11y_button(user_img_id, "预览用户消息附图")
+                        .relative()
+                        .w(px(120.0))
+                        .h(px(88.0))
+                        .rounded(radius::ROW)
+                        .border_1()
+                        .border_color(if has_env {
+                            palette.accent_ink
+                        } else {
+                            palette.border_subtle
+                        })
+                        .overflow_hidden()
+                        .on_click(move |_, w, cx| {
+                            let prior = w.focused(cx);
+                            let target = LightboxImageTarget {
+                                title: title_open.clone(),
+                                dimensions: None,
+                                image: Arc::clone(&img_open),
+                                prior_focus: prior,
+                                env_context: env_ctx.clone(),
+                                draft_image_handle: None,
+                                readonly_queue: ro_queue.clone(),
+                            };
+                            ent_open.update(cx, |_, cx| {
+                                cx.emit(MessageListEvent::OpenLightbox(target));
+                            });
+                        })
+                        .child(
+                            img(ImageSource::Image(img_arc))
+                                .size_full()
+                                .object_fit(ObjectFit::Cover),
+                        )
+                        .children(has_env.then(|| render_env_corner_badge(palette))),
+                );
             }
             img_row
         });
 
+        #[derive(Clone, Copy, Default)]
+        struct UserBubbleMorphState {
+            was_editing: bool,
+            view_w: f32,
+            view_h: f32,
+            edit_h: f32,
+            from_w: f32,
+            to_w: f32,
+            from_h: f32,
+            to_h: f32,
+            started_at: Option<Instant>,
+        }
+
+        const MORPH_MS: f32 = 200.0;
+        let eval_morph = |s: &UserBubbleMorphState, now: Instant| -> (f32, f32, bool) {
+            let Some(started) = s.started_at else {
+                return (s.to_w, s.to_h, false);
+            };
+            let raw = (now.saturating_duration_since(started).as_secs_f32() * 1000.0 / MORPH_MS)
+                .clamp(0.0, 1.0);
+            if raw >= 1.0 {
+                return (s.to_w, s.to_h, false);
+            }
+            let inv = 1.0 - raw;
+            let eased = 1.0 - inv * inv * inv;
+            (
+                s.from_w + (s.to_w - s.from_w) * eased,
+                s.from_h + (s.to_h - s.from_h) * eased,
+                true,
+            )
+        };
+
+        let morph_state = window.use_keyed_state(
+            SharedString::from(format!("user-bubble-morph-{turn_key}")),
+            cx,
+            |_, _| UserBubbleMorphState::default(),
+        );
+        let now = Instant::now();
+        let scale_factor = window.scale_factor();
+        let reduce_motion = cx.reduce_motion();
+        let is_editing = editing_textarea.is_some();
+        let edit_focus_t = motion::animated_state_progress(
+            SharedString::from(format!("user-bubble-edit-focus-{turn_key}")),
+            is_editing,
+            window,
+            cx,
+        );
+
+        let desired_w = if let Some(ref edit_ta) = editing_textarea {
+            let live_text = edit_ta.read(cx).value();
+            measure_inline_bubble_width(live_text.as_ref(), img_row_opt.is_some(), window)
+        } else {
+            morph_state.read(cx).view_w
+        };
+        let desired_h = {
+            let snap = *morph_state.read(cx);
+            if is_editing {
+                if snap.edit_h > 1.0 {
+                    snap.edit_h
+                } else {
+                    snap.view_h
+                }
+            } else {
+                snap.view_h
+            }
+        };
+
+        let (anim_w, anim_h, morph_active) = {
+            let snap = *morph_state.read(cx);
+            let mode_changed = snap.was_editing != is_editing;
+            let target_w = if desired_w > 1.0 {
+                desired_w
+            } else {
+                snap.to_w
+            };
+            let target_h = if desired_h > 1.0 {
+                desired_h
+            } else {
+                snap.to_h
+            };
+
+            if reduce_motion {
+                if mode_changed
+                    || (snap.to_w - target_w).abs() > 0.5
+                    || (snap.to_h - target_h).abs() > 0.5
+                    || snap.started_at.is_some()
+                {
+                    morph_state.update(cx, |s, _| {
+                        s.was_editing = is_editing;
+                        s.from_w = target_w;
+                        s.to_w = target_w;
+                        s.from_h = target_h;
+                        s.to_h = target_h;
+                        s.started_at = None;
+                    });
+                }
+                (target_w, target_h, false)
+            } else {
+                let (live_w, live_h, was_animating) = eval_morph(&snap, now);
+                let size_changed = (is_editing || was_animating || mode_changed)
+                    && ((target_w > 1.0 && (snap.to_w - target_w).abs() > 0.75)
+                        || (target_h > 1.0 && (snap.to_h - target_h).abs() > 0.75));
+                if mode_changed || size_changed {
+                    let start_w = if live_w > 1.0 {
+                        live_w
+                    } else if snap.view_w > 1.0 {
+                        snap.view_w
+                    } else {
+                        target_w
+                    };
+                    let start_h = if live_h > 1.0 {
+                        live_h
+                    } else if snap.view_h > 1.0 {
+                        snap.view_h
+                    } else {
+                        target_h
+                    };
+                    let should_animate =
+                        (start_w - target_w).abs() > 0.75 || (start_h - target_h).abs() > 0.75;
+                    morph_state.update(cx, |s, _| {
+                        s.was_editing = is_editing;
+                        s.from_w = start_w;
+                        s.to_w = target_w;
+                        s.from_h = start_h;
+                        s.to_h = target_h;
+                        s.started_at = should_animate.then_some(now);
+                    });
+                    if should_animate {
+                        window.request_animation_frame();
+                        (
+                            motion::snap_device_px(start_w, scale_factor),
+                            motion::snap_device_px(start_h, scale_factor),
+                            true,
+                        )
+                    } else {
+                        (target_w, target_h, false)
+                    }
+                } else if was_animating {
+                    window.request_animation_frame();
+                    (
+                        motion::snap_device_px(live_w, scale_factor),
+                        motion::snap_device_px(live_h, scale_factor),
+                        true,
+                    )
+                } else {
+                    if snap.started_at.is_some() {
+                        morph_state.update(cx, |s, _| s.started_at = None);
+                    }
+                    (target_w, target_h, false)
+                }
+            }
+        };
+        let morph_w_active = morph_active && anim_w > 1.0;
+        let morph_h_active = morph_active && anim_h > 1.0;
+
         if let Some(edit_textarea) = editing_textarea {
             let live_text = edit_textarea.read(cx).value().to_string();
-            let target_w = measure_inline_bubble_width(&live_text, img_row_opt.is_some(), window);
+            let edit_w = if morph_w_active {
+                anim_w.max(72.0)
+            } else {
+                desired_w.max(72.0)
+            };
 
             let ent_submit_key = entity.clone();
             let ent_cancel_key = entity.clone();
@@ -1573,22 +1767,64 @@ impl MessageListView {
             let ta_for_esc = edit_textarea.clone();
             let ta_for_up = edit_textarea.clone();
             let ta_for_down = edit_textarea.clone();
+            let morph_edit_prepaint = morph_state.clone();
 
+            let mut edit_inner = div()
+                .w_full()
+                .px(px(12.0))
+                .py(space::MD)
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(space::SM)
+                .on_prepaint(move |bounds, window, cx| {
+                    let h = f32::from(bounds.size.height);
+                    if h > 1.0 && (morph_edit_prepaint.read(cx).edit_h - h).abs() > 0.75 {
+                        morph_edit_prepaint.update(cx, |s, _| s.edit_h = h);
+                        window.request_animation_frame();
+                    }
+                });
+
+            if let Some(img_row) = img_row_opt {
+                edit_inner = edit_inner.child(img_row);
+            }
+
+            edit_inner = edit_inner.child(
+                div().w_full().min_h(scale::BODY.line_height).child(
+                    Textarea::new(&edit_textarea)
+                        .accessibility_id(SharedString::from(format!(
+                            "user-inline-edit-input-{turn_key}"
+                        )))
+                        .aria_label("编辑用户消息")
+                        .xsmall()
+                        .appearance(false)
+                        .bordered(false)
+                        .p_0()
+                        .w_full()
+                        .text_size(scale::BODY.font_size)
+                        .line_height(scale::BODY.line_height),
+                ),
+            );
+
+            let edit_border = motion::lerp_hsla(
+                gpui::transparent_black(),
+                palette.border_focus,
+                edit_focus_t,
+            );
             let mut edit_bubble = div()
                 .id(SharedString::from(format!(
                     "user-inline-edit-bubble-{turn_key}"
                 )))
                 .test_support()
-                .w(px(target_w))
+                .w(px(edit_w))
                 .max_w_full()
-                .px(px(12.0))
-                .py(space::MD)
                 .rounded(radius::ROW)
+                .border_1()
+                .border_color(edit_border)
                 .bg(palette.bg_surface)
                 .flex()
                 .flex_col()
                 .justify_center()
-                .gap(space::SM)
                 .capture_action(move |_: &gpui_kit::component::input::MoveUp, window, cx| {
                     if crate::shell::input_nav::handle_textarea_vertical_boundary(
                         &ta_for_up, false, window, cx,
@@ -1634,28 +1870,12 @@ impl MessageListView {
                             let _ = this.dismiss_inline_edit(cx);
                         });
                     }
-                });
+                })
+                .child(edit_inner);
 
-            if let Some(img_row) = img_row_opt {
-                edit_bubble = edit_bubble.child(img_row);
+            if morph_h_active {
+                edit_bubble = edit_bubble.h(px(anim_h.max(24.0))).overflow_hidden();
             }
-
-            edit_bubble = edit_bubble.child(
-                div().w_full().min_h(scale::BODY.line_height).child(
-                    Textarea::new(&edit_textarea)
-                        .accessibility_id(SharedString::from(format!(
-                            "user-inline-edit-input-{turn_key}"
-                        )))
-                        .aria_label("编辑用户消息")
-                        .xsmall()
-                        .appearance(false)
-                        .bordered(false)
-                        .p_0()
-                        .w_full()
-                        .text_size(scale::BODY.font_size)
-                        .line_height(scale::BODY.line_height),
-                ),
-            );
 
             let ent_cancel_btn = entity.clone();
             let ent_submit_btn = entity.clone();
@@ -1725,18 +1945,42 @@ impl MessageListView {
                 .into_any_element();
         }
 
-        let mut bubble = div()
+        let morph_view_prepaint = morph_state.clone();
+        let mut bubble_inner = div()
             .max_w(px(560.0))
             .px(space::LG)
             .py(space::MD)
-            .rounded(radius::ROW)
-            .bg(palette.bg_surface)
             .flex()
             .flex_col()
-            .gap(space::SM);
+            .gap(space::SM)
+            .on_prepaint(move |bounds, _window, cx| {
+                let w = f32::from(bounds.size.width);
+                let h = f32::from(bounds.size.height);
+                let snap = *morph_view_prepaint.read(cx);
+                if (w > 1.0 && (snap.view_w - w).abs() > 0.75)
+                    || (h > 1.0 && (snap.view_h - h).abs() > 0.75)
+                {
+                    morph_view_prepaint.update(cx, |s, _| {
+                        if w > 1.0 {
+                            s.view_w = w;
+                            if s.started_at.is_none() && !s.was_editing {
+                                s.to_w = w;
+                                s.from_w = w;
+                            }
+                        }
+                        if h > 1.0 {
+                            s.view_h = h;
+                            if s.started_at.is_none() && !s.was_editing {
+                                s.to_h = h;
+                                s.from_h = h;
+                            }
+                        }
+                    });
+                }
+            });
 
         if let Some(img_row) = img_row_opt {
-            bubble = bubble.child(img_row);
+            bubble_inner = bubble_inner.child(img_row);
         }
 
         if !text.trim().is_empty() {
@@ -1745,12 +1989,33 @@ impl MessageListView {
             } else {
                 SharedString::from(text.clone()).into_any_element()
             };
-            bubble = bubble.child(
+            bubble_inner = bubble_inner.child(
                 apply_scale(div(), scale::BODY)
                     .pb(space::MICRO)
                     .text_color(palette.text_primary)
                     .child(text_el),
             );
+        }
+
+        let view_border = motion::lerp_hsla(
+            gpui::transparent_black(),
+            palette.border_focus,
+            edit_focus_t,
+        );
+        let mut bubble = div()
+            .max_w(px(560.0))
+            .rounded(radius::ROW)
+            .border_1()
+            .border_color(view_border)
+            .bg(palette.bg_surface)
+            .flex()
+            .flex_col()
+            .child(bubble_inner);
+        if morph_w_active {
+            bubble = bubble.w(px(anim_w.max(48.0))).overflow_hidden();
+        }
+        if morph_h_active {
+            bubble = bubble.h(px(anim_h.max(24.0))).overflow_hidden();
         }
 
         let copy_id = SharedString::from(format!("user-copy-{turn_key}"));
@@ -1893,32 +2158,59 @@ impl MessageListView {
             .gap(space::SM);
 
         if !item.images.is_empty() {
+            let queue_entries: Arc<Vec<LightboxQueueEntry>> = Arc::new(
+                item.images
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, handle)| LightboxQueueEntry {
+                        title: SharedString::from(format!("待发消息附图 {}", idx + 1)),
+                        dimensions: Some(handle.dimensions()),
+                        image: gpui_image_from_handle(handle),
+                        env_context: handle.env_context(),
+                    })
+                    .collect(),
+            );
             let mut row = div().flex().flex_wrap().gap(space::SM);
-            for (idx, handle) in item.images.iter().enumerate() {
-                let gpui_img = gpui_image_from_handle(handle);
+            for (idx, entry) in queue_entries.iter().enumerate() {
+                let gpui_img = Arc::clone(&entry.image);
                 let ent_open = entity.clone();
-                let img_open = Arc::clone(&gpui_img);
-                let dims = Some(handle.dimensions());
+                let img_open = Arc::clone(&entry.image);
+                let dims = entry.dimensions;
+                let env_ctx = entry.env_context.clone();
+                let has_env = env_ctx.is_some();
+                let title_open = entry.title.clone();
+                let ro_queue = (queue_entries.len() > 1).then(|| LightboxReadOnlyQueue {
+                    entries: Arc::clone(&queue_entries),
+                    index: idx,
+                });
                 let ob_img_id = SharedString::from(format!("outbox-img-{mid}-{idx}"));
                 row = row.child(
                     div()
                         .id(ob_img_id.clone())
                         .test_support()
                         .a11y_button(ob_img_id, "预览待发消息附图")
+                        .relative()
                         .w(px(80.0))
                         .h(px(64.0))
                         .rounded(radius::ROW)
                         .border_1()
-                        .border_color(palette.border_subtle)
+                        .border_color(if has_env {
+                            palette.accent_ink
+                        } else {
+                            palette.border_subtle
+                        })
                         .overflow_hidden()
                         .on_click(move |_, w, cx| {
                             let prior = w.focused(cx);
                             ent_open.update(cx, |_, cx| {
                                 cx.emit(MessageListEvent::OpenLightbox(LightboxImageTarget {
-                                    title: SharedString::from("待发消息附图"),
+                                    title: title_open.clone(),
                                     dimensions: dims,
                                     image: Arc::clone(&img_open),
                                     prior_focus: prior,
+                                    env_context: env_ctx.clone(),
+                                    draft_image_handle: None,
+                                    readonly_queue: ro_queue.clone(),
                                 }));
                             });
                         })
@@ -1926,7 +2218,8 @@ impl MessageListView {
                             img(ImageSource::Image(gpui_img))
                                 .size_full()
                                 .object_fit(ObjectFit::Cover),
-                        ),
+                        )
+                        .children(has_env.then(|| render_env_corner_badge(palette))),
                 );
             }
             bubble = bubble.child(row);
@@ -2770,6 +3063,7 @@ impl MessageListView {
                             .or_else(|| block.get("id"))
                             .and_then(Value::as_str)
                             .map(str::to_owned),
+                        env_context: block.get("envContext").cloned(),
                     };
                     resolved_images.push(self.resolve_image_part(&session.id, &part, cx));
                 }
@@ -2868,6 +3162,9 @@ impl MessageListView {
                         dimensions: None,
                         image: img_arc,
                         prior_focus: prior,
+                        env_context: None,
+                        draft_image_handle: None,
+                        readonly_queue: None,
                     }));
                 });
             }),
@@ -4376,8 +4673,34 @@ impl MessageListView {
                     ),
                     ConversationPart::Image(img_part) => {
                         if let Some(img_arc) = self.resolve_image_part(&session.id, img_part, cx) {
+                            let mut seg_entries = Vec::new();
+                            let mut my_q_idx = 0usize;
+                            for (p_idx, candidate) in segment.parts.iter().enumerate() {
+                                if let ConversationPart::Image(part) = &candidate.part
+                                    && let Some(arc) =
+                                        self.resolve_image_part(&session.id, part, cx)
+                                {
+                                    if p_idx == v_idx {
+                                        my_q_idx = seg_entries.len();
+                                    }
+                                    seg_entries.push(LightboxQueueEntry {
+                                        title: SharedString::from(format!(
+                                            "诊断结果截图 {}",
+                                            seg_entries.len() + 1
+                                        )),
+                                        dimensions: None,
+                                        image: arc,
+                                        env_context: part.env_context.clone(),
+                                    });
+                                }
+                            }
+                            let ro_queue = (seg_entries.len() > 1).then(|| LightboxReadOnlyQueue {
+                                entries: Arc::new(seg_entries),
+                                index: my_q_idx,
+                            });
                             let ent_open = entity.clone();
                             let img_open = Arc::clone(&img_arc);
+                            let env_ctx = img_part.env_context.clone();
                             let asst_img_id =
                                 SharedString::from(format!("assistant-img-{turn_key}-{v_idx}"));
                             div()
@@ -4394,10 +4717,16 @@ impl MessageListView {
                                     ent_open.update(cx, |_, cx| {
                                         cx.emit(MessageListEvent::OpenLightbox(
                                             LightboxImageTarget {
-                                                title: SharedString::from("诊断结果截图"),
+                                                title: SharedString::from(format!(
+                                                    "诊断结果截图 {}",
+                                                    my_q_idx + 1
+                                                )),
                                                 dimensions: None,
                                                 image: Arc::clone(&img_open),
                                                 prior_focus: prior,
+                                                env_context: env_ctx.clone(),
+                                                draft_image_handle: None,
+                                                readonly_queue: ro_queue.clone(),
                                             },
                                         ));
                                     });
@@ -6196,7 +6525,11 @@ async fn load_turn_images_into_pool(
         } else {
             return Err(invalid_image());
         };
-        draft.attach_image(pool.admit_image(bytes, None)?)?;
+        draft.attach_image(pool.admit_image_with_context(
+            bytes,
+            None,
+            part.env_context.clone(),
+        )?)?;
     }
     Ok(draft.images)
 }

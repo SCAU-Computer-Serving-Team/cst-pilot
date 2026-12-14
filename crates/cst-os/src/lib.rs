@@ -6,7 +6,20 @@ pub mod fs_safe;
 pub mod json;
 pub mod layout;
 pub mod locks;
+pub mod overlay_control;
 pub mod process;
+
+/// Resolve opt-outs before the portable launcher sanitizes the environment or elevates.
+pub fn global_hotkey_opt_out() -> bool {
+    [
+        "CST_DISABLE_GLOBAL_HOTKEY",
+        "CST_DISABLE_GLOBAL_HOTKEYS",
+        "CST_DESKTOP_UX_PROBE",
+        "CST_E2E_ISOLATED",
+    ]
+    .into_iter()
+    .any(|k| std::env::var(k).is_ok_and(|s| is_truthy_env_value(&s)))
+}
 pub mod update_types;
 
 pub use discovery::{
@@ -27,10 +40,12 @@ pub use layout::{
 };
 pub use locks::{RunbookDirectoryLock, ServerInstanceLock, SessionOwnerLock, UpdateLock};
 pub use process::{
-    ProcessIdentity, ProcessTokenInfo, PublicOsEnvironment, attach_parent_console_if_stdio_missing,
-    can_elevate_same_user, current_process_token_info, is_elevated, is_process_alive,
-    launch_detached, probe_public_os_environment, query_machine_app_path, query_process_image_path,
-    query_process_token_info, system_directory, windows_directory,
+    DeElevationOutcome, ElevationOutcome, ProcessIdentity, ProcessTokenInfo, PublicOsEnvironment,
+    attach_parent_console_if_stdio_missing, can_elevate_same_user, current_process_token_info,
+    ensure_process_elevated, is_elevated, is_process_alive, launch_detached,
+    probe_public_os_environment, query_machine_app_path, query_process_image_path,
+    query_process_token_info, relaunch_gui_unelevated_via_shell, system_directory,
+    windows_directory,
 };
 pub use update_types::{HandoffRequest, LaunchReceipt, RestartUi, RollbackReason, UpdateReport};
 

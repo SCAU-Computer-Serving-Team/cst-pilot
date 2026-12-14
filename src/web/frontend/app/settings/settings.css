@@ -73,9 +73,14 @@
 
 /* 轻块选项组（常规页 界面主题 / 方向键选中样式 / 认证方式：对齐 storybook.html segPill 240ms --ease-in-out 滑块） */
 .settings-chip-group { position: relative; display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.settings-chip-group--recessed { padding: 2px; gap: 2px; border-radius: 6px; background: var(--bg-track-recess); border: 1px solid var(--border-subtle); }
 .settings-chip-pill { position: absolute; top: 0; left: 0; height: var(--h-compact); border: 1px solid var(--border-subtle); border-radius: var(--radius-control); background: var(--bg-surface); pointer-events: none; z-index: 0; transition: transform var(--normal) var(--ease-in-out), width var(--normal) var(--ease-in-out); }
+.settings-chip-group--recessed .settings-chip-pill { top: 2px; height: 24px; background: var(--bg-elevated); box-shadow: var(--craft-lift); }
 .settings-chip-pill[data-instant="true"] { transition: none; }
 .settings-chip { position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: var(--h-compact); padding: 0 10px; border: 1px solid transparent; border-radius: var(--radius-control); background: transparent; color: var(--text-secondary); font-size: var(--font-ui); font-weight: 400; line-height: var(--line-ui); white-space: nowrap; cursor: default; transition: background-color var(--fast) var(--ease-out), border-color var(--fast) var(--ease-out), color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out); }
+.settings-chip-group--recessed .settings-chip { height: 24px; font-size: var(--font-caption); line-height: var(--line-caption); cursor: pointer; }
+.settings-chip-group--recessed .settings-chip:hover:not(:disabled):not([data-selected="true"]) { background: transparent; color: var(--text-primary); }
+.settings-chip-group--recessed .settings-chip[data-selected="true"] { background: var(--bg-elevated); }
 .settings-chip:hover:not(:disabled):not([data-selected="true"]) { background: var(--bg-hover); color: var(--text-primary); }
 .settings-chip:active:not(:disabled) { transform: scale(var(--scale-press)); }
 .settings-chip-group[data-kbd-active="true"] .settings-chip:hover:not([data-selected="true"]) { background: transparent; color: var(--text-secondary); }
@@ -242,7 +247,133 @@
 @keyframes settings-page-slide-out { from { opacity: 1; transform: translateX(0); } to { opacity: 0; transform: translateX(calc(-1 * var(--settings-page-from-x))); } }
 
 .settings-shortcuts .settings-flat-row { min-height: 48px; padding: 0; color: var(--text-primary); font-size: var(--font-body); line-height: var(--line-body); }
-.settings-shortcuts kbd, .settings-key-kbd { display: inline-flex; align-items: center; justify-content: center; height: var(--h-compact); min-width: max-content; padding: 0 var(--space-inline); border: 1px solid var(--border-subtle); border-radius: var(--radius-control); background: var(--bg-surface); color: var(--text-primary); font-family: var(--font-mono); font-size: var(--font-caption); font-weight: 500; box-shadow: none; line-height: var(--line-caption); }
+.settings-shortcuts kbd, .settings-key-kbd { display: inline-flex; align-items: center; justify-content: center; height: var(--h-compact); min-width: max-content; padding: 0 var(--space-inline); border: 1px solid var(--border-subtle); border-radius: var(--radius-control); background: var(--bg-surface); color: var(--text-primary); font-family: var(--font-mono); font-size: var(--font-caption); font-weight: 500; box-shadow: none; line-height: var(--line-caption); transition: border-color var(--fast) var(--ease-out), background-color var(--fast) var(--ease-out), color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out); }
+button.settings-key-kbd { cursor: pointer; }
+button.settings-key-kbd:hover:not(:disabled) { border-color: var(--border-strong); background: var(--bg-hover); }
+button.settings-key-kbd:active:not(:disabled) { transform: scale(var(--scale-press)); }
+button.settings-key-kbd[data-recording="true"] { border-color: var(--accent-ink); background: var(--accent-tint); color: var(--accent-ink); }
+button.settings-key-kbd:disabled { opacity: 0.45; cursor: not-allowed; }
+.settings-hotkey-group { display: inline-flex; align-items: center; gap: 8px; flex: none; }
+
+/* 36×20 胶囊 Switch 开关（对齐 q4RVG / xvgAZ / kgnET） */
+.settings-switch {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	width: 36px;
+	height: 20px;
+	padding: 2px;
+	border: 0;
+	border-radius: var(--radius-full);
+	background: var(--bg-track-recess);
+	box-shadow: inset 0 0 0 1px var(--border-subtle);
+	cursor: pointer;
+	flex: none;
+	transition: background-color var(--normal) var(--ease-in-out), box-shadow var(--normal) var(--ease-in-out);
+}
+.settings-switch[aria-checked="true"] {
+	background: var(--accent-solid);
+	box-shadow: inset 0 0 0 1px transparent;
+}
+.settings-switch:disabled { opacity: 0.45; cursor: not-allowed; }
+.settings-switch:focus-visible { outline: none; box-shadow: var(--focus-shadow); }
+.settings-switch-thumb {
+	width: 16px;
+	height: 16px;
+	border-radius: var(--radius-full);
+	background: #FFFFFF;
+	box-shadow: 0 1px 2px rgba(17, 17, 17, 0.22);
+	transform: translate3d(0, 0, 0);
+	transition: transform var(--normal) var(--ease-in-out);
+}
+.settings-switch[aria-checked="true"] .settings-switch-thumb {
+	transform: translate3d(16px, 0, 0);
+}
+
+/* 图片格式 PNG ⌄ 下拉菜单（对齐 q4RVG / AXCS5 / TPqR3） */
+.settings-format-dropdown { position: relative; flex: none; }
+.settings-format-trigger {
+	display: inline-flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	min-width: 80px;
+	height: 28px;
+	padding: 0 10px;
+	border: 1px solid var(--border-subtle);
+	border-radius: var(--radius-control);
+	background: var(--bg-workspace);
+	color: var(--text-primary);
+	font-size: var(--font-caption);
+	font-weight: 500;
+	cursor: pointer;
+	transition: background-color var(--fast) var(--ease-out), border-color var(--fast) var(--ease-out), transform var(--duration-press) var(--ease-out);
+}
+.settings-format-trigger:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--border-strong); }
+.settings-format-trigger[aria-expanded="true"] { border-color: var(--border-focus); }
+.settings-format-trigger:disabled { opacity: 0.45; cursor: not-allowed; }
+.settings-format-trigger > svg { color: var(--text-secondary); transition: transform var(--normal) var(--ease-out); }
+.settings-format-trigger[aria-expanded="true"] > svg { transform: rotate(180deg); }
+.settings-format-menu {
+	position: absolute;
+	top: 32px;
+	right: 0;
+	z-index: 30;
+	width: 156px;
+	padding: 4px;
+	border-radius: var(--radius-row);
+	border: 1px solid var(--border-subtle);
+	background: var(--bg-elevated);
+	box-shadow: var(--craft-lift);
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+	transform-origin: top right;
+	opacity: 0;
+	transform: translateY(-4px) scale(0.96);
+	transition: opacity var(--fast) var(--ease-out), transform var(--fast) var(--ease-out);
+}
+.settings-format-menu[data-state="open"] {
+	opacity: 1;
+	transform: translateY(0) scale(1);
+	transition: opacity var(--duration-open) var(--ease-out), transform var(--duration-open) var(--ease-out);
+}
+.settings-format-menu[data-state="exiting"] {
+	opacity: 0;
+	transform: translateY(-4px) scale(0.96);
+	pointer-events: none;
+}
+.settings-format-option {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	width: 100%;
+	height: 28px;
+	padding: 0 8px;
+	border: 0;
+	border-radius: var(--radius-control);
+	background: transparent;
+	color: var(--text-primary);
+	font-size: var(--font-caption);
+	cursor: pointer;
+	transition: background-color var(--fast) var(--ease-out);
+}
+.settings-format-option:hover:not(:disabled) { background: var(--bg-hover); }
+.settings-format-option[aria-selected="true"] { background: var(--bg-item-active); font-weight: 500; }
+.settings-format-option[aria-selected="true"] > svg { color: var(--accent-ink); }
+.settings-format-option:disabled { opacity: 0.5; color: var(--text-muted); cursor: not-allowed; }
+.settings-format-option-note { font-size: 11px; color: var(--text-muted); }
+
+/* 无损态自动隐藏图片格式与最大边长（可打断 grid-row + 透明度 + 微位移出入场动效） */
+.settings-capture-lossy-collapse { display: grid; grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows var(--normal) var(--ease-out), opacity var(--fast) var(--ease-out); }
+.settings-capture-lossy-collapse[data-open="false"] { grid-template-rows: 0fr; opacity: 0; pointer-events: none; transition: grid-template-rows var(--fast) var(--ease-out), opacity var(--fast) var(--ease-out); }
+.settings-capture-lossy-inner { min-height: 0; overflow: visible; transform: translateY(0); transition: transform var(--normal) var(--ease-out); }
+.settings-capture-lossy-collapse[data-animating="true"] > .settings-capture-lossy-inner,
+.settings-capture-lossy-collapse[data-open="false"] > .settings-capture-lossy-inner { overflow: clip; }
+.settings-capture-lossy-collapse[data-open="false"] > .settings-capture-lossy-inner { transform: translateY(-4px); transition: transform var(--fast) var(--ease-out); }
+@media (prefers-reduced-motion: reduce) {
+  .settings-capture-lossy-collapse, .settings-capture-lossy-inner { transition: none; }
+}
 
 .settings-credential-form { margin: 0; }
 .settings-provider-config { display: flex; flex-direction: column; }
@@ -288,7 +419,7 @@
   .settings-page-heading { gap: var(--space-component); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .settings-advanced-trigger svg, .settings-nav-link, .settings-back, .settings-inline-action, .settings-chip, .settings-chip-pill, .settings-service-row, .settings-model, .settings-models-toggle { transition: none; }
+  .settings-advanced-trigger svg, .settings-nav-link, .settings-back, .settings-inline-action, .settings-chip, .settings-chip-pill, .settings-service-row, .settings-model, .settings-models-toggle, .settings-switch, .settings-switch-thumb, .settings-format-trigger, .settings-format-trigger > svg, .settings-format-menu, .settings-format-option, .settings-key-kbd { transition: none; }
   .settings-subpage-enter, .settings-model-card[data-expanded="true"] .settings-model:nth-child(n+7), .settings-service-card[data-expanded="true"] .settings-service-row:nth-child(n+7), ::view-transition-old(settings-page), ::view-transition-new(settings-page) { animation: none; }
   .app-layout[data-view-transitions="false"] .settings-workspace[data-settings-slide] .settings-route { animation: none; }
 }

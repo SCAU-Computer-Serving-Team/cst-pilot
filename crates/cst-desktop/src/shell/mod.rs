@@ -1,4 +1,5 @@
 pub mod exit_dialog;
+pub(crate) mod floating_capture;
 pub(crate) mod input_nav;
 mod layout_view;
 mod lifecycle;
@@ -149,11 +150,22 @@ struct RenameSessionModalState {
 }
 
 #[derive(Clone)]
+enum TopNoticeActionKind {
+    UndoBranchSwitch {
+        session_id: String,
+        previous_leaf_id: String,
+        selected_leaf_id: String,
+    },
+    OpenSavedCapture {
+        capture_id: String,
+    },
+    SwitchCapturePresetHigh,
+}
+
+#[derive(Clone)]
 struct TopNoticeAction {
     label: SharedString,
-    session_id: String,
-    previous_leaf_id: String,
-    selected_leaf_id: String,
+    kind: TopNoticeActionKind,
 }
 
 #[derive(Default)]
@@ -252,7 +264,20 @@ pub struct AppShell {
     update_dismiss_focus: FocusHandle,
     workspace_error: Option<SharedString>,
     top_notice: Option<SharedString>,
-    top_notice_action: Option<TopNoticeAction>,
+    top_notice_warning: bool,
+    top_notice_actions: Vec<TopNoticeAction>,
+    observed_capture_rev: u64,
+    active_overlay_requests: BTreeSet<String>,
+    in_flight_capture_ids: BTreeSet<String>,
+    locked_quick_targets: std::collections::VecDeque<(String, Option<cst_client::DraftKey>)>,
+    floating_captures: Vec<floating_capture::FloatingCaptureEntry>,
+    last_floating_dock_snapshot: Option<floating_capture::FloatingDockExitSnapshot>,
+    floating_dock_drag: floating_capture::FloatingDockDragState,
+    floating_lightbox_index: Option<usize>,
+    last_floating_lightbox: Option<crate::workbench::image_viewer::LightboxImageTarget>,
+    floating_lightbox_prior_focus: Option<FocusHandle>,
+    floating_lightbox_trap_focus: FocusHandle,
+    floating_lightbox_close_focus: FocusHandle,
     error_banner_timer: BannerCountdownState,
     notice_banner_timer: BannerCountdownState,
     shader_scheduler: ShaderFrameScheduler,
@@ -293,7 +318,7 @@ pub struct AppShell {
     last_update_dialog: Option<UpdateDialogInertSnapshot>,
     last_exit_dialog: Option<(ExitCheckReport, bool)>,
     banner_presence: TransitionState<f32>,
-    last_banner: Option<(bool, SharedString, Option<SharedString>)>,
+    last_banner: Option<(bool, bool, SharedString, Vec<SharedString>)>,
     tooltip_session: Option<String>,
     _subscriptions: Vec<Subscription>,
 }

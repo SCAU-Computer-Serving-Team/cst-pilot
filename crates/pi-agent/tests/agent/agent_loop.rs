@@ -65,6 +65,69 @@ fn scripted_stream_fn(steps: Vec<AssistantMessage>) -> (AgentStreamFn, Arc<Atomi
     (stream_fn, calls)
 }
 
+#[tokio::test]
+async fn request_limit_aborts_before_stream_for_system_tools_and_images() {
+    let large = "a".repeat(65536);
+    let image = UserContentBlock::Image(pi_ai::ImageContent {
+        mime_type: "image/png".into(),
+        data: large.clone(),
+    });
+    for case in ["system", "user", "tool-image", "tool-schema"] {
+        let mut model = pi_agent::default_agent_model();
+        model.input_limits = Some(pi_ai::ModelInputLimits {
+            max_request_bytes: Some(32768),
+            ..Default::default()
+        });
+        let mut ctx = AgentContext {
+            messages: vec![],
+            tools: vec![],
+        };
+        let mut prompt = UserMessage::new("ok");
+        match case {
+            "system" => ctx.messages.push(AgentMessage::System(SystemMessage {
+                content: SystemContent::Text(large.clone()),
+                sections: None,
+                tools_added: None,
+                tools_removed: None,
+                timestamp: 1,
+            })),
+            "user" => prompt.content = pi_ai::UserContent::Blocks(vec![image.clone()]),
+            "tool-image" => ctx
+                .messages
+                .push(AgentMessage::ToolResult(pi_ai::ToolResultMessage {
+                    tool_call_id: "id".into(),
+                    tool_name: "test".into(),
+                    content: vec![image.clone()],
+                    is_error: false,
+                    details: None,
+                    usage: None,
+                    nested_calls: None,
+                    timestamp: 1,
+                    duration_ms: None,
+                })),
+            _ => ctx.tools.push(AgentTool::new(
+                "tool",
+                "test",
+                "definition",
+                json!({"type":"object","description":large}),
+                Arc::new(|_, _, _, _| Box::pin(async { Ok(AgentToolResult::text("ok")) })),
+            )),
+        }
+        let (stream, calls) = scripted_stream_fn(vec![]);
+        let result = pi_agent::try_run_agent_loop(
+            vec![AgentMessage::User(prompt)],
+            ctx,
+            AgentLoopConfig::new(model),
+            Arc::new(|_| Box::pin(async {})),
+            None,
+            stream,
+        )
+        .await;
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "{case}");
+        assert!(result.unwrap_err().contains("上限"), "{case}");
+    }
+}
+
 #[test]
 fn agent_event_and_tool_outcome_serde_use_snake_case_tags_and_camel_case_fields() {
     let assistant_msg = faux_text_message("hello");

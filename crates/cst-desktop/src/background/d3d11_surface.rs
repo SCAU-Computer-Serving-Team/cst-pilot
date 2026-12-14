@@ -78,16 +78,16 @@ mod imp {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP;
     use windows::Win32::Graphics::Direct3D11::{
-        D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_SHADER_RESOURCE, D3D11_BLEND_DESC,
-        D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_SRC_ALPHA,
-        D3D11_BOX, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COMPARISON_NEVER,
-        D3D11_CPU_ACCESS_WRITE, D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-        D3D11_MAP_WRITE_DISCARD, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC,
-        D3D11_SAMPLER_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_CLAMP,
-        D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE,
-        ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
-        ID3D11RasterizerState, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
-        ID3D11VertexShader,
+        D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
+        D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD,
+        D3D11_BLEND_SRC_ALPHA, D3D11_BOX, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL,
+        D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_WRITE, D3D11_CULL_NONE, D3D11_FILL_SOLID,
+        D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_WRITE_DISCARD, D3D11_RASTERIZER_DESC,
+        D3D11_RENDER_TARGET_BLEND_DESC, D3D11_RESOURCE_MISC_GENERATE_MIPS, D3D11_SAMPLER_DESC,
+        D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC,
+        D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE, ID3D11BlendState,
+        ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RasterizerState,
+        ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
     };
     use windows::Win32::Graphics::Dxgi::Common::{
         DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -111,6 +111,7 @@ mod imp {
             u32,
             u32,
             DXGI_FORMAT,
+            bool,
             ID3D11Texture2D,
             ID3D11ShaderResourceView,
         )>,
@@ -241,31 +242,43 @@ mod imp {
             device: &ID3D11Device,
             min_w: u32,
             min_h: u32,
+            exact_size: bool,
             format: DXGI_FORMAT,
-        ) -> Result<(u32, u32, ID3D11Texture2D, ID3D11ShaderResourceView)> {
+        ) -> Result<(u32, u32, bool, ID3D11Texture2D, ID3D11ShaderResourceView)> {
             let need_area = u64::from(min_w.max(64)) * u64::from(min_h.max(64));
-            if let Some((aw, ah, afmt, ref tex, ref srv)) = self.backdrop_tex {
+            if let Some((aw, ah, afmt, has_mips, ref tex, ref srv)) = self.backdrop_tex {
                 let alloc_area = u64::from(aw) * u64::from(ah);
                 let oversized =
                     alloc_area > 1024 * 1024 && alloc_area > need_area.saturating_mul(4);
-                if aw >= min_w && ah >= min_h && afmt == format {
+                let size_ok = if exact_size {
+                    aw == min_w && ah == min_h
+                } else {
+                    aw >= min_w && ah >= min_h
+                };
+                if size_ok && afmt == format {
                     if !oversized {
                         self.backdrop_small_streak = 0;
-                        return Ok((aw, ah, tex.clone(), srv.clone()));
+                        return Ok((aw, ah, has_mips, tex.clone(), srv.clone()));
                     }
                     self.backdrop_small_streak = self.backdrop_small_streak.saturating_add(1);
                     if self.backdrop_small_streak < 120 {
-                        return Ok((aw, ah, tex.clone(), srv.clone()));
+                        return Ok((aw, ah, has_mips, tex.clone(), srv.clone()));
                     }
                 }
             }
             self.backdrop_small_streak = 0;
-            let alloc_w = min_w.max(64).div_ceil(256) * 256;
-            let alloc_h = min_h.max(64).div_ceil(256) * 256;
-            let desc = D3D11_TEXTURE2D_DESC {
+            let (alloc_w, alloc_h) = if exact_size {
+                (min_w.max(1), min_h.max(1))
+            } else {
+                (
+                    min_w.max(64).div_ceil(256) * 256,
+                    min_h.max(64).div_ceil(256) * 256,
+                )
+            };
+            let mip_desc = D3D11_TEXTURE2D_DESC {
                 Width: alloc_w,
                 Height: alloc_h,
-                MipLevels: 1,
+                MipLevels: 0,
                 ArraySize: 1,
                 Format: format,
                 SampleDesc: DXGI_SAMPLE_DESC {
@@ -273,24 +286,39 @@ mod imp {
                     Quality: 0,
                 },
                 Usage: D3D11_USAGE_DEFAULT,
-                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_RENDER_TARGET.0) as u32,
                 CPUAccessFlags: 0,
-                MiscFlags: 0,
+                MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
             };
             // SAFETY: The live device creates the texture and view using an initialized descriptor and writable COM slots.
             unsafe {
-                let mut tex = None;
-                device
-                    .CreateTexture2D(&desc, None, Some(&mut tex))
-                    .context("CreateTexture2D(backdrop)")?;
-                let tex = tex.unwrap();
+                let mut mip_tex = None;
+                let (tex, has_mips) = if device
+                    .CreateTexture2D(&mip_desc, None, Some(&mut mip_tex))
+                    .is_ok()
+                {
+                    (mip_tex.unwrap(), true)
+                } else {
+                    let fallback_desc = D3D11_TEXTURE2D_DESC {
+                        MipLevels: 1,
+                        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                        MiscFlags: 0,
+                        ..mip_desc
+                    };
+                    let mut fb_tex = None;
+                    device
+                        .CreateTexture2D(&fallback_desc, None, Some(&mut fb_tex))
+                        .context("CreateTexture2D(backdrop)")?;
+                    (fb_tex.unwrap(), false)
+                };
                 let mut srv = None;
                 device
                     .CreateShaderResourceView(&tex, None, Some(&mut srv))
                     .context("CreateShaderResourceView(backdrop)")?;
                 let srv = srv.unwrap();
-                self.backdrop_tex = Some((alloc_w, alloc_h, format, tex.clone(), srv.clone()));
-                Ok((alloc_w, alloc_h, tex, srv))
+                self.backdrop_tex =
+                    Some((alloc_w, alloc_h, format, has_mips, tex.clone(), srv.clone()));
+                Ok((alloc_w, alloc_h, has_mips, tex, srv))
             }
         }
     }
@@ -574,8 +602,9 @@ mod imp {
             return Ok(());
         }
 
-        let (alloc_w, alloc_h, backdrop_tex, backdrop_srv) =
-            pipes.ensure_backdrop(device, cap_w, cap_h, rt_desc.Format)?;
+        let exact_size = cap_w == vp_w && cap_h == vp_h;
+        let (alloc_w, alloc_h, has_mips, backdrop_tex, backdrop_srv) =
+            pipes.ensure_backdrop(device, cap_w, cap_h, exact_size, rt_desc.Format)?;
 
         // Copy live scene underneath the overlay into `backdrop_tex` before binding SRV
         let src_box = D3D11_BOX {
@@ -598,6 +627,9 @@ mod imp {
                 0,
                 Some(&src_box),
             );
+            if has_mips {
+                d3d_ctx.GenerateMips(&backdrop_srv);
+            }
         }
 
         let scaled_radius = spec.corner_radius_px * scale_factor.max(1.0);
@@ -613,7 +645,7 @@ mod imp {
                 ctx.viewport_size[0],
                 ctx.viewport_size[1],
                 spec.opacity,
-                0.0,
+                if has_mips { 1.0 } else { 0.0 },
             ],
             slot2: [
                 scaled_blur,

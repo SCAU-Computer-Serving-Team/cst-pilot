@@ -3,7 +3,13 @@ import { CheckCircle2, CircleAlert, Download, EllipsisVertical, HardDrive, ListT
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams, useViewTransitionState } from "react-router";
 import { Composer, type ComposerConfig } from "../composer/composer";
-import { addImage, type DraftImage, releaseImageHolds } from "../composer/draft-images";
+import {
+	addImage,
+	type DraftImage,
+	deleteOutboxImageMeta,
+	releaseImageHolds,
+	setOutboxImageMeta,
+} from "../composer/draft-images";
 import { Conversation, type LocateRequest } from "../conversation/conversation";
 import { visibleQueueItems } from "../conversation/conversation-parts";
 import { QuestionPanel } from "../conversation/question-panel";
@@ -270,8 +276,14 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 	async function send(text: string, config: ComposerConfig) {
 		if (!sessionId) throw new Error("会话尚未就绪");
 		if (turnActionBusyRef.current) throw new Error("正在切换分支，请稍后重试");
-		const { messageId, ...payload } = config;
-		outbox.enqueue({ ...payload, id: messageId, sessionId, text });
+		const { messageId, imageMetas, ...payload } = config;
+		if (imageMetas) setOutboxImageMeta(messageId, imageMetas);
+		try {
+			outbox.enqueue({ ...payload, id: messageId, sessionId, text });
+		} catch (error) {
+			deleteOutboxImageMeta(messageId);
+			throw error;
+		}
 	}
 	const stop = useCallback(async () => {
 		if (!sessionId) return;
@@ -375,8 +387,9 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 			try {
 				let totalBytes = 0;
 				for (let index = 0; index < userImages.length; index++) {
-					const file = imagePartToFile(userImages[index], index);
-					held.push(await addImage(file, totalBytes));
+					const part = userImages[index]!;
+					const file = imagePartToFile(part, index);
+					held.push(await addImage(file, totalBytes, part.envContext));
 					totalBytes += file.size;
 				}
 				const imageHashes = held.map((image) => image.hash);
@@ -396,7 +409,16 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 				});
 				if (nav?.cancelled) return false;
 				// 服务端已回退叶节点：无论当前路由是否仍挂载，都必须立即将新消息送入全局发件箱继续投递。
-				outbox.enqueue(resendRecord);
+				setOutboxImageMeta(
+					resendRecord.id,
+					held.map((img) => (img.envContext ? { envContext: img.envContext } : undefined)),
+				);
+				try {
+					outbox.enqueue(resendRecord);
+				} catch (error) {
+					deleteOutboxImageMeta(resendRecord.id);
+					throw error;
+				}
 				if (active.current) void refresh().catch(() => {});
 				return true;
 			} catch (cause) {

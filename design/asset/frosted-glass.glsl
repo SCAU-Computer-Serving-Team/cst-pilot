@@ -88,10 +88,10 @@ void main() {
         refractUv = -normalIn * (u_refract * bevel) / res;
     }
 
-    // Smooth, unjittered 13x13 Gaussian kernel with texel-overlapping step (<= 1.35px)
-    // so thin 1.5px lines never fall between taps or form grid stripes.
+    // Smooth, unjittered 13x13 Gaussian kernel backed by hardware mip prefiltering (`@mipmap`)
+    // so large radii (including 200% DPI full-window scrims) produce deep, stripe-free blur.
     float radius = max(u_blur, 0.0);
-    float stepPx = min(radius * 0.14, 1.35);
+    float stepPx = clamp(radius * 0.24, 0.0, 6.0);
 
     vec3 acc = vec3(0.0);
     float wSum = 0.0;

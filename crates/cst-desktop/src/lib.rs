@@ -45,6 +45,7 @@ const REQUIRED_FONT_NAMES: &[&str] = &[
 pub struct DesktopCliArgs {
     pub help: bool,
     pub health_check: bool,
+    pub disable_global_hotkeys: bool,
     pub ui: Option<RestartUi>,
     pub kit_root: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
@@ -59,6 +60,7 @@ where
 {
     let mut help = false;
     let mut health_check = false;
+    let mut disable_global_hotkeys = false;
     let mut ui = None;
     let mut kit_root = None;
     let mut data_dir = None;
@@ -69,6 +71,7 @@ where
         match arg.as_str() {
             "--help" | "-h" => help = true,
             "--health-check" => health_check = true,
+            "--disable-global-hotkeys" => disable_global_hotkeys = true,
             "--ui" => {
                 let raw = iter
                     .next()
@@ -99,6 +102,7 @@ where
     Ok(DesktopCliArgs {
         help,
         health_check,
+        disable_global_hotkeys,
         ui,
         kit_root,
         data_dir,
@@ -316,6 +320,13 @@ pub fn forward_standalone_web_with_overrides(
     if cst_os::is_offline_env_enabled() {
         cmd.env("CST_OFFLINE", "1");
     }
+    if std::env::var("CST_ALLOW_UNELEVATED").as_deref() == Ok("1") {
+        cmd.env("CST_ALLOW_UNELEVATED", "1");
+    }
+    if cst_os::global_hotkey_opt_out() {
+        cmd.env("CST_DISABLE_GLOBAL_HOTKEYS", "1")
+            .arg("--disable-global-hotkeys");
+    }
     let effective_data_dir = data_dir
         .map(Path::to_path_buf)
         .or_else(|| std::env::var_os("CST_PILOT_DATA_DIR").map(PathBuf::from));
@@ -520,18 +531,24 @@ pub fn run_desktop_app_with_options(
         server_extra_args.push(std::ffi::OsString::from("--log-filter"));
         server_extra_args.push(std::ffi::OsString::from(spec));
     }
+    let updater_recovery_args = server_extra_args.clone();
+    if cst_os::global_hotkey_opt_out() {
+        server_extra_args.push(std::ffi::OsString::from("--disable-global-hotkeys"));
+    }
     let mut boot_opts = BootstrapOptions {
         allow_uac_server_spawn: cfg!(windows),
+        fallback_unelevated_on_uac_cancel: cfg!(windows),
         expected_desktop_exe: Some(desktop_exe),
         expected_server_exe: Some(server_exe),
         expected_updater_exe: Some(updater_exe),
-        updater_recovery_args: server_extra_args.clone(),
+        updater_recovery_args,
         server_extra_args,
         collection_hub: Some(hub.clone()),
         ..BootstrapOptions::default()
     };
     if std::env::var("CST_ALLOW_UNELEVATED").as_deref() == Ok("1") {
         boot_opts.require_elevation = false;
+        boot_opts.allow_uac_server_spawn = false;
     }
 
     enum StartupClient {

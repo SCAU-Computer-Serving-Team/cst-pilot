@@ -161,6 +161,7 @@ impl AppShell {
 
         let tooltip_overlay = motion::DesktopTooltips::install(window, cx);
 
+        let initial_capture_rev = initial_snapshot.capture_revision;
         let mut shell = Self {
             client,
             snapshot: initial_snapshot,
@@ -232,7 +233,20 @@ impl AppShell {
             update_dismiss_focus: cx.focus_handle().tab_stop(true),
             workspace_error: None,
             top_notice: None,
-            top_notice_action: None,
+            top_notice_warning: false,
+            top_notice_actions: Vec::new(),
+            observed_capture_rev: initial_capture_rev,
+            active_overlay_requests: BTreeSet::new(),
+            in_flight_capture_ids: BTreeSet::new(),
+            locked_quick_targets: std::collections::VecDeque::new(),
+            floating_captures: Vec::new(),
+            last_floating_dock_snapshot: None,
+            floating_dock_drag: floating_capture::FloatingDockDragState::default(),
+            floating_lightbox_index: None,
+            last_floating_lightbox: None,
+            floating_lightbox_prior_focus: None,
+            floating_lightbox_trap_focus: cx.focus_handle(),
+            floating_lightbox_close_focus: cx.focus_handle().tab_stop(true),
             error_banner_timer: BannerCountdownState::new(),
             notice_banner_timer: BannerCountdownState::new(),
             shader_scheduler: ShaderFrameScheduler::new(),
@@ -541,6 +555,22 @@ impl AppShell {
                             &latest_snap.last_oauth_event,
                         );
 
+                    let capture_changed = latest_snap.capture_revision != this.observed_capture_rev;
+                    if capture_changed {
+                        let last_seen = this.observed_capture_rev;
+                        let pending_events: Vec<(u64, std::sync::Arc<serde_json::Value>)> =
+                            latest_snap
+                                .capture_events
+                                .iter()
+                                .filter(|(seq, _)| *seq > last_seen)
+                                .cloned()
+                                .collect();
+                        this.observed_capture_rev = latest_snap.capture_revision;
+                        for (_, ev) in pending_events {
+                            this.handle_capture_sse_event(&ev, window, cx);
+                        }
+                    }
+
                     let prev_mode = prev_snap.channel_mode;
                     let prev_theme = this.theme_preference;
                     let prev_update_phase = prev_snap.update_state.as_ref().map(|u| u.status.phase);
@@ -692,6 +722,377 @@ impl AppShell {
             }
         })
         .detach();
+    }
+
+    fn handle_capture_sse_event(
+        &mut self,
+        event: &serde_json::Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(kind) = event.get("type").and_then(serde_json::Value::as_str) else {
+            return;
+        };
+        let target = event
+            .get("target")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("app");
+
+        match kind {
+            "capture_overlay_request" => {
+                let request_id = event
+                    .get("requestId")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                // 按 requestId 去重，防止重放事件重复拉起叠加层（B17）
+                if !request_id.is_empty()
+                    && !self.active_overlay_requests.insert(request_id.clone())
+                {
+                    return;
+                }
+                let settings: cst_capture::CaptureSettings = event
+                    .get("settings")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or_default();
+                let region_mode: cst_capture::RegionCaptureMode = event
+                    .get("mode")
+                    .and_then(|v| serde_json::from_value(v.clone()).ok())
+                    .unwrap_or(cst_capture::RegionCaptureMode::CopyToClipboard);
+                let hide_window = event
+                    .get("hideWindow")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+                    && target == "app";
+                let delay_hide_ms = event
+                    .get("delayHideMs")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(if hide_window { 180 } else { 0 });
+                // 优先采用事件透传的前端主题，未提供时回退桌面端当前主题（C06）
+                let dark_mode = event
+                    .get("darkMode")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or_else(|| {
+                        crate::theme::DesktopThemeGlobal::current(cx)
+                            .palette
+                            .mode
+                            .is_dark()
+                    });
+                let fonts_dir = cx
+                    .try_global::<crate::DesktopRuntimeObservabilityGlobal>()
+                    .map(|g| g.layout.fonts_dir().to_path_buf());
+                let client = self.client.clone();
+
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let req_id_thread = request_id.clone();
+                let _ = std::thread::Builder::new()
+                    .name("cst-f1-overlay".into())
+                    .spawn(move || {
+                        if !req_id_thread.is_empty()
+                            && cst_os::overlay_control::cancelled_for(&req_id_thread)
+                        {
+                            let _ = tx.send(Ok(cst_capture::RawRegionResult::Cancelled));
+                            return;
+                        }
+                        let _hide_guard =
+                            hide_window.then(|| cst_capture::hide_pid_windows(std::process::id()));
+                        if delay_hide_ms > 0 {
+                            let step = 20u64;
+                            let mut elapsed = 0u64;
+                            while elapsed < delay_hide_ms {
+                                if !req_id_thread.is_empty()
+                                    && cst_os::overlay_control::cancelled_for(&req_id_thread)
+                                {
+                                    let _ = tx.send(Ok(cst_capture::RawRegionResult::Cancelled));
+                                    return;
+                                }
+                                let sleep_ms = (delay_hide_ms - elapsed).min(step);
+                                std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
+                                elapsed += sleep_ms;
+                            }
+                        }
+                        if !req_id_thread.is_empty()
+                            && cst_os::overlay_control::cancelled_for(&req_id_thread)
+                        {
+                            let _ = tx.send(Ok(cst_capture::RawRegionResult::Cancelled));
+                            return;
+                        }
+                        static CAP_SEQ: std::sync::atomic::AtomicU64 =
+                            std::sync::atomic::AtomicU64::new(1);
+                        let seq = CAP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let capture_id = format!(
+                            "cap-{}-{seq}",
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_nanos())
+                                .unwrap_or(0)
+                        );
+                        let res = cst_capture::execute_region_outcome_raw(
+                            capture_id,
+                            &settings,
+                            region_mode,
+                            dark_mode,
+                            fonts_dir.as_deref(),
+                        );
+                        let _ = tx.send(res);
+                    });
+
+                cx.spawn_in(window, async move |weak, cx| {
+                    let rx_res = rx.await;
+                    if !request_id.is_empty() {
+                        let req_done = request_id.clone();
+                        let _ = weak.update(cx, |this, _| {
+                            this.active_overlay_requests.remove(&req_done);
+                        });
+                    }
+                    let Ok(res) = rx_res else {
+                        if !request_id.is_empty() {
+                            let _ = client
+                                .complete_capture_overlay(&request_id, "cancelled", None)
+                                .await;
+                        }
+                        return;
+                    };
+                    match res {
+                        Ok(cst_capture::RawRegionResult::Completed(raw))
+                            if region_mode == cst_capture::RegionCaptureMode::ReturnForComposer =>
+                        {
+                            let meta = serde_json::json!({
+                                "requestId": request_id,
+                                "id": raw.id,
+                                "trigger": raw.trigger,
+                                "mimeType": raw.mime_type,
+                                "width": raw.width,
+                                "height": raw.height,
+                                "originalBytes": raw.original_bytes,
+                                "sha256": raw.sha256,
+                                "copiedToClipboard": raw.copied_to_clipboard,
+                                "focusApp": raw.focus_app,
+                                "notify": raw.notify,
+                            });
+                            if let Err(err) = client.submit_capture_raw(meta, raw.bytes).await {
+                                let _ = client
+                                    .complete_capture_overlay(
+                                        &request_id,
+                                        "failed",
+                                        Some(err.to_string()),
+                                    )
+                                    .await;
+                            }
+                        }
+                        Ok(cst_capture::RawRegionResult::Copied) => {
+                            if !request_id.is_empty() {
+                                let _ = client
+                                    .complete_capture_overlay(&request_id, "copied", None)
+                                    .await;
+                            }
+                        }
+                        Ok(_) => {
+                            if !request_id.is_empty() {
+                                let _ = client
+                                    .complete_capture_overlay(&request_id, "cancelled", None)
+                                    .await;
+                            }
+                        }
+                        Err(err) => {
+                            let msg = err.to_string();
+                            if !request_id.is_empty() {
+                                let _ = client
+                                    .complete_capture_overlay(
+                                        &request_id,
+                                        "failed",
+                                        Some(msg.clone()),
+                                    )
+                                    .await;
+                            }
+                            let _ = weak.update(cx, |this, cx| {
+                                this.show_workspace_error(msg, cx);
+                            });
+                        }
+                    }
+                })
+                .detach();
+            }
+            "capture_started" if target == "app" => {
+                if let Some(capture_id) = event
+                    .get("captureId")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    // 快截触发瞬间（t = 0）即锁定当时的草稿键，防止采集/编码期间切会话后串投（P1-03）
+                    let locked_key = self.current_composer_draft_key();
+                    self.locked_quick_targets.retain(|(id, _)| id != capture_id);
+                    while self.locked_quick_targets.len() >= 32 {
+                        self.locked_quick_targets.pop_front();
+                    }
+                    self.locked_quick_targets
+                        .push_back((capture_id.to_owned(), locked_key));
+                }
+            }
+            "capture_ready" if target == "app" => {
+                let Some(capture_id) = event
+                    .get("captureId")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                else {
+                    return;
+                };
+                if !self.in_flight_capture_ids.insert(capture_id.clone()) {
+                    return;
+                }
+                // 优先采用触发时绑定的源草稿键（手动剪刀 originDraftKey 或快截 t=0 capture_started）；
+                // 缺失时不再猜测当前页，一律落入右下角浮窗（P1-03）。
+                let origin_draft_key = event
+                    .get("originDraftKey")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|raw| {
+                        if raw == "new" {
+                            Some(cst_client::DraftKey::NewSession)
+                        } else {
+                            raw.strip_prefix("session:")
+                                .filter(|sid| !sid.is_empty())
+                                .map(|sid| cst_client::DraftKey::Session(sid.to_owned()))
+                        }
+                    });
+                let locked_draft_key = if let Some(origin) = origin_draft_key {
+                    Some(origin)
+                } else if let Some(pos) = self
+                    .locked_quick_targets
+                    .iter()
+                    .position(|(id, _)| id == &capture_id)
+                {
+                    self.locked_quick_targets
+                        .remove(pos)
+                        .and_then(|(_, key)| key)
+                } else {
+                    None
+                };
+                let client = self.client.clone();
+                let cid_cleanup = capture_id.clone();
+                cx.spawn_in(window, async move |weak, cx| {
+                    // 先拉取并在本地校验/交付至目标草稿或可见浮窗，再发送 /ack 确认（P1-06）。
+                    let payload_res = client.fetch_capture_payload(capture_id.clone()).await;
+                    let _ = weak.update(cx, |this, _| {
+                        this.in_flight_capture_ids.remove(&cid_cleanup);
+                    });
+                    let val = match payload_res {
+                        Ok(val) => val,
+                        Err(cst_client::ClientError::Conflict { code, .. })
+                            if code == "capture_already_claimed" =>
+                        {
+                            return;
+                        }
+                        Err(err) => {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.show_workspace_error(format!("读取截图失败：{err}"), cx);
+                            });
+                            return;
+                        }
+                    };
+                    let payload = match serde_json::from_value::<cst_capture::CapturedPayload>(val)
+                    {
+                        Ok(payload) => payload,
+                        Err(err) => {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.show_workspace_error(format!("解析截图数据失败：{err}"), cx);
+                            });
+                            return;
+                        }
+                    };
+                    let ingested = weak
+                        .update_in(cx, |this, window, cx| {
+                            this.ingest_captured_payload(&payload, locked_draft_key, window, cx)
+                        })
+                        .unwrap_or(false);
+                    if ingested {
+                        let _ = client.ack_capture_payload(capture_id).await;
+                    }
+                })
+                .detach();
+            }
+            "capture_oversized" if target == "app" => {
+                let capture_id = event
+                    .get("captureId")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                if !capture_id.is_empty() {
+                    self.locked_quick_targets
+                        .retain(|(id, _)| id != &capture_id);
+                }
+                let bytes = event
+                    .get("bytes")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0) as usize;
+                let width = event
+                    .get("width")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                let height = event
+                    .get("height")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                let size_label = cst_capture::format_notice_bytes(bytes);
+                let banner_msg = if bytes > 0 {
+                    format!("截图 {size_label} 超出 12 MiB 上限，原图已保存")
+                } else {
+                    event
+                        .get("message")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("截图超出 12 MiB 对话上限，原图已保存")
+                        .to_owned()
+                };
+                let mut actions = Vec::new();
+                if !capture_id.is_empty() {
+                    actions.push(TopNoticeAction {
+                        label: SharedString::from("查看原图"),
+                        kind: TopNoticeActionKind::OpenSavedCapture { capture_id },
+                    });
+                }
+                actions.push(TopNoticeAction {
+                    label: SharedString::from("切至高档"),
+                    kind: TopNoticeActionKind::SwitchCapturePresetHigh,
+                });
+                self.show_top_warning_with_actions(
+                    banner_msg,
+                    actions,
+                    std::time::Duration::from_secs(8),
+                    cx,
+                );
+                let is_quick =
+                    event.get("trigger").and_then(serde_json::Value::as_str) == Some("quick");
+                let notify = event
+                    .get("notify")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                if is_quick && notify {
+                    cst_capture::show_quick_capture_notification(cst_capture::QuickCaptureNotice {
+                        title: "截图超出 12 MiB 对话上限".to_owned(),
+                        body: format!(
+                            "{width}×{height} · {size_label} · 原图已保存，可查看原图或切至「高」档重截"
+                        ),
+                        thumbnail_bytes: None,
+                        cache_root: None,
+                        activation: cst_capture::NoticeActivation::FocusPid(std::process::id()),
+                    });
+                }
+            }
+            "capture_blocked" if target == "app" => {
+                let msg = event
+                    .get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("截图已取消");
+                self.show_top_notice(msg.to_owned(), cx);
+            }
+            "capture_failed" if target == "app" => {
+                let msg = event
+                    .get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("截图失败");
+                self.show_workspace_error(msg.to_owned(), cx);
+            }
+            _ => {}
+        }
     }
 
     fn spawn_wakeup_listener(&self, window: &mut Window, cx: &mut Context<Self>) {

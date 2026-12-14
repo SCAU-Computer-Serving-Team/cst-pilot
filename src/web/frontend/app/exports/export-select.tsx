@@ -17,7 +17,7 @@ export function ExportSelect<T extends string>({
 }: {
 	label: string;
 	value: T;
-	items: readonly { id: T; label: string }[];
+	items: readonly { id: T; label: string; disabled?: boolean }[];
 	disabled: boolean;
 	onChange: (value: T) => void;
 	open?: boolean;
@@ -49,7 +49,7 @@ export function ExportSelect<T extends string>({
 			selectedKey={value}
 			onSelectionChange={(key) => {
 				const item = items.find((item) => item.id === key);
-				if (item) onChange(item.id);
+				if (item && !item.disabled) onChange(item.id);
 			}}
 		>
 			<div className="export-label-row">
@@ -73,6 +73,7 @@ export function ExportSelect<T extends string>({
 							key={item.id}
 							id={item.id}
 							textValue={item.label}
+							isDisabled={item.disabled}
 							className="menu-row export-select-option"
 						>
 							<span>{item.label}</span>

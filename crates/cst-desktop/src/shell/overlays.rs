@@ -59,8 +59,13 @@ impl BannerCountdownState {
 
     /// A fresh banner has its own hover hitbox and full countdown.
     pub fn start(&mut self, now: Instant) -> BannerDeadline {
+        self.start_with_duration(now, motion::BANNER_AUTO_DISMISS)
+    }
+
+    /// Starts a fresh banner countdown with an explicit auto-dismiss duration.
+    pub fn start_with_duration(&mut self, now: Instant, duration: Duration) -> BannerDeadline {
         self.generation = self.generation.wrapping_add(1);
-        self.remaining = motion::BANNER_AUTO_DISMISS;
+        self.remaining = duration;
         self.hovered = false;
         self.resume(now)
     }
@@ -492,54 +497,66 @@ pub fn render_workspace_error_bar(
 pub type NoticeActionFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// Non-blocking top notice banner (`h1BufF`:
-/// `top(20px)`, `h(40px)`, `px(16px)`, `rounded(8px)`, `CircleCheck` `16px` `$status-success` + message, `H2p2z` frosted glass).
+/// `top(20px)`, `h(40px)`, `px(16px)`, `rounded(8px)`, `CircleCheck`/`CircleAlert` `16px` + message, `H2p2z` frosted glass).
 #[allow(clippy::too_many_arguments)]
 pub fn render_top_notice_banner(
     interactive: bool,
+    is_warning: bool,
     progress: f32,
     message: SharedString,
-    action_label: Option<SharedString>,
-    on_action: Option<NoticeActionFn>,
+    actions: Vec<(SharedString, Option<NoticeActionFn>)>,
     palette: &DesktopPalette,
     transparency_enabled: bool,
     scale_factor: f32,
     on_hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let label = single_line_banner_label(&message);
-    let action_el = match (interactive, action_label, on_action) {
-        (true, Some(act_text), Some(cb)) => Some(
-            apply_scale(div(), scale::UI_MEDIUM)
-                .id("top-notice-action-btn")
-                .test_support()
-                .a11y_button("top-notice-action-btn", act_text.clone())
-                .h(height::INLINE)
-                .px(space::SM)
-                .rounded(radius::CONTROL)
-                .text_color(palette.accent_ink)
-                .flex()
-                .items_center()
-                .flex_shrink_0()
-                .hover(|s| s.bg(palette.accent_subtle))
-                .on_click(move |_, w, cx| {
-                    (cb)(w, cx);
-                    cx.stop_propagation();
-                })
-                .child(cjk_inline_label(act_text))
-                .into_any_element(),
-        ),
-        (false, Some(act_text), _) => Some(
-            apply_scale(div(), scale::UI_MEDIUM)
-                .h(height::INLINE)
-                .px(space::SM)
-                .rounded(radius::CONTROL)
-                .text_color(palette.accent_ink)
-                .flex()
-                .items_center()
-                .flex_shrink_0()
-                .child(cjk_inline_label(act_text))
-                .into_any_element(),
-        ),
-        _ => None,
+    let action_count = actions.len();
+    let action_els: Vec<gpui::AnyElement> = actions
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (act_text, cb))| {
+            let btn_id: SharedString = if idx == 0 {
+                "top-notice-action-btn".into()
+            } else {
+                format!("top-notice-action-btn-{idx}").into()
+            };
+            match (interactive, cb) {
+                (true, Some(cb)) => apply_scale(div(), scale::UI_MEDIUM)
+                    .id(btn_id.clone())
+                    .test_support()
+                    .a11y_button(btn_id, act_text.clone())
+                    .h(height::INLINE)
+                    .px(space::SM)
+                    .rounded(radius::CONTROL)
+                    .text_color(palette.accent_ink)
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .hover(|s| s.bg(palette.accent_subtle))
+                    .on_click(move |_, w, cx| {
+                        (cb)(w, cx);
+                        cx.stop_propagation();
+                    })
+                    .child(cjk_inline_label(act_text))
+                    .into_any_element(),
+                _ => apply_scale(div(), scale::UI_MEDIUM)
+                    .h(height::INLINE)
+                    .px(space::SM)
+                    .rounded(radius::CONTROL)
+                    .text_color(palette.accent_ink)
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .child(cjk_inline_label(act_text))
+                    .into_any_element(),
+            }
+        })
+        .collect();
+    let (icon_name, icon_color) = if is_warning {
+        (IconName::CircleAlert, palette.status_warning)
+    } else {
+        (IconName::CircleCheck, palette.status_success)
     };
     let card = render_frosted_surface(
         if interactive {
@@ -559,7 +576,7 @@ pub fn render_top_notice_banner(
         scale_factor,
     )))
     .h(height::FIELD)
-    .max_w(px(520.0))
+    .max_w(px(if action_count > 1 { 660.0 } else { 520.0 }))
     .px(space::LG)
     .rounded(radius::ROW)
     .border_1()
@@ -573,11 +590,7 @@ pub fn render_top_notice_banner(
             .items_center()
             .gap(space::MD)
             .min_w_0()
-            .child(
-                Icon::new(IconName::CircleCheck)
-                    .size(px(16.0))
-                    .text_color(palette.status_success),
-            )
+            .child(Icon::new(icon_name).size(px(16.0)).text_color(icon_color))
             .child(
                 apply_scale(div(), scale::UI)
                     .text_color(palette.text_primary)
@@ -585,7 +598,7 @@ pub fn render_top_notice_banner(
                     .truncate()
                     .child(cjk_inline_label(label)),
             )
-            .children(action_el),
+            .children(action_els),
     )
     .map(|el| {
         if interactive {

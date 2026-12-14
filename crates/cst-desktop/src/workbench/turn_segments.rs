@@ -35,6 +35,7 @@ pub struct ImageContentPart {
     pub mime_type: String,
     pub data_base64: Option<String>,
     pub attachment_id: Option<String>,
+    pub env_context: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -231,6 +232,7 @@ pub fn extract_user_images(msg: &Value) -> Vec<ImageContentPart> {
                         .or_else(|| item.get("id"))
                         .and_then(Value::as_str)
                         .map(str::to_owned),
+                    env_context: item.get("envContext").cloned(),
                 });
             }
         }
@@ -267,6 +269,7 @@ pub fn ordered_parts(msg: &Value) -> Vec<ConversationPart> {
                         .or_else(|| item.get("id"))
                         .and_then(Value::as_str)
                         .map(str::to_owned),
+                    env_context: item.get("envContext").cloned(),
                 }));
             }
             "thinking" => {

@@ -252,10 +252,14 @@ vec4 _cst_sample_sdf(vec2 uv) {
 }
 vec4 _cst_sample_bg(vec2 uv) {
     vec2 topDown = vec2(uv.x, 1.0 - uv.y);
+    float lod = (_u_slot1.w > 0.5) ? clamp(log2(max(u_blur * 0.22, 1.0)), 0.0, 3.5) : 0.0;
+    vec2 capSize = max(_u_slot5.xy, vec2(1.0));
+    vec2 maxInset = max((capSize - vec2(1.0)) * 0.5, vec2(0.0));
+    vec2 inset = min(vec2(exp2(lod) + 0.5), maxInset);
     vec2 pxInCap = _u_slot4.yz + topDown * max(_u_slot0.zw, vec2(1.0));
-    vec2 clampedPx = clamp(pxInCap, vec2(0.5), max(_u_slot5.xy - vec2(0.5), vec2(0.5)));
+    vec2 clampedPx = clamp(pxInCap, inset, max(capSize - inset, inset));
     vec2 texUv = clampedPx / max(_u_slot5.zw, vec2(1.0));
-    return texture(sampler2D(_u_bg_tex, _u_bg_smp), texUv);
+    return textureLod(sampler2D(_u_bg_tex, _u_bg_smp), texUv, lod);
 }
 "#,
             "_u_slot1.z * _cst_sample_sdf(_cst_fragCoord.xy / max(u_resolution, vec2(1.0))).a",

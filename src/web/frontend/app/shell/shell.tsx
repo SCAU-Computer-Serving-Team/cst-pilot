@@ -30,6 +30,7 @@ import { describeAccount } from "../account/format";
 import { useAccount } from "../account/use-account";
 import { accountProvider, loginPath } from "../auth/providers";
 import { Composer, type ComposerConfig } from "../composer/composer";
+import { deleteOutboxImageMeta, setOutboxImageMeta } from "../composer/draft-images";
 import { UserMessage } from "../conversation/user-message";
 import { apiJson, type ProviderStatus, sessionPath } from "../data/api";
 import { attachTelemetryHints } from "../data/telemetry-hints";
@@ -1043,8 +1044,14 @@ export function HomeSurface({
 		? []
 		: outgoingFor(records).filter((item) => item.state === "failed" || item.state === "unknown");
 	async function send(text: string, config: ComposerConfig) {
-		const { messageId, ...payload } = config;
-		outbox.enqueue({ ...payload, id: messageId, text });
+		const { messageId, imageMetas, ...payload } = config;
+		if (imageMetas) setOutboxImageMeta(messageId, imageMetas);
+		try {
+			outbox.enqueue({ ...payload, id: messageId, text });
+		} catch (error) {
+			deleteOutboxImageMeta(messageId);
+			throw error;
+		}
 	}
 	return (
 		<main className={`home-main ${externalBackground ? "home-main--external-background" : ""}`}>

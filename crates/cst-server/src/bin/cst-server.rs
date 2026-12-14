@@ -1,6 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -25,6 +25,8 @@ struct CliArgs {
     standalone_web: bool,
     open_browser: bool,
     sanitize_env: bool,
+    disable_global_hotkeys: bool,
+    overlay: bool,
     offline_mode: OfflineCliMode,
     port: Option<u16>,
     kit_root: Option<PathBuf>,
@@ -48,6 +50,8 @@ where
     let mut standalone_web = false;
     let mut open_browser = false;
     let mut sanitize_env = false;
+    let mut disable_global_hotkeys = false;
+    let mut overlay = false;
     let mut force_offline = false;
     let mut force_online = false;
     let mut port = None;
@@ -66,6 +70,8 @@ where
             "--standalone-web" => standalone_web = true,
             "--open-browser" => open_browser = true,
             "--sanitize-env" => sanitize_env = true,
+            "--disable-global-hotkeys" => disable_global_hotkeys = true,
+            "--overlay" => overlay = true,
             "--offline" => force_offline = true,
             "--online" => force_online = true,
             "--port" => {
@@ -115,6 +121,8 @@ where
         standalone_web,
         open_browser,
         sanitize_env,
+        disable_global_hotkeys,
+        overlay,
         offline_mode,
         port,
         kit_root,
@@ -207,6 +215,11 @@ fn sanitize_current_process_env(
         "PROCESSOR_ARCHITECTURE",
         "CST_PILOT_DATA_DIR",
         "CST_LOG",
+        "CST_ALLOW_UNELEVATED",
+        "CST_DISABLE_GLOBAL_HOTKEY",
+        "CST_DISABLE_GLOBAL_HOTKEYS",
+        "CST_DESKTOP_UX_PROBE",
+        "CST_E2E_ISOLATED",
     ];
 
     let cur_cst = std::env::var("CST_OFFLINE").ok();
@@ -281,6 +294,90 @@ fn main() -> ExitCode {
         };
     }
 
+    // 1.5 Region overlay subprocess mode (`cst-server --overlay`): writes compressed binary bytes
+    // via locked `.state/captures/.overlay-*.bin` handoff file and emits tiny JSON metadata on stdout (P1-07).
+    if args.overlay {
+        cst_capture::enable_per_monitor_v2_dpi_awareness();
+        use cst_capture::RawRegionResult;
+        use cst_server::capture::{
+            OverlayBinaryMeta, OverlaySubprocessRequest, OverlaySubprocessResponse,
+            write_overlay_binary_handoff,
+        };
+        let outcome = (|| -> Result<_, String> {
+            let mut raw = Vec::new();
+            std::io::stdin()
+                .take(128 * 1024 + 1)
+                .read_to_end(&mut raw)
+                .map_err(|e| e.to_string())?;
+            if raw.len() > 128 * 1024 {
+                return Err("叠加层请求超出上限".into());
+            }
+            let req: OverlaySubprocessRequest =
+                serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+            let _hide_guard = req.hide_pid.map(cst_capture::hide_pid_windows);
+            if req.hide_pid.is_some() && req.delay_hide_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(
+                    req.delay_hide_ms.min(1000),
+                ));
+            }
+            let raw_res = cst_capture::execute_region_outcome_raw(
+                uuid::Uuid::new_v4().to_string(),
+                &req.settings,
+                req.mode,
+                req.dark_mode,
+                req.fonts_dir.as_deref(),
+            )
+            .map_err(|e| e.to_string())?;
+            match raw_res {
+                RawRegionResult::Cancelled => Ok(("cancelled", None)),
+                RawRegionResult::Copied => Ok(("copied", None)),
+                RawRegionResult::Completed(img) => {
+                    let out_dir = req
+                        .output_dir
+                        .as_deref()
+                        .ok_or_else(|| "叠加层缺少二进制回传目录".to_owned())?;
+                    let temp_file_name =
+                        write_overlay_binary_handoff(out_dir, &img.bytes, &img.mime_type)?;
+                    Ok((
+                        "completed",
+                        Some(OverlayBinaryMeta {
+                            id: img.id,
+                            trigger: img.trigger,
+                            mime_type: img.mime_type,
+                            width: img.width,
+                            height: img.height,
+                            bytes: img.bytes.len(),
+                            original_bytes: img.original_bytes,
+                            sha256: img.sha256,
+                            temp_file_name,
+                            env_context: img.env_context,
+                            copied_to_clipboard: img.copied_to_clipboard,
+                            focus_app: img.focus_app,
+                            notify: img.notify,
+                        }),
+                    ))
+                }
+            }
+        })();
+        let (status, meta, error) = match outcome {
+            Ok((status, meta)) => (status, meta, None),
+            Err(err) => ("failed", None, Some(err)),
+        };
+        let resp = OverlaySubprocessResponse {
+            status: status.into(),
+            meta,
+            error,
+        };
+        let mut out = std::io::stdout().lock();
+        if serde_json::to_writer(&mut out, &resp).is_err() || out.flush().is_err() {
+            return ExitCode::FAILURE;
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    // Ensure Per-Monitor V2 DPI awareness before any quick-capture or GDI/window inspection.
+    cst_capture::enable_per_monitor_v2_dpi_awareness();
+
     if args.standalone_web || args.health_check {
         cst_os::attach_parent_console_if_stdio_missing();
     }
@@ -315,6 +412,54 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         };
+    }
+
+    if args.standalone_web {
+        let mut extra_args = Vec::new();
+        if cst_os::global_hotkey_opt_out() && !args.disable_global_hotkeys {
+            extra_args.push(std::ffi::OsString::from("--disable-global-hotkeys"));
+        }
+        if args.kit_root.is_none() {
+            extra_args.push(std::ffi::OsString::from("--kit-root"));
+            extra_args.push(kit_root.as_os_str().to_os_string());
+        }
+        if args.data_dir.is_none()
+            && let Some(data_dir) = std::env::var_os("CST_PILOT_DATA_DIR")
+            && !data_dir.is_empty()
+        {
+            extra_args.push(std::ffi::OsString::from("--data-dir"));
+            extra_args.push(data_dir);
+        }
+        if args.log_filter.is_none()
+            && let Ok(log_spec) = std::env::var("CST_LOG")
+            && !log_spec.trim().is_empty()
+        {
+            extra_args.push(std::ffi::OsString::from("--log-filter"));
+            extra_args.push(std::ffi::OsString::from(log_spec));
+        }
+        match cst_os::ensure_process_elevated(&kit_root, &extra_args, true) {
+            Ok(cst_os::ElevationOutcome::RelaunchedElevated) => return ExitCode::SUCCESS,
+            Ok(cst_os::ElevationOutcome::DegradedUnelevated) => {
+                // SAFETY: Called strictly at single-threaded `fn main()` entry before Tokio starts.
+                unsafe {
+                    std::env::set_var("CST_ALLOW_UNELEVATED", "1");
+                }
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "[cst-server] 管理员提权不可用，已降级以普通权限启动独立网页模式。"
+                );
+                let _ = std::io::stderr().flush();
+            }
+            Ok(
+                cst_os::ElevationOutcome::AlreadyElevated
+                | cst_os::ElevationOutcome::AllowedUnelevated,
+            ) => {}
+            Err(msg) => {
+                let _ = writeln!(std::io::stderr(), "{msg}");
+                let _ = std::io::stderr().flush();
+                return ExitCode::FAILURE;
+            }
+        }
     }
 
     if args.sanitize_env {
@@ -462,6 +607,7 @@ async fn async_main(args: CliArgs, kit_root: PathBuf) -> ExitCode {
 
     let mut config = ServerConfig::new(&kit_root);
     config.mode_config.standalone_web = args.standalone_web;
+    config.disable_global_hotkeys = args.disable_global_hotkeys || cfg!(test);
     config.port = args.port;
     config.cwd = args.cwd.or_else(|| std::env::current_dir().ok());
     config.static_dir = args.static_dir;
@@ -491,7 +637,20 @@ async fn async_main(args: CliArgs, kit_root: PathBuf) -> ExitCode {
     );
     let _ = std::io::stdout().flush();
     if args.open_browser {
-        open_default_browser(&format!("{}/", server.base_url()));
+        let Ok((launch, _)) = server.state.mode.open_web(server.port()).await else {
+            server.shutdown().await;
+            return ExitCode::FAILURE;
+        };
+        open_default_browser(&launch.url);
+    } else if args.standalone_web
+        && let Ok((launch, _)) = server.state.mode.open_web(server.port()).await
+    {
+        let _ = writeln!(
+            std::io::stdout(),
+            "cst-server web launch url: {}",
+            launch.url
+        );
+        let _ = std::io::stdout().flush();
     }
 
     let stop_token = server.state.server_stop.clone();

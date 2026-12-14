@@ -48,7 +48,8 @@ flowchart TB
 | 模块 | 源码入口 | 核心职责 |
 |---|---|---|
 | 通用核心层 | [pi-ai](../crates/pi-ai)、[pi-agent](../crates/pi-agent)、[pi-session](../crates/pi-session)、[pi-runtime](../crates/pi-runtime) | 多协议流式推理、Agent 循环与校验、JSONL v3 会话树、配置与只读 `codemode` 运行时，零业务反向依赖 |
-| 系统原语 | [cst-os](../crates/cst-os) | 工具包四区目录定位、跨进程命名管道锁与原子文件原语 |
+| 系统原语 | [cst-os](../crates/cst-os) | 工具包四区目录定位、跨进程命名管道锁、默认提权与降级原语、原子文件写入 |
+| 图像与截图 | [cst-image](../crates/cst-image)、[cst-capture](../crates/cst-capture) | 静态编入图像缩放与自适应压缩（零外置动态 DLL，复用至会话导出）；Win32 全局热键、Raw Input 双 Ctrl、前台环境快照与全屏框选标注叠加层 |
 | 业务与工具核 | [cst-kit](../crates/cst-kit) | 开放工具白名单（[kit.rs](../crates/cst-kit/src/kit.rs)）、Windows 原生诊断与存储快照（[storage/mod.rs](../crates/cst-kit/src/storage/mod.rs)）、联网检索、命令清单 `runbook`、BitLocker、CSTOA 认证、遥测与升级 |
 | 后台服务 | [cst-server](../crates/cst-server) | 单实例托管、通道门禁、HTTP/SSE 路由、会话池、持久化收件箱、交互式 Runbook 执行与会话导出 |
 | 采集与日志 | [cst-collect](../crates/cst-collect)、[cst-log](../crates/cst-log) | 纯内存事件归一化与按域广播；按实例分片的 JSONL 排障日志 |
@@ -61,7 +62,7 @@ flowchart TB
 
 ## 核心链路与运行边界
 
-1. **权限与通道正交**：桌面窗口以普通用户权限运行（保拖放与热键）；`cst-server` 启动经 UAC 提权（独立 Web 调试入口按终端权限运行）。`AppPresence` 管理软件端存活退出，`ChannelMode`（`AppActive` / `WebActive`）独立管理写门禁。三端共享会话、凭据与模型设置，外观与窗口几何按端保存。
+1. **权限分离与通道正交**：`cst-pilot.exe` 以普通用户权限运行，保留资源管理器拖放并避免 Windows UIPI 拦截第三方截图软件；`cst-server.exe`（含独立 Web 模式与 `--overlay` 截图浮层）默认经 UAC 提权运行以支持高权窗口捕获与全局热键，取消 UAC 或设置 `CST_ALLOW_UNELEVATED=1` 时自动降级普通权限继续运行。`AppPresence` 管理软件端存活退出，`ChannelMode`（`AppActive` / `WebActive`）独立管理写门禁。三端共享会话、凭据、截图与模型设置，外观与窗口几何按端保存。
 2. **受控只读工具与 `codemode`**：开放工具固定定义于 [kit.rs](../crates/cst-kit/src/kit.rs)，禁用通用写入与 Shell 执行工具；`codemode` 在只读 QuickJS 沙箱内仅调用既有只读与联网工具，读图零落盘透传。
 3. **交互式 `runbook`**：模型负责 `plan` / `list` / `deprecate` / `export`，默认仅随会话分支保存；队员在卡片点击以管理员权限执行 Windows PowerShell 5.1 命令（`cmd` 仅复制，高风险步须行内确认），终态静默回写会话上下文。显式导出生成 UTF-8 BOM + CRLF `.txt`。
 4. **BitLocker 控制**：支持只读 `status` 与受控 `unlock` / `decrypt`。恢复密码走本地隐藏输入通道，不进模型上下文、会话、日志或遥测；异常中断后须先复查卷状态，禁止自动重放。
@@ -78,6 +79,7 @@ flowchart TB
 | [service.rs](../crates/cst-kit/src/update/service.rs) | `register_simple_command` | 注册 `/update` 斜杠命令 |
 | [credentials.rs](../crates/cst-kit/src/bitlocker/credentials.rs) | `on_message_end`、`on_context`、`on_tool_result`、会话边界 | BitLocker 密钥脱敏与内存清零 |
 | [env_hook.rs](../crates/cst-kit/src/env_hook.rs) | `on_before_agent_start` | 首轮、环境变更或压缩后注入隐藏环境快照 |
+| [image_context.rs](../crates/cst-kit/src/image_context.rs) | `on_context` | 按 `cst-image-env-context` 自定义条目在内存中展开附图环境信息，并按累计上限保护性重压多图 |
 | [runbook_exec.rs](../crates/cst-server/src/session/runbook_exec.rs)、[exec.rs](../crates/cst-kit/src/runbook/exec.rs) | Runbook 单步结束或被 `guard` 拦截后 | 脱敏并用 Spotlighting 围栏静默写入 `cst-runbook-exec`（不触发模型），下次发言由 [messages.rs](../crates/pi-session/src/messages.rs) 保留最近 4 条完整记录并压缩更早摘要 |
 | [kit.rs](../crates/cst-kit/src/kit.rs)（`auth`） | `register_provider`、Agent/会话边界 | 注册 CSTOA Provider，驱动 OAuth 刷新与停机取消 |
 | [sdk.rs](../crates/cst-kit/src/telemetry/sdk.rs) | 回合、工具与会话生命周期 | 采集遥测耗时、Token、错误与回合指标 |

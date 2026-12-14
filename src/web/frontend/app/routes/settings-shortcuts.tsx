@@ -1,6 +1,30 @@
-import { SettingsSection } from "../settings/settings-frame";
+import { TriangleAlert } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { apiJson } from "../data/api";
+import { SettingsSection, useSettingsFeedback } from "../settings/settings-frame";
+import { cacheSetting } from "../settings/settings-resource-cache";
+import { useSettingsResource } from "../settings/use-settings-resource";
 
-const shortcutGroups = [
+type CaptureShortcutsPayload = {
+	settings: {
+		enabled: boolean;
+		regionHotkey: string;
+		quickHotkey: string;
+	};
+	hotkeyStatus?: {
+		enabled?: boolean;
+		available?: boolean;
+		elevated?: boolean;
+		regionRegistered?: boolean;
+		regionConflict?: string | null;
+		quickRegistered?: boolean;
+		quickConflict?: string | null;
+		unavailableReason?: string | null;
+	};
+	configError?: string;
+};
+
+const staticShortcutGroups = [
 	{
 		title: "全局与窗口",
 		items: [
@@ -31,7 +55,88 @@ const shortcutGroups = [
 	},
 ] as const;
 
+function formatHotkeyLabel(spec: string): string {
+	if (spec === "LCtrl+RCtrl") return "左 Ctrl + 右 Ctrl";
+	return spec.replaceAll("+", " + ");
+}
+
+function keyEventToHotkeySpec(event: KeyboardEvent): string | null {
+	if (event.key === "Escape") return null;
+	if (["Control", "Shift", "Alt", "Meta"].includes(event.key)) return null;
+	const parts: string[] = [];
+	if (event.ctrlKey) parts.push("Ctrl");
+	if (event.altKey) parts.push("Alt");
+	if (event.shiftKey) parts.push("Shift");
+	const raw = event.key.length === 1 ? event.key.toUpperCase() : event.key;
+	if (/^F([1-9]|1[0-9]|2[0-4])$/i.test(raw)) {
+		parts.push(raw.toUpperCase());
+		return parts.join("+");
+	}
+	if (raw === "PrintScreen") {
+		parts.push("PrtSc");
+		return parts.join("+");
+	}
+	if (raw === "Pause" || raw === "ScrollLock") {
+		parts.push(raw);
+		return parts.join("+");
+	}
+	if (/^[A-Z0-9]$/.test(raw) && parts.length > 0) {
+		parts.push(raw);
+		return parts.join("+");
+	}
+	return null;
+}
+
 export default function ShortcutSettings() {
+	const captureState = useSettingsResource<CaptureShortcutsPayload>("/api/settings/capture");
+	const feedback = useSettingsFeedback();
+	const [recordingField, setRecordingField] = useState<"regionHotkey" | "quickHotkey" | null>(null);
+	const [busy, setBusy] = useState(false);
+
+	const saveHotkeyPatch = useCallback(
+		async (patch: Record<string, unknown>, message: string) => {
+			setBusy(true);
+			try {
+				const updated = await apiJson<CaptureShortcutsPayload>("/api/settings/capture", {
+					method: "PATCH",
+					idempotencyKey: crypto.randomUUID(),
+					body: patch,
+				});
+				cacheSetting("/api/settings/capture", updated);
+				feedback(message);
+			} catch (cause) {
+				feedback(cause instanceof Error ? cause.message : "快捷键保存失败", "warning");
+			} finally {
+				setBusy(false);
+			}
+		},
+		[feedback],
+	);
+
+	useEffect(() => {
+		if (!recordingField) return;
+		const onKeyDown = (event: KeyboardEvent) => {
+			event.preventDefault();
+			event.stopPropagation();
+			if (event.key === "Escape") {
+				setRecordingField(null);
+				return;
+			}
+			const spec = keyEventToHotkeySpec(event);
+			if (!spec) return;
+			const targetField = recordingField;
+			setRecordingField(null);
+			void saveHotkeyPatch({ [targetField]: spec }, `已更新快捷键为 ${formatHotkeyLabel(spec)}`);
+		};
+		window.addEventListener("keydown", onKeyDown, true);
+		return () => window.removeEventListener("keydown", onKeyDown, true);
+	}, [recordingField, saveHotkeyPatch]);
+
+	const cap = captureState.data?.settings;
+	const status = captureState.data?.hotkeyStatus;
+	const regionKey = cap?.regionHotkey ?? "F1";
+	const quickKey = cap?.quickHotkey ?? "LCtrl+RCtrl";
+
 	return (
 		<section
 			className="settings-shortcuts-pane"
@@ -40,7 +145,71 @@ export default function ShortcutSettings() {
 				if (node) node.tabIndex = -1;
 			}}
 		>
-			{shortcutGroups.map((group) => (
+			<SettingsSection title="全局截图">
+				<div className="settings-flat-list settings-shortcuts">
+					<div className="settings-flat-row">
+						<div className="settings-row-copy">
+							<span>全局框选截图与轻量标注（复制至剪贴板）</span>
+							{status?.regionConflict && (
+								<span className="settings-description" data-warning="true">
+									<TriangleAlert size={12} aria-hidden="true" />
+									<span>热键冲突：{status.regionConflict}</span>
+								</span>
+							)}
+						</div>
+						<button
+							type="button"
+							className="settings-key-kbd"
+							data-recording={recordingField === "regionHotkey" || undefined}
+							disabled={busy || !cap}
+							aria-label="点击录制框选截图热键"
+							onClick={() => setRecordingField(recordingField === "regionHotkey" ? null : "regionHotkey")}
+						>
+							{recordingField === "regionHotkey" ? "请按键（Esc 取消）" : formatHotkeyLabel(regionKey)}
+						</button>
+					</div>
+					<div className="settings-flat-row">
+						<div className="settings-row-copy">
+							<span>静默快速截图并收集环境信息</span>
+							{status?.quickConflict && (
+								<span className="settings-description" data-warning="true">
+									<TriangleAlert size={12} aria-hidden="true" />
+									<span>热键冲突：{status.quickConflict}</span>
+								</span>
+							)}
+						</div>
+						<button
+							type="button"
+							className="settings-key-kbd"
+							data-recording={recordingField === "quickHotkey" || undefined}
+							disabled={busy || !cap}
+							aria-label="点击录制快速截图热键"
+							onClick={() => setRecordingField(recordingField === "quickHotkey" ? null : "quickHotkey")}
+						>
+							{recordingField === "quickHotkey" ? "请按键（Esc 取消）" : formatHotkeyLabel(quickKey)}
+						</button>
+					</div>
+					{(regionKey !== "F1" || quickKey !== "LCtrl+RCtrl") && (
+						<div className="settings-flat-row">
+							<span className="settings-description">已自定义全局截图快捷键</span>
+							<button
+								type="button"
+								className="settings-inline-action"
+								disabled={busy}
+								onClick={() =>
+									void saveHotkeyPatch(
+										{ regionHotkey: "F1", quickHotkey: "LCtrl+RCtrl" },
+										"已恢复默认截图快捷键",
+									)
+								}
+							>
+								恢复默认
+							</button>
+						</div>
+					)}
+				</div>
+			</SettingsSection>
+			{staticShortcutGroups.map((group) => (
 				<SettingsSection title={group.title} key={group.title}>
 					<div className="settings-flat-list settings-shortcuts">
 						{group.items.map((shortcut) => (

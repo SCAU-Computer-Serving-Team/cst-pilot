@@ -12,6 +12,8 @@ pub const INPUT_MESSAGE_CUSTOM_TYPE: &str = "cst-web-input-message";
 pub const WORK_DURATION_CUSTOM_TYPE: &str = "cst-web-work-duration";
 pub const TOOL_EXECUTION_CUSTOM_TYPE: &str = "cst-web-tool-execution";
 pub const BITLOCKER_VERIFICATION_CUSTOM_TYPE: &str = cst_kit::bitlocker::VERIFICATION_CUSTOM_TYPE;
+pub const IMAGE_ENV_CONTEXT_CUSTOM_TYPE: &str =
+    cst_kit::image_context::IMAGE_ENV_CONTEXT_CUSTOM_TYPE;
 
 /// Returns true for message roles that belong in browser snapshots, exports, and SSE streams.
 pub fn is_browser_visible_message(message: &AgentMessage) -> bool {
@@ -65,6 +67,10 @@ struct DecoratorsInner {
     current_work_started_at: Option<u64>,
     tool_records: HashMap<String, ToolExecutionRecord>,
     active_tools: HashMap<String, String>,
+    /// `clientMessageId -> Vec<ImageEnvContextBinding>` staged before `UserMessage` commit.
+    pending_image_contexts: HashMap<String, Vec<cst_kit::image_context::ImageEnvContextBinding>>,
+    /// `message_timestamp -> Vec<ImageEnvContextBinding>` persisted in `.jsonl` `CustomEntry`.
+    image_env_contexts: HashMap<u64, Vec<cst_kit::image_context::ImageEnvContextBinding>>,
 }
 
 type UnsubscribeBox = Box<dyn FnOnce() + Send + Sync>;
@@ -90,6 +96,8 @@ impl MessageDecorators {
             current_work_started_at: None,
             tool_records: HashMap::new(),
             active_tools: HashMap::new(),
+            pending_image_contexts: HashMap::new(),
+            image_env_contexts: HashMap::new(),
         };
 
         let entries = session.with_session_manager(|sm| sm.get_entries());
@@ -196,12 +204,20 @@ impl MessageDecorators {
                                     });
                             }
                         }
+                        IMAGE_ENV_CONTEXT_CUSTOM_TYPE => {
+                            // Scoped strictly to active branch below via `collect_branch_image_env_contexts`.
+                        }
                         _ => {}
                     }
                 }
                 _ => {}
             }
         }
+
+        // P1-18: Initialize `image_env_contexts` strictly from the active branch, never sibling branches.
+        let initial_branch = session.with_context_branch(|_, branch, _| branch);
+        inner.image_env_contexts =
+            cst_kit::image_context::collect_branch_image_env_contexts(&initial_branch);
 
         let shared_inner = Arc::new(Mutex::new(inner));
         let decorator = Self {
@@ -230,10 +246,17 @@ impl MessageDecorators {
             } => {
                 let steer_id = self.session.inbox_steer_id(user.timestamp);
                 let mut guard = self.inner.lock().expect("decorators lock");
-                if let Some(id) = steer_id {
-                    guard.pending_users.insert(user.timestamp, (id, true));
-                } else if let Some(id) = guard.pending_inputs.pop_front() {
-                    guard.pending_users.insert(user.timestamp, (id, false));
+                let steering = steer_id.is_some();
+                if let Some(id) = steer_id.or_else(|| guard.pending_inputs.pop_front()) {
+                    let metadata = guard.pending_image_contexts.get(&id).map(|images| {
+                        (
+                            IMAGE_ENV_CONTEXT_CUSTOM_TYPE.to_owned(),
+                            json!({"messageTimestamp":user.timestamp,"images":images}),
+                        )
+                    });
+                    self.session
+                        .bind_inbox_input(user.timestamp, id.clone(), metadata);
+                    guard.pending_users.insert(user.timestamp, (id, steering));
                 }
                 guard.current_work_started_at = Some(user.timestamp);
             }
@@ -242,29 +265,15 @@ impl MessageDecorators {
             } => {
                 if let AgentMessage::User(user) = &entry.message {
                     let mut guard = self.inner.lock().expect("decorators lock");
-                    if let Some((id, _)) = guard.pending_users.get(&user.timestamp).cloned() {
+                    if let Some((id, _)) = guard.pending_users.remove(&user.timestamp) {
+                        if let Some(images) = guard.pending_image_contexts.remove(&id) {
+                            guard.image_env_contexts.insert(user.timestamp, images);
+                        }
                         guard.input_ids.insert(user.timestamp, id);
                     }
                 }
             }
             AgentSessionEvent::MessageEnd { message } => match message {
-                AgentMessage::User(user) => {
-                    let pending = self
-                        .inner
-                        .lock()
-                        .expect("decorators lock")
-                        .pending_users
-                        .remove(&user.timestamp);
-                    // Steers already carry an atomic pi.input-correlation entry.
-                    if let Some((id, false)) = pending {
-                        let _ = self.session.with_session_manager_mut(|sm| {
-                            sm.append_custom_entry(
-                                INPUT_MESSAGE_CUSTOM_TYPE,
-                                Some(json!({"id": id, "timestamp": user.timestamp})),
-                            )
-                        });
-                    }
-                }
                 AgentMessage::Assistant(assistant) => {
                     let now = now_ms();
                     let record = {
@@ -470,6 +479,39 @@ impl MessageDecorators {
         }
     }
 
+    pub fn register_pending_image_contexts(
+        &self,
+        client_message_id: &str,
+        bindings: Vec<cst_kit::image_context::ImageEnvContextBinding>,
+    ) {
+        if bindings.is_empty() {
+            return;
+        }
+        self.inner
+            .lock()
+            .expect("decorators lock")
+            .pending_image_contexts
+            .insert(client_message_id.to_owned(), bindings);
+    }
+
+    pub fn forget_pending_image_contexts(&self, client_message_id: &str) {
+        self.session.release_inbox_input(client_message_id);
+        self.inner
+            .lock()
+            .expect("decorators lock")
+            .pending_image_contexts
+            .remove(client_message_id);
+    }
+
+    /// Rebuilds the cached `image_env_contexts` map strictly from the active branch entries (`P1-18`).
+    pub fn refresh_image_env_contexts_from_branch(&self, branch: &[SessionEntry]) {
+        let map = cst_kit::image_context::collect_branch_image_env_contexts(branch);
+        self.inner
+            .lock()
+            .expect("decorators lock")
+            .image_env_contexts = map;
+    }
+
     pub fn has_input_message(&self, id: &str) -> bool {
         self.inner
             .lock()
@@ -626,16 +668,27 @@ impl MessageDecorators {
 
         let guard = self.inner.lock().expect("decorators lock");
         if role == "user" {
-            if let Some(client_id) = guard
+            let client_id = guard
                 .input_ids
                 .get(&ts)
                 .or_else(|| guard.pending_users.get(&ts).map(|(id, _)| id))
+                .cloned();
+            let bindings = guard.image_env_contexts.get(&ts).cloned().or_else(|| {
+                client_id
+                    .as_deref()
+                    .and_then(|cid| guard.pending_image_contexts.get(cid))
+                    .cloned()
+            });
+            drop(guard);
+            if let Some(client_id) = client_id
                 && let Some(obj) = msg.as_object_mut()
             {
-                obj.insert(
-                    "clientMessageId".to_owned(),
-                    Value::String(client_id.clone()),
-                );
+                obj.insert("clientMessageId".to_owned(), Value::String(client_id));
+            }
+            if let Some(bindings) = bindings
+                && let Some(content) = msg.get_mut("content").and_then(Value::as_array_mut)
+            {
+                attach_image_env_contexts_to_content(content, &bindings);
             }
             return;
         }
@@ -811,6 +864,57 @@ fn enrich_runbook_details_in_object(container: &mut Value, kit_root: &std::path:
     rb.insert("execAvailable".to_owned(), json!(exec_available));
     rb.insert("machineMatched".to_owned(), json!(machine_matched));
     rb.insert("stepPolicies".to_owned(), Value::Array(policies));
+}
+
+fn attach_image_env_contexts_to_content(
+    content: &mut [Value],
+    bindings: &[cst_kit::image_context::ImageEnvContextBinding],
+) {
+    use base64::Engine as _;
+    use sha2::{Digest as _, Sha256};
+
+    if bindings.is_empty() {
+        return;
+    }
+
+    let mut used = vec![false; bindings.len()];
+    let mut image_idx = 0usize;
+    for part in content.iter_mut() {
+        let Some(obj) = part.as_object_mut() else {
+            continue;
+        };
+        if obj.get("type").and_then(Value::as_str) != Some("image") {
+            continue;
+        }
+        let sha = obj
+            .get("data")
+            .and_then(Value::as_str)
+            .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok())
+            .map(|bytes| format!("{:x}", Sha256::digest(&bytes)));
+
+        // P1-17: Require exact `(image_index, image_sha256)` match when `image_index` is stored,
+        // or exact `image_sha256` match for legacy entries; NEVER fall back on mismatched hashes.
+        if let Some(ref actual_sha) = sha {
+            let matched_pos = bindings
+                .iter()
+                .enumerate()
+                .find(|(idx, b)| {
+                    !used[*idx] && b.image_index == Some(image_idx) && b.image_sha256 == *actual_sha
+                })
+                .or_else(|| {
+                    bindings.iter().enumerate().find(|(idx, b)| {
+                        !used[*idx] && b.image_index.is_none() && b.image_sha256 == *actual_sha
+                    })
+                })
+                .map(|(idx, _)| idx);
+
+            if let Some(pos) = matched_pos {
+                used[pos] = true;
+                obj.insert("envContext".to_owned(), bindings[pos].env_context.clone());
+            }
+        }
+        image_idx += 1;
+    }
 }
 
 #[cfg(test)]

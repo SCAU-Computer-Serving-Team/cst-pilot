@@ -16,14 +16,16 @@ export function SettingsSegment({
 	items,
 	disabled = false,
 	busy = false,
+	recessed = false,
 	onChange,
 	onVerticalNav,
 }: {
 	label: string;
 	value: string;
-	items: readonly { id: string; label: string; icon?: LucideIcon }[];
+	items: readonly { id: string; label: string; icon?: LucideIcon; disabled?: boolean }[];
 	disabled?: boolean;
 	busy?: boolean;
+	recessed?: boolean;
 	onChange: (value: string) => void;
 	onVerticalNav?: (direction: -1 | 1) => boolean | undefined;
 }) {
@@ -117,7 +119,7 @@ export function SettingsSegment({
 			role="toolbar"
 			aria-label={label}
 			aria-busy={busy || undefined}
-			className="settings-chip-group"
+			className={recessed ? "settings-chip-group settings-chip-group--recessed" : "settings-chip-group"}
 			data-pill-ready={pill ? "true" : undefined}
 			data-kbd-active={kbdActive && focusedId !== null ? "true" : undefined}
 			onKeyDown={handleKeyDown}
@@ -141,6 +143,7 @@ export function SettingsSegment({
 			)}
 			{items.map((item) => {
 				const selected = item.id === value;
+				const itemDisabled = disabled || Boolean(item.disabled);
 				const IconComp = item.icon;
 				return (
 					<button
@@ -151,9 +154,9 @@ export function SettingsSegment({
 						}}
 						type="button"
 						aria-pressed={selected}
-						aria-disabled={disabled || busy || undefined}
+						aria-disabled={itemDisabled || busy || undefined}
 						tabIndex={selected ? 0 : -1}
-						disabled={disabled}
+						disabled={itemDisabled}
 						className="settings-chip"
 						data-selected={selected || undefined}
 						onFocus={(event) => {
@@ -161,7 +164,7 @@ export function SettingsSegment({
 							if (event.currentTarget.matches(":focus-visible")) setKbdActive(true);
 						}}
 						onClick={() => {
-							if (disabled || busy) return;
+							if (itemDisabled || busy) return;
 							setKbdActive(false);
 							keyboardSelection.current = false;
 							if (!selected) onChange(item.id);

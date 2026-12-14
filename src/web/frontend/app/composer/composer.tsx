@@ -1,14 +1,16 @@
 import { Button } from "@heroui/react";
-import { Command, FileText, PencilLine, Sparkles, X } from "lucide-react";
-import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
+import { AlertTriangle, Check, Command, FileText, Layers, PencilLine, Sparkles, X } from "lucide-react";
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { ModelKeyDialog } from "../auth/model-key-dialog";
+import { type CapturedGroupItem, useFloatingCaptures } from "../capture/floating-capture-context";
 import { ApiFailure, apiJson } from "../data/api";
-import { PreviewableImage } from "../images/image-preview";
+import { type PreviewQueueItem, QueueImageLightbox } from "../images/image-preview";
 import { ConfirmDialog } from "../shell/app-dialogs";
 import { ErrorNotice } from "../shell/error-notice";
 import { handleContentEditableVerticalArrow } from "../shell/input-shortcuts";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
+import { Notification } from "../shell/notification";
 import { hasOpenDismissiblePanel, usePanelDismiss } from "../shell/panel-dismiss";
 import { usePresenceExit } from "../shell/use-presence-exit";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
@@ -23,7 +25,12 @@ import {
 	replaceTrailingFileQuery,
 } from "./composer-editor";
 import { ContextMeter } from "./context-meter";
-import { collectDraftImages } from "./draft-images";
+import {
+	clearDraftKeyImageMeta,
+	collectDraftImages,
+	type DraftImageMeta,
+	getWebCaptureClaimantId,
+} from "./draft-images";
 import { draftKey as makeDraftKey, readSavedDrafts } from "./drafts";
 import { ModelPicker } from "./model-picker";
 import { useComposerModel } from "./use-composer-model";
@@ -34,6 +41,7 @@ export type ComposerConfig = {
 	thinkingLevel?: string;
 	messageId: string;
 	images: string[];
+	imageMetas?: (DraftImageMeta | undefined)[];
 	serialized: string;
 	skill?: string;
 };
@@ -272,12 +280,98 @@ export function Composer({
 		setImages,
 		attach,
 		removeImage,
+		stripImageEnv,
 		dragEnter,
 		dragOver,
 		dragLeave,
 		dropFiles,
 		paste,
-	} = useComposerDraftImages({ draftKey, sending, restoring, setMessageId, setError });
+	} = useComposerDraftImages({ draftKey, sending, submitLock, editorRevision, restoring, setMessageId, setError });
+	const [draftPreview, setDraftPreview] = useState<{ index: number; trigger: HTMLButtonElement | null } | null>(null);
+	const [captureBusy, setCaptureBusy] = useState(false);
+	const [captureNotice, setCaptureNotice] = useState<{
+		message: string;
+		kind: "success" | "warning";
+		revision: number;
+	} | null>(null);
+	const showCaptureNotice = useCallback((message: string, kind: "success" | "warning" = "success") => {
+		setCaptureNotice((prev) => ({ message, kind, revision: (prev?.revision ?? 0) + 1 }));
+	}, []);
+	const attachRef = useRef(attach);
+	attachRef.current = attach;
+	const floatingCaptures = useFloatingCaptures();
+
+	const triggerRegionCapture = useCallback(async () => {
+		if (captureBusy) return;
+		setCaptureBusy(true);
+		setError("");
+		const theme = document.documentElement.dataset.theme;
+		const darkMode = theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+		try {
+			await apiJson("/api/capture/trigger", {
+				method: "POST",
+				body: {
+					mode: "region",
+					hideWindow: false,
+					darkMode,
+					originTabId: getWebCaptureClaimantId(),
+					originDraftKey: draftKey,
+				},
+			});
+		} catch (cause) {
+			setError(cause instanceof Error ? cause.message : "无法启动框选截图");
+		} finally {
+			setCaptureBusy(false);
+		}
+	}, [captureBusy, draftKey]);
+
+	// 注册到应用级持久化截图接收器：待草稿图片加载完毕后注册，避免跨页跳转首帧因 imagesLoading 丢弃暂存图
+	useEffect(() => {
+		if (!floatingCaptures || shell?.appActive || imagesLoading) return;
+		return floatingCaptures.registerComposer({
+			draftKey,
+			onReceive: async (items: CapturedGroupItem[]) => {
+				if (!items.length) return false;
+				const attached = await attachRef.current(
+					items.map((item) => item.file),
+					items.map((item) => item.envContext),
+					items.map((item) => item.id),
+				);
+				if (!attached) return false;
+				const hasEnv = items.some((item) => Boolean(item.envContext));
+				const msg =
+					items.length > 1
+						? `已添加 ${items.length} 张暂存截图至输入框`
+						: hasEnv
+							? items[0]?.trigger === "quick"
+								? "已快速截图并附带环境信息，粘贴至当前对话"
+								: "已添加截图并附带环境信息"
+							: "已添加截图至输入框";
+				showCaptureNotice(msg, "success");
+				// 仅在主动插入（悬浮窗加号/侧栏拖放）或显式框选请求时交接输入焦点；静默双 Ctrl 保持原前台应用（C07）
+				if (items.some((item) => item.focusApp || item.trigger === "manual" || item.trigger === "region")) {
+					try {
+						window.focus();
+						editorRef.current?.focus();
+					} catch {
+						/* 浏览器不允许后台抢焦点时静默忽略 */
+					}
+				}
+				return true;
+			},
+		});
+	}, [floatingCaptures, draftKey, shell?.appActive, imagesLoading, showCaptureNotice]);
+
+	const draftPreviewQueue = useMemo<PreviewQueueItem[]>(
+		() =>
+			images.map((image, idx) => ({
+				id: image.instanceId,
+				src: image.url,
+				alt: `待发送图片 ${idx + 1}`,
+				envContext: image.envContext,
+			})),
+		[images],
+	);
 	useEffect(() => {
 		let active = true;
 		apiJson<{ commands: string[] }>("/api/state")
@@ -379,6 +473,11 @@ export function Composer({
 					thinkingLevel: thinking,
 					messageId,
 					images: submittedImages.map((image) => image.hash),
+					imageMetas: submittedImages.map((image) =>
+						image.envContext || image.captureId
+							? { envContext: image.envContext, captureId: image.captureId }
+							: undefined,
+					),
 					serialized,
 					skill: command.startsWith("/skill:") ? command.slice(7) : undefined,
 				});
@@ -390,6 +489,7 @@ export function Composer({
 			});
 			imagesRef.current = [];
 			setImages([]);
+			clearDraftKeyImageMeta(draftKey);
 			sessionStorage.removeItem(`${draftKey}:images`);
 			void collectDraftImages().catch(() => {});
 			renderEditor("");
@@ -572,17 +672,52 @@ export function Composer({
 					恢复保留草稿（{savedCount}）
 				</Button>
 			)}
+			{captureNotice && (
+				<Notification
+					className="chat-toast"
+					label={captureNotice.message}
+					kind={captureNotice.kind}
+					duration={2600}
+					lifetimeKey={captureNotice.revision}
+					onDismiss={() => setCaptureNotice(null)}
+				>
+					{captureNotice.kind === "success" ? (
+						<Check size={14} aria-hidden="true" />
+					) : (
+						<AlertTriangle size={14} aria-hidden="true" />
+					)}
+					<span className="notification-message">{captureNotice.message}</span>
+				</Notification>
+			)}
 			{!!images.length && (
 				<ul className="composer-attachments" aria-label="待发送图片">
 					{images.map((image, index) => {
 						return (
-							<li className="draft-image" key={image.url} ref={draftImageFlip.register(image.url)}>
-								<PreviewableImage
-									buttonClassName="draft-image-open"
-									label={`查看图片 ${index + 1}`}
-									src={image.url}
-									alt={`待发送图片 ${index + 1}`}
-								/>
+							<li
+								className="draft-image"
+								data-has-env={Boolean(image.envContext) || undefined}
+								key={image.instanceId}
+								ref={draftImageFlip.register(image.url)}
+							>
+								<button
+									type="button"
+									className="draft-image-open"
+									aria-label={`查看图片 ${index + 1}`}
+									onClick={(event) => {
+										const imgEl = event.currentTarget.querySelector("img");
+										if (imgEl?.naturalWidth) {
+											setDraftPreview({ index, trigger: event.currentTarget });
+										}
+									}}
+								>
+									<img src={image.url} alt={`待发送图片 ${index + 1}`} />
+									{image.envContext && (
+										<span className="image-env-badge" aria-hidden="true">
+											<Layers size={10} strokeWidth={2.1} aria-hidden="true" />
+											<span>环境</span>
+										</span>
+									)}
+								</button>
 								<button
 									className="draft-image-remove"
 									type="button"
@@ -595,6 +730,21 @@ export function Composer({
 						);
 					})}
 				</ul>
+			)}
+			{draftPreview !== null && draftPreviewQueue.length > 0 && (
+				<QueueImageLightbox
+					queue={draftPreviewQueue}
+					initialIndex={Math.min(draftPreview.index, draftPreviewQueue.length - 1)}
+					returnFocusTo={draftPreview.trigger}
+					fallbackFocusTo={editorRef.current}
+					onStripEnvAt={(idx) => {
+						if (stripImageEnv(idx)) {
+							showCaptureNotice("已移出附带环境文本，降级为普通图片", "success");
+						}
+					}}
+					onDeleteAt={(idx) => removeImage(idx)}
+					onClose={() => setDraftPreview(null)}
+				/>
 			)}
 			<section
 				ref={composerRef}
@@ -753,7 +903,9 @@ export function Composer({
 				<ComposerActions
 					kbdStyle={kbdStyle}
 					attachmentDisabled={busy || sending || attaching || imagesLoading}
+					captureDisabled={captureBusy}
 					onAttach={(files) => void attach(files)}
+					onCapture={() => void triggerRegionCapture()}
 					stopping={running && nothingToSend}
 					submitDisabled={
 						busy ||

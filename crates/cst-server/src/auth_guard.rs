@@ -171,7 +171,12 @@ pub async fn authenticate_api_request(
         if is_app_route {
             return Ok(CallerIdentity::App);
         }
-        if pathname == "/api/ui-hints/missing-key-prompt/claim" && *method == Method::POST {
+        if (pathname == "/api/ui-hints/missing-key-prompt/claim"
+            || pathname == "/api/capture/submit"
+            || pathname == "/api/capture/submit-raw"
+            || pathname == "/api/capture/overlay-complete")
+            && *method == Method::POST
+        {
             if mode_controller.is_stopping() {
                 return Err(AuthGuardError::from(ModeRejection::Stopping));
             }
@@ -215,8 +220,14 @@ pub async fn authenticate_api_request(
         return Err(AuthGuardError::from(ModeRejection::WebModeInactive));
     }
 
-    // `/api/logs/web` MUST present a real verified `cst-web-session` Cookie in ALL modes (`P1-07`).
-    let cookie_epoch = if mode_controller.is_standalone_web() && pathname != "/api/logs/web" {
+    // Both event transports carry global capture notifications.
+    let requires_strict_web_cookie = pathname == "/api/logs/web"
+        || pathname == "/api/settings/capture"
+        || pathname == "/api/events"
+        || pathname.starts_with("/api/events/")
+        || pathname == "/api/capture"
+        || pathname.starts_with("/api/capture/");
+    let cookie_epoch = if mode_controller.is_standalone_web() && !requires_strict_web_cookie {
         match extract_cookie(headers, WEB_SESSION_COOKIE_NAME)
             .and_then(|raw| mode_controller.verify_cookie(&raw))
         {
@@ -248,6 +259,7 @@ fn is_app_readonly_allowed_in_web_mode(pathname: &str, headers: &HeaderMap) -> b
             | "/api/models"
             | "/api/auth"
             | "/api/settings"
+            | "/api/settings/capture"
             | "/api/ui-hints"
             | "/api/account"
             | "/api/quota"

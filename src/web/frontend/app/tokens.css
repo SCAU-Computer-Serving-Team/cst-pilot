@@ -280,7 +280,7 @@
   --glass-blur-3: blur(14px) saturate(1.05);
   --glass-shadow: inset 0 1px 0 0 var(--highlight-top), inset 0 0 0 1px var(--border-hairline), var(--craft-stack);
   --scrim-bg: var(--craft-scrim);
-  --scrim-blur: blur(14px) saturate(1.05);
+  --scrim-blur: blur(18px) saturate(1.08);
 
   --focus-shadow: 0 0 0 1px rgba(17, 17, 20, 0.03), 0 2px 8px 1px rgba(17, 17, 20, 0.055);
   --running-glyph-target: #FFFFFF;

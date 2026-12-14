@@ -305,10 +305,32 @@ impl ExportRenderer for ChromiumoxideRenderer {
 
             enum RenderOutput {
                 Html(ExportDocumentSource),
-                Png(Vec<Vec<u8>>),
+                ImagesWritten,
             }
 
+            let opts = snapshot.get("options");
+            let target_format = match format.as_str() {
+                "webp" => cst_image::ImageFormat::Webp,
+                "jpeg" => cst_image::ImageFormat::Jpeg,
+                _ => cst_image::ImageFormat::Png,
+            };
+            let preset = opts
+                .and_then(|o| o.get("compressionPreset"))
+                .and_then(Value::as_str)
+                .and_then(cst_image::CompressionPreset::parse)
+                .unwrap_or(cst_image::CompressionPreset::Medium);
+            let export_cfg = cst_image::ExportCompressionConfig {
+                format: target_format,
+                preset,
+            };
+            let emit_ext: &'static str = match target_format {
+                cst_image::ImageFormat::Png => "png",
+                cst_image::ImageFormat::Webp => "webp",
+                cst_image::ImageFormat::Jpeg => "jpeg",
+            };
+            let page_emit = &mut *emit;
             let snap_clone = snapshot.clone();
+            let format_for_browser = format.clone();
             let cancel_for_browser = cancel.clone();
             let render_out = self
                 .browser
@@ -416,7 +438,7 @@ impl ExportRenderer for ChromiumoxideRenderer {
                             ));
                         }
 
-                        if format == "html" {
+                        if format_for_browser == "html" {
                             let source: ExportDocumentSource = page
                                 .evaluate_function(CAPTURE_EXPORT_DOCUMENT_JS)
                                 .await
@@ -445,7 +467,7 @@ impl ExportRenderer for ChromiumoxideRenderer {
                                 )
                             })?;
                         let parts = export_pages(geom.height, &geom.cuts)?;
-                        let mut pngs = Vec::with_capacity(parts.len());
+                        // Backpressure: commit one page before capturing the next.
                         for part in parts {
                             if cancel_for_browser.is_cancelled() {
                                 return Err(ServiceError::new(
@@ -465,10 +487,44 @@ impl ExportRenderer for ChromiumoxideRenderer {
                                     "导出分页滚动失败",
                                 )
                             })?;
-                            let bytes = self.capture_clip(&page, part.top, part.height).await?;
-                            pngs.push(bytes);
+                            let png=self.capture_clip(&page,part.top,part.height).await?;
+                        if cancel_for_browser.is_cancelled() {
+                            return Err(ServiceError::new(
+                                ServiceErrorKind::Unavailable,
+                                "export_interrupted",
+                                "导出已取消",
+                            ));
                         }
-                        Ok(RenderOutput::Png(pngs))
+                        let cfg_clone = export_cfg.clone();
+                        let processed = tokio::task::spawn_blocking(move || {
+                            cst_image::compress_for_export(&png, &cfg_clone).map(|c| c.bytes)
+                        })
+                        .await
+                        .map_err(|_| {
+                            ServiceError::new(
+                                ServiceErrorKind::Internal,
+                                "export_failed",
+                                "导出图片压缩任务异常中断",
+                            )
+                        })?
+                        .map_err(|err| {
+                            ServiceError::new(
+                                ServiceErrorKind::Internal,
+                                "export_failed",
+                                format!("导出图片转码失败：{err}"),
+                            )
+                        })?;
+                        if !target_format.validate_magic(&processed) {
+                            return Err(ServiceError::new(
+                                ServiceErrorKind::Internal,
+                                "export_failed",
+                                "导出图片格式校验失败，已中止写入",
+                            ));
+                        }
+                        if cancel_for_browser.is_cancelled(){return Err(ServiceError::new(ServiceErrorKind::Unavailable,"export_interrupted","导出已取消"));}
+                        page_emit(emit_ext, processed).await?;
+                        }
+                        Ok(RenderOutput::ImagesWritten)
                     }
                     .await;
 
@@ -482,18 +538,7 @@ impl ExportRenderer for ChromiumoxideRenderer {
                     let bytes = self.html.render(snapshot, &source, cancel).await?;
                     emit("html", bytes).await?;
                 }
-                RenderOutput::Png(pngs) => {
-                    for png in pngs {
-                        if cancel.is_cancelled() {
-                            return Err(ServiceError::new(
-                                ServiceErrorKind::Unavailable,
-                                "export_interrupted",
-                                "导出已取消",
-                            ));
-                        }
-                        emit("png", png).await?;
-                    }
-                }
+                RenderOutput::ImagesWritten => {}
             }
             Ok(())
         })

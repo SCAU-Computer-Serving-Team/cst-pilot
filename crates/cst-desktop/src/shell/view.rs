@@ -120,6 +120,7 @@ impl Render for AppShell {
         };
 
         let entity = cx.entity();
+        self.prepare_floating_drop_targets(cx);
 
         let chrome = ShellChrome {
             palette,
@@ -197,6 +198,35 @@ impl Render for AppShell {
             .on_action(cx.listener(|this, _: &RequestAppExit, window, cx| {
                 this.request_close_flow(window, cx);
             }))
+            .when(self.floating_dock_drag.is_pointer_active(), |el| {
+                el.on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
+                    this.handle_floating_dock_mouse_move(ev, window, cx);
+                }))
+                .on_mouse_up(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| {
+                        this.handle_floating_dock_mouse_up(ev, window, cx);
+                    }),
+                )
+                .on_mouse_up_out(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| {
+                        this.handle_floating_dock_mouse_up_out(ev, window, cx);
+                    }),
+                )
+            })
+            .when(self.floating_dock_drag.is_dragging(), |el| {
+                el.cursor(gpui::CursorStyle::ClosedHand).child(
+                    gpui::canvas(
+                        |_, _, _| {},
+                        |_, (), window, _| {
+                            window.set_window_cursor_style(gpui::CursorStyle::ClosedHand);
+                        },
+                    )
+                    .absolute()
+                    .size(px(0.0)),
+                )
+            })
             .child(
                 // The empty hitbox sees every window click in capture, even if a control
                 // later stops bubbling or an occluding overlay covers the shell.
@@ -266,6 +296,20 @@ impl Render for AppShell {
             window,
             cx,
         );
+        if !web_locked {
+            if let Some(dock) = self.render_floating_capture_dock(&palette, &entity, window, cx) {
+                root = root.child(dock);
+            }
+            if let Some(lb) = self
+                .workbench
+                .update(cx, |wb, cx| wb.render_lightbox_overlay(window, cx))
+            {
+                root = root.child(lb);
+            }
+            if let Some(lb) = self.render_floating_capture_lightbox(chrome, &entity, window, cx) {
+                root = root.child(lb);
+            }
+        }
         root = root.child(self.tooltip_overlay.clone());
 
         #[cfg(feature = "test-support")]

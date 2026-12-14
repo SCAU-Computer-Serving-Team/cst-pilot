@@ -1395,6 +1395,7 @@ impl Extension for CstPilotExtension {
         }
         self.credentials.register(api);
         self.env_hook.register(api);
+        crate::image_context::ImageContextHook::register(api);
         if let Some(hooks) = &self.auth {
             api.register_provider(hooks.provider.clone());
             let wake = hooks.wake.clone();

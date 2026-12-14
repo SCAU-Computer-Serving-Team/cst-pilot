@@ -691,7 +691,7 @@ impl SessionExportStore {
                             "导出已取消",
                         ));
                     }
-                    let page_suffix = if expected_format == "png" {
+                    let page_suffix = if expected_format != "html" {
                         format!("-{:02}", index + 1)
                     } else {
                         String::new()
@@ -1273,10 +1273,11 @@ impl SessionExportStore {
                 .get("format")
                 .and_then(Value::as_str)
                 .unwrap_or("png");
-            let content_type = if format == "html" {
-                "text/html; charset=utf-8"
-            } else {
-                "image/png"
+            let content_type = match format {
+                "html" => "text/html; charset=utf-8",
+                "webp" => "image/webp",
+                "jpeg" => "image/jpeg",
+                _ => "image/png",
             };
 
             Ok(ExportDownloadedFile {

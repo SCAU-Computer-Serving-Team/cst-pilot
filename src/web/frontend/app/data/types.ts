@@ -1,7 +1,35 @@
+type ForegroundWindowInfo = {
+	title?: string;
+	processName?: string;
+	pid?: number;
+	executablePath?: string;
+	width?: number;
+	height?: number;
+	dpi?: number;
+};
+
+type SystemStateInfo = {
+	cpuUsedPercent?: number;
+	memoryUsedPercent?: number;
+	memoryUsedMb?: number;
+	memoryTotalMb?: number;
+	monitors?: string[];
+	osSummary?: string;
+	networkSummary?: string;
+};
+
+export type CapturedEnvContext = {
+	capturedAtMs?: number;
+	foregroundWindow?: ForegroundWindowInfo;
+	uiTextSummary?: string[];
+	systemState?: SystemStateInfo;
+	summaryText?: string;
+};
+
 export type ContentPart =
 	| { type: "text"; text: string }
 	| { type: "thinking"; thinking: string; redacted?: boolean }
-	| { type: "image"; mimeType: string; data: string }
+	| { type: "image"; mimeType: string; data: string; envContext?: CapturedEnvContext }
 	| {
 			type: "toolCall";
 			id: string;
@@ -63,10 +91,11 @@ export type RunbookExecution = {
 };
 
 export type ExportOptions = {
-	format: "png" | "html";
+	format: "png" | "webp" | "jpeg" | "html";
 	theme: "light" | "dark";
 	includeThinking: boolean;
 	includeTools: boolean;
+	compressionPreset?: "low" | "medium" | "high" | "lossless";
 };
 
 export type ExportSnapshot = {

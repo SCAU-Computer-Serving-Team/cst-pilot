@@ -1,0 +1,20 @@
+[package]
+name = "cst-image"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+fast_image_resize = { version = "6.2.0", default-features = false, features = ["std"] }
+image.workspace = true
+image-webp = "0.2.4"
+jpeg-encoder = { version = "0.7.1", default-features = false, features = ["std"] }
+oxipng = { version = "10.2.1", default-features = false, features = ["parallel", "freestanding"] }
+png = "0.18.1"
+quantette = { version = "0.6.0", default-features = false, features = ["std", "kmeans", "threads"] }
+serde.workspace = true
+thiserror.workspace = true

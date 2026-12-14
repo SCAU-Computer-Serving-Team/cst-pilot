@@ -24,6 +24,7 @@ const tabs = [
 	{ to: "/settings", label: "提供商" },
 	{ to: "/settings/models", label: "模型偏好" },
 	{ to: "/settings/tools", label: "工具配置" },
+	{ to: "/settings/capture", label: "截图设置" },
 	{ to: "/settings/shortcuts", label: "快捷键" },
 ];
 const ROW_SIBLING_CONTAINER_SELECTOR =

@@ -1,5 +1,5 @@
 import { ArrowLeft, Download } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { apiJson, sessionPath } from "../data/api";
 import type { ExportOptions, ExportSnapshot, SessionExport } from "../data/types";
@@ -12,8 +12,26 @@ import { isNavigationKeyEvent } from "../shell/keyboard-navigation";
 import { useSmoothWheel } from "../shell/smooth-wheel";
 import { SidebarHeaderToggle, useWorkspaceShell } from "../shell/workspace-shell-context";
 
-const EXPORT_FOCUS_KEYS = ["format", "theme", "thinking", "tools", "save", "open"] as const;
+type ExportQualityPreset = NonNullable<ExportOptions["compressionPreset"]>;
+
+const EXPORT_FOCUS_KEYS = ["format", "preset", "theme", "thinking", "tools", "save", "open"] as const;
 type ExportFocusKey = (typeof EXPORT_FOCUS_KEYS)[number];
+
+const QUALITY_TIERS: readonly { id: ExportQualityPreset; label: string }[] = [
+	{ id: "low", label: "低" },
+	{ id: "medium", label: "中" },
+	{ id: "high", label: "高" },
+	{ id: "lossless", label: "无损" },
+];
+
+type GlobalCaptureExportDefaults = {
+	settings?: {
+		exportCompressEnabled?: boolean;
+		compression?: {
+			preset?: ExportQualityPreset;
+		};
+	};
+};
 
 function initialOptions(): ExportOptions {
 	const theme = document.documentElement.dataset.theme;
@@ -28,6 +46,29 @@ function initialOptions(): ExportOptions {
 	};
 }
 
+function clampPresetForFormat(
+	format: ExportOptions["format"],
+	preset: ExportQualityPreset | undefined,
+): ExportQualityPreset | undefined {
+	if (!preset || format === "html") return undefined;
+	return format === "jpeg" && preset === "lossless" ? "high" : preset;
+}
+
+function buildExportRequestBody(
+	options: ExportOptions,
+	userOverridePreset: ExportQualityPreset | undefined,
+): ExportOptions {
+	const base: ExportOptions = {
+		format: options.format,
+		theme: options.theme,
+		includeThinking: options.includeThinking,
+		includeTools: options.includeTools,
+	};
+	// 仅在用户显式覆盖质量档时传递 compressionPreset；未覆盖时省略该字段，由服务端统一解析全局默认（P1-12）
+	const explicit = clampPresetForFormat(options.format, userOverridePreset);
+	return explicit ? { ...base, compressionPreset: explicit } : base;
+}
+
 export default function ExportSession() {
 	const { sessionId = "" } = useParams();
 	return <ExportSessionContent key={sessionId} sessionId={sessionId} />;
@@ -37,6 +78,8 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 	const navigate = useNavigate();
 	const shell = useWorkspaceShell();
 	const [options, setOptions] = useState<ExportOptions>(initialOptions);
+	const [globalDefaultPreset, setGlobalDefaultPreset] = useState<ExportQualityPreset | undefined>(undefined);
+	const [userOverridePreset, setUserOverridePreset] = useState<ExportQualityPreset | undefined>(undefined);
 	const [snapshot, setSnapshot] = useState<ExportSnapshot>();
 	const [result, setResult] = useState<SessionExport>();
 	const [busy, setBusy] = useState(false);
@@ -71,6 +114,22 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 		};
 	}, []);
 	useEffect(() => {
+		const controller = new AbortController();
+		void apiJson<GlobalCaptureExportDefaults>("/api/settings/capture", { signal: controller.signal })
+			.then((payload) => {
+				if (controller.signal.aborted) return;
+				const enabled = payload?.settings?.exportCompressEnabled ?? true;
+				const basePreset: ExportQualityPreset = enabled
+					? (payload?.settings?.compression?.preset ?? "medium")
+					: "lossless";
+				setGlobalDefaultPreset(basePreset);
+			})
+			.catch(() => {
+				/* 读取全局截图设置失败时保持未加载态，提交省略 compressionPreset 由服务端解析默认 */
+			});
+		return () => controller.abort();
+	}, []);
+	useEffect(() => {
 		key.current = undefined;
 		setResult(undefined);
 		setError("");
@@ -79,7 +138,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 		const controller = new AbortController();
 		void apiJson<ExportSnapshot>(sessionPath(sessionId, "/exports/preview"), {
 			method: "POST",
-			body: options,
+			body: buildExportRequestBody(options, userOverridePreset),
 			signal: controller.signal,
 		})
 			.then((value) => {
@@ -92,7 +151,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 				if (!controller.signal.aborted) setPreviewError(cause instanceof Error ? cause.message : "预览未能加载");
 			});
 		return () => controller.abort();
-	}, [sessionId, options]);
+	}, [sessionId, options, userOverridePreset]);
 	useEffect(() => {
 		if (!result || result.status === "completed" || result.status === "failed") return;
 		const controller = new AbortController();
@@ -109,11 +168,26 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 		};
 	}, [result]);
 	const running = busy || result?.status === "queued" || result?.status === "rendering";
+	const isImageExport = options.format !== "html";
+	const isJpeg = options.format === "jpeg";
+	const activePreset = clampPresetForFormat(options.format, userOverridePreset ?? globalDefaultPreset);
 	const hasOpenButton = result?.status === "completed";
-	const maxIdx = hasOpenButton ? 5 : 4;
+	const visibleKeys: ExportFocusKey[] = useMemo(
+		() => [
+			"format",
+			...(isImageExport ? (["preset"] as const) : []),
+			"theme",
+			"thinking",
+			"tools",
+			"save",
+			...(hasOpenButton ? (["open"] as const) : []),
+		],
+		[isImageExport, hasOpenButton],
+	);
+	const maxIdx = visibleKeys.length - 1;
 	const overlayBlocked = !!shell?.appActive || !!shell?.overlay || openSelect !== null;
 	const activeKbdKey: ExportFocusKey | null =
-		!overlayBlocked && kbdIdx !== null ? EXPORT_FOCUS_KEYS[Math.min(kbdIdx, maxIdx)] : null;
+		!overlayBlocked && kbdIdx !== null ? (visibleKeys[Math.min(kbdIdx, maxIdx)] ?? null) : null;
 	useEffect(() => {
 		if (kbdIdx !== null && kbdIdx > maxIdx) setKbdIdx(maxIdx);
 	}, [kbdIdx, maxIdx]);
@@ -126,7 +200,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 		try {
 			const value = await apiJson<SessionExport>(sessionPath(sessionId, "/exports"), {
 				method: "POST",
-				body: options,
+				body: buildExportRequestBody(options, userOverridePreset),
 				idempotencyKey: key.current,
 			});
 			if (active.current) {
@@ -138,7 +212,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 		} finally {
 			if (active.current) setBusy(false);
 		}
-	}, [running, snapshot, previewPending, sessionId, options]);
+	}, [running, snapshot, previewPending, sessionId, options, userOverridePreset]);
 	useEffect(() => {
 		if (overlayBlocked) return;
 		const onKey = (event: KeyboardEvent) => {
@@ -169,11 +243,24 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 					setKbdIdx(maxIdx);
 				} else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
 					setKbdIdx(cur);
+					const focused = visibleKeys[cur];
 					if (!running) {
-						if (cur === 0) {
-							const nextFmt = event.key === "ArrowLeft" ? "png" : "html";
+						if (focused === "format") {
+							const fmts: ExportOptions["format"][] = ["png", "webp", "jpeg", "html"];
+							const idx = Math.max(0, fmts.indexOf(options.format));
+							const delta = event.key === "ArrowLeft" ? -1 : 1;
+							const nextFmt = fmts[Math.max(0, Math.min(fmts.length - 1, idx + delta))] ?? "png";
 							setOptions((prev) => (prev.format === nextFmt ? prev : { ...prev, format: nextFmt }));
-						} else if (cur === 1) {
+						} else if (focused === "preset") {
+							const presets: ExportQualityPreset[] = isJpeg
+								? ["low", "medium", "high"]
+								: ["low", "medium", "high", "lossless"];
+							const baseIdx = activePreset ? presets.indexOf(activePreset) : 1;
+							const idx = Math.max(0, baseIdx);
+							const delta = event.key === "ArrowLeft" ? -1 : 1;
+							const nextPreset = presets[Math.max(0, Math.min(presets.length - 1, idx + delta))] ?? "medium";
+							setUserOverridePreset(nextPreset);
+						} else if (focused === "theme") {
 							const nextTheme = event.key === "ArrowLeft" ? "light" : "dark";
 							setOptions((prev) => (prev.theme === nextTheme ? prev : { ...prev, theme: nextTheme }));
 						}
@@ -185,17 +272,32 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 			if (event.key !== "Enter" && event.key !== " ") return;
 			if (target !== controls && target !== document.body && target.closest("a, button, input")) return;
 			event.preventDefault();
-			const cur = Math.min(kbdIdx, maxIdx);
-			if (cur === 0 && !running) setOpenSelect("format");
-			else if (cur === 1 && !running) setOpenSelect("theme");
-			else if (cur === 2 && !running) setOptions((prev) => ({ ...prev, includeThinking: !prev.includeThinking }));
-			else if (cur === 3 && !running) setOptions((prev) => ({ ...prev, includeTools: !prev.includeTools }));
-			else if (cur === 4) void generate();
-			else if (cur === 5 && hasOpenButton) itemRefs.current.get("open")?.click();
+			const focused = visibleKeys[Math.min(kbdIdx, maxIdx)];
+			if (focused === "format" && !running) setOpenSelect("format");
+			else if (focused === "theme" && !running) setOpenSelect("theme");
+			else if (focused === "thinking" && !running)
+				setOptions((prev) => ({ ...prev, includeThinking: !prev.includeThinking }));
+			else if (focused === "tools" && !running)
+				setOptions((prev) => ({ ...prev, includeTools: !prev.includeTools }));
+			else if (focused === "save") void generate();
+			else if (focused === "open" && hasOpenButton) itemRefs.current.get("open")?.click();
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
-	}, [overlayBlocked, sessionId, navigate, kbdIdx, maxIdx, running, hasOpenButton, generate]);
+	}, [
+		overlayBlocked,
+		sessionId,
+		navigate,
+		kbdIdx,
+		maxIdx,
+		running,
+		hasOpenButton,
+		generate,
+		visibleKeys,
+		activePreset,
+		isJpeg,
+		options.format,
+	]);
 	return (
 		<main className="export-workspace" ref={workspaceRef}>
 			<header className="export-toolbar">
@@ -224,6 +326,8 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 							value={options.format}
 							items={[
 								{ id: "png", label: "PNG 图片" },
+								{ id: "webp", label: "WebP 图片" },
+								{ id: "jpeg", label: "JPEG 图片" },
 								{ id: "html", label: "离线 HTML" },
 							]}
 							disabled={running}
@@ -235,9 +339,55 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 							kbdHint={activeKbdKey === "format"}
 							onChange={(format) => {
 								clearKeyboard();
-								setOptions({ ...options, format });
+								setOptions((prev) => (prev.format === format ? prev : { ...prev, format }));
 							}}
 						/>
+						<div
+							className="export-quality-collapse"
+							data-open={isImageExport ? "true" : "false"}
+							inert={!isImageExport || undefined}
+							aria-hidden={!isImageExport || undefined}
+						>
+							<div className="export-quality-collapse-inner">
+								<div className="export-quality-field">
+									<div className="export-label-row">
+										<span className="export-field-label" id="export-quality-label">
+											图像质量
+										</span>
+										{activeKbdKey === "preset" && <span className="export-kbd-hint">← → 切换</span>}
+									</div>
+									<div
+										ref={setItemRef("preset")}
+										className="export-quality-segmented"
+										role="toolbar"
+										aria-labelledby="export-quality-label"
+									>
+										{QUALITY_TIERS.map((tier) => {
+											const selected = activePreset === tier.id;
+											const tierDisabled = running || (isJpeg && tier.id === "lossless");
+											return (
+												<button
+													key={tier.id}
+													type="button"
+													aria-pressed={selected}
+													disabled={tierDisabled}
+													title={isJpeg && tier.id === "lossless" ? "JPEG 不支持无损图像质量" : undefined}
+													className="export-quality-option"
+													data-selected={selected || undefined}
+													onClick={() => {
+														if (tierDisabled) return;
+														clearKeyboard();
+														setUserOverridePreset(tier.id);
+													}}
+												>
+													{tier.label}
+												</button>
+											);
+										})}
+									</div>
+								</div>
+							</div>
+						</div>
 						<ExportSelect
 							label="主题"
 							value={options.theme}

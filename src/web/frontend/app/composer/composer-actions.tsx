@@ -1,5 +1,5 @@
 import { Button } from "@heroui/react";
-import { ArrowUp, Plus, Square } from "lucide-react";
+import { ArrowUp, Plus, Scissors, Square } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useCallback, useRef, useState } from "react";
 import { IconSwap } from "../shell/icon-swap";
 import { KbdFocusOverlay, type KeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
@@ -7,18 +7,22 @@ import { resolveToolbarNavKey } from "../shell/keyboard-navigation";
 
 export function ComposerActions({
 	attachmentDisabled,
+	captureDisabled,
 	children,
 	kbdStyle,
 	onAttach,
+	onCapture,
 	onSubmit,
 	stopping,
 	submitDisabled,
 	submitLabel,
 }: {
 	attachmentDisabled: boolean;
+	captureDisabled?: boolean;
 	children: ReactNode;
 	kbdStyle: KeyboardFocusStyle;
 	onAttach: (files: File[]) => void;
+	onCapture?: () => void;
 	onSubmit: () => void;
 	stopping: boolean;
 	submitDisabled: boolean;
@@ -118,6 +122,18 @@ export function ComposerActions({
 			>
 				<Plus size={16} aria-hidden="true" />
 			</Button>
+			{onCapture && (
+				<Button
+					variant="ghost"
+					isIconOnly
+					className="btn-icon sm-28 composer-icon"
+					aria-label="框选截图"
+					isDisabled={attachmentDisabled || captureDisabled}
+					onPress={onCapture}
+				>
+					<Scissors size={15} className="capture-scissors-icon" aria-hidden="true" />
+				</Button>
+			)}
 			<span className="composer-spacer" />
 			{children}
 			<Button

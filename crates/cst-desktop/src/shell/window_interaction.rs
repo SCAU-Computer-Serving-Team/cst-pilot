@@ -193,6 +193,10 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.route == ShellRoute::Settings && self.settings_view.read(cx).is_recording_hotkey(cx)
+        {
+            return false;
+        }
         let mods = keystroke.modifiers;
         let ctrl_only =
             mods.control && !mods.alt && !mods.shift && !mods.platform && !mods.function;
@@ -385,6 +389,10 @@ impl AppShell {
             let prior = self.update_dialog.prior_focus.take();
             self.restore_surface_focus(prior, window, cx);
             cx.notify();
+            return true;
+        }
+        if self.floating_lightbox_index.is_some() {
+            self.close_floating_lightbox(window, cx);
             return true;
         }
         if let Some(mk) = self.missing_key_modal.take() {

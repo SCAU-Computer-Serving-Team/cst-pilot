@@ -401,6 +401,10 @@ impl ModeController {
         Some(self.sign_cookie_for_epoch(state.web_cookie_epoch))
     }
 
+    pub(crate) fn try_capture_mode(&self) -> Option<OwnedRwLockReadGuard<ModeState>> {
+        self.state.clone().try_read_owned().ok()
+    }
+
     pub async fn issue_cookie_for_current_epoch(&self) -> String {
         let state = self.state.read().await;
         self.sign_cookie_for_epoch(state.web_cookie_epoch)

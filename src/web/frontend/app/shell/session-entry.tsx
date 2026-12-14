@@ -10,6 +10,7 @@ import {
 	useRef,
 } from "react";
 import { Link } from "react-router";
+import { useFloatingCaptures } from "../capture/floating-capture-context";
 import type { SessionItem } from "./session-actions";
 import { displaySessionTitle } from "./session-list";
 
@@ -51,6 +52,9 @@ export function SessionEntry({
 	const timerRef = useRef<number | null>(null);
 	const originRef = useRef<{ x: number; y: number } | null>(null);
 	const suppressClickRef = useRef(false);
+	const floatingCaptures = useFloatingCaptures();
+	const canReceiveCaptureDrop = !managing && !preview && !disabled;
+	const captureDropActive = canReceiveCaptureDrop && floatingCaptures?.hoveredDropSessionId === session.id;
 
 	const cancelLongPress = useCallback(() => {
 		if (timerRef.current !== null) {
@@ -126,6 +130,8 @@ export function SessionEntry({
 			className="sidebar-session-row"
 			data-menu-open={menuOpen || undefined}
 			data-active={(!managing && active) || undefined}
+			data-capture-drop-session-id={canReceiveCaptureDrop ? session.id : undefined}
+			data-capture-drop={captureDropActive || undefined}
 			style={{ "--startup-row": Math.min(index + 1, 11) } as CSSProperties}
 		>
 			{/* 持久视觉层：管理模式切换时不销毁 DOM，保证 240ms 勾选与文本滑移过渡执行 */}
@@ -139,6 +145,7 @@ export function SessionEntry({
 					<Check size={12} />
 				</span>
 				<span className="sidebar-selection-text">{title}</span>
+				{captureDropActive && <span className="sidebar-capture-drop-hint">松开插入</span>}
 			</div>
 			{managing ? (
 				<label

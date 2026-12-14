@@ -1529,14 +1529,8 @@ pub async fn handle_sessions_route(
                 // Preparation can outlast the caller's channel. Keep admission through the
                 // durable inbox write, which serves as the acceptance point for this route.
                 let _acceptance = state.mode.admit_write(caller, None).await?;
-                let refs = state
-                    .pool
-                    .images
-                    .accept(&id_owned, &images_val)
-                    .await
-                    .map_err(ApiError::from)?;
                 slot.inbox
-                    .accept(&message_id, &text, delivery, refs, skill)
+                    .accept_with_raw_images(&message_id, &text, delivery, &images_val, skill)
                     .await
                     .map_err(ApiError::from)
             })

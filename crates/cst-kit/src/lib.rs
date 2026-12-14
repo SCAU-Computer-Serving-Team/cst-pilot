@@ -7,6 +7,7 @@ pub mod codemode;
 pub(crate) mod collect_bridge;
 pub mod diagnostics;
 pub mod env_hook;
+pub mod image_context;
 pub(crate) mod kit;
 pub mod runbook;
 pub mod storage;

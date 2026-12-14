@@ -1,12 +1,12 @@
 import { Button } from "@heroui/react";
 import { CircleAlert, Clock3 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router";
-import { type DraftImage, loadImages } from "../composer/draft-images";
+import { type DraftImage, getOutboxImageMeta, loadImages } from "../composer/draft-images";
 import { presentError } from "../data/error-presenter";
 import type { OutgoingMessage } from "../data/message-outbox";
 import { messageOutbox } from "../data/use-message-outbox";
-import { PreviewableImage } from "../images/image-preview";
+import { PreviewableImage, type PreviewQueueItem } from "../images/image-preview";
 import { ConfirmDialog } from "../shell/app-dialogs";
 
 export const EDIT_OUTGOING_EVENT = "cst-edit-outgoing";
@@ -17,12 +17,12 @@ const labels = {
 	failed: "发送失败",
 	accepted: "已接受，正在同步…",
 };
-export function OutgoingImages({ hashes }: { hashes: string[] }) {
+export function OutgoingImages({ hashes, messageId }: { hashes: string[]; messageId?: string }) {
 	const [images, setImages] = useState<DraftImage[]>([]);
 	useEffect(() => {
 		let active = true;
 		let loaded: DraftImage[] = [];
-		void loadImages(hashes)
+		void loadImages(hashes, messageId ? getOutboxImageMeta(messageId) : undefined)
 			.then((result) => {
 				loaded = result;
 				if (active) setImages(result);
@@ -33,9 +33,27 @@ export function OutgoingImages({ hashes }: { hashes: string[] }) {
 			active = false;
 			for (const image of loaded) URL.revokeObjectURL(image.url);
 		};
-	}, [hashes]);
+	}, [hashes, messageId]);
+	const queue = useMemo<PreviewQueueItem[]>(
+		() =>
+			images.map((image, idx) => ({
+				id: image.instanceId,
+				src: image.url,
+				alt: `附图 ${idx + 1}`,
+				envContext: image.envContext,
+			})),
+		[images],
+	);
 	return images.map((image, index) => (
-		<PreviewableImage key={image.hash} className="message-image" src={image.url} alt={`附图 ${index + 1}`} />
+		<PreviewableImage
+			key={image.instanceId}
+			className="message-image"
+			src={image.url}
+			alt={`附图 ${index + 1}`}
+			envContext={image.envContext}
+			queue={queue}
+			queueIndex={index}
+		/>
 	));
 }
 export function OutgoingStatus({ item }: { item: OutgoingMessage }) {
