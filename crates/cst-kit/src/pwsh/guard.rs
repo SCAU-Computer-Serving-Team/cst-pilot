@@ -207,28 +207,19 @@ fn scan_segment<'a>(src: &'a str, out: &mut Vec<&'a str>, pending: &mut Vec<&'a 
             }
         }
         if b == b'\'' {
-            pos += 1;
-            while pos < bytes.len() {
-                if bytes[pos] == b'\'' {
-                    pos += 1;
-                    if pos < bytes.len() && bytes[pos] == b'\'' {
-                        pos += 1;
-                        continue;
-                    }
-                    break;
-                }
-                pos += 1;
-            }
+            let was_expect_cmd = expect_cmd;
+            pos = skip_single_quoted_string(bytes, pos);
             expect_cmd = false;
-            pending_assign_lhs = false;
+            pending_assign_lhs = was_expect_cmd && next_non_ws_is_single_eq(bytes, pos);
             continue;
         }
 
         // Double-quoted string (scan `$(...)` subexpressions inside)
         if b == b'"' {
+            let was_expect_cmd = expect_cmd;
             pos = skip_double_quoted_string(src, pos, pending);
             expect_cmd = false;
-            pending_assign_lhs = false;
+            pending_assign_lhs = was_expect_cmd && next_non_ws_is_single_eq(bytes, pos);
             continue;
         }
 
@@ -285,10 +276,50 @@ fn scan_segment<'a>(src: &'a str, out: &mut Vec<&'a str>, pending: &mut Vec<&'a 
             continue;
         }
 
-        // Type literal `[System.Net.IPAddress]` or array index -> not a command head
+        // Type literal `[array]$x = Get-Foo` or indexed LHS `$r['k'] = Get-Foo`
         if b == b'[' {
-            pos += 1;
+            let after = skip_bracket_expr(src, pos, pending);
+            if pending_assign_lhs {
+                pos = after;
+                expect_cmd = false;
+                pending_assign_lhs = true;
+                continue;
+            }
+            if expect_cmd {
+                let mut probe = after;
+                while probe < bytes.len() && matches!(bytes[probe], b' ' | b'\t') {
+                    probe += 1;
+                }
+                pos = after;
+                expect_cmd = probe < bytes.len() && matches!(bytes[probe], b'$' | b'[');
+                pending_assign_lhs = false;
+                continue;
+            }
+            pos = after;
             expect_cmd = false;
+            pending_assign_lhs = false;
+            continue;
+        }
+
+        // Member access on assignment LHS (`$r.adapters = Get-NetAdapter`, `$r.'k' = ...`)
+        if b == b'.' && pending_assign_lhs {
+            pos += 1;
+            if pos < bytes.len() && bytes[pos] == b'\'' {
+                pos = skip_single_quoted_string(bytes, pos);
+                continue;
+            }
+            if pos < bytes.len() && bytes[pos] == b'"' {
+                pos = skip_double_quoted_string(src, pos, pending);
+                continue;
+            }
+            if pos < bytes.len() && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_') {
+                while pos < bytes.len()
+                    && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_')
+                {
+                    pos += 1;
+                }
+                continue;
+            }
             pending_assign_lhs = false;
             continue;
         }
@@ -334,6 +365,53 @@ fn scan_segment<'a>(src: &'a str, out: &mut Vec<&'a str>, pending: &mut Vec<&'a 
 
 fn is_cmd_start_byte(b: u8) -> bool {
     b.is_ascii_alphabetic() || matches!(b, b'_' | b'\\')
+}
+
+fn next_non_ws_is_single_eq(bytes: &[u8], mut pos: usize) -> bool {
+    while pos < bytes.len() && matches!(bytes[pos], b' ' | b'\t') {
+        pos += 1;
+    }
+    pos < bytes.len() && bytes[pos] == b'=' && bytes.get(pos + 1) != Some(&b'=')
+}
+
+fn skip_single_quoted_string(bytes: &[u8], mut pos: usize) -> usize {
+    pos += 1;
+    while pos < bytes.len() {
+        if bytes[pos] == b'\'' {
+            pos += 1;
+            if pos < bytes.len() && bytes[pos] == b'\'' {
+                pos += 1;
+                continue;
+            }
+            break;
+        }
+        pos += 1;
+    }
+    pos
+}
+
+fn skip_bracket_expr<'a>(src: &'a str, mut pos: usize, pending: &mut Vec<&'a str>) -> usize {
+    let bytes = src.as_bytes();
+    let mut depth = 0usize;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            b'[' => {
+                depth += 1;
+                pos += 1;
+            }
+            b']' => {
+                pos += 1;
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return pos;
+                }
+            }
+            b'\'' => pos = skip_single_quoted_string(bytes, pos),
+            b'"' => pos = skip_double_quoted_string(src, pos, pending),
+            _ => pos += 1,
+        }
+    }
+    pos
 }
 
 fn is_cmd_cont_byte(b: u8) -> bool {
@@ -653,5 +731,51 @@ $f = Get-WinEvent -LogName System -MaxEvents 1
             ok.need_modules,
             vec!["NetTCPIP".to_owned(), "DnsClient".to_owned()]
         );
+    }
+
+    #[test]
+    fn extracts_commands_after_property_index_typed_and_quoted_key_assignments() {
+        let script = r#"
+$r = [ordered]@{}
+$r.adapters = Get-NetAdapter | Select-Object Name
+$r.nested.ip = Get-NetIPConfiguration
+$r['dns'] = Get-DnsClientServerAddress -AddressFamily IPv4
+$r["route"] = Get-NetRoute -DestinationPrefix "0.0.0.0/0"
+$r.'probe' = Resolve-DnsName -Name 'example.com'
+[array]$fw = Get-NetFirewallProfile
+$h = @{ 'tasks' = Get-ScheduledTask; "def" = Get-MpComputerStatus }
+try { $r.tnc = Test-NetConnection example.com -Port 443 } catch {}
+"#;
+        let cmds: Vec<String> = extract_candidate_commands(script)
+            .into_iter()
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        for expected in [
+            "get-netadapter",
+            "get-netipconfiguration",
+            "get-dnsclientserveraddress",
+            "get-netroute",
+            "resolve-dnsname",
+            "get-netfirewallprofile",
+            "get-scheduledtask",
+            "get-mpcomputerstatus",
+            "test-netconnection",
+        ] {
+            assert!(
+                cmds.contains(&expected.to_owned()),
+                "missing {expected} in {cmds:?}"
+            );
+        }
+
+        // Offline precheck must also catch probes assigned to properties or indexed keys.
+        let idx = ModuleIndex::default();
+        for probe in [
+            "$r.ping = Test-Connection 223.5.5.5 -Count 1",
+            "$r['dns'] = Resolve-DnsName example.com",
+            "[object]$x = Test-NetConnection example.com -Port 443",
+        ] {
+            let err = precheck_script_with_offline(probe, &idx, true).unwrap_err();
+            assert_eq!(err.rule, "A7", "offline missed: {probe}");
+        }
     }
 }
