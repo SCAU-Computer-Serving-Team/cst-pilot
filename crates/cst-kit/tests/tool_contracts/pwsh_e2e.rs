@@ -781,6 +781,16 @@ async fn pwsh_e2e_timeout_recovery_50kib_escape_cap_and_redaction() {
     let fixture = PwshFixture::new("recovery");
     let (faux, created) = make_session(&fixture).await;
 
+    // Warm up persistent Worker so timeout measurement below excludes cold-start latency on busy CI runners
+    let warm = run_pwsh_turn(
+        &faux,
+        &created.session,
+        "rec-warm",
+        json!({ "code": "Write-Output 'warm'" }),
+    )
+    .await;
+    assert!(!warm.is_error, "warmup failed: {}", tool_result_text(&warm));
+
     // 1. Trigger 2-second timeout with an infinite loop -> TerminateJobObject -> timeout error
     let t0 = Instant::now();
     let timeout_res = run_pwsh_turn(
