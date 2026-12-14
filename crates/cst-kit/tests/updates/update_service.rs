@@ -49,11 +49,7 @@ impl Fixture {
             r#"{"enabled":false}"#,
         )
         .unwrap();
-        fs::write(
-            path.join("app/prompts/APPEND_SYSTEM.md"),
-            "Synthetic instructions",
-        )
-        .unwrap();
+        fs::write(path.join("app/prompts/AGENTS.md"), "Synthetic instructions").unwrap();
         for name in SKILL_NAMES {
             let dir = path.join(format!("app/skills/{name}"));
             fs::create_dir_all(&dir).unwrap();
@@ -232,8 +228,12 @@ impl Network {
                 b"SIL OFL 1.1".to_vec(),
             ),
             (
-                "app/prompts/APPEND_SYSTEM.md".into(),
+                "app/prompts/AGENTS.md".into(),
                 b"Synthetic instructions".to_vec(),
+            ),
+            (
+                "app/tools/pwsh-bootstrap.ps1".into(),
+                b"# synthetic pwsh bootstrap".to_vec(),
             ),
             (
                 "app/telemetry/timserver_1.crt".into(),

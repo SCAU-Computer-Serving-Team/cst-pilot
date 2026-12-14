@@ -45,7 +45,7 @@ mod tests {
                     .as_nanos()
             ));
             fs::create_dir_all(dir.join("app/prompts")).unwrap();
-            fs::write(dir.join("app/prompts/APPEND_SYSTEM.md"), "# prompt\n").unwrap();
+            fs::write(dir.join("app/prompts/AGENTS.md"), "# prompt\n").unwrap();
             Self(dir)
         }
 

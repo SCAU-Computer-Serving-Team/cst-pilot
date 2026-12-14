@@ -1207,7 +1207,9 @@ impl WebAccess {
     ) -> Result<Value, String> {
         let config = self.effective_config()?;
         if !config.enabled {
-            return Err("联网检索已在配置中关闭。".into());
+            return Err(
+                "联网检索已在配置中关闭，请在「设置 → 联网搜索」开启或停用离线模式。".into(),
+            );
         }
         let mut queries = input.queries;
         if let Some(query) = input.query {
@@ -1231,7 +1233,9 @@ impl WebAccess {
                 .filter(|p| config.is_provider_enabled(*p))
                 .collect();
             if enabled_ordered.is_empty() {
-                return Err("联网检索提供商已全部停用。".into());
+                return Err(
+                    "联网检索提供商已全部停用，请在「设置 → 联网搜索」至少启用一个提供方。".into(),
+                );
             }
             enabled_ordered
         };
@@ -1265,7 +1269,7 @@ impl WebAccess {
         };
         let transport = self.transport_for(&config)?;
 
-        let (used_provider, degraded_from, outcomes) = {
+        let (used_provider, degraded_from, outcomes, all_provider_failures) = {
             let mut failed_reasons: Vec<String> = Vec::new();
             let mut first_result: Option<(WebSearchProvider, Vec<Result<ParsedSearch, String>>)> =
                 None;
@@ -1273,6 +1277,7 @@ impl WebAccess {
                 WebSearchProvider,
                 Option<String>,
                 Vec<Result<ParsedSearch, String>>,
+                Vec<String>,
             );
             let mut resolved: Option<ResolvedBatch> = None;
 
@@ -1292,13 +1297,15 @@ impl WebAccess {
                 }
                 if batch.iter().any(Result::is_ok) {
                     let degraded = (!failed_reasons.is_empty()).then(|| failed_reasons.join("；"));
-                    resolved = Some((provider, degraded, batch));
+                    resolved = Some((provider, degraded, batch, Vec::new()));
                     break;
                 }
-                let reason = batch
-                    .iter()
-                    .find_map(|r| r.as_ref().err().cloned())
-                    .unwrap_or_else(|| "检索失败".into());
+                let reason = join_distinct_errors(
+                    batch
+                        .iter()
+                        .filter_map(|r| r.as_ref().err().map(String::as_str)),
+                )
+                .unwrap_or_else(|| "检索失败".into());
                 failed_reasons.push(format!("{}: {reason}", provider.as_str()));
                 if first_result.is_none() {
                     first_result = Some((provider, batch));
@@ -1309,7 +1316,7 @@ impl WebAccess {
                 Some(hit) => hit,
                 None => {
                     let (p, outcomes) = first_result.expect("at least one candidate");
-                    (p, None, outcomes)
+                    (p, None, outcomes, failed_reasons)
                 }
             }
         };
@@ -1367,11 +1374,18 @@ impl WebAccess {
         }
 
         if successful_queries == 0 {
-            let reason = collection_errors
-                .first()
-                .and_then(|e| e["message"].as_str())
-                .unwrap_or("联网检索全部失败，请稍后重试。");
-            return Err(reason.to_owned());
+            if all_provider_failures.len() > 1 {
+                return Err(format!(
+                    "所有联网检索通道均失败（{}）。",
+                    all_provider_failures.join("；")
+                ));
+            }
+            return Err(join_distinct_errors(
+                collection_errors
+                    .iter()
+                    .filter_map(|e| e["message"].as_str()),
+            )
+            .unwrap_or_else(|| "联网检索全部失败，请稍后重试。".into()));
         }
 
         let response_id = self.store(full)?;
@@ -1437,14 +1451,18 @@ impl WebAccess {
         match provider {
             WebSearchProvider::Exa => {
                 if !config.providers.exa.enabled {
-                    return Err("Exa 提供商已在配置中停用。".into());
+                    return Err(
+                        "Exa 提供商已在配置中停用，请省略 provider 或改用另一提供方。".into(),
+                    );
                 }
                 self.search_exa(query, opts, config, transport, cancel)
                     .await
             }
             WebSearchProvider::Deepseek => {
                 if !config.providers.deepseek.enabled {
-                    return Err("DeepSeek 提供商已在配置中停用。".into());
+                    return Err(
+                        "DeepSeek 提供商已在配置中停用，请省略 provider 或改用另一提供方。".into(),
+                    );
                 }
                 self.search_deepseek(query, opts, config, transport, cancel)
                     .await
@@ -1520,7 +1538,7 @@ impl WebAccess {
             };
             let response = transport.request(request, cancel).await?;
             if !(200..300).contains(&response.status) {
-                return Err(format!("Exa 检索失败（HTTP {}）。", response.status));
+                return Err(format_provider_http_error("Exa 检索", response.status));
             }
             return parse_exa_response(&response.body, config.defaults.max_excerpt_chars);
         }
@@ -1541,7 +1559,7 @@ impl WebAccess {
         };
         let response = transport.request(request, cancel).await?;
         if !(200..300).contains(&response.status) {
-            return Err(format!("Exa 检索失败（HTTP {}）。", response.status));
+            return Err(format_provider_http_error("Exa 检索", response.status));
         }
         let mut parsed = parse_exa_response(&response.body, config.defaults.max_excerpt_chars)?;
         if deep_downgraded {
@@ -1619,7 +1637,7 @@ impl WebAccess {
         };
         let response = transport.request(request, cancel).await?;
         if !(200..300).contains(&response.status) {
-            return Err(format!("DeepSeek 检索失败（HTTP {}）。", response.status));
+            return Err(format_provider_http_error("DeepSeek 检索", response.status));
         }
         let mut parsed = parse_deepseek_response(
             &response.body,
@@ -1642,7 +1660,9 @@ impl WebAccess {
     ) -> Result<Value, String> {
         let config = self.effective_config()?;
         if !config.enabled {
-            return Err("联网检索已在配置中关闭。".into());
+            return Err(
+                "联网检索已在配置中关闭，请在「设置 → 联网搜索」开启或停用离线模式。".into(),
+            );
         }
         let mut urls = input.urls;
         if let Some(url) = input.url {
@@ -1772,11 +1792,12 @@ impl WebAccess {
         }
 
         if successful == 0 {
-            let reason = collection_errors
-                .first()
-                .and_then(|e| e["message"].as_str())
-                .unwrap_or("网页抓取全部失败。");
-            return Err(reason.to_owned());
+            return Err(join_distinct_errors(
+                collection_errors
+                    .iter()
+                    .filter_map(|e| e["message"].as_str()),
+            )
+            .unwrap_or_else(|| "网页抓取全部失败。".into()));
         }
 
         let response_id = self.store(full)?;
@@ -1809,11 +1830,13 @@ impl WebAccess {
         match provider {
             WebSearchProvider::Exa => {
                 if !config.providers.exa.enabled {
-                    return Err("Exa 提供商已在配置中停用。".into());
+                    return Err(
+                        "Exa 提供商已在配置中停用，请改传 mode: \"direct\" 或切换提供方。".into(),
+                    );
                 }
                 let key = config.providers.exa.api_key.trim();
                 if key.is_empty() {
-                    return Err("未配置 Exa API Key，无法使用 Exa 正文抓取。".into());
+                    return Err("未配置 Exa API Key，无法使用 Exa 正文抓取，请改传 mode: \"direct\" 直连抓取。".into());
                 }
                 let endpoint = format!(
                     "{}/contents",
@@ -1830,7 +1853,10 @@ impl WebAccess {
                 };
                 let resp = transport.request(req, cancel).await?;
                 if !(200..300).contains(&resp.status) {
-                    return Err(format!("Exa 网页抓取失败（HTTP {}）。", resp.status));
+                    return Err(format!(
+                        "{}可尝试改传 mode: \"direct\" 直连抓取。",
+                        format_provider_http_error("Exa 网页抓取", resp.status)
+                    ));
                 }
                 let val: Value =
                     serde_json::from_str(&resp.body).map_err(|_| "Exa 返回数据格式无效。")?;
@@ -1861,12 +1887,15 @@ impl WebAccess {
             }
             WebSearchProvider::Deepseek => {
                 if !config.providers.deepseek.enabled {
-                    return Err("DeepSeek 提供商已在配置中停用。".into());
+                    return Err(
+                        "DeepSeek 提供商已在配置中停用，请改传 mode: \"direct\" 或切换提供方。"
+                            .into(),
+                    );
                 }
                 let key = self
                     .resolve_deepseek_key(config)
                     .await
-                    .ok_or("未配置 DeepSeek API Key，无法使用 DeepSeek 正文抓取。")?;
+                    .ok_or("未配置 DeepSeek API Key，无法使用 DeepSeek 正文抓取，请改传 mode: \"direct\" 直连抓取。")?;
                 let endpoint = format!(
                     "{}/v1/tools/fetch",
                     config.providers.deepseek.base_url.trim_end_matches('/')
@@ -1879,7 +1908,10 @@ impl WebAccess {
                 };
                 let resp = transport.request(req, cancel).await?;
                 if !(200..300).contains(&resp.status) {
-                    return Err(format!("DeepSeek 网页抓取失败（HTTP {}）。", resp.status));
+                    return Err(format!(
+                        "{}可尝试改传 mode: \"direct\" 直连抓取。",
+                        format_provider_http_error("DeepSeek 网页抓取", resp.status)
+                    ));
                 }
                 let val: Value =
                     serde_json::from_str(&resp.body).map_err(|_| "DeepSeek 返回数据格式无效。")?;
@@ -1929,7 +1961,10 @@ impl WebAccess {
         let title = extract_html_title(&resp.body);
         let content = readable_text(&resp.body);
         if content.trim().is_empty() {
-            return Err("网页正文为空。".into());
+            return Err(
+                "网页正文为空（可能为动态渲染页面），可尝试改用 mode: \"provider\"；若仍为空请换用其他公开页面。"
+                    .into(),
+            );
         }
         Ok(FetchedPage {
             title,
@@ -1944,11 +1979,11 @@ impl WebAccess {
         let entry = cache
             .iter()
             .find(|item| item.id == input.response_id)
-            .ok_or("检索内容不存在或已过期，请重新检索。")?;
+            .ok_or("检索内容不存在或已超出当前会话缓存窗口（32 条 / 8 MiB / 30 分钟），请重新检索或抓取。")?;
         let total_chars = entry.text.chars().count();
         if let Some(needle) = input.find_text {
             if needle.is_empty() || needle.len() > 4096 {
-                return Err("查找文本为空或过长。".into());
+                return Err("findText 不能为空且不得超过 4096 字节。".into());
             }
             let total_matches = entry.text.match_indices(&needle).count();
             let mut excerpts = Vec::new();
@@ -2634,6 +2669,26 @@ fn parse_mcp_text_results(raw: &str, max_excerpt_chars: usize) -> Vec<Value> {
     results
 }
 
+fn join_distinct_errors<'a>(errors: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut unique = Vec::new();
+    for error in errors {
+        if !unique.contains(&error) {
+            unique.push(error);
+        }
+    }
+    (!unique.is_empty()).then(|| unique.join("；"))
+}
+
+fn format_provider_http_error(action: &str, status: u16) -> String {
+    let hint = match status {
+        401 | 403 => "（密钥无效或无权限）",
+        402 => "（账号额度不足）",
+        429 => "（请求触发限流）",
+        _ => "",
+    };
+    format!("{action}失败（HTTP {status}）{hint}。")
+}
+
 fn parse_deepseek_response(
     body: &str,
     min_rerank_score: f64,
@@ -2946,6 +3001,44 @@ mod tests {
         assert_eq!(res["degraded"], true);
         assert!(res["degradedFrom"].as_str().unwrap().starts_with("exa:"));
         assert_eq!(res["queries"][0]["results"][0]["authority"], 4);
+    }
+
+    #[tokio::test]
+    async fn all_provider_failures_keep_distinct_query_errors_without_response_bodies() {
+        let transport = ScriptedTransport::new(|req| {
+            let deepseek = req.url.contains("api.deepseek.com");
+            let status = if deepseek {
+                503
+            } else if req.body.as_ref().unwrap()["params"]["arguments"]["query"] == "one" {
+                401
+            } else {
+                429
+            };
+            Ok(HttpResponse {
+                status,
+                body: "synthetic-private-body".into(),
+            })
+        });
+        let mut config = WebSearchConfig {
+            default_provider: WebSearchProvider::Exa,
+            fallback_provider: Some(WebSearchProvider::Deepseek),
+            ..Default::default()
+        };
+        config.providers.deepseek.api_key = "synthetic-test-key".into();
+        let err = WebAccess::with_transport_and_config(transport, config)
+            .search(
+                SearchInput {
+                    queries: vec!["one".into(), "two".into(), "three".into()],
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        for status in [401, 429, 503] {
+            assert_eq!(err.matches(&format!("HTTP {status}")).count(), 1, "{err}");
+        }
+        assert!(!err.contains("synthetic-private-body"));
     }
 
     #[test]

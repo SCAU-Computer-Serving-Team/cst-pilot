@@ -41,6 +41,7 @@ pub const OPEN_TOOL_NAMES: &[&str] = &[
     "web_fetch",
     "get_search_content",
     "codemode",
+    "pwsh",
 ];
 
 pub const SKILL_NAMES: &[&str] = cst_updater::layout::REQUIRED_SKILL_NAMES;
@@ -57,6 +58,7 @@ pub(crate) struct KitRootState {
     pub(crate) runbook_exported: Arc<RunbookExportCache>,
     pub(crate) telemetry_file_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) update_sessions: Arc<Mutex<Vec<Weak<crate::update::service::SessionRegistration>>>>,
+    pub(crate) pwsh: Arc<crate::pwsh::PwshRuntime>,
 }
 
 struct WeakRootState {
@@ -66,6 +68,7 @@ struct WeakRootState {
     runbook_exported: Weak<RunbookExportCache>,
     telemetry_file_lock: Weak<tokio::sync::Mutex<()>>,
     update_sessions: Weak<Mutex<Vec<Weak<crate::update::service::SessionRegistration>>>>,
+    pwsh: Weak<crate::pwsh::PwshRuntime>,
 }
 
 impl WeakRootState {
@@ -76,6 +79,7 @@ impl WeakRootState {
             || self.runbook_exported.strong_count() > 0
             || self.telemetry_file_lock.strong_count() > 0
             || self.update_sessions.strong_count() > 0
+            || self.pwsh.strong_count() > 0
     }
 }
 
@@ -95,6 +99,7 @@ pub(crate) fn root_state_for(root: &Path) -> Result<Arc<KitRootState>, String> {
         runbook_exported: Weak::new(),
         telemetry_file_lock: Weak::new(),
         update_sessions: Weak::new(),
+        pwsh: Weak::new(),
     });
     let gate = entry.gate.upgrade().unwrap_or_else(|| {
         let created = ActivityGate::new();
@@ -126,6 +131,11 @@ pub(crate) fn root_state_for(root: &Path) -> Result<Arc<KitRootState>, String> {
         entry.update_sessions = Arc::downgrade(&created);
         created
     });
+    let pwsh = entry.pwsh.upgrade().unwrap_or_else(|| {
+        let created = Arc::new(crate::pwsh::PwshRuntime::new(layout.root().to_path_buf()));
+        entry.pwsh = Arc::downgrade(&created);
+        created
+    });
     Ok(Arc::new(KitRootState {
         gate,
         auth_writes,
@@ -133,6 +143,7 @@ pub(crate) fn root_state_for(root: &Path) -> Result<Arc<KitRootState>, String> {
         runbook_exported,
         telemetry_file_lock,
         update_sessions,
+        pwsh,
     }))
 }
 
@@ -155,8 +166,8 @@ struct AuthHooks {
 #[derive(Clone)]
 struct StaticKitResources {
     skills: LoadSkillsResult,
-    append_system_prompt: String,
-    append_system_prompt_source: PathBuf,
+    system_prompt: String,
+    system_prompt_source: PathBuf,
     resource_count: usize,
 }
 
@@ -242,6 +253,15 @@ impl Kit {
 
     pub fn config_dir(&self) -> PathBuf {
         self.layout.config_dir()
+    }
+
+    /// Names of bundled skills exposed by the current tool configuration.
+    pub fn enabled_skill_names(&self) -> impl Iterator<Item = &'static str> {
+        let pwsh_enabled = read_pwsh_enabled(&self.config_dir().join("settings.json"));
+        SKILL_NAMES
+            .iter()
+            .copied()
+            .filter(move |name| pwsh_enabled || *name != crate::pwsh::PWSH_TOOL_NAME)
     }
 
     pub fn sessions_dir(&self) -> PathBuf {
@@ -344,10 +364,14 @@ impl Kit {
     /// Validate local assembly during an updater-owned transaction without constructing all tools.
     pub(crate) fn check_resources(&self) -> Result<(), String> {
         self.activity_gate().check()?;
+        let app = self
+            .app_dir()
+            .canonicalize()
+            .map_err(|_| "工具包程序资源目录无法读取。")?;
         for name in SKILL_NAMES {
-            self.resource(&format!("skills/{name}/SKILL.md"))?;
+            Self::resource_in(&app, &format!("skills/{name}/SKILL.md"))?;
         }
-        self.resource("prompts/APPEND_SYSTEM.md")?;
+        cst_os::Storage::new(self.root())?.read_system_prompt()?;
         WebAccess::from_config(&self.config_dir().join("web-search.json"))?;
         Ok(())
     }
@@ -565,13 +589,8 @@ impl Kit {
         for name in SKILL_NAMES {
             skill_paths.push(Self::resource_in(&app, &format!("skills/{name}/SKILL.md"))?);
         }
-        let prompt_path = Self::resource_in(&app, "prompts/APPEND_SYSTEM.md")?;
-        let raw_prompt = std::fs::read_to_string(&prompt_path)
-            .map_err(|_| "工具包系统提示词无法读取。".to_owned())?;
-        let append_system_prompt = raw_prompt
-            .strip_prefix('\u{FEFF}')
-            .unwrap_or(&raw_prompt)
-            .to_owned();
+        let (prompt_path, system_prompt) =
+            cst_os::Storage::new(self.root())?.read_system_prompt()?;
         let resource_count = skill_paths.len() + 1;
         let skills = load_skills(&LoadSkillsOptions {
             cwd: strip_windows_verbatim_prefix(self.root()),
@@ -581,8 +600,8 @@ impl Kit {
         });
         let loaded = Arc::new(StaticKitResources {
             skills,
-            append_system_prompt,
-            append_system_prompt_source: prompt_path,
+            system_prompt,
+            system_prompt_source: prompt_path,
             resource_count,
         });
         *self
@@ -590,14 +609,6 @@ impl Kit {
             .lock()
             .expect("static resources lock") = Some(Arc::clone(&loaded));
         Ok(loaded)
-    }
-
-    fn resource(&self, relative: &str) -> Result<PathBuf, String> {
-        let app = self
-            .app_dir()
-            .canonicalize()
-            .map_err(|_| "工具包程序资源目录无法读取。")?;
-        Self::resource_in(&app, relative)
     }
 
     fn resource_in(app: &Path, relative: &str) -> Result<PathBuf, String> {
@@ -644,6 +655,62 @@ impl CachedKitResourceLoader {
         }
     }
 
+    fn enabled_skills(&self, resources: &StaticKitResources) -> LoadSkillsResult {
+        let mut skills = resources.skills.clone();
+        if !read_pwsh_enabled(&self.kit.config_dir().join("settings.json")) {
+            skills
+                .skills
+                .retain(|skill| skill.name != crate::pwsh::PWSH_TOOL_NAME);
+        }
+        skills
+    }
+
+    fn enabled_prompt(&self, resources: &StaticKitResources) -> String {
+        if read_pwsh_enabled(&self.kit.config_dir().join("settings.json")) {
+            return resources.system_prompt.clone();
+        }
+        strip_pwsh_prompt_guidance(&resources.system_prompt)
+    }
+}
+
+fn strip_pwsh_prompt_guidance(prompt: &str) -> String {
+    let mentions_pwsh = |text: &str| text.contains("`tools.pwsh`") || text.contains("`pwsh`");
+    let mut out = String::with_capacity(prompt.len());
+    for line in prompt.split_inclusive('\n') {
+        if !mentions_pwsh(line) {
+            out.push_str(line);
+            continue;
+        }
+        let trimmed = line.trim_start();
+        let after_number = trimmed.trim_start_matches(|c: char| c.is_ascii_digit());
+        let list_item = ["- ", "* ", "+ "]
+            .iter()
+            .any(|marker| trimmed.starts_with(*marker))
+            || (after_number.len() < trimmed.len()
+                && (after_number.starts_with(". ") || after_number.starts_with(") ")));
+        if list_item || trimmed.starts_with('|') {
+            continue;
+        }
+        let has_crlf = line.ends_with("\r\n");
+        let has_lf = line.ends_with('\n');
+        let body = line.trim_end_matches(&['\r', '\n'][..]);
+        let kept: String = body
+            .split_inclusive('。')
+            .filter(|sentence| !mentions_pwsh(sentence))
+            .collect();
+        if !kept.trim().is_empty() {
+            out.push_str(&kept);
+            if has_crlf {
+                out.push_str("\r\n");
+            } else if has_lf {
+                out.push('\n');
+            }
+        }
+    }
+    out
+}
+
+impl CachedKitResourceLoader {
     fn build_extensions_result(&self) -> Result<LoadExtensionsResult, String> {
         let cwd_str = self.cwd.to_string_lossy().into_owned();
         let instance = (self.factory)().map_err(|e| e.to_string())?;
@@ -681,11 +748,7 @@ impl ResourceLoader for CachedKitResourceLoader {
     }
 
     fn get_skills(&self) -> LoadSkillsResult {
-        self.static_res
-            .read()
-            .expect("static_res lock")
-            .skills
-            .clone()
+        self.enabled_skills(&self.static_res.read().expect("static_res lock"))
     }
 
     fn get_prompts(&self) -> LoadPromptTemplatesResult {
@@ -697,13 +760,7 @@ impl ResourceLoader for CachedKitResourceLoader {
     }
 
     fn get_system_prompt(&self) -> Option<String> {
-        Some(
-            self.static_res
-                .read()
-                .expect("static_res lock")
-                .append_system_prompt
-                .clone(),
-        )
+        Some(self.enabled_prompt(&self.static_res.read().expect("static_res lock")))
     }
 
     fn get_system_prompt_source(&self) -> Option<PathBuf> {
@@ -711,7 +768,7 @@ impl ResourceLoader for CachedKitResourceLoader {
             self.static_res
                 .read()
                 .expect("static_res lock")
-                .append_system_prompt_source
+                .system_prompt_source
                 .clone(),
         )
     }
@@ -754,10 +811,10 @@ impl ResourceLoader for CachedKitResourceLoader {
             *self.last_ext.write().expect("last_ext lock") = ext.clone();
             Ok(SessionResources {
                 extensions: ext,
-                skills: static_res.skills.clone(),
+                skills: self.enabled_skills(&static_res),
                 prompts: LoadPromptTemplatesResult::default(),
                 agents_files: Vec::new(),
-                system_prompt: Some(static_res.append_system_prompt.clone()),
+                system_prompt: Some(self.enabled_prompt(&static_res)),
                 append_system_prompt: Vec::new(),
             })
         })
@@ -1156,6 +1213,7 @@ impl KitHost {
 
     pub async fn shutdown_with_reason(&self, reason: &str) {
         self.stop.cancel();
+        self.kit.root_state.pwsh.shutdown().await;
         if let Some(telemetry) = &self.telemetry {
             telemetry.close_process(reason).await;
         }
@@ -1233,9 +1291,15 @@ impl SessionDataPolicy for CompositeDataPolicy {
     }
 
     fn managed_tool_enabled(&self, name: &str) -> Option<bool> {
-        (name == crate::codemode::CODEMODE_TOOL_NAME).then(|| {
-            SettingsManager::read_codemode_enabled(&self.codemode_settings).unwrap_or(false)
-        })
+        if name == crate::codemode::CODEMODE_TOOL_NAME {
+            return Some(
+                SettingsManager::read_codemode_enabled(&self.codemode_settings).unwrap_or(false),
+            );
+        }
+        if name == crate::pwsh::PWSH_TOOL_NAME {
+            return Some(read_pwsh_enabled(&self.codemode_settings));
+        }
+        None
     }
 
     fn persisted_input(&self, text: &str) -> Result<String, String> {
@@ -1260,6 +1324,7 @@ impl SessionDataPolicy for CompositeDataPolicy {
 #[derive(Clone)]
 pub struct CstPilotExtension {
     tools: Vec<ToolDefinition>,
+    pwsh: Arc<crate::pwsh::PwshRuntime>,
     credentials: crate::bitlocker::credentials::Vault,
     env_hook: crate::env_hook::EnvSnapshotHook,
     auth: Option<AuthHooks>,
@@ -1312,6 +1377,10 @@ impl CstPilotExtension {
             bitlocker_host,
         ));
         tools.push(crate::codemode::definition(kit.activity_gate().clone()));
+        tools.push(crate::pwsh::definition(
+            kit.root(),
+            kit.collection_hub().clone(),
+        )?);
         debug_assert_eq!(
             tools
                 .iter()
@@ -1320,10 +1389,34 @@ impl CstPilotExtension {
             OPEN_TOOL_NAMES.iter().copied().collect::<BTreeSet<_>>(),
             "CstPilotExtension tool list must match OPEN_TOOL_NAMES"
         );
+        let pwsh_enabled = match read_pwsh_enabled_strict(&kit.config_dir().join("settings.json")) {
+            Ok(enabled) => enabled,
+            Err(reason) => {
+                cst_collect::emit_collected!(
+                    kit.collection_hub(),
+                    cst_collect::EventDomain::Lifecycle,
+                    cst_collect::SeverityLevel::Warn,
+                    "lifecycle.config_corrupt_fallback",
+                    reason => |d| d.with_attributes(
+                        cst_collect::CollectedPayload::lifecycle(
+                            cst_collect::LifecycleAttributes {
+                                config_file: Some("settings.json".to_owned()),
+                                ..Default::default()
+                            },
+                        )
+                    )
+                );
+                false
+            }
+        };
+        if !pwsh_enabled {
+            tools.retain(|tool| tool.name != crate::pwsh::PWSH_TOOL_NAME);
+        }
         kit.activity_gate().wrap(&mut tools);
         wrap_tool_timing(&mut tools);
         Ok(Self {
             tools,
+            pwsh: Arc::clone(&kit.root_state.pwsh),
             credentials,
             env_hook: crate::env_hook::EnvSnapshotHook::for_kit_paths(
                 kit.root(),
@@ -1354,7 +1447,10 @@ fn wrap_tool_timing(tools: &mut [ToolDefinition]) {
         tool.execute = Arc::new(move |id, args, cancel, update, ctx| {
             let execute = execute.clone();
             let tool_name = tool_name.clone();
-            let preserve_content = tool_name == crate::codemode::CODEMODE_TOOL_NAME;
+            let preserve_content = matches!(
+                tool_name.as_str(),
+                crate::codemode::CODEMODE_TOOL_NAME | crate::pwsh::PWSH_TOOL_NAME
+            );
             let sid = ctx.session_id();
             let call_id = id.clone();
             Box::pin(
@@ -1390,6 +1486,15 @@ impl Extension for CstPilotExtension {
 
     fn register(&self, api: &mut ExtensionRegistrar) -> Result<(), ExtensionInitError> {
         self.gate.register(api);
+        // KitSession, HostedSession and SDK sessions all finish through this hook.
+        let pwsh = self.pwsh.clone();
+        api.on_lifecycle("session_shutdown", move |_, _| {
+            let pwsh = pwsh.clone();
+            async move {
+                pwsh.shutdown_idle().await;
+                Ok(SessionBeforeEventOutput::None)
+            }
+        });
         if let Some(updates) = &self.updates {
             updates.register(api);
         }
@@ -1476,6 +1581,47 @@ impl SettingsStorage for KitSettingsStorage {
     }
 }
 
+/// Reads optional `pwsh.enabled` emergency kill-switch from `settings.json`.
+///
+/// Missing file or omitted `pwsh` / `pwsh.enabled` defaults to `Ok(true)`.
+/// Unreadable files, empty/corrupt JSON, or non-object/non-bool `pwsh.enabled` return `Err`
+/// so callers fail closed (`false`) instead of silently keeping `pwsh` enabled.
+fn read_pwsh_enabled_strict(settings_path: &Path) -> Result<bool, &'static str> {
+    match std::fs::symlink_metadata(settings_path) {
+        Ok(meta) if meta.is_file() && !cst_os::is_reparse_or_symlink(&meta) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        _ => return Err("settings.json 无法读取，已降级关闭只读 PowerShell 工具"),
+    }
+    let raw = std::fs::read_to_string(settings_path)
+        .map_err(|_| "settings.json 无法读取，已降级关闭只读 PowerShell 工具")?;
+    let stripped = cst_os::strip_json_comments(&raw);
+    if stripped.trim().is_empty() {
+        return Err("settings.json 内容为空，已降级关闭只读 PowerShell 工具");
+    }
+    let value = cst_os::parse_strict_json(stripped.as_bytes())
+        .map_err(|_| "settings.json 语法无效或含有重复字段，已降级关闭只读 PowerShell 工具")?;
+    let Some(root) = value.as_object() else {
+        return Err("settings.json 根节点不是 JSON 对象，已降级关闭只读 PowerShell 工具");
+    };
+    let Some(pwsh_val) = root.get("pwsh") else {
+        return Ok(true);
+    };
+    let Some(pwsh_obj) = pwsh_val.as_object() else {
+        return Err("settings.json 中 pwsh 配置格式无效，已降级关闭只读 PowerShell 工具");
+    };
+    let Some(enabled_val) = pwsh_obj.get("enabled") else {
+        return Ok(true);
+    };
+    enabled_val
+        .as_bool()
+        .ok_or("settings.json 中 pwsh.enabled 字段格式无效，已降级关闭只读 PowerShell 工具")
+}
+
+/// Reads optional `pwsh.enabled` emergency kill-switch from `settings.json`, failing closed on corrupt config.
+fn read_pwsh_enabled(settings_path: &Path) -> bool {
+    read_pwsh_enabled_strict(settings_path).unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1515,5 +1661,164 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(root_a);
         let _ = std::fs::remove_dir_all(root_b);
+    }
+
+    #[test]
+    fn pwsh_enabled_setting_defaults_true_respects_false_and_fails_closed_on_corrupt_config() {
+        let dir = std::env::temp_dir().join(format!("cst-pwsh-cfg-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("settings.json");
+
+        // Missing file -> default enabled
+        assert_eq!(read_pwsh_enabled_strict(&cfg), Ok(true));
+        assert!(read_pwsh_enabled(&cfg));
+
+        // Unrelated JSON / empty pwsh section -> default enabled
+        std::fs::write(&cfg, r#"{"codemode":{"enabled":true}}"#).unwrap();
+        assert_eq!(read_pwsh_enabled_strict(&cfg), Ok(true));
+        std::fs::write(&cfg, r#"{"pwsh":{}}"#).unwrap();
+        assert_eq!(read_pwsh_enabled_strict(&cfg), Ok(true));
+
+        // Explicit kill-switch false (with JSONC comment)
+        std::fs::write(
+            &cfg,
+            "// emergency disable\n{\"pwsh\": {\"enabled\": false}}\n",
+        )
+        .unwrap();
+        assert_eq!(read_pwsh_enabled_strict(&cfg), Ok(false));
+        assert!(!read_pwsh_enabled(&cfg));
+
+        // Explicit true
+        std::fs::write(&cfg, r#"{"pwsh":{"enabled":true}}"#).unwrap();
+        assert_eq!(read_pwsh_enabled_strict(&cfg), Ok(true));
+
+        // Corrupt JSON / empty file / non-object root / malformed pwsh fields -> fail closed
+        for bad in [
+            "",
+            "   \n// only comment\n",
+            r#"{"pwsh":{"enabled":false,}"#,
+            "[]",
+            r#"{"pwsh":false}"#,
+            r#"{"pwsh":{"enabled":"false"}}"#,
+            r#"{"pwsh":{"enabled":null}}"#,
+            r#"{"pwsh":{"enabled":false,"enabled":true}}"#,
+            r#"{"pwsh":{"enabled":false},"pwsh":{}}"#,
+            r#"{} /* 未闭合注释"#,
+            r#"{"pwsh":{"enabled":tr/**/ue}}"#,
+        ] {
+            std::fs::write(&cfg, bad).unwrap();
+            assert!(
+                read_pwsh_enabled_strict(&cfg).is_err(),
+                "expected Err for malformed settings.json: {bad:?}"
+            );
+            assert!(
+                !read_pwsh_enabled(&cfg),
+                "expected fail-closed false for malformed settings.json: {bad:?}"
+            );
+        }
+
+        // Non-NotFound read error (path is a directory) -> fail closed
+        let dir_as_file = dir.join("dir-settings");
+        std::fs::create_dir_all(&dir_as_file).unwrap();
+        assert!(read_pwsh_enabled_strict(&dir_as_file).is_err());
+        assert!(!read_pwsh_enabled(&dir_as_file));
+
+        // Extension initialization fails closed and records corrupt-config warning event
+        struct Probe(Arc<Mutex<Vec<String>>>);
+        impl cst_collect::EventSubscriber for Probe {
+            fn filter(&self) -> cst_collect::SubscriptionFilter {
+                cst_collect::SubscriptionFilter::all(cst_collect::SeverityLevel::Debug)
+            }
+            fn on_collected_event(&self, event: &cst_collect::CollectedEvent) {
+                self.0.lock().unwrap().push(event.event_name.to_string());
+            }
+        }
+        let root = std::env::temp_dir().join(format!("cst-pwsh-corrupt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(root.join("app/prompts")).unwrap();
+        std::fs::create_dir_all(root.join("data/config")).unwrap();
+        std::fs::write(
+            root.join("data/config/settings.json"),
+            r#"{"pwsh":{"enabled":false,}"#,
+        )
+        .unwrap();
+        let kit = Kit::new(&root).unwrap();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let _sub = kit
+            .collection_hub()
+            .subscribe(Arc::new(Probe(Arc::clone(&captured))));
+        let ext = CstPilotExtension::new(&kit).unwrap();
+        assert!(
+            !ext.tool_names().iter().any(|name| name == "pwsh"),
+            "corrupted settings.json must fail closed and drop pwsh tool"
+        );
+        assert!(
+            captured
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|name| name == "lifecycle.config_corrupt_fallback"),
+            "corrupted settings.json must emit lifecycle.config_corrupt_fallback"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn system_prompt_prefers_agents_md_and_falls_back_to_legacy_append_system() {
+        let root = std::env::temp_dir().join(format!("cst-kit-prompt-{}", uuid::Uuid::new_v4()));
+        let app = root.join("app");
+        let prompts = app.join("prompts");
+        std::fs::create_dir_all(&prompts).unwrap();
+        let storage = cst_os::Storage::new(&root).unwrap();
+        assert!(storage.read_system_prompt().is_err());
+
+        let legacy = prompts.join("APPEND_SYSTEM.md");
+        std::fs::write(&legacy, "legacy").unwrap();
+        assert_eq!(
+            storage.read_system_prompt().unwrap(),
+            (
+                storage.root.join(cst_os::LEGACY_SYSTEM_PROMPT_REL_PATH),
+                "legacy".into(),
+            )
+        );
+
+        let agents = prompts.join("AGENTS.md");
+        std::fs::write(&agents, "\u{FEFF}canonical").unwrap();
+        assert_eq!(
+            storage.read_system_prompt().unwrap(),
+            (
+                storage.root.join(cst_os::SYSTEM_PROMPT_REL_PATH),
+                "canonical".into(),
+            )
+        );
+        std::fs::remove_file(&legacy).unwrap();
+        assert_eq!(storage.read_system_prompt().unwrap().1, "canonical");
+
+        // Invalid canonical files must fail health checks even when a legacy file exists.
+        std::fs::write(&legacy, "legacy").unwrap();
+        std::fs::write(&agents, [0xff]).unwrap();
+        assert!(storage.read_system_prompt().is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn strip_pwsh_prompt_guidance_removes_list_item_and_legacy_sentence() {
+        let prompt = include_str!("../../../app/prompts/AGENTS.md");
+        let stripped = strip_pwsh_prompt_guidance(prompt);
+        assert!(!stripped.contains("tools.pwsh"));
+        assert!(!stripped.contains("`pwsh`"));
+        assert!(stripped.contains("查现状"));
+        assert!(stripped.contains("codemode"));
+        assert!(stripped.contains("runbook"));
+
+        let legacy = "前置句。调用只读 `pwsh`（支持 `tools.pwsh`）。后置句。\n";
+        assert_eq!(strip_pwsh_prompt_guidance(legacy), "前置句。后置句。\n");
+        let mixed = "| topic | tool |\r\n| --- | --- |\r\n| 本机 | `tools.pwsh` |\r\n1. 查询 `pwsh`。保留列表结构。\r\n  * 继续用 `pwsh`。\r\n保留正文。查询 `pwsh`。";
+        assert_eq!(
+            strip_pwsh_prompt_guidance(mixed),
+            "| topic | tool |\r\n| --- | --- |\r\n保留正文。"
+        );
     }
 }

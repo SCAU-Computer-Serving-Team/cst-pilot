@@ -712,7 +712,7 @@ impl PathGuardSession {
             err
         })?;
         if meta.unhydrated {
-            return Err("目标文件无法打开。".into());
+            return Err("目标文件为未本地驻留的云占位文件，已拒绝读取以避免触发在线下载。".into());
         }
         if !meta.is_file {
             return Err("目标路径不是普通文件。".into());
@@ -995,6 +995,24 @@ fn is_link(meta: &Metadata) -> bool {
 }
 
 #[cfg(windows)]
+#[derive(Debug)]
+enum GuardedOpenError {
+    Directory,
+    CloudPlaceholder,
+    ReparsePoint,
+}
+
+#[cfg(windows)]
+impl std::fmt::Display for GuardedOpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+#[cfg(windows)]
+impl std::error::Error for GuardedOpenError {}
+
+#[cfg(windows)]
 fn open_read_handle(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
@@ -1008,8 +1026,11 @@ fn open_read_handle(path: &Path) -> io::Result<File> {
     // preventing cloud-placeholder hydration, outbound SMB symlink traversal, and pipe blocking.
     let pre = std::fs::symlink_metadata(path)?;
     let attrs = pre.file_attributes();
-    if attrs & (FILE_ATTRIBUTE_DIRECTORY_BITS | FILE_ATTRIBUTE_UNHYDRATED_MASK) != 0 {
-        return Err(io::Error::other("non-regular or unhydrated cloud file"));
+    if attrs & FILE_ATTRIBUTE_DIRECTORY_BITS != 0 {
+        return Err(io::Error::other(GuardedOpenError::Directory));
+    }
+    if attrs & FILE_ATTRIBUTE_UNHYDRATED_MASK != 0 {
+        return Err(io::Error::other(GuardedOpenError::CloudPlaceholder));
     }
     if attrs & FILE_ATTRIBUTE_REPARSE_POINT_BITS != 0 {
         let raw_reparse = std::fs::OpenOptions::new()
@@ -1034,10 +1055,7 @@ fn open_read_handle(path: &Path) -> io::Result<File> {
         }
         .map_err(io::Error::other)?;
         if should_reject_windows_open_attrs(tag_info.FileAttributes, Some(tag_info.ReparseTag)) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "reparse point rejected",
-            ));
+            return Err(io::Error::other(GuardedOpenError::ReparsePoint));
         }
     }
     File::open(path)
@@ -1440,7 +1458,25 @@ fn git_search_excluded() -> String {
     "目标路径位于 .git 目录内，不在文件检索范围内。".into()
 }
 
+pub(crate) fn is_windows_file_lock_error(err: &io::Error) -> bool {
+    cfg!(windows) && matches!(err.raw_os_error(), Some(32 | 33))
+}
+
 fn classify_open_file_error(path: &Path, err: &io::Error) -> String {
+    #[cfg(windows)]
+    if let Some(reason) = err
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<GuardedOpenError>())
+    {
+        return match reason {
+            GuardedOpenError::Directory => "目标路径不是普通文件。",
+            GuardedOpenError::CloudPlaceholder => {
+                "目标文件为未本地驻留的云占位文件，已拒绝读取以避免触发在线下载。"
+            }
+            GuardedOpenError::ReparsePoint => "目标文件为受限重解析点或符号链接，不支持读取。",
+        }
+        .into();
+    }
     if err.kind() == io::ErrorKind::NotFound {
         return "目标文件不存在。".into();
     }
@@ -1450,10 +1486,13 @@ fn classify_open_file_error(path: &Path, err: &io::Error) -> String {
     {
         return "目标路径不是普通文件。".into();
     }
+    if is_windows_file_lock_error(err) {
+        return "目标文件无法打开（正被其他进程独占锁定），请确认文件未被占用后重试。".into();
+    }
     if err.kind() == io::ErrorKind::PermissionDenied {
         return "目标文件无权限访问。".into();
     }
-    "目标文件无法打开。".into()
+    "目标文件无法打开（可能被其他进程锁定、路径失效或发生 I/O 异常）。".into()
 }
 
 pub(crate) fn path_key(path: &Path) -> String {
@@ -1551,6 +1590,40 @@ impl ReadOperations for GuardedReadOperations {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_errors_keep_stable_contracts_and_use_platform_specific_lock_codes() {
+        let path = Path::new("file-not-looked-up");
+        let not_found = io::Error::from(io::ErrorKind::NotFound);
+        assert_eq!(
+            classify_open_file_error(path, &not_found),
+            "目标文件不存在。"
+        );
+        for code in [32, 33] {
+            assert_eq!(
+                classify_open_file_error(path, &io::Error::from_raw_os_error(code))
+                    .contains("独占锁定"),
+                cfg!(windows)
+            );
+        }
+        #[cfg(windows)]
+        for (reason, message) in [
+            (GuardedOpenError::Directory, "目标路径不是普通文件。"),
+            (
+                GuardedOpenError::CloudPlaceholder,
+                "目标文件为未本地驻留的云占位文件，已拒绝读取以避免触发在线下载。",
+            ),
+            (
+                GuardedOpenError::ReparsePoint,
+                "目标文件为受限重解析点或符号链接，不支持读取。",
+            ),
+        ] {
+            assert_eq!(
+                classify_open_file_error(path, &io::Error::other(reason)),
+                message
+            );
+        }
+    }
 
     #[test]
     fn windows_128bit_file_identity_distinguishes_high_bits_and_rejects_sentinels() {

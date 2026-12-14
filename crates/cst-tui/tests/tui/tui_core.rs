@@ -137,12 +137,17 @@ fn markdown_cjk_wrapping_and_tables_never_overflow_viewport_width() {
 fn slash_command_catalog_and_parser_cover_all_commands_skills_and_7_thinking_levels() {
     assert_eq!(ALL_THINKING_LEVELS.len(), 7);
     assert!(ALL_THINKING_LEVELS.contains(&"xhigh"));
-    // 18 commands + 11 skills = 29 total entries
-    assert_eq!(TUI_SLASH_CATALOG.len(), 29);
+    // 18 commands + 12 skills = 30 total entries
+    assert_eq!(TUI_SLASH_CATALOG.len(), 30);
     assert!(
         filter_slash_commands("/skill:codemode")
             .iter()
             .any(|s| s.command == "/skill:codemode")
+    );
+    assert!(
+        filter_slash_commands("/skill:pwsh")
+            .iter()
+            .any(|s| s.command == "/skill:pwsh")
     );
     assert!(
         filter_slash_commands("/skill:files")
@@ -1087,6 +1092,22 @@ fn u01_slash_completion_enter_executes_once_while_tab_completes() {
         screen.contains("内置终端命令与快捷键") && screen.contains("/font [12..24"),
         "single Enter on /help must render help notice with updated 12..24 range:\n{screen}"
     );
+}
+
+#[test]
+fn pwsh_completion_requires_the_server_capability() {
+    let mut engine = TuiEngine::new(100, 30);
+    let mut snapshot = ClientSnapshot::default();
+    engine.editor.insert_str("/skill:pwsh");
+    engine.refresh_inline_completion(&snapshot, None, &mut Vec::new());
+    assert!(engine.popup.is_none());
+
+    snapshot.commands = std::sync::Arc::new(vec!["/skill:pwsh".into()]);
+    engine.refresh_inline_completion(&snapshot, None, &mut Vec::new());
+    assert!(matches!(
+        engine.popup,
+        Some(TuiPopup::SlashCompletion { items, .. }) if items.iter().any(|item| item.command == "/skill:pwsh")
+    ));
 }
 
 #[test]

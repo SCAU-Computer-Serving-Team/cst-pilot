@@ -48,11 +48,7 @@ impl KitTempFixture {
         fs::create_dir_all(dir.join("app/fonts")).unwrap();
         fs::create_dir_all(dir.join("data/config")).unwrap();
         fs::write(dir.join("VERSION"), "cst-pilot v0.1.0\n").unwrap();
-        fs::write(
-            dir.join("app/prompts/APPEND_SYSTEM.md"),
-            "桌面端测试规则。\n",
-        )
-        .unwrap();
+        fs::write(dir.join("app/prompts/AGENTS.md"), "桌面端测试规则。\n").unwrap();
         for skill in cst_os::REQUIRED_SKILL_NAMES {
             let p = dir.join(format!("app/skills/{skill}/SKILL.md"));
             fs::create_dir_all(p.parent().unwrap()).unwrap();

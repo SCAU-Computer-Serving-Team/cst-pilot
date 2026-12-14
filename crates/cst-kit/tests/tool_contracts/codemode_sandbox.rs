@@ -36,7 +36,7 @@ impl Fixture {
                 &format!("---\nname: {name}\ndescription: {name} 指南\n---\n指南。"),
             );
         }
-        fixture.write("app/prompts/APPEND_SYSTEM.md", "CST Pilot 规则。");
+        fixture.write("app/prompts/AGENTS.md", "CST Pilot 规则。");
         std::fs::create_dir_all(fixture.path("host")).unwrap();
         fixture
     }
@@ -631,12 +631,13 @@ async fn codemode_describe_tool_exposes_typed_output_schemas_for_all_nested_tool
     let code = r#"// 校验全部嵌套工具的返回类型声明
 const names = [
   "read", "ls", "fffind", "ffgrep",
-  "disk", "sys", "startup", "eventlog", "driver",
+  "disk", "sys", "startup", "eventlog", "driver", "pwsh",
   "web_search", "web_fetch", "get_search_content"
 ];
 const out = {};
 for (const name of names) {
-  out[name] = await describeTool(name);
+  const info = await describeTool(name);
+  out[name] = { declaration: info.declaration };
 }
 return out;"#;
 
@@ -668,6 +669,7 @@ return out;"#;
         "startup",
         "eventlog",
         "driver",
+        "pwsh",
         "web_search",
         "web_fetch",
         "get_search_content",
@@ -733,6 +735,94 @@ return out;"#;
             .as_str()
             .unwrap()
             .contains("nextOffset")
+    );
+    assert!(
+        schemas["pwsh"]["declaration"]
+            .as_str()
+            .unwrap()
+            .contains("outputTruncated")
+    );
+
+    created.session.shutdown().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn codemode_calls_pwsh_unpacks_json_data_and_forwards_truncation_warning() {
+    if cst_kit::ps_common::resolve_powershell_51().is_none() {
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.write(
+        "data/config/settings.json",
+        r#"{"codemode":{"enabled":true}}"#,
+    );
+    let bootstrap_src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("app/tools/pwsh-bootstrap.ps1");
+    fixture.write_bytes(
+        "app/tools/pwsh-bootstrap.ps1",
+        &std::fs::read(&bootstrap_src).expect("read bootstrap script"),
+    );
+
+    let (faux, created) = make_session(&fixture).await;
+    faux.set_responses(vec![
+        faux_assistant_message(
+            vec![faux_tool_call(
+                "codemode",
+                json!({
+                    "code": r#"
+// 联动只读 pwsh 验证 JSON 解包与截断提醒透传
+const r1 = await tools.pwsh({
+  code: "@{ host = $env:COMPUTERNAME; count = 3 } | ConvertTo-Json -Compress"
+});
+const r2 = await tools.pwsh({
+  code: "1..1200 | ForEach-Object { Write-Output ('ROW-' + $_ + '-' + ('X' * 50)) }"
+});
+return {
+  hasData: !!r1.data,
+  count: r1.data?.count,
+  truncated: r2.outputTruncated === true
+};
+"#
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+                Some("call-cm-pwsh".into()),
+            )],
+            Some(StopReason::ToolUse),
+        )
+        .into(),
+        faux_text_message("已完成 codemode + pwsh 联动验证。").into(),
+    ]);
+
+    created
+        .session
+        .prompt("验证 codemode 调 pwsh", None)
+        .await
+        .unwrap();
+    let tr = last_tool_result(&created.session);
+    assert!(!tr.is_error, "unexpected error: {}", tool_result_text(&tr));
+    let txt = tool_result_text(&tr);
+    assert!(
+        txt.contains("\"hasData\":true") || txt.contains("\"hasData\": true"),
+        "txt={txt}"
+    );
+    assert!(
+        txt.contains("\"count\":3") || txt.contains("\"count\": 3"),
+        "txt={txt}"
+    );
+    assert!(
+        txt.contains("\"truncated\":true") || txt.contains("\"truncated\": true"),
+        "txt={txt}"
+    );
+    assert!(
+        txt.contains("[子工具系统提醒]") && txt.contains("pwsh: outputTruncated=true"),
+        "expected forwarded truncation warning in codemode output, got:\n{txt}"
     );
 
     created.session.shutdown().await.unwrap();

@@ -134,7 +134,9 @@ pub fn run(
             if let Some(tier) = &input.level { clauses.push(level(tier)); }
             if let Some(values) = &input.ids && !values.is_empty() {
                 if values.len() > MAX_QUERY_IDS {
-                    return Err(format!("query.ids 最多接受 {MAX_QUERY_IDS} 个事件 ID。"));
+                    return Err(format!(
+                        "query.ids 最多接受 {MAX_QUERY_IDS} 个事件 ID，请拆分多次查询。"
+                    ));
                 }
                 clauses.push(ids(values));
             }
@@ -143,7 +145,7 @@ pub fn run(
         EventScope::Detail=>unreachable!(),
     };
     if filter.is_some_and(|s| s.is_empty() || s.chars().count() > 200) {
-        return Err("消息过滤词需为 1–200 个字符。".into());
+        return Err("过滤词（app / name / msg）需为 1–200 个字符且不能为空。".into());
     }
     let provider = if let Some(text) = &input.provider {
         if text.is_empty() || text.len() > 128 {
@@ -155,7 +157,7 @@ pub fn run(
                 .size_limit(64 * 1024)
                 .dfa_size_limit(256 * 1024)
                 .build()
-                .map_err(|_| "provider 正则无效或过于复杂。")?,
+                .map_err(|_| "provider 正则无效或过于复杂，请检查括号与元字符转义后重试。")?,
         )
     } else {
         None
@@ -285,7 +287,9 @@ pub fn run(
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("；");
-        return Err(format!("目标事件通道采集全部失败：{summary}"));
+        return Err(format!(
+            "目标事件通道采集全部失败：{summary}。请核对通道名拼写、管理员权限（如 Security 通道）或缩小 hours 重试。"
+        ));
     }
     let anchor_ft = last
         .as_ref()
@@ -399,7 +403,9 @@ fn detail(
             },
             control,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            format!("{e}。请核对通道名拼写、管理员权限（如 Security 通道）或缩小查询范围后重试。")
+        })?;
     control.check()?;
     let mut value = found
         .as_ref()
@@ -457,7 +463,7 @@ fn validate_log(log: &str) -> Result<(), String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b" ./_-".contains(&b))
     {
-        Err("logName 通道名无效。".into())
+        Err("logName 通道名无效：需为 1–100 字节、以字母或数字开头且仅含字母、数字、空格及 ./_-（如 \"System\"、\"Microsoft-Windows-WLAN-AutoConfig/Operational\"）。".into())
     } else {
         Ok(())
     }

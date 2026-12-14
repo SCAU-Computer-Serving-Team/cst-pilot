@@ -51,7 +51,7 @@ impl TempKit {
         fs::create_dir_all(root.join("data/telemetry")).unwrap();
         fs::create_dir_all(root.join(".state")).unwrap();
         fs::write(root.join("VERSION"), "cst-pilot v0.9.5\n").unwrap();
-        fs::write(root.join("app/prompts/APPEND_SYSTEM.md"), "test").unwrap();
+        fs::write(root.join("app/prompts/AGENTS.md"), "test").unwrap();
         for skill in SKILL_NAMES {
             let p = root.join(format!("app/skills/{skill}/SKILL.md"));
             fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -1294,7 +1294,7 @@ async fn live_runbook_bitlocker_status_and_web_contract() {
             .unwrap()
             .contains("evil")
     );
-    assert_eq!(OPEN_TOOL_NAMES.len(), 15);
+    assert_eq!(OPEN_TOOL_NAMES.len(), 16);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

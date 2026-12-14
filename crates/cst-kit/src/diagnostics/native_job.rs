@@ -44,8 +44,11 @@ pub fn run(
             }
         }
     }
-    fn err(_: windows::core::Error) -> String {
-        "受控采集子进程无法启动。".into()
+    fn err(e: windows::core::Error) -> String {
+        format!(
+            "受控采集子进程无法启动（0x{:08X}），请确认目标程序存在且未被安全软件拦截。",
+            e.code().0 as u32
+        )
     }
     fn wide(value: &std::ffi::OsStr) -> Result<Vec<u16>, String> {
         let mut text: Vec<u16> = value.encode_wide().collect();
@@ -162,7 +165,8 @@ pub fn run(
                             overflow = true;
                         }
                     }
-                    Err(e) => return Err(e.to_string()),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => return Err("采集子进程输出管道读取失败。".into()),
                 }
             }
             if overflow {
@@ -178,12 +182,9 @@ pub fn run(
             match WaitForSingleObject(process.0, 20) {
                 WAIT_OBJECT_0 => {
                     let mut code = 0;
-                    GetExitCodeProcess(process.0, &mut code).map_err(err)?;
-                    break if code == 0 {
-                        Ok(())
-                    } else {
-                        Err(format!("采集子进程退出码：{code}。"))
-                    };
+                    break GetExitCodeProcess(process.0, &mut code)
+                        .map(|()| code)
+                        .map_err(err);
                 }
                 WAIT_TIMEOUT => (),
                 _ => break Err("等待采集子进程失败。".into()),
@@ -192,10 +193,18 @@ pub fn run(
         // Also terminate any descendant still holding the output pipe.
         let _ = TerminateJobObject(job.0, 1);
         let bytes = output.join().map_err(|_| "采集输出线程异常。")?;
-        outcome?;
-        bytes
+        finish_output(outcome?, bytes)
     }
 }
+#[cfg(any(windows, test))]
+fn finish_output(code: u32, output: Result<Vec<u8>, String>) -> Result<Vec<u8>, String> {
+    if code != 0 {
+        // Failed helpers may emit arbitrary diagnostics on the merged stdout/stderr pipe.
+        return Err(format!("采集子进程退出码：{code}。"));
+    }
+    output
+}
+
 #[cfg(not(windows))]
 pub fn run(_: &Path, _: &[OsString], _: &Control, _: usize) -> Result<Vec<u8>, String> {
     Err("受控采集子进程仅支持 Windows。".into())
@@ -233,4 +242,19 @@ fn quote(value: &std::ffi::OsStr) -> OsString {
     out.extend(std::iter::repeat_n(b'\\' as u16, slashes * 2));
     out.push(b'"' as u16);
     OsString::from_wide(&out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::finish_output;
+
+    #[test]
+    fn failed_helper_returns_only_exit_code() {
+        let output = format!("{}synthetic-private-output", "中".repeat(250)).into_bytes();
+        assert_eq!(
+            finish_output(7, Ok(output.clone())),
+            Err("采集子进程退出码：7。".into())
+        );
+        assert_eq!(finish_output(0, Ok(output.clone())), Ok(output));
+    }
 }

@@ -854,7 +854,9 @@ fn inspect_stage(
                     "add" | "compare" | "copy" | "delete" | "flags" | "import" | "load" | "query"
                     | "restore" | "unload" | "/?",
                 ) => {}
-                _ => return Err("reg.exe 须指定明确的本地操作".into()),
+                _ => {
+                    return Err("reg.exe 须以明确操作开头（如 query/export/save/add/delete/compare/copy/import/restore），且 export/save 须指定非凭据子键与完整输出路径".into());
+                }
             }
             if arg_lowers
                 .iter()
@@ -1575,10 +1577,10 @@ fn backup_cmdlet_destination<'a>(
                 }
                 "itemtype" if stem == "new-item" && !directory => {
                     let Some(Token::Word { value, .. }) = args.next() else {
-                        return Err(invalid());
+                        return Err(format!("{stem} -ItemType 须显式指定 Directory"));
                     };
                     if !value.eq_ignore_ascii_case("directory") {
-                        return Err(invalid());
+                        return Err(format!("{stem} 仅允许 -ItemType Directory 创建备份目录"));
                     }
                     directory = true;
                     continue;
@@ -1589,10 +1591,20 @@ fn backup_cmdlet_destination<'a>(
                 "path" | "literalpath" if matches!(stem, "add-content" | "new-item") => &mut target,
                 "literalpath" if matches!(stem, "out-file" | "tee-object" | "tee") => &mut target,
                 "value" if stem == "add-content" => &mut item_value,
-                _ => return Err(invalid()),
+                "name" if stem == "new-item" => {
+                    return Err(
+                        "New-Item -ItemType Directory 不支持拆分 -Name，请将完整目录路径合并为单一 -Path 参数"
+                            .into(),
+                    );
+                }
+                _ => {
+                    return Err(format!(
+                        "{stem} 含有不支持的参数，请使用单一本机绝对目标路径，并核对该命令允许的参数"
+                    ));
+                }
             };
             let Some(Token::Word { value, quoted, .. }) = args.next() else {
-                return Err(invalid());
+                return Err(format!("{stem} 参数 -{flag} 缺少路径或取值"));
             };
             if (*quoted == QuoteKind::Unquoted && value.starts_with(is_ps_dash))
                 || slot.replace((value.as_str(), *quoted)).is_some()
@@ -1617,8 +1629,17 @@ fn backup_cmdlet_destination<'a>(
     if stem == "add-content" && item_value.is_none() {
         positional.next();
     }
-    if positional.next().is_some() || (stem == "new-item" && !directory) {
+    if positional.next().is_some() {
+        if stem == "new-item" {
+            return Err(
+                "New-Item -ItemType Directory 请将完整目录路径合并为单一 -Path 参数，勿拆分多段位置参数"
+                    .into(),
+            );
+        }
         return Err(invalid());
+    }
+    if stem == "new-item" && !directory {
+        return Err("New-Item 仅支持搭配 -ItemType Directory 创建备份目录".into());
     }
     Ok(target)
 }
@@ -1748,7 +1769,7 @@ fn check_backup_write_target_path(
             .split(['/', '\\'])
             .any(|part| part.ends_with(['.', ' ']) || part.chars().any(char::is_control))
     {
-        return Err("备份目标须为明确的本机绝对路径，不得包含通配符、备用数据流或设备路径".into());
+        return Err("备份目标须为明确的本机绝对路径（须以盘符或 $env:USERPROFILE / $env:TEMP 开头，如 C:\\Temp\\backup.txt），不得包含通配符、备用数据流或设备路径".into());
     }
     check_target_path_inner(raw, quoted, kit_root, false, true)?;
     if is_inside_kit_artifacts(&suffix, kit_root) {
@@ -2076,7 +2097,7 @@ fn expand_safe_env_prefix(path: &str) -> Result<String, String> {
             }
         }
     }
-    Err("删除路径包含未在安全白名单内的 PowerShell 变量".into())
+    Err("删除路径包含未在安全白名单内的 PowerShell 变量（仅支持位于路径开头的 $env:TEMP/$env:LOCALAPPDATA/$env:APPDATA/$env:USERPROFILE/$env:ProgramData/$env:ProgramFiles 等前缀），请改为绝对路径或上述前缀".into())
 }
 
 fn expand_safe_percent_env_prefix(path: &str) -> Result<String, String> {
@@ -2105,7 +2126,7 @@ fn expand_safe_percent_env_prefix(path: &str) -> Result<String, String> {
             }
         }
     }
-    Err("删除路径包含未在安全白名单内的环境变量".into())
+    Err("删除路径包含未在安全白名单内的环境变量（仅支持位于路径开头的 %TEMP%/%LOCALAPPDATA%/%APPDATA%/%USERPROFILE%/%ProgramData%/%ProgramFiles% 等前缀），请改为绝对路径或上述前缀".into())
 }
 
 fn is_kit_secret_path(candidate: &str, kit_root: Option<&Path>, _quoted: QuoteKind) -> bool {
@@ -2317,7 +2338,7 @@ fn inspect_wsl_management(
             destination(2)?;
             Ok((true, true))
         }
-        _ => Err("wsl 仅允许明确的官方管理子命令与参数，禁止派生 Linux 命令".into()),
+        _ => Err("wsl 仅允许明确的官方管理子命令与参数（如 --status、--list [--all|--running|--quiet|--verbose|--online]、--shutdown、--terminate <发行版>、--manage <发行版> --set-sparse|--move、--export/--import），禁止派生 Linux 命令".into()),
     }
 }
 
@@ -2870,6 +2891,17 @@ mod tests {
                 "expected cmd redline blocked: {bad_cmd}"
             );
         }
+    }
+
+    #[test]
+    fn backup_parameter_error_does_not_echo_the_rejected_word() {
+        let parsed =
+            tokenize_ps51(r#"Out-File -FilePath "C:\Temp\status.txt" -synthetic-private-value"#)
+                .unwrap();
+        let args: Vec<_> = parsed.iter().skip(1).collect();
+        let error = backup_cmdlet_destination("out-file", &args).unwrap_err();
+        assert!(error.contains("不支持的参数"));
+        assert!(!error.contains("synthetic-private-value"));
     }
 
     #[test]

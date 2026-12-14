@@ -207,6 +207,17 @@ mod tests {
     }
 
     #[test]
+    fn script_tool_summaries_only_record_code_size() {
+        let code = "# 本地诊断\n'synthetic-private-value'";
+        for tool in ["pwsh", "codemode"] {
+            assert_eq!(
+                summarize_tool_arguments(tool, &json!({"code": code})),
+                json!({"codeBytes": code.len(), "codeLines": 2})
+            );
+        }
+    }
+
+    #[test]
     fn normalize_scope_and_tool_features_match_telemetry_rules() {
         assert_eq!(
             normalize_tool_scope("sys", &json!({})),

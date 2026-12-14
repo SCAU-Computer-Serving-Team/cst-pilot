@@ -624,7 +624,7 @@ fn sanitize_json_value(tool_name: &str, value: &Value, depth: usize) -> Value {
                 {
                     continue;
                 }
-                if tool_name == "codemode"
+                if matches!(tool_name, "codemode" | "pwsh")
                     && k == "code"
                     && let Value::String(code) = v
                 {

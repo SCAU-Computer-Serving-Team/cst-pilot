@@ -988,9 +988,10 @@ async fn app_update_routes_check_prepare_cancel_and_launch_guards() {
         ("cst-pilot.exe".into(), b"new-pilot-bin".to_vec()),
         ("app/cst-server.exe".into(), b"new-server-bin".to_vec()),
         ("app/cst-updater.exe".into(), b"new-updater-bin".to_vec()),
+        ("app/prompts/AGENTS.md".into(), b"CST Pilot Rules".to_vec()),
         (
-            "app/prompts/APPEND_SYSTEM.md".into(),
-            b"CST Pilot Rules".to_vec(),
+            "app/tools/pwsh-bootstrap.ps1".into(),
+            b"# synthetic pwsh bootstrap".to_vec(),
         ),
         (
             "app/telemetry/timserver_1.crt".into(),

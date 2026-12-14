@@ -138,6 +138,7 @@ pub struct UpdateService {
     handoff_log_context: Mutex<(Option<PathBuf>, Option<String>)>,
     operation: tokio::sync::Mutex<()>,
     sessions: Arc<Mutex<Vec<Weak<SessionRegistration>>>>,
+    pwsh: Arc<crate::pwsh::PwshRuntime>,
     stop: CancellationToken,
 }
 
@@ -222,6 +223,7 @@ impl UpdateService {
             handoff_log_context: Mutex::new((None, None)),
             operation: tokio::sync::Mutex::new(()),
             sessions: root_state.update_sessions.clone(),
+            pwsh: root_state.pwsh.clone(),
             stop,
         });
         if should_spawn_startup_check(
@@ -999,6 +1001,7 @@ impl UpdateService {
         for telemetry in telemetries {
             telemetry.close_process("quit").await;
         }
+        self.pwsh.shutdown().await;
         self.publish(
             Phase::ExitRequired,
             "更新器已就绪，请由宿主退出全部交接进程；更新器随后安装并重启原界面。",

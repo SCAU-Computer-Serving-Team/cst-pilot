@@ -178,6 +178,7 @@ const hiddenKeys: Record<string, Set<string>> = {
 	fetch_content: new Set(["responseId"]),
 	web_fetch: new Set(["responseId"]),
 	get_search_content: new Set(["responseId", "content"]),
+	pwsh: new Set(["output", "data"]),
 };
 // 同名字段在不同工具里的叫法。
 const toolTitles: Record<string, Record<string, string>> = {
@@ -209,7 +210,7 @@ const nameKeys = [
 	"label",
 ];
 const diagnostics = new Set(["disk", "sys", "driver", "eventlog", "startup", "ls", "bitlocker"]);
-const textTools = new Set(["read", "ffgrep", "fffind", "web_fetch", "fetch_content", "get_search_content"]);
+const textTools = new Set(["read", "ffgrep", "fffind", "web_fetch", "fetch_content", "get_search_content", "pwsh"]);
 
 export function mapTool(call: Call, result: Message): CardView {
 	const raw =
@@ -245,7 +246,10 @@ export function mapTool(call: Call, result: Message): CardView {
 	const hasUsefulData = source && Object.entries(source).some(([key, value]) => !noticeKeys.has(key) && value != null);
 	const hasError = !!(detail?.error || source?.error);
 	const partialError =
-		(!!source && Object.values(source).some((value) => !!record(value)?.error)) ||
+		(!!source &&
+			Object.entries(source).some(
+				([key, value]) => !(call.name === "pwsh" && key === "data") && !!record(value)?.error,
+			)) ||
 		isNonEmptyError(source?.degradedFrom) ||
 		isNonEmptyError(source?.collectionErrors) ||
 		isNonEmptyError(source?.smartErrors) ||
@@ -255,7 +259,7 @@ export function mapTool(call: Call, result: Message): CardView {
 		typeof detail?.queryCount === "number" &&
 		detail.successfulQueries < detail.queryCount;
 	const status: CardView["status"] =
-		result.isError || (hasError && !hasUsefulData)
+		result.isError || (hasError && (call.name === "pwsh" || !hasUsefulData))
 			? "error"
 			: hasError ||
 					partialError ||
@@ -405,7 +409,7 @@ export function mapTool(call: Call, result: Message): CardView {
 			}
 			if (key === "stats" && record(value)) continue;
 			if (Array.isArray(value)) {
-				if (key === "scannedRoots" || key === "partialRoots") {
+				if (key === "scannedRoots" || key === "partialRoots" || key === "loadedModules") {
 					if (value.length) rows.push({ label: label(key), value: value.map(words).join("、") });
 					continue;
 				}
@@ -543,6 +547,8 @@ export function mapTool(call: Call, result: Message): CardView {
 				push({ kind: "text", id: "content", text: detail.content });
 		} else if (call.name === "get_search_content" && typeof detail?.content === "string") {
 			if (detail.content) push({ kind: "text", id: "content", text: detail.content });
+		} else if (call.name === "pwsh" && typeof detail?.output === "string") {
+			if (detail.output) push({ kind: "text", id: "content", text: detail.output });
 		} else if (
 			raw &&
 			!(call.name === "read" && (readKind === "image" || (images.length && /^Read image file \[/.test(raw))))
@@ -598,6 +604,6 @@ export function mapTool(call: Call, result: Message): CardView {
 	}));
 	if (call.name === "read") blocks.unshift(...imageBlocks);
 	else blocks.push(...imageBlocks);
-	if (!blocks.length) push({ kind: "text", id: "fallback", text: raw || "结果为空" });
+	if (!blocks.length) push({ kind: "text", id: "fallback", text: call.name === "pwsh" || !raw ? "结果为空" : raw });
 	return { status, blocks, raw };
 }

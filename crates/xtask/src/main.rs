@@ -10,8 +10,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{SecondsFormat, Utc};
 use cst_updater::layout::{
-    BUILD_INFO_PATH, DEFAULT_CONFIG_FILES, REQUIRED_FONT_FILES, REQUIRED_SKILL_NAMES,
-    SERVER_EXE_PATH, SHA256SUMS_PATH, UPDATER_EXE_PATH,
+    BUILD_INFO_PATH, DEFAULT_CONFIG_FILES, LEGACY_SYSTEM_PROMPT_REL_PATH, PWSH_BOOTSTRAP_PATH,
+    REQUIRED_FONT_FILES, REQUIRED_SKILL_NAMES, SERVER_EXE_PATH, SHA256SUMS_PATH,
+    SYSTEM_PROMPT_REL_PATH, UPDATER_EXE_PATH,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -558,10 +559,19 @@ fn run_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
     fs::write(kit_dir.join(BUILD_INFO_PATH), build_info_bytes)
         .map_err(|e| format!("无法写入 BUILD-INFO.json：{e}"))?;
 
-    // Copy prompts, skills, telemetry assets, defaults, licenses
+    // Copy prompts, skills, telemetry assets, defaults, licenses.
+    // Transitional updater bridge (ADR-053): pre-rename installed updaters reject any
+    // package entry named `agents.md` and require `app/prompts/APPEND_SYSTEM.md`.
+    // Stage `app/prompts/AGENTS.md` under the legacy filename in this bridge release so
+    // existing kits can upgrade in-place; switch the target to `SYSTEM_PROMPT_REL_PATH`
+    // in the following release once the updated `cst-updater` is deployed.
     copy_required_file(
-        &root.join("app/prompts/APPEND_SYSTEM.md"),
-        &kit_dir.join("app/prompts/APPEND_SYSTEM.md"),
+        &root.join(SYSTEM_PROMPT_REL_PATH),
+        &kit_dir.join(LEGACY_SYSTEM_PROMPT_REL_PATH),
+    )?;
+    copy_required_file(
+        &root.join(PWSH_BOOTSTRAP_PATH),
+        &kit_dir.join(PWSH_BOOTSTRAP_PATH),
     )?;
     for skill in REQUIRED_SKILL_NAMES {
         copy_required_file(

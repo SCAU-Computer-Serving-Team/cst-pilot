@@ -10,11 +10,12 @@ pub const SHA256SUMS_PATH: &str = "app/SHA256SUMS";
 pub const BUILD_INFO_PATH: &str = "app/BUILD-INFO.json";
 pub const SERVER_EXE_PATH: &str = "app/cst-server.exe";
 pub const UPDATER_EXE_PATH: &str = "app/cst-updater.exe";
+pub const PWSH_BOOTSTRAP_PATH: &str = "app/tools/pwsh-bootstrap.ps1";
 pub const DOCS_DIR: &str = "docs";
 pub const LICENSE_PATH: &str = "docs/LICENSE";
 pub const THIRD_PARTY_NOTICES_PATH: &str = "docs/THIRD-PARTY-NOTICES.md";
 
-pub use cst_os::REQUIRED_SKILL_NAMES;
+pub use cst_os::{LEGACY_SYSTEM_PROMPT_REL_PATH, REQUIRED_SKILL_NAMES, SYSTEM_PROMPT_REL_PATH};
 
 pub const REQUIRED_FONT_FILES: &[&str] = &[
     "app/fonts/SourceHanSansCN-VF.otf",
@@ -180,7 +181,7 @@ pub fn classify(path: &str) -> Result<Area, String> {
                 | "tui.json"
                 | "identity.json"
         ) || p.starts_with(".env.")
-            || *p == "agents.md"
+            || (*p == "agents.md" && path != SYSTEM_PROMPT_REL_PATH)
             || is_runtime_log_filename(p)
     }) || (lower.ends_with(".otf") && path != "app/fonts/SourceHanSansCN-VF.otf")
     {
@@ -409,13 +410,18 @@ pub fn validate_metadata(
         BUILD_INFO_PATH,
         LICENSE_PATH,
         THIRD_PARTY_NOTICES_PATH,
-        "app/prompts/APPEND_SYSTEM.md",
+        PWSH_BOOTSTRAP_PATH,
         "app/telemetry/timserver_1.crt",
         "app/telemetry/currency.json",
     ] {
         if !files.contains_key(path) {
             return Err("升级包缺少必需的程序、版本或许可文件。".into());
         }
+    }
+    if !files.contains_key(SYSTEM_PROMPT_REL_PATH)
+        && !files.contains_key(LEGACY_SYSTEM_PROMPT_REL_PATH)
+    {
+        return Err("升级包缺少必需的程序、版本或许可文件。".into());
     }
     for default_cfg in DEFAULT_CONFIG_FILES {
         if !files.contains_key(*default_cfg) {
@@ -463,6 +469,13 @@ pub fn validate_metadata(
         if lic_bytes.is_empty() {
             return Err("升级包第三方许可文件不能为空。".into());
         }
+    }
+    let _tools_pin = storage.pin_directory(Path::new("app/tools"), false)?;
+    let pwsh_bytes = storage
+        .read_limited(&root.join(PWSH_BOOTSTRAP_PATH), 512 * 1024)?
+        .ok_or("升级包缺少只读 PowerShell 引导脚本。")?;
+    if pwsh_bytes.is_empty() {
+        return Err("升级包只读 PowerShell 引导脚本不能为空。".into());
     }
     let _defaults_pin = storage.pin_directory(Path::new("app/defaults"), false)?;
     for default_cfg in DEFAULT_CONFIG_FILES {
@@ -517,5 +530,20 @@ pub fn available_space(root: &Path) -> Result<u64, String> {
     {
         let _ = root;
         Err("软件内升级仅支持 Windows。".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_allows_only_canonical_agents_prompt_and_legacy_prompt() {
+        assert_eq!(classify(SYSTEM_PROMPT_REL_PATH), Ok(Area::Program));
+        assert_eq!(classify(LEGACY_SYSTEM_PROMPT_REL_PATH), Ok(Area::Program));
+        assert!(classify("AGENTS.md").is_err());
+        assert!(classify("app/AGENTS.md").is_err());
+        assert!(classify("docs/AGENTS.md").is_err());
+        assert!(classify("app/prompts/agents.md").is_err());
     }
 }

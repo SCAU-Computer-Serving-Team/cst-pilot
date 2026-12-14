@@ -52,6 +52,7 @@ pub const ALLOWED_NESTED_TOOLS: &[&str] = &[
     "startup",
     "eventlog",
     "driver",
+    "pwsh",
     "web_search",
     "web_fetch",
     "get_search_content",
@@ -390,7 +391,8 @@ pub fn definition(gate: Arc<ActivityGate>) -> ToolDefinition {
                         None => (
                             "sandbox".to_owned(),
                             "脚本执行失败。".to_owned(),
-                            "脚本执行失败。".to_owned(),
+                            "脚本执行异常结束且未提供错误详情，请简化逻辑并检查并发子调用。"
+                                .to_owned(),
                         ),
                     };
                     return Ok(structured_error_result(
