@@ -365,7 +365,18 @@ struct PreparedTurn {
 
 impl PreparedTurn {
     fn from_turn(turn: Turn, tool_results: &BTreeMap<String, Value>) -> Self {
-        if turn.summary.is_some() || turn.compaction.is_some() || turn.assistants.is_empty() {
+        Self::from_turn_with_live(turn, tool_results, false)
+    }
+
+    fn from_turn_with_live(
+        turn: Turn,
+        tool_results: &BTreeMap<String, Value>,
+        allow_empty_assistant: bool,
+    ) -> Self {
+        if turn.summary.is_some()
+            || turn.compaction.is_some()
+            || (turn.assistants.is_empty() && !allow_empty_assistant)
+        {
             return Self {
                 turn,
                 split: None,
@@ -716,6 +727,32 @@ fn prepare_session_turns(
                     base_tool_results.by_call_id(),
                 )));
             }
+        }
+    } else if session.running {
+        // 高延迟提供商首包到达前，服务端已写入用户消息并置 `running = true`，但尚未下发
+        // `streaming_assistant`。此处立刻为当前活跃轮次准备首段 `process-start` 占位，
+        // 确保桌面端同步显示「工作中 1s」与扫光状态，无需等到首 token 返回。
+        if let Some(live_idx) = active_prepared_turn_index(&prepared_turns, true) {
+            if prepared_turns[live_idx].split.is_none() {
+                let tail_turn = prepared_turns[live_idx].turn.clone();
+                prepared_turns[live_idx] = Arc::new(PreparedTurn::from_turn_with_live(
+                    tail_turn,
+                    base_tool_results.by_call_id(),
+                    true,
+                ));
+            }
+        } else {
+            let tail_turn = Turn {
+                user: None,
+                assistants: Vec::new(),
+                summary: None,
+                compaction: None,
+            };
+            prepared_turns.push(Arc::new(PreparedTurn::from_turn_with_live(
+                tail_turn,
+                base_tool_results.by_call_id(),
+                true,
+            )));
         }
     }
 
@@ -6806,5 +6843,107 @@ mod tests {
             &r4,
         ));
         assert_eq!(list_state.item_count(), 1);
+    }
+
+    #[test]
+    fn prepare_session_turns_emits_live_working_segment_before_first_streaming_chunk() {
+        let messages = Arc::new(vec![
+            serde_json::json!({"id": "u1", "message": {"role": "user", "content": "高延迟提供商测试"}}),
+        ]);
+        let mut snap = SessionViewSnapshot {
+            id: "sess-high-latency".into(),
+            cwd: None,
+            revision: 1,
+            event_cursor: None,
+            leaf_id: Some("u1".into()),
+            running: true,
+            compacting: false,
+            auto_retry: None,
+            messages: Arc::clone(&messages),
+            entries: Arc::new(Vec::new()),
+            context_usage: None,
+            usage: None,
+            queue: None,
+            ui: None,
+            bitlocker: None,
+            streaming_assistant: None,
+            active_tools: Arc::new(BTreeMap::new()),
+            active_turn_started_ms: Some(1_000),
+            runbook_executions: Arc::new(Vec::new()),
+            runbook_exec_available: true,
+            estimated_bytes: 128,
+        };
+
+        let mut grouped_cache = None;
+        let mut next_gen = 0u64;
+        let mut prepared_cache = None;
+
+        // 1. 首 token 尚未返回（running=true 且 streaming_assistant=None）：
+        //    活跃轮次必须立即具备 `split` 与 `process-start` 首段，确保「工作中 Xs」即时渲染。
+        let waiting = prepare_session_turns(
+            &mut grouped_cache,
+            &mut next_gen,
+            &mut prepared_cache,
+            &snap,
+        );
+        assert_eq!(waiting.turns.len(), 1);
+        let live_idx = active_prepared_turn_index(&waiting.turns, snap.running);
+        assert_eq!(live_idx, Some(0));
+        let split = waiting.turns[0]
+            .split
+            .as_ref()
+            .expect("live turn without streaming chunk must still initialize split");
+        assert_eq!(waiting.turns[0].segments.len(), 1);
+        assert_eq!(waiting.turns[0].segments[0].key, "process-start");
+        assert_eq!(waiting.turns[0].segments[0].kind, TurnSegmentKind::Process);
+        assert!(
+            MessageListView::resolve_process_segment_sub_label(
+                &snap,
+                split,
+                &waiting.turns[0].segments[0],
+                0,
+                waiting.tool_results.by_call_id(),
+                true,
+            )
+            .is_some(),
+            "live process-start segment must not be hidden before first token arrives"
+        );
+
+        // 2. 运行结束且仍无任何 assistant 回复时恢复为无过程段，不残留空「工作中」行。
+        snap.running = false;
+        snap.revision = 2;
+        snap.active_turn_started_ms = None;
+        let settled = prepare_session_turns(
+            &mut grouped_cache,
+            &mut next_gen,
+            &mut prepared_cache,
+            &snap,
+        );
+        assert!(settled.turns[0].split.is_none());
+        assert!(settled.turns[0].segments.is_empty());
+
+        // 3. 即使尚无用户条目（仅收到 agent_start），running=true 也应提供活跃占位轮次。
+        let empty_snap = SessionViewSnapshot {
+            id: "sess-empty-running".into(),
+            messages: Arc::new(Vec::new()),
+            entries: Arc::new(Vec::new()),
+            leaf_id: None,
+            running: true,
+            revision: 3,
+            active_turn_started_ms: Some(2_000),
+            ..snap
+        };
+        let empty_waiting = prepare_session_turns(
+            &mut grouped_cache,
+            &mut next_gen,
+            &mut prepared_cache,
+            &empty_snap,
+        );
+        assert_eq!(empty_waiting.turns.len(), 1);
+        assert_eq!(
+            active_prepared_turn_index(&empty_waiting.turns, true),
+            Some(0)
+        );
+        assert_eq!(empty_waiting.turns[0].segments[0].key, "process-start");
     }
 }

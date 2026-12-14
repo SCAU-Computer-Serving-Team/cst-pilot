@@ -321,9 +321,12 @@ mod win_clipboard {
                 EmptyClipboard()
                     .map_err(|e| CaptureError::Clipboard(format!("EmptyClipboard 失败：{e}")))?;
             }
-            dib_guard.into_clipboard(CF_DIB)?;
-            png_guard.into_clipboard(png_format).map_err(|e| {
-                CaptureError::Clipboard(format!("剪贴板仅完成 DIB 写入，PNG 写入失败：{e}"))
+            // Place highest-fidelity compressed `"PNG"` first so format-enumerating readers
+            // (including GPUI, Chromium, Office) pick PNG directly, while legacy Win32 consumers
+            // requesting `CF_DIB` still get matching bitmap pixels.
+            png_guard.into_clipboard(png_format)?;
+            dib_guard.into_clipboard(CF_DIB).map_err(|e| {
+                CaptureError::Clipboard(format!("剪贴板仅完成 PNG 写入，DIB 写入失败：{e}"))
             })
         })();
 

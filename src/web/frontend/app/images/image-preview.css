@@ -129,8 +129,8 @@
 	overflow: hidden;
 	user-select: none;
 }
-/* 抓手仅在图像本体悬停时显现，留白画布不出现抓手；按下拖动后移出图外仍保持紧握抓手（P2-01） */
-.image-preview-canvas[data-space-pan="true"] .image-preview-zoom img { cursor: grab; }
+/* 按住空格时整个图像预览区直接切换为手掌，拖动过程中全弹窗保持握拳（P2-01） */
+.image-preview-canvas[data-space-pan="true"] { cursor: grab; }
 .image-preview[data-panning="true"],
 .image-preview[data-panning="true"] * { cursor: grabbing !important; }
 .image-preview-slide-layer {

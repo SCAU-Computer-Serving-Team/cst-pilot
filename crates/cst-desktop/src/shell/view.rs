@@ -24,8 +24,11 @@ impl Render for AppShell {
         let web_locked = self.snapshot.channel_mode == ChannelModeDto::WebActive;
         let active_chat =
             self.route == ShellRoute::Session && self.session_subview == SessionSubView::Chat;
-        let transient_blocked = self.blocks_transient_surfaces(cx)
-            || (active_chat && self.workbench.read(cx).has_modal());
+        let workbench_has_modal = matches!(self.route, ShellRoute::Home | ShellRoute::Session)
+            && self.workbench.read(cx).has_modal();
+        let floating_lightbox_open = self.floating_lightbox_index.is_some();
+        let transient_blocked =
+            self.blocks_transient_surfaces(cx) || workbench_has_modal || floating_lightbox_open;
         if transient_blocked {
             self.reset_account_menu();
         }
@@ -43,7 +46,8 @@ impl Render for AppShell {
             || self.update_dialog.open
             || self.update_dialog.handoff_locked
             || self.command_palette.is_some()
-            || (active_chat && self.workbench.read(cx).has_modal());
+            || workbench_has_modal
+            || floating_lightbox_open;
         let sky_time = self.shader_scheduler.sample_for_window(
             self.route.uses_sky_shader() && !self.shows_tui(),
             web_locked,
@@ -120,7 +124,43 @@ impl Render for AppShell {
         };
 
         let entity = cx.entity();
-        self.prepare_floating_drop_targets(cx);
+        let overlay_drag_or_lightbox =
+            floating_lightbox_open || workbench_has_modal || self.floating_dock_drag.is_dragging();
+        let route_animating =
+            route_sample.home_enter.is_some() || route_sample.chat_enter.is_some();
+        let composer_drop_hovered = cx
+            .try_global::<floating_capture::FloatingCaptureDropTargets>()
+            .is_some_and(|g| {
+                matches!(
+                    g.hovered,
+                    Some(floating_capture::FloatingDropTarget::Composer)
+                )
+            });
+        let branch_summarizing = active_session_id
+            .as_ref()
+            .is_some_and(|sid| self.branch_summarizing_sessions.contains(sid));
+        let body_cache_key = WorkspaceBodyCacheKey {
+            snapshot_revision: self.snapshot.revision,
+            route: self.route,
+            session_subview: self.session_subview,
+            active_view,
+            active_session_id: active_session_id.clone(),
+            sidebar_collapsed: self.sidebar_collapsed,
+            sky_time_bits: sky_time.to_bits(),
+            dark_mode: palette.mode.is_dark(),
+            transparency_enabled,
+            scale_factor_bits: scale_factor.to_bits(),
+            window_active: window.is_window_active(),
+            reduce_motion: cx.reduce_motion(),
+            dock_dragging: self.floating_dock_drag.is_dragging(),
+            composer_drop_hovered,
+            branch_summarizing,
+        };
+        let body_state_changed = self.last_body_cache_key.as_ref() != Some(&body_cache_key);
+        self.last_body_cache_key = Some(body_cache_key);
+        let allow_body_cache = overlay_drag_or_lightbox && !route_animating && !body_state_changed;
+
+        self.prepare_floating_drop_targets(!allow_body_cache, cx);
 
         let chrome = ShellChrome {
             palette,
@@ -137,6 +177,7 @@ impl Render for AppShell {
                     route_sample,
                     active_chat,
                     active_view,
+                    allow_body_cache,
                     sidebar: SidebarFrame {
                         active_session_id: active_session_id.as_deref(),
                         sessions: sidebar_sessions,

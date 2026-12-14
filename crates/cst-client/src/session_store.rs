@@ -789,12 +789,18 @@ fn apply_frame_to_snapshot(snap: &mut SessionViewSnapshot, frame: BufferedSessio
                         && msg.get("role").and_then(Value::as_str) == Some("assistant")
                     {
                         snap.running = true;
+                        if snap.active_turn_started_ms.is_none() {
+                            snap.active_turn_started_ms = Some(now_epoch_ms());
+                        }
                         snap.streaming_assistant = Some(msg.clone());
                     }
                 }
                 "message_update" => {
                     if let Some(msg) = ev.get("message") {
                         snap.running = true;
+                        if snap.active_turn_started_ms.is_none() {
+                            snap.active_turn_started_ms = Some(now_epoch_ms());
+                        }
                         snap.streaming_assistant = Some(msg.clone());
                     } else if let Some(delta_ev) = ev.get("assistantMessageEvent") {
                         apply_assistant_delta(&mut snap.streaming_assistant, delta_ev);

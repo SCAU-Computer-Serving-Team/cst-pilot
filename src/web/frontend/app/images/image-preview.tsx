@@ -591,7 +591,6 @@ function ImagePreview({
 		const canvasEl = canvasRef.current;
 		if (!canvasEl) return;
 		const onWheel = (event: WheelEvent) => {
-			if (!(event.ctrlKey || event.metaKey)) return;
 			const rect = canvasEl.getBoundingClientRect();
 			if (
 				event.clientX < rect.left ||
@@ -602,16 +601,39 @@ function ImagePreview({
 				return;
 			}
 			event.preventDefault();
-			const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
-			const mx = event.clientX - (rect.left + rect.width / 2);
-			const my = event.clientY - (rect.top + rect.height / 2);
+			if (event.ctrlKey || event.metaKey) {
+				const rawZoomDelta = Math.abs(event.deltaY) > 1e-4 ? event.deltaY : event.deltaX;
+				if (Math.abs(rawZoomDelta) <= 1e-4) return;
+				const factor = rawZoomDelta < 0 ? 1.15 : 1 / 1.15;
+				const mx = event.clientX - (rect.left + rect.width / 2);
+				const my = event.clientY - (rect.top + rect.height / 2);
+				setView((prev) => {
+					const nextScale = Math.min(
+						LIGHTBOX_MAX_ZOOM,
+						Math.max(LIGHTBOX_MIN_ZOOM, prev.scale * factor),
+					);
+					if (Math.abs(nextScale - prev.scale) < 1e-4) return prev;
+					const ratio = nextScale / prev.scale;
+					const nextX = Math.max(-3200, Math.min(3200, mx - (mx - prev.x) * ratio));
+					const nextY = Math.max(-3200, Math.min(3200, my - (my - prev.y) * ratio));
+					return { scale: nextScale, x: nextX, y: nextY };
+				});
+				return;
+			}
+			const unitScale =
+				event.deltaMode === 1 ? 28 : event.deltaMode === 2 ? rect.height * 0.85 : 1;
+			let dx = event.deltaX * unitScale;
+			let dy = event.deltaY * unitScale;
+			if (event.shiftKey && Math.abs(dx) < 1e-4) {
+				dx = dy;
+				dy = 0;
+			}
+			if (Math.abs(dx) < 1e-4 && Math.abs(dy) < 1e-4) return;
 			setView((prev) => {
-				const nextScale = Math.min(LIGHTBOX_MAX_ZOOM, Math.max(LIGHTBOX_MIN_ZOOM, prev.scale * factor));
-				if (Math.abs(nextScale - prev.scale) < 1e-4) return prev;
-				const ratio = nextScale / prev.scale;
-				const nextX = Math.max(-3200, Math.min(3200, mx - (mx - prev.x) * ratio));
-				const nextY = Math.max(-3200, Math.min(3200, my - (my - prev.y) * ratio));
-				return { scale: nextScale, x: nextX, y: nextY };
+				const nextX = Math.max(-3200, Math.min(3200, prev.x - dx));
+				const nextY = Math.max(-3200, Math.min(3200, prev.y - dy));
+				if (Math.abs(nextX - prev.x) < 1e-4 && Math.abs(nextY - prev.y) < 1e-4) return prev;
+				return { scale: prev.scale, x: nextX, y: nextY };
 			});
 		};
 		canvasEl.addEventListener("wheel", onWheel, { passive: false });
@@ -948,8 +970,11 @@ function ImagePreview({
 								if (event.button !== 0) return;
 								const targetEl = event.target as HTMLElement | null;
 								if (targetEl?.closest("button")) return;
-								if (!targetEl?.closest(".image-preview-zoom img")) return;
-								if (!spaceHeldRef.current && Math.abs(viewRef.current.scale - 1) < 0.005) return;
+								const isTransformed =
+									Math.abs(viewRef.current.scale - 1) >= 0.005 ||
+									Math.abs(viewRef.current.x) >= 0.5 ||
+									Math.abs(viewRef.current.y) >= 0.5;
+								if (!spaceHeldRef.current && !isTransformed) return;
 								event.stopPropagation();
 								panDragRef.current = {
 									pointerId: event.pointerId,

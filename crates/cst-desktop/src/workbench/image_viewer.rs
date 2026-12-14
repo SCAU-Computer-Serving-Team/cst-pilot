@@ -80,7 +80,6 @@ struct LightboxUiState {
     slide_dir: i8,
     slide_started_at: Option<Instant>,
     stage_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    image_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     copied_image_until: Option<Instant>,
     copy_image_failed_until: Option<Instant>,
     copied_env_until: Option<Instant>,
@@ -88,6 +87,8 @@ struct LightboxUiState {
 
 const LIGHTBOX_MIN_ZOOM: f32 = 0.25;
 const LIGHTBOX_MAX_ZOOM: f32 = 5.0;
+const LIGHTBOX_WHEEL_LINE_PX: f32 = 28.0;
+const LIGHTBOX_PAN_LIMIT: f32 = 3200.0;
 const LIGHTBOX_SLIDE_DURATION: Duration = Duration::from_millis(180);
 const LIGHTBOX_SLIDE_DISTANCE: f32 = 28.0;
 
@@ -779,7 +780,6 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
         slide_dir: 0,
         slide_started_at: None,
         stage_bounds: Rc::new(Cell::new(None)),
-        image_bounds: Rc::new(Cell::new(None)),
         copied_image_until: None,
         copy_image_failed_until: None,
         copied_env_until: None,
@@ -919,6 +919,9 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
     .flex()
     .items_center()
     .justify_center()
+    .on_scroll(|_, _, cx| {
+        cx.stop_propagation();
+    })
     .on_click(move |_, w, cx| {
         cx.stop_propagation();
         if ui_scrim_click.read(cx).dragging {
@@ -940,9 +943,15 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
             if let Some(start) = s.drag_start_pointer {
                 let dx = f32::from(ev.position.x - start.x);
                 let dy = f32::from(ev.position.y - start.y);
-                s.pan_x = (s.drag_start_pan.0 + dx).clamp(-3200.0, 3200.0);
-                s.pan_y = (s.drag_start_pan.1 + dy).clamp(-3200.0, 3200.0);
-                cx.notify();
+                let next_x = (s.drag_start_pan.0 + dx).clamp(-3200.0, 3200.0);
+                let next_y = (s.drag_start_pan.1 + dy).clamp(-3200.0, 3200.0);
+                if (next_x - s.pan_x).abs() > f32::EPSILON
+                    || (next_y - s.pan_y).abs() > f32::EPSILON
+                {
+                    s.pan_x = next_x;
+                    s.pan_y = next_y;
+                    cx.notify();
+                }
             }
         });
     })
@@ -964,18 +973,6 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
             });
         }
     });
-    if state_snap.dragging {
-        scrim = scrim.child(
-            gpui::canvas(
-                |_, _, _| {},
-                |_, (), window, _| {
-                    window.set_window_cursor_style(CursorStyle::ClosedHand);
-                },
-            )
-            .absolute()
-            .size(px(0.0)),
-        );
-    }
 
     let on_prev = queue_nav.as_ref().and_then(|q| q.on_prev.clone());
     let on_next = queue_nav.as_ref().and_then(|q| q.on_next.clone());
@@ -1097,9 +1094,6 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
     let zoom_scale = state_snap
         .zoom_scale
         .clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
-    let is_fit = (zoom_scale - 1.0).abs() < 0.005
-        && state_snap.pan_x.abs() < 0.5
-        && state_snap.pan_y.abs() < 0.5;
     let (fit_w, fit_h) = match target.dimensions {
         Some((iw, ih)) if iw > 0 && ih > 0 => {
             let ratio = (stage_w / iw as f32)
@@ -1110,13 +1104,8 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
         _ => (stage_w, stage_h_inner),
     };
 
-    // 抓手仅在图像可见区域内生效；留白画布背景在未按下时保持默认箭头，按下后全局保持紧握抓手（P2-01）。
-    let bg_cursor = if state_snap.dragging {
-        CursorStyle::ClosedHand
-    } else {
-        CursorStyle::Arrow
-    };
-    let image_cursor = if state_snap.dragging {
+    // 单一光标状态机：拖动中全窗锁定握拳，按住空格在图像预览区直接变手掌，其余恢复默认箭头。
+    let stage_cursor = if state_snap.dragging {
         CursorStyle::ClosedHand
     } else if state_snap.space_held {
         CursorStyle::OpenHand
@@ -1155,13 +1144,12 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
                 div()
                     .absolute()
                     .inset_0()
-                    .cursor(bg_cursor)
                     .flex()
                     .items_center()
                     .justify_center()
                     .opacity(out_op)
                     .child(
-                        div().relative().left(px(out_dx)).cursor(bg_cursor).child(
+                        div().relative().left(px(out_dx)).child(
                             img(ImageSource::Image(Arc::clone(prev_img)))
                                 .max_w(px(stage_w))
                                 .max_h(px(stage_h_inner))
@@ -1176,81 +1164,44 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
         None
     };
 
-    let img_bounds_prepaint = Rc::clone(&state_snap.image_bounds);
-    let img_view = if is_fit {
-        let img_box = div()
-            .relative()
-            .left(px(slide_dx))
-            .cursor(image_cursor)
-            .on_prepaint(move |bounds, _, _| {
-                img_bounds_prepaint.set(Some(bounds));
-            });
-        let img_box = if target.dimensions.is_some() {
-            img_box.w(px(fit_w)).h(px(fit_h)).child(
-                img(ImageSource::Image(Arc::clone(&target.image)))
-                    .w(px(fit_w))
-                    .h(px(fit_h))
-                    .object_fit(ObjectFit::Contain),
-            )
-        } else {
-            img_box.child(
-                img(ImageSource::Image(Arc::clone(&target.image)))
-                    .max_w(px(stage_w))
-                    .max_h(px(stage_h_inner))
-                    .object_fit(ObjectFit::Contain),
-            )
-        };
-        div()
-            .id("lightbox-fit-stage")
-            .size_full()
-            .cursor(bg_cursor)
-            .flex()
-            .items_center()
-            .justify_center()
-            .opacity(incoming_opacity)
-            .child(img_box)
-    } else {
-        let scaled_w = (fit_w * zoom_scale).max(16.0);
-        let scaled_h = (fit_h * zoom_scale).max(16.0);
-        div()
-            .id("lightbox-transform-stage")
-            .size_full()
-            .overflow_hidden()
-            .cursor(bg_cursor)
-            .flex()
-            .items_center()
-            .justify_center()
-            .opacity(incoming_opacity)
-            .child(
-                div()
-                    .relative()
-                    .left(px(state_snap.pan_x + slide_dx))
-                    .top(px(state_snap.pan_y))
-                    .w(px(scaled_w))
-                    .h(px(scaled_h))
-                    .flex_shrink_0()
-                    .cursor(image_cursor)
-                    .on_prepaint(move |bounds, _, _| {
-                        img_bounds_prepaint.set(Some(bounds));
-                    })
-                    .child(
-                        img(ImageSource::Image(Arc::clone(&target.image)))
-                            .w(px(scaled_w))
-                            .h(px(scaled_h))
-                            .object_fit(ObjectFit::Contain),
-                    ),
-            )
-    };
+    // 始终复用同一图像舞台节点，避免起手拖动跨越 0.5px 时销毁/重建子树导致闪烁。
+    let scaled_w = (fit_w * zoom_scale).max(16.0);
+    let scaled_h = (fit_h * zoom_scale).max(16.0);
+    let pan_x = motion::snap_device_px(state_snap.pan_x + slide_dx, scale_factor);
+    let pan_y = motion::snap_device_px(state_snap.pan_y, scale_factor);
+    let img_view = div()
+        .id("lightbox-transform-stage")
+        .size_full()
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center()
+        .opacity(incoming_opacity)
+        .child(
+            div()
+                .relative()
+                .left(px(pan_x))
+                .top(px(pan_y))
+                .w(px(scaled_w))
+                .h(px(scaled_h))
+                .flex_shrink_0()
+                .child(
+                    img(ImageSource::Image(Arc::clone(&target.image)))
+                        .w(px(scaled_w))
+                        .h(px(scaled_h))
+                        .object_fit(ObjectFit::Contain),
+                ),
+        );
 
     let ui_wheel = ui_state.clone();
     let ui_mdown = ui_state.clone();
     let bounds_prepaint = Rc::clone(&state_snap.stage_bounds);
     let bounds_wheel = Rc::clone(&state_snap.stage_bounds);
-    let bounds_img_down = Rc::clone(&state_snap.image_bounds);
     let focus_on_stage = close_focus.clone();
 
     let mut image_stage = div()
         .id("lightbox-image-area")
+        .test_support()
         .relative()
         .flex_1()
         .min_w_0()
@@ -1259,7 +1210,7 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
         .rounded(radius::CONTROL)
         .bg(palette.bg_workspace)
         .overflow_hidden()
-        .cursor(bg_cursor)
+        .cursor(stage_cursor)
         .flex()
         .items_center()
         .justify_center()
@@ -1268,47 +1219,91 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
         })
         .on_click(|_, _, cx| cx.stop_propagation())
         .on_scroll(move |ev: &ScrollEvent, _, cx| {
-            if !(ev.modifiers.control || ev.modifiers.platform) {
-                return;
-            }
             let Some(bounds) = bounds_wheel.get() else {
                 return;
             };
             if !bounds.contains(&ev.position) {
                 return;
             }
-            let dy = match ev.delta {
-                ScrollDelta::Lines(p) => p.y,
-                ScrollDelta::Pixels(p) => f32::from(p.y) / 40.0,
-            };
-            if dy.abs() <= f32::EPSILON {
-                return;
-            }
             cx.stop_propagation();
-            let factor = 1.15_f32.powf(dy.clamp(-3.0, 3.0));
-            let cx_px = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
-            let cy_px = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
-            let mx = f32::from(ev.position.x) - cx_px;
-            let my = f32::from(ev.position.y) - cy_px;
-            ui_wheel.update(cx, |s, cx| {
-                let old_z = s.zoom_scale.clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
-                let new_z = (old_z * factor).clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
-                if (new_z - old_z).abs() < 1e-4 {
+            if ev.modifiers.control || ev.modifiers.platform {
+                let dy = match ev.delta {
+                    ScrollDelta::Lines(p) => {
+                        if p.y.abs() > f32::EPSILON {
+                            p.y
+                        } else {
+                            p.x
+                        }
+                    }
+                    ScrollDelta::Pixels(p) => {
+                        let py = f32::from(p.y);
+                        (if py.abs() > f32::EPSILON {
+                            py
+                        } else {
+                            f32::from(p.x)
+                        }) / 40.0
+                    }
+                };
+                if dy.abs() <= f32::EPSILON {
                     return;
                 }
-                let ratio = new_z / old_z;
-                s.pan_x = (mx - (mx - s.pan_x) * ratio).clamp(-3200.0, 3200.0);
-                s.pan_y = (my - (my - s.pan_y) * ratio).clamp(-3200.0, 3200.0);
-                s.zoom_scale = new_z;
-                cx.notify();
+                let factor = 1.15_f32.powf(dy.clamp(-3.0, 3.0));
+                let cx_px = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
+                let cy_px = f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5;
+                let mx = f32::from(ev.position.x) - cx_px;
+                let my = f32::from(ev.position.y) - cy_px;
+                ui_wheel.update(cx, |s, cx| {
+                    let old_z = s.zoom_scale.clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+                    let new_z = (old_z * factor).clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+                    if (new_z - old_z).abs() < 1e-4 {
+                        return;
+                    }
+                    let ratio = new_z / old_z;
+                    s.pan_x = (mx - (mx - s.pan_x) * ratio)
+                        .clamp(-LIGHTBOX_PAN_LIMIT, LIGHTBOX_PAN_LIMIT);
+                    s.pan_y = (my - (my - s.pan_y) * ratio)
+                        .clamp(-LIGHTBOX_PAN_LIMIT, LIGHTBOX_PAN_LIMIT);
+                    s.zoom_scale = new_z;
+                    cx.notify();
+                });
+                return;
+            }
+
+            let (raw_dx, raw_dy) = match ev.delta {
+                ScrollDelta::Lines(p) => {
+                    (p.x * LIGHTBOX_WHEEL_LINE_PX, p.y * LIGHTBOX_WHEEL_LINE_PX)
+                }
+                ScrollDelta::Pixels(p) => (f32::from(p.x), f32::from(p.y)),
+            };
+            // On Windows, `gpui-pre-windows` already maps Shift+wheel into `delta.x`.
+            // Fall back to mapping `delta.y -> pan_x` when Shift is held and `delta.x == 0`.
+            let (pan_dx, pan_dy) = if ev.modifiers.shift && raw_dx.abs() <= f32::EPSILON {
+                (raw_dy, 0.0)
+            } else {
+                (raw_dx, raw_dy)
+            };
+            if pan_dx.abs() <= f32::EPSILON && pan_dy.abs() <= f32::EPSILON {
+                return;
+            }
+            ui_wheel.update(cx, |s, cx| {
+                let next_x = (s.pan_x + pan_dx).clamp(-LIGHTBOX_PAN_LIMIT, LIGHTBOX_PAN_LIMIT);
+                let next_y = (s.pan_y + pan_dy).clamp(-LIGHTBOX_PAN_LIMIT, LIGHTBOX_PAN_LIMIT);
+                let applied_dx = next_x - s.pan_x;
+                let applied_dy = next_y - s.pan_y;
+                if applied_dx.abs() > f32::EPSILON || applied_dy.abs() > f32::EPSILON {
+                    s.pan_x = next_x;
+                    s.pan_y = next_y;
+                    if s.dragging {
+                        s.drag_start_pan.0 += applied_dx;
+                        s.drag_start_pan.1 += applied_dy;
+                    }
+                    cx.notify();
+                }
             });
         })
         .on_mouse_down(MouseButton::Left, move |ev: &MouseDownEvent, w, cx| {
             cx.stop_propagation();
             focus_on_stage.focus(w, cx);
-            let on_image = bounds_img_down
-                .get()
-                .is_none_or(|b| b.contains(&ev.position));
             ui_mdown.update(cx, |s, cx| {
                 if ev.click_count >= 2 {
                     s.zoom_scale = 1.0;
@@ -1319,7 +1314,10 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
                     cx.notify();
                     return;
                 }
-                if on_image && (s.space_held || (s.zoom_scale - 1.0).abs() >= 0.005) {
+                let is_transformed = (s.zoom_scale - 1.0).abs() >= 0.005
+                    || s.pan_x.abs() >= 0.5
+                    || s.pan_y.abs() >= 0.5;
+                if s.space_held || is_transformed {
                     s.dragging = true;
                     s.drag_start_pointer = Some(ev.position);
                     s.drag_start_pan = (s.pan_x, s.pan_y);
@@ -1331,15 +1329,21 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
         .child(img_view);
 
     if total > 1 {
+        let nav_cursor = if state_snap.dragging {
+            CursorStyle::ClosedHand
+        } else {
+            CursorStyle::PointingHand
+        };
         let can_prev = on_prev.is_some();
         let prev_cb = on_prev.clone();
+        let focus_on_prev = close_focus.clone();
         image_stage = image_stage.child(
             div()
                 .id("image-lightbox-prev-btn")
                 .test_support()
                 .a11y_button("image-lightbox-prev-btn", "上一张图片")
                 .tab_index(0)
-                .cursor_pointer()
+                .cursor(nav_cursor)
                 .absolute()
                 .left(px(12.0))
                 .w(px(34.0))
@@ -1360,7 +1364,10 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
                         s
                     }
                 })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                    cx.stop_propagation();
+                    focus_on_prev.focus(w, cx);
+                })
                 .on_click(move |_, w, cx| {
                     cx.stop_propagation();
                     if let Some(ref cb) = prev_cb {
@@ -1376,13 +1383,14 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
 
         let can_next = on_next.is_some();
         let next_cb = on_next.clone();
+        let focus_on_next = close_focus.clone();
         image_stage = image_stage.child(
             div()
                 .id("image-lightbox-next-btn")
                 .test_support()
                 .a11y_button("image-lightbox-next-btn", "下一张图片")
                 .tab_index(0)
-                .cursor_pointer()
+                .cursor(nav_cursor)
                 .absolute()
                 .right(px(12.0))
                 .w(px(34.0))
@@ -1403,7 +1411,10 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
                         s
                     }
                 })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Left, move |_, w, cx| {
+                    cx.stop_propagation();
+                    focus_on_next.focus(w, cx);
+                })
                 .on_click(move |_, w, cx| {
                     cx.stop_propagation();
                     if let Some(ref cb) = next_cb {
@@ -1674,7 +1685,12 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
         );
     }
 
+    // `modal_stack` 独立挂载 `close_focus`，外层 `card` 挂载 `focus_trap(trap_focus)`，
+    // 防止 `FocusTrapContainer::new` 的 `track_focus(trap_focus)` 覆盖 `close_focus` 导致所有键盘监听失效。
     let modal_stack = div()
+        .id("image-lightbox-focus-anchor")
+        .track_focus(close_focus)
+        .tab_stop(false)
         .w_full()
         .max_w(px(1160.0))
         .flex()
@@ -1690,7 +1706,6 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
         .id("image-lightbox-card")
         .test_support()
         .a11y_dialog("image-lightbox-card", format!("图片预览：{meta_label}"))
-        .track_focus(close_focus)
         .relative()
         .size_full()
         .p(space::GROUP)
@@ -1699,19 +1714,51 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
         .items_center()
         .justify_center()
         .tab_stop(false)
-        .capture_key_down(move |ev: &KeyDownEvent, window, cx| {
-            if ev.keystroke.key.as_str() == "space"
-                && !ev.keystroke.modifiers.control
-                && !ev.keystroke.modifiers.alt
-                && !ev.keystroke.modifiers.platform
-            {
+        .capture_key_down(move |ev: &KeyDownEvent, w, cx| {
+            let mods = ev.keystroke.modifiers;
+            let no_mods = !mods.control && !mods.alt && !mods.platform;
+            if ev.keystroke.key.as_str() == "space" && no_mods {
                 cx.stop_propagation();
-                window.prevent_default();
+                w.prevent_default();
                 if !ui_space_down.read(cx).space_held {
                     ui_space_down.update(cx, |s, cx| {
                         s.space_held = true;
                         cx.notify();
                     });
+                }
+                return;
+            }
+            if (mods.control || mods.platform)
+                && !mods.alt
+                && ev.keystroke.key.eq_ignore_ascii_case("c")
+            {
+                cx.stop_propagation();
+                w.prevent_default();
+                copy_img_key(w, cx);
+                return;
+            }
+            if no_mods && !mods.shift {
+                match ev.keystroke.key.as_str() {
+                    "left" => {
+                        cx.stop_propagation();
+                        w.prevent_default();
+                        if let Some(ref cb) = on_prev_key {
+                            cb(w, cx);
+                        }
+                    }
+                    "right" => {
+                        cx.stop_propagation();
+                        w.prevent_default();
+                        if let Some(ref cb) = on_next_key {
+                            cb(w, cx);
+                        }
+                    }
+                    "escape" => {
+                        cx.stop_propagation();
+                        w.prevent_default();
+                        close_key(w, cx);
+                    }
+                    _ => {}
                 }
             }
         })
@@ -1726,35 +1773,6 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
                 });
             }
         })
-        .on_key_down(move |ev: &KeyDownEvent, w, cx| {
-            if (ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform)
-                && !ev.keystroke.modifiers.alt
-                && ev.keystroke.key.eq_ignore_ascii_case("c")
-            {
-                cx.stop_propagation();
-                copy_img_key(w, cx);
-                return;
-            }
-            match ev.keystroke.key.as_str() {
-                "left" => {
-                    if let Some(ref cb) = on_prev_key {
-                        cx.stop_propagation();
-                        cb(w, cx);
-                    }
-                }
-                "right" => {
-                    if let Some(ref cb) = on_next_key {
-                        cx.stop_propagation();
-                        cb(w, cx);
-                    }
-                }
-                "escape" => {
-                    cx.stop_propagation();
-                    close_key(w, cx);
-                }
-                _ => {}
-            }
-        })
         .child(motion::apply_modal_motion(
             modal_stack,
             scrim_progress,
@@ -1762,7 +1780,20 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
             Vec::new(),
         ));
 
-    scrim.child(card.focus_trap("image-lightbox-focus-trap", trap_focus))
+    scrim = scrim.child(card.focus_trap("image-lightbox-focus-trap", trap_focus));
+    if state_snap.dragging {
+        scrim = scrim.child(
+            gpui::canvas(
+                |_, _, _| {},
+                |_, (), window, _| {
+                    window.set_window_cursor_style(CursorStyle::ClosedHand);
+                },
+            )
+            .absolute()
+            .size(px(0.0)),
+        );
+    }
+    scrim
 }
 
 /// Backwards-compatible wrapper for single-image previews (`message_list`, `normal_card`).
@@ -1891,4 +1922,411 @@ pub fn render_image_lightbox_modal_inert(
                 Vec::new(),
             )),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{
+        AppContext as _, Context, CursorHideMode, InputEvent as _, Keystroke, Modifiers, Render,
+        TestAppContext, point,
+    };
+    use gpui_kit::test::TestWindowExt as _;
+
+    fn tiny_png_image(seed: u8) -> Arc<Image> {
+        let mut rgba = image::RgbaImage::new(2, 2);
+        for p in rgba.pixels_mut() {
+            *p = image::Rgba([seed, seed.wrapping_add(40), 180, 255]);
+        }
+        let mut bytes = Vec::new();
+        let mut cursor = std::io::Cursor::new(&mut bytes);
+        image::DynamicImage::ImageRgba8(rgba)
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .expect("encode tiny png");
+        gpui_image_from_bytes("image/png", bytes)
+    }
+
+    struct TestLightboxHost {
+        trap_focus: FocusHandle,
+        close_focus: FocusHandle,
+        images: Vec<Arc<Image>>,
+        index: usize,
+        closed: bool,
+        ui_state: Option<gpui::Entity<LightboxUiState>>,
+    }
+
+    impl Render for TestLightboxHost {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            if self.closed {
+                return div()
+                    .id("lightbox-test-closed")
+                    .size_full()
+                    .into_any_element();
+            }
+            let palette = DesktopPalette::dark();
+            let ent_prev = cx.entity();
+            let ent_next = cx.entity();
+            let ent_close = cx.entity();
+            let idx = self.index;
+            let total = self.images.len();
+            let target = LightboxImageTarget {
+                title: SharedString::from(format!("截图 {}", idx + 1)),
+                dimensions: Some((640, 480)),
+                image: Arc::clone(&self.images[idx]),
+                prior_focus: None,
+                env_context: None,
+                draft_image_handle: None,
+                readonly_queue: None,
+            };
+            let nav = LightboxQueueNav {
+                index: idx,
+                total,
+                show_blank_env_panel: true,
+                on_prev: (idx > 0).then(|| {
+                    Rc::new(move |_: &mut Window, cx: &mut App| {
+                        ent_prev.update(cx, |this, cx| {
+                            this.index = this.index.saturating_sub(1);
+                            cx.notify();
+                        });
+                    }) as LightboxActionCb
+                }),
+                on_next: (idx + 1 < total).then(|| {
+                    Rc::new(move |_: &mut Window, cx: &mut App| {
+                        ent_next.update(cx, |this, cx| {
+                            this.index = (this.index + 1).min(this.images.len().saturating_sub(1));
+                            cx.notify();
+                        });
+                    }) as LightboxActionCb
+                }),
+                on_delete: None,
+            };
+            let modal = render_image_lightbox_modal_with_nav(
+                1.0,
+                &target,
+                &palette,
+                false,
+                1.0,
+                window.viewport_size(),
+                &self.trap_focus,
+                &self.close_focus,
+                move |_, cx| {
+                    ent_close.update(cx, |this, cx| {
+                        this.closed = true;
+                        cx.notify();
+                    });
+                },
+                None,
+                Some(nav),
+                window,
+                cx,
+            );
+            self.ui_state = Some(
+                window.use_keyed_state("image-lightbox-ui-state", cx, |_, _| {
+                    unreachable!("lightbox modal must initialize keyed state")
+                }),
+            );
+            div().relative().size_full().child(modal).into_any_element()
+        }
+    }
+
+    #[gpui::test]
+    fn lightbox_focus_trap_supports_arrow_keys_space_pan_and_escape(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_cursor_hide_mode(CursorHideMode::Never);
+        });
+
+        let images = vec![tiny_png_image(20), tiny_png_image(120), tiny_png_image(220)];
+        let win = cx.add_window(|window, cx| {
+            let trap_focus = cx.focus_handle();
+            let close_focus = cx.focus_handle();
+            close_focus.focus(window, cx);
+            TestLightboxHost {
+                trap_focus,
+                close_focus,
+                images,
+                index: 0,
+                closed: false,
+                ui_state: None,
+            }
+        });
+
+        cx.simulate_window_pointer_state(*win, true, true);
+        let trap_focus = win.read_with(cx, |v, _| v.trap_focus.clone()).unwrap();
+        cx.update_window(*win, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                trap_focus.contains_focused(window, cx),
+                "close_focus must stay nested inside focus_trap instead of being overwritten"
+            );
+        })
+        .unwrap();
+
+        // 1. 初始打开后直接按左右方向键即可切图，无需先点击页面
+        cx.update_window(*win, |_, window, cx| {
+            window.press("right", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        assert_eq!(win.read_with(cx, |v, _| v.index).unwrap(), 1);
+
+        cx.update_window(*win, |_, window, cx| {
+            window.press("right", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        assert_eq!(win.read_with(cx, |v, _| v.index).unwrap(), 2);
+
+        cx.update_window(*win, |_, window, cx| {
+            window.press("left", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        assert_eq!(win.read_with(cx, |v, _| v.index).unwrap(), 1);
+
+        // 2. 点击底栏按钮或切图按钮后，方向键与空格快捷键仍保持有效
+        cx.update_window(*win, |_, window, cx| {
+            window.click("image-lightbox-zoom-fit-btn", cx);
+            window.click("image-lightbox-prev-btn", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        assert_eq!(win.read_with(cx, |v, _| v.index).unwrap(), 0);
+
+        cx.update_window(*win, |_, window, cx| {
+            window.press("right", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        assert_eq!(win.read_with(cx, |v, _| v.index).unwrap(), 1);
+
+        // 3. 空格键直接进入抓手态（含重复按键），在预览区拖至图外不关弹窗且维持拖图，松开左键收尾
+        let space_keystroke = Keystroke {
+            key: "space".into(),
+            key_char: Some(" ".into()),
+            modifiers: Modifiers::default(),
+        };
+        let ui = win
+            .read_with(cx, |v, _| v.ui_state.clone())
+            .unwrap()
+            .expect("lightbox ui_state must be captured on first render");
+        cx.update_window(*win, |_, window, cx| {
+            let stage_bounds = window.find("lightbox-image-area").bounds();
+            let stage_center = stage_bounds.center();
+            let outside_scrim = point(px(4.0), px(4.0));
+
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: stage_center,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                KeyDownEvent {
+                    keystroke: space_keystroke.clone(),
+                    is_held: false,
+                    prefer_character_input: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                KeyDownEvent {
+                    keystroke: space_keystroke.clone(),
+                    is_held: true,
+                    prefer_character_input: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(cx.is_cursor_visible(), "Space must not hide the cursor");
+
+            let snap: LightboxUiState = ui.read(cx).clone();
+            assert!(snap.space_held);
+            assert!(!snap.dragging);
+
+            // 按下左键起拖并移出图像区到蒙层外
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: stage_center,
+                    click_count: 1,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(ui.read(cx).dragging);
+
+            window.dispatch_event(
+                MouseMoveEvent {
+                    position: outside_scrim,
+                    pressed_button: Some(MouseButton::Left),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            let dragged = ui.read(cx).clone();
+            assert!(dragged.dragging);
+            assert!(
+                dragged.pan_x.abs() > 1.0 || dragged.pan_y.abs() > 1.0,
+                "dragging outside image stage must continue updating pan offset"
+            );
+
+            // 拖动途中先松开空格不应中断拖图；松开左键才结束拖图，且不误关预览
+            window.dispatch_event(
+                KeyUpEvent {
+                    keystroke: space_keystroke,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(!ui.read(cx).space_held);
+            assert!(ui.read(cx).dragging);
+
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: outside_scrim,
+                    click_count: 1,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(!ui.read(cx).dragging);
+            // 3.5 普通滚轮上下平移、Shift+滚轮左右平移、Ctrl+滚轮缩放
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: stage_center,
+                    click_count: 2,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            assert_eq!((ui.read(cx).pan_x, ui.read(cx).pan_y), (0.0, 0.0));
+
+            // 向下滚轮 -> pan_y 减小（内容上移）
+            window.dispatch_event(
+                ScrollEvent {
+                    position: stage_center,
+                    delta: ScrollDelta::Lines(point(0.0, -3.0)),
+                    modifiers: Modifiers::default(),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            let after_v = ui.read(cx).clone();
+            assert_eq!(after_v.pan_x, 0.0);
+            assert!(
+                after_v.pan_y < -80.0,
+                "plain vertical wheel must pan vertically, got {}",
+                after_v.pan_y
+            );
+
+            // Shift+滚轮（Windows 已映射到 delta.x）-> pan_x 减小（内容左移）
+            window.dispatch_event(
+                ScrollEvent {
+                    position: stage_center,
+                    delta: ScrollDelta::Lines(point(-3.0, 0.0)),
+                    modifiers: Modifiers {
+                        shift: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            let after_h_win = ui.read(cx).clone();
+            assert!(
+                after_h_win.pan_x < -80.0,
+                "Shift+wheel (delta.x) must pan horizontally, got {}",
+                after_h_win.pan_x
+            );
+            assert_eq!(after_h_win.pan_y, after_v.pan_y);
+
+            // Shift+滚轮（delta.y 形式回退）-> pan_x 增大（内容右移）
+            window.dispatch_event(
+                ScrollEvent {
+                    position: stage_center,
+                    delta: ScrollDelta::Lines(point(0.0, 3.0)),
+                    modifiers: Modifiers {
+                        shift: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            let after_h_fallback = ui.read(cx).clone();
+            assert!(
+                after_h_fallback.pan_x.abs() < 1e-3,
+                "Shift+wheel (delta.y fallback) must restore pan_x to 0, got {}",
+                after_h_fallback.pan_x
+            );
+            assert_eq!(after_h_fallback.pan_y, after_v.pan_y);
+
+            // Ctrl+滚轮 -> 缩放
+            window.dispatch_event(
+                ScrollEvent {
+                    position: stage_center,
+                    delta: ScrollDelta::Lines(point(0.0, 2.0)),
+                    modifiers: Modifiers {
+                        control: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(
+                ui.read(cx).zoom_scale > 1.1,
+                "Ctrl+wheel must still zoom the image"
+            );
+
+            // 图像区外滚轮不平移图像
+            let before_out = (ui.read(cx).pan_x, ui.read(cx).pan_y);
+            window.dispatch_event(
+                ScrollEvent {
+                    position: outside_scrim,
+                    delta: ScrollDelta::Lines(point(0.0, -3.0)),
+                    modifiers: Modifiers::default(),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            assert_eq!((ui.read(cx).pan_x, ui.read(cx).pan_y), before_out);
+        })
+        .unwrap();
+        assert!(!win.read_with(cx, |v, _| v.closed).unwrap());
+
+        // 4. Esc 正常关闭预览
+        cx.update_window(*win, |_, window, cx| {
+            window.press("escape", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        assert!(win.read_with(cx, |v, _| v.closed).unwrap());
+    }
 }

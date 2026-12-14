@@ -307,6 +307,7 @@ pub struct AppShell {
     route_transition: motion::RouteTransition,
     view_mode_reveal: motion::SurfaceReveal,
     last_sky_time: f32,
+    last_body_cache_key: Option<WorkspaceBodyCacheKey>,
     login_return_route: ShellRoute,
     sidebar_presence: TransitionState<f32>,
     account_presence: TransitionState<f32>,
@@ -402,11 +403,31 @@ struct ShellChrome {
     scale_factor: f32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorkspaceBodyCacheKey {
+    snapshot_revision: u64,
+    route: ShellRoute,
+    session_subview: SessionSubView,
+    active_view: WorkspaceView,
+    active_session_id: Option<String>,
+    sidebar_collapsed: bool,
+    sky_time_bits: u32,
+    dark_mode: bool,
+    transparency_enabled: bool,
+    scale_factor_bits: u32,
+    window_active: bool,
+    reduce_motion: bool,
+    dock_dragging: bool,
+    composer_drop_hovered: bool,
+    branch_summarizing: bool,
+}
+
 struct WorkspaceFrame<'a> {
     shows_tui: bool,
     route_sample: motion::RouteTransitionSample,
     active_chat: bool,
     active_view: WorkspaceView,
+    allow_body_cache: bool,
     sidebar: SidebarFrame<'a>,
 }
 

@@ -278,6 +278,7 @@ impl AppShell {
             route_transition: motion::RouteTransition::default(),
             view_mode_reveal: motion::SurfaceReveal::default(),
             last_sky_time: 0.0,
+            last_body_cache_key: None,
             login_return_route: ShellRoute::Home,
             sidebar_presence: TransitionState::default(),
             account_presence: TransitionState::default(),

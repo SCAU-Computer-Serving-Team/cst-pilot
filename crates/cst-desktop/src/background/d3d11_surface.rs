@@ -13,7 +13,8 @@ use crate::background::presets::{
 };
 #[cfg(windows)]
 use crate::shaders::{
-    PS_BLUE_HOUR_DXBC, PS_BLUE_SKY_DXBC, PS_FROSTED_GLASS_DXBC, PS_NIGHT_SKY_DXBC, VS_SURFACE_DXBC,
+    PS_BLUE_HOUR_DXBC, PS_BLUE_SKY_DXBC, PS_FROSTED_BLUR_H_DXBC, PS_FROSTED_BLUR_V_DXBC,
+    PS_FROSTED_COMPOSITE_DXBC, PS_FROSTED_GLASS_DXBC, PS_NIGHT_SKY_DXBC, VS_SURFACE_DXBC,
 };
 
 /// Minimum Direct3D feature level (`11_0` = `0xb000`) required for `ps_5_0` shaders.
@@ -85,14 +86,37 @@ mod imp {
         D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_WRITE_DISCARD, D3D11_RASTERIZER_DESC,
         D3D11_RENDER_TARGET_BLEND_DESC, D3D11_RESOURCE_MISC_GENERATE_MIPS, D3D11_SAMPLER_DESC,
         D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC,
-        D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE, ID3D11BlendState,
-        ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader, ID3D11RasterizerState,
-        ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+        D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE, D3D11_VIEWPORT,
+        ID3D11BlendState, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
+        ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
+        ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
     };
     use windows::Win32::Graphics::Dxgi::Common::{
-        DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
+        DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
     };
     use windows::core::Interface;
+
+    #[repr(C, align(16))]
+    #[derive(Debug, Clone, Copy)]
+    struct FrostedBlurPassUniforms {
+        slot0: [f32; 4], // [0, 0, blur_w, blur_h]
+        slot1: [f32; 4], // [blur_w, blur_h, step_u, step_v]
+        slot2: [f32; 4], // [lod, cap_offset_x, cap_offset_y, surf_w]
+        slot3: [f32; 4], // [tint_r, tint_g, tint_b, surf_h]
+        slot4: [f32; 4], // [cap_w, cap_h, alloc_w, alloc_h]
+        slot5: [f32; 4], // [blur_w, blur_h, alloc_bw, alloc_bh]
+    }
+
+    struct BlurTargetPair {
+        alloc_w: u32,
+        alloc_h: u32,
+        _tex_h: ID3D11Texture2D,
+        rtv_h: ID3D11RenderTargetView,
+        srv_h: ID3D11ShaderResourceView,
+        _tex_v: ID3D11Texture2D,
+        rtv_v: ID3D11RenderTargetView,
+        srv_v: ID3D11ShaderResourceView,
+    }
 
     pub(super) struct DevicePipelines {
         device_ptr: usize,
@@ -101,6 +125,9 @@ mod imp {
         ps_blue_sky: ID3D11PixelShader,
         ps_night_sky: ID3D11PixelShader,
         ps_frosted_glass: ID3D11PixelShader,
+        ps_frosted_blur_h: ID3D11PixelShader,
+        ps_frosted_blur_v: ID3D11PixelShader,
+        ps_frosted_composite: ID3D11PixelShader,
         cbuffer_96: ID3D11Buffer,
         sampler_linear_clamp: ID3D11SamplerState,
         rasterizer_scissor: ID3D11RasterizerState,
@@ -119,6 +146,8 @@ mod imp {
         /// Prevents per-frame texture destroy/recreate thrashing when a fullscreen scrim
         /// and a compact frosted modal render in the same frame.
         backdrop_small_streak: u32,
+        blur_targets: Option<BlurTargetPair>,
+        blur_small_streak: u32,
     }
 
     // SAFETY: D3D11 resource handles in `DevicePipelines` are only mutated under `PIPELINE_CACHE` Mutex
@@ -155,6 +184,25 @@ mod imp {
                 device
                     .CreatePixelShader(PS_FROSTED_GLASS_DXBC, None, Some(&mut ps_frosted_glass))
                     .context("CreatePixelShader(PS_FROSTED_GLASS_DXBC)")?;
+
+                let mut ps_frosted_blur_h = None;
+                device
+                    .CreatePixelShader(PS_FROSTED_BLUR_H_DXBC, None, Some(&mut ps_frosted_blur_h))
+                    .context("CreatePixelShader(PS_FROSTED_BLUR_H_DXBC)")?;
+
+                let mut ps_frosted_blur_v = None;
+                device
+                    .CreatePixelShader(PS_FROSTED_BLUR_V_DXBC, None, Some(&mut ps_frosted_blur_v))
+                    .context("CreatePixelShader(PS_FROSTED_BLUR_V_DXBC)")?;
+
+                let mut ps_frosted_composite = None;
+                device
+                    .CreatePixelShader(
+                        PS_FROSTED_COMPOSITE_DXBC,
+                        None,
+                        Some(&mut ps_frosted_composite),
+                    )
+                    .context("CreatePixelShader(PS_FROSTED_COMPOSITE_DXBC)")?;
 
                 let cb_desc = D3D11_BUFFER_DESC {
                     ByteWidth: 96,
@@ -225,6 +273,9 @@ mod imp {
                     ps_blue_sky: ps_blue_sky.unwrap(),
                     ps_night_sky: ps_night_sky.unwrap(),
                     ps_frosted_glass: ps_frosted_glass.unwrap(),
+                    ps_frosted_blur_h: ps_frosted_blur_h.unwrap(),
+                    ps_frosted_blur_v: ps_frosted_blur_v.unwrap(),
+                    ps_frosted_composite: ps_frosted_composite.unwrap(),
                     cbuffer_96: cbuffer_96.unwrap(),
                     sampler_linear_clamp: sampler_linear_clamp.unwrap(),
                     rasterizer_scissor: rasterizer_scissor.unwrap(),
@@ -233,8 +284,117 @@ mod imp {
                     palette_dark_srv,
                     backdrop_tex: None,
                     backdrop_small_streak: 0,
+                    blur_targets: None,
+                    blur_small_streak: 0,
                 })
             }
+        }
+
+        fn ensure_blur_pair(
+            &mut self,
+            device: &ID3D11Device,
+            min_w: u32,
+            min_h: u32,
+        ) -> Result<(
+            u32,
+            u32,
+            ID3D11RenderTargetView,
+            ID3D11ShaderResourceView,
+            ID3D11RenderTargetView,
+            ID3D11ShaderResourceView,
+        )> {
+            let need_area = u64::from(min_w.max(64)) * u64::from(min_h.max(64));
+            if let Some(ref pair) = self.blur_targets {
+                let alloc_area = u64::from(pair.alloc_w) * u64::from(pair.alloc_h);
+                let oversized = alloc_area > 256 * 256 && alloc_area > need_area.saturating_mul(4);
+                if pair.alloc_w >= min_w && pair.alloc_h >= min_h {
+                    if !oversized {
+                        self.blur_small_streak = 0;
+                        return Ok((
+                            pair.alloc_w,
+                            pair.alloc_h,
+                            pair.rtv_h.clone(),
+                            pair.srv_h.clone(),
+                            pair.rtv_v.clone(),
+                            pair.srv_v.clone(),
+                        ));
+                    }
+                    self.blur_small_streak = self.blur_small_streak.saturating_add(1);
+                    if self.blur_small_streak < 120 {
+                        return Ok((
+                            pair.alloc_w,
+                            pair.alloc_h,
+                            pair.rtv_h.clone(),
+                            pair.srv_h.clone(),
+                            pair.rtv_v.clone(),
+                            pair.srv_v.clone(),
+                        ));
+                    }
+                }
+            }
+            self.blur_small_streak = 0;
+            let alloc_w = min_w.max(64).div_ceil(64) * 64;
+            let alloc_h = min_h.max(64).div_ceil(64) * 64;
+            let make_rt = |fmt: DXGI_FORMAT| -> Result<(
+                ID3D11Texture2D,
+                ID3D11RenderTargetView,
+                ID3D11ShaderResourceView,
+            )> {
+                let desc = D3D11_TEXTURE2D_DESC {
+                    Width: alloc_w,
+                    Height: alloc_h,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: fmt,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                };
+                // SAFETY: The live device creates the offscreen ping-pong blur texture and views.
+                unsafe {
+                    let mut tex = None;
+                    device
+                        .CreateTexture2D(&desc, None, Some(&mut tex))
+                        .context("CreateTexture2D(frosted_blur)")?;
+                    let tex = tex.unwrap();
+                    let mut rtv = None;
+                    device
+                        .CreateRenderTargetView(&tex, None, Some(&mut rtv))
+                        .context("CreateRenderTargetView(frosted_blur)")?;
+                    let mut srv = None;
+                    device
+                        .CreateShaderResourceView(&tex, None, Some(&mut srv))
+                        .context("CreateShaderResourceView(frosted_blur)")?;
+                    Ok((tex, rtv.unwrap(), srv.unwrap()))
+                }
+            };
+            let (tex_h, rtv_h, srv_h, tex_v, rtv_v, srv_v) = match (
+                make_rt(DXGI_FORMAT_R16G16B16A16_FLOAT),
+                make_rt(DXGI_FORMAT_R16G16B16A16_FLOAT),
+            ) {
+                (Ok((th, rh, sh)), Ok((tv, rv, sv))) => (th, rh, sh, tv, rv, sv),
+                _ => {
+                    let (th, rh, sh) = make_rt(DXGI_FORMAT_R8G8B8A8_UNORM)?;
+                    let (tv, rv, sv) = make_rt(DXGI_FORMAT_R8G8B8A8_UNORM)?;
+                    (th, rh, sh, tv, rv, sv)
+                }
+            };
+            self.blur_targets = Some(BlurTargetPair {
+                alloc_w,
+                alloc_h,
+                _tex_h: tex_h,
+                rtv_h: rtv_h.clone(),
+                srv_h: srv_h.clone(),
+                _tex_v: tex_v,
+                rtv_v: rtv_v.clone(),
+                srv_v: srv_v.clone(),
+            });
+            Ok((alloc_w, alloc_h, rtv_h, srv_h, rtv_v, srv_v))
         }
 
         fn ensure_backdrop(
@@ -633,14 +793,178 @@ mod imp {
         }
 
         let scaled_radius = spec.corner_radius_px * scale_factor.max(1.0);
+        let surf_w = ctx.bounds.size.width.0.max(1.0);
+        let surf_h = ctx.bounds.size.height.0.max(1.0);
+
+        // Fast 3-pass separable downsampled Gaussian blur (`H 13-tap` -> `V 13-tap` -> `1-tap composite`).
+        // Mathematically equivalent to `frosted-glass.glsl`'s 13x13 kernel when `refract_px == 0`,
+        // cutting 4K full-window scrim GPU texture fetches ~64x for locked 144Hz+ dragging.
+        if spec.refract_px <= 0.001
+            && scaled_blur > 0.5
+            && let Some(orig_rtv) =
+                // SAFETY: The surface callback guarantees `render_target_view_raw` stays live during paint.
+                (unsafe {
+                    ID3D11RenderTargetView::from_raw_borrowed(&ctx.render_target_view_raw)
+                })
+        {
+            let lod = if has_mips {
+                (scaled_blur * 0.22).max(1.0).log2().clamp(0.0, 3.5)
+            } else {
+                0.0
+            };
+            let ds: u32 = if has_mips && lod >= 2.5 {
+                4
+            } else if has_mips && lod >= 1.0 {
+                2
+            } else {
+                1
+            };
+            let blur_w = ((surf_w / ds as f32).ceil() as u32).max(1);
+            let blur_h = ((surf_h / ds as f32).ceil() as u32).max(1);
+
+            if let Ok((alloc_bw, alloc_bh, rtv_h, srv_h, rtv_v, srv_v)) =
+                pipes.ensure_blur_pair(device, blur_w, blur_h)
+            {
+                let step_px = (scaled_blur * 0.24).clamp(0.0, 6.0);
+                let blur_u = FrostedBlurPassUniforms {
+                    slot0: [0.0, 0.0, blur_w as f32, blur_h as f32],
+                    slot1: [
+                        blur_w as f32,
+                        blur_h as f32,
+                        step_px / surf_w,
+                        step_px / surf_h,
+                    ],
+                    slot2: [
+                        lod,
+                        ctx.bounds.origin.x.0 - cap_left as f32,
+                        ctx.bounds.origin.y.0 - cap_top as f32,
+                        surf_w,
+                    ],
+                    slot3: [spec.tint_rgb[0], spec.tint_rgb[1], spec.tint_rgb[2], surf_h],
+                    slot4: [cap_w as f32, cap_h as f32, alloc_w as f32, alloc_h as f32],
+                    slot5: [
+                        blur_w as f32,
+                        blur_h as f32,
+                        alloc_bw as f32,
+                        alloc_bh as f32,
+                    ],
+                };
+                let comp_u = FrostedGlassUniforms {
+                    slot0: [ctx.bounds.origin.x.0, ctx.bounds.origin.y.0, surf_w, surf_h],
+                    slot1: [
+                        ctx.viewport_size[0],
+                        ctx.viewport_size[1],
+                        spec.opacity,
+                        0.0,
+                    ],
+                    slot2: [scaled_blur, 0.0, spec.vibrancy, spec.grain],
+                    slot3: [
+                        spec.tint_rgb[0],
+                        spec.tint_rgb[1],
+                        spec.tint_rgb[2],
+                        spec.tint_opacity,
+                    ],
+                    slot4: [spec.specular, 0.0, 0.0, scaled_radius],
+                    slot5: [
+                        blur_w as f32,
+                        blur_h as f32,
+                        alloc_bw as f32,
+                        alloc_bh as f32,
+                    ],
+                };
+
+                let blur_vp = D3D11_VIEWPORT {
+                    TopLeftX: 0.0,
+                    TopLeftY: 0.0,
+                    Width: blur_w as f32,
+                    Height: blur_h as f32,
+                    MinDepth: 0.0,
+                    MaxDepth: 1.0,
+                };
+                let blur_scissor = RECT {
+                    left: 0,
+                    top: 0,
+                    right: blur_w as i32,
+                    bottom: blur_h as i32,
+                };
+                let orig_vp = D3D11_VIEWPORT {
+                    TopLeftX: 0.0,
+                    TopLeftY: 0.0,
+                    Width: ctx.viewport_size[0].max(1.0),
+                    Height: ctx.viewport_size[1].max(1.0),
+                    MinDepth: 0.0,
+                    MaxDepth: 1.0,
+                };
+
+                // SAFETY: All D3D11 resources and constant buffers belong to the active device;
+                // SRVs are unbound before binding the same texture as an RTV, and the original
+                // render target + viewport are unconditionally restored for Pass 3.
+                unsafe {
+                    let null_srv: [Option<ID3D11ShaderResourceView>; 1] = [None];
+                    let cb = Some(pipes.cbuffer_96.clone());
+                    let smps = [Some(pipes.sampler_linear_clamp.clone())];
+
+                    let blur_raw = slice::from_raw_parts(
+                        (&blur_u as *const FrostedBlurPassUniforms).cast::<u8>(),
+                        std::mem::size_of::<FrostedBlurPassUniforms>(),
+                    );
+                    write_cbuffer_bytes(d3d_ctx, &pipes.cbuffer_96, blur_raw)?;
+
+                    d3d_ctx.IASetInputLayout(None);
+                    d3d_ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                    d3d_ctx.VSSetShader(&pipes.vs, None);
+                    d3d_ctx.VSSetConstantBuffers(0, Some(slice::from_ref(&cb)));
+                    d3d_ctx.PSSetConstantBuffers(0, Some(slice::from_ref(&cb)));
+                    d3d_ctx.PSSetSamplers(0, Some(&smps));
+                    d3d_ctx.RSSetState(&pipes.rasterizer_scissor);
+                    d3d_ctx.RSSetViewports(Some(slice::from_ref(&blur_vp)));
+                    d3d_ctx.RSSetScissorRects(Some(slice::from_ref(&blur_scissor)));
+                    d3d_ctx.OMSetBlendState(None, None, 0xFFFF_FFFF);
+
+                    // Pass 1: Horizontal 13-tap Gaussian -> `rtv_h`
+                    d3d_ctx.PSSetShaderResources(0, Some(&null_srv));
+                    let rtv_h_opt = Some(rtv_h);
+                    d3d_ctx.OMSetRenderTargets(Some(slice::from_ref(&rtv_h_opt)), None);
+                    let bg_srvs = [Some(backdrop_srv)];
+                    d3d_ctx.PSSetShader(&pipes.ps_frosted_blur_h, None);
+                    d3d_ctx.PSSetShaderResources(0, Some(&bg_srvs));
+                    d3d_ctx.Draw(4, 0);
+
+                    // Pass 2: Vertical 13-tap Gaussian -> `rtv_v`
+                    d3d_ctx.PSSetShaderResources(0, Some(&null_srv));
+                    let rtv_v_opt = Some(rtv_v);
+                    d3d_ctx.OMSetRenderTargets(Some(slice::from_ref(&rtv_v_opt)), None);
+                    let h_srvs = [Some(srv_h)];
+                    d3d_ctx.PSSetShader(&pipes.ps_frosted_blur_v, None);
+                    d3d_ctx.PSSetShaderResources(0, Some(&h_srvs));
+                    d3d_ctx.Draw(4, 0);
+
+                    // Pass 3: 1-tap composite back onto GPUI's original render target
+                    d3d_ctx.PSSetShaderResources(0, Some(&null_srv));
+                    let orig_rtv_opt = Some(orig_rtv.clone());
+                    d3d_ctx.OMSetRenderTargets(Some(slice::from_ref(&orig_rtv_opt)), None);
+                    d3d_ctx.RSSetViewports(Some(slice::from_ref(&orig_vp)));
+                    d3d_ctx.RSSetScissorRects(Some(slice::from_ref(&scissor)));
+                    d3d_ctx.OMSetBlendState(&pipes.blend_alpha, None, 0xFFFF_FFFF);
+
+                    let comp_raw = slice::from_raw_parts(
+                        (&comp_u as *const FrostedGlassUniforms).cast::<u8>(),
+                        std::mem::size_of::<FrostedGlassUniforms>(),
+                    );
+                    write_cbuffer_bytes(d3d_ctx, &pipes.cbuffer_96, comp_raw)?;
+                    let v_srvs = [Some(srv_v)];
+                    d3d_ctx.PSSetShader(&pipes.ps_frosted_composite, None);
+                    d3d_ctx.PSSetShaderResources(0, Some(&v_srvs));
+                    d3d_ctx.Draw(4, 0);
+                }
+
+                FROSTED_DRAW_COUNT.fetch_add(1, Ordering::Relaxed);
+                return Ok(());
+            }
+        }
 
         let u = FrostedGlassUniforms {
-            slot0: [
-                ctx.bounds.origin.x.0,
-                ctx.bounds.origin.y.0,
-                ctx.bounds.size.width.0.max(1.0),
-                ctx.bounds.size.height.0.max(1.0),
-            ],
+            slot0: [ctx.bounds.origin.x.0, ctx.bounds.origin.y.0, surf_w, surf_h],
             slot1: [
                 ctx.viewport_size[0],
                 ctx.viewport_size[1],

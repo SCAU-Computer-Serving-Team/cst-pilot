@@ -1372,6 +1372,7 @@ impl ComposerView {
             let res = cx
                 .background_executor()
                 .spawn(async move {
+                    let bytes = crate::normalize_pasted_image_bytes(bytes)?;
                     let pool = client.with_workspace(|ws| ws.image_pool().clone());
                     let handle = pool.admit_image(bytes, file_name)?;
                     client.with_workspace_mut(|ws| ws.draft_mut(key).attach_image(handle))
@@ -2774,6 +2775,7 @@ impl Render for ComposerView {
                         .bg(palette.bg_surface)
                         .overflow_hidden()
                         .on_click(move |_, w, cx| {
+                            cx.stop_propagation();
                             let prior = w.focused(cx);
                             let target = LightboxImageTarget {
                                 title: title.clone(),
@@ -2938,12 +2940,13 @@ impl Render for ComposerView {
             })
             .on_paste(move |clip: &ClipboardItem, _window, cx| {
                 let mut consumed = false;
-                let mut pasted_images: Vec<Vec<u8>> = Vec::new();
+                let mut pasted_images: Vec<(Vec<u8>, String)> = Vec::new();
                 let mut pasted_paths: Vec<PathBuf> = Vec::new();
                 for entry in clip.entries() {
                     match entry {
                         ClipboardEntry::Image(img) => {
-                            pasted_images.push(img.bytes().to_vec());
+                            let name = crate::clipboard_image_default_name(img.format());
+                            pasted_images.push((img.bytes().to_vec(), name));
                             consumed = true;
                         }
                         ClipboardEntry::ExternalPaths(ext) => {
@@ -2970,8 +2973,8 @@ impl Render for ComposerView {
                 }
                 if consumed {
                     ent_paste.update(cx, |this, cx| {
-                        for bytes in pasted_images {
-                            this.attach_image_bytes(bytes, Some("clipboard.png".into()), cx);
+                        for (bytes, name) in pasted_images {
+                            this.attach_image_bytes(bytes, Some(name), cx);
                         }
                         if !pasted_paths.is_empty() {
                             this.attach_image_paths(pasted_paths, cx);

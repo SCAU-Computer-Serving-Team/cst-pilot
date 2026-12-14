@@ -1048,12 +1048,18 @@ impl AppShell {
         }
     }
 
-    pub(super) fn prepare_floating_drop_targets(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn prepare_floating_drop_targets(
+        &mut self,
+        clear_composer_bounds: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.floating_dock_drag.dragging {
             let g = cx.default_global::<FloatingCaptureDropTargets>();
             g.dragging = true;
             g.sidebar_rows.clear();
-            g.composer_bounds = None;
+            if clear_composer_bounds {
+                g.composer_bounds = None;
+            }
         } else if cx.has_global::<FloatingCaptureDropTargets>() {
             let g = cx.global_mut::<FloatingCaptureDropTargets>();
             if g.dragging
@@ -1083,6 +1089,7 @@ impl AppShell {
             return;
         }
         let now = Instant::now();
+        let mut just_started_drag = false;
         if !self.floating_dock_drag.dragging {
             let Some(pending) = self.floating_dock_drag.pending else {
                 return;
@@ -1093,6 +1100,7 @@ impl AppShell {
                 return;
             }
             self.floating_dock_drag.dragging = true;
+            just_started_drag = true;
             self.floating_dock_drag.suppress_next_click = true;
             self.floating_dock_drag.grab_offset = pending.grab_offset;
             self.floating_dock_drag.pending = None;
@@ -1126,6 +1134,7 @@ impl AppShell {
         };
         let max_x = (f32::from(viewport.width) - dw * 0.35).max(8.0);
         let max_y = (f32::from(viewport.height) - dh * 0.35).max(8.0);
+        let prev_pos = self.floating_dock_drag.current_pos;
         let next_x = (f32::from(ev.position.x) - self.floating_dock_drag.grab_offset.0)
             .clamp(-dw * 0.35, max_x);
         let next_y =
@@ -1136,8 +1145,15 @@ impl AppShell {
             .try_global::<FloatingCaptureDropTargets>()
             .and_then(|g| g.hit_test(ev.position));
         let g = cx.default_global::<FloatingCaptureDropTargets>();
+        let hovered_changed = g.hovered != hit;
         g.hovered = hit;
-        cx.notify();
+        if just_started_drag
+            || (next_x - prev_pos.0).abs() > f32::EPSILON
+            || (next_y - prev_pos.1).abs() > f32::EPSILON
+            || hovered_changed
+        {
+            cx.notify();
+        }
     }
 
     pub(super) fn handle_floating_dock_mouse_up(

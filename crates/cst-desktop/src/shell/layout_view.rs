@@ -1,26 +1,45 @@
 use super::*;
 
+fn cached_body_style() -> gpui::StyleRefinement {
+    let mut style = gpui::StyleRefinement::default();
+    style.size.width = Some(gpui::relative(1.0).into());
+    style.size.height = Some(gpui::relative(1.0).into());
+    style
+}
+
+fn mount_body_entity<V: gpui::Render + 'static>(
+    view: &Entity<V>,
+    allow_cache: bool,
+) -> gpui_kit::AnyElement {
+    if allow_cache {
+        view.clone().cached(cached_body_style()).into_any_element()
+    } else {
+        view.clone().into_any_element()
+    }
+}
+
 impl AppShell {
     fn render_workspace_body(
         &self,
         palette: &DesktopPalette,
+        allow_body_cache: bool,
         entity: &Entity<Self>,
     ) -> gpui_kit::AnyElement {
         let active_view = self.client.with_workspace(|ws| ws.active_view());
         match self.route {
             ShellRoute::Home => {
                 if active_view == WorkspaceView::Tui {
-                    self.tui_view.clone().into_any_element()
+                    mount_body_entity(&self.tui_view, allow_body_cache)
                 } else {
-                    self.workbench.clone().into_any_element()
+                    mount_body_entity(&self.workbench, allow_body_cache)
                 }
             }
             ShellRoute::Session => match self.session_subview {
-                SessionSubView::Tree => self.branch_tree_view.clone().into_any_element(),
-                SessionSubView::Export => self.export_view.clone().into_any_element(),
+                SessionSubView::Tree => mount_body_entity(&self.branch_tree_view, allow_body_cache),
+                SessionSubView::Export => mount_body_entity(&self.export_view, allow_body_cache),
                 SessionSubView::Chat => {
                     if active_view == WorkspaceView::Tui {
-                        return self.tui_view.clone().into_any_element();
+                        return mount_body_entity(&self.tui_view, allow_body_cache);
                     }
                     let active_session_id = self
                         .client
@@ -86,17 +105,22 @@ impl AppShell {
                                             .child(cjk_inline_label("取消总结")),
                                     ),
                             )
-                            .child(div().flex_1().min_h_0().child(self.workbench.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(mount_body_entity(&self.workbench, allow_body_cache)),
+                            )
                             .into_any_element()
                     } else {
-                        self.workbench.clone().into_any_element()
+                        mount_body_entity(&self.workbench, allow_body_cache)
                     }
                 }
             },
-            ShellRoute::AllSessions => self.all_sessions_view.clone().into_any_element(),
-            ShellRoute::Settings => self.settings_view.clone().into_any_element(),
-            ShellRoute::Login => self.login_view.clone().into_any_element(),
-            ShellRoute::Account => self.account_view.clone().into_any_element(),
+            ShellRoute::AllSessions => mount_body_entity(&self.all_sessions_view, allow_body_cache),
+            ShellRoute::Settings => mount_body_entity(&self.settings_view, allow_body_cache),
+            ShellRoute::Login => mount_body_entity(&self.login_view, allow_body_cache),
+            ShellRoute::Account => mount_body_entity(&self.account_view, allow_body_cache),
         }
     }
 
@@ -211,6 +235,7 @@ impl AppShell {
             route_sample,
             active_chat,
             active_view,
+            allow_body_cache,
             sidebar,
         } = frame;
         let active_session_id = sidebar.active_session_id;
@@ -391,7 +416,7 @@ impl AppShell {
                     .opacity(route_sample.container_opacity * view_mode_opacity)
                     .left(route_sample.container_dx)
                     .top(route_sample.container_dy + view_mode_dy)
-                    .child(self.render_workspace_body(&palette, entity)),
+                    .child(self.render_workspace_body(&palette, allow_body_cache, entity)),
             );
 
         if !shows_tui && let Some(curtain) = route_sample.home_exit_curtain {

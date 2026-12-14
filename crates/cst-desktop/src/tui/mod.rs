@@ -913,8 +913,8 @@ impl TuiView {
         for entry in item.entries() {
             match entry {
                 ClipboardEntry::Image(img) => {
-                    image_payloads
-                        .push((img.bytes.clone(), Some("clipboard-image.png".to_owned())));
+                    let name = crate::clipboard_image_default_name(img.format());
+                    image_payloads.push((img.bytes.clone(), Some(name)));
                 }
                 ClipboardEntry::ExternalPaths(paths) => {
                     for p in paths.paths() {
@@ -961,6 +961,8 @@ impl TuiView {
                     let pool = client.with_workspace(|ws| std::sync::Arc::clone(ws.image_pool()));
                     let mut handles = Vec::new();
                     for (bytes, name) in raw_images {
+                        let bytes = crate::normalize_pasted_image_bytes(bytes)
+                            .map_err(|e| e.to_string())?;
                         let h = pool.admit_image(bytes, name).map_err(|e| e.to_string())?;
                         handles.push(h);
                     }

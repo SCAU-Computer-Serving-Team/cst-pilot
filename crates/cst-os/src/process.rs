@@ -30,6 +30,32 @@ impl ProcessIdentity {
 }
 
 #[cfg(windows)]
+fn process_handle_has_exited(handle: windows::Win32::Foundation::HANDLE) -> bool {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes};
+
+    const STILL_ACTIVE: u32 = 259;
+
+    // `GetProcessTimes` populates a non-zero exit timestamp once a process terminates, even when
+    // another handle keeps the kernel `EPROCESS` zombie alive or the exit code equals 259.
+    let (mut created, mut exit, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    // SAFETY: `handle` has `PROCESS_QUERY_LIMITED_INFORMATION` and all FILETIME outputs are writable.
+    if unsafe { GetProcessTimes(handle, &mut created, &mut exit, &mut kernel, &mut user) }.is_ok()
+        && (exit.dwHighDateTime != 0 || exit.dwLowDateTime != 0)
+    {
+        return true;
+    }
+    let mut exit_code = STILL_ACTIVE;
+    // SAFETY: `handle` has `PROCESS_QUERY_LIMITED_INFORMATION` and `exit_code` is writable.
+    unsafe { GetExitCodeProcess(handle, &mut exit_code) }.is_ok() && exit_code != STILL_ACTIVE
+}
+
+#[cfg(windows)]
 fn capture_windows(pid: u32) -> Result<Option<ProcessIdentity>, String> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows::Win32::{
@@ -63,6 +89,9 @@ fn capture_windows(pid: u32) -> Result<Option<ProcessIdentity>, String> {
         )
     }
     .map_err(|_| "升级父进程创建时间无法读取。")?;
+    if exit.dwHighDateTime != 0 || exit.dwLowDateTime != 0 {
+        return Ok(None);
+    }
     let created = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
     Ok(Some(ProcessIdentity { pid, created }))
 }
@@ -1065,18 +1094,28 @@ pub fn query_process_image_path(pid: u32) -> Result<Option<PathBuf>, String> {
             Err(error) if error.code().0 as u32 == 0x8007_0057 => return Ok(None),
             Err(_) => return Err("进程路径无法核验。".into()),
         };
+        let raw_handle = HANDLE(handle.as_raw_handle());
+        if process_handle_has_exited(raw_handle) {
+            return Ok(None);
+        }
         let mut buffer = vec![0u16; 32768];
         let mut len = buffer.len() as u32;
         // SAFETY: The process handle is live, and `len` bounds the writable UTF-16 buffer.
-        unsafe {
+        if unsafe {
             QueryFullProcessImageNameW(
-                HANDLE(handle.as_raw_handle()),
+                raw_handle,
                 PROCESS_NAME_WIN32,
                 PWSTR(buffer.as_mut_ptr()),
                 &mut len,
             )
         }
-        .map_err(|_| "进程可执行文件路径无法读取。")?;
+        .is_err()
+        {
+            if process_handle_has_exited(raw_handle) {
+                return Ok(None);
+            }
+            return Err("进程可执行文件路径无法读取。".into());
+        }
         Ok(Some(PathBuf::from(OsString::from_wide(
             &buffer[..len as usize],
         ))))
@@ -1231,16 +1270,18 @@ pub fn query_process_token_info(pid: u32) -> Result<Option<ProcessTokenInfo>, St
                 Err(error) if error.code().0 as u32 == 0x8007_0057 => return Ok(None),
                 Err(_) => return Err("无法打开目标进程句柄核验权限。".into()),
             };
+        let raw_proc_handle = HANDLE(proc_handle.as_raw_handle());
+        if process_handle_has_exited(raw_proc_handle) {
+            return Ok(None);
+        }
         let mut raw_token = HANDLE::default();
         // SAFETY: The process handle is live and `raw_token` is a writable output.
-        unsafe {
-            OpenProcessToken(
-                HANDLE(proc_handle.as_raw_handle()),
-                TOKEN_QUERY,
-                &mut raw_token,
-            )
+        if unsafe { OpenProcessToken(raw_proc_handle, TOKEN_QUERY, &mut raw_token) }.is_err() {
+            if process_handle_has_exited(raw_proc_handle) {
+                return Ok(None);
+            }
+            return Err("无法读取目标进程访问令牌。".to_owned());
         }
-        .map_err(|_| "无法读取目标进程访问令牌。".to_owned())?;
         // SAFETY: OpenProcessToken returned an owned, valid token handle.
         let token = unsafe { OwnedHandle::from_raw_handle(raw_token.0) };
         let token_handle = HANDLE(token.as_raw_handle());
@@ -1557,6 +1598,24 @@ mod tests {
         let pid = process.id();
         assert_eq!(process.wait().unwrap().code(), Some(259));
         assert!(!is_process_alive(pid));
+        assert!(ProcessIdentity::capture(pid).unwrap().is_none());
+        assert!(query_process_image_path(pid).unwrap().is_none());
+        assert!(query_process_token_info(pid).unwrap().is_none());
+    }
+
+    #[test]
+    fn zombie_exited_process_handle_returns_none_for_identity_image_and_token() {
+        let mut process = std::process::Command::new(system_directory().unwrap().join("cmd.exe"))
+            .args(["/d", "/c", "exit", "1"])
+            .spawn()
+            .unwrap();
+        let pid = process.id();
+        assert_eq!(process.wait().unwrap().code(), Some(1));
+        // Keep `process` alive in scope so Windows retains the exited zombie EPROCESS handle.
+        assert!(ProcessIdentity::capture(pid).unwrap().is_none());
+        assert!(query_process_image_path(pid).unwrap().is_none());
+        assert!(query_process_token_info(pid).unwrap().is_none());
+        drop(process);
     }
 
     #[test]
