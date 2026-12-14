@@ -26,7 +26,7 @@ pub struct Input {
     /// 操作范围："status" 只读查询全部卷状态（默认）；"unlock" 使用恢复密码解锁锁定卷；"decrypt" 对已解锁卷发起不可撤回解密。
     #[serde(default)]
     pub scope: Scope,
-    /// 目标卷盘符（如 "D:"），仅 unlock 与 decrypt 必填；status 模式无需传入。
+    /// 目标卷盘符（如 "C" 或 "C:"，不可带斜杠）；unlock 必填；decrypt 省略时针对全部已解锁卷批量操作；status 省略时查询全部卷。
     pub drive: Option<String>,
     /// 48 位数字恢复密码，仅 unlock 模式使用；优先引导用户通过界面加密输入框提交。
     pub recovery_password: Option<String>,
@@ -68,7 +68,7 @@ impl Operation {
             error: (code != 0).then(|| NativeError {
                 source: method.into(),
                 code: Some(code),
-                message: "Windows 操作返回失败".into(),
+                message: describe_bitlocker_code(code, "Windows 操作返回失败"),
             }),
             ..Self::new(
                 if code == 0 { "accepted" } else { "rejected" },
@@ -79,6 +79,19 @@ impl Operation {
                 },
             )
         }
+    }
+}
+
+pub(crate) fn describe_bitlocker_code(code: u32, fallback: &str) -> String {
+    match code {
+        0x8031_0027 => "恢复密码校验失败（0x80310027），请核对 48 位密钥及密钥 ID".into(),
+        0x8031_0008 => "卷未启用 BitLocker 加密（0x80310008）".into(),
+        0x8031_0000 => "卷处于锁定状态（0x80310000），请先解锁".into(),
+        0x8031_0017 => "恢复密码格式不被系统接受（0x80310017）".into(),
+        0x8007_0005 | 5 => "访问被拒绝（0x80070005），需要管理员权限".into(),
+        0x8007_06BA => "RPC 服务不可用（0x800706BA），请检查系统服务状态".into(),
+        0x8004_1003 => "WMI 访问被拒绝（0x80041003），需要管理员权限".into(),
+        _ => format!("{fallback}（0x{code:08X}）"),
     }
 }
 #[derive(Clone, Default, Debug, Deserialize, Serialize)]
@@ -125,9 +138,15 @@ impl Volume {
             Scope::Decrypt => match (self.conversion_status, self.lock_status) {
                 (Some(0), _) => ("skipped", "卷已完全解密"),
                 (Some(3), _) => ("skipped", "卷正在解密"),
-                (_, Some(1)) => ("rejected", "卷已锁定"),
+                (_, Some(1)) => (
+                    "rejected",
+                    "卷已锁定，请先执行 scope: \"unlock\" 解锁后再解密",
+                ),
                 (Some(1 | 2 | 4 | 5), Some(0)) => return None,
-                _ => ("rejected", "执行所需状态缺失或不支持"),
+                _ => (
+                    "rejected",
+                    "卷当前加密或锁定状态未知（请先检查 collectionErrors 并用 status 复查）",
+                ),
             },
         };
         Some(Operation::new(reason.0, reason.1))

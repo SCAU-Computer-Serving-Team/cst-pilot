@@ -66,7 +66,14 @@ pub fn io(
             }
             control.check()?;
             if second.is_empty() && !disk_ok {
-                return Err("进程与物理盘 I/O 采集全部失败。".into());
+                let summary = errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("；");
+                return Err(format!(
+                    "进程与物理盘 I/O 采集全部失败（{summary}），请检查 PDH 与 WMI 服务状态。"
+                ));
             }
             let mut result = io_native_result(&first, &second, physical, elapsed, top);
             add_errors(&mut result, errors);
@@ -84,7 +91,14 @@ pub fn io(
     let disks = collect(source, CIMV2, IO_DISK, control, &mut errors);
     control.check()?;
     if errors.len() == 4 {
-        return Err("进程与物理盘 I/O 采集全部失败。".into());
+        let summary = errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("；");
+        return Err(format!(
+            "进程与物理盘 I/O 采集全部失败（{summary}），请检查 PDH 与 WMI 服务状态。"
+        ));
     }
     let mut result = io_result(&first, &second, &disks, elapsed, top);
     add_errors(&mut result, errors);
@@ -343,7 +357,14 @@ pub fn gpu(
     value["nvidia"] = nvidia;
     errors.extend(counters.errors);
     if !pdh_ok && adapters_failed && !nvidia_has_data {
-        return Err("GPU 诊断所有采集源均失败。".into());
+        let summary = errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("；");
+        return Err(format!(
+            "GPU 诊断所有采集源均失败（{summary}）；若仅需核对显卡型号，可改用 driver(scope: core)。"
+        ));
     }
     add_errors(&mut value, errors);
     control.check()?;
@@ -442,7 +463,14 @@ pub fn sensor(hardware: &dyn HardwareSource, control: &Control) -> Result<Value,
     let errors = counters.errors.clone();
     let pdh_ok = !counters.samples.is_empty() || counters.errors.is_empty();
     if !pdh_ok {
-        return Err("ACPI 热区与处理器频率采集全部失败。".into());
+        let summary = errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("；");
+        return Err(format!(
+            "ACPI 热区与处理器频率采集全部失败（{summary}）；桌面端或虚拟机可能未暴露热区对象，可改查 CPU 负载。"
+        ));
     }
     let mut value = sensor_result(&counters);
     add_errors(&mut value, errors);

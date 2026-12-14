@@ -712,7 +712,7 @@ impl PathGuardSession {
             err
         })?;
         if meta.unhydrated {
-            return Err("目标文件无法打开。".into());
+            return Err("目标文件为未本地驻留的云占位文件，已拒绝读取以避免触发在线下载。".into());
         }
         if !meta.is_file {
             return Err("目标路径不是普通文件。".into());
@@ -1008,8 +1008,11 @@ fn open_read_handle(path: &Path) -> io::Result<File> {
     // preventing cloud-placeholder hydration, outbound SMB symlink traversal, and pipe blocking.
     let pre = std::fs::symlink_metadata(path)?;
     let attrs = pre.file_attributes();
-    if attrs & (FILE_ATTRIBUTE_DIRECTORY_BITS | FILE_ATTRIBUTE_UNHYDRATED_MASK) != 0 {
-        return Err(io::Error::other("non-regular or unhydrated cloud file"));
+    if attrs & FILE_ATTRIBUTE_DIRECTORY_BITS != 0 {
+        return Err(io::Error::other("target is a directory"));
+    }
+    if attrs & FILE_ATTRIBUTE_UNHYDRATED_MASK != 0 {
+        return Err(io::Error::other("unhydrated cloud file"));
     }
     if attrs & FILE_ATTRIBUTE_REPARSE_POINT_BITS != 0 {
         let raw_reparse = std::fs::OpenOptions::new()
@@ -1453,7 +1456,17 @@ fn classify_open_file_error(path: &Path, err: &io::Error) -> String {
     if err.kind() == io::ErrorKind::PermissionDenied {
         return "目标文件无权限访问。".into();
     }
-    "目标文件无法打开。".into()
+    let detail = err.to_string();
+    if detail.contains("unhydrated cloud file") {
+        return "目标文件为未本地驻留的云占位文件，已拒绝读取以避免触发在线下载。".into();
+    }
+    if detail.contains("reparse point rejected") {
+        return "目标文件为受限重解析点或符号链接，不支持读取。".into();
+    }
+    if matches!(err.raw_os_error(), Some(32 | 33)) {
+        return "目标文件无法打开（正被其他进程独占锁定），请确认文件未被占用后重试。".into();
+    }
+    "目标文件无法打开（可能被其他进程锁定、路径失效或发生 I/O 异常）。".into()
 }
 
 pub(crate) fn path_key(path: &Path) -> String {

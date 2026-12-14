@@ -269,7 +269,10 @@ impl PwshRuntime {
                 return Err(PwshExecError {
                     kind: PwshErrorKind::Unavailable,
                     rule: None,
-                    message: format!("只读 PowerShell 沙箱当前处于降级冷却期：{}", deg.reason),
+                    message: format!(
+                        "只读 PowerShell 沙箱处于 60 秒降级冷却期（{}），请暂改用 sys/disk/driver/startup/eventlog 或 runbook。",
+                        deg.reason
+                    ),
                 });
             }
             guard.degraded = None;
@@ -433,14 +436,23 @@ impl PwshRuntime {
 
         guard.worker = Some(worker);
         if resp.blocked {
+            let rule = (!resp.rule.is_empty()).then_some(resp.rule);
+            let message = if resp.stderr.trim().is_empty() {
+                match rule.as_deref() {
+                    Some(code) => format!(
+                        "脚本未通过只读安全检查（规则 {code}），请对照 pwsh 规则检查语法与只读白名单。"
+                    ),
+                    None => {
+                        "脚本未通过只读安全检查，请对照 pwsh 规则检查语法与只读白名单。".to_owned()
+                    }
+                }
+            } else {
+                resp.stderr
+            };
             return Err(PwshExecError {
                 kind: PwshErrorKind::Blocked,
-                rule: (!resp.rule.is_empty()).then_some(resp.rule),
-                message: if resp.stderr.trim().is_empty() {
-                    "脚本未通过只读安全检查。".to_owned()
-                } else {
-                    resp.stderr
-                },
+                rule,
+                message,
             });
         }
 
@@ -450,11 +462,17 @@ impl PwshRuntime {
             } else if !resp.stdout.trim().is_empty() {
                 resp.stdout
             } else {
-                "PowerShell 命令执行失败。".to_owned()
+                "PowerShell 命令执行失败且未返回详情，请核对命令参数或权限范围。".to_owned()
             };
             if msg.contains("InternalPSCustomObject") {
                 msg.push_str(
                     "\n提示：受限语言模式不支持 [pscustomobject]@{}，请改用纯哈希表 @{} 或 Select-Object @{n='键';e={...}}。",
+                );
+            } else if msg.contains("Only core types")
+                || msg.contains("Method invocation is supported only on core types")
+            {
+                msg.push_str(
+                    "\n提示：受限语言模式禁用非核心 .NET 类型构造与方法调用，请改用内置 Get-* 命令或将数据返回 codemode 用 JS 处理。",
                 );
             }
             return Err(PwshExecError {

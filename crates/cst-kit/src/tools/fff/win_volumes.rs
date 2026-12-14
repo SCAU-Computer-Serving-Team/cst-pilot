@@ -154,7 +154,10 @@ where
                 });
             }
             if guard.ready.is_empty() && !guard.pending_letters.is_empty() {
-                return Err("枚举本机逻辑驱动器超时。".into());
+                return Err(
+                    "枚举本机逻辑驱动器超时（10 秒上限），可能存在无响应的磁盘或读卡器，请改传明确盘符（如 C:\\）。"
+                        .into(),
+                );
             }
             return Ok(VolumeEnumeration {
                 ready: guard.ready.clone(),
@@ -178,7 +181,10 @@ where
                 });
             }
             if ready.is_empty() {
-                return Err("枚举本机逻辑驱动器超时。".into());
+                return Err(
+                    "枚举本机逻辑驱动器超时（10 秒上限），可能存在无响应的磁盘或读卡器，请改传明确盘符（如 C:\\）。"
+                        .into(),
+                );
             }
             return Ok(VolumeEnumeration {
                 ready,
@@ -208,7 +214,7 @@ pub(crate) fn enumerate_whole_pc_volumes(
     // SAFETY: GetLogicalDrives takes no arguments and returns the drive bit mask by value.
     let mask = unsafe { GetLogicalDrives() };
     if mask == 0 {
-        return Err("枚举本机逻辑驱动器失败。".into());
+        return Err("枚举本机逻辑驱动器失败，请改传明确盘符或目录路径。".into());
     }
     let letters: Vec<char> = (0..26u32)
         .filter(|bit| (mask & (1u32 << bit)) != 0)

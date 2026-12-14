@@ -44,8 +44,11 @@ pub fn run(
             }
         }
     }
-    fn err(_: windows::core::Error) -> String {
-        "受控采集子进程无法启动。".into()
+    fn err(e: windows::core::Error) -> String {
+        format!(
+            "受控采集子进程无法启动（0x{:08X}），请确认目标程序存在且未被安全软件拦截。",
+            e.code().0 as u32
+        )
     }
     fn wide(value: &std::ffi::OsStr) -> Result<Vec<u16>, String> {
         let mut text: Vec<u16> = value.encode_wide().collect();
@@ -179,11 +182,7 @@ pub fn run(
                 WAIT_OBJECT_0 => {
                     let mut code = 0;
                     GetExitCodeProcess(process.0, &mut code).map_err(err)?;
-                    break if code == 0 {
-                        Ok(())
-                    } else {
-                        Err(format!("采集子进程退出码：{code}。"))
-                    };
+                    break Ok(code);
                 }
                 WAIT_TIMEOUT => (),
                 _ => break Err("等待采集子进程失败。".into()),
@@ -192,7 +191,31 @@ pub fn run(
         // Also terminate any descendant still holding the output pipe.
         let _ = TerminateJobObject(job.0, 1);
         let bytes = output.join().map_err(|_| "采集输出线程异常。")?;
-        outcome?;
+        let code = outcome?;
+        if code != 0 {
+            let preview = bytes
+                .as_ref()
+                .ok()
+                .map(|raw| {
+                    let text = String::from_utf8_lossy(raw);
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        String::new()
+                    } else {
+                        let clipped: String = trimmed.chars().take(256).collect();
+                        format!(
+                            "输出摘要：{}",
+                            cst_collect::redact_hard_credentials(&clipped)
+                        )
+                    }
+                })
+                .unwrap_or_default();
+            return if preview.is_empty() {
+                Err(format!("采集子进程退出码：{code}。"))
+            } else {
+                Err(format!("采集子进程退出码：{code}（{preview}）。"))
+            };
+        }
         bytes
     }
 }
