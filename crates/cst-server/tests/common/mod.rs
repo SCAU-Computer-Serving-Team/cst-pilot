@@ -17,7 +17,7 @@ pub(crate) fn write_kit_resources(root: &Path) {
     }
     fs::create_dir_all(root.join("app/prompts")).unwrap();
     fs::write(
-        root.join("app/prompts/AGENTS.md"),
+        root.join("app/prompts/APPEND_SYSTEM.md"),
         "CST Pilot 固定诊断规则。",
     )
     .unwrap();

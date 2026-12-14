@@ -375,7 +375,7 @@ fn unwrap_image_result(result: &AgentToolResult) -> Option<(JsonValue, String, [
     Some((Value::Object(obj), meta_summary, img_hash))
 }
 
-fn unwrap_error_message(tool_name: &str, result: &AgentToolResult) -> String {
+fn unwrap_error_message(result: &AgentToolResult) -> String {
     let text = tool_result_to_text(result);
     if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text)
         && let Some(err) = map.get("error").and_then(Value::as_str)
@@ -383,9 +383,7 @@ fn unwrap_error_message(tool_name: &str, result: &AgentToolResult) -> String {
         return redact_text(err);
     }
     if text.trim().is_empty() {
-        format!(
-            "子工具 {tool_name} 返回空错误，请调用 describeTool('{tool_name}') 核对参数或改为顶层调用。"
-        )
+        "子工具执行失败。".to_owned()
     } else {
         redact_text(&text)
     }
@@ -458,7 +456,7 @@ pub fn build_sandbox_tools(
                 let duration_ms = started.elapsed().as_millis() as u64;
 
                 if call_cancel.is_cancelled() && outcome.is_error {
-                    let msg = unwrap_error_message(&name_inner, &outcome.result);
+                    let msg = unwrap_error_message(&outcome.result);
                     tracker_inner.record_finish(
                         record_idx,
                         "cancelled",
@@ -470,7 +468,7 @@ pub fn build_sandbox_tools(
                 }
 
                 if outcome.is_error {
-                    let msg = unwrap_error_message(&name_inner, &outcome.result);
+                    let msg = unwrap_error_message(&outcome.result);
                     tracker_inner.record_finish(
                         record_idx,
                         "error",

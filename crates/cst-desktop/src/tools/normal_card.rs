@@ -40,7 +40,6 @@ pub fn localized_normal_tool_title(tool_name: &str) -> &'static str {
         "source_check" => "软件来源核验",
         "web_fetch" | "fetch_content" => "抓取网页正文",
         "get_search_content" => "读取检索缓存",
-        "pwsh" => "PowerShell 诊断",
         _ => "诊断工具调用",
     }
 }

@@ -8,8 +8,6 @@ pub(crate) mod collect_bridge;
 pub mod diagnostics;
 pub mod env_hook;
 pub(crate) mod kit;
-pub mod ps_common;
-pub mod pwsh;
 pub mod runbook;
 pub mod storage;
 pub mod telemetry;

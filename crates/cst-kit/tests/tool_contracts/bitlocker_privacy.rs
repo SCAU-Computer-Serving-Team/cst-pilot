@@ -35,7 +35,7 @@ const PASSWORD: &str = "123456-234567-345678-456789-567890-678901-789012-890123"
 impl Fixture {
     fn resources(&self) {
         fs::create_dir_all(self.0.join("app/prompts")).unwrap();
-        fs::write(self.0.join("app/prompts/AGENTS.md"), "测试").unwrap();
+        fs::write(self.0.join("app/prompts/APPEND_SYSTEM.md"), "测试").unwrap();
         for name in SKILL_NAMES {
             let p = self.0.join(format!("app/skills/{name}/SKILL.md"));
             fs::create_dir_all(p.parent().unwrap()).unwrap();

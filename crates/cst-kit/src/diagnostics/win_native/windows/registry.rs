@@ -29,27 +29,14 @@ struct RegValue {
     kind: u32,
     bytes: Vec<u8>,
 }
-fn skipped_value_type(hive_label: &str, path: &str, kind: u32) -> NativeError {
+fn registry_error(path: &str, error: WIN32_ERROR) -> NativeError {
     NativeError {
-        source: format!(r"{hive_label}\{path}"),
-        code: None,
-        message: format!("自启命令的注册表值类型（{kind}）不是字符串，已跳过。"),
-    }
-}
-
-fn registry_error(hive_label: &str, path: &str, error: WIN32_ERROR) -> NativeError {
-    NativeError {
-        source: format!(r"{hive_label}\{path}"),
+        source: path.into(),
         code: Some(error.0),
         message: windows::core::Error::from_hresult(error.to_hresult()).message(),
     }
 }
-fn values(
-    hive: HKEY,
-    hive_label: &str,
-    path: &str,
-    control: &Control,
-) -> Result<Vec<RegValue>, NativeError> {
+fn values(hive: HKEY, path: &str, control: &Control) -> Result<Vec<RegValue>, NativeError> {
     let mut key = HKEY::default();
     let path_wide = wide(path);
     // SAFETY: The hive is live, the subkey string is NUL-terminated, and the output slot is writable.
@@ -66,7 +53,7 @@ fn values(
         return Ok(Vec::new());
     }
     if status.is_err() {
-        return Err(registry_error(hive_label, path, status));
+        return Err(registry_error(path, status));
     }
     let key = Key(key);
     let mut out = Vec::new();
@@ -99,7 +86,7 @@ fn values(
             continue;
         }
         if status.is_err() {
-            return Err(registry_error(hive_label, path, status));
+            return Err(registry_error(path, status));
         }
         out.push(RegValue {
             name: String::from_utf16_lossy(&names[..name_length as usize]),
@@ -112,12 +99,11 @@ fn values(
 }
 fn query(
     hive: HKEY,
-    hive_label: &str,
     path: &str,
     control: &Control,
     errors: &mut Vec<NativeError>,
 ) -> Vec<RegValue> {
-    match values(hive, hive_label, path, control) {
+    match values(hive, path, control) {
         Ok(v) => v,
         Err(e) => {
             errors.push(e);
@@ -145,7 +131,7 @@ pub(super) fn snapshot(control: &Control) -> Result<StartupSnapshot, NativeError
     for (hive, label) in [(HKEY_CURRENT_USER, "HKCU"), (HKEY_LOCAL_MACHINE, "HKLM")] {
         for kind in ["Run", "Run32", "StartupFolder"] {
             let path = format!(r"{BASE}\Explorer\StartupApproved\{kind}");
-            for value in query(hive, label, &path, control, &mut out.errors) {
+            for value in query(hive, &path, control, &mut out.errors) {
                 if value.kind == REG_BINARY.0 {
                     approval.insert(
                         (label.into(), kind.into(), value.name.to_lowercase()),
@@ -192,10 +178,13 @@ pub(super) fn snapshot(control: &Control) -> Result<StartupSnapshot, NativeError
             "Run",
         ),
     ] {
-        for value in query(hive, label, &path, control, &mut out.errors) {
+        for value in query(hive, &path, control, &mut out.errors) {
             if value.kind != REG_SZ.0 && value.kind != REG_EXPAND_SZ.0 {
-                out.errors
-                    .push(skipped_value_type(label, &path, value.kind));
+                out.errors.push(NativeError {
+                    source: format!(r"{label}\{path}"),
+                    code: None,
+                    message: "自启命令值类型不是字符串，已跳过。".into(),
+                });
                 continue;
             }
             let disabled = approval_disabled(
@@ -272,20 +261,4 @@ pub(super) fn snapshot(control: &Control) -> Result<StartupSnapshot, NativeError
             .push(json!({"scope":scope,"path":path,"items":items}));
     }
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn skipped_registry_value_reports_only_key_and_type() {
-        let error = super::skipped_value_type("HKCU", "test-key", 3);
-        assert_eq!(
-            serde_json::to_value(error).unwrap(),
-            serde_json::json!({
-                "source": r"HKCU\test-key",
-                "code": null,
-                "message": "自启命令的注册表值类型（3）不是字符串，已跳过。"
-            })
-        );
-    }
 }
