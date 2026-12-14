@@ -125,17 +125,21 @@ mod native {
     }
     fn error(source: &str, e: windows::core::Error) -> NativeError {
         // Never include a COM description: it may echo method input.
+        let code = e.code().0 as u32;
         NativeError {
             source: source.into(),
-            code: Some(e.code().0 as u32),
-            message: "Windows 原生接口调用失败".into(),
+            code: Some(code),
+            message: crate::bitlocker::model::describe_bitlocker_code(
+                code,
+                "Windows 原生接口调用失败",
+            ),
         }
     }
     fn missing(source: &str) -> NativeError {
         NativeError {
             source: source.into(),
             code: None,
-            message: "Windows 方法缺少有效字段".into(),
+            message: format!("Windows 方法（{source}）返回结构中缺少预期输出字段"),
         }
     }
     fn check(control: &Control) -> Result<(), NativeError> {
@@ -350,7 +354,10 @@ mod native {
                 return Err(NativeError {
                     source: method.into(),
                     code: Some(code),
-                    message: "Windows 方法返回失败".into(),
+                    message: crate::bitlocker::model::describe_bitlocker_code(
+                        code,
+                        "Windows 方法返回失败",
+                    ),
                 });
             }
             Ok(out)

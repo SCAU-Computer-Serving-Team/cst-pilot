@@ -415,17 +415,25 @@ pub fn format_error_for_ui_and_model(
         }
     };
 
-    let raw_detail = match error.kind {
-        CodemodeErrorKind::Script => error
-            .stack
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&error.message),
-        CodemodeErrorKind::Timeout | CodemodeErrorKind::Aborted | CodemodeErrorKind::Sandbox => {
-            &error.message
+    let mut model_text = match error.kind {
+        CodemodeErrorKind::Sandbox if error.message.contains("interrupted") => {
+            "脚本同步指令步数超过沙箱上限（200,000 步）已被中断，请避免死循环或大数组全量循环，改用 ffgrep 或分页参数缩小数据量。".to_owned()
         }
+        CodemodeErrorKind::Timeout => {
+            format!(
+                "{}（可在脚本首行 // @options 中将 timeout_ms 最高设至 120000，或拆分耗时子调用）",
+                redact_text(&error.message)
+            )
+        }
+        CodemodeErrorKind::Script => redact_text(
+            error
+                .stack
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&error.message),
+        ),
+        CodemodeErrorKind::Aborted | CodemodeErrorKind::Sandbox => redact_text(&error.message),
     };
-    let mut model_text = redact_text(raw_detail);
     if !calls.is_empty() {
         let summary = calls
             .iter()

@@ -92,7 +92,7 @@ pub fn run(
     control: &Control,
 ) -> Result<Value, String> {
     if matches!(input.scope, DiskScope::Usage) {
-        return Err("usage 需要工具包共享扫描实例。".into());
+        return Err("当前工具运行环境不支持 usage 整树扫描。".into());
     }
     let drive = normalize_drive(input.drive.as_deref())?;
     let mut result = json!({});
@@ -240,7 +240,10 @@ pub fn run(
             }
         };
         if matches!(input.scope, DiskScope::Info) && physical_failed && errors.len() > before {
-            return Err("物理盘与卷信息采集全部失败，请检查 WMI 服务状态。".into());
+            return Err(
+                "物理盘与卷信息采集全部失败（Win32/SetupAPI 与 WMI 均无可用数据），请确认目标盘就绪且 WMI 服务正常。"
+                    .into(),
+            );
         }
         let filtered_volumes: Vec<&Value> = volumes
             .iter()

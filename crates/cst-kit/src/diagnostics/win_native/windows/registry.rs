@@ -29,14 +29,19 @@ struct RegValue {
     kind: u32,
     bytes: Vec<u8>,
 }
-fn registry_error(path: &str, error: WIN32_ERROR) -> NativeError {
+fn registry_error(hive_label: &str, path: &str, error: WIN32_ERROR) -> NativeError {
     NativeError {
-        source: path.into(),
+        source: format!(r"{hive_label}\{path}"),
         code: Some(error.0),
         message: windows::core::Error::from_hresult(error.to_hresult()).message(),
     }
 }
-fn values(hive: HKEY, path: &str, control: &Control) -> Result<Vec<RegValue>, NativeError> {
+fn values(
+    hive: HKEY,
+    hive_label: &str,
+    path: &str,
+    control: &Control,
+) -> Result<Vec<RegValue>, NativeError> {
     let mut key = HKEY::default();
     let path_wide = wide(path);
     // SAFETY: The hive is live, the subkey string is NUL-terminated, and the output slot is writable.
@@ -53,7 +58,7 @@ fn values(hive: HKEY, path: &str, control: &Control) -> Result<Vec<RegValue>, Na
         return Ok(Vec::new());
     }
     if status.is_err() {
-        return Err(registry_error(path, status));
+        return Err(registry_error(hive_label, path, status));
     }
     let key = Key(key);
     let mut out = Vec::new();
@@ -86,7 +91,7 @@ fn values(hive: HKEY, path: &str, control: &Control) -> Result<Vec<RegValue>, Na
             continue;
         }
         if status.is_err() {
-            return Err(registry_error(path, status));
+            return Err(registry_error(hive_label, path, status));
         }
         out.push(RegValue {
             name: String::from_utf16_lossy(&names[..name_length as usize]),
@@ -99,11 +104,12 @@ fn values(hive: HKEY, path: &str, control: &Control) -> Result<Vec<RegValue>, Na
 }
 fn query(
     hive: HKEY,
+    hive_label: &str,
     path: &str,
     control: &Control,
     errors: &mut Vec<NativeError>,
 ) -> Vec<RegValue> {
-    match values(hive, path, control) {
+    match values(hive, hive_label, path, control) {
         Ok(v) => v,
         Err(e) => {
             errors.push(e);
@@ -131,7 +137,7 @@ pub(super) fn snapshot(control: &Control) -> Result<StartupSnapshot, NativeError
     for (hive, label) in [(HKEY_CURRENT_USER, "HKCU"), (HKEY_LOCAL_MACHINE, "HKLM")] {
         for kind in ["Run", "Run32", "StartupFolder"] {
             let path = format!(r"{BASE}\Explorer\StartupApproved\{kind}");
-            for value in query(hive, &path, control, &mut out.errors) {
+            for value in query(hive, label, &path, control, &mut out.errors) {
                 if value.kind == REG_BINARY.0 {
                     approval.insert(
                         (label.into(), kind.into(), value.name.to_lowercase()),
@@ -178,12 +184,15 @@ pub(super) fn snapshot(control: &Control) -> Result<StartupSnapshot, NativeError
             "Run",
         ),
     ] {
-        for value in query(hive, &path, control, &mut out.errors) {
+        for value in query(hive, label, &path, control, &mut out.errors) {
             if value.kind != REG_SZ.0 && value.kind != REG_EXPAND_SZ.0 {
                 out.errors.push(NativeError {
                     source: format!(r"{label}\{path}"),
                     code: None,
-                    message: "自启命令值类型不是字符串，已跳过。".into(),
+                    message: format!(
+                        "自启项 \"{}\" 的注册表值类型（{}）不是字符串，已跳过。",
+                        value.name, value.kind
+                    ),
                 });
                 continue;
             }

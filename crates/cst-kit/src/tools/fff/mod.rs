@@ -254,7 +254,7 @@ pub fn definitions(guard: PathGuard) -> Vec<ToolDefinition> {
                     find_paths_with_details(&guard, &cwd, input, &cancel)
                 })
                 .await
-                .map_err(|_| "文件检索任务异常。".to_owned())??;
+                .map_err(|_| "文件检索任务意外中断，请缩小 path 范围后重试。".to_owned())??;
                 structured_search_result(model_val, details_val)
             }
         },
@@ -277,7 +277,7 @@ pub fn definitions(guard: PathGuard) -> Vec<ToolDefinition> {
                     grep_files_with_details(&guard, &cwd, input, &cancel)
                 })
                 .await
-                .map_err(|_| "内容检索任务异常。".to_owned())??;
+                .map_err(|_| "内容检索任务意外中断，请缩小 path 范围后重试。".to_owned())??;
                 structured_search_result(model_val, details_val)
             }
         },
@@ -974,6 +974,24 @@ fn finalize_fffind_response(
     {
         notices.push("仅找到弱相关路径匹配，建议补充文件名关键词或缩小 path 范围。".to_owned());
     }
+    if let Some(ref skipped_list) = skipped_roots {
+        let notable: Vec<String> = skipped_list
+            .iter()
+            .filter_map(|item| {
+                let label = match item.reason.as_str() {
+                    "locked" => "已锁定（请确认是否需先解锁）",
+                    "access_denied" => "无访问权限",
+                    "probe_timeout" => "探测超时",
+                    "not_ready" => "设备未就绪",
+                    _ => return None,
+                };
+                Some(format!("{} {}", item.root, label))
+            })
+            .collect();
+        if !notable.is_empty() {
+            notices.push(format!("部分磁盘未检索（{}）。", notable.join("；")));
+        }
+    }
 
     let output = FffindOutput {
         root,
@@ -1289,7 +1307,7 @@ pub(crate) fn resolve_explicit_search_path(cwd: &Path, raw: &str) -> Result<Path
     };
     if raw.contains(['*', '?']) {
         return Err(
-            "path 不支持内嵌通配符；按名称查找请用 pattern，按文件筛选请用 include 或 ext。".into(),
+            "path 不支持内嵌通配符；fffind 请用 pattern 或 ext，ffgrep 请用 include。".into(),
         );
     }
     #[cfg(windows)]

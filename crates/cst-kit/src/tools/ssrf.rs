@@ -280,8 +280,13 @@ impl SafeHttpClient {
                 .send(url.clone(), addresses, request.clone())
                 .await?;
             if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
-                if hop == MAX_REDIRECTS || request.body.is_some() || !request.headers.is_empty() {
-                    return Err("网络请求重定向被拒绝。".into());
+                if hop == MAX_REDIRECTS {
+                    return Err(format!(
+                        "网络请求重定向次数超限（最多 {MAX_REDIRECTS} 次）。"
+                    ));
+                }
+                if request.body.is_some() || !request.headers.is_empty() {
+                    return Err("网络请求重定向被拒绝（含请求体或鉴权头）。".into());
                 }
                 let location = response.location.as_deref().ok_or("重定向地址无效。")?;
                 let next = url.join(location).map_err(|_| "重定向地址无效。")?;
@@ -432,10 +437,15 @@ impl Connector for ReqwestConnector {
             for (key, value) in request.headers {
                 builder = builder.header(key, value);
             }
-            let mut response = builder
-                .send()
-                .await
-                .map_err(|_| "网络请求失败，请检查网络后重试。")?;
+            let mut response = builder.send().await.map_err(|err| {
+                if err.is_timeout() {
+                    "网络连接超时，请检查网络或代理设置后重试。".to_owned()
+                } else if err.is_connect() {
+                    "网络连接失败（目标不可达或 TLS 握手异常），请检查网络或代理设置。".to_owned()
+                } else {
+                    "网络请求失败，请检查网络后重试。".to_owned()
+                }
+            })?;
             let status = response.status().as_u16();
             let location = response
                 .headers()
@@ -461,7 +471,10 @@ impl Connector for ReqwestConnector {
             while let Some(chunk) = response.chunk().await.map_err(|_| "网络正文读取失败。")?
             {
                 if bytes.len() + chunk.len() > MAX_BODY_BYTES {
-                    return Err("网络正文超过 2 MiB，请缩小请求范围。".into());
+                    return Err(
+                        "网络正文超过 2 MiB 上限，可尝试改用 mode: \"provider\" 获取清洗摘要。"
+                            .into(),
+                    );
                 }
                 bytes.extend_from_slice(&chunk);
             }

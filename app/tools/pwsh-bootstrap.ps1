@@ -766,11 +766,16 @@ try {
                         $lhs.Index -isnot [System.Management.Automation.Language.StringConstantExpressionAst] -or
                         $lhs.Index.Value -notmatch '^[^:]+:[a-zA-Z]+$' -or
                         $lhs.Index.Value -match ':(ComputerName|CimSession|PSSession|ClassName|ResultClassName|Association|Query|Count|AsJob|Source|Credential|Name|Server)$') {
-                        return @{ ok = $false; rule = 'A4'; reason = '受检参数须在命令中显式指定。' }
+                        $paramKey = if ($lhs -is [System.Management.Automation.Language.IndexExpressionAst] -and $lhs.Index -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
+                            $lhs.Index.Value
+                        } else {
+                            '$PSDefaultParameterValues'
+                        }
+                        return @{ ok = $false; rule = 'A4'; reason = "禁止通过 `$PSDefaultParameterValues 预设或整表覆盖受检参数（$paramKey），请直接在对应命令中显式传参。" }
                     }
                 }
                 if ($vp -eq 'env:PSModulePath' -or ($var.VariablePath.IsDriveQualified -and $vp -notmatch '^env:')) {
-                    return @{ ok = $false; rule = 'A3'; reason = '禁止覆写受保护作用域或模块路径。' }
+                    return @{ ok = $false; rule = 'A3'; reason = "禁止覆写模块路径或受保护驱动器作用域（$vp），请改用无作用域前缀的局部变量。" }
                 }
             }
         }

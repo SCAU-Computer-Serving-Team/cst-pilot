@@ -589,7 +589,9 @@ fn parse_filename_sequence(name: &str) -> Option<u16> {
 
 fn valid_id(id: &str) -> Result<(), String> {
     if !Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id) {
-        return Err("清单 ID 无效。".into());
+        return Err(
+            "runbookId 格式无效（须为 action=\"list\" 或 plan 返回的标准小写 UUID）。".into(),
+        );
     }
     Ok(())
 }

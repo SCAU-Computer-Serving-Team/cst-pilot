@@ -76,7 +76,7 @@ fn map_regex_build_error(err: regex::Error) -> String {
             } else if msg.contains("backreference") {
                 "内容检索不支持反向引用（如 \\1），请改用普通正则或分步检索。".into()
             } else {
-                "内容检索正则表达式语法无效。".into()
+                "内容检索正则表达式语法无效；若需按原样匹配特殊符号（如 [] () \\），请设置 literal: true。".into()
             }
         }
         _ => "内容检索正则表达式无效或过大。".into(),
@@ -1056,7 +1056,10 @@ pub(crate) fn run_grep(
         ));
     }
     if line_limit_hit {
-        notices.push("部分超过 8 KiB 的长行已跳过。".to_owned());
+        notices.push(
+            "部分超过 8 KiB 的长行已整行跳过（压缩单行日志无法被 ffgrep 命中）；如需查看长行内容请改用 read。"
+                .to_owned(),
+        );
     }
 
     Ok(GrepRunOutcome {
@@ -1089,7 +1092,9 @@ fn run_grep_single_file(
         .open_grep_file(verified_root.path().as_ref(), verified_root)
         .map_err(|err| match err {
             SearchGuardError::PolicyDenied => "权限拒绝：禁止读取受保护文件或链接目标。".to_owned(),
-            SearchGuardError::IoOrAccess => "目标文件无法打开。".to_owned(),
+            SearchGuardError::IoOrAccess => {
+                "目标文件无法打开（可能无读取权限、被其他进程独占锁定或路径已失效）。".to_owned()
+            }
         })?;
     if cancel.is_cancelled() {
         return Err("文件检索已取消。".into());
@@ -1145,7 +1150,7 @@ fn run_grep_single_file(
         cancel,
         STREAM_CHUNK_BYTES,
     )
-    .map_err(|_| "目标文件读取失败。".to_owned())?;
+    .map_err(|_| "目标文件读取失败（可能被其他进程锁定或发生 I/O 异常）。".to_owned())?;
 
     if outcome.cancelled {
         return Err("文件检索已取消。".into());
@@ -1180,7 +1185,10 @@ fn run_grep_single_file(
         ));
     }
     if outcome.hit_line_limit {
-        notices.push("文件中部分超过 8 KiB 的长行已跳过。".to_owned());
+        notices.push(
+            "文件中部分超过 8 KiB 的长行已整行跳过（压缩单行日志无法被 ffgrep 命中）；如需查看长行内容请改用 read。"
+                .to_owned(),
+        );
     }
 
     Ok(GrepRunOutcome {

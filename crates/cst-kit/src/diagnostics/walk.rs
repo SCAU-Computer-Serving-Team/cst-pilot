@@ -218,7 +218,10 @@ pub fn list_direct_children(
     }
     #[cfg(not(windows))]
     {
-        let entries = fs::read_dir(dir).map_err(|_| "无法列出目标目录。".to_owned())?;
+        let entries = fs::read_dir(dir).map_err(|_| {
+            "无法列出目标目录（权限不足、设备未就绪或 I/O 异常），请检查目录权限及盘符状态。"
+                .to_owned()
+        })?;
         let mut out = Vec::new();
         let mut truncated = false;
         let mut had_error = false;
@@ -960,19 +963,24 @@ fn walk_forest(
     });
 
     if any_worker_panicked || shared.worker_panicked.load(Ordering::Acquire) {
-        return Err("目录遍历工作线程异常退出。".into());
+        return Err("目录遍历工作线程异常退出，请缩小目录范围或改用 ls 逐层重试。".into());
     }
     if shared.cancelled.load(Ordering::Acquire) || control.cancel.is_cancelled() {
         control.check()?;
         return Err("诊断已取消。".into());
     }
 
-    let dirs = shared.dirs.into_inner().map_err(|_| "目录遍历状态异常。")?;
-    let files = all_files.into_inner().map_err(|_| "文件汇总状态异常。")?;
+    let dirs = shared
+        .dirs
+        .into_inner()
+        .map_err(|_| "目录遍历状态异常，请缩小目录范围或改用 ls 逐层重试。")?;
+    let files = all_files
+        .into_inner()
+        .map_err(|_| "文件汇总状态异常，请缩小目录范围或改用 ls 逐层重试。")?;
     let denied = shared
         .denied
         .into_inner()
-        .map_err(|_| "权限拒绝记录状态异常。")?;
+        .map_err(|_| "权限拒绝记录状态异常，请缩小目录范围或改用 ls 逐层重试。")?;
     let scanned = shared.scanned.load(Ordering::Relaxed);
     let incomplete = shared.incomplete.load(Ordering::Relaxed);
     let exhausted = shared.exhausted.load(Ordering::Relaxed);
@@ -1485,7 +1493,7 @@ pub(super) fn map_dir_metadata_err(err: &std::io::Error) -> String {
     match err.kind() {
         std::io::ErrorKind::NotFound => "目标目录不存在。".into(),
         std::io::ErrorKind::PermissionDenied => "目标目录无权限访问。".into(),
-        _ => "目标目录无法读取。".into(),
+        _ => "目标目录无法读取（I/O 错误或设备未就绪），请检查磁盘状态。".into(),
     }
 }
 
@@ -1498,7 +1506,10 @@ pub fn usage_with_filter(
 ) -> Result<Value, String> {
     let meta = fs::symlink_metadata(root).map_err(|err| map_dir_metadata_err(&err))?;
     if linked(&meta) || !meta.is_dir() {
-        return Err("目标必须是目录且不能是链接或重解析点。".into());
+        return Err(
+            "目标路径不是普通目录（可能是文件、符号链接、目录联接或云占位目录），请改查真实目标目录或上级目录。"
+                .into(),
+        );
     }
     let initial_dirs = vec![DirRecord {
         parent: None,
@@ -1994,13 +2005,19 @@ mod win_walk {
         let handle = match open_dir_handle_checked(dir, None, None, None) {
             Ok(h) => h,
             Err(DirOpenError::ReparseOrCrossVolume) => {
-                return Err("目标必须是目录且不能是链接或重解析点。".into());
+                return Err(
+                    "目标路径不是普通目录（可能是文件、符号链接、目录联接或云占位目录），请改查真实目标目录。"
+                        .into(),
+                );
             }
             Err(DirOpenError::AccessDenied) => {
                 return Err("目标目录无权限访问。".into());
             }
             Err(DirOpenError::Other) => {
-                return Err("无法列出目标目录。".into());
+                return Err(
+                    "无法列出目标目录（权限不足、设备未就绪或 I/O 异常），请检查目录权限及盘符状态。"
+                        .into(),
+                );
             }
         };
         let mut buf = vec![0u64; 16_384]; // 128 KiB aligned
@@ -2091,7 +2108,10 @@ mod win_walk {
                 Err(_) => {
                     control.check()?;
                     if first_batch {
-                        return Err("无法列出目标目录。".into());
+                        return Err(
+                            "无法列出目标目录（权限不足、设备未就绪或 I/O 异常），请检查目录权限及盘符状态。"
+                                .into(),
+                        );
                     }
                     had_error = true;
                     budget.incomplete = true;
@@ -2153,7 +2173,10 @@ mod win_walk {
             }
             _ => {
                 control.check()?;
-                return Err("无法列出目标目录。".into());
+                return Err(
+                    "无法列出目标目录（权限不足、设备未就绪或 I/O 异常），请检查目录权限及盘符状态。"
+                        .into(),
+                );
             }
         };
         struct FindGuard(HANDLE);
