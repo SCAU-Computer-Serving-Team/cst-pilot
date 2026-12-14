@@ -562,9 +562,23 @@ pub fn output_schema() -> Value {
                 "properties": {
                     "cpuTotalPct": { "type": ["number", "null"] },
                     "logicalCores": { "type": ["number", "null"] },
-                    "mem": { "type": "object", "properties": { "totalMB": { "type": "number" }, "freeMB": { "type": "number" }, "usedMB": { "type": "number" }, "usedPct": { "type": "number" } } },
+                    "mem": {
+                        "type": "object",
+                        "properties": {
+                            "totalMB": { "type": ["number", "null"] },
+                            "freeMB": { "type": ["number", "null"] },
+                            "usedMB": { "type": ["number", "null"] },
+                            "usedPct": { "type": ["number", "null"] }
+                        }
+                    },
                     "pagefile": { "type": "array", "items": { "type": "object" } },
-                    "pool": { "type": "object", "properties": { "nonpagedMB": { "type": "number" }, "pagedMB": { "type": "number" } } },
+                    "pool": {
+                        "type": "object",
+                        "properties": {
+                            "nonpagedMB": { "type": ["number", "null"] },
+                            "pagedMB": { "type": ["number", "null"] }
+                        }
+                    },
                     "machine": { "type": "object" },
                     "uptime": {
                         "type": ["object", "null"],

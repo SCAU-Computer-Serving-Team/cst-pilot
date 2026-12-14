@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::diagnostics::result::diagnostic_result;
 use crate::tools::MAX_OUTPUT_BYTES;
-use crate::tools::path_guard::{PathGuard, VerifiedReadFile};
+use crate::tools::path_guard::{PathGuard, VerifiedReadFile, is_windows_file_lock_error};
 
 const JSON_META_RESERVE_BYTES: usize = 1024;
 const MAX_IMAGE_FILE_BYTES: usize = 20 * 1024 * 1024;
@@ -111,9 +111,9 @@ fn detect_text_encoding(head: &[u8]) -> Result<(TextEncoding, u64), String> {
 
 fn describe_read_io_error(action: &str, err: &std::io::Error) -> String {
     let reason = match err.kind() {
+        _ if is_windows_file_lock_error(err) => "文件正被其他进程独占锁定",
         std::io::ErrorKind::PermissionDenied => "无读取权限",
         std::io::ErrorKind::Interrupted => "读取被中断",
-        _ if matches!(err.raw_os_error(), Some(32 | 33)) => "文件正被其他进程独占锁定",
         _ => "文件可能被占用或发生 I/O 异常",
     };
     format!("{action}失败（{reason}），请确认文件可访问后重试。")

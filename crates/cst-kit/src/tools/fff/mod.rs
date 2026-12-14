@@ -622,7 +622,10 @@ fn run_whole_pc_find(
     let enum_deadline = Instant::now() + per_vol_budget.min(VOLUME_ENUM_TIMEOUT);
     let enumeration = win_volumes::enumerate_whole_pc_volumes(enum_deadline, cancel)?;
     if enumeration.ready.is_empty() {
-        return Err("未找到任何可访问的本机固定盘或可移动盘。".into());
+        return Err(match summarize_skipped_volumes(&enumeration.skipped) {
+            Some(summary) => format!("未找到任何可访问的本机固定盘或可移动盘（{summary}）。"),
+            None => "未找到任何可访问的本机固定盘或可移动盘。".into(),
+        });
     }
 
     let mut skipped_roots = enumeration.skipped;
@@ -876,6 +879,23 @@ fn should_suggest_admin_retry(has_mft_eligible_target: bool) -> bool {
     }
 }
 
+fn summarize_skipped_volumes(skipped: &[SkippedRoot]) -> Option<String> {
+    let notable: Vec<_> = skipped
+        .iter()
+        .filter_map(|item| {
+            let label = match item.reason.as_str() {
+                "locked" => "已锁定（请确认是否需先解锁）",
+                "access_denied" => "无访问权限",
+                "probe_timeout" => "探测超时",
+                "not_ready" => "设备未就绪",
+                _ => return None,
+            };
+            Some(format!("{} {}", item.root, label))
+        })
+        .collect();
+    (!notable.is_empty()).then(|| notable.join("；"))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finalize_fffind_response(
     root: String,
@@ -974,23 +994,8 @@ fn finalize_fffind_response(
     {
         notices.push("仅找到弱相关路径匹配，建议补充文件名关键词或缩小 path 范围。".to_owned());
     }
-    if let Some(ref skipped_list) = skipped_roots {
-        let notable: Vec<String> = skipped_list
-            .iter()
-            .filter_map(|item| {
-                let label = match item.reason.as_str() {
-                    "locked" => "已锁定（请确认是否需先解锁）",
-                    "access_denied" => "无访问权限",
-                    "probe_timeout" => "探测超时",
-                    "not_ready" => "设备未就绪",
-                    _ => return None,
-                };
-                Some(format!("{} {}", item.root, label))
-            })
-            .collect();
-        if !notable.is_empty() {
-            notices.push(format!("部分磁盘未检索（{}）。", notable.join("；")));
-        }
+    if let Some(summary) = skipped_roots.as_deref().and_then(summarize_skipped_volumes) {
+        notices.push(format!("部分磁盘未检索（{summary}）。"));
     }
 
     let output = FffindOutput {

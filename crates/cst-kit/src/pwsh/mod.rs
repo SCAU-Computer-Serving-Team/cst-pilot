@@ -1005,15 +1005,42 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
             let err = run_live(&rt, &script, false, 15).await.unwrap_err();
             assert_eq!(err.rule.as_deref(), Some(rule), "{statement}: {err:?}");
         }
-        let ok = run_live(
+        for allowed_probe in [
+            "Test-Connection -CN 192.0.2.1 -Count 1",
+            "Test-Connection example.invalid -Count 1",
+            "Test-NetConnection example.invalid -Port 443",
+            "Resolve-DnsName example.invalid",
+        ] {
+            let script = format!("if ($false) {{ {allowed_probe} }}; 42");
+            let ok = run_live(&rt, &script, false, 10)
+                .await
+                .unwrap_or_else(|e| panic!("{allowed_probe} should pass AST guard: {e:?}"));
+            assert_eq!(ok.stdout.trim(), "42");
+        }
+
+        let local_host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "localhost".into());
+        for (statement, rule) in [
+            ("Test-Connection example.invalid extra.invalid", "A6"),
+            ("Test-Connection 127.0.0.1 -Count 1", "A7"),
+            (&format!("Test-Connection '{local_host}' -Count 1"), "A7"),
+            ("Resolve-DnsName example.invalid -Server 127.0.0.1", "A7"),
+            ("Get-CimInstance -Query 'invalid WQL'", "A5"),
+        ] {
+            let script = format!("if ($false) {{ {statement} }}");
+            let err = run_live(&rt, &script, false, 15).await.unwrap_err();
+            assert_eq!(err.rule.as_deref(), Some(rule), "{statement}: {err:?}");
+        }
+
+        let err = run_live(
             &rt,
-            "if ($false) { Test-Connection -CN example.invalid -Count 1 }; 42",
-            false,
+            "if ($false) { $PSDefaultParameterValues['synthetic-private-key'] = $true }",
+            true,
             10,
         )
         .await
-        .unwrap();
-        assert_eq!(ok.stdout.trim(), "42");
+        .unwrap_err();
+        assert_eq!(err.rule.as_deref(), Some("A4"));
+        assert!(!err.message.contains("synthetic-private-key"));
 
         // Built-in CreateDefault() modules (e.g. Microsoft.PowerShell.Diagnostics) must not be re-imported
         let ev = run_live(

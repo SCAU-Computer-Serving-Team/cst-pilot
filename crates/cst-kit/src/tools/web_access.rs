@@ -1300,10 +1300,12 @@ impl WebAccess {
                     resolved = Some((provider, degraded, batch, Vec::new()));
                     break;
                 }
-                let reason = batch
-                    .iter()
-                    .find_map(|r| r.as_ref().err().cloned())
-                    .unwrap_or_else(|| "检索失败".into());
+                let reason = join_distinct_errors(
+                    batch
+                        .iter()
+                        .filter_map(|r| r.as_ref().err().map(String::as_str)),
+                )
+                .unwrap_or_else(|| "检索失败".into());
                 failed_reasons.push(format!("{}: {reason}", provider.as_str()));
                 if first_result.is_none() {
                     first_result = Some((provider, batch));
@@ -1378,18 +1380,12 @@ impl WebAccess {
                     all_provider_failures.join("；")
                 ));
             }
-            let mut unique_msgs: Vec<&str> = Vec::new();
-            for err in &collection_errors {
-                if let Some(msg) = err["message"].as_str()
-                    && !unique_msgs.contains(&msg)
-                {
-                    unique_msgs.push(msg);
-                }
-            }
-            if unique_msgs.is_empty() {
-                return Err("联网检索全部失败，请稍后重试。".to_owned());
-            }
-            return Err(unique_msgs.join("；"));
+            return Err(join_distinct_errors(
+                collection_errors
+                    .iter()
+                    .filter_map(|e| e["message"].as_str()),
+            )
+            .unwrap_or_else(|| "联网检索全部失败，请稍后重试。".into()));
         }
 
         let response_id = self.store(full)?;
@@ -1796,18 +1792,12 @@ impl WebAccess {
         }
 
         if successful == 0 {
-            let mut unique_msgs: Vec<&str> = Vec::new();
-            for err in &collection_errors {
-                if let Some(msg) = err["message"].as_str()
-                    && !unique_msgs.contains(&msg)
-                {
-                    unique_msgs.push(msg);
-                }
-            }
-            if unique_msgs.is_empty() {
-                return Err("网页抓取全部失败。".to_owned());
-            }
-            return Err(unique_msgs.join("；"));
+            return Err(join_distinct_errors(
+                collection_errors
+                    .iter()
+                    .filter_map(|e| e["message"].as_str()),
+            )
+            .unwrap_or_else(|| "网页抓取全部失败。".into()));
         }
 
         let response_id = self.store(full)?;
@@ -2679,6 +2669,16 @@ fn parse_mcp_text_results(raw: &str, max_excerpt_chars: usize) -> Vec<Value> {
     results
 }
 
+fn join_distinct_errors<'a>(errors: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut unique = Vec::new();
+    for error in errors {
+        if !unique.contains(&error) {
+            unique.push(error);
+        }
+    }
+    (!unique.is_empty()).then(|| unique.join("；"))
+}
+
 fn format_provider_http_error(action: &str, status: u16) -> String {
     let hint = match status {
         401 | 403 => "（密钥无效或无权限）",
@@ -3001,6 +3001,44 @@ mod tests {
         assert_eq!(res["degraded"], true);
         assert!(res["degradedFrom"].as_str().unwrap().starts_with("exa:"));
         assert_eq!(res["queries"][0]["results"][0]["authority"], 4);
+    }
+
+    #[tokio::test]
+    async fn all_provider_failures_keep_distinct_query_errors_without_response_bodies() {
+        let transport = ScriptedTransport::new(|req| {
+            let deepseek = req.url.contains("api.deepseek.com");
+            let status = if deepseek {
+                503
+            } else if req.body.as_ref().unwrap()["params"]["arguments"]["query"] == "one" {
+                401
+            } else {
+                429
+            };
+            Ok(HttpResponse {
+                status,
+                body: "synthetic-private-body".into(),
+            })
+        });
+        let mut config = WebSearchConfig {
+            default_provider: WebSearchProvider::Exa,
+            fallback_provider: Some(WebSearchProvider::Deepseek),
+            ..Default::default()
+        };
+        config.providers.deepseek.api_key = "synthetic-test-key".into();
+        let err = WebAccess::with_transport_and_config(transport, config)
+            .search(
+                SearchInput {
+                    queries: vec!["one".into(), "two".into(), "three".into()],
+                    ..Default::default()
+                },
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        for status in [401, 429, 503] {
+            assert_eq!(err.matches(&format!("HTTP {status}")).count(), 1, "{err}");
+        }
+        assert!(!err.contains("synthetic-private-body"));
     }
 
     #[test]

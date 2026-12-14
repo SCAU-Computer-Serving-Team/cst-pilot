@@ -44,6 +44,30 @@ struct EnumProgress {
     had_non_policy_failure: bool,
 }
 
+impl EnumProgress {
+    fn finish(&self) -> Result<VolumeEnumeration, String> {
+        if let Some(err) = &self.fatal_err {
+            return Err(err.clone());
+        }
+        if self.ready.is_empty() && !self.pending_letters.is_empty() {
+            return Err(
+                "枚举本机逻辑驱动器超时，可能存在无响应的磁盘或读卡器，请改传明确盘符（如 C:\\）。"
+                    .into(),
+            );
+        }
+        let mut skipped = self.skipped.clone();
+        skipped.extend(self.pending_letters.iter().map(|letter| SkippedRoot {
+            root: format!("{letter}:/"),
+            reason: "probe_timeout".into(),
+        }));
+        Ok(VolumeEnumeration {
+            ready: self.ready.clone(),
+            skipped,
+            had_non_policy_failure: self.had_non_policy_failure || !self.pending_letters.is_empty(),
+        })
+    }
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) enum ProbeDecision {
     Ready(ReadyVolume),
@@ -140,57 +164,9 @@ where
         if cancel.is_cancelled() {
             return Err("文件检索已取消。".into());
         }
-        if guard.done {
-            if let Some(err) = guard.fatal_err.clone() {
-                return Err(err);
-            }
-            let mut skipped = guard.skipped.clone();
-            let mut had_non_policy_failure = guard.had_non_policy_failure;
-            for letter in &guard.pending_letters {
-                had_non_policy_failure = true;
-                skipped.push(SkippedRoot {
-                    root: format!("{letter}:/"),
-                    reason: "probe_timeout".into(),
-                });
-            }
-            if guard.ready.is_empty() && !guard.pending_letters.is_empty() {
-                return Err(
-                    "枚举本机逻辑驱动器超时（10 秒上限），可能存在无响应的磁盘或读卡器，请改传明确盘符（如 C:\\）。"
-                        .into(),
-                );
-            }
-            return Ok(VolumeEnumeration {
-                ready: guard.ready.clone(),
-                skipped,
-                had_non_policy_failure,
-            });
-        }
         let now = Instant::now();
-        if now >= deadline {
-            if let Some(err) = guard.fatal_err.clone() {
-                return Err(err);
-            }
-            let ready = guard.ready.clone();
-            let mut skipped = guard.skipped.clone();
-            let mut had_non_policy_failure = guard.had_non_policy_failure;
-            for letter in &guard.pending_letters {
-                had_non_policy_failure = true;
-                skipped.push(SkippedRoot {
-                    root: format!("{letter}:/"),
-                    reason: "probe_timeout".into(),
-                });
-            }
-            if ready.is_empty() {
-                return Err(
-                    "枚举本机逻辑驱动器超时（10 秒上限），可能存在无响应的磁盘或读卡器，请改传明确盘符（如 C:\\）。"
-                        .into(),
-                );
-            }
-            return Ok(VolumeEnumeration {
-                ready,
-                skipped,
-                had_non_policy_failure,
-            });
+        if guard.done || now >= deadline {
+            return guard.finish();
         }
         let wait = (deadline - now).min(Duration::from_millis(25));
         let (next, _) = cv
@@ -443,4 +419,30 @@ pub(crate) fn enumerate_whole_pc_volumes(
     _cancel: &CancellationToken,
 ) -> Result<VolumeEnumeration, String> {
     Err("全电脑扫描（path=\"*\"）仅支持 Windows。".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completed_skips_at_deadline_are_not_reported_as_probe_timeouts() {
+        let mut state = EnumProgress {
+            skipped: vec![SkippedRoot {
+                root: "D:/".into(),
+                reason: "locked".into(),
+            }],
+            had_non_policy_failure: true,
+            ..Default::default()
+        };
+        let result = state.finish().unwrap();
+        assert!(result.ready.is_empty());
+        assert_eq!(result.skipped[0].reason, "locked");
+        assert_eq!(
+            super::super::summarize_skipped_volumes(&result.skipped).as_deref(),
+            Some("D:/ 已锁定（请确认是否需先解锁）")
+        );
+        state.pending_letters.push('E');
+        assert!(state.finish().err().unwrap().contains("超时"));
+    }
 }

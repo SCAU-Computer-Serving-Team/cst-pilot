@@ -255,6 +255,15 @@ impl Kit {
         self.layout.config_dir()
     }
 
+    /// Names of bundled skills exposed by the current tool configuration.
+    pub fn enabled_skill_names(&self) -> impl Iterator<Item = &'static str> {
+        let pwsh_enabled = read_pwsh_enabled(&self.config_dir().join("settings.json"));
+        SKILL_NAMES
+            .iter()
+            .copied()
+            .filter(move |name| pwsh_enabled || *name != crate::pwsh::PWSH_TOOL_NAME)
+    }
+
     pub fn sessions_dir(&self) -> PathBuf {
         self.layout.sessions_dir()
     }
@@ -362,7 +371,7 @@ impl Kit {
         for name in SKILL_NAMES {
             Self::resource_in(&app, &format!("skills/{name}/SKILL.md"))?;
         }
-        Self::resolve_prompt_in(&app)?;
+        cst_os::Storage::new(self.root())?.read_system_prompt()?;
         WebAccess::from_config(&self.config_dir().join("web-search.json"))?;
         Ok(())
     }
@@ -580,13 +589,8 @@ impl Kit {
         for name in SKILL_NAMES {
             skill_paths.push(Self::resource_in(&app, &format!("skills/{name}/SKILL.md"))?);
         }
-        let prompt_path = Self::resolve_prompt_in(&app)?;
-        let raw_prompt = std::fs::read_to_string(&prompt_path)
-            .map_err(|_| "工具包系统提示词无法读取。".to_owned())?;
-        let system_prompt = raw_prompt
-            .strip_prefix('\u{FEFF}')
-            .unwrap_or(&raw_prompt)
-            .to_owned();
+        let (prompt_path, system_prompt) =
+            cst_os::Storage::new(self.root())?.read_system_prompt()?;
         let resource_count = skill_paths.len() + 1;
         let skills = load_skills(&LoadSkillsOptions {
             cwd: strip_windows_verbatim_prefix(self.root()),
@@ -605,14 +609,6 @@ impl Kit {
             .lock()
             .expect("static resources lock") = Some(Arc::clone(&loaded));
         Ok(loaded)
-    }
-
-    fn resolve_prompt_in(app: &Path) -> Result<PathBuf, String> {
-        let primary = app.join("prompts/AGENTS.md");
-        if std::fs::symlink_metadata(&primary).is_ok() {
-            return Self::resource_in(app, "prompts/AGENTS.md");
-        }
-        Self::resource_in(app, "prompts/APPEND_SYSTEM.md")
     }
 
     fn resource_in(app: &Path, relative: &str) -> Result<PathBuf, String> {
@@ -678,14 +674,21 @@ impl CachedKitResourceLoader {
 }
 
 fn strip_pwsh_prompt_guidance(prompt: &str) -> String {
+    let mentions_pwsh = |text: &str| text.contains("`tools.pwsh`") || text.contains("`pwsh`");
     let mut out = String::with_capacity(prompt.len());
     for line in prompt.split_inclusive('\n') {
-        if !line.contains("`tools.pwsh`") {
+        if !mentions_pwsh(line) {
             out.push_str(line);
             continue;
         }
         let trimmed = line.trim_start();
-        if trimmed.starts_with("- ") || trimmed.starts_with('|') {
+        let after_number = trimmed.trim_start_matches(|c: char| c.is_ascii_digit());
+        let list_item = ["- ", "* ", "+ "]
+            .iter()
+            .any(|marker| trimmed.starts_with(*marker))
+            || (after_number.len() < trimmed.len()
+                && (after_number.starts_with(". ") || after_number.starts_with(") ")));
+        if list_item || trimmed.starts_with('|') {
             continue;
         }
         let has_crlf = line.ends_with("\r\n");
@@ -693,9 +696,9 @@ fn strip_pwsh_prompt_guidance(prompt: &str) -> String {
         let body = line.trim_end_matches(&['\r', '\n'][..]);
         let kept: String = body
             .split_inclusive('。')
-            .filter(|sentence| !sentence.contains("`tools.pwsh`"))
+            .filter(|sentence| !mentions_pwsh(sentence))
             .collect();
-        if !kept.is_empty() {
+        if !kept.trim().is_empty() {
             out.push_str(&kept);
             if has_crlf {
                 out.push_str("\r\n");
@@ -1584,18 +1587,19 @@ impl SettingsStorage for KitSettingsStorage {
 /// Unreadable files, empty/corrupt JSON, or non-object/non-bool `pwsh.enabled` return `Err`
 /// so callers fail closed (`false`) instead of silently keeping `pwsh` enabled.
 fn read_pwsh_enabled_strict(settings_path: &Path) -> Result<bool, &'static str> {
-    let raw = match std::fs::read_to_string(settings_path) {
-        Ok(raw) => raw,
+    match std::fs::symlink_metadata(settings_path) {
+        Ok(meta) if meta.is_file() && !cst_os::is_reparse_or_symlink(&meta) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-        Err(_) => return Err("settings.json 无法读取，已降级关闭只读 PowerShell 工具"),
-    };
-    let clean = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw);
-    let stripped = strip_json_comments(clean);
+        _ => return Err("settings.json 无法读取，已降级关闭只读 PowerShell 工具"),
+    }
+    let raw = std::fs::read_to_string(settings_path)
+        .map_err(|_| "settings.json 无法读取，已降级关闭只读 PowerShell 工具")?;
+    let stripped = cst_os::strip_json_comments(&raw);
     if stripped.trim().is_empty() {
         return Err("settings.json 内容为空，已降级关闭只读 PowerShell 工具");
     }
-    let value: Value = serde_json::from_str(&stripped)
-        .map_err(|_| "settings.json 语法无效，已降级关闭只读 PowerShell 工具")?;
+    let value = cst_os::parse_strict_json(stripped.as_bytes())
+        .map_err(|_| "settings.json 语法无效或含有重复字段，已降级关闭只读 PowerShell 工具")?;
     let Some(root) = value.as_object() else {
         return Err("settings.json 根节点不是 JSON 对象，已降级关闭只读 PowerShell 工具");
     };
@@ -1697,6 +1701,10 @@ mod tests {
             r#"{"pwsh":false}"#,
             r#"{"pwsh":{"enabled":"false"}}"#,
             r#"{"pwsh":{"enabled":null}}"#,
+            r#"{"pwsh":{"enabled":false,"enabled":true}}"#,
+            r#"{"pwsh":{"enabled":false},"pwsh":{}}"#,
+            r#"{} /* 未闭合注释"#,
+            r#"{"pwsh":{"enabled":tr/**/ue}}"#,
         ] {
             std::fs::write(&cfg, bad).unwrap();
             assert!(
@@ -1762,22 +1770,35 @@ mod tests {
         let app = root.join("app");
         let prompts = app.join("prompts");
         std::fs::create_dir_all(&prompts).unwrap();
-        let canonical_app = app.canonicalize().unwrap();
+        let storage = cst_os::Storage::new(&root).unwrap();
+        assert!(storage.read_system_prompt().is_err());
 
-        // Missing both -> Err
-        assert!(Kit::resolve_prompt_in(&canonical_app).is_err());
-
-        // Only legacy APPEND_SYSTEM.md -> fallback works
         let legacy = prompts.join("APPEND_SYSTEM.md");
         std::fs::write(&legacy, "legacy").unwrap();
-        let resolved_legacy = Kit::resolve_prompt_in(&canonical_app).unwrap();
-        assert_eq!(resolved_legacy, legacy.canonicalize().unwrap());
+        assert_eq!(
+            storage.read_system_prompt().unwrap(),
+            (
+                storage.root.join(cst_os::LEGACY_SYSTEM_PROMPT_REL_PATH),
+                "legacy".into(),
+            )
+        );
 
-        // Both present -> AGENTS.md takes precedence
         let agents = prompts.join("AGENTS.md");
-        std::fs::write(&agents, "canonical").unwrap();
-        let resolved_agents = Kit::resolve_prompt_in(&canonical_app).unwrap();
-        assert_eq!(resolved_agents, agents.canonicalize().unwrap());
+        std::fs::write(&agents, "\u{FEFF}canonical").unwrap();
+        assert_eq!(
+            storage.read_system_prompt().unwrap(),
+            (
+                storage.root.join(cst_os::SYSTEM_PROMPT_REL_PATH),
+                "canonical".into(),
+            )
+        );
+        std::fs::remove_file(&legacy).unwrap();
+        assert_eq!(storage.read_system_prompt().unwrap().1, "canonical");
+
+        // Invalid canonical files must fail health checks even when a legacy file exists.
+        std::fs::write(&legacy, "legacy").unwrap();
+        std::fs::write(&agents, [0xff]).unwrap();
+        assert!(storage.read_system_prompt().is_err());
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1794,5 +1815,10 @@ mod tests {
 
         let legacy = "前置句。调用只读 `pwsh`（支持 `tools.pwsh`）。后置句。\n";
         assert_eq!(strip_pwsh_prompt_guidance(legacy), "前置句。后置句。\n");
+        let mixed = "| topic | tool |\r\n| --- | --- |\r\n| 本机 | `tools.pwsh` |\r\n1. 查询 `pwsh`。保留列表结构。\r\n  * 继续用 `pwsh`。\r\n保留正文。查询 `pwsh`。";
+        assert_eq!(
+            strip_pwsh_prompt_guidance(mixed),
+            "| topic | tool |\r\n| --- | --- |\r\n保留正文。"
+        );
     }
 }

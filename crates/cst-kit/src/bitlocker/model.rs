@@ -87,8 +87,8 @@ pub(crate) fn describe_bitlocker_code(code: u32, fallback: &str) -> String {
         0x8031_0027 => "恢复密码校验失败（0x80310027），请核对 48 位密钥及密钥 ID".into(),
         0x8031_0008 => "卷未启用 BitLocker 加密（0x80310008）".into(),
         0x8031_0000 => "卷处于锁定状态（0x80310000），请先解锁".into(),
-        0x8031_0017 => "恢复密码格式不被系统接受（0x80310017）".into(),
-        0x8007_0005 | 5 => "访问被拒绝（0x80070005），需要管理员权限".into(),
+        0x8031_0017 => "当前计算机未配置此数据卷的自动解锁（0x80310017）".into(),
+        0x8007_0005 | 5 => format!("访问被拒绝（0x{code:08X}），请检查管理员权限"),
         0x8007_06BA => "RPC 服务不可用（0x800706BA），请检查系统服务状态".into(),
         0x8004_1003 => "WMI 访问被拒绝（0x80041003），需要管理员权限".into(),
         _ => format!("{fallback}（0x{code:08X}）"),
@@ -181,4 +181,23 @@ pub fn normalize_drive(drive: Option<&str>) -> Result<Option<String>, String> {
             }
         })
         .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::describe_bitlocker_code;
+
+    #[test]
+    fn bitlocker_error_descriptions_match_native_codes() {
+        assert_eq!(
+            describe_bitlocker_code(0x8031_0017, "失败"),
+            "当前计算机未配置此数据卷的自动解锁（0x80310017）"
+        );
+        assert!(describe_bitlocker_code(0x8031_0027, "失败").contains("恢复密码校验失败"));
+        assert!(describe_bitlocker_code(5, "失败").contains("0x00000005"));
+        assert_eq!(
+            describe_bitlocker_code(0x1234, "失败"),
+            "失败（0x00001234）"
+        );
+    }
 }

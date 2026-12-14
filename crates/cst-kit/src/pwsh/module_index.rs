@@ -243,13 +243,16 @@ impl ModuleIndex {
         module_dirs.sort_by_key(|a| a.0.to_ascii_lowercase());
 
         for (mod_name, mod_dir) in module_dirs {
+            let module_key = mod_name.to_ascii_lowercase();
             let (commands, aliases) = extract_module_exports(&mod_name, &mod_dir);
             let mut has_allowed_cmd = false;
             for cmd in commands {
                 if is_command_allowed_by_name(&cmd) {
                     has_allowed_cmd = true;
+                    let lower = cmd.to_ascii_lowercase();
+                    command_to_module.insert(format!("{module_key}\\{lower}"), mod_name.clone());
                     command_to_module
-                        .entry(cmd.to_ascii_lowercase())
+                        .entry(lower)
                         .or_insert_with(|| mod_name.clone());
                 }
             }
@@ -257,6 +260,8 @@ impl ModuleIndex {
                 for alias in aliases {
                     let lower = alias.to_ascii_lowercase();
                     if !lower.is_empty() && !looks_like_write_alias(&lower) {
+                        command_to_module
+                            .insert(format!("{module_key}\\{lower}"), mod_name.clone());
                         command_to_module
                             .entry(lower)
                             .or_insert_with(|| mod_name.clone());
@@ -273,13 +278,11 @@ impl ModuleIndex {
         Self { command_to_module }
     }
 
-    /// Resolves a raw command name (stripping optional `Module\` prefix) to its System32 module name.
+    /// Resolve a raw command name, keeping any explicit System32 module qualifier.
     pub(crate) fn lookup_module(&self, raw_command: &str) -> Option<&str> {
-        let bare = raw_command
-            .rsplit_once('\\')
-            .map_or(raw_command, |(_, tail)| tail);
-        let lower = bare.to_ascii_lowercase();
-        self.command_to_module.get(&lower).map(String::as_str)
+        self.command_to_module
+            .get(&raw_command.to_ascii_lowercase())
+            .map(String::as_str)
     }
 
     #[cfg(all(test, windows))]
@@ -317,8 +320,11 @@ fn locate_module_manifest_dir(mod_name: &str, mod_dir: &Path) -> (PathBuf, Optio
         let path = entry.path();
         let name = entry.file_name();
         let Some(version) = name.to_str().and_then(|v| {
+            if !v.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+                return None;
+            }
             v.split('.')
-                .map(str::parse::<u32>)
+                .map(str::parse::<i32>)
                 .collect::<Result<Vec<_>, _>>()
                 .ok()
         }) else {
@@ -656,13 +662,15 @@ mod tests {
         .unwrap();
         std::fs::write(
             dir.join("CustomPsmOnly/CustomPsmOnly.psm1"),
-            "# 本地化说明\nfunction Get-CustomDiag {\n}\nfunction Set-CustomDiag {\n}\n",
+            "# 本地化说明\nfunction Get-CustomDiag {\n}\nfunction Set-CustomDiag {\n}\nfunction Get-NetIPAddress {\n}\n",
         )
         .unwrap();
 
         for (version, export) in [
             ("2.0", "Get-Old"),
             ("10.0", "Get-Current"),
+            ("2147483648.0", "Get-OutOfRange"),
+            ("+20.0.0", "Get-InvalidVersion"),
             ("docs", "Get-Note"),
         ] {
             let child = dir.join("Versioned").join(version);
@@ -677,7 +685,8 @@ mod tests {
         assert_eq!(idx.lookup_module("Get-Current"), Some("Versioned"));
         assert_eq!(idx.lookup_module("Get-Old"), None);
         assert_eq!(idx.lookup_module("Get-Note"), None);
-        assert_eq!(idx.lookup_module("Get-NetIPAddress"), Some("NetTCPIP"));
+        assert_eq!(idx.lookup_module("Get-NetIPAddress"), Some("CustomPsmOnly"));
+        assert_eq!(idx.lookup_module("Unknown\\Get-NetIPAddress"), None);
         assert_eq!(
             idx.lookup_module("NetTCPIP\\Get-NetIPAddress"),
             Some("NetTCPIP")
