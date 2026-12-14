@@ -305,8 +305,12 @@ impl FindWorker {
             is_dir,
         ) {
             Ok(v) => v,
-            Err(SearchGuardError::PolicyDenied) => {
-                // Policy denials never increment `skipped` or `truncated`.
+            Err(
+                SearchGuardError::PolicyDenied
+                | SearchGuardError::ReparsePoint
+                | SearchGuardError::CloudPlaceholder,
+            ) => {
+                // Policy/reparse/cloud denials never increment `skipped` or `truncated`.
                 return;
             }
             Err(SearchGuardError::IoOrAccess) => {

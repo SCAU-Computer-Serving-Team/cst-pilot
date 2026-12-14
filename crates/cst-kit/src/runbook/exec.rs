@@ -12,15 +12,15 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::storage::{Storage, StorageAtomicExt};
-#[cfg(test)]
-use crate::ps_common::REDACTED_SECRET;
 #[cfg(windows)]
-use crate::ps_common::build_sanitized_env_block;
+use crate::ps_common::build_runbook_env_block;
 pub use crate::ps_common::{
     MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, TailTruncation, decode_console_bytes,
     normalize_console_output, redact_output, resolve_powershell_51, strip_clixml,
     truncate_tail_output,
 };
+#[cfg(test)]
+use crate::ps_common::{REDACTED_SECRET, build_runbook_env_entries};
 
 pub const RUNBOOK_EXEC_CUSTOM_TYPE: &str = "cst-runbook-exec";
 pub const DEFAULT_TIMEOUT_SECS: u64 = 300;
@@ -381,6 +381,9 @@ fn neutralize_spotlighting_markers(output: &str) -> String {
 }
 
 /// Builds the UTF-16LE Base64 encoded PowerShell 5.1 wrapper script.
+/// Uses `$host.SetShouldExit(...)` instead of `exit` so PowerShell flushes buffered
+/// `Format-Table` / object output through `Out-Default` before exiting, while keeping
+/// native stdout pipes untouched (preserving UTF-16LE decoding and real-time streaming).
 /// Propagates non-zero native `$LASTEXITCODE`, and when native exit is `0` or unset,
 /// reflects PowerShell cmdlet success `$?` so compound commands do not mask cmdlet errors.
 pub fn encode_powershell_script(user_command: &str) -> String {
@@ -393,8 +396,8 @@ pub fn encode_powershell_script(user_command: &str) -> String {
          $global:LASTEXITCODE = $null\n\
          {user_command}\n\
          $__cst_ok = $?\n\
-         if ($null -ne $global:LASTEXITCODE -and ([int]$global:LASTEXITCODE) -ne 0) {{ exit ([int]$global:LASTEXITCODE) }}\n\
-         if ($__cst_ok) {{ exit 0 }} else {{ exit 1 }}\n"
+         $__cst_code = if ($null -ne $global:LASTEXITCODE -and ([int]$global:LASTEXITCODE) -ne 0) {{ [int]$global:LASTEXITCODE }} elseif ($__cst_ok) {{ 0 }} else {{ 1 }}\n\
+         $host.SetShouldExit($__cst_code)\n"
     );
     let mut utf16le = Vec::with_capacity(script.len() * 2);
     for unit in script.encode_utf16() {
@@ -422,9 +425,17 @@ pub async fn execute_powershell_step(
     let timeout = req.timeout;
     let cancel = req.cancel.clone();
 
+    let exec_kit_root = kit_root.clone();
     let exec_result = tokio::task::spawn_blocking(move || {
         let _activity = activity;
-        run_windows_ps51_blocking(&exe, &command_text, timeout, &cancel, on_output.as_ref())
+        run_windows_ps51_blocking(
+            &exe,
+            &command_text,
+            &exec_kit_root,
+            timeout,
+            &cancel,
+            on_output.as_ref(),
+        )
     })
     .await
     .map_err(|_| "命令执行工作线程异常退出。".to_owned())??;
@@ -559,10 +570,34 @@ fn classify_outcome(
                     Some(format!("文件同步完成（robocopy 退出码 {code}）")),
                 );
             }
+            if code == 1
+                && !looks_like_powershell_error_output(output)
+                && let Some(kind) = super::guard::best_effort_error_action_cmdlet(command)
+            {
+                let note = match kind {
+                    super::guard::BestEffortErrorAction::RemoveItem => {
+                        "清理已完成，部分被占用或不存在的项目已按 -ErrorAction 跳过"
+                    }
+                    super::guard::BestEffortErrorAction::OtherCmdlet => {
+                        "命令已完成，部分未命中或被占用的目标已按 -ErrorAction 跳过"
+                    }
+                };
+                return ("succeeded".to_owned(), Some(0), None, Some(note.to_owned()));
+            }
             let summary = summarize_failure(code, output);
             ("failed".to_owned(), Some(code), Some(summary), None)
         }
     }
+}
+
+fn looks_like_powershell_error_output(output: &str) -> bool {
+    output.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed.starts_with("At line:")
+            || trimmed.starts_with("所在位置 ")
+            || trimmed.contains("CategoryInfo")
+            || trimmed.contains("FullyQualifiedErrorId")
+    })
 }
 
 fn summarize_failure(code: i32, output: &str) -> String {
@@ -629,6 +664,7 @@ fn discard_partial_capture_line(raw: &[u8]) -> &[u8] {
 fn run_windows_ps51_blocking(
     exe: &Path,
     user_command: &str,
+    kit_root: &Path,
     timeout: Duration,
     cancel: &CancellationToken,
     on_output: Option<&StreamOutputCallback>,
@@ -747,11 +783,11 @@ fn run_windows_ps51_blocking(
         return Ok(cancelled());
     }
 
-    // Create an exclusively owned isolated empty temp working directory with an independent random nonce
-    // (never embeds `run_id`, never reuses an existing directory or symlink in `%TEMP%`).
+    // Create an exclusively owned isolated empty working directory under `<kit_root>\.state\tmp`
+    // (never inside user `%TEMP%`, so `Remove-Item "$env:TEMP\*"` never collides with its own locked CWD,
+    // and strip `\\?\` so `.cmd` shims like `pnpm`/`corepack` never complain about verbatim paths).
     let cwd_nonce = Uuid::new_v4().simple();
-    let temp_cwd = std::env::temp_dir().join(format!("cst-rb-{cwd_nonce}"));
-    std::fs::create_dir(&temp_cwd).map_err(|e| format!("无法创建隔离临时工作目录：{e}"))?;
+    let temp_cwd = create_isolated_runbook_cwd(kit_root, &format!("cst-rb-{cwd_nonce}"))?;
     let _cwd_guard = TempDirGuard(temp_cwd.clone());
     let cwd_wide = wide(temp_cwd.as_os_str())?;
 
@@ -782,7 +818,7 @@ fn run_windows_ps51_blocking(
     }
 
     let system_dir = cst_os::system_directory()?;
-    let env_block = build_sanitized_env_block(&system_dir);
+    let env_block = build_runbook_env_block(&system_dir, kit_root);
 
     // SAFETY: The job and pipe handles are owned, and the initialized Win32 records, UTF-16 strings,
     // environment and attribute buffers stay live for their synchronous calls.
@@ -1047,10 +1083,30 @@ fn append_tail_bounded(buf: &mut Vec<u8>, chunk: &[u8], cap: usize, overflow: &m
     buf.extend_from_slice(chunk);
 }
 
+#[cfg(windows)]
+fn create_isolated_runbook_cwd(kit_root: &Path, leaf: &str) -> Result<PathBuf, String> {
+    if let Ok(storage) = Storage::new(kit_root) {
+        let rel = Path::new(".state").join("tmp");
+        if let Ok(_lease) = storage.pin_directory(&rel, true)
+            && let Ok(parent) = storage.directory(&rel, false)
+        {
+            let clean_parent = cst_os::strip_windows_verbatim_prefix(&parent);
+            let candidate = clean_parent.join(leaf);
+            if std::fs::create_dir(&candidate).is_ok() {
+                return Ok(candidate);
+            }
+        }
+    }
+    let fallback = cst_os::strip_windows_verbatim_prefix(&std::env::temp_dir()).join(leaf);
+    std::fs::create_dir(&fallback).map_err(|e| format!("无法创建隔离临时工作目录：{e}"))?;
+    Ok(fallback)
+}
+
 #[cfg(not(windows))]
 fn run_windows_ps51_blocking(
     _: &Path,
     _: &str,
+    _: &Path,
     _: Duration,
     _: &CancellationToken,
     _: Option<&StreamOutputCallback>,
@@ -1289,22 +1345,187 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
     #[test]
-    fn elevated_environment_uses_system_search_paths() {
+    fn runbook_environment_restores_host_paths_real_temp_and_strips_secrets() {
+        use std::ffi::OsString;
+
         let system_dir = Path::new(r"X:\TestWindows\System32");
-        let block = build_sanitized_env_block(system_dir);
-        let vars: Vec<String> = block
-            .split(|&unit| unit == 0)
-            .map(String::from_utf16_lossy)
-            .collect();
-        assert!(vars.iter().any(|v| v == r"PATH=X:\TestWindows\System32;X:\TestWindows\System32\Wbem;X:\TestWindows\System32\WindowsPowerShell\v1.0"));
-        assert!(
-            vars.iter().any(
-                |v| v == r"PSModulePath=X:\TestWindows\System32\WindowsPowerShell\v1.0\Modules"
-            )
+        let windows_dir = Path::new(r"X:\TestWindows");
+        let kit_root = Path::new(r"D:\Portable\cst-pilot");
+        let process_env = vec![
+            ("USERPROFILE".into(), OsString::from(r"C:\Users\Demo")),
+            (
+                "LOCALAPPDATA".into(),
+                OsString::from(r"C:\Users\Demo\AppData\Local"),
+            ),
+            (
+                "TEMP".into(),
+                OsString::from(r"D:\Portable\cst-pilot\.state\tmp"),
+            ),
+            (
+                "TMP".into(),
+                OsString::from(r"D:\Portable\cst-pilot\.state\tmp"),
+            ),
+            (
+                "PATH".into(),
+                OsString::from(r"D:\Portable\cst-pilot\bin;X:\TestWindows\System32"),
+            ),
+            (
+                "CST_PILOT_ROOT".into(),
+                OsString::from(r"D:\Portable\cst-pilot"),
+            ),
+            ("PI_OFFLINE".into(), OsString::from("1")),
+            ("OPENAI_API_KEY".into(), OsString::from("sk-secret-value")),
+            (
+                "HTTPS_PROXY".into(),
+                OsString::from("http://127.0.0.1:7890"),
+            ),
+        ];
+        let machine_env = vec![
+            (
+                "Path".into(),
+                r"C:\Program Files\nodejs;%JAVA_HOME%\bin;X:\TestWindows\System32".into(),
+            ),
+            ("USERNAME".into(), "SYSTEM".into()),
+            ("JAVA_HOME".into(), r"C:\JDK21".into()),
+            ("NPM_TOKEN".into(), "npm-secret".into()),
+        ];
+        let volatile_user_env = vec![
+            ("USERNAME".into(), "Demo".into()),
+            ("HOMEDRIVE".into(), "C:".into()),
+            ("HOMEPATH".into(), r"\Users\Demo".into()),
+        ];
+        let user_env = vec![
+            ("PNPM_HOME".into(), r"%LOCALAPPDATA%\pnpm".into()),
+            (
+                "Path".into(),
+                r"%PNPM_HOME%;%LOCALAPPDATA%\Microsoft\WindowsApps;.\rel;\\evil\share;D:\Portable\cst-pilot\bin"
+                    .into(),
+            ),
+            ("TEMP".into(), r"%USERPROFILE%\AppData\Local\Temp".into()),
+            ("GITHUB_TOKEN".into(), "ghp_secret".into()),
+        ];
+
+        let entries = build_runbook_env_entries(
+            system_dir,
+            windows_dir,
+            kit_root,
+            &process_env,
+            &machine_env,
+            &volatile_user_env,
+            &user_env,
         );
-        assert!(vars.iter().any(|v| v == "PATHEXT=.COM;.EXE"));
+        let find = |key: &str| {
+            entries
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v.to_string_lossy().into_owned())
+        };
+
+        let path = find("PATH").expect("PATH present");
+        let segments: Vec<&str> = path.split(';').collect();
+        assert_eq!(
+            &segments[..4],
+            &[
+                r"X:\TestWindows\System32",
+                r"X:\TestWindows",
+                r"X:\TestWindows\System32\Wbem",
+                r"X:\TestWindows\System32\WindowsPowerShell\v1.0",
+            ]
+        );
+        assert!(segments.contains(&r"C:\Program Files\nodejs"));
+        assert!(segments.contains(&r"C:\JDK21\bin"));
+        assert!(segments.contains(&r"C:\Users\Demo\AppData\Local\pnpm"));
+        assert!(segments.contains(&r"C:\Users\Demo\AppData\Local\Microsoft\WindowsApps"));
+        assert!(!segments.iter().any(|s| s.contains("cst-pilot")));
+        assert!(!segments.iter().any(|s| s.starts_with('.')));
+        assert!(!segments.iter().any(|s| s.starts_with(r"\\")));
+
+        assert_eq!(find("PATHEXT").as_deref(), Some(".COM;.EXE;.BAT;.CMD"));
+        assert_eq!(
+            find("PSModulePath").as_deref(),
+            Some(r"X:\TestWindows\System32\WindowsPowerShell\v1.0\Modules")
+        );
+        assert_eq!(
+            find("PSExecutionPolicyPreference").as_deref(),
+            Some("RemoteSigned")
+        );
+        assert_eq!(
+            find("TEMP").as_deref(),
+            Some(r"C:\Users\Demo\AppData\Local\Temp")
+        );
+        assert_eq!(
+            find("TMP").as_deref(),
+            Some(r"C:\Users\Demo\AppData\Local\Temp")
+        );
+        assert_eq!(
+            find("PNPM_HOME").as_deref(),
+            Some(r"C:\Users\Demo\AppData\Local\pnpm")
+        );
+        assert_eq!(find("JAVA_HOME").as_deref(), Some(r"C:\JDK21"));
+        assert_eq!(find("USERNAME").as_deref(), Some("Demo"));
+        assert_eq!(find("HOMEDRIVE").as_deref(), Some("C:"));
+        assert_eq!(find("HOMEPATH").as_deref(), Some(r"\Users\Demo"));
+        for blocked in [
+            "CST_PILOT_ROOT",
+            "PI_OFFLINE",
+            "OPENAI_API_KEY",
+            "HTTPS_PROXY",
+            "NPM_TOKEN",
+            "GITHUB_TOKEN",
+        ] {
+            assert!(find(blocked).is_none(), "{blocked} should be stripped");
+        }
+    }
+
+    #[test]
+    fn classifies_best_effort_error_action_skip_without_hiding_real_errors() {
+        let (st, code, err, note) = classify_outcome(
+            r#"Remove-Item "$env:TEMP\*" -Recurse -Force -ErrorAction Ignore"#,
+            ProcessOutcome::Exited(1),
+            "",
+        );
+        assert_eq!(st, "succeeded");
+        assert_eq!(code, Some(0));
+        assert!(err.is_none());
+        assert!(note.unwrap().contains("跳过"));
+
+        let (st_compound, code_compound, _, note_compound) = classify_outcome(
+            r#"Stop-Service DoSvc -ErrorAction Ignore; Remove-Item "C:\Temp\*" -Recurse -Force -ea SilentlyContinue"#,
+            ProcessOutcome::Exited(1),
+            "",
+        );
+        assert_eq!(st_compound, "succeeded");
+        assert_eq!(code_compound, Some(0));
+        assert!(note_compound.unwrap().contains("跳过"));
+
+        let (st_proc, code_proc, _, note_proc) = classify_outcome(
+            r#"Stop-Process -Name "nonexistent" -ErrorAction SilentlyContinue"#,
+            ProcessOutcome::Exited(1),
+            "",
+        );
+        assert_eq!(st_proc, "succeeded");
+        assert_eq!(code_proc, Some(0));
+        assert!(note_proc.unwrap().contains("跳过"));
+
+        // Binding/terminating error printed to stderr must stay `failed` even with `-ErrorAction Ignore`.
+        let (st_bad_flag, code_bad_flag, err_bad_flag, _) = classify_outcome(
+            r#"Remove-Item -BogusFlag foo -ErrorAction Ignore"#,
+            ProcessOutcome::Exited(1),
+            "Remove-Item : A parameter cannot be found\nAt line:1 char:1\n    + CategoryInfo : InvalidArgument",
+        );
+        assert_eq!(st_bad_flag, "failed");
+        assert_eq!(code_bad_flag, Some(1));
+        assert!(err_bad_flag.is_some());
+
+        // Native binary failure before a cmdlet must stay `failed`.
+        let (st_native, code_native, _, _) = classify_outcome(
+            r#"cmd.exe /c exit 1; Remove-Item "$env:TEMP\*" -Recurse -Force -ErrorAction Ignore"#,
+            ProcessOutcome::Exited(1),
+            "",
+        );
+        assert_eq!(st_native, "failed");
+        assert_eq!(code_native, Some(1));
     }
 
     #[test]
@@ -1641,6 +1862,106 @@ mod tests {
         let res_cancel = execute_powershell_step(req_cancel, None).await.unwrap();
         assert_eq!(res_cancel.status, "cancelled");
         assert!(res_cancel.duration_ms < 5000);
+
+        // 6. Delayed Format-Table output (`Select-Object`) is flushed cleanly before exit,
+        //    CWD lives under `<kit_root>\.state\tmp\`, and `PATHEXT` / `RemoteSigned` are active.
+        let req_table = RunbookExecRequest {
+            run_id: "live-table-1".into(),
+            runbook_id: "rb-live".into(),
+            version: 1,
+            step_index: 4,
+            entry_id: Some("e1".into()),
+            tool_call_id: Some("tc1".into()),
+            command: "Get-PSDrive -Name C | Select-Object Name, Used, Free".into(),
+            kit_root: kit_root.clone(),
+            timeout: Duration::from_secs(30),
+            cancel: CancellationToken::new(),
+        };
+        let res_table = execute_powershell_step(req_table, None).await.unwrap();
+        assert_eq!(res_table.status, "succeeded");
+        assert_eq!(res_table.exit_code, Some(0));
+        assert!(
+            res_table.output.contains("Name") && res_table.output.contains("Free"),
+            "expected formatted table output, got: {:?}",
+            res_table.output
+        );
+
+        let req_env = RunbookExecRequest {
+            run_id: "live-env-1".into(),
+            runbook_id: "rb-live".into(),
+            version: 1,
+            step_index: 5,
+            entry_id: Some("e1".into()),
+            tool_call_id: Some("tc1".into()),
+            command: r#"Write-Output "CWD=$((Get-Location).Path)"; Write-Output "TEMP=$($env:TEMP)"; Write-Output "PATHEXT=$($env:PATHEXT)"; Write-Output "POLICY=$(Get-ExecutionPolicy -Scope Process)""#.into(),
+            kit_root: kit_root.clone(),
+            timeout: Duration::from_secs(30),
+            cancel: CancellationToken::new(),
+        };
+        let res_env = execute_powershell_step(req_env, None).await.unwrap();
+        assert_eq!(res_env.status, "succeeded");
+        assert!(res_env.output.contains(".state\\tmp\\cst-rb-"));
+        assert!(res_env.output.contains("PATHEXT=.COM;.EXE;.BAT;.CMD"));
+        assert!(res_env.output.contains("POLICY=RemoteSigned"));
+        let temp_line = res_env
+            .output
+            .lines()
+            .find_map(|l| l.strip_prefix("TEMP="))
+            .expect("TEMP line");
+        assert!(
+            !temp_line
+                .to_ascii_lowercase()
+                .contains(&kit_root.to_string_lossy().to_ascii_lowercase()),
+            "Runbook $env:TEMP must resolve to real host temp, not kit_root: {temp_line}"
+        );
+
+        // 7. Best-effort `Remove-Item -ErrorAction Ignore` with a locked file deletes unlocked items
+        //    and finishes as `succeeded` with a clear `status_note` instead of red failure.
+        let lock_dir = std::env::temp_dir().join(format!("cst-rb-locktest-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&lock_dir).unwrap();
+        let deletable = lock_dir.join("deletable.txt");
+        let locked = lock_dir.join("locked.txt");
+        std::fs::write(&deletable, b"bye").unwrap();
+        std::fs::write(&locked, b"hold").unwrap();
+        let locked_handle = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&locked)
+                .unwrap()
+        };
+        let req_lock = RunbookExecRequest {
+            run_id: "live-lock-1".into(),
+            runbook_id: "rb-live".into(),
+            version: 1,
+            step_index: 6,
+            entry_id: Some("e1".into()),
+            tool_call_id: Some("tc1".into()),
+            command: format!(
+                r#"Remove-Item "{}\*" -Recurse -Force -ErrorAction Ignore"#,
+                lock_dir.display()
+            ),
+            kit_root: kit_root.clone(),
+            timeout: Duration::from_secs(30),
+            cancel: CancellationToken::new(),
+        };
+        let res_lock = execute_powershell_step(req_lock, None).await.unwrap();
+        drop(locked_handle);
+        assert!(!deletable.exists(), "unlocked temp file should be deleted");
+        assert!(locked.exists(), "locked file should remain");
+        assert_eq!(res_lock.status, "succeeded");
+        assert_eq!(res_lock.exit_code, Some(0));
+        assert!(
+            res_lock
+                .status_note
+                .as_deref()
+                .is_some_and(|n| n.contains("跳过")),
+            "expected skip status_note, got: {:?}",
+            res_lock.status_note
+        );
+        let _ = std::fs::remove_dir_all(&lock_dir);
 
         let _ = std::fs::remove_dir_all(&kit_root);
     }

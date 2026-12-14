@@ -12,7 +12,7 @@ description: runbook 命令清单管理：新建（plan）、废弃（deprecate�
 1. **按风险档拆批**：同批同档合并为 1 份清单，不同档分别创建并说明执行顺序。同类多路径清理合并单行（如 `Remove-Item "a", "b" -Recurse -Force -ErrorAction Ignore`）。
 2. **新建与替换**：`plan` 总是签发新 `runbookId` 并绑定本机指纹。调整旧方案时先新建，再对旧 `runbookId` 调 `deprecate`（可选 1–80 字 `reason`）。废弃后卡片置灰并禁运行按钮，历史输出仍可查。
 3. **仅按需导出**：默认 `export: false` 仅随会话树保存。队员需要 `.txt` 文件时传 `export: true` 或调 `action: "export"`，导出至 `artifacts/<日期>/runbook/`，已修改文件拒绝覆盖。
-4. **卡片运行口径**：仅 `shell: "powershell"` 可在卡片内点击运行，`cmd` 仅支持复制与导出。点击运行后的尾部输出（`2,000 行 / 50 KiB`）与完整日志路径会自动回注会话。
+4. **仅用 PowerShell 5.1 与运行口径**：清单全部条目固定设 `shell: "powershell"` 并兼容 Windows PowerShell 5.1。禁止往 `runbook` 写入 `cmd`，也不得因命令报错改用 `cmd` 清单。确须 `cmd` 专属内置命令（如 `mklink`）时，直接写入正文并标明「管理员/普通权限 cmd」交队员手跑，不走清单。卡片随宿主权限运行，自动还原系统与用户 `PATH`、真实 `%TEMP%` 及 `.cmd`/`.bat`/`.ps1` 命令垫片；带 `-ErrorAction Ignore` 跳过占用项时按成功收口并附说明，尾部输出（`2,000 行 / 50 KiB`）与完整日志路径自动回注会话。
 5. **完成判据**：核对返回 `runbookId` 与条数，正文简述所需权限、影响范围以及执行顺序和跳过规则，不在正文贴整段重复命令。已导出时原样转述 `file` 路径。
 
 ## 风险分档
@@ -25,7 +25,7 @@ description: runbook 命令清单管理：新建（plan）、废弃（deprecate�
 
 ## 一次通过静态审查的 5 条规则
 
-1. **PS 5.1 优先与单行规范**：优先用标准 cmdlet（`Remove-Item`/`Stop-Service`/`Disable-ScheduledTask`/`Clear-RecycleBin`）及 `dism`/`sfc`/`pnputil`/`netsh`/`powercfg`/`npm`/`pnpm`/`sc.exe`，仅 `cmd` 内置命令（如 `mklink`）用 `shell: "cmd"`。禁用 PS 7+ 语法（`&&`/`||`/`??`/`? :`/`-Parallel`/`-AsByteStream`），有依赖时拆成独立条目。清理占用文件加 `-ErrorAction Ignore`，停服务配恢复步骤，提权项设 `admin: true` 并在 `summary` 写明「需要管理员权限」。
+1. **PS 5.1 单行规范**：全部条目固定 `shell: "powershell"`，优先用标准 cmdlet（`Remove-Item`/`Stop-Service`/`Disable-ScheduledTask`/`Clear-RecycleBin`）及 `dism`/`sfc`/`pnputil`/`netsh`/`powercfg`/`npm`/`pnpm`/`corepack`/`dotnet`/`sc.exe`。禁用 PS 7+ 语法（`&&`/`||`/`??`/`? :`/`-Parallel`/`-AsByteStream`），有依赖时拆成独立条目。清理占用文件加 `-ErrorAction Ignore`，停服务配恢复步骤，提权项设 `admin: true` 并在 `summary` 写明「需要管理员权限」。
 2. **禁用结构与短别名**：禁止注释（`#`/`<#...#>`）、控制流与函数定义（`if`/`for`/`foreach`/`while`/`function`）、`@(...)`、`$(...)`、Here-String、`&`/`.`/`--%`/`::`、`Set-Variable`/`New-Variable`/`Remove-Variable`、动态命令名、`iex`/`Start-Process`/`New-Object`/`Add-Type`、嵌套解释器（`| powershell`/`| cmd`/`cmd /c`/`wsl -e`）、下载器（`iwr`/`irm`/`curl`/`wget`）及短别名（`ri`/`del`/`erase`/`rd`/`rm`）。裸 `sc` 须改写为 `Stop-Service`/`Set-Service`/`sc.exe`。
 3. **路径与环境变量前缀**：白名单变量（`$env:TEMP`/`$env:LOCALAPPDATA`/`$env:APPDATA`/`$env:USERPROFILE`/`$env:ProgramData`/`$env:ProgramFiles` 及对应 `%...%`）仅允许位于路径**最前端**，写在路径中间（如 `C:\Users\$env:USERNAME\...`）会被拦截。禁止未解析变量路径、盘根通配符、中间目录通配符（如 `User Data\*\Cache`）与管道拼路径传 `Remove-Item`。
 4. **双端备份与建目录写法**：向机主桌面与 `<kit_root>\artifacts\<日期>\backups\` 备份时，先执行 `New-Item -ItemType Directory -Force "<完整目录路径>"`（**禁止拆写 `-Path` + `-Name`**），再用 `Copy-Item` 或 `Tee-Object -FilePath "<桌面绝对路径>" | Out-File -Encoding UTF8 "<工具箱绝对路径>"`。`Out-File`/`Copy-Item`/`Add-Content`/`Tee-Object` 仅认受支持参数（如 `Out-File` 禁传 `-Width`/`-Confirm`），目标路径禁含通配符或备用数据流。
@@ -41,3 +41,4 @@ description: runbook 命令清单管理：新建（plan）、废弃（deprecate�
 | `删除路径包含未在安全白名单内的...变量` | 路径变量不在白名单或写在了路径中间 | 改为完整盘符绝对路径，或仅在路径最前端使用 `$env:TEMP`/`$env:LOCALAPPDATA` 等白名单变量 |
 | `未找到该 runbookId` / `runbookId 格式无效` | `runbookId` 拼错、来自其他会话分支或格式不符小写 UUID | 先调 `action: "list"`（必要时设 `includeDeprecated: true`）核对当前分支有效 ID |
 | `已导出文件被修改` / `另一进程写入` | 现场队员改过已导出的 `.txt`，或存在并发导出锁 | 不强行覆盖，核对后新建清单导出。锁冲突稍后重试一次 |
+| 卡片执行提示命令不存在或非零退出 | 目标工具未安装、未写入系统/用户 `PATH`，或服务与文件正被占用 | 先用 `pwsh` 核实工具是否存在与占用源，再修正命令；禁止把整份清单改写为 `cmd` 绕行 |

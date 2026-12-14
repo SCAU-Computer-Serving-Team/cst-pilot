@@ -77,6 +77,100 @@ pub fn primary_command_stems(command: &str) -> Vec<String> {
     stems
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BestEffortErrorAction {
+    RemoveItem,
+    OtherCmdlet,
+}
+
+/// Checks whether a command consists solely of PowerShell `Verb-Noun` cmdlets (never invoking
+/// a native binary whose `$LASTEXITCODE` could collide with `$? == $false`) and its final stage
+/// explicitly specifies `-ErrorAction Ignore|SilentlyContinue` (or `-ea`).
+pub(crate) fn best_effort_error_action_cmdlet(command: &str) -> Option<BestEffortErrorAction> {
+    let tokens = tokenize_ps51(command.trim()).ok()?;
+    let mut last_stage: Option<&[Token]> = None;
+    let mut last_stem: Option<String> = None;
+
+    for statement in split_tokens(&tokens, |t| matches!(t, Token::Semicolon)) {
+        if statement.is_empty() {
+            continue;
+        }
+        for stage in split_tokens(statement, |t| matches!(t, Token::Pipe)) {
+            if stage.is_empty() {
+                continue;
+            }
+            let head = stage
+                .iter()
+                .find(|t| !matches!(t, Token::Redirect { .. }))?;
+            let Token::Word {
+                value,
+                quoted: QuoteKind::Unquoted,
+                ..
+            } = head
+            else {
+                return None;
+            };
+            let lower = value.to_ascii_lowercase();
+            let basename = command_basename(&lower);
+            // Require PowerShell `Verb-Noun` cmdlets across every stage so native non-zero exit codes
+            // (e.g. `cmd /c exit 1; Remove-Item ... -ErrorAction Ignore`) are never misclassified.
+            if basename.contains('.') || !basename.contains('-') {
+                return None;
+            }
+            last_stage = Some(stage);
+            last_stem = Some(basename.to_owned());
+        }
+    }
+
+    let stage = last_stage?;
+    let stem = last_stem?;
+    if !stage_ignores_non_terminating_errors(stage) {
+        return None;
+    }
+    Some(if stem == "remove-item" {
+        BestEffortErrorAction::RemoveItem
+    } else {
+        BestEffortErrorAction::OtherCmdlet
+    })
+}
+
+fn stage_ignores_non_terminating_errors(stage: &[Token]) -> bool {
+    let is_suppressed = |val: &str| {
+        let lower = val.trim().to_ascii_lowercase();
+        matches!(lower.as_str(), "ignore" | "silentlycontinue" | "0" | "4")
+    };
+    let mut i = 0usize;
+    while i < stage.len() {
+        if let Token::Word {
+            value,
+            quoted: QuoteKind::Unquoted,
+            ..
+        } = &stage[i]
+        {
+            let lower = value.to_ascii_lowercase();
+            if let Some(first) = lower.chars().next()
+                && is_ps_dash(first)
+            {
+                let rest = &lower[first.len_utf8()..];
+                if let Some((flag, attached)) = rest.split_once(':') {
+                    if matches!(flag, "erroraction" | "ea") && is_suppressed(attached) {
+                        return true;
+                    }
+                } else if matches!(rest, "erroraction" | "ea")
+                    && let Some(Token::Word {
+                        value: next_val, ..
+                    }) = stage.get(i + 1)
+                    && is_suppressed(next_val)
+                {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Pure-Rust fail-closed Windows PowerShell 5.1 lexer and structural safety guard.
 pub fn inspect_powershell(
     command: &str,

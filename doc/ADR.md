@@ -340,7 +340,7 @@
 ## ADR-048：交互式 Runbook 采用用户主动触发 Hook、PowerShell 5.1 与选项 A 边界
 
 - **日期 / 状态**：`2026-12-08` · 已拍板（阶段 13 实施）
-- **结论**：`runbook` 仅允许队员点击执行 Win10/11 预装 PowerShell 5.1（`cmd` 仅复制），高风险步须行内确认；采用小范围黑名单信任模型，结果落盘方案台账并经 `cst-runbook-exec` 静默回流（含截断量说明）且不触发模型。
+- **结论**：`runbook` 仅允许队员点击执行 Win10/11 预装 PowerShell 5.1（`cmd` 仅历史兼容复制，新清单引导收口见 [ADR-054](#adr-054runbook-还原宿主环境收口纯-powershell-51-引导并修正跳过与输出)），高风险步须行内确认；采用小范围黑名单信任模型，结果落盘方案台账并经 `cst-runbook-exec` 静默回流（含截断量说明）且不触发模型。
 - **依据**：分离生成与触发权，避免白名单误伤维修命令，并防止会话树回退或切分支后重复触发非幂等步骤。
 - **放弃**：模型自主执行 Shell；命令白名单；WinPE 适配；运行 `cmd`；全量无确认直跑。
 
@@ -378,3 +378,10 @@
 - **结论**：源码主提示词更名为 [AGENTS.md](../app/prompts/AGENTS.md)；运行时与健康检查优先读新名、缺失回退 `APPEND_SYSTEM.md`，新更新器双放行；本版 `xtask` 暂映射为旧名打包，下版切换新名并后续清退。
 - **依据**：已与上游分叉采用业界命名，同时规避旧版更新器拦截 `agents.md` 导致无法原地升级。
 - **放弃**：破坏旧版原地升级直接单文件发版；双文件并存同一升级包。
+
+## ADR-054：Runbook 还原宿主环境、收口纯 PowerShell 5.1 引导并修正跳过与输出
+
+- **日期 / 状态**：`2026-12-14` · 已拍板
+- **结论**：Runbook 沿用宿主权限，从注册表还原 `PATH`（`System32` 优先）、真实 `%TEMP%`、`.BAT/.CMD` 与 `RemoteSigned`（剥离工具包与凭据变量）；CWD 迁至 `.state/tmp`，改用 `$host.SetShouldExit` 并对 `-ErrorAction Ignore` 跳过按成功附说明收口；提示词禁向清单写 `cmd`。
+- **依据**：修复 `--sanitize-env` 找不到 `pnpm`、`%TEMP%` 自锁、`Format-Table` 吞输出与误降级 `cmd`。
+- **放弃**：对 Runbook 降权或裁剪 `PATH`；命令行传 `-ExecutionPolicy Bypass`。

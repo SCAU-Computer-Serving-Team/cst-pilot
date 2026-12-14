@@ -53,6 +53,7 @@ pub struct RunbookItem {
     pub summary: String,
     #[schemars(length(min = 1, max = 2000))]
     pub command: String,
+    /// 固定传 "powershell"（卡片内仅运行 Windows PowerShell 5.1，禁止填 "cmd"）。
     pub shell: Shell,
     #[serde(default)]
     pub admin: bool,

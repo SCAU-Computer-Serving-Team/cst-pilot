@@ -22,6 +22,7 @@
 | `web` / `desktop` | 实现 `/dashboard` 用量概览、趋势与逐请求记录展示 |
 | `web` / `desktop` | 确定会话分享的承载渠道、敏感信息核对与过期销毁规则后落地实现 |
 | `web` / `desktop` | 实现当前会话内逐条查找（`Ctrl+F`） |
+| `desktop` / `web` | 命令清单支持多选或一键顺序运行步骤 |
 | `web` | P2 视觉微调：`.composer-chip .chip-remove` 热区放大至 `≥ 20×20px`、校准 `/sessions` 行高至 `40px`、对齐 `/login` 缩放标签与图标最小尺寸；对齐 [cst-pilot-web.pen](../design/cst-pilot-web.pen) 剩余交互页 |
 | `telemetry` / `release` | 生产服务部署：上线 OA 请求级扣点接口 `/api/agent/llm/billing` 与版本升级签名清单接口 `/api/agent/releases/latest`（见 [OPERATIONS.md](telemetry/OPERATIONS.md#发布与回退)） |
 

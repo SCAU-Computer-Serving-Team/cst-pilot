@@ -1091,7 +1091,13 @@ fn run_grep_single_file(
     let (file, verified) = session
         .open_grep_file(verified_root.path().as_ref(), verified_root)
         .map_err(|err| match err {
-            SearchGuardError::PolicyDenied => "权限拒绝：禁止读取受保护文件或链接目标。".to_owned(),
+            SearchGuardError::PolicyDenied => "权限拒绝：禁止读取受保护文件。".to_owned(),
+            SearchGuardError::ReparsePoint => {
+                "目标文件为受限重解析点或符号链接，不支持检索内容。".to_owned()
+            }
+            SearchGuardError::CloudPlaceholder => {
+                "目标文件为未本地驻留的云占位文件，已拒绝读取以避免触发在线下载。".to_owned()
+            }
             SearchGuardError::IoOrAccess => {
                 "目标文件无法打开（可能无读取权限、被其他进程独占锁定或路径已失效）。".to_owned()
             }
@@ -1318,8 +1324,12 @@ fn visit_grep_entry(
 
     let (file, verified) = match shared.session.open_grep_file(path, &shared.verified_root) {
         Ok(pair) => pair,
-        Err(SearchGuardError::PolicyDenied) => {
-            // Protected secrets / `.state/` / reparse links are never counted in `skipped` or `visited`.
+        Err(
+            SearchGuardError::PolicyDenied
+            | SearchGuardError::ReparsePoint
+            | SearchGuardError::CloudPlaceholder,
+        ) => {
+            // Protected secrets / `.state/` / reparse links / cloud placeholders are never counted in `skipped` or `visited`.
             return WalkState::Continue;
         }
         Err(SearchGuardError::IoOrAccess) => {

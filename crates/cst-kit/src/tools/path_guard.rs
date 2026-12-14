@@ -106,9 +106,15 @@ impl VerifiedSearchEntry {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchGuardError {
-    /// Protected secret, `.state/`, `.git`, or reparse/symlink escape.
+    /// Protected secret, `.state/`, or `.git`.
     /// Callers must never count this in `skipped` or `truncated`.
     PolicyDenied,
+    /// Symlink, junction, App Execution Alias, or other non-cloud reparse point.
+    /// Callers must never count this in `skipped` or `truncated`.
+    ReparsePoint,
+    /// Unhydrated cloud placeholder file or directory (OneDrive/iCloud/etc.).
+    /// Callers must never count this in `skipped` or `truncated`.
+    CloudPlaceholder,
     /// Non-policy I/O, access denied, or stale/missing entry failure.
     IoOrAccess,
 }
@@ -367,6 +373,8 @@ impl PathGuardSession {
             })?;
             let (resolved, meta) = inspect_search_handle(&file, true).map_err(|err| match err {
                 SearchGuardError::PolicyDenied => denied(),
+                SearchGuardError::ReparsePoint => reparse_search_target_unsupported(),
+                SearchGuardError::CloudPlaceholder => cloud_search_target_unsupported(),
                 SearchGuardError::IoOrAccess => "目标路径无法读取。".to_owned(),
             })?;
             if is_unc_or_network_path(&resolved) {
@@ -385,6 +393,8 @@ impl PathGuardSession {
                 let (dir_resolved, dir_meta) =
                     inspect_search_handle(&dir_handle, true).map_err(|err| match err {
                         SearchGuardError::PolicyDenied => denied(),
+                        SearchGuardError::ReparsePoint => reparse_search_target_unsupported(),
+                        SearchGuardError::CloudPlaceholder => cloud_search_target_unsupported(),
                         SearchGuardError::IoOrAccess => "目标目录无权枚举。".to_owned(),
                     })?;
                 if !dir_meta.is_dir
@@ -418,7 +428,7 @@ impl PathGuardSession {
                 }
             })?;
             if is_link(&link_meta) {
-                return Err(denied());
+                return Err(reparse_search_target_unsupported());
             }
             let (resolved, meta) = inspect_path(path).map_err(|_| "目标路径无法读取。")?;
             if has_git_component(&resolved) {
@@ -600,7 +610,7 @@ impl PathGuardSession {
         let (resolved, meta) =
             inspect_opened_file(&file, path).map_err(|_| SearchGuardError::PolicyDenied)?;
         if meta.unhydrated {
-            return Err(SearchGuardError::PolicyDenied);
+            return Err(SearchGuardError::CloudPlaceholder);
         }
         if !meta.is_file {
             return Err(SearchGuardError::IoOrAccess);
@@ -623,12 +633,12 @@ impl PathGuardSession {
                         std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
                     )
                 }
-                .map_err(|_| SearchGuardError::PolicyDenied)?;
+                .map_err(|_| SearchGuardError::ReparsePoint)?;
                 if should_reject_windows_open_attrs(
                     tag_info.FileAttributes,
                     Some(tag_info.ReparseTag),
                 ) {
-                    return Err(SearchGuardError::PolicyDenied);
+                    return Err(SearchGuardError::ReparsePoint);
                 }
             }
         }
@@ -1250,8 +1260,11 @@ fn inspect_search_handle(
         if !allow_dir {
             return Err(SearchGuardError::IoOrAccess);
         }
-        if meta.attrs & (FILE_ATTRIBUTE_REPARSE_POINT_BITS | FILE_ATTRIBUTE_UNHYDRATED_MASK) != 0 {
-            return Err(SearchGuardError::PolicyDenied);
+        if meta.attrs & FILE_ATTRIBUTE_UNHYDRATED_MASK != 0 {
+            return Err(SearchGuardError::CloudPlaceholder);
+        }
+        if meta.attrs & FILE_ATTRIBUTE_REPARSE_POINT_BITS != 0 {
+            return Err(SearchGuardError::ReparsePoint);
         }
     } else if meta.attrs & FILE_ATTRIBUTE_REPARSE_POINT_BITS != 0 {
         let mut tag_info = FILE_ATTRIBUTE_TAG_INFO::default();
@@ -1265,9 +1278,9 @@ fn inspect_search_handle(
                 std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
             )
         }
-        .map_err(|_| SearchGuardError::PolicyDenied)?;
+        .map_err(|_| SearchGuardError::ReparsePoint)?;
         if !crate::diagnostics::walk::is_cloud_reparse_tag(tag_info.ReparseTag) {
-            return Err(SearchGuardError::PolicyDenied);
+            return Err(SearchGuardError::ReparsePoint);
         }
     }
     let resolved = handle_final_path(file).map_err(|_| SearchGuardError::IoOrAccess)?;
@@ -1422,7 +1435,7 @@ fn reject_symlink_ancestors(path: &Path) -> Result<(), String> {
         if let Ok(meta) = std::fs::symlink_metadata(ancestor)
             && is_link(&meta)
         {
-            return Err(denied());
+            return Err("检索路径包含符号链接或重解析点目录，不支持跨链接检索。".into());
         }
     }
     Ok(())
@@ -1452,6 +1465,15 @@ fn inspect_opened_file(file: &File, path: &Path) -> io::Result<(PathBuf, HandleM
 
 fn denied() -> String {
     "权限拒绝：禁止读取或枚举凭据文件与运行态目录。".into()
+}
+
+fn reparse_search_target_unsupported() -> String {
+    "目标路径为符号链接、目录联接或应用执行别名（重解析点），不支持直接检索。".into()
+}
+
+#[cfg(windows)]
+fn cloud_search_target_unsupported() -> String {
+    "目标路径为未本地驻留的云占位项，已拒绝检索以避免触发在线下载。".into()
 }
 
 fn git_search_excluded() -> String {
@@ -1759,6 +1781,31 @@ mod tests {
 
         let state_err = session.verify_search_root(&state_dir).unwrap_err();
         assert_eq!(state_err, "权限拒绝：禁止读取或枚举凭据文件与运行态目录。");
+
+        // Directory junction (reparse point, requires no admin on Windows) must report
+        // a reparse-point message rather than credential/state policy denial.
+        #[cfg(windows)]
+        {
+            let junction = root.join("sub-junction");
+            let mklink_ok = std::process::Command::new("cmd.exe")
+                .args([
+                    "/c",
+                    "mklink",
+                    "/J",
+                    &junction.to_string_lossy(),
+                    &sub_dir.to_string_lossy(),
+                ])
+                .status()
+                .is_ok_and(|s| s.success());
+            if mklink_ok {
+                let reparse_err = session.verify_search_root(&junction).unwrap_err();
+                assert!(
+                    reparse_err.contains("重解析点") && !reparse_err.contains("凭据文件"),
+                    "unexpected reparse error: {reparse_err}"
+                );
+                let _ = std::fs::remove_dir(&junction);
+            }
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

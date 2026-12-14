@@ -212,7 +212,7 @@ pub fn definitions(root: &Path) -> Result<Vec<ToolDefinition>, String> {
     let mut runbook = ToolDefinition::from_typed(
         "runbook",
         "Runbook",
-        "唯一命令清单工具，默认仅随会话树保存且不写入 data/plans/。action=\"plan\"（默认）总是新建一份清单并签发新 runbookId（传 export=true 可同步导出 .txt）；action=\"deprecate\" 按 runbookId 标记既有清单为已废弃（可选 reason 短句显示于卡片底栏，前端置灰并禁用全部运行按钮）；action=\"list\" 列举当前会话分支中有效的命令清单与执行统计；action=\"export\" 按 runbookId 导出 UTF-8 BOM + CRLF 纯文本至 artifacts/<日期>/runbook/。命令须严格兼容 Windows PowerShell 5.1（禁 &&/||/??/三元等 7+ 语法与动态求值，仅 cmd 专属内置命令用 cmd）。本工具只写方案不执行命令，只读诊断须继续调用原生诊断工具。",
+        "唯一命令清单工具，默认仅随会话树保存且不写入 data/plans/。action=\"plan\"（默认）总是新建一份清单并签发新 runbookId（传 export=true 可同步导出 .txt）；action=\"deprecate\" 按 runbookId 标记既有清单为已废弃（可选 reason 短句显示于卡片底栏，前端置灰并禁用全部运行按钮）；action=\"list\" 列举当前会话分支中有效的命令清单与执行统计；action=\"export\" 按 runbookId 导出 UTF-8 BOM + CRLF 纯文本至 artifacts/<日期>/runbook/。全部条目均须采用 Windows PowerShell 5.1 语法并设 shell=\"powershell\"（禁 &&/||/??/三元等 7+ 语法与动态求值，禁止在 Runbook 中填 cmd；确须 cmd 专属内置命令时直接写入正文并注明终端类型与权限）。本工具只写方案不执行命令，只读诊断须继续调用原生诊断工具。",
         move |_, input: RunbookToolInput, cancel, _, ctx| {
             let store = store.clone();
             let branch = if input.action != model::RunbookAction::Plan && ctx.check_active().is_ok()
@@ -235,7 +235,7 @@ pub fn definitions(root: &Path) -> Result<Vec<ToolDefinition>, String> {
             .into(),
     );
     runbook.prompt_guidelines = Some(vec![
-        "生成新命令清单前先按 <available_skills> 中 runbook 的 <location> 绝对路径调用 read 阅读技能规范；命令优先采用 Windows PowerShell 5.1 语法并设 shell=\"powershell\"（禁 &&/||/??/三元等 7+ 语法与动态求值，仅 cmd 专属内置命令用 cmd）；合并同风险档命令，不写入诊断采集或破坏系统的操作，工具绝不自动执行命令。".into(),
+        "生成新命令清单前先按 <available_skills> 中 runbook 的 <location> 绝对路径调用 read 阅读技能规范；全部条目固定采用 Windows PowerShell 5.1 语法并设 shell=\"powershell\"（禁 &&/||/??/三元等 7+ 语法与动态求值，禁止向 Runbook 填 cmd；仅确须 cmd 专属内置命令时直接写入对话并注明终端与权限）；合并同风险档命令，不写入诊断采集或破坏系统的操作，工具绝不自动执行命令。".into(),
         "每次调整或补充命令都直接通过 action=\"plan\" 新建一份独立清单；若已有清单已运行完成或不再适用，先调用 action=\"deprecate\"（传 runbookId 与可选短句 reason）将其置灰废弃；需要查看本分支已有清单状态时用 action=\"list\"；仅在明确需要纯文本文件时设 export=true 或调用 action=\"export\"（传 runbookId）。".into(),
     ]);
     Ok(vec![runbook])
