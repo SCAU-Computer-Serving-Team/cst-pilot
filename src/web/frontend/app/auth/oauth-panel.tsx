@@ -113,7 +113,8 @@ function PromptField({
 				<button
 					type="submit"
 					className="tier-1-btn-primary login-submit"
-					disabled={busy || (prompt.type !== "text" && !value.trim())}
+					disabled={prompt.type !== "text" && !value.trim()}
+					aria-disabled={busy || undefined}
 				>
 					{busy ? "正在提交…" : "继续"}
 				</button>
@@ -236,8 +237,12 @@ export function OAuthPanel({
 					<button
 						type="button"
 						className="tier-1-btn-primary login-action-btn"
-						disabled={busy}
-						onClick={() => (returnToApiKeyForm ? onCancel() : void restart())}
+						aria-disabled={busy || undefined}
+						onClick={() => {
+							if (busy) return;
+							if (returnToApiKeyForm) onCancel();
+							else void restart();
+						}}
 					>
 						{team ? "重新获取二维码" : returnToApiKeyForm ? "重新输入密钥" : "重新授权"}
 					</button>
@@ -267,8 +272,11 @@ export function OAuthPanel({
 									<button
 										type="button"
 										className="login-qr-refresh"
-										disabled={busy}
-										onClick={() => void restart()}
+										aria-disabled={busy || undefined}
+										onClick={() => {
+											if (busy) return;
+											void restart();
+										}}
 									>
 										<RefreshCw size={12} className={busy ? "icon-spin" : undefined} aria-hidden="true" />
 										刷新
@@ -356,11 +364,27 @@ export function OAuthPanel({
 						(!team || !status.deviceCode) && (
 							<div className="login-qr-actions">
 								{team && (
-									<button type="button" className="btn-ghost" disabled={busy} onClick={() => void restart()}>
+									<button
+										type="button"
+										className="btn-ghost"
+										aria-disabled={busy || undefined}
+										onClick={() => {
+											if (busy) return;
+											void restart();
+										}}
+									>
 										刷新二维码
 									</button>
 								)}
-								<button type="button" className="btn-ghost" disabled={busy} onClick={cancelFlow}>
+								<button
+									type="button"
+									className="btn-ghost"
+									aria-disabled={busy || undefined}
+									onClick={() => {
+										if (busy) return;
+										cancelFlow();
+									}}
+								>
 									取消
 								</button>
 							</div>

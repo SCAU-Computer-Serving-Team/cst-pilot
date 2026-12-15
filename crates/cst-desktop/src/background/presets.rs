@@ -124,9 +124,9 @@ impl FrostedGlassSpec {
     /// Full-window blurred modal backdrop scrim (`DZ0Fp`).
     pub fn scrim(palette: &DesktopPalette) -> Self {
         Self {
-            blur_px: 14.0,
+            blur_px: 20.0,
             refract_px: 0.0,
-            vibrancy: 1.0,
+            vibrancy: 1.04,
             grain: 0.0,
             tint_rgb: palette.bg_scrim_rgb,
             tint_opacity: palette.bg_scrim_opacity,

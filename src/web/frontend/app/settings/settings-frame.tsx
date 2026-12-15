@@ -19,11 +19,13 @@ export function isEditableSettingsInput(el: Element | null | undefined): el is H
 	return el instanceof HTMLInputElement && !NON_TEXT_INPUT_TYPES.has(el.type);
 }
 
-/** 方向键落到设置表单输入框时进入键盘选中态，按 Enter 后再进入输入态。 */
+/** 方向键落到设置控件时标记键盘进入态；输入框同步进入键盘选中态。 */
 export function focusSettingsStop(el: HTMLElement | null | undefined): void {
 	if (!el) return;
 	if (isEditableSettingsInput(el)) {
 		el.dataset.kbdNav = "true";
+	} else {
+		el.dataset.kbdFocusEntry = "true";
 	}
 	el.focus();
 }
@@ -42,7 +44,10 @@ export function enterSettingsInputEditMode(el: HTMLInputElement): void {
 export function querySettingsRouteStops(routeEl: ParentNode | null | undefined): HTMLElement[] {
 	if (!routeEl) return [];
 	return [...routeEl.querySelectorAll<HTMLElement>(SETTINGS_ROUTE_STOP_SELECTOR)].filter(
-		(el) => !el.hidden && !el.closest("[hidden]") && !el.parentElement?.closest('[role="option"]'),
+		(el) =>
+			!el.hidden &&
+			!el.closest("[hidden], [inert], [aria-hidden='true']") &&
+			!el.parentElement?.closest('[role="option"]'),
 	);
 }
 
@@ -50,6 +55,7 @@ function resourceForSettingsRoute(path: string): string | undefined {
 	if (path === "/settings/general") return "/api/settings";
 	if (path === "/settings/models") return "/api/models";
 	if (path === "/settings/tools") return "/api/settings/web-search";
+	if (path === "/settings/capture" || path === "/settings/shortcuts") return "/api/settings/capture";
 	if (path === "/settings" || path === "/settings/add" || path === "/settings/provider" || path === "/settings/custom")
 		return "/api/auth";
 	return undefined;

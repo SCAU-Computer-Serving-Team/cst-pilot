@@ -213,6 +213,16 @@ impl RunbookStore {
         cancel: CancellationToken,
     ) -> Result<Value, String> {
         let plan = resolve_branch_plan(branch, &input.runbook_id)?;
+        if let Some(reason) =
+            super::collect_branch_deprecated_runbooks(branch).get(&plan.runbook_id)
+        {
+            return Err(match reason {
+                Some(r) if !r.trim().is_empty() => {
+                    format!("该命令清单已废弃（{r}），不可再导出。")
+                }
+                _ => "该命令清单已废弃，仅支持查看和复制，不可再导出。".to_owned(),
+            });
+        }
         self.export_plan_today(plan, cancel).await
     }
 
@@ -915,6 +925,78 @@ mod tests {
         assert!(crate::runbook::exec::plan_matches_current_machine(
             loaded.machine_fingerprint.as_deref()
         ));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn deliver_in_branch_rejects_deprecated_runbook() {
+        let root = std::env::temp_dir().join(format!("cst-runbook-dep-exp-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = RunbookStore::new(&root).unwrap();
+        let cancel = CancellationToken::new();
+
+        let planned = store
+            .plan(
+                PlanInput {
+                    title: "旧清理方案".into(),
+                    level: Level::Safe,
+                    items: vec![RunbookItem {
+                        shell: Shell::Powershell,
+                        admin: false,
+                        summary: "查看状态".into(),
+                        command: "Write-Output ok".into(),
+                    }],
+                    export: false,
+                },
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        let runbook_id = planned["runbook"]["runbookId"].as_str().unwrap().to_owned();
+        let mut branch = make_branch_entries_for_plan("p1", "call-plan-1", planned);
+
+        let deprecated = store
+            .execute_in_branch(
+                RunbookToolInput {
+                    action: RunbookAction::Deprecate,
+                    title: None,
+                    level: None,
+                    items: None,
+                    export: None,
+                    runbook_id: Some(runbook_id.clone()),
+                    reason: Some("已由新方案替代".into()),
+                    include_deprecated: None,
+                },
+                &branch,
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+        branch.extend(make_branch_entries_for_plan(
+            "dep1",
+            "call-dep-1",
+            deprecated,
+        ));
+
+        let err = store
+            .execute_in_branch(
+                RunbookToolInput {
+                    action: RunbookAction::Export,
+                    title: None,
+                    level: None,
+                    items: None,
+                    export: None,
+                    runbook_id: Some(runbook_id),
+                    reason: None,
+                    include_deprecated: None,
+                },
+                &branch,
+                cancel,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("已废弃") && err.contains("已由新方案替代"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

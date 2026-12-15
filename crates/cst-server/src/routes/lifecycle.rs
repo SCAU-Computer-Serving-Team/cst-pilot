@@ -67,6 +67,7 @@ pub async fn handle_lifecycle_route(
                 "sessions": sessions_json,
                 "stage": stage,
                 "channelMode": mode_snap.mode.as_str(),
+                "desktopAttached": !state.mode.is_standalone_web(),
                 "multiplexStream": true,
                 "connected": true,
                 "commands": state_commands(),
@@ -115,7 +116,33 @@ pub async fn handle_lifecycle_route(
         )));
     }
 
+    if pathname == "/api/lifecycle/return-desktop" && *method == Method::POST {
+        if state.mode.is_standalone_web() {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "standalone_web",
+                "当前为独立网页模式，没有可返回的桌面端窗口",
+            ));
+        }
+        crate::routes::app::switch_to_app_active(state).await?;
+        return Ok(Some(json_response(
+            StatusCode::OK,
+            &json!({
+                "mode": "app_active",
+                "returned": true,
+            }),
+            method,
+        )));
+    }
+
     if pathname == "/api/lifecycle/exit" && *method == Method::POST {
+        if matches!(caller, CallerIdentity::Web { .. }) && !state.mode.is_standalone_web() {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "desktop_attached",
+                "当前网页端由桌面端托管，请返回桌面端后再退出程序",
+            ));
+        }
         let body = read_json_body(raw_body, 128 * 1024)?;
         if body.get("confirm").and_then(Value::as_str) != Some("stop") {
             return Err(ApiError::new(

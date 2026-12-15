@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { focusableElements, isTabbableElement, resolveDialogTabTarget } from "./dialog-focus.ts";
+import {
+	focusableElements,
+	isKeyboardActiveDialog,
+	isTabbableElement,
+	resolveDialogTabTarget,
+} from "./dialog-focus.ts";
 
 test("resolveDialogTabTarget 在弹窗首尾循环且阻止外部焦点逃逸", () => {
 	assert.equal(resolveDialogTabTarget([], null, false), "dialog");
@@ -20,6 +25,12 @@ test("resolveDialogTabTarget 在弹窗首尾循环且阻止外部焦点逃逸", 
 	// 末尾 Tab 回首项，首项 Shift+Tab 回末项
 	assert.equal(resolveDialogTabTarget(items, "confirm", false), "cancel");
 	assert.equal(resolveDialogTabTarget(items, "cancel", true), "confirm");
+});
+
+test("退出动画代理层可见但不接管 Tab 或灯箱快捷键", () => {
+	assert.equal(isKeyboardActiveDialog({ open: true, inert: true }), false);
+	assert.equal(isKeyboardActiveDialog({ open: false, inert: false }), false);
+	assert.equal(isKeyboardActiveDialog({ open: true, inert: false }), true);
 });
 
 test("focusableElements 排除 tabindex 小于 0 与隐藏元素", () => {

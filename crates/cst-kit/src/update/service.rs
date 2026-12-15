@@ -876,6 +876,14 @@ impl UpdateService {
         Ok(self.status())
     }
 
+    /// Stops background update checks/auto-downloads and aborts any in-progress or un-handoffed
+    /// staging preparation so `.state/update/staging/` does not accumulate orphan artifacts on exit.
+    /// Leaves active updater handoffs (`Phase::Launching` / `Phase::ExitRequired`) intact.
+    pub async fn shutdown(&self) {
+        self.stop.cancel();
+        let _ = self.cancel_prepare(None).await;
+    }
+
     pub fn is_ready(&self) -> bool {
         let state = self.state.lock().expect("update state");
         state.status.phase == Phase::Ready && state.package.is_some()

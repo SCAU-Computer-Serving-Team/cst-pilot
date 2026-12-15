@@ -81,6 +81,109 @@ async fn first_sse_repairs_a_failed_state_read_from_before_subscription() {
 }
 
 #[tokio::test]
+async fn both_web_return_paths_resubscribe_and_reload_the_active_session() {
+    for explicit_close in [false, true] {
+        let fixture = server_fixture();
+        let web_active = Arc::new(AtomicBool::new(false));
+        let edited_in_web = Arc::new(AtomicBool::new(false));
+        let subscriptions = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app_streams = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mux_streams = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (port, _) = spawn_controlled_server({
+            let (web_active, edited_in_web) = (web_active.clone(), edited_in_web.clone());
+            let (subscriptions, app_streams) = (subscriptions.clone(), app_streams.clone());
+            move |req| {
+                let (web_active, edited_in_web) = (web_active.clone(), edited_in_web.clone());
+                let (subscriptions, app_streams) = (subscriptions.clone(), app_streams.clone());
+                let mux_streams = mux_streams.clone();
+                async move {
+                    match (req.method.as_str(), req.target.as_str()) {
+                        ("GET", "/api/app/events") => sse("event: heartbeat\ndata: {}\n\n", &app_streams),
+                        ("GET", p) if p.starts_with("/api/events/stream?") => sse(
+                            "event: state\ndata: {\"type\":\"stream_ready\",\"subscribedSessions\":[]}\n\n",
+                            &mux_streams,
+                        ),
+                        ("GET", "/api/state") => ok(json!({
+                            "channelMode": if web_active.load(Ordering::SeqCst) {"web_active"} else {"app_active"},
+                            "sessions": []
+                        })),
+                        ("POST", "/api/app/web/close") => {
+                            web_active.store(false, Ordering::SeqCst);
+                            ok(json!({"mode": "app_active"}))
+                        }
+                        ("PUT", p) if p.ends_with("/subscriptions") => {
+                            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+                            subscriptions.lock().unwrap().push((p.to_owned(), body.clone()));
+                            ok(json!({"subscribedSessions": body["sessions"]}))
+                        }
+                        ("GET", "/api/sessions/inactive") => ok(json!({"id": "inactive"})),
+                        ("GET", "/api/sessions/active") => {
+                            if edited_in_web.load(Ordering::SeqCst) {
+                                let requests = subscriptions.lock().unwrap();
+                                let (path, sub) = requests.last().expect("subscribe before reload");
+                                assert_ne!(requests[0].0, *path, "restore on a fresh multiplex slot");
+                                assert_eq!(sub["sessions"], json!(["active"]));
+                                assert!(sub["lastEventIds"].as_object().is_none_or(|ids| ids.is_empty()));
+                                ok(json!({"id": "active", "leafId": "edited-in-web", "eventCursor": "epoch:2"}))
+                            } else {
+                                ok(json!({"id": "active", "leafId": "before-web", "eventCursor": "epoch:1"}))
+                            }
+                        }
+                        _ => ok(json!({})),
+                    }
+                }
+            }
+        }).await;
+        let handle = client(port, &fixture);
+        wait_for(|| handle.snapshot().connected).await;
+        handle
+            .activate_session(Some("inactive".into()))
+            .await
+            .unwrap()
+            .unwrap();
+        handle
+            .activate_session(Some("active".into()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(handle.snapshot().loaded_sessions.contains_key("inactive"));
+        assert_eq!(
+            handle.snapshot().loaded_sessions["active"]
+                .leaf_id
+                .as_deref(),
+            Some("before-web")
+        );
+        let emit_mode = |mode: &str| {
+            app_streams.lock().unwrap().last().unwrap().send(format!(
+                "event: state\ndata: {{\"type\":\"channel_mode_changed\",\"mode\":\"{mode}\"}}\n\n",
+            )).unwrap();
+        };
+        web_active.store(true, Ordering::SeqCst);
+        emit_mode("web_active");
+        wait_for(|| handle.snapshot().channel_mode == ChannelModeDto::WebActive).await;
+        edited_in_web.store(true, Ordering::SeqCst);
+        if explicit_close {
+            handle.close_web().await.unwrap();
+        } else {
+            web_active.store(false, Ordering::SeqCst);
+            emit_mode("app_active");
+        }
+        wait_for(|| {
+            handle
+                .snapshot()
+                .loaded_sessions
+                .get("active")
+                .and_then(|session| session.leaf_id.as_deref())
+                == Some("edited-in-web")
+        })
+        .await;
+        assert_eq!(handle.snapshot().channel_mode, ChannelModeDto::AppActive);
+        assert!(!handle.snapshot().loaded_sessions.contains_key("inactive"));
+        handle.stop();
+    }
+}
+
+#[tokio::test]
 async fn desktop_patch_is_serial_and_wins_over_a_read_started_while_saving() {
     let fixture = server_fixture();
     let started = Arc::new(Notify::new());

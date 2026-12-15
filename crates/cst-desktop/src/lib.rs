@@ -45,6 +45,7 @@ const REQUIRED_FONT_NAMES: &[&str] = &[
 pub struct DesktopCliArgs {
     pub help: bool,
     pub health_check: bool,
+    pub disable_global_hotkeys: bool,
     pub ui: Option<RestartUi>,
     pub kit_root: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
@@ -59,6 +60,7 @@ where
 {
     let mut help = false;
     let mut health_check = false;
+    let mut disable_global_hotkeys = false;
     let mut ui = None;
     let mut kit_root = None;
     let mut data_dir = None;
@@ -69,6 +71,7 @@ where
         match arg.as_str() {
             "--help" | "-h" => help = true,
             "--health-check" => health_check = true,
+            "--disable-global-hotkeys" => disable_global_hotkeys = true,
             "--ui" => {
                 let raw = iter
                     .next()
@@ -99,6 +102,7 @@ where
     Ok(DesktopCliArgs {
         help,
         health_check,
+        disable_global_hotkeys,
         ui,
         kit_root,
         data_dir,
@@ -178,6 +182,12 @@ pub fn run_desktop_health_check(
         ("PS_BLUE_SKY_DXBC", shaders::PS_BLUE_SKY_DXBC),
         ("PS_NIGHT_SKY_DXBC", shaders::PS_NIGHT_SKY_DXBC),
         ("PS_FROSTED_GLASS_DXBC", shaders::PS_FROSTED_GLASS_DXBC),
+        ("PS_FROSTED_BLUR_H_DXBC", shaders::PS_FROSTED_BLUR_H_DXBC),
+        ("PS_FROSTED_BLUR_V_DXBC", shaders::PS_FROSTED_BLUR_V_DXBC),
+        (
+            "PS_FROSTED_COMPOSITE_DXBC",
+            shaders::PS_FROSTED_COMPOSITE_DXBC,
+        ),
     ] {
         if blob.len() < 64 || &blob[0..4] != b"DXBC" {
             return Err(format!("内置着色器字节码损坏：{name}"));
@@ -316,6 +326,13 @@ pub fn forward_standalone_web_with_overrides(
     if cst_os::is_offline_env_enabled() {
         cmd.env("CST_OFFLINE", "1");
     }
+    if std::env::var("CST_ALLOW_UNELEVATED").as_deref() == Ok("1") {
+        cmd.env("CST_ALLOW_UNELEVATED", "1");
+    }
+    if cst_os::global_hotkey_opt_out() {
+        cmd.env("CST_DISABLE_GLOBAL_HOTKEYS", "1")
+            .arg("--disable-global-hotkeys");
+    }
     let effective_data_dir = data_dir
         .map(Path::to_path_buf)
         .or_else(|| std::env::var_os("CST_PILOT_DATA_DIR").map(PathBuf::from));
@@ -400,6 +417,8 @@ pub fn open_desktop_shell_window_with_handle(
     font_report: Option<FontLoadReport>,
     cx: &mut App,
 ) -> anyhow::Result<(gpui_kit::AnyWindowHandle, Entity<AppShell>)> {
+    // 禁用 GPUI 默认的按键自动隐藏光标，避免预览按住空格抓图时因 30Hz 按键重复隐藏/重显导致光标闪烁。
+    cx.set_cursor_hide_mode(gpui::CursorHideMode::Never);
     gpui_kit::base::TooltipDefaults::new()
         .with_show_delay(motion::TOOLTIP_INITIAL_DELAY)
         .with_grace_period(motion::TOOLTIP_COOLDOWN)
@@ -520,18 +539,24 @@ pub fn run_desktop_app_with_options(
         server_extra_args.push(std::ffi::OsString::from("--log-filter"));
         server_extra_args.push(std::ffi::OsString::from(spec));
     }
+    let updater_recovery_args = server_extra_args.clone();
+    if cst_os::global_hotkey_opt_out() {
+        server_extra_args.push(std::ffi::OsString::from("--disable-global-hotkeys"));
+    }
     let mut boot_opts = BootstrapOptions {
         allow_uac_server_spawn: cfg!(windows),
+        fallback_unelevated_on_uac_cancel: cfg!(windows),
         expected_desktop_exe: Some(desktop_exe),
         expected_server_exe: Some(server_exe),
         expected_updater_exe: Some(updater_exe),
-        updater_recovery_args: server_extra_args.clone(),
+        updater_recovery_args,
         server_extra_args,
         collection_hub: Some(hub.clone()),
         ..BootstrapOptions::default()
     };
     if std::env::var("CST_ALLOW_UNELEVATED").as_deref() == Ok("1") {
         boot_opts.require_elevation = false;
+        boot_opts.allow_uac_server_spawn = false;
     }
 
     enum StartupClient {
@@ -677,6 +702,7 @@ pub fn run_desktop_app_with_options(
             #[cfg(feature = "test-support")]
             ux_probe::mark_fonts_loaded();
             gpui_kit::init(cx);
+            cx.set_cursor_hide_mode(gpui::CursorHideMode::Never);
             register_shell_keys(cx);
             sync_system_reduce_motion(cx);
 
@@ -755,4 +781,86 @@ pub fn run_desktop_app_with_options(
         let _ = logger.flush_and_close(std::time::Duration::from_millis(500));
     }
     Ok(())
+}
+
+pub(crate) fn clipboard_image_default_name(format: gpui::ImageFormat) -> String {
+    match format {
+        gpui::ImageFormat::Jpeg => "clipboard.jpg".to_owned(),
+        gpui::ImageFormat::Gif => "clipboard.gif".to_owned(),
+        gpui::ImageFormat::Webp => "clipboard.webp".to_owned(),
+        _ => "clipboard.png".to_owned(),
+    }
+}
+
+/// Normalizes pasted clipboard image bytes for attachment admission:
+/// - Passes PNG / JPEG / GIF / WebP through untouched (zero re-encoding).
+/// - Transcodes `CF_DIB`-derived BMP or TIFF clipboard images into PNG via `cst-image`
+///   (lossless balanced PNG first, stepping down to the default 2K Medium preset only if the
+///   lossless PNG exceeds the 12 MiB submission limit).
+/// - Leaves all other payloads untouched so `ImagePool::admit_image` reports its standard error.
+pub(crate) fn normalize_pasted_image_bytes(
+    bytes: Vec<u8>,
+) -> Result<Vec<u8>, cst_client::ClientError> {
+    let is_bmp = bytes.starts_with(b"BM");
+    let is_tiff = bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*");
+    if !is_bmp && !is_tiff {
+        return Ok(bytes);
+    }
+    let (rgba, w, h) = cst_image::decode_to_rgba(&bytes)
+        .map_err(|e| cst_client::ClientError::InvalidImage(format!("剪贴板图片解码失败：{e}")))?;
+    let lossless_cfg = cst_image::ScreenshotCompressionConfig {
+        preset: cst_image::CompressionPreset::Lossless,
+        format: cst_image::ImageFormat::Png,
+        ..Default::default()
+    };
+    let png = cst_image::compress_rgba_for_screenshot(&rgba, w, h, &lossless_cfg)
+        .map_err(|e| cst_client::ClientError::InvalidImage(format!("剪贴板图片转码失败：{e}")))?;
+    if png.bytes.len() <= cst_client::MAX_SUBMISSION_IMAGE_BYTES {
+        return Ok(png.bytes);
+    }
+    let fallback = cst_image::compress_rgba_for_screenshot(
+        &rgba,
+        w,
+        h,
+        &cst_image::ScreenshotCompressionConfig::default(),
+    )
+    .map_err(|e| cst_client::ClientError::InvalidImage(format!("剪贴板图片压缩失败：{e}")))?;
+    Ok(fallback.bytes)
+}
+
+#[cfg(test)]
+mod clipboard_paste_tests {
+    use super::*;
+
+    #[test]
+    fn normalize_pasted_image_bytes_passes_png_through_and_transcodes_bmp() {
+        let rgba = vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ];
+        let png = cst_image::encode_png_lossless(&rgba, 2, 2, 1).unwrap();
+        assert_eq!(
+            normalize_pasted_image_bytes(png.clone()).unwrap(),
+            png,
+            "PNG bytes must pass through without re-encoding"
+        );
+
+        // Build a valid 2x2 32-bit bottom-up BMP (same layout as Windows CF_DIB paste).
+        let mut bmp = Vec::new();
+        let img = image::RgbaImage::from_raw(2, 2, rgba.clone()).unwrap();
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut std::io::Cursor::new(&mut bmp), image::ImageFormat::Bmp)
+            .unwrap();
+        assert!(bmp.starts_with(b"BM"));
+
+        let converted = normalize_pasted_image_bytes(bmp).unwrap();
+        assert!(converted.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let (decoded, w, h) = cst_image::decode_to_rgba(&converted).unwrap();
+        assert_eq!((w, h), (2, 2));
+        assert_eq!(decoded, rgba);
+
+        // Non-BMP/TIFF invalid bytes pass through for WorkspaceState image pool to reject.
+        let ws = cst_client::WorkspaceState::default();
+        let bad = normalize_pasted_image_bytes(b"not-an-image".to_vec()).unwrap();
+        assert!(ws.image_pool().admit_image(bad, None).is_err());
+    }
 }

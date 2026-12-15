@@ -30,6 +30,7 @@ async fn settings_keyboard_tabs_and_desktop_theme_commit(cx: &mut TestAppContext
             (SettingsCategory::Providers, "settings-providers-tab"),
             (SettingsCategory::Preferences, "settings-preferences-tab"),
             (SettingsCategory::Tools, "settings-tools-tab"),
+            (SettingsCategory::Capture, "settings-capture-tab"),
             (SettingsCategory::Shortcuts, "settings-shortcuts-tab"),
         ] {
             app.wait_for_element(cx, node, UI).await;
@@ -45,7 +46,7 @@ async fn settings_keyboard_tabs_and_desktop_theme_commit(cx: &mut TestAppContext
         }
         app.press(cx, "ctrl-j");
         app.press(cx, "left");
-        app.wait_for_element(cx, "settings-tools-tab", UI).await;
+        app.wait_for_element(cx, "settings-capture-tab", UI).await;
         app.click(cx, "settings-tab-General");
         app.click(cx, "settings-theme-dark");
         let client = app.client.clone();
@@ -167,11 +168,7 @@ async fn tool_settings_persist_and_provider_subpages_open(cx: &mut TestAppContex
             !saving(cx) && config(app, "web-search.json")["enabled"] == false
         })
         .await;
-        let before = app
-            .rt()
-            .block_on(app.client.get_codemode_settings())
-            .unwrap()
-            .enabled;
+        // 脚本沙箱为内部能力，不应暴露在桌面端工具配置页中；改用键盘将「启用联网检索」重新切回开启
         app.frame(cx, |win, cx| {
             let tools = app
                 .shell
@@ -182,24 +179,13 @@ async fn tool_settings_persist_and_provider_subpages_open(cx: &mut TestAppContex
                 .clone();
             tools.update(cx, |tools, cx| tools.focus_from_tabbar(win, cx));
         });
-        app.press(cx, "end");
+        app.press(cx, "home");
         app.wait_for(cx, UI, |_, cx| !saving(cx)).await;
         app.press(cx, "enter");
-        app.wait_for(cx, UI, |_, _| {
-            app.backend
-                .recent_events(128)
-                .iter()
-                .any(|event| event.message == "PATCH /api/settings/codemode -> 200")
+        app.wait_for(cx, UI, |_, cx| {
+            !saving(cx) && config(app, "web-search.json")["enabled"] == true
         })
         .await;
-        assert_eq!(
-            app.rt()
-                .block_on(app.client.get_codemode_settings())
-                .unwrap()
-                .enabled,
-            !before
-        );
-        assert_eq!(config(app, "settings.json")["codemode"]["enabled"], !before);
     })
     .await;
 }

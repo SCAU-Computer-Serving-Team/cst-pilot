@@ -99,7 +99,7 @@ const EXCEPTIONS = {
   "161C4A": "登录深色 AIR 底色（asset/blue-hour-air-dark-palette.png 色表）",
   // 既有帧 context 记录的深色体系取值
   "E0E0E0": "聊天工作台 HeroUI 表格行描边（主画布既有元件）",
-  // doc/rust/plan/9.desktop.md「设计变量与主题」：cst-pilot-desktop.pen 浮层玻璃与遮罩变量
+  // cst-pilot-desktop.pen 浮层玻璃与遮罩变量
   "18181C": "桌面端浮层玻璃与弹窗底色 $bg-glass / $bg-modal（dark）",
   "111114": "桌面端模态遮罩底色 $bg-scrim（light）",
   "040406": "桌面端模态遮罩底色 $bg-scrim（dark）",
@@ -112,7 +112,7 @@ const EXCEPTIONS = {
   "9BA3B4": "om887 阳极黑瓷图标金属高光描边",
   "F4F5F7": "om887 品牌图标展示台浅色底板",
   "F7F8FA": "om887 品牌图标展示台浅色卡片底色",
-  // doc/rust/plan/10.tui.md「深色语义色映射」与 cst-pilot-desktop.pen 页 IoYJe（VjKKh）用户定稿色
+  // cst-pilot-desktop.pen 页 IoYJe（VjKKh）内置终端用户定稿色
   "252630": "IoYJe VjKKh 终端用户消息通栏底色（深蓝灰）",
   "FFED8A": "IoYJe VjKKh 终端用户消息文字与队列高亮色（淡浅黄）",
   // ADR-043 与 cst-pilot-desktop.pen 页 IoYJe（ke7KW）：上游 pi-TUI dark.json 思考强度 7 档配色

@@ -14,6 +14,7 @@ export default [
 			route("general", "routes/settings-general.tsx"),
 			route("models", "routes/settings-models.tsx"),
 			route("tools", "routes/settings-tools.tsx"),
+			route("capture", "routes/settings-capture.tsx"),
 			route("shortcuts", "routes/settings-shortcuts.tsx"),
 			route("add", "routes/settings-add.tsx"),
 			route("custom", "routes/settings-custom.tsx"),

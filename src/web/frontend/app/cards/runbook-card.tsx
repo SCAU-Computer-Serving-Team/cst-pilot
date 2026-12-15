@@ -17,13 +17,13 @@ import {
 	Square,
 	X,
 } from "lucide-react";
-import { type RefObject, useEffect, useRef } from "react";
-import { RunningCorner } from "../conversation/running-light";
+import { type ReactNode, type RefObject, useEffect, useRef } from "react";
+import { RunningCorner, RunningLight } from "../conversation/running-light";
 import type { TranscriptFormat } from "../conversation/transcript-disclosure";
 import type { RunbookExecution } from "../data/web-state";
-import { IconSwap } from "../shell/icon-swap";
 import { KbdFocusOverlay, type KeyboardFocusTone, type KeyboardRailPlacement } from "../shell/kbd-focus";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
+import { AnimatedCollapse } from "./animated-collapse";
 import { CopyButton, StateIcon, ToolDetails } from "./special-tool-controls";
 import type { SpecialStatus, SpecialToolCall, SpecialToolView } from "./special-tool-data";
 import { useRunbookCard } from "./use-runbook-card";
@@ -40,6 +40,24 @@ function plainShellLabel(shell: string): string {
 	if (lower === "powershell" || lower === "pwsh") return "PowerShell";
 	if (lower === "cmd") return "cmd";
 	return "环境未知";
+}
+
+function TriIconSwap<K extends string>({
+	active,
+	items,
+}: {
+	active: K;
+	items: ReadonlyArray<{ key: K; icon: ReactNode }>;
+}) {
+	return (
+		<span className="icon-swap" style={{ width: 16, height: 16 }} aria-hidden="true">
+			{items.map(({ key, icon }) => (
+				<span key={key} className="icon-swap-layer" data-shown={active === key}>
+					{icon}
+				</span>
+			))}
+		</span>
+	);
 }
 
 function RunbookStepLeftAction({
@@ -60,6 +78,7 @@ function RunbookStepLeftAction({
 	const { status, copy } = useCopyFeedback();
 	const copied = !confirming && status === "copied";
 	const label = confirming ? "取消运行" : copied ? "已复制" : `复制第 ${index + 1} 条命令`;
+	const iconMode = confirming ? "cancel" : copied ? "copied" : "copy";
 	return (
 		<>
 			<button
@@ -82,11 +101,13 @@ function RunbookStepLeftAction({
 					else void copy(command);
 				}}
 			>
-				<IconSwap
-					active={confirming || copied}
-					size={16}
-					idle={<Copy size={16} aria-hidden="true" />}
-					swapped={confirming ? <X size={16} aria-hidden="true" /> : <Check size={16} aria-hidden="true" />}
+				<TriIconSwap
+					active={iconMode}
+					items={[
+						{ key: "copy", icon: <Copy size={16} aria-hidden="true" /> },
+						{ key: "copied", icon: <Check size={16} aria-hidden="true" /> },
+						{ key: "cancel", icon: <X size={16} aria-hidden="true" /> },
+					]}
 				/>
 			</button>
 			<output className={status === "error" ? "special-tool-copy-error" : "visually-hidden"}>
@@ -162,24 +183,32 @@ function RunbookOrbitBorder({ boxRef }: { boxRef: RefObject<HTMLDivElement | nul
 		const paint = () => {
 			if (!perim) return;
 			const { head, span } = fluentOrbitWindow(phase);
-			const arc = Math.min(0.45, Math.min(260, Math.max(48, perim * span)) / perim);
-			const dash = (arc / rects.length + 0.8 / perim).toFixed(5);
-			const pattern = `${dash} ${(1 - Number(dash)).toFixed(5)}`;
+			const arcLen = Math.min(perim * 0.45, Math.max(48, perim * span));
+			const headDist = head * perim;
+			const segLen = arcLen / rects.length + 0.8;
+			const pattern = `${segLen.toFixed(2)} ${perim.toFixed(2)}`;
 			for (const [index, rect] of rects.entries()) {
-				const start = head - (1 - index / rects.length) * arc;
+				const segStart = headDist - (1 - index / rects.length) * arcLen;
+				const offset = -(((segStart % perim) + perim) % perim);
 				rect.setAttribute("stroke-dasharray", pattern);
-				rect.setAttribute("stroke-dashoffset", (-start).toFixed(5));
+				rect.setAttribute("stroke-dashoffset", offset.toFixed(2));
 			}
 		};
 		const resize = () => {
 			const w = box.clientWidth + 2;
 			const h = box.clientHeight + 2;
-			perim = w >= 8 && h >= 8 ? 2 * (w + h - 17) + 2 * Math.PI * 3.5 : 0;
-			if (!perim) return;
+			if (w < 8 || h < 8) {
+				perim = 0;
+				return;
+			}
+			const r = 4.0;
+			perim = 2 * Math.max(0, w - 2 * r - 1) + 2 * Math.max(0, h - 2 * r - 1) + 2 * Math.PI * r;
 			svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+			const rw = String(Math.max(1, w - 1.5));
+			const rh = String(Math.max(1, h - 1.5));
 			for (const rect of rects) {
-				rect.setAttribute("width", String(w - 1.5));
-				rect.setAttribute("height", String(h - 1.5));
+				rect.setAttribute("width", rw);
+				rect.setAttribute("height", rh);
 			}
 			paint();
 		};
@@ -242,9 +271,9 @@ function RunbookOrbitBorder({ boxRef }: { boxRef: RefObject<HTMLDivElement | nul
 					x="0.75"
 					y="0.75"
 					rx="3.5"
-					pathLength="1"
-					strokeDasharray="0 1"
-					strokeLinecap="butt"
+					ry="3.5"
+					strokeDasharray="0 1000"
+					strokeLinecap="round"
 					strokeWidth="1.25"
 					stroke="var(--text-primary)"
 					fill="none"
@@ -656,24 +685,20 @@ export function RunbookCard({
 													else void runStep(index, false);
 												}}
 											>
-												<IconSwap
-													active={isConfirming || isRunning}
-													size={16}
-													idle={<Play size={16} aria-hidden="true" />}
-													swapped={
-														isRunning ? (
-															<Square size={15} aria-hidden="true" />
-														) : (
-															<Check size={16} aria-hidden="true" />
-														)
-													}
+												<TriIconSwap
+													active={isRunning ? "stop" : isConfirming ? "confirm" : "play"}
+													items={[
+														{ key: "play", icon: <Play size={16} aria-hidden="true" /> },
+														{ key: "confirm", icon: <Check size={16} aria-hidden="true" /> },
+														{ key: "stop", icon: <Square size={15} aria-hidden="true" /> },
+													]}
 												/>
 											</button>
 										)}
 									</div>
 								)}
 							</RunbookCommandLine>
-							{!format && !isDeprecated && (isConfirming || !hasExecRecordOrStaticBlock) && (
+							{!format && !isDeprecated && (requiresConfirm || isConfirming) && (
 								<div className="rb-slot-wrap" data-open={isConfirming ? "true" : "false"}>
 									<div className="rb-slot-inner">
 										<div
@@ -687,158 +712,153 @@ export function RunbookCard({
 									</div>
 								</div>
 							)}
-							{hasExecBlock &&
-								(!expanded ? (
-									<button
-										ref={(el) => {
-											if (el) kbdItemRefs.current.set(`exec-${index}`, el);
-											else kbdItemRefs.current.delete(`exec-${index}`);
-										}}
-										type="button"
-										className="rb-exec-collapsed"
-										data-rb-kbd-id={`exec-${index}`}
-										data-rb-kbd-rail="outside"
-										aria-expanded={false}
-										onClick={() => setExpandedMap((prev) => ({ ...prev, [index]: true }))}
-									>
-										<span className="rb-exec-collapsed-left">
-											{execIcon(14)}
-											<span>{collapsedTitle}</span>
-										</span>
-										<span className="rb-exec-collapsed-right">
-											<span>{rightMeta}</span>
-											<ChevronRight size={14} aria-hidden="true" />
-										</span>
-									</button>
-								) : (
-									<div className="rb-exec-expanded">
-										<div className="rb-exec-rail-col">
-											{execIcon(16)}
-											<span className="rb-exec-rail" aria-hidden="true" />
+							<AnimatedCollapse open={hasExecBlock} className="rb-exec-slot-collapse">
+								<div className="rb-exec-section">
+									{format ? (
+										<div className="rb-exec-header rb-exec-header--static" data-open="true">
+											<span className="rb-exec-left">
+												<span className="rb-exec-ico">{execIcon(14)}</span>
+												<span className="rb-exec-title">{expandedTitle}</span>
+											</span>
+											<span className="rb-exec-right">
+												<span>{rightMeta}</span>
+											</span>
 										</div>
-										<div className="rb-exec-body">
-											{format ? (
-												<div className="rb-exec-header rb-exec-header--static">
-													<span>{expandedTitle}</span>
-													<span className="rb-exec-collapsed-right">
-														<span>{rightMeta}</span>
-													</span>
-												</div>
-											) : (
-												<button
-													ref={(el) => {
-														if (el) kbdItemRefs.current.set(`exec-${index}`, el);
-														else kbdItemRefs.current.delete(`exec-${index}`);
-													}}
-													type="button"
-													className="rb-exec-header"
-													data-rb-kbd-id={`exec-${index}`}
-													data-rb-kbd-rail="outside"
-													aria-expanded={true}
-													onClick={() => setExpandedMap((prev) => ({ ...prev, [index]: false }))}
-												>
-													<span>{expandedTitle}</span>
-													<span className="rb-exec-collapsed-right">
-														<span>{rightMeta}</span>
-														<ChevronRight
-															size={14}
-															className="rb-exec-chev rb-exec-chev--open"
-															aria-hidden="true"
-														/>
-													</span>
-												</button>
-											)}
-											{(isBlocked || !isRunning) && (
-												<div className="rb-exec-fields">
-													{isBlocked ? (
-														<>
-															<div className="rb-exec-field">
-																<span className="rb-exec-field-key">状态</span>
-																<span className="rb-exec-field-val rb-exec-field-val--danger">
-																	已拦截（未执行）
-																</span>
-															</div>
-															<div className="rb-exec-field">
-																<span className="rb-exec-field-key">时间</span>
-																<span className="rb-exec-field-val">{timeDisplay}</span>
-															</div>
-														</>
+									) : (
+										<button
+											ref={(el) => {
+												if (el) kbdItemRefs.current.set(`exec-${index}`, el);
+												else kbdItemRefs.current.delete(`exec-${index}`);
+											}}
+											type="button"
+											className="rb-exec-header"
+											data-rb-kbd-id={`exec-${index}`}
+											data-rb-kbd-rail="outside"
+											data-open={expanded ? "true" : "false"}
+											aria-expanded={expanded}
+											onClick={() => setExpandedMap((prev) => ({ ...prev, [index]: !expanded }))}
+										>
+											<span className="rb-exec-left">
+												<span className="rb-exec-ico">{execIcon(14)}</span>
+												<span className="rb-exec-title">
+													{isRunning ? (
+														<RunningLight active>
+															{expanded ? expandedTitle : collapsedTitle}
+														</RunningLight>
+													) : expanded ? (
+														expandedTitle
 													) : (
-														<>
-															{exec?.exitCode != null && (
+														collapsedTitle
+													)}
+												</span>
+											</span>
+											<span className="rb-exec-right">
+												<span>{rightMeta}</span>
+												<span className="rb-exec-chev" aria-hidden="true">
+													<ChevronRight size={14} />
+												</span>
+											</span>
+										</button>
+									)}
+									<AnimatedCollapse open={expanded} className="rb-exec-collapse">
+										<div className="rb-exec-detail-inner">
+											<div className="rb-exec-rail-col">
+												<span className="rb-exec-rail" aria-hidden="true" />
+											</div>
+											<div className="rb-exec-body">
+												{(isBlocked || !isRunning) && (
+													<div className="rb-exec-fields">
+														{isBlocked ? (
+															<>
 																<div className="rb-exec-field">
-																	<span className="rb-exec-field-key">退出码</span>
-																	<span
-																		className={`rb-exec-field-val ${
-																			execStatus === "succeeded"
-																				? "rb-exec-field-val--ok"
-																				: "rb-exec-field-val--danger"
-																		}`}
-																	>
-																		{exec.exitCode}
+																	<span className="rb-exec-field-key">状态</span>
+																	<span className="rb-exec-field-val rb-exec-field-val--danger">
+																		已拦截（未执行）
 																	</span>
 																</div>
-															)}
-															<div className="rb-exec-field">
-																<span className="rb-exec-field-key">时间</span>
-																<span className="rb-exec-field-val">{timeDisplay}</span>
+																<div className="rb-exec-field">
+																	<span className="rb-exec-field-key">时间</span>
+																	<span className="rb-exec-field-val">{timeDisplay}</span>
+																</div>
+															</>
+														) : (
+															<>
+																{exec?.exitCode != null && (
+																	<div className="rb-exec-field">
+																		<span className="rb-exec-field-key">退出码</span>
+																		<span
+																			className={`rb-exec-field-val ${
+																				execStatus === "succeeded"
+																					? "rb-exec-field-val--ok"
+																					: "rb-exec-field-val--danger"
+																			}`}
+																		>
+																			{exec.exitCode}
+																		</span>
+																	</div>
+																)}
+																<div className="rb-exec-field">
+																	<span className="rb-exec-field-key">时间</span>
+																	<span className="rb-exec-field-val">{timeDisplay}</span>
+																</div>
+															</>
+														)}
+													</div>
+												)}
+												{reasonText && (
+													<div className="rb-exec-notice rb-exec-notice--danger">
+														{isBlocked ? (
+															<ShieldAlert size={14} aria-hidden="true" />
+														) : (
+															<CircleX size={14} aria-hidden="true" />
+														)}
+														<span>{reasonText}</span>
+													</div>
+												)}
+												{statusNote && (
+													<div className="rb-exec-notice">
+														<Info size={14} aria-hidden="true" />
+														<span>{statusNote}</span>
+													</div>
+												)}
+												{!isBlocked && exec?.output ? (
+													<div className="rb-exec-output-wrap">
+														{!format && (
+															<div className="rb-exec-output-copy">
+																<CopyButton
+																	value={exec.output}
+																	label={`复制第 ${index + 1} 条命令输出`}
+																	compact
+																/>
 															</div>
-														</>
-													)}
-												</div>
-											)}
-											{reasonText && (
-												<div className="rb-exec-notice rb-exec-notice--danger">
-													{isBlocked ? (
-														<ShieldAlert size={14} aria-hidden="true" />
-													) : (
-														<CircleX size={14} aria-hidden="true" />
-													)}
-													<span>{reasonText}</span>
-												</div>
-											)}
-											{statusNote && (
-												<div className="rb-exec-notice">
-													<Info size={14} aria-hidden="true" />
-													<span>{statusNote}</span>
-												</div>
-											)}
-											{!isBlocked && exec?.output ? (
-												<div className="rb-exec-output-wrap">
-													{!format && (
-														<div className="rb-exec-output-copy">
-															<CopyButton
-																value={exec.output}
-																label={`复制第 ${index + 1} 条命令输出`}
-																compact
-															/>
-														</div>
-													)}
-													<pre className={`rb-exec-output${format ? " rb-exec-output--export" : ""}`}>
-														{exec.output}
-													</pre>
-												</div>
-											) : (
-												!isBlocked &&
-												isRunning && (
-													<pre className={`rb-exec-output${format ? " rb-exec-output--export" : ""}`}>
-														等待终端输出…
-													</pre>
-												)
-											)}
-											{!isRunning && Boolean(exec) && (
-												<div className="rb-exec-notice">
-													<Info size={14} aria-hidden="true" />
-													<span>
-														{isBlocked
-															? "拦截结果已写入下次对话上下文（不触发模型调用）。"
-															: "结果已写入下次对话上下文（不触发模型调用）。"}
-													</span>
-												</div>
-											)}
+														)}
+														<pre className={`rb-exec-output${format ? " rb-exec-output--export" : ""}`}>
+															{exec.output}
+														</pre>
+													</div>
+												) : (
+													!isBlocked &&
+													isRunning && (
+														<pre className={`rb-exec-output${format ? " rb-exec-output--export" : ""}`}>
+															等待终端输出…
+														</pre>
+													)
+												)}
+												{!isRunning && Boolean(exec) && (
+													<div className="rb-exec-notice">
+														<Info size={14} aria-hidden="true" />
+														<span>
+															{isBlocked
+																? "拦截结果已写入下次对话上下文（不触发模型调用）。"
+																: "结果已写入下次对话上下文（不触发模型调用）。"}
+														</span>
+													</div>
+												)}
+											</div>
 										</div>
-									</div>
-								))}
+									</AnimatedCollapse>
+								</div>
+							</AnimatedCollapse>
 						</li>
 					);
 				})}

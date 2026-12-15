@@ -1,17 +1,14 @@
 # 待办与待决议题
 
-本文仅记录当前尚未完成的开发任务、待决议题与发布前真机验收项。已完成项随合入移出，不再保留历史验收流水。
+本文仅记录当前未完成的开发任务、待决议题与发布前真机验收项。已完成项随合入移出。
 
 ## 主线未完阶段
 
 | 阶段 | 模块 | 剩余待办 | 依据 |
 |---|---|---|---|
-| 阶段 9.4 | `desktop` / `web` | 键盘友好交互按 `P1-4`（侧栏与抽屉）→ `P2`（对话浏览态、登录账号、灯箱与快捷面板视觉统一）收尾 | [9.4.keyboard-navigation.md](rust/plan/9.4.keyboard-navigation.md) · [ADR-024](ADR.md#adr-024设置页改用无框通栏细线流并确立-altm-键位与单键全选切换) |
-| 阶段 10 | `desktop` / `tui` | 完成内置 TUI 分支树、命令清单块与半行视觉滚动的真窗、异构 DPI、中文输入法候选框与硬件采样停帧实测 | [10.tui.md](rust/plan/10.tui.md) · [ADR-043](ADR.md#adr-043内置-tui-原地承载底部半屏分支树独立命令清单块与半行视觉滚动) |
-| 阶段 11 | `codemode` | 完成 `xtask dist` 静态产物导入表核验（确认无新增外置 DLL）与真窗交互验收（代码、三端界面、导出与自动化测试已落地） | [11.codemode.md](rust/plan/11.codemode.md) · [ADR-046](ADR.md#adr-046启用-pi-runtimecodemode-并采用复用既有工具护栏的只读脚本沙箱) |
-| 阶段 12 | `release` | 构建单文件便携引导器（`portable.exe`），接入生产升级公钥 `CST_UPDATE_PUBLIC_KEY` | [ADR-006](ADR.md#adr-006阶段-11-采用单文件便携引导器与直观子目录分发) · [ADR-045](ADR.md#adr-045清退旧版-nodepi-过渡资产并统一开发启动入口) |
-| 阶段 13 | `kit` / `server` / `desktop` / `web` | 完成 UAC 提权真窗运行、跨机历史清单与杀软环境实测验收（执行器、审查护栏、Hook、双端界面、导出与自动化测试已落地） | [13.runbook-execution.md](rust/plan/13.runbook-execution.md) · [ADR-048](ADR.md#adr-048交互式-runbook-采用用户主动触发-hookpowershell-51-与选项-a-边界) |
-| 优化阶段 3 | `pi-core` / `web` / `desktop` | 3A：`pi-session` 内部结构整理与 Web 全局事件订阅、大组件拆分；3B：桌面端首帧与长会话复测，分记 ZIP 与解包体积 | [OVERVIEW.md](OVERVIEW.md) |
+| 阶段 9.4 | `desktop` / `web` | 键盘友好交互按 `P1-4`（侧栏与抽屉）→ `P2`（对话浏览态、登录账号、灯箱与快捷面板视觉统一）收尾 | [storybook.html](../design/storybook.html) · [cst-pilot-desktop.pen](../design/cst-pilot-desktop.pen) |
+| 阶段 12 | `release` | 构建单文件便携引导器（`portable.exe`） | [ADR-006](ADR.md#adr-006远期采用单文件便携引导器与直观子目录分发) |
+| 优化阶段 3 | `pi-session` / `desktop` | `pi-session` 内部结构整理与 Web 全局事件订阅整理；桌面端首帧与长会话复测，分记 ZIP 与解包体积 | [OVERVIEW.md](OVERVIEW.md) |
 
 ## 功能迭代待办
 
@@ -39,7 +36,8 @@
 
 验收步骤与合格判据见 [TESTING.md](TESTING.md#3-windows-兼容性风险与发布前真机验收)：
 
-- [ ] **存储多环境实盘验收（阶段 9.3 `1E`）**：覆盖 SATA/USB-SAT/RST 控制器、真实断连 SMB/UNC、4Kn 盘、BitLocker 加密与锁定两态、热拔插换盘与只读介质。
-- [ ] **桌面端与 TUI 真窗验收**：覆盖 Windows 前台输入、UAC 提权、异构 DPI 跨屏拖动、中文输入法候选框、远程桌面与硬件诊断停帧。
-- [ ] **Windows 兼容矩阵抽样**：完成 Win10（含 1809 / LTSC）、Win11、家庭中文版、神州网信政府版、WinPE 及国产杀软环境 `C01–C10` 抽样验收。
+- [ ] **存储多环境实盘验收**：覆盖 SATA/USB-SAT/RST 控制器、真实断连 SMB/UNC、4Kn 盘、BitLocker 加密与锁定两态、热拔插换盘与只读介质。
+- [ ] **桌面端、内置 TUI 与交互式工具真窗验收**：覆盖 Windows 前台输入、UAC 提权下 Runbook 执行与杀软拦截、内置 TUI 分支树与半行滚动、`codemode` 真窗交互、异构 DPI 跨屏拖动、中文输入法候选框、远程桌面与硬件诊断停帧。
+- [ ] **全局截图、环境采集与提权降级真机验收**：覆盖多显示器异构 DPI 下的 `F1` 框选标注与 `左 Ctrl + 右 Ctrl` 静默快截、高权窗口（任务管理器/设备管理器）捕获、双端灯箱 340px 抽屉与「移出文本」降级，以及 `CST_ALLOW_UNELEVATED=1` 与 UAC 取消降级启动。
+- [ ] **静态产物与 Windows 兼容矩阵抽样**：完成 `xtask dist` PE 导入表核验（确认无外置 DLL）及 Win10（含 1809 / LTSC）、Win11、家庭中文版、神州网信政府版、WinPE 与国产杀软环境 `C01–C10` 抽样验收。
 - [ ] **发行包签名与原位升级实测**：使用生产公钥完成干净 `xtask dist` 签名、U 盘原位升级与 15 秒健康检查回滚实测。

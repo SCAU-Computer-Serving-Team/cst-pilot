@@ -4,7 +4,13 @@ import { type FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { useNavigate, useSearchParams } from "react-router";
 import { apiJson } from "../data/api";
 import { commonOutputLimit, DEFAULT_CONTEXT_WINDOW, FALLBACK_MAX_TOKENS } from "../settings/custom-model-defaults";
-import { SettingsHeading, SettingsSection, useSettingsFeedback } from "../settings/settings-frame";
+import {
+	focusSettingsStop,
+	querySettingsRouteStops,
+	SettingsHeading,
+	SettingsSection,
+	useSettingsFeedback,
+} from "../settings/settings-frame";
 import { SettingsSearch } from "../settings/settings-search";
 import { useAnimatedHeight } from "../settings/use-animated-height";
 import { IconSwap } from "../shell/icon-swap";
@@ -109,6 +115,39 @@ export default function CustomModelService() {
 	useEffect(() => {
 		if (shell?.appActive) closeProtocolPopover();
 	}, [shell?.appActive, closeProtocolPopover]);
+
+	useEffect(() => {
+		if (loading) return;
+		const el = protocolTriggerRef.current;
+		if (!el) return;
+		function onProtocolTriggerKeyDown(event: KeyboardEvent) {
+			if (protocolOpen || event.isComposing || event.keyCode === 229) return;
+			if (event.altKey && event.key === "ArrowDown") {
+				event.preventDefault();
+				event.stopPropagation();
+				setProtocolOpen(true);
+				return;
+			}
+			if (
+				!event.altKey &&
+				!event.ctrlKey &&
+				!event.metaKey &&
+				!event.shiftKey &&
+				(event.key === "ArrowUp" || event.key === "ArrowDown")
+			) {
+				event.preventDefault();
+				event.stopPropagation();
+				const route = el?.closest<HTMLElement>(".settings-route");
+				const focusables = querySettingsRouteStops(route);
+				const idx = el ? focusables.indexOf(el) : -1;
+				if (idx < 0) return;
+				const next = event.key === "ArrowUp" ? focusables[idx - 1] : focusables[idx + 1];
+				focusSettingsStop(next);
+			}
+		}
+		el.addEventListener("keydown", onProtocolTriggerKeyDown, true);
+		return () => el.removeEventListener("keydown", onProtocolTriggerKeyDown, true);
+	}, [protocolOpen, loading]);
 
 	// 打开行内删除确认时自动聚焦安全的「取消」钮；取消或失败关闭后将焦点归还「移除」触发钮。
 	useEffect(() => {
@@ -444,8 +483,11 @@ export default function CustomModelService() {
 									<button
 										type="button"
 										className="settings-inline-action"
-										disabled={testingConnection || working || loading}
-										onClick={() => void testConnection()}
+										aria-disabled={testingConnection || working || loading || undefined}
+										onClick={() => {
+											if (testingConnection || working || loading) return;
+											void testConnection();
+										}}
 									>
 										{testingConnection ? "测试中…" : "测试连接"}
 									</button>
@@ -457,8 +499,9 @@ export default function CustomModelService() {
 													? "settings-inline-action"
 													: "settings-inline-action settings-inline-action--primary"
 											}
-											disabled={working || loading}
+											aria-disabled={working || loading || undefined}
 											onClick={() => {
+												if (working || loading) return;
 												setEditingKey((prev) => {
 													if (prev) setKey("");
 													return !prev;
@@ -494,8 +537,11 @@ export default function CustomModelService() {
 									type="button"
 									className="btn-icon sm-28"
 									aria-label="刷新模型目录"
-									disabled={refreshingCatalog || working}
-									onClick={() => void refreshCatalog()}
+									aria-disabled={refreshingCatalog || working || undefined}
+									onClick={() => {
+										if (refreshingCatalog || working) return;
+										void refreshCatalog();
+									}}
 								>
 									<RefreshCw
 										size={14}
@@ -648,12 +694,15 @@ export default function CustomModelService() {
 						<button
 							type="button"
 							className="tier-1-btn-outline"
-							disabled={working}
-							onClick={() => void navigate("/settings", { viewTransition: true })}
+							aria-disabled={working || undefined}
+							onClick={() => {
+								if (working) return;
+								void navigate("/settings", { viewTransition: true });
+							}}
 						>
 							取消
 						</button>
-						<button type="submit" className="tier-1-btn-primary" disabled={working}>
+						<button type="submit" className="tier-1-btn-primary" aria-disabled={working || undefined}>
 							{working ? "正在保存…" : editing ? "保存修改" : "添加提供商"}
 						</button>
 					</div>

@@ -14,6 +14,7 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         self.topbar_session_more_open = false;
+        self.topbar_session_more_kbd_active = false;
         let prior = self.topbar_session_more_prior_focus.take();
         self.restore_surface_focus(prior, window, cx);
         cx.notify();
@@ -21,6 +22,7 @@ impl AppShell {
 
     pub(super) fn reset_account_menu(&mut self) {
         self.account_menu_open = false;
+        self.account_menu_kbd_active = false;
         self.account_menu_prior_focus = None;
         self.account_presence = TransitionState::default();
     }
@@ -43,6 +45,9 @@ impl AppShell {
             self.account_menu_prior_focus = Some(trigger.clone());
             trigger.focus(window, cx);
             self.account_menu_open = true;
+            self.account_menu_idx = 0;
+            self.account_menu_kbd_active = false;
+            self.account_menu_last_pointer = Some(window.mouse_position());
             self.tooltip_overlay
                 .update(cx, motion::DesktopTooltips::dismiss);
             cx.notify();
@@ -51,6 +56,7 @@ impl AppShell {
 
     pub(super) fn close_account_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.account_menu_open = false;
+        self.account_menu_kbd_active = false;
         let prior = self.account_menu_prior_focus.take();
         self.restore_surface_focus(prior, window, cx);
         cx.notify();
@@ -136,6 +142,7 @@ impl AppShell {
         if self.sidebar_context_menu.take().is_none() {
             return false;
         }
+        self.sidebar_menu_kbd_active = false;
         let prior = self
             .sidebar_menu_prior_focus
             .take()

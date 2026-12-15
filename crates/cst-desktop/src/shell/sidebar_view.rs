@@ -59,6 +59,9 @@ impl AppShell {
                 account_initial,
                 self.account_menu_open,
                 &self.sidebar_collapse_focus,
+                &self.sidebar_new_focus,
+                &self.sidebar_dashboard_focus,
+                &self.sidebar_all_sessions_focus,
                 &self.sidebar_account_focus,
                 &self.sidebar_settings_focus,
                 &palette,
@@ -129,6 +132,9 @@ impl AppShell {
                                 this.sidebar_menu_prior_focus = window.focused(cx);
                             }
                             this.sidebar_context_menu = Some((sid, pos));
+                            this.sidebar_menu_idx = 0;
+                            this.sidebar_menu_kbd_active = false;
+                            this.sidebar_menu_last_pointer = Some(window.mouse_position());
                             this.sidebar_menu_focus.focus(window, cx);
                             cx.notify();
                         });
@@ -310,6 +316,8 @@ impl AppShell {
                         transparency_enabled,
                         scale_factor,
                         entity,
+                        window,
+                        cx,
                     ));
                 }
             } else {
@@ -374,6 +382,8 @@ impl AppShell {
                             transparency_enabled,
                             scale_factor,
                             entity,
+                            window,
+                            cx,
                         ));
                     }
                 } else {
@@ -405,6 +415,8 @@ impl AppShell {
                     transparency_enabled,
                     scale_factor,
                     entity,
+                    window,
+                    cx,
                 ));
             }
         }

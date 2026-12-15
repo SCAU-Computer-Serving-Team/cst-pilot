@@ -28,6 +28,17 @@ const state = (): SessionDetail => ({
 	queue: { version: 0, items: [], paused: false },
 	ui: [],
 });
+test("同毫秒内不同发送不合并，剥图重放不覆盖完整附图", () => {
+	const image = { type: "image" as const, mimeType: "image/png", data: "data" };
+	const first: Message = { role: "user", clientMessageId: "a", content: [image], timestamp: 2 };
+	const second: Message = { role: "user", clientMessageId: "b", content: "下一条", timestamp: 2 };
+	const combined = commitMessage(commitMessage(state(), first), second);
+	assert.equal(combined.entries.length, 3);
+	const replay = commitMessage(combined, { ...first, content: [], contentPending: true });
+	assert.equal(replay.entries[1]?.message, first);
+	assert.equal(replay.entries[2]?.message, second);
+});
+
 test("结束事件直接承接完整正文，重放不重复，并保留服务端条目 ID", () => {
 	const end: Message = { role: "assistant", content: "正文完整结论", timestamp: 2, stopReason: "stop" };
 	const first = commitMessage(state(), end);

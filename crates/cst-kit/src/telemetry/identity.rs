@@ -50,7 +50,7 @@ impl Installation {
             installation_id: Uuid::new_v4().to_string(),
             key,
         };
-        let encoded = Zeroizing::new(json!({"installationId":value.installation_id,"identityKey":STANDARD.encode(value.key.as_ref())}).to_string().into_bytes());
+        let encoded = Zeroizing::new(json!({"installationId":value.installation_id,"identityKey":STANDARD.encode(value.key.as_slice())}).to_string().into_bytes());
         if storage
             .atomic(&path, &encoded, false, &CancellationToken::new())
             .is_ok()

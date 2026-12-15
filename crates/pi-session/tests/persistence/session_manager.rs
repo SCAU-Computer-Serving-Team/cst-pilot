@@ -27,6 +27,53 @@ fn sample_assistant(text: &str) -> AgentMessage {
     AgentMessage::Assistant(msg)
 }
 
+#[cfg(feature = "test-support")]
+#[test]
+fn input_metadata_is_atomic_across_failed_rewrite_and_restart() {
+    let dir = std::env::temp_dir().join(pi_ai::uuid_v7());
+    fs::create_dir_all(&dir).unwrap();
+    let mut sm = SessionManager::create("/workspace/proj", &dir, None).unwrap();
+    sm.append_message(AgentMessage::User(UserMessage::new("before")))
+        .unwrap();
+    let file = sm.get_session_file().unwrap().to_owned();
+    let before = fs::read(&file).unwrap();
+    let append = |sm: &mut SessionManager| {
+        sm.append_input_with_metadata(
+            AgentMessage::User(UserMessage::new("image")),
+            "cid",
+            Some("cid"),
+            Some((
+                "test.image".into(),
+                json!({"images":[{"imageIndex":1,"imageSha256":"a".repeat(64)}]}),
+            )),
+        )
+    };
+    sm.fault_injection()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .fail_rewrite_before_rename = true;
+    assert!(append(&mut sm).is_err());
+    assert_eq!(sm.get_entry_count(), 1);
+    assert_eq!(fs::read(&file).unwrap(), before);
+    drop(sm);
+    let mut sm = SessionManager::open(&file, Some(dir.clone()), None).unwrap();
+    let id = append(&mut sm).unwrap();
+    drop(sm);
+    let sm = SessionManager::open(&file, Some(dir.clone()), None).unwrap();
+    let branch = sm.get_branch(None);
+    assert_eq!(branch.len(), 4);
+    for entry in &branch[2..] {
+        let SessionEntry::Custom(c) = entry else {
+            panic!("missing metadata")
+        };
+        assert_eq!(c.data.as_ref().unwrap()["userEntryId"], id);
+    }
+    assert_eq!(branch[1].id(), id);
+    drop(sm);
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn lazy_flush_creates_file_only_on_first_user_or_assistant_message() {
     let dir = test_temp_dir("lazy-flush");

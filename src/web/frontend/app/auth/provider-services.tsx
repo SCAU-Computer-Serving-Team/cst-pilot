@@ -4,7 +4,7 @@ import { describeAccount } from "../account/format";
 import { useAccount } from "../account/use-account";
 import type { ProviderStatus } from "../data/api";
 import { providerDescription } from "../settings/provider-list";
-import { querySettingsRouteStops, SettingsLink } from "../settings/settings-frame";
+import { focusSettingsStop, querySettingsRouteStops, SettingsLink } from "../settings/settings-frame";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { resolveListNavKey } from "../shell/keyboard-navigation";
 import { configurationPath, initialLogin } from "./providers";
@@ -57,7 +57,7 @@ export function ProviderServices({
 					event.preventDefault();
 					setActiveId(null);
 					setKbdActive(false);
-					prev.focus();
+					focusSettingsStop(prev);
 					return;
 				}
 			}
@@ -83,7 +83,7 @@ export function ProviderServices({
 					event.preventDefault();
 					setActiveId(null);
 					setKbdActive(false);
-					nextStop.focus();
+					focusSettingsStop(nextStop);
 					return;
 				}
 			}

@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use base64::Engine;
 use reqwest::{Method, Response};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -22,6 +23,7 @@ pub struct AppHttpClient {
     base_url: String,
     host_header: String,
     app_token: Zeroizing<String>,
+    capture_claimant: Uuid,
     client: reqwest::Client,
     hub: Option<std::sync::Arc<cst_collect::CollectionHub>>,
 }
@@ -51,6 +53,7 @@ impl AppHttpClient {
             base_url: format!("http://127.0.0.1:{port}"),
             host_header: format!("127.0.0.1:{port}"),
             app_token: Zeroizing::new(app_token.into()),
+            capture_claimant: Uuid::new_v4(),
             client,
             hub: None,
         })
@@ -1332,16 +1335,44 @@ impl AppHttpClient {
         include_thinking: bool,
         include_tools: bool,
     ) -> Result<Value, ClientError> {
+        self.create_session_export_with_compression(
+            session_id,
+            format,
+            theme,
+            include_thinking,
+            include_tools,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_session_export_with_compression(
+        &self,
+        session_id: &str,
+        format: &str,
+        theme: &str,
+        include_thinking: bool,
+        include_tools: bool,
+        compression_preset: Option<&str>,
+    ) -> Result<Value, ClientError> {
         let sid = encode_segment(session_id);
+        let mut body = json!({
+            "format": format,
+            "theme": theme,
+            "includeThinking": include_thinking,
+            "includeTools": include_tools,
+        });
+        if format != "html"
+            && let Some(obj) = body.as_object_mut()
+            && let Some(p) = compression_preset
+        {
+            obj.insert("compressionPreset".to_owned(), json!(p));
+        }
         self.request_value(
             Method::POST,
             &format!("/api/sessions/{sid}/exports"),
-            Some(&json!({
-                "format": format,
-                "theme": theme,
-                "includeThinking": include_thinking,
-                "includeTools": include_tools,
-            })),
+            Some(&body),
             None,
             Some(Duration::from_secs(30)),
         )
@@ -1698,6 +1729,252 @@ impl AppHttpClient {
         self.request_value(
             Method::PATCH,
             &format!("/api/auth/{pid}/endpoint"),
+            Some(&body),
+            None,
+            Some(Duration::from_secs(10)),
+        )
+        .await
+    }
+
+    pub async fn get_capture_settings(&self) -> Result<Value, ClientError> {
+        self.request_value(
+            Method::GET,
+            "/api/settings/capture",
+            None,
+            None,
+            Some(Duration::from_secs(10)),
+        )
+        .await
+    }
+
+    pub async fn patch_capture_settings(&self, patch: &Value) -> Result<Value, ClientError> {
+        self.request_value(
+            Method::PATCH,
+            "/api/settings/capture",
+            Some(patch),
+            None,
+            Some(Duration::from_secs(10)),
+        )
+        .await
+    }
+
+    pub async fn trigger_capture(
+        &self,
+        mode: &str,
+        hide_window: bool,
+        dark_mode: bool,
+        origin_draft_key: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let mut body = json!({
+            "mode": mode,
+            "hideWindow": hide_window,
+            "darkMode": dark_mode,
+        });
+        if let Some(obj) = body.as_object_mut() {
+            if hide_window {
+                obj.insert("hidePid".to_owned(), json!(std::process::id()));
+            }
+            if let Some(draft_key) = origin_draft_key
+                && !draft_key.trim().is_empty()
+            {
+                obj.insert("originDraftKey".to_owned(), json!(draft_key));
+            }
+        }
+        self.request_value(
+            Method::POST,
+            "/api/capture/trigger",
+            Some(&body),
+            None,
+            Some(Duration::from_secs(10)),
+        )
+        .await
+    }
+
+    pub async fn fetch_capture_payload(&self, capture_id: &str) -> Result<Value, ClientError> {
+        let cid = encode_segment(capture_id);
+        let url = format!("/api/capture/{cid}?claimant={}", self.capture_claimant);
+        let fetch =
+            || self.request_value(Method::GET, &url, None, None, Some(Duration::from_secs(15)));
+        match fetch().await {
+            Err(e) if e.is_disconnected() => fetch().await,
+            result => result,
+        }
+    }
+
+    pub async fn ack_capture_payload(&self, capture_id: &str) -> Result<(), ClientError> {
+        let cid = encode_segment(capture_id);
+        let ack = format!("/api/capture/{cid}/ack?claimant={}", self.capture_claimant);
+        let confirm =
+            || self.request_value(Method::POST, &ack, None, None, Some(Duration::from_secs(5)));
+        if let Err(err) = confirm().await {
+            if !err.is_disconnected() {
+                return Err(err);
+            }
+            confirm().await?;
+        }
+        Ok(())
+    }
+
+    pub async fn get_capture_payload(&self, capture_id: &str) -> Result<Value, ClientError> {
+        let image = self.fetch_capture_payload(capture_id).await?;
+        self.ack_capture_payload(capture_id).await?;
+        Ok(image)
+    }
+
+    pub async fn lifecycle_exit(&self, timeout: Duration) -> Result<Value, ClientError> {
+        self.request_value(
+            Method::POST,
+            "/api/lifecycle/exit",
+            Some(&json!({ "confirm": "stop" })),
+            None,
+            Some(timeout),
+        )
+        .await
+    }
+
+    pub async fn delete_staged_capture(&self, capture_id: &str) -> Result<Value, ClientError> {
+        let cid = encode_segment(capture_id);
+        self.request_value(
+            Method::DELETE,
+            &format!("/api/capture/{cid}?claimant={}", self.capture_claimant),
+            None,
+            None,
+            Some(Duration::from_secs(10)),
+        )
+        .await
+    }
+
+    pub async fn submit_capture_payload(
+        &self,
+        request_id: &str,
+        payload: &Value,
+    ) -> Result<Value, ClientError> {
+        self.request_value(
+            Method::POST,
+            "/api/capture/submit",
+            Some(&json!({
+                "requestId": request_id,
+                "payload": payload,
+            })),
+            None,
+            Some(Duration::from_secs(15)),
+        )
+        .await
+    }
+
+    /// Submits raw overlay image bytes directly without Base64 expansion so 4K/8K lossless captures
+    /// transfer cleanly over loopback and are gated uniformly at the server boundary.
+    pub async fn submit_capture_raw(
+        &self,
+        meta: &Value,
+        raw_bytes: Vec<u8>,
+    ) -> Result<Value, ClientError> {
+        let path_and_query = "/api/capture/submit-raw";
+        let started = std::time::Instant::now();
+        let req_id = Self::next_http_request_id();
+        let url = self.loopback_url(path_and_query)?;
+        let meta_bytes = serde_json::to_vec(meta).map_err(|e| ClientError::Server {
+            status: 400,
+            code: "invalid_request".into(),
+            message: format!("序列化截图元数据失败：{e}"),
+        })?;
+        let meta_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&meta_bytes);
+        let req = self
+            .client
+            .post(url)
+            .header("Host", &self.host_header)
+            .header("X-CST-Client", "app")
+            .header("X-CST-Request-Id", &req_id)
+            .header("Authorization", self.auth_header_value())
+            .header("Content-Type", "application/octet-stream")
+            .header("X-CST-Capture-Meta", meta_b64)
+            .timeout(Duration::from_secs(30))
+            .body(raw_bytes);
+        let resp = req.send().await.map_err(|e| {
+            let msg = format!("无法连接本机后台服务：{e}");
+            self.emit_http_roundtrip(
+                "POST",
+                path_and_query,
+                &req_id,
+                None,
+                started.elapsed().as_millis() as u64,
+                Some(&msg),
+            );
+            ClientError::Disconnected(msg)
+        })?;
+        let status = resp.status().as_u16();
+        let bytes = resp.bytes().await.map_err(|e| {
+            let msg = format!("读取本机后台服务响应中断：{e}");
+            self.emit_http_roundtrip(
+                "POST",
+                path_and_query,
+                &req_id,
+                Some(status),
+                started.elapsed().as_millis() as u64,
+                Some(&msg),
+            );
+            ClientError::Disconnected(msg)
+        })?;
+        let dur_ms = started.elapsed().as_millis() as u64;
+        let parsed: Option<Value> = if bytes.is_empty() {
+            None
+        } else {
+            serde_json::from_slice(&bytes).ok()
+        };
+        if !(200..300).contains(&status) {
+            let err = ClientError::from_http_response(status, parsed.as_ref());
+            self.emit_http_roundtrip(
+                "POST",
+                path_and_query,
+                &req_id,
+                Some(status),
+                dur_ms,
+                Some(&err.to_string()),
+            );
+            return Err(err);
+        }
+        self.emit_http_roundtrip("POST", path_and_query, &req_id, Some(status), dur_ms, None);
+        Ok(parsed.unwrap_or(Value::Null))
+    }
+
+    pub async fn open_saved_capture_directory(
+        &self,
+        capture_id: &str,
+    ) -> Result<Value, ClientError> {
+        let cid = encode_segment(capture_id);
+        self.request_value(
+            Method::POST,
+            &format!("/api/capture/saved/{cid}/open-directory"),
+            Some(&json!({})),
+            None,
+            Some(Duration::from_secs(10)),
+        )
+        .await
+    }
+
+    pub async fn complete_capture_overlay(
+        &self,
+        request_id: &str,
+        status: &str,
+        error: Option<&str>,
+    ) -> Result<Value, ClientError> {
+        let status = if status == "copied" && cst_os::overlay_control::cancelled_for(request_id) {
+            "cancelled"
+        } else {
+            status
+        };
+        let mut body = json!({
+            "requestId": request_id,
+            "status": status,
+        });
+        if let Some(err) = error
+            && let Some(obj) = body.as_object_mut()
+        {
+            obj.insert("error".to_owned(), json!(err));
+        }
+        self.request_value(
+            Method::POST,
+            "/api/capture/overlay-complete",
             Some(&body),
             None,
             Some(Duration::from_secs(10)),

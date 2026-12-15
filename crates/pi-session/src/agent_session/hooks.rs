@@ -384,10 +384,22 @@ impl AgentSession {
                             .as_ref()
                             .map_or(0, |s| Arc::as_ptr(&s.inner) as usize);
                         Box::pin(RUN_SESSION.scope(id, async move {
+                            let limit = model
+                                .input_limits
+                                .as_ref()
+                                .and_then(|limits| limits.max_request_bytes);
                             let result = match previous {
-                                Some(cb) => cb(payload, model).await,
+                                Some(cb) => cb(payload.clone(), model).await,
                                 None => None,
                             };
+                            // Verify the actual provider envelope after all payload hooks.
+                            // Every transport checks this token before starting a request.
+                            if let Some(limit) = limit
+                                && !serde_json::to_vec(result.as_ref().unwrap_or(&payload))
+                                    .is_ok_and(|body| body.len() <= limit)
+                            {
+                                token.cancel();
+                            }
                             if runner.runtime().check_active().is_err()
                                 || session.is_none_or(|s| s.ensure_runtime_writable().is_err())
                             {
@@ -815,6 +827,15 @@ impl AgentSession {
             return Err(fatal);
         }
 
+        let binding = if message.role() == "user" {
+            self.inner
+                .inbox_bindings
+                .lock()
+                .unwrap()
+                .remove(&message.timestamp())
+        } else {
+            None
+        };
         let inbox_steer = if let AgentMessage::User(_) = &message {
             self.inner
                 .inbox_steers
@@ -908,7 +929,14 @@ impl AgentSession {
         // 将最终消息持久化到 SessionManager；失败时设置会话级终止标记并停止运行
         let persist_res: Result<String, SessionStoreError> =
             self.with_session_manager_internal(|sm| {
-                if let Some(id) = &inbox_steer {
+                if let Some(binding) = binding {
+                    sm.append_input_with_metadata(
+                        message.clone(),
+                        &binding.client_id,
+                        inbox_steer.as_deref().or(queue_item_id.as_deref()),
+                        binding.metadata,
+                    )
+                } else if let Some(id) = &inbox_steer {
                     sm.append_queued_user_message(message.clone(), id, Some(id))
                 } else if let Some((client_id, _)) = &input_correlation {
                     sm.append_queued_user_message(

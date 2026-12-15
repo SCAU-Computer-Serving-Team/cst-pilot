@@ -237,11 +237,20 @@ fn d3d11_single_window_sky_frosted_glass_and_device_recovery() {
     }
     .paint(&draw)
     .unwrap();
+    // Exercise 3-pass separable high-DPI full-window scrim (`ds=4`) and verify RTV/viewport restoration.
+    D3d11FrostedGlassSurface {
+        spec: FrostedGlassSpec::scrim(&DesktopPalette::dark()),
+        scale_factor: 2.0,
+    }
+    .paint(&draw)
+    .unwrap();
+    // Follow-up draw on the same RTV proves Pass 3 restored GPUI's original render target cleanly.
+    sky.paint(&draw).unwrap();
 
     let after_h1 = surface_diagnostics();
     assert!(after_h1.device_build_count > before.device_build_count);
     assert!(after_h1.sky_draw_count > before.sky_draw_count);
-    assert!(after_h1.frosted_draw_count > before.frosted_draw_count);
+    assert!(after_h1.frosted_draw_count >= before.frosted_draw_count + 2);
 
     // 3. Second independent ID3D11Device simulates device-removed / adapter recreate -> automatic pipeline rebuild!
     let h2 = OffscreenD3d11Harness::create(192, 128);

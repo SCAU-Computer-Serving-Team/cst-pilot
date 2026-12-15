@@ -5,6 +5,7 @@ use cst_client::{ContentSearchMatchDto, SessionSummary, TitleSearchMatchDto};
 use cst_search::{MatchSpan, match_query};
 use gpui::{HighlightStyle, ScrollHandle, StyledText};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::base::motion::{Transition, transition};
 use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Input, InputState};
@@ -108,6 +109,9 @@ pub fn render_sidebar(
     account_initial: SharedString,
     account_menu_open: bool,
     collapse_btn_focus: &FocusHandle,
+    new_btn_focus: &FocusHandle,
+    dashboard_btn_focus: &FocusHandle,
+    all_sessions_btn_focus: &FocusHandle,
     account_btn_focus: &FocusHandle,
     settings_btn_focus: &FocusHandle,
     palette: &DesktopPalette,
@@ -191,8 +195,21 @@ pub fn render_sidebar(
             let on_menu_rclick = Rc::clone(&cb.on_open_session_menu);
             let on_menu_btn = Rc::clone(&cb.on_open_session_menu);
             let sid_click = sid.clone();
+            let sid_prepaint = sid.clone();
             let sid_rclick = sid.clone();
             let sid_menu = sid.clone();
+            let is_drop_target = !batch_mode
+                && cx
+                    .try_global::<super::floating_capture::FloatingCaptureDropTargets>()
+                    .is_some_and(|g| {
+                        g.dragging
+                            && matches!(
+                                g.hovered,
+                                Some(super::floating_capture::FloatingDropTarget::SidebarSession(
+                                    ref target_id
+                                )) if target_id == &sid
+                            )
+                    });
             let row_group = SharedString::from(format!("sidebar-row-grp-{sid}"));
 
             let row_a11y_id = SharedString::from(format!("sidebar-session-row-{sid}"));
@@ -235,10 +252,39 @@ pub fn render_sidebar(
                 .h(row_height)
                 .px(space::MD)
                 .rounded(radius::CONTROL)
-                .bg(animated_row_bg)
-                .text_color(animated_row_fg)
+                .bg(if is_drop_target {
+                    palette.accent_subtle
+                } else {
+                    animated_row_bg
+                })
+                .border_1()
+                .border_color(if is_drop_target {
+                    palette.accent_ink
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_color(if is_drop_target {
+                    palette.accent_ink
+                } else {
+                    animated_row_fg
+                })
                 .flex()
                 .items_center()
+                .on_prepaint(move |bounds, window, cx| {
+                    if !batch_mode
+                        && cx.has_global::<super::floating_capture::FloatingCaptureDropTargets>()
+                    {
+                        let g =
+                            cx.global_mut::<super::floating_capture::FloatingCaptureDropTargets>();
+                        if g.dock_visible || g.dragging {
+                            g.register_sidebar_row(
+                                sid_prepaint.clone(),
+                                bounds,
+                                window.content_mask().bounds,
+                            );
+                        }
+                    }
+                })
                 .on_hover(move |active, w, cx| {
                     if *active {
                         motion::PointerFlag::enter(&row_hover_flag, w, cx);
@@ -339,6 +385,16 @@ pub fn render_sidebar(
                         .truncate()
                         .child(cjk_inline_label(title_text)),
                 )
+                .children(is_drop_target.then(|| {
+                    div()
+                        .flex_shrink_0()
+                        .pl(px(6.0))
+                        .text_size(px(11.0))
+                        .line_height(px(14.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(palette.accent_ink)
+                        .child("松开插入")
+                }))
                 .child(
                     div()
                         .id(menu_btn_id.clone())
@@ -605,6 +661,15 @@ pub fn render_sidebar(
                                         .items_center()
                                         .justify_center()
                                         .on_icon_press(press_state)
+                                        .on_key_down({
+                                            let on_col_key = Rc::clone(&on_collapse);
+                                            move |ev, window, cx| {
+                                                if crate::settings::activates_button(ev) {
+                                                    cx.stop_propagation();
+                                                    (on_col_key)(window, cx);
+                                                }
+                                            }
+                                        })
                                         .on_click(move |_, window, cx| (on_collapse)(window, cx))
                                         .child(motion::animated_icon_press(
                                             "sidebar-collapse-btn",
@@ -662,6 +727,7 @@ pub fn render_sidebar(
                                             false,
                                             Some(hs),
                                         )
+                                        .track_focus(new_btn_focus)
                                         .tab_index(0)
                                         .w(height::CONTROL)
                                         .h(height::CONTROL)
@@ -671,6 +737,15 @@ pub fn render_sidebar(
                                         .items_center()
                                         .justify_center()
                                         .on_icon_press(press_state)
+                                        .on_key_down({
+                                            let on_new_key = Rc::clone(&on_new);
+                                            move |ev, window, cx| {
+                                                if crate::settings::activates_button(ev) {
+                                                    cx.stop_propagation();
+                                                    (on_new_key)(window, cx);
+                                                }
+                                            }
+                                        })
                                         .on_click(move |_, window, cx| (on_new)(window, cx))
                                         .child(motion::animated_icon_press(
                                             "sidebar-new-session-btn",
@@ -715,16 +790,18 @@ pub fn render_sidebar(
                                         IconName::LayoutDashboard,
                                         "仪表盘",
                                         false,
+                                        dashboard_btn_focus,
                                         palette,
-                                        move |w, cx| (on_dash)(w, cx),
+                                        on_dash,
                                     ))
                                     .child(sidebar_nav_item(
                                         "sidebar-all-sessions-btn",
                                         IconName::RotateCcwClock,
                                         "全部会话",
                                         !batch_mode && matches!(route, ShellRoute::AllSessions),
+                                        all_sessions_btn_focus,
                                         palette,
-                                        move |w, cx| (on_all)(w, cx),
+                                        on_all,
                                     )),
                             )
                             // 2c. Recent sessions group `CzUNm` (`28px` header + `8px` gap + scrollable list)
@@ -1277,14 +1354,18 @@ pub fn render_sidebar_exiting(
         )
 }
 
+type SidebarNavClick = Rc<dyn Fn(&mut Window, &mut App)>;
+
 fn sidebar_nav_item(
     id: &'static str,
     icon: IconName,
     label: &'static str,
     active: bool,
+    focus_handle: &FocusHandle,
     palette: &DesktopPalette,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
+    on_click: SidebarNavClick,
 ) -> impl IntoElement {
+    let on_key = Rc::clone(&on_click);
     apply_scale(
         div(),
         if active {
@@ -1296,6 +1377,7 @@ fn sidebar_nav_item(
     .id(id)
     .test_support()
     .a11y_button(id, label)
+    .track_focus(focus_handle)
     .tab_index(0)
     .h(px(36.0))
     .px(space::MD)
@@ -1315,6 +1397,12 @@ fn sidebar_nav_item(
         } else {
             palette.bg_item_hover
         })
+    })
+    .on_key_down(move |ev, w, cx| {
+        if crate::settings::activates_button(ev) {
+            cx.stop_propagation();
+            on_key(w, cx);
+        }
     })
     .on_click(move |_, w, cx| on_click(w, cx))
     .child(

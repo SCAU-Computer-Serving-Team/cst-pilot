@@ -240,6 +240,7 @@ impl E2eServerHarness {
         cfg.port = Some(0);
         cfg.cwd = Some(fixture.root().to_owned());
         cfg.acquire_instance_lock = false;
+        cfg.disable_global_hotkeys = true;
         cfg.mode_config = options.mode_config;
         cfg.static_dir = options
             .custom_static_dir

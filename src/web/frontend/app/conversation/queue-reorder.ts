@@ -8,21 +8,19 @@ export function queuedIdsOf(queue: InboxSnapshot): string[] {
  * Reconciles a pending user reorder intent against the latest confirmed queue snapshot.
  * Returns null if the intent no longer changes the confirmed order.
  */
-export function reconcilePendingOrder(confirmed: InboxSnapshot, desiredIds: string[]): string[] | null {
+export function reconcilePendingOrder(
+	confirmed: InboxSnapshot,
+	desiredIds: string[],
+	suppressedIds?: ReadonlySet<string>,
+): string[] | null {
 	const currentIds = queuedIdsOf(confirmed);
 	if (currentIds.length < 2) return null;
-	const currentSet = new Set(currentIds);
-	const merged: string[] = [];
-	for (const id of desiredIds) {
-		if (currentSet.has(id) && !merged.includes(id)) merged.push(id);
-	}
-	for (const id of currentIds) {
-		if (!merged.includes(id)) merged.push(id);
-	}
-	if (merged.length !== currentIds.length || merged.every((id, index) => id === currentIds[index])) {
-		return null;
-	}
-	return merged;
+	const visible = currentIds.filter((id) => !suppressedIds?.has(id));
+	const visibleSet = new Set(visible);
+	const reordered = [...new Set([...desiredIds, ...visible].filter((id) => visibleSet.has(id)))];
+	const order = reordered.values();
+	const merged = currentIds.map((id) => (suppressedIds?.has(id) ? id : (order.next().value ?? id)));
+	return merged.every((id, index) => id === currentIds[index]) ? null : merged;
 }
 
 /**

@@ -1,7 +1,7 @@
 import { ExternalLink, Eye, EyeOff } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ApiFailure, apiJson, sessionPath } from "../data/api";
-import type { BitLockerSnapshot, PendingBitLocker } from "../data/bitlocker-state";
+import { type BitLockerSnapshot, normalizeRecoveryPassword, type PendingBitLocker } from "../data/bitlocker-state";
 import { IconSwap } from "../shell/icon-swap";
 import { conversionLabel, lockLabel } from "./special-tool-data";
 
@@ -70,8 +70,8 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 	}
 	async function submit(cancel = false) {
 		if (busy || uncertain || !seconds) return;
-		const trimmed = password.trim();
-		if (!cancel && request.kind === "password" && !/^\d{6}(?:-\d{6}){7}$/.test(trimmed)) {
+		const normalized = normalizeRecoveryPassword(password);
+		if (!cancel && request.kind === "password" && !/^\d{6}(?:-\d{6}){7}$/.test(normalized)) {
 			setError("请输入八组六位数字，用连字符分隔。");
 			return;
 		}
@@ -80,7 +80,7 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 		const answer = cancel
 			? { cancel: true }
 			: request.kind === "password"
-				? { password: trimmed }
+				? { password: normalized }
 				: { confirm: true };
 		// 始终强制回到掩码态；取消立即清空，非 400 字段错或成功时清空，400 字段错保留原输入供就地修正。
 		setShow(false);
@@ -94,6 +94,9 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 				setBusy(false);
 				setShow(false);
 				setError(cause.message);
+				requestAnimationFrame(() => {
+					document.getElementById(`key-${request.requestId}`)?.focus({ preventScroll: true });
+				});
 			} else {
 				setPassword("");
 				setShow(false);
@@ -157,7 +160,8 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 							onCopy={(e) => e.preventDefault()}
 							onCut={(e) => e.preventDefault()}
 							onChange={(e) => {
-								setPassword(e.target.value);
+								const raw = e.target.value;
+								setPassword(/^\d{48}$/.test(raw.trim()) ? normalizeRecoveryPassword(raw) : raw);
 								if (error) setError("");
 							}}
 						/>
@@ -185,19 +189,36 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 				</p>
 			)}
 			{uncertain && (
-				<button type="button" className="special-tool-link" disabled={busy} onClick={() => void reconcile()}>
+				<button
+					type="button"
+					className="special-tool-link"
+					aria-disabled={busy || undefined}
+					onClick={() => {
+						if (busy) return;
+						void reconcile();
+					}}
+				>
 					重新同步
 				</button>
 			)}
 			<div className="special-tool-actions">
-				<button type="submit" className="tier-1-btn-primary" disabled={busy || uncertain || !seconds}>
+				<button
+					type="submit"
+					className="tier-1-btn-primary"
+					disabled={uncertain || !seconds}
+					aria-disabled={busy || undefined}
+				>
 					{request.kind === "decrypt" ? "确认关闭加密" : request.kind === "parameter" ? "确认解锁" : "解锁"}
 				</button>
 				<button
 					type="button"
 					className="tier-1-btn-outline"
-					disabled={busy || uncertain || !seconds}
-					onClick={() => void submit(true)}
+					disabled={uncertain || !seconds}
+					aria-disabled={busy || undefined}
+					onClick={() => {
+						if (busy) return;
+						void submit(true);
+					}}
 				>
 					取消
 				</button>

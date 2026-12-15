@@ -26,11 +26,13 @@ export type EditQueueItemDetail = {
 export function QueuePanel({
 	id,
 	queue,
+	suppressedIds,
 	disabled = false,
 	refresh,
 }: {
 	id: string;
 	queue: InboxSnapshot;
+	suppressedIds?: ReadonlySet<string>;
 	disabled?: boolean;
 	refresh: () => Promise<void>;
 }) {
@@ -67,7 +69,7 @@ export function QueuePanel({
 	usePointerMutex(kbdActive, clearKbd);
 	const shell = useWorkspaceShell();
 	const effectiveQueue = confirmedQueue;
-	const rawPending = visibleQueueItems(effectiveQueue.items);
+	const rawPending = visibleQueueItems(effectiveQueue.items).filter((item) => !suppressedIds?.has(item.id));
 	const pending = (() => {
 		if (!optimisticOrder) return rawPending;
 		const byId = new Map(rawPending.map((item) => [item.id, item]));
@@ -102,7 +104,7 @@ export function QueuePanel({
 			while (pendingOrderRef.current) {
 				const desired = pendingOrderRef.current;
 				pendingOrderRef.current = null;
-				const reconciled = reconcilePendingOrder(confirmedQueueRef.current, desired);
+				const reconciled = reconcilePendingOrder(confirmedQueueRef.current, desired, suppressedIds);
 				if (!reconciled) {
 					setOptimisticOrder(null);
 					continue;

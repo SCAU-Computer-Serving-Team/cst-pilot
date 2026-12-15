@@ -1,14 +1,19 @@
 use cst_client::ThemeModeDto;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{Icon, input::InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
-    SharedString, StatefulInteractiveElement, Styled, TestSupportExt, div, px,
+    App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, MouseMoveEvent,
+    ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled, TestSupportExt,
+    Window, div, px,
 };
 
 use crate::accessibility::A11yElementExt as _;
+use crate::theme::kbd_focus::{
+    KbdDynamicSpec, KbdTone, pointer_moved_past_threshold, render_gliding_dynamic_indicator,
+};
 use crate::theme::{
     DesktopPalette, apply_scale, cjk_inline_label, height, layout, motion, radius, scale, space,
 };
@@ -17,6 +22,144 @@ use super::sidebar::{MAX_RECENT_SIDEBAR_SESSIONS, ShellRoute};
 use super::{AppShell, RenameSessionModalState};
 
 impl AppShell {
+    pub(super) fn activate_sidebar_menu_item(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((sid, _)) = self.sidebar_context_menu.clone() else {
+            return;
+        };
+        if self.sidebar_batch_mode {
+            if idx == 0 {
+                self.dismiss_sidebar_menu(window, cx);
+                self.all_sessions_view.update(cx, |view, cx| {
+                    view.delete_sessions_optimistic(vec![sid], cx)
+                });
+            }
+            return;
+        }
+        match idx {
+            0 => {
+                let prior = self
+                    .sidebar_menu_prior_focus
+                    .take()
+                    .or_else(|| Some(self.sidebar_collapse_focus.clone()));
+                self.sidebar_context_menu = None;
+                self.sidebar_menu_kbd_active = false;
+                let Some(session) = self
+                    .all_sessions_view
+                    .read(cx)
+                    .visible_sessions()
+                    .into_iter()
+                    .find(|session| session.id == sid)
+                else {
+                    self.restore_surface_focus(prior, window, cx);
+                    cx.notify();
+                    return;
+                };
+                let input = cx.new(|cx| {
+                    let mut st = InputState::new(window, cx).placeholder("输入新会话标题…");
+                    st.set_value(session.title, window, cx);
+                    st.focus(window, cx);
+                    st
+                });
+                self.rename_modal = Some(RenameSessionModalState {
+                    session_id: sid,
+                    input,
+                    prior_focus: prior,
+                });
+                cx.notify();
+            }
+            1 => {
+                self.dismiss_sidebar_menu(window, cx);
+                self.sidebar_batch_mode = true;
+                self.sidebar_selected_ids.clear();
+                cx.notify();
+            }
+            2 => {
+                self.dismiss_sidebar_menu(window, cx);
+                self.all_sessions_view.update(cx, |view, cx| {
+                    view.delete_sessions_optimistic(vec![sid], cx)
+                });
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn activate_account_menu_item(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let logged_in = self.snapshot.account.as_ref().is_some_and(|a| a.signed_in);
+        match idx {
+            0 => {
+                self.account_menu_open = false;
+                self.account_menu_kbd_active = false;
+                self.set_route(
+                    if logged_in {
+                        ShellRoute::Account
+                    } else {
+                        ShellRoute::Login
+                    },
+                    cx,
+                );
+                cx.notify();
+            }
+            1 => {
+                self.account_menu_open = false;
+                self.account_menu_kbd_active = false;
+                self.open_settings_route(None, true, window, cx);
+            }
+            2 => {
+                self.cycle_theme_mode(window, cx);
+            }
+            3 => {
+                self.close_account_menu(window, cx);
+                super::open_url_in_trusted_browser(
+                    "https://github.com/SCAU-Computer-Serving-Team/cst-pilot/issues/new",
+                );
+            }
+            4 => {
+                self.close_account_menu(window, cx);
+                self.request_close_flow(window, cx);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn activate_topbar_session_more_item(
+        &mut self,
+        idx: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sid) = self
+            .client
+            .with_workspace(|ws| ws.active_session_id().map(str::to_owned))
+        else {
+            return;
+        };
+        match idx {
+            0 => {
+                self.topbar_session_more_open = false;
+                self.topbar_session_more_kbd_active = false;
+                self.topbar_session_more_prior_focus = None;
+                self.open_session_tree(sid, true, window, cx);
+            }
+            1 => {
+                self.topbar_session_more_open = false;
+                self.topbar_session_more_kbd_active = false;
+                self.topbar_session_more_prior_focus = None;
+                self.open_session_export(sid, true, window, cx);
+            }
+            _ => {}
+        }
+    }
+
     /// Context menu `UWt8w` (`200px` wide, `4px` padding, `8px` radius, `H2p2z` frosted glass).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_sidebar_context_menu(
@@ -30,6 +173,8 @@ impl AppShell {
         _transparency_enabled: bool,
         scale_factor: f32,
         entity: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut App,
     ) -> impl IntoElement {
         let sid_rename = sid.to_owned();
         let sid_del = sid.to_owned();
@@ -37,6 +182,23 @@ impl AppShell {
         let ent_manage = entity.clone();
         let ent_del = entity.clone();
         let ent_backdrop = entity.clone();
+        let ent_move = entity.clone();
+        let kbd_active = interactive && self.sidebar_menu_kbd_active;
+        let kbd_style = self.snapshot.desktop_settings.keyboard_focus_style;
+        self.sidebar_menu_tracker.clear();
+        let tr_rename = self.sidebar_menu_tracker.clone();
+        let tr_manage = self.sidebar_menu_tracker.clone();
+        let tr_delete = self.sidebar_menu_tracker.clone();
+        let del_slot = if self.sidebar_batch_mode { 0 } else { 2 };
+        let active_spec = kbd_active.then(|| {
+            let idx = self.sidebar_menu_idx.min(del_slot);
+            let tone = if idx == del_slot {
+                KbdTone::Danger
+            } else {
+                KbdTone::Neutral
+            };
+            KbdDynamicSpec::row(format!("ctx-{idx}")).with_tone(tone)
+        });
 
         let est_h = if self.sidebar_batch_mode { 40.0 } else { 116.0 };
         let raw_x = f32::from(anchor_pos.x);
@@ -106,9 +268,13 @@ impl AppShell {
                         .child(cjk_inline_label("重命名"))
                         .map(|el| {
                             if interactive {
-                                el.test_support()
+                                let el = el
+                                    .test_support()
                                     .a11y_menuitem("sidebar-ctx-rename", "重命名")
-                                    .hover(|s| s.bg(palette.bg_item_active))
+                                    .when(!kbd_active, |el| {
+                                        el.hover(|s| s.bg(palette.bg_item_active))
+                                    })
+                                    .on_prepaint(move |bounds, _, _| tr_rename.set("ctx-0", bounds))
                                     .on_click(move |_, window, cx| {
                                         let target = sid_rename.clone();
                                         ent_rename.update(cx, |this, cx| {
@@ -117,6 +283,7 @@ impl AppShell {
                                                     || Some(this.sidebar_collapse_focus.clone()),
                                                 );
                                             this.sidebar_context_menu = None;
+                                            this.sidebar_menu_kbd_active = false;
                                             let Some(session) = this
                                                 .all_sessions_view
                                                 .read(cx)
@@ -142,8 +309,8 @@ impl AppShell {
                                             });
                                             cx.notify();
                                         });
-                                    })
-                                    .into_any_element()
+                                    });
+                                el.into_any_element()
                             } else {
                                 el.into_any_element()
                             }
@@ -174,7 +341,10 @@ impl AppShell {
                             if interactive {
                                 el.test_support()
                                     .a11y_menuitem("sidebar-ctx-manage", "管理")
-                                    .hover(|s| s.bg(palette.bg_item_active))
+                                    .when(!kbd_active, |el| {
+                                        el.hover(|s| s.bg(palette.bg_item_active))
+                                    })
+                                    .on_prepaint(move |bounds, _, _| tr_manage.set("ctx-1", bounds))
                                     .on_click(move |_, window, cx| {
                                         ent_manage.update(cx, |this, cx| {
                                             this.dismiss_sidebar_menu(window, cx);
@@ -223,7 +393,12 @@ impl AppShell {
                     if interactive {
                         el.test_support()
                             .a11y_menuitem("sidebar-ctx-delete", "删除")
-                            .hover(|s| s.bg(palette.status_danger_subtle))
+                            .when(!kbd_active, |el| {
+                                el.hover(|s| s.bg(palette.status_danger_subtle))
+                            })
+                            .on_prepaint(move |bounds, _, _| {
+                                tr_delete.set(format!("ctx-{del_slot}"), bounds);
+                            })
                             .on_click(move |_, window, cx| {
                                 ent_del.update(cx, |this, cx| {
                                     this.dismiss_sidebar_menu(window, cx);
@@ -238,6 +413,31 @@ impl AppShell {
                     }
                 }),
         );
+        if interactive {
+            menu_box = menu_box
+                .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
+                    ent_move.update(cx, |this, cx| {
+                        if this.sidebar_menu_kbd_active
+                            && pointer_moved_past_threshold(
+                                &mut this.sidebar_menu_last_pointer,
+                                ev.position,
+                            )
+                        {
+                            this.sidebar_menu_kbd_active = false;
+                            cx.notify();
+                        }
+                    });
+                })
+                .child(render_gliding_dynamic_indicator(
+                    "sidebar-ctx-menu-kbd",
+                    kbd_style,
+                    active_spec,
+                    self.sidebar_menu_tracker.clone(),
+                    palette,
+                    window,
+                    cx,
+                ));
+        }
 
         let menu_box = if interactive {
             menu_box
@@ -480,6 +680,7 @@ impl AppShell {
             )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_account_popover(
         &self,
         interactive: bool,
@@ -488,6 +689,8 @@ impl AppShell {
         _transparency_enabled: bool,
         scale_factor: f32,
         entity: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut App,
     ) -> impl IntoElement {
         let logged_in = self.snapshot.account.as_ref().is_some_and(|a| a.signed_in);
         let ent_auth = entity.clone();
@@ -496,6 +699,24 @@ impl AppShell {
         let ent_feedback = entity.clone();
         let ent_exit = entity.clone();
         let ent_backdrop = entity.clone();
+        let ent_move = entity.clone();
+        let kbd_active = interactive && self.account_menu_kbd_active;
+        let kbd_style = self.snapshot.desktop_settings.keyboard_focus_style;
+        self.account_menu_tracker.clear();
+        let tr_auth = self.account_menu_tracker.clone();
+        let tr_set = self.account_menu_tracker.clone();
+        let tr_theme = self.account_menu_tracker.clone();
+        let tr_feedback = self.account_menu_tracker.clone();
+        let tr_exit = self.account_menu_tracker.clone();
+        let active_spec = kbd_active.then(|| {
+            let idx = self.account_menu_idx.min(4);
+            let tone = if idx == 4 {
+                KbdTone::Danger
+            } else {
+                KbdTone::Neutral
+            };
+            KbdDynamicSpec::row(format!("acc-{idx}")).with_tone(tone)
+        });
 
         let (theme_icon, theme_label) = match self.theme_preference {
             ThemeModeDto::System => (IconName::SunMoon, "跟随系统"),
@@ -636,10 +857,12 @@ impl AppShell {
                                                 "登录 CSTOA"
                                             },
                                         )
-                                        .hover(|s| s.bg(palette.bg_item_active))
+                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                        .on_prepaint(move |bounds, _, _| tr_auth.set("acc-0", bounds))
                                         .on_click(move |_, _, cx| {
                                             ent_auth.update(cx, |this, cx| {
                                                 this.account_menu_open = false;
+                                                this.account_menu_kbd_active = false;
                                                 this.set_route(
                                                     if logged_in {
                                                         ShellRoute::Account
@@ -682,10 +905,12 @@ impl AppShell {
                                 if interactive {
                                     el.test_support()
                                         .a11y_menuitem("account-menu-settings-btn", "设置")
-                                        .hover(|s| s.bg(palette.bg_item_active))
+                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                        .on_prepaint(move |bounds, _, _| tr_set.set("acc-1", bounds))
                                         .on_click(move |_, window, cx| {
                                             ent_set.update(cx, |this, cx| {
                                                 this.account_menu_open = false;
+                                                this.account_menu_kbd_active = false;
                                                 this.open_settings_route(None, false, window, cx);
                                             });
                                         })
@@ -735,9 +960,11 @@ impl AppShell {
                                             "account-menu-theme-btn",
                                             format!("主题：{theme_label}"),
                                         )
-                                        .hover(|s| s.bg(palette.bg_item_active))
+                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                        .on_prepaint(move |bounds, _, _| tr_theme.set("acc-2", bounds))
                                         .on_click(move |_, window, cx| {
                                             ent_theme.update(cx, |this, cx| {
+                                                this.account_menu_kbd_active = false;
                                                 this.cycle_theme_mode(window, cx);
                                             });
                                         })
@@ -772,7 +999,8 @@ impl AppShell {
                                 if interactive {
                                     el.test_support()
                                         .a11y_menuitem("account-menu-feedback-btn", "反馈问题")
-                                        .hover(|s| s.bg(palette.bg_item_active))
+                                        .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                        .on_prepaint(move |bounds, _, _| tr_feedback.set("acc-3", bounds))
                                         .on_click(move |_, window, cx| {
                                             ent_feedback.update(cx, |this, cx| {
                                                 this.close_account_menu(window, cx);
@@ -819,7 +1047,10 @@ impl AppShell {
                                 if interactive {
                                     el.test_support()
                                         .a11y_menuitem("account-menu-exit-btn", "退出 CST Pilot")
-                                        .hover(|s| s.bg(palette.status_danger_subtle))
+                                        .when(!kbd_active, |el| {
+                                            el.hover(|s| s.bg(palette.status_danger_subtle))
+                                        })
+                                        .on_prepaint(move |bounds, _, _| tr_exit.set("acc-4", bounds))
                                         .on_click(move |_, window, cx| {
                                             ent_exit.update(cx, |this, cx| {
                                                 this.close_account_menu(window, cx);
@@ -841,6 +1072,28 @@ impl AppShell {
                                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation()
                                 })
+                                .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
+                                    ent_move.update(cx, |this, cx| {
+                                        if this.account_menu_kbd_active
+                                            && pointer_moved_past_threshold(
+                                                &mut this.account_menu_last_pointer,
+                                                ev.position,
+                                            )
+                                        {
+                                            this.account_menu_kbd_active = false;
+                                            cx.notify();
+                                        }
+                                    });
+                                })
+                                .child(render_gliding_dynamic_indicator(
+                                    "account-menu-kbd",
+                                    kbd_style,
+                                    active_spec,
+                                    self.account_menu_tracker.clone(),
+                                    palette,
+                                    window,
+                                    cx,
+                                ))
                                 .into_any_element()
                         } else {
                             el.into_any_element()
@@ -862,13 +1115,25 @@ impl AppShell {
         _transparency_enabled: bool,
         scale_factor: f32,
         entity: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut App,
     ) -> impl IntoElement {
         let sid_tree = session_id.to_owned();
         let sid_export = session_id.to_owned();
         let ent_tree = entity.clone();
         let ent_export = entity.clone();
         let ent_backdrop = entity.clone();
+        let ent_move = entity.clone();
         let anchor_x = self.topbar_session_more_anchor_x.get().max(16.0);
+        let kbd_active = interactive && self.topbar_session_more_kbd_active;
+        let kbd_style = self.snapshot.desktop_settings.keyboard_focus_style;
+        self.topbar_session_more_tracker.clear();
+        let tr_tree = self.topbar_session_more_tracker.clone();
+        let tr_export = self.topbar_session_more_tracker.clone();
+        let active_spec = kbd_active.then(|| {
+            let idx = self.topbar_session_more_idx.min(1);
+            KbdDynamicSpec::row(format!("more-{idx}"))
+        });
 
         let menu_card = div()
             .id(if interactive {
@@ -920,11 +1185,13 @@ impl AppShell {
                         if interactive {
                             el.test_support()
                                 .a11y_menuitem("topbar-session-more-tree-btn", "分支树")
-                                .hover(|s| s.bg(palette.bg_item_active))
+                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                .on_prepaint(move |bounds, _, _| tr_tree.set("more-0", bounds))
                                 .on_click(move |_, window, cx| {
                                     let target = sid_tree.clone();
                                     ent_tree.update(cx, |this, cx| {
                                         this.topbar_session_more_open = false;
+                                        this.topbar_session_more_kbd_active = false;
                                         this.topbar_session_more_prior_focus = None;
                                         this.open_session_tree(target, false, window, cx);
                                     });
@@ -960,11 +1227,13 @@ impl AppShell {
                         if interactive {
                             el.test_support()
                                 .a11y_menuitem("topbar-session-more-export-btn", "导出会话")
-                                .hover(|s| s.bg(palette.bg_item_active))
+                                .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                .on_prepaint(move |bounds, _, _| tr_export.set("more-1", bounds))
                                 .on_click(move |_, window, cx| {
                                     let target = sid_export.clone();
                                     ent_export.update(cx, |this, cx| {
                                         this.topbar_session_more_open = false;
+                                        this.topbar_session_more_kbd_active = false;
                                         this.topbar_session_more_prior_focus = None;
                                         this.open_session_export(target, false, window, cx);
                                     });
@@ -1013,6 +1282,28 @@ impl AppShell {
                         .accessibility_id("topbar-session-more-menu")
                         .aria_label("会话更多菜单")
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_move(move |ev: &MouseMoveEvent, _, cx| {
+                            ent_move.update(cx, |this, cx| {
+                                if this.topbar_session_more_kbd_active
+                                    && pointer_moved_past_threshold(
+                                        &mut this.topbar_session_more_last_pointer,
+                                        ev.position,
+                                    )
+                                {
+                                    this.topbar_session_more_kbd_active = false;
+                                    cx.notify();
+                                }
+                            });
+                        })
+                        .child(render_gliding_dynamic_indicator(
+                            "topbar-more-menu-kbd",
+                            kbd_style,
+                            active_spec,
+                            self.topbar_session_more_tracker.clone(),
+                            palette,
+                            window,
+                            cx,
+                        ))
                         .into_any_element()
                 } else {
                     el.into_any_element()

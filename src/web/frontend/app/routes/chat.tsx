@@ -3,11 +3,17 @@ import { CheckCircle2, CircleAlert, Download, EllipsisVertical, HardDrive, ListT
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams, useViewTransitionState } from "react-router";
 import { Composer, type ComposerConfig } from "../composer/composer";
-import { addImage, type DraftImage, releaseImageHolds } from "../composer/draft-images";
+import {
+	deleteOutboxImageMeta,
+	releaseOutboxImagePreviews,
+	setOutboxImageMeta,
+	setOutboxImagePreviews,
+} from "../composer/draft-images";
 import { Conversation, type LocateRequest } from "../conversation/conversation";
-import { visibleQueueItems } from "../conversation/conversation-parts";
+import { conversationDelivery } from "../conversation/conversation-parts";
 import { QuestionPanel } from "../conversation/question-panel";
 import { QueuePanel } from "../conversation/queue-panel";
+import { rewindAndResendUserTurn } from "../conversation/retry-user-turn";
 import type { UserImagePart } from "../conversation/user-message";
 import { apiJson, sessionPath } from "../data/api";
 import type { PendingBitLocker } from "../data/bitlocker-state";
@@ -39,18 +45,6 @@ type ChatToast = {
 	onAction?: () => void;
 };
 
-function imagePartToFile(part: UserImagePart, index: number): File {
-	try {
-		const raw = atob(part.data.trim());
-		const bytes = new Uint8Array(raw.length);
-		for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-		const ext = part.mimeType.split("/")[1] || "png";
-		return new File([bytes], `turn-image-${index}.${ext}`, { type: part.mimeType });
-	} catch {
-		throw new Error("无法读取历史消息的附图。");
-	}
-}
-
 export default function Chat() {
 	const { sessionId } = useParams();
 	return <SessionChat key={sessionId} sessionId={sessionId} />;
@@ -65,6 +59,8 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 		detail: loadedDetail,
 		streaming,
 		error,
+		loadError,
+		synchronized,
 		refresh,
 		recordRunbookExecution,
 	} = useSessionDetail(example ? undefined : sessionId);
@@ -86,17 +82,24 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 	);
 	const detail = loadedDetail ?? (outgoing.length ? pendingDetail : undefined);
 	useEffect(() => {
-		if (!detail || example) return;
+		if (!loadedDetail || example) return;
 		try {
+			const messages = loadedDetail.entries.length
+				? loadedDetail.entries.map(({ message }) => message)
+				: loadedDetail.messages;
+			const hasPendingContent = messages.some((message) => Boolean(message.contentPending));
 			outbox.observe(
-				detail.id,
-				detail.queue.items,
-				detail.entries.flatMap(({ message }) => (message.clientMessageId ? [message.clientMessageId] : [])),
+				loadedDetail.id,
+				loadedDetail.queue.items,
+				messages.flatMap((message) =>
+					message.clientMessageId && !message.contentPending ? [message.clientMessageId] : [],
+				),
+				{ confirmedSnapshot: synchronized && !hasPendingContent },
 			);
 		} catch {
 			/* 本地清理失败时保留备份，下一次同步重试。 */
 		}
-	}, [detail, example, outbox]);
+	}, [loadedDetail, example, outbox, synchronized]);
 	// 共享分支、重新生成与普通提交操作锁，通过 ref 保持传给 Conversation 的回调引用稳定，流式期间不破坏历史轮次 memo。
 	const turnActionBusyRef = useRef(false);
 	const [turnActionBusy, setTurnActionBusy] = useState(false);
@@ -106,7 +109,10 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 		composerSubmittingRef.current = submitting;
 		setComposerSubmitting(submitting);
 	}, []);
-	const sessionMutationBusy = turnActionBusy || composerSubmitting;
+	const syncPending = !example && !synchronized;
+	const syncPendingRef = useRef(syncPending);
+	syncPendingRef.current = syncPending;
+	const sessionMutationBusy = turnActionBusy || composerSubmitting || syncPending;
 	const runningNow = Boolean(detail?.running || streaming);
 	const runningRef = useRef(runningNow);
 	runningRef.current = runningNow;
@@ -266,12 +272,27 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 		() => (detail ? (detail.entries?.length ? detail.entries : detail.messages.map((message) => ({ message }))) : []),
 		[detail],
 	);
-	const queued = !!detail && visibleQueueItems(detail.queue.items).some((item) => item.status === "pending");
+	const queue = detail?.queue;
+	const delivery = useMemo(() => {
+		const committedIds = new Set(
+			entries.flatMap(({ message }) => (message.clientMessageId ? [message.clientMessageId] : [])),
+		);
+		return conversationDelivery(outgoing, queue?.items ?? [], runningNow, queue?.paused ?? false, committedIds);
+	}, [entries, outgoing, queue, runningNow]);
+	const queued = delivery.queueItems.some((item) => item.status === "pending");
 	async function send(text: string, config: ComposerConfig) {
-		if (!sessionId) throw new Error("会话尚未就绪");
+		if (!sessionId || syncPendingRef.current) throw new Error("会话尚未就绪");
 		if (turnActionBusyRef.current) throw new Error("正在切换分支，请稍后重试");
-		const { messageId, ...payload } = config;
-		outbox.enqueue({ ...payload, id: messageId, sessionId, text });
+		const { messageId, imageMetas, imagePreviews, ...payload } = config;
+		if (imageMetas) setOutboxImageMeta(messageId, imageMetas);
+		if (imagePreviews?.length) setOutboxImagePreviews(messageId, imagePreviews);
+		try {
+			outbox.enqueue({ ...payload, id: messageId, sessionId, text });
+		} catch (error) {
+			deleteOutboxImageMeta(messageId);
+			releaseOutboxImagePreviews(messageId);
+			throw error;
+		}
 	}
 	const stop = useCallback(async () => {
 		if (!sessionId) return;
@@ -295,7 +316,11 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 				return;
 			}
 			const active = document.activeElement;
-			if (active instanceof HTMLElement && active.closest(".composer-input, .turn-inline-editor")) return;
+			if (
+				active instanceof HTMLElement &&
+				active.closest(".composer-input, .user-edit-input, .user-bubble--editing")
+			)
+				return;
 			event.preventDefault();
 			void stop();
 		};
@@ -303,14 +328,14 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 		return () => window.removeEventListener("keydown", onEscape);
 	}, [example, runningNow, shell?.appActive, shell?.overlay, stop]);
 	async function command(name: "compact", text: string) {
-		if (!sessionId) return;
+		if (!sessionId || syncPendingRef.current) return;
 		if (name === "compact")
 			await apiJson(sessionPath(sessionId, "/compact"), { method: "POST", body: { instructions: text } });
 		await refresh();
 	}
 	const forkDirectly = useCallback(
 		async (explicitEntryId?: string) => {
-			if (!sessionId || turnActionBusyRef.current || composerSubmittingRef.current) return;
+			if (!sessionId || syncPendingRef.current || turnActionBusyRef.current || composerSubmittingRef.current) return;
 			if (runningRef.current) {
 				showToast("warning", "请等待当前回复完成后再分支新会话。", 3200);
 				return;
@@ -359,7 +384,14 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 	// 修改用户消息或重新生成回复（对齐桌面端 retry_user_turn 与 PaRHN）：先校验发件箱可写，再定位节点并确保重发入箱。
 	const retryUserTurn = useCallback(
 		async (userEntryId: string, nextText: string, userImages: UserImagePart[]): Promise<boolean> => {
-			if (!sessionId || example || turnActionBusyRef.current || composerSubmittingRef.current) return false;
+			if (
+				!sessionId ||
+				example ||
+				syncPendingRef.current ||
+				turnActionBusyRef.current ||
+				composerSubmittingRef.current
+			)
+				return false;
 			if (runningRef.current) {
 				showToast("warning", "请等待当前回复完成后再重新生成。", 3200);
 				return false;
@@ -371,34 +403,10 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 			if (!nextText.trim() && userImages.length === 0) return false;
 			turnActionBusyRef.current = true;
 			setTurnActionBusy(true);
-			const held: DraftImage[] = [];
 			try {
-				let totalBytes = 0;
-				for (let index = 0; index < userImages.length; index++) {
-					const file = imagePartToFile(userImages[index], index);
-					held.push(await addImage(file, totalBytes));
-					totalBytes += file.size;
-				}
-				const imageHashes = held.map((image) => image.hash);
-				const resendRecord = {
-					id: crypto.randomUUID(),
-					sessionId,
-					text: nextText,
-					serialized: nextText,
-					images: imageHashes,
-				};
-				// 在修改服务端会话叶节点前按完整待入箱记录尺寸预检本地发件箱可写性，避免服务端回退后本地落盘失败。
-				outbox.verifyWritable(resendRecord);
-				const nav = await apiJson<NavigateResult>(sessionPath(sessionId, "/tree/navigate"), {
-					method: "POST",
-					idempotencyKey: crypto.randomUUID(),
-					body: { entryId: userEntryId, summarize: false },
-				});
-				if (nav?.cancelled) return false;
-				// 服务端已回退叶节点：无论当前路由是否仍挂载，都必须立即将新消息送入全局发件箱继续投递。
-				outbox.enqueue(resendRecord);
-				if (active.current) void refresh().catch(() => {});
-				return true;
+				const resent = await rewindAndResendUserTurn(sessionId, userEntryId, nextText, userImages, outbox);
+				if (resent && active.current) void refresh().catch(() => {});
+				return resent;
 			} catch (cause) {
 				if (active.current)
 					showToast("danger", cause instanceof Error ? cause.message : "重新生成失败，请重试", 4500);
@@ -406,8 +414,6 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 			} finally {
 				turnActionBusyRef.current = false;
 				if (active.current) setTurnActionBusy(false);
-				for (const image of held) URL.revokeObjectURL(image.url);
-				if (held.length) void releaseImageHolds(held).catch(() => {});
 			}
 		},
 		[sessionId, example, refresh, outbox, showToast],
@@ -496,7 +502,7 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 					</Popover>
 				)}
 			</header>
-			{error && detail && presentError(error).kind !== "connection" && (
+			{error && detail && ((syncPending && loadError) || presentError(error).kind !== "connection") && (
 				<ErrorNotice message={error} onRetry={() => void refresh()} />
 			)}
 			<div className="chat-message-surface">
@@ -505,7 +511,9 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 						key={detail.id}
 						className="chat-loaded"
 						data-session-id={detail.id}
-						data-snapshot-entered={entrance.current?.snapshot || undefined}
+						data-snapshot-entered={
+							entrance.current?.snapshot || (!loadedDetail && outgoing.length > 0) || undefined
+						}
 						data-linear-text-enter={
 							linearEntering && !entrance.current?.snapshot && !detail.running && !streaming ? "true" : undefined
 						}
@@ -513,7 +521,7 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 						<Conversation
 							id={detail.id}
 							entries={entries}
-							outgoing={outgoing}
+							outgoing={delivery.outgoing}
 							requests={detail.bitlocker?.requests ?? EMPTY_REQUESTS}
 							runbookExecutions={detail.runbookExecutions}
 							deprecatedRunbooks={detail.deprecatedRunbooks}
@@ -548,12 +556,18 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 					<QuestionPanel key={question.requestId} id={detail.id} question={question} refresh={refresh} />
 				))}
 				{detail && (
-					<QueuePanel id={detail.id} queue={detail.queue} disabled={sessionMutationBusy} refresh={refresh} />
+					<QueuePanel
+						id={detail.id}
+						queue={detail.queue}
+						suppressedIds={delivery.suppressedIds}
+						disabled={sessionMutationBusy}
+						refresh={refresh}
+					/>
 				)}
 				<Composer
 					key={sessionId}
 					sessionId={sessionId}
-					busy={turnActionBusy}
+					busy={turnActionBusy || syncPending}
 					onSubmittingChange={handleComposerSubmittingChange}
 					queueActive={!example && queued}
 					contextUsage={detail?.contextUsage}

@@ -76,6 +76,13 @@ pub struct RunningServer {
     listener_task: JoinHandle<()>,
 }
 
+fn should_disable_global_hotkeys(config: &ServerConfig, env_disabled: bool) -> bool {
+    config.disable_global_hotkeys
+        || !config.acquire_instance_lock
+        || config.port == Some(0)
+        || env_disabled
+}
+
 impl RunningServer {
     pub async fn start(host: KitHost, mut config: ServerConfig) -> Result<Self, String> {
         let instance_lock = if config.acquire_instance_lock {
@@ -91,13 +98,20 @@ impl RunningServer {
             .local_addr()
             .map_err(|e| format!("无法读取监听地址：{e}"))?;
 
+        // 仅依据显式隔离开关、无单实例锁、随机临时端口或测试/探针环境禁用全局热键；
+        // 正常实例使用自定义 `--data-dir` / `CST_PILOT_DATA_DIR` 或含 tmp 路径段时正常启用热键（P1-11）。
+        let disable_hotkeys = should_disable_global_hotkeys(
+            &config,
+            cfg!(test) || cst_capture::hotkey::global_hotkeys_disabled_by_env(),
+        );
         config.port = Some(bound_addr.port());
         let state = ServerState::new(host, &config);
         state.set_bound_port(bound_addr.port());
-
         write_discovery_file(state.kit_root(), bound_addr.port(), state.app_token())
             .map_err(|e| e.to_string())?;
-
+        state
+            .capture
+            .start_daemon(tokio::runtime::Handle::current(), disable_hotkeys);
         // Watch for automatic presence shutdown (15s first-connect timeout or disconnect grace period).
         // Loops across busy-session shutdown cancellations and registers the Notify waiter before
         // checking `is_stopping()` so early signals are never lost.
@@ -276,5 +290,37 @@ mod tests {
             .await
             .expect_err("explicit port contention should error without fallback");
         assert!(err.contains(&occupied_port.to_string()));
+    }
+
+    #[test]
+    fn normal_instance_keeps_global_hotkeys_enabled_while_explicit_isolation_disables_them() {
+        let normal = ServerConfig::new("kit");
+        assert!(!should_disable_global_hotkeys(&normal, false));
+
+        let custom_port = ServerConfig {
+            port: Some(38090),
+            ..ServerConfig::new("kit")
+        };
+        assert!(!should_disable_global_hotkeys(&custom_port, false));
+
+        let explicit_disable = ServerConfig {
+            disable_global_hotkeys: true,
+            ..ServerConfig::new("kit")
+        };
+        assert!(should_disable_global_hotkeys(&explicit_disable, false));
+
+        let random_port = ServerConfig {
+            port: Some(0),
+            ..ServerConfig::new("kit")
+        };
+        assert!(should_disable_global_hotkeys(&random_port, false));
+
+        let no_lock = ServerConfig {
+            acquire_instance_lock: false,
+            ..ServerConfig::new("kit")
+        };
+        assert!(should_disable_global_hotkeys(&no_lock, false));
+
+        assert!(should_disable_global_hotkeys(&normal, true));
     }
 }

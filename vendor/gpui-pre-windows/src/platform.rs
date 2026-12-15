@@ -42,6 +42,7 @@ use gpui::*;
 struct TrackedWindow {
     handle: SafeHwnd,
     frame_signal: Arc<PlatformFrameSignal>,
+    vsync_pending: Arc<AtomicBool>,
 }
 
 impl TrackedWindow {
@@ -465,19 +466,38 @@ impl WindowsPlatform {
                     };
                     for hwnd in all_windows.read().iter() {
                         unsafe {
-                            if let Some(signal_at) = signal_at {
-                                if IsWindowVisible(hwnd.as_raw()).as_bool()
-                                    && !IsIconic(hwnd.as_raw()).as_bool()
-                                {
+                            let visible_and_open = IsWindowVisible(hwnd.as_raw()).as_bool()
+                                && !IsIconic(hwnd.as_raw()).as_bool();
+                            if visible_and_open {
+                                if let Some(signal_at) = signal_at {
                                     hwnd.frame_signal.record(signal_at, signal_source);
-                                } else {
-                                    // Hidden windows may not consume WM_PAINT until shown again.
-                                    hwnd.frame_signal.take();
                                 }
+                                // Post a coalesced high-priority VSync message rather than relying
+                                // solely on low-priority `WM_PAINT` so high-polling-rate mice
+                                // (1000Hz+) never starve frame presentation during drags.
+                                if !hwnd.vsync_pending.swap(true, Ordering::AcqRel)
+                                    && PostMessageW(
+                                        Some(hwnd.as_raw()),
+                                        WM_GPUI_VSYNC,
+                                        WPARAM(validation_number),
+                                        LPARAM(0),
+                                    )
+                                    .is_err()
+                                {
+                                    hwnd.vsync_pending.store(false, Ordering::Release);
+                                    RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
+                                        .ok()
+                                        .log_err();
+                                }
+                            } else {
+                                // Hidden or minimized windows do not draw; drop any stale signal
+                                // and keep the region invalidated so restore paints immediately.
+                                hwnd.frame_signal.take();
+                                hwnd.vsync_pending.store(false, Ordering::Release);
+                                RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
+                                    .ok()
+                                    .log_err();
                             }
-                            RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
-                                .ok()
-                                .log_err();
                         }
                     }
                 }
@@ -752,6 +772,7 @@ impl Platform for WindowsPlatform {
         self.raw_window_handles.write().push(TrackedWindow {
             handle: handle.into(),
             frame_signal: window.state.frame_signal.clone(),
+            vsync_pending: window.state.vsync_pending.clone(),
         });
 
         Ok(Box::new(window))

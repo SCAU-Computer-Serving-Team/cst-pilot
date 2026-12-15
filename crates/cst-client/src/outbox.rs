@@ -63,6 +63,7 @@ pub struct OutboxItem {
     pub model_id: Option<String>,
     pub thinking_level: Option<String>,
     pub created_at_ms: u64,
+    pub(crate) attempt_started_ms: u64,
     pub state: OutboxItemState,
     attempt: u64,
 }
@@ -103,9 +104,17 @@ impl OutboxItem {
             model_id: draft.selected_model_id.clone(),
             thinking_level: draft.selected_thinking_level.clone(),
             created_at_ms: now_ms,
+            attempt_started_ms: now_ms,
             state,
             attempt: 0,
         })
+    }
+
+    fn begin_retry(&mut self) {
+        self.attempt = self.attempt.wrapping_add(1);
+        self.attempt_started_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_millis() as u64);
     }
 
     pub fn to_composer_draft(&self) -> ComposerDraft {
@@ -147,7 +156,12 @@ pub struct SessionOutbox {
     home_pending: Option<OutboxItem>,
     by_session: BTreeMap<String, Vec<OutboxItem>>,
     paused_sessions: BTreeMap<String, String>,
+    /// Bridges the gap between outbox acceptance (`HTTP 200` / `entry_appended`) and SSE
+    /// `agent_start`, keeping the local `"工作中"` timer anchored to the original send timestamp.
+    accepted_turn_starts: BTreeMap<String, (u64, std::time::Instant)>,
 }
+
+const ACCEPTED_TURN_BRIDGE_TTL: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl SessionOutbox {
     pub fn home_item(&self) -> Option<&OutboxItem> {
@@ -159,6 +173,77 @@ impl SessionOutbox {
             .get(session_id)
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+
+    /// Records the original send timestamp when an in-flight outbox message is accepted by the
+    /// server so the UI continues local `"工作中"` timing seamlessly until SSE `agent_start`.
+    pub fn record_accepted_turn_start(&mut self, session_id: &str, started_ms: u64) {
+        self.accepted_turn_starts
+            .retain(|_, (_, time)| time.elapsed() < ACCEPTED_TURN_BRIDGE_TTL);
+        let now = std::time::Instant::now();
+        match self.accepted_turn_starts.get_mut(session_id) {
+            Some((existing_ms, recorded_at))
+                if recorded_at.elapsed() < ACCEPTED_TURN_BRIDGE_TTL =>
+            {
+                *existing_ms = (*existing_ms).min(started_ms);
+                *recorded_at = now;
+            }
+            _ => {
+                self.accepted_turn_starts
+                    .insert(session_id.to_owned(), (started_ms, now));
+            }
+        }
+    }
+
+    /// Returns the earliest local send timestamp (`epoch ms`) for an in-flight or freshly accepted
+    /// turn in `session_id` so the UI renders `"工作中 1s"` immediately on submit.
+    pub fn optimistic_turn_started_ms(&self, session_id: &str) -> Option<u64> {
+        let in_flight = self
+            .by_session
+            .get(session_id)
+            .into_iter()
+            .flatten()
+            .filter(|item| item.state.is_in_flight())
+            .map(|item| item.attempt_started_ms)
+            .min();
+        let accepted =
+            self.accepted_turn_starts
+                .get(session_id)
+                .and_then(|&(started_ms, recorded_at)| {
+                    (recorded_at.elapsed() < ACCEPTED_TURN_BRIDGE_TTL).then_some(started_ms)
+                });
+        match (in_flight, accepted) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Consumes any bridged send timestamp once SSE `agent_start` / `turn_start` arrives, falling
+    /// back to an in-flight outbox item's timestamp if SSE arrived ahead of the HTTP response.
+    pub fn take_accepted_turn_start(&mut self, session_id: &str) -> Option<u64> {
+        let accepted =
+            self.accepted_turn_starts
+                .remove(session_id)
+                .and_then(|(started_ms, recorded_at)| {
+                    (recorded_at.elapsed() < ACCEPTED_TURN_BRIDGE_TTL).then_some(started_ms)
+                });
+        let in_flight = self
+            .by_session
+            .get(session_id)
+            .into_iter()
+            .flatten()
+            .filter(|item| item.state.is_in_flight())
+            .map(|item| item.attempt_started_ms)
+            .min();
+        match (in_flight, accepted) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Clears any bridged turn start timestamp once the turn settles or terminates.
+    pub fn clear_accepted_turn_start(&mut self, session_id: &str) {
+        self.accepted_turn_starts.remove(session_id);
     }
 
     pub fn is_session_paused(&self, session_id: &str) -> bool {
@@ -421,7 +506,7 @@ impl SessionOutbox {
             generate_creation_request_key()
         };
         item.creation_request_key = Some(req_key.clone());
-        item.attempt = item.attempt.wrapping_add(1);
+        item.begin_retry();
         item.state = OutboxItemState::CreatingSession {
             request_key: req_key,
         };
@@ -470,7 +555,8 @@ impl SessionOutbox {
         }
         let was_uncertain = matches!(item.state, OutboxItemState::Uncertain { .. });
         self.paused_sessions.remove(session_id);
-        item.attempt = item.attempt.wrapping_add(1);
+        self.accepted_turn_starts.remove(session_id);
+        item.begin_retry();
         item.state = OutboxItemState::Sending;
         Ok((item.clone(), was_uncertain))
     }
@@ -685,5 +771,67 @@ mod tests {
         let current = outbox.uncertain_items().pop().unwrap().1;
         assert!(outbox.reconcile_session_uncertain("session", &current, true, None));
         assert!(outbox.session_items("session").is_empty());
+    }
+
+    #[test]
+    fn retry_timing_keeps_message_time_but_restarts_the_clock() {
+        let mut outbox = SessionOutbox::default();
+        let item =
+            OutboxItem::from_draft(Some("s1".into()), &ComposerDraft::default(), 50).unwrap();
+        let id = item.client_message_id.clone();
+        outbox.enqueue_session("s1", item);
+        outbox.mark_session_error(
+            "s1",
+            &id,
+            &ClientError::BadRequest {
+                code: "invalid".into(),
+                message: "rejected".into(),
+            },
+        );
+        assert_eq!(outbox.optimistic_turn_started_ms("s1"), None);
+        let (retry, _) = outbox.prepare_session_retry("s1", &id).unwrap();
+        assert_eq!(retry.created_at_ms, 50);
+        assert!(retry.attempt_started_ms > retry.created_at_ms);
+        assert_eq!(
+            outbox.optimistic_turn_started_ms("s1"),
+            Some(retry.attempt_started_ms)
+        );
+    }
+
+    #[test]
+    fn expired_accepted_bridge_does_not_restart_the_timer() {
+        let mut outbox = SessionOutbox::default();
+        outbox.accepted_turn_starts.insert(
+            "s1".into(),
+            (5_000, std::time::Instant::now() - ACCEPTED_TURN_BRIDGE_TTL),
+        );
+        assert_eq!(outbox.optimistic_turn_started_ms("s1"), None);
+        assert_eq!(outbox.take_accepted_turn_start("s1"), None);
+        assert!(!outbox.accepted_turn_starts.contains_key("s1"));
+    }
+
+    #[test]
+    fn optimistic_turn_start_bridges_in_flight_accept_and_agent_start() {
+        let mut outbox = SessionOutbox::default();
+        let item =
+            OutboxItem::from_draft(Some("s1".into()), &ComposerDraft::default(), 5_000).unwrap();
+        let cid = item.client_message_id.clone();
+        outbox.enqueue_session("s1", item);
+        assert_eq!(outbox.optimistic_turn_started_ms("s1"), Some(5_000));
+
+        // Removing on HTTP accept + bridging preserves the exact local submit timestamp
+        let removed = outbox.remove_item("s1", &cid).unwrap();
+        outbox.record_accepted_turn_start("s1", removed.created_at_ms);
+        assert!(outbox.session_items("s1").is_empty());
+        assert_eq!(outbox.optimistic_turn_started_ms("s1"), Some(5_000));
+
+        // Consuming once SSE `agent_start` arrives hands over the timestamp and clears the bridge
+        assert_eq!(outbox.take_accepted_turn_start("s1"), Some(5_000));
+        assert_eq!(outbox.optimistic_turn_started_ms("s1"), None);
+
+        // Explicit clear on `agent_end` / `agent_settled` removes any stale bridge
+        outbox.record_accepted_turn_start("s1", 9_000);
+        outbox.clear_accepted_turn_start("s1");
+        assert_eq!(outbox.optimistic_turn_started_ms("s1"), None);
     }
 }

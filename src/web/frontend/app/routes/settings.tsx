@@ -24,13 +24,15 @@ const tabs = [
 	{ to: "/settings", label: "提供商" },
 	{ to: "/settings/models", label: "模型偏好" },
 	{ to: "/settings/tools", label: "工具配置" },
+	{ to: "/settings/capture", label: "截图设置" },
 	{ to: "/settings/shortcuts", label: "快捷键" },
 ];
 const ROW_SIBLING_CONTAINER_SELECTOR =
 	".settings-flat-row, .settings-custom-field, .settings-custom-table-row, .settings-section-actions, .settings-custom-actions, .settings-danger-zone, .settings-custom-remove";
 
 export default function Settings() {
-	const { pathname } = useLocation();
+	const location = useLocation();
+	const { pathname } = location;
 	const navigate = useNavigate();
 	const shell = useWorkspaceShell();
 	const cleanPath = pathname.length > 1 ? pathname.replace(/\/+$/, "") : pathname;
@@ -53,9 +55,20 @@ export default function Settings() {
 	const routeRef = useRef<HTMLDivElement>(null);
 	const pendingNavTargetRef = useRef<string | null>(null);
 	const pendingEnterContentRef = useRef(false);
+	const handledKbdEntryKeyRef = useRef<string | null>(null);
 	const [navKbdActive, setNavKbdActive] = useState(false);
 	const clearNavKbd = useCallback(() => setNavKbdActive(false), []);
 	usePointerMutex(navKbdActive, clearNavKbd);
+
+	const focusCurrentTab = useCallback((showKbd = true) => {
+		const currentTab = navRef.current?.querySelector<HTMLElement>(
+			'.settings-nav-link.is-current, .settings-nav-link[tabindex="0"]',
+		);
+		if (!currentTab) return false;
+		setNavKbdActive(showKbd);
+		currentTab.focus({ preventScroll: true });
+		return true;
+	}, []);
 
 	const focusFirstRouteStop = useCallback(() => {
 		const first =
@@ -68,13 +81,40 @@ export default function Settings() {
 	}, []);
 
 	useEffect(() => {
+		const routeState = location.state as { enterSettingsFromKbd?: boolean } | null;
+		if (!routeState?.enterSettingsFromKbd || handledKbdEntryKeyRef.current === location.key) return;
+		handledKbdEntryKeyRef.current = location.key;
+		const active = document.activeElement;
+		if (!routeRef.current?.contains(active)) {
+			focusCurrentTab(true);
+		}
+	}, [focusCurrentTab, location.key, location.state]);
+
+	useEffect(() => {
 		if (pendingNavTargetRef.current === activePath) {
 			pendingNavTargetRef.current = null;
 			if (pendingEnterContentRef.current) {
-				pendingEnterContentRef.current = false;
-				focusFirstRouteStop();
+				if (focusFirstRouteStop()) {
+					pendingEnterContentRef.current = false;
+					return;
+				}
 			}
 		}
+		if (!pendingEnterContentRef.current) return;
+		const routeEl = routeRef.current;
+		if (!routeEl || typeof MutationObserver !== "function") return;
+		const observer = new MutationObserver(() => {
+			if (!pendingEnterContentRef.current) {
+				observer.disconnect();
+				return;
+			}
+			if (focusFirstRouteStop()) {
+				pendingEnterContentRef.current = false;
+				observer.disconnect();
+			}
+		});
+		observer.observe(routeEl, { childList: true, subtree: true, attributes: true });
+		return () => observer.disconnect();
 	}, [activePath, focusFirstRouteStop]);
 
 	function handleNavKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
@@ -83,14 +123,14 @@ export default function Settings() {
 		if (!links.length) return;
 		const currentIdx = Math.max(0, links.indexOf(document.activeElement as HTMLElement));
 		if (event.key === "ArrowDown" && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+			event.preventDefault();
 			if (pendingNavTargetRef.current && pendingNavTargetRef.current !== activePath) {
-				event.preventDefault();
 				pendingEnterContentRef.current = true;
 				setNavKbdActive(false);
 				return;
 			}
-			if (focusFirstRouteStop()) {
-				event.preventDefault();
+			if (!focusFirstRouteStop()) {
+				pendingEnterContentRef.current = true;
 			}
 			return;
 		}
@@ -198,8 +238,62 @@ export default function Settings() {
 			if (!isVertical && !isHorizontal) return;
 
 			const active = document.activeElement as HTMLElement | null;
-			if (!active || !routeEl.contains(active)) return;
-			if (active.closest('[role="dialog"], [data-slot="popover"]')) return;
+			if (
+				active?.closest(
+					'[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-slot="popover"]',
+				) ||
+				hasOpenDismissiblePanel() ||
+				hasActiveBlockingModal(document) ||
+				hasActiveBlockingPopover(document) ||
+				document.querySelector(
+					'.palette-scrim, .standby-scrim, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-recording="true"], .is-recording',
+				)
+			) {
+				return;
+			}
+
+			if (!active || !routeEl.contains(active)) {
+				if (navRef.current && active && navRef.current.contains(active)) return;
+				const canEnterFromWorkspace =
+					!active ||
+					active === document.body ||
+					active === document.documentElement ||
+					(Boolean(active.closest(".settings-workspace")) &&
+						!active.closest("input, textarea, select, [contenteditable]"));
+				if (!canEnterFromWorkspace) return;
+				event.preventDefault();
+				if (event.key === "ArrowDown") {
+					if (!focusFirstRouteStop()) {
+						pendingEnterContentRef.current = true;
+						focusCurrentTab(true);
+					}
+					return;
+				}
+				if (event.key === "ArrowUp") {
+					pendingEnterContentRef.current = false;
+					focusCurrentTab(true);
+					return;
+				}
+				const links = [...(navRef.current?.querySelectorAll<HTMLElement>(".settings-nav-link") ?? [])];
+				if (!links.length) return;
+				const delta = event.key === "ArrowLeft" ? -1 : 1;
+				const baseIdx = Math.max(
+					0,
+					links.findIndex((link) => link.classList.contains("is-current")),
+				);
+				const nextIdx = (baseIdx + delta + links.length) % links.length;
+				pendingEnterContentRef.current = false;
+				setNavKbdActive(true);
+				links[nextIdx]?.focus();
+				const targetTab = tabs[nextIdx];
+				if (targetTab && targetTab.to !== activePath) {
+					pendingNavTargetRef.current = targetTab.to;
+					void navigate(targetTab.to, { viewTransition: true });
+				} else {
+					pendingNavTargetRef.current = null;
+				}
+				return;
+			}
 			if (active.tagName === "TEXTAREA" || active.tagName === "SELECT") return;
 			if (isEditableSettingsInput(active) && active.dataset.kbdNav !== "true") return;
 
@@ -208,13 +302,8 @@ export default function Settings() {
 				if (event.key !== "ArrowUp") return;
 				const scroller = active.closest<HTMLElement>(".settings-scroll");
 				if (scroller && scroller.scrollTop > 0) return;
-				const currentTab = navRef.current?.querySelector<HTMLElement>(
-					'.settings-nav-link.is-current, .settings-nav-link[tabindex="0"]',
-				);
-				if (currentTab) {
+				if (focusCurrentTab(true)) {
 					event.preventDefault();
-					setNavKbdActive(true);
-					currentTab.focus();
 				}
 				return;
 			}
@@ -239,13 +328,8 @@ export default function Settings() {
 			if (idx < 0) return;
 			if (event.key === "ArrowUp") {
 				if (idx === 0) {
-					const currentTab = navRef.current?.querySelector<HTMLElement>(
-						'.settings-nav-link.is-current, .settings-nav-link[tabindex="0"]',
-					);
-					if (currentTab) {
+					if (focusCurrentTab(true)) {
 						event.preventDefault();
-						setNavKbdActive(true);
-						currentTab.focus();
 					}
 				} else {
 					event.preventDefault();
@@ -258,16 +342,20 @@ export default function Settings() {
 		}
 
 		function onRoutePointerDownCapture(event: PointerEvent) {
+			pendingEnterContentRef.current = false;
 			const routeEl = routeRef.current;
-			const target = event.target instanceof Element ? event.target : null;
+			const target = event.target instanceof HTMLElement ? event.target : null;
 			if (!routeEl || !target || !routeEl.contains(target)) return;
+			delete target.dataset.kbdFocusEntry;
 			if (isEditableSettingsInput(target)) {
 				delete target.dataset.kbdNav;
 			}
 		}
 
 		function onRouteFocusOut(event: FocusEvent) {
-			const target = event.target instanceof Element ? event.target : null;
+			const target = event.target instanceof HTMLElement ? event.target : null;
+			if (!target) return;
+			delete target.dataset.kbdFocusEntry;
 			if (isEditableSettingsInput(target)) {
 				delete target.dataset.kbdNav;
 			}
@@ -300,7 +388,7 @@ export default function Settings() {
 			window.removeEventListener("pointerdown", onRoutePointerDownCapture, true);
 			window.removeEventListener("focusout", onRouteFocusOut, true);
 		};
-	}, []);
+	}, [activePath, focusCurrentTab, focusFirstRouteStop, navigate]);
 
 	// 顶层设置页在非输入态且无弹层时按 Esc 返回进入设置前的页面（子页由 SettingsHeading 返回 /settings）。
 	useEffect(() => {
@@ -320,7 +408,7 @@ export default function Settings() {
 				hasActiveBlockingModal(document) ||
 				hasActiveBlockingPopover(document) ||
 				document.querySelector(
-					'.palette-scrim, .standby-scrim, [role="dialog"], [role="alertdialog"], [role="menu"]',
+					'.palette-scrim, .standby-scrim, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-recording="true"], .is-recording, [data-settings-subpage="true"]',
 				)
 			) {
 				return;
@@ -336,14 +424,19 @@ export default function Settings() {
 		return () => window.removeEventListener("keydown", onTopLevelEscape, true);
 	}, [isSubpage, navigate, shell?.appActive, shell?.lastWorkspacePath, shell?.overlay]);
 
+	const sawStreamError = useRef(false);
 	useEffect(() => {
 		void preloadSettings();
 		return () => {
 			// TUI 可能在 Web 设置页关闭期间更改共享文件；下次进入重新读取。
-			for (const path of settingsPaths) invalidateSetting(path);
+			for (const path of settingsPaths) if (path !== "/api/settings") invalidateSetting(path);
 		};
 	}, []);
 	useGlobalEvents((name, raw) => {
+		if (name === "error") {
+			sawStreamError.current = true;
+			return;
+		}
 		let paths: readonly string[] = settingsPaths;
 		if (name === "state") {
 			try {
@@ -353,9 +446,15 @@ export default function Settings() {
 			} catch {
 				return;
 			}
-		} else if (name !== "open" && name !== "reset") return;
-		for (const path of paths) invalidateSetting(path);
-		void preloadSettings(paths);
+		} else if (name === "open") {
+			if (!sawStreamError.current) return;
+			sawStreamError.current = false;
+		} else if (name === "reset") {
+			sawStreamError.current = false;
+		} else return;
+		const otherPaths = paths.filter((path) => path !== "/api/settings");
+		for (const path of otherPaths) invalidateSetting(path);
+		void preloadSettings(otherPaths);
 	});
 	return (
 		<main

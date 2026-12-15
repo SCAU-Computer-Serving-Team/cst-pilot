@@ -9,6 +9,7 @@
    2. `design/*.pen`（以 [cst-pilot-desktop.pen](design/cst-pilot-desktop.pen) 为基准）：静态组件、静态基础变量与 Shader 最高规范，静态范围优先级高于 `storybook.html`。
    3. [DESIGN.md](DESIGN.md)：文案、术语、报错分层与设计红线最高规范。
 4. 执行前端或 Pen 设计任务前，先阅读 `emil` 系与 `gpui` 系 skills，并通过 MCP 获取 Pen 操作方式。
+5. `doc/notes/` 为维护者个人记录目录，除非明确提及，否则不主动读取或修改。
 
 ## 文档与对话规范
 

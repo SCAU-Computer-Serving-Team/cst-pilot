@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	isWaitingItemBlocked,
 	MessageOutbox,
 	type MessageReceipt,
 	OUTBOX_KEY,
@@ -236,6 +237,12 @@ test("按消息身份承接历史和队列，相同文本及旧版本快照不�
 	outbox.observe("s1", [], []);
 	assert.equal(outbox.getSnapshot()[0].state, "accepted");
 	outbox.observe("s1", [{ ...receipt("b"), delivery: "queue" }], []);
+	assert.equal(outbox.getSnapshot()[0]?.state, "accepted");
+	outbox.observe("s1", [{ id: "b", delivery: "queue", status: "delivering" }], []);
+	assert.equal(outbox.getSnapshot()[0]?.id, "b");
+	outbox.observe("s1", [{ id: "b", delivery: "queue", status: "delivered" }], []);
+	assert.equal(outbox.getSnapshot()[0]?.id, "b");
+	outbox.observe("s1", [], ["b"]);
 	assert.deepEqual(outbox.getSnapshot(), []);
 });
 
@@ -414,4 +421,104 @@ test("verifyWritable 按完整记录长度校验存储配额并在正常探测�
 	const corrupted = setup({}, storage).outbox;
 	assert.throws(() => corrupted.verifyWritable());
 	assert.equal(storage.value, "{broken");
+});
+
+test("统一终态生命周期回调覆盖首次成功、查询确认、手动移除与转编辑转移（B06）", async () => {
+	const terminal: Array<{ id: string; reason: string }> = [];
+	const storage = new MemoryStorage();
+	let lookupHit = false;
+	const outbox = new MessageOutbox(
+		storage,
+		{
+			create: async () => "s1",
+			send: async (item) => {
+				if (item.id === "lost") throw new Error("响应丢失");
+				if (item.id === "fail-rm" || item.id === "fail-edit") throw new Rejected("拒绝");
+				return receipt(item.id);
+			},
+			lookup: async (item) => ({ item: lookupHit && item.id === "lost" ? receipt(item.id) : null }),
+			isRejection: (error) => error instanceof Rejected,
+		},
+		undefined,
+		(item, reason) => terminal.push({ id: item.id, reason }),
+	);
+
+	outbox.enqueue(input("ok-first"));
+	await tick();
+	outbox.enqueue(input("lost", "s2"));
+	await tick();
+	lookupHit = true;
+	await outbox.check("lost");
+
+	outbox.enqueue(input("fail-rm", "s3"));
+	await tick();
+	outbox.remove("fail-rm");
+
+	outbox.enqueue(input("fail-edit", "s4"));
+	await tick();
+	outbox.beginEdit("fail-edit");
+	outbox.completeEdit("fail-edit");
+
+	assert.deepEqual(terminal, [
+		{ id: "ok-first", reason: "accepted" },
+		{ id: "lost", reason: "accepted" },
+		{ id: "fail-rm", reason: "removed" },
+		{ id: "fail-edit", reason: "edited" },
+	]);
+});
+
+test("isWaitingItemBlocked 仅在同会话存在更早未接受记录时返回 true，新首条不闪现等待态", () => {
+	const mk = (id: string, state: "waiting" | "sending" | "failed" | "accepted", sessionId = "s1") => ({
+		...input(id, sessionId),
+		fromHome: false,
+		createdAt: 1,
+		state,
+		attempted: state !== "waiting",
+	});
+	const solo = mk("a", "waiting");
+	assert.equal(isWaitingItemBlocked(solo, [solo]), false);
+
+	const acceptedOlder = mk("a", "accepted");
+	const waitingNext = mk("b", "waiting");
+	assert.equal(isWaitingItemBlocked(waitingNext, [acceptedOlder, waitingNext]), false);
+
+	const failedOther = mk("x", "failed", "s2");
+	assert.equal(isWaitingItemBlocked(waitingNext, [failedOther, waitingNext]), false);
+
+	const failedSame = mk("a", "failed", "s1");
+	assert.equal(isWaitingItemBlocked(waitingNext, [failedSame, waitingNext]), true);
+
+	const sendingSame = mk("a", "sending", "s1");
+	assert.equal(isWaitingItemBlocked(waitingNext, [sendingSame, waitingNext]), true);
+});
+
+test("507 空间不足标记为可编辑的 storageFull 失败态；确认快照可清理切分支后遗留的已接受气泡", async () => {
+	class StorageFull extends Error {}
+	const { outbox, storage } = setup({
+		send: async () => {
+			throw new StorageFull("本地磁盘空间不足，请清理后重试。");
+		},
+		isStorageFull: (error) => error instanceof StorageFull,
+	});
+	outbox.enqueue(input("full-1"));
+	await tick();
+	const snap = outbox.getSnapshot()[0];
+	assert.equal(snap.state, "failed");
+	assert.equal(snap.storageFull, true);
+	assert.equal(parseOutbox(storage.value)[0].storageFull, true);
+	assert.equal(outbox.beginEdit("full-1").serialized, input("full-1").serialized);
+	outbox.completeEdit("full-1");
+	assert.deepEqual(outbox.getSnapshot(), []);
+
+	// 确认快照（confirmedSnapshot: true）不含该回执时，清理切分支后不再存在的 accepted 气泡
+	const { outbox: outbox2 } = setup();
+	outbox2.enqueue(input("ghost-1"));
+	await tick();
+	assert.equal(outbox2.getSnapshot()[0]?.state, "accepted");
+	// 非确认快照不清理
+	outbox2.observe("s1", [], []);
+	assert.equal(outbox2.getSnapshot().length, 1);
+	// 确认快照且回执已不在服务端待投递集合 -> 清理
+	outbox2.observe("s1", [], [], { confirmedSnapshot: true });
+	assert.deepEqual(outbox2.getSnapshot(), []);
 });

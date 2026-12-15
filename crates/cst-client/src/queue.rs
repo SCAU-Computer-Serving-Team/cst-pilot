@@ -8,6 +8,7 @@ pub struct VisibleQueueItem {
     pub text: String,
     pub skill: Option<String>,
     pub attachment_ids: Vec<String>,
+    pub attachment_env_contexts: Vec<Option<Value>>,
     pub status: String,
     pub delivery: String,
 }
@@ -51,6 +52,19 @@ impl ParsedQueueSnapshot {
                 else {
                     continue;
                 };
+                let images_iter = item
+                    .get("images")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten();
+                let mut attachment_ids = Vec::new();
+                let mut attachment_env_contexts = Vec::new();
+                for image in images_iter {
+                    if let Some(img_id) = image.get("id").and_then(Value::as_str) {
+                        attachment_ids.push(img_id.to_owned());
+                        attachment_env_contexts.push(image.get("envContext").cloned());
+                    }
+                }
                 items.push(VisibleQueueItem {
                     id: id.to_owned(),
                     text: item
@@ -63,15 +77,8 @@ impl ParsedQueueSnapshot {
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned),
-                    attachment_ids: item
-                        .get("images")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|image| {
-                            image.get("id").and_then(Value::as_str).map(str::to_owned)
-                        })
-                        .collect(),
+                    attachment_ids,
+                    attachment_env_contexts,
                     status,
                     delivery,
                 });

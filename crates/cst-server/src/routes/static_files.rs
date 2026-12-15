@@ -82,8 +82,8 @@ pub async fn serve_static_or_spa(
     }
 
     // Redeem single-use `?ticket=<once>` on `/` if present
-    let mut set_cookie_header: Option<String> = None;
-    if pathname == "/"
+    if *method == Method::GET
+        && pathname == "/"
         && let Some(q) = query
     {
         for (key, val) in url::form_urlencoded::parse(q.as_bytes()) {
@@ -114,9 +114,6 @@ pub async fn serve_static_or_spa(
                 }
             }
         }
-    } else if pathname == "/" && mode_controller.is_standalone_web() {
-        let cookie_val = mode_controller.issue_cookie_for_current_epoch().await;
-        set_cookie_header = Some(format_web_session_set_cookie(&cookie_val));
     }
 
     if pathname.contains('\\')
@@ -150,7 +147,7 @@ pub async fn serve_static_or_spa(
     {
         let clean = strip_windows_verbatim_prefix(&real);
         if clean.starts_with(&canonical_fonts_root) && clean.is_file() {
-            return serve_disk_file(method, pathname, headers, &clean, set_cookie_header);
+            return serve_disk_file(method, pathname, headers, &clean);
         }
     }
 
@@ -195,7 +192,7 @@ pub async fn serve_static_or_spa(
             None if pathname == "/" => return static_missing_response(),
             None => return not_found_response(),
         };
-        return serve_disk_file(method, pathname, headers, &target_file, set_cookie_header);
+        return serve_disk_file(method, pathname, headers, &target_file);
     }
 
     // 3. Embedded web static assets (`embed-web` feature).
@@ -224,7 +221,7 @@ pub async fn serve_static_or_spa(
     } else {
         return not_found_response();
     };
-    build_asset_response(method, pathname, headers, ext, raw_bytes, set_cookie_header)
+    build_asset_response(method, pathname, headers, ext, raw_bytes)
 }
 
 fn static_missing_response() -> Response<SseOrBytesBody> {
@@ -248,7 +245,6 @@ fn serve_disk_file(
     pathname: &str,
     headers: &HeaderMap,
     target_file: &Path,
-    set_cookie_header: Option<String>,
 ) -> Response<SseOrBytesBody> {
     let ext = target_file
         .extension()
@@ -265,14 +261,7 @@ fn serve_disk_file(
             ));
         }
     };
-    build_asset_response(
-        method,
-        pathname,
-        headers,
-        ext,
-        &raw_bytes,
-        set_cookie_header,
-    )
+    build_asset_response(method, pathname, headers, ext, &raw_bytes)
 }
 
 fn build_asset_response(
@@ -281,7 +270,6 @@ fn build_asset_response(
     headers: &HeaderMap,
     ext: &str,
     raw_bytes: &[u8],
-    set_cookie_header: Option<String>,
 ) -> Response<SseOrBytesBody> {
     let is_html = ext.eq_ignore_ascii_case("html");
     let final_bytes = if is_html {
@@ -308,17 +296,11 @@ fn build_asset_response(
         final_bytes.clone()
     };
 
-    let mut resp = bytes_response(
+    bytes_response(
         StatusCode::OK,
         content_type,
         cache_control,
         final_bytes.len(),
         body_bytes,
-    );
-    if let Some(cookie) = set_cookie_header
-        && let Ok(val) = HeaderValue::from_str(&cookie)
-    {
-        resp.headers_mut().insert(http::header::SET_COOKIE, val);
-    }
-    resp
+    )
 }

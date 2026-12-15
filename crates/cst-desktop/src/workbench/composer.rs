@@ -20,6 +20,7 @@ use gpui_kit::component::input::{
     OutdentInline, Textarea, TextareaState,
 };
 use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
@@ -40,7 +41,9 @@ use crate::theme::{
     DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
     scale, space,
 };
-use crate::workbench::image_viewer::{LightboxImageTarget, gpui_image_from_handle};
+use crate::workbench::image_viewer::{
+    LightboxImageTarget, gpui_image_from_handle, render_env_corner_badge,
+};
 use crate::workbench::model_picker::{
     ModelPickerPage, is_quota_provider, render_context_quota_popover, render_context_ring_button,
     render_model_picker_popover, resolve_scoped_models, thinking_level_label,
@@ -281,6 +284,7 @@ pub struct ComposerView {
     queue_selected_id: Option<String>,
     queue_action: Option<QueueRowAction>,
     attach_btn_focus: FocusHandle,
+    capture_btn_focus: FocusHandle,
     model_btn_focus: FocusHandle,
     context_btn_focus: FocusHandle,
     send_btn_focus: FocusHandle,
@@ -338,6 +342,7 @@ impl ComposerView {
         });
 
         let attach_btn_focus = cx.focus_handle().tab_stop(true);
+        let capture_btn_focus = cx.focus_handle().tab_stop(true);
         let model_btn_focus = cx.focus_handle().tab_stop(true);
         let context_btn_focus = cx.focus_handle().tab_stop(true);
         let send_btn_focus = cx.focus_handle().tab_stop(true);
@@ -407,6 +412,7 @@ impl ComposerView {
             queue_selected_id: None,
             queue_action: None,
             attach_btn_focus,
+            capture_btn_focus,
             model_btn_focus,
             context_btn_focus,
             send_btn_focus,
@@ -1370,6 +1376,7 @@ impl ComposerView {
             let res = cx
                 .background_executor()
                 .spawn(async move {
+                    let bytes = crate::normalize_pasted_image_bytes(bytes)?;
                     let pool = client.with_workspace(|ws| ws.image_pool().clone());
                     let handle = pool.admit_image(bytes, file_name)?;
                     client.with_workspace_mut(|ws| ws.draft_mut(key).attach_image(handle))
@@ -1445,13 +1452,26 @@ impl ComposerView {
 
     pub fn remove_draft_image(&mut self, index: usize, cx: &mut Context<Self>) {
         let key = self.draft_key.clone();
+        let mut removed_capture_id: Option<String> = None;
         self.last_synced_edit_rev = self.client.with_workspace_mut(|ws| {
             let d = ws.draft_mut(key.clone());
             if index < d.images.len() {
-                d.images.remove(index);
+                let removed = d.images.remove(index);
+                crate::workbench::image_viewer::evict_gpui_image_cache_handle(
+                    removed.instance_id(),
+                    cx,
+                );
+                removed_capture_id = removed.capture_id().map(str::to_owned);
             }
             ws.draft_edit_revision(&key)
         });
+        if let Some(cid) = removed_capture_id {
+            let client = self.client.clone();
+            cx.spawn(async move |_, _| {
+                let _ = client.delete_staged_capture(cid).await;
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -1922,15 +1942,40 @@ impl ComposerView {
         }
     }
 
+    fn trigger_region_capture(&mut self, cx: &mut Context<Self>) {
+        let dark_mode = crate::theme::DesktopThemeGlobal::current(cx)
+            .palette
+            .mode
+            .is_dark();
+        let client = self.client.clone();
+        let origin_draft_key = match &self.draft_key {
+            DraftKey::NewSession => "new".to_owned(),
+            DraftKey::Session(sid) => format!("session:{sid}"),
+        };
+        cx.spawn(async move |weak, cx| {
+            if let Err(err) = client
+                .trigger_capture("region", true, dark_mode, Some(origin_draft_key))
+                .await
+            {
+                let _ = weak.update(cx, |_, cx| {
+                    cx.emit(ComposerHostEvent::ErrorMessage(err.to_string()));
+                });
+            }
+        })
+        .detach();
+    }
+
     fn footer_focused_slot(&self, window: &Window) -> Option<usize> {
         if self.attach_btn_focus.is_focused(window) {
             Some(0)
-        } else if self.context_btn_focus.is_focused(window) {
+        } else if self.capture_btn_focus.is_focused(window) {
             Some(1)
-        } else if self.model_btn_focus.is_focused(window) {
+        } else if self.context_btn_focus.is_focused(window) {
             Some(2)
-        } else if self.send_btn_focus.is_focused(window) {
+        } else if self.model_btn_focus.is_focused(window) {
             Some(3)
+        } else if self.send_btn_focus.is_focused(window) {
+            Some(4)
         } else {
             None
         }
@@ -1952,6 +1997,7 @@ impl ComposerView {
         };
         let focuses = [
             &self.attach_btn_focus,
+            &self.capture_btn_focus,
             &self.context_btn_focus,
             &self.model_btn_focus,
             &self.send_btn_focus,
@@ -1976,9 +2022,10 @@ impl ComposerView {
                 cx.stop_propagation();
                 match slot {
                     0 => self.open_attach_dialog(cx),
-                    1 => self.toggle_context_popover(provider, window, cx),
-                    2 => self.toggle_model_picker(true, window, cx),
-                    3 => {
+                    1 => self.trigger_region_capture(cx),
+                    2 => self.toggle_context_popover(provider, window, cx),
+                    3 => self.toggle_model_picker(true, window, cx),
+                    4 => {
                         if let Some(sid_abort) = abort_session_id {
                             let c = self.client.clone();
                             cx.spawn(async move |weak, cx| {
@@ -2052,9 +2099,10 @@ impl ComposerView {
                         name: cmd,
                     });
                 }
-                for id in item.attachment_ids {
+                for (idx, id) in item.attachment_ids.into_iter().enumerate() {
                     let bytes = client.get_session_attachment_bytes(sid.clone(), id).await?;
-                    draft.attach_image(pool.admit_image(bytes, None)?)?;
+                    let env_ctx = item.attachment_env_contexts.get(idx).cloned().flatten();
+                    draft.attach_image(pool.admit_image_with_context(bytes, None, env_ctx)?)?;
                 }
                 let response = mutation.send(client.clone(), sid.clone(), version).await?;
                 Ok::<_, ClientError>((response, draft))
@@ -2729,6 +2777,8 @@ impl Render for ComposerView {
                 let gpui_img = gpui_image_from_handle(handle);
                 let title = SharedString::from(handle.file_name().unwrap_or("草稿附图").to_owned());
                 let dims = Some(handle.dimensions());
+                let has_env = handle.has_env_context();
+                let handle_for_open = handle.clone();
                 let ent_open = entity.clone();
                 let ent_rm = entity.clone();
                 let gpui_img_open = gpui_img.clone();
@@ -2749,16 +2799,24 @@ impl Render for ComposerView {
                         .h(px(64.0))
                         .rounded(radius::CONTROL)
                         .border_1()
-                        .border_color(palette.border_subtle)
+                        .border_color(if has_env {
+                            palette.accent_ink
+                        } else {
+                            palette.border_subtle
+                        })
                         .bg(palette.bg_surface)
                         .overflow_hidden()
                         .on_click(move |_, w, cx| {
+                            cx.stop_propagation();
                             let prior = w.focused(cx);
                             let target = LightboxImageTarget {
                                 title: title.clone(),
                                 dimensions: dims,
                                 image: gpui_img_open.clone(),
                                 prior_focus: prior,
+                                env_context: handle_for_open.env_context(),
+                                draft_image_handle: Some(handle_for_open.clone()),
+                                readonly_queue: None,
                             };
                             ent_open.update(cx, |_, cx| {
                                 cx.emit(ComposerHostEvent::OpenLightbox(target));
@@ -2769,6 +2827,7 @@ impl Render for ComposerView {
                                 .size_full()
                                 .object_fit(ObjectFit::Cover),
                         )
+                        .children(has_env.then(|| render_env_corner_badge(&palette)))
                         .child(
                             div()
                                 .id(thumb_rm_id.clone())
@@ -2913,12 +2972,13 @@ impl Render for ComposerView {
             })
             .on_paste(move |clip: &ClipboardItem, _window, cx| {
                 let mut consumed = false;
-                let mut pasted_images: Vec<Vec<u8>> = Vec::new();
+                let mut pasted_images: Vec<(Vec<u8>, String)> = Vec::new();
                 let mut pasted_paths: Vec<PathBuf> = Vec::new();
                 for entry in clip.entries() {
                     match entry {
                         ClipboardEntry::Image(img) => {
-                            pasted_images.push(img.bytes().to_vec());
+                            let name = crate::clipboard_image_default_name(img.format());
+                            pasted_images.push((img.bytes().to_vec(), name));
                             consumed = true;
                         }
                         ClipboardEntry::ExternalPaths(ext) => {
@@ -2945,8 +3005,8 @@ impl Render for ComposerView {
                 }
                 if consumed {
                     ent_paste.update(cx, |this, cx| {
-                        for bytes in pasted_images {
-                            this.attach_image_bytes(bytes, Some("clipboard.png".into()), cx);
+                        for (bytes, name) in pasted_images {
+                            this.attach_image_bytes(bytes, Some(name), cx);
                         }
                         if !pasted_paths.is_empty() {
                             this.attach_image_paths(pasted_paths, cx);
@@ -2959,6 +3019,7 @@ impl Render for ComposerView {
         // 4. Bottom `28px` action bar (`QG05v`)
         self.footer_tracker.clear();
         let tr_attach = self.footer_tracker.clone();
+        let tr_capture = self.footer_tracker.clone();
         let tr_ctx = self.footer_tracker.clone();
         let tr_model = self.footer_tracker.clone();
         let tr_send = self.footer_tracker.clone();
@@ -2997,7 +3058,7 @@ impl Render for ComposerView {
         let ent_ctx_btn = entity.clone();
         let prov_for_ctx = cur_provider.clone();
         let context_ring = div()
-            .on_prepaint(move |bounds, _, _| tr_ctx.set("footer-1", bounds))
+            .on_prepaint(move |bounds, _, _| tr_ctx.set("footer-2", bounds))
             .child(render_context_ring_button(
                 percent_opt,
                 &self.context_btn_focus,
@@ -3043,7 +3104,7 @@ impl Render for ComposerView {
                     this.toggle_model_picker(false, w, cx);
                 });
             })
-            .on_prepaint(move |bounds, _, _| tr_model.set("footer-2", bounds))
+            .on_prepaint(move |bounds, _, _| tr_model.set("footer-3", bounds))
             .child(
                 div()
                     .max_w(px(148.0))
@@ -3131,7 +3192,7 @@ impl Render for ComposerView {
                     ent_send.update(cx, |this, cx| this.trigger_submit_from_button(w, cx));
                 }
             })
-            .on_prepaint(move |bounds, _, _| tr_send.set("footer-3", bounds))
+            .on_prepaint(move |bounds, _, _| tr_send.set("footer-4", bounds))
             .child(motion::animated_icon_swap(
                 "composer-send-mode",
                 is_abort_mode,
@@ -3319,7 +3380,7 @@ impl Render for ComposerView {
                 .then(|| self.footer_focused_slot(window))
                 .flatten();
         let footer_spec = footer_slot.map(|slot| {
-            let tone = if slot == 3 {
+            let tone = if slot == 4 {
                 KbdTone::Accent
             } else {
                 KbdTone::Neutral
@@ -3328,6 +3389,44 @@ impl Render for ComposerView {
                 .with_tone(tone)
         });
         let footer_prov = cur_provider.clone();
+        let ent_capture = entity.clone();
+        let capture_btn = div()
+            .id("composer-capture-btn")
+            .test_support()
+            .a11y_button("composer-capture-btn", "框选截图")
+            .desktop_tooltip("composer-capture-btn", "框选截图")
+            .track_focus(&self.capture_btn_focus)
+            .tab_index(0)
+            .w(height::COMPACT)
+            .h(height::COMPACT)
+            .rounded(radius::CONTROL)
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(!self.footer_kbd_active, |el| {
+                el.hover(|s| s.bg(palette.bg_item_hover))
+            })
+            .on_click(move |_, _window, cx| {
+                ent_capture.update(cx, |this, cx| {
+                    this.footer_kbd_active = false;
+                    this.trigger_region_capture(cx);
+                });
+            })
+            .on_prepaint(move |bounds, _, _| tr_capture.set("footer-1", bounds))
+            .child(
+                Icon::new(IconName::Scissors)
+                    .size(px(15.0))
+                    .text_color(palette.text_secondary)
+                    .rotate(gpui::percentage(0.75)),
+            );
+
+        let left_cluster = div()
+            .flex()
+            .items_center()
+            .gap(space::XS)
+            .child(attach_btn)
+            .child(capture_btn);
+
         let action_bar = div()
             .relative()
             .h(height::COMPACT)
@@ -3351,7 +3450,7 @@ impl Render for ComposerView {
                     cx.notify();
                 }
             }))
-            .child(attach_btn)
+            .child(left_cluster)
             .child(right_cluster)
             .child(render_gliding_dynamic_indicator(
                 "composer-footer",
@@ -3365,13 +3464,29 @@ impl Render for ComposerView {
 
         let focus_t =
             motion::animated_state_progress("composer-card-focus", is_focused, window, cx);
-        let card_border_color =
-            motion::lerp_hsla(palette.border_strong, palette.border_focus, focus_t);
-        let card_shadows = motion::lerp_shadows(
-            &palette.composer_shadows(false),
-            &palette.composer_shadows(true),
-            focus_t,
-        );
+        let capture_drop_hovered = cx
+            .try_global::<crate::shell::floating_capture::FloatingCaptureDropTargets>()
+            .is_some_and(|g| {
+                g.dragging
+                    && matches!(
+                        g.hovered,
+                        Some(crate::shell::floating_capture::FloatingDropTarget::Composer)
+                    )
+            });
+        let card_border_color = if capture_drop_hovered {
+            palette.accent_ink
+        } else {
+            motion::lerp_hsla(palette.border_strong, palette.border_focus, focus_t)
+        };
+        let card_shadows = if capture_drop_hovered {
+            palette.composer_shadows(true)
+        } else {
+            motion::lerp_shadows(
+                &palette.composer_shadows(false),
+                &palette.composer_shadows(true),
+                focus_t,
+            )
+        };
         #[cfg(feature = "test-support")]
         if crate::ux_probe::is_enabled() {
             let rgba_val = card_border_color.to_rgb();
@@ -3395,6 +3510,19 @@ impl Render for ComposerView {
             .border_color(card_border_color)
             .bg(palette.bg_workspace)
             .shadow(card_shadows)
+            .on_prepaint(|bounds, window, cx| {
+                let visible = bounds.intersect(&window.content_mask().bounds);
+                if visible.size.width > px(0.0)
+                    && visible.size.height > px(0.0)
+                    && cx.has_global::<crate::shell::floating_capture::FloatingCaptureDropTargets>()
+                {
+                    let g = cx
+                        .global_mut::<crate::shell::floating_capture::FloatingCaptureDropTargets>();
+                    if g.dock_visible || g.dragging {
+                        g.composer_bounds = Some(visible);
+                    }
+                }
+            })
             .flex()
             .flex_col()
             .justify_between()

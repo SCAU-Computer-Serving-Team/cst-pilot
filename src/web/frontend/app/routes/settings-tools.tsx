@@ -44,10 +44,6 @@ type WebSearchSettingsData = {
 	};
 };
 
-type CodemodeSettingsData = {
-	enabled: boolean;
-};
-
 type ProbeResult = {
 	ok: boolean;
 	latencyMs: number;
@@ -101,7 +97,6 @@ function isOfficialDeepSeekUrl(raw: string): boolean {
 
 export default function ToolsSettings() {
 	const state = useSettingsResource<WebSearchSettingsData>("/api/settings/web-search");
-	const codemodeState = useSettingsResource<CodemodeSettingsData>("/api/settings/codemode");
 	const feedback = useSettingsFeedback();
 	const [subpage, setSubpage] = useState<WebSearchProviderId | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -223,34 +218,31 @@ export default function ToolsSettings() {
 		}
 	}
 
-	async function patchCodemode(enabled: boolean) {
-		if (busy) return;
-		setBusy(true);
-		try {
-			const saved = await apiJson<CodemodeSettingsData>("/api/settings/codemode", {
-				method: "PATCH",
-				body: { enabled },
-			});
-			cacheSetting("/api/settings/codemode", saved);
-			feedback();
-		} catch (cause) {
-			feedback(cause instanceof Error ? cause.message : "保存脚本沙箱设置失败", "warning");
-		} finally {
-			setBusy(false);
-		}
-	}
-
 	const order = state.data ? normalizedOrder(state.data) : [];
 	const providerFlip = useFlipList(order.join("|"));
 
 	async function moveProvider(idx: number, delta: number) {
-		if (!state.data) return;
+		if (!state.data || busy) return;
 		const nextOrder = [...normalizedOrder(state.data)];
 		const target = idx + delta;
 		if (target < 0 || target >= nextOrder.length) return;
+		const movingId = nextOrder[idx];
 		providerFlip.capture();
 		const [item] = nextOrder.splice(idx, 1);
 		nextOrder.splice(target, 0, item);
+		if (
+			document.activeElement instanceof HTMLElement &&
+			document.activeElement.classList.contains("settings-model-arrow") &&
+			((target === 0 && delta < 0) || (target === nextOrder.length - 1 && delta > 0))
+		) {
+			requestAnimationFrame(() => {
+				const altAction = delta < 0 ? "down" : "up";
+				const sibling = document.querySelector<HTMLElement>(
+					`.settings-model-arrow[data-provider="${CSS.escape(movingId)}"][data-dir="${altAction}"]`,
+				);
+				sibling?.focus();
+			});
+		}
 		await patchImmediate({ providerOrder: nextOrder });
 	}
 
@@ -353,7 +345,7 @@ export default function ToolsSettings() {
 					: "未配置";
 
 		return (
-			<div key={`subpage-${subpage}`} className="settings-subpage-enter">
+			<div key={`subpage-${subpage}`} className="settings-subpage-enter" data-settings-subpage="true">
 				<div className="settings-subpage-head">
 					<button ref={backButtonRef} type="button" className="settings-back" onClick={closeSubpage}>
 						<ArrowLeft size={14} aria-hidden="true" />
@@ -466,16 +458,20 @@ export default function ToolsSettings() {
 								<button
 									type="button"
 									className="settings-inline-action"
-									disabled={testing || busy}
-									onClick={() => void runProbe()}
+									aria-disabled={testing || busy || undefined}
+									onClick={() => {
+										if (testing || busy) return;
+										void runProbe();
+									}}
 								>
 									{testing ? "测试中…" : "测试连接"}
 								</button>
 								<button
 									type="button"
 									className="settings-inline-action settings-inline-action--primary"
-									disabled={busy}
+									aria-disabled={busy || undefined}
 									onClick={() => {
+										if (busy) return;
 										setEditingKey((prev) => {
 											if (prev) setApiKeyDraft("");
 											return !prev;
@@ -488,12 +484,15 @@ export default function ToolsSettings() {
 									<button
 										type="button"
 										className="settings-inline-action"
-										disabled={busy}
-										onClick={() => {
+										aria-disabled={busy || undefined}
+										onClick={(event) => {
+											if (busy) return;
+											const sibling = event.currentTarget.previousElementSibling as HTMLElement | null;
 											setClearKey(true);
 											setEditingKey(false);
 											setApiKeyDraft("");
 											if (isExa) setExaDeepEnabled(false);
+											requestAnimationFrame(() => focusSettingsStop(sibling));
 										}}
 									>
 										清除
@@ -551,7 +550,7 @@ export default function ToolsSettings() {
 												label="深度档位"
 												value={exaDeepType === "deep-lite" ? "deep-lite" : "deep"}
 												items={DEEP_TYPE_ITEMS}
-												disabled={busy}
+												busy={busy}
 												onChange={(val) => setExaDeepType(val === "deep-lite" ? "deep-lite" : "deep")}
 											/>
 										</div>
@@ -561,7 +560,7 @@ export default function ToolsSettings() {
 												label="深度超时"
 												value={String(exaDeepTimeoutMs)}
 												items={DEEP_TIMEOUT_ITEMS}
-												disabled={busy}
+												busy={busy}
 												onChange={(val) => setExaDeepTimeoutMs(Number(val))}
 											/>
 										</div>
@@ -572,10 +571,24 @@ export default function ToolsSettings() {
 					)}
 
 					<div className="settings-custom-actions">
-						<Button variant="secondary" isDisabled={busy} onPress={closeSubpage}>
+						<Button
+							variant="secondary"
+							aria-disabled={busy || undefined}
+							onPress={() => {
+								if (busy) return;
+								closeSubpage();
+							}}
+						>
 							取消
 						</Button>
-						<Button variant="primary" isDisabled={busy} onPress={() => void saveSubpage()}>
+						<Button
+							variant="primary"
+							aria-disabled={busy || undefined}
+							onPress={() => {
+								if (busy) return;
+								void saveSubpage();
+							}}
+						>
 							{busy ? "保存中…" : "保存变更"}
 						</Button>
 					</div>
@@ -662,8 +675,11 @@ export default function ToolsSettings() {
 								<Checkbox
 									aria-label={`启用 ${title}`}
 									isSelected={enabled}
-									isDisabled={busy}
-									onChange={(selected) => void patchImmediate({ providers: { [pid]: { enabled: selected } } })}
+									aria-disabled={busy || undefined}
+									onChange={(selected) => {
+										if (busy) return;
+										void patchImmediate({ providers: { [pid]: { enabled: selected } } });
+									}}
 								>
 									<Checkbox.Control>
 										<Checkbox.Indicator />
@@ -679,18 +695,28 @@ export default function ToolsSettings() {
 									<button
 										type="button"
 										className="settings-model-arrow"
+										data-provider={pid}
+										data-dir="up"
 										aria-label={`上移 ${title}`}
-										disabled={idx === 0 || busy}
-										onClick={() => void moveProvider(idx, -1)}
+										aria-disabled={idx === 0 || busy || undefined}
+										disabled={idx === 0}
+										onClick={() => {
+											if (!busy) void moveProvider(idx, -1);
+										}}
 									>
 										<ArrowUp size={14} aria-hidden="true" />
 									</button>
 									<button
 										type="button"
 										className="settings-model-arrow"
+										data-provider={pid}
+										data-dir="down"
 										aria-label={`下移 ${title}`}
-										disabled={idx === order.length - 1 || busy}
-										onClick={() => void moveProvider(idx, 1)}
+										aria-disabled={idx === order.length - 1 || busy || undefined}
+										disabled={idx === order.length - 1}
+										onClick={() => {
+											if (!busy) void moveProvider(idx, 1);
+										}}
 									>
 										<ArrowDown size={14} aria-hidden="true" />
 									</button>
@@ -710,35 +736,6 @@ export default function ToolsSettings() {
 							</div>
 						);
 					})}
-				</div>
-			</section>
-
-			<section className="settings-section" aria-label="脚本沙箱">
-				<header>
-					<div className="settings-section-title-row">
-						<h3>脚本沙箱</h3>
-					</div>
-				</header>
-				<div className="settings-flat-list">
-					<div className="settings-flat-row">
-						<div className="settings-row-inline">
-							<span>启用只读脚本沙箱</span>
-							<span className="settings-section-count">codemode · QuickJS</span>
-						</div>
-						<SettingsSegment
-							label="启用只读脚本沙箱"
-							value={(codemodeState.data?.enabled ?? true) ? "on" : "off"}
-							items={ON_OFF_ITEMS}
-							busy={busy || codemodeState.loading}
-							disabled={!codemodeState.data}
-							onChange={(val) => void patchCodemode(val === "on")}
-						/>
-					</div>
-					{codemodeState.error && (
-						<p className="settings-load-error" role="alert">
-							{codemodeState.error}
-						</p>
-					)}
 				</div>
 			</section>
 		</div>

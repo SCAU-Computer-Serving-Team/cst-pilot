@@ -359,35 +359,63 @@ impl AppShell {
     }
 }
 
+fn is_trusted_browser_url(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1:") || url.starts_with("https://")
+}
+
 pub fn open_url_in_trusted_browser(url: &str) {
+    if !is_trusted_browser_url(url) {
+        return;
+    }
     #[cfg(windows)]
     {
-        if url.starts_with("http://127.0.0.1:") || url.starts_with("https://") {
-            use std::ffi::OsStr;
-            use std::os::windows::ffi::OsStrExt;
-            use windows::Win32::UI::Shell::ShellExecuteW;
-            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-            use windows::core::PCWSTR;
-            let verb: Vec<u16> = OsStr::new("open").encode_wide().chain([0]).collect();
-            let target: Vec<u16> = OsStr::new(url).encode_wide().chain([0]).collect();
-            // SAFETY: The verb and target are live NUL-terminated strings; optional arguments are null.
-            let launched = unsafe {
-                let res = ShellExecuteW(
-                    None,
-                    PCWSTR(verb.as_ptr()),
-                    PCWSTR(target.as_ptr()),
-                    PCWSTR::null(),
-                    PCWSTR::null(),
-                    SW_SHOWNORMAL,
-                );
-                (res.0 as isize) > 32
-            };
-            if !launched && let Ok(win_dir) = cst_os::windows_directory() {
-                let _ = std::process::Command::new(win_dir.join("explorer.exe"))
-                    .arg(url)
-                    .spawn();
-            }
-        }
+        let owned_url = url.to_owned();
+        // Run ShellExecuteW off the GPUI UI thread so Win32 COM/Shell message pumping
+        // never re-enters WndProc while GPUI holds a mutable App RefCell borrow.
+        let _ = std::thread::Builder::new()
+            .name("cst-open-browser".into())
+            .spawn(move || {
+                use std::ffi::OsStr;
+                use std::os::windows::ffi::OsStrExt;
+                use windows::Win32::System::Com::{
+                    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
+                    CoUninitialize,
+                };
+                use windows::Win32::UI::Shell::ShellExecuteW;
+                use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+                use windows::core::PCWSTR;
+
+                // SAFETY: Initializes STA COM on this dedicated worker thread; paired with
+                // `CoUninitialize` below only when initialization succeeds.
+                let com_ok = unsafe {
+                    CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok()
+                };
+                let verb: Vec<u16> = OsStr::new("open").encode_wide().chain([0]).collect();
+                let target: Vec<u16> = OsStr::new(&owned_url).encode_wide().chain([0]).collect();
+                // SAFETY: The verb and target are live NUL-terminated strings; optional arguments are null.
+                let launched = unsafe {
+                    let res = ShellExecuteW(
+                        None,
+                        PCWSTR(verb.as_ptr()),
+                        PCWSTR(target.as_ptr()),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    );
+                    (res.0 as isize) > 32
+                };
+                if com_ok {
+                    // SAFETY: Matches successful `CoInitializeEx` on this worker thread.
+                    unsafe {
+                        CoUninitialize();
+                    }
+                }
+                if !launched && let Ok(win_dir) = cst_os::windows_directory() {
+                    let _ = std::process::Command::new(win_dir.join("explorer.exe"))
+                        .arg(&owned_url)
+                        .spawn();
+                }
+            });
     }
     #[cfg(not(windows))]
     {
@@ -511,7 +539,18 @@ fn launch_pen_web_handoff(
 
 #[cfg(test)]
 mod pen_dev_handoff_tests {
-    use super::parse_loopback_web_launch_url;
+    use super::{is_trusted_browser_url, parse_loopback_web_launch_url};
+
+    #[test]
+    fn accepts_only_loopback_http_and_https_browser_urls() {
+        assert!(is_trusted_browser_url("http://127.0.0.1:52831/?ticket=abc"));
+        assert!(is_trusted_browser_url("https://example.com/docs"));
+        assert!(!is_trusted_browser_url("http://example.com/insecure"));
+        assert!(!is_trusted_browser_url(
+            "file:///C:/Windows/System32/cmd.exe"
+        ));
+        assert!(!is_trusted_browser_url("javascript:alert(1)"));
+    }
 
     #[test]
     fn parses_valid_loopback_ticket_url() {

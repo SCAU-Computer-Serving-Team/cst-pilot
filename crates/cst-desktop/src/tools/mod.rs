@@ -49,6 +49,7 @@ pub struct SpecialToolDispatchProps<'a> {
     pub pending_bitlocker: Option<PendingBitLockerPrompt>,
     pub secret_input: Option<Entity<SecretInput>>,
     pub runbook_steps: &'a [RunbookStepUi<'a>],
+    pub codemode_images: &'a [Option<std::sync::Arc<gpui::Image>>],
     pub details_expanded: bool,
     pub warning_hovered: bool,
     pub transparency_enabled: bool,
@@ -263,7 +264,15 @@ pub fn render_special_tool_component<V: 'static>(
             streaming_code,
             ..
         } => {
-            let empty_nested = std::collections::BTreeSet::new();
+            let expanded_nested: std::collections::BTreeSet<(String, String)> = if props.export_mode
+            {
+                calls
+                    .iter()
+                    .map(|c| (props.call_id.to_owned(), c.id.clone()))
+                    .collect()
+            } else {
+                std::collections::BTreeSet::new()
+            };
             codemode_card::render_codemode_card(
                 codemode_card::CodemodeCardProps {
                     group_key: props.call_id,
@@ -278,11 +287,11 @@ pub fn render_special_tool_component<V: 'static>(
                     errors,
                     elapsed_ms: *elapsed_ms,
                     streaming_code: *streaming_code,
-                    images: &[],
+                    images: props.codemode_images,
                     script_index: 0,
                     script_total: 1,
                     source_expanded: props.details_expanded,
-                    expanded_nested: &empty_nested,
+                    expanded_nested: &expanded_nested,
                     running_light_allowed: props.running_light_allowed,
                     slide_opacity: 1.0,
                     slide_dx: px(0.0),

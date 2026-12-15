@@ -9,16 +9,16 @@ pub mod turn_segments;
 use std::rc::Rc;
 use std::time::Instant;
 
-use cst_client::{ClientHandle, DraftKey};
+use cst_client::{ClientHandle, DraftKey, OutboxItemState};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{ElementExt as _, FocusTrapElement};
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, PathBuilder, Render, StatefulInteractiveElement, Styled,
-    Subscription, TestSupportExt, Window, canvas, div, linear_color_stop, linear_gradient, point,
-    px, rgba,
+    IntoElement, ParentElement, PathBuilder, Render, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, TestSupportExt, Window, canvas, div, linear_color_stop, linear_gradient,
+    point, px, rgba,
 };
 
 use crate::accessibility::A11yElementExt as _;
@@ -32,7 +32,8 @@ use crate::theme::{
 };
 use crate::workbench::composer::{ComposerHostEvent, ComposerView, SlashNavigationTarget};
 use crate::workbench::image_viewer::{
-    LightboxImageTarget, render_image_lightbox_modal, render_image_lightbox_modal_inert,
+    LightboxImageTarget, LightboxQueueNav, gpui_image_from_handle,
+    render_image_lightbox_modal_inert, render_image_lightbox_modal_with_nav,
 };
 use crate::workbench::message_list::{MessageListEvent, MessageListView, latest_forkable_entry_id};
 use crate::workbench::queue_bar::VisibleQueueItem;
@@ -48,6 +49,7 @@ pub enum WorkbenchEvent {
         from_keyboard: bool,
     },
     OpenAccountPage,
+    LightboxChanged,
     WorkspaceError(String),
     TopNotice(String),
 }
@@ -178,6 +180,10 @@ impl WorkbenchView {
 
     pub(crate) fn has_modal(&self) -> bool {
         self.lightbox.is_some() || self.pending_edit_confirm.is_some()
+    }
+
+    pub(crate) fn has_visual_modal(&self) -> bool {
+        self.has_modal() || self.last_lightbox.is_some()
     }
 
     pub fn mark_left_home_route(&mut self) {
@@ -351,12 +357,13 @@ impl WorkbenchView {
             if let Some(prev) = target.prior_focus {
                 prev.focus(window, cx);
             }
+            cx.emit(WorkbenchEvent::LightboxChanged);
             cx.notify();
             return true;
         }
         if self
             .message_list
-            .update(cx, |ml, cx| ml.dismiss_inline_edit(cx))
+            .update(cx, |ml, cx| ml.dismiss_inline_edit(window, cx))
         {
             return true;
         }
@@ -437,6 +444,7 @@ impl WorkbenchView {
         self.header_menu_open = false;
         self.lightbox = Some(target);
         self.lightbox_close_focus.focus(window, cx);
+        cx.emit(WorkbenchEvent::LightboxChanged);
         cx.notify();
     }
 
@@ -1110,6 +1118,200 @@ impl Render for WorkbenchView {
                                         .opacity(comp_op)
                                         .top(px(comp_y))
                                         .child(self.home_composer.clone()),
+                                )
+                                .when_some(
+                                    self.client
+                                        .with_outbox(|ob| ob.home_item().cloned())
+                                        .filter(|item| !item.state.is_in_flight()),
+                                    |el, item| {
+                                        let is_uncertain =
+                                            matches!(item.state, OutboxItemState::Uncertain { .. });
+                                        let status_text = match &item.state {
+                                            OutboxItemState::Uncertain { message } => {
+                                                if message.trim().is_empty() {
+                                                    "新建会话结果待确认，请核对或移除后再发送。".to_owned()
+                                                } else {
+                                                    message.clone()
+                                                }
+                                            }
+                                            OutboxItemState::Failed { message, .. }
+                                            | OutboxItemState::PausedStorageFull { message } => {
+                                                if message.trim().is_empty() {
+                                                    "新建会话失败，请重试、取回编辑或移除。".to_owned()
+                                                } else {
+                                                    message.clone()
+                                                }
+                                            }
+                                            OutboxItemState::Recovered => {
+                                                "上次输入已保留，可编辑或移除。".to_owned()
+                                            }
+                                            OutboxItemState::CreatingSession { .. }
+                                            | OutboxItemState::Sending => String::new(),
+                                        };
+                                        let mid_retry = item.client_message_id.clone();
+                                        let mid_edit = item.client_message_id.clone();
+                                        let mid_rm = item.client_message_id.clone();
+                                        el.child(
+                                            div()
+                                                .id("home-outbox-notice")
+                                                .test_support()
+                                                .relative()
+                                                .w_full()
+                                                .mt(space::SM)
+                                                .px(space::MD)
+                                                .py(space::SM)
+                                                .rounded(radius::ROW)
+                                                .border_1()
+                                                .border_color(palette.border_subtle)
+                                                .bg(palette.bg_modal)
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(space::SM)
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(space::SM)
+                                                        .min_w_0()
+                                                        .flex_1()
+                                                        .child(
+                                                            Icon::new(if is_uncertain {
+                                                                IconName::TriangleAlert
+                                                            } else {
+                                                                IconName::CircleAlert
+                                                            })
+                                                            .size(px(14.0))
+                                                            .text_color(if is_uncertain {
+                                                                palette.status_warning
+                                                            } else {
+                                                                palette.status_danger
+                                                            }),
+                                                        )
+                                                        .child(
+                                                            apply_scale(div(), scale::CAPTION)
+                                                                .min_w_0()
+                                                                .flex_1()
+                                                                .truncate()
+                                                                .text_color(palette.text_primary)
+                                                                .child(SharedString::from(status_text)),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(space::XS)
+                                                        .flex_shrink_0()
+                                                        .child(
+                                                            apply_scale(div(), scale::CAPTION_MEDIUM)
+                                                                .id("home-outbox-primary-btn")
+                                                                .test_support()
+                                                                .h(height::INLINE)
+                                                                .px(space::SM)
+                                                                .rounded(radius::CONTROL)
+                                                                .border_1()
+                                                                .border_color(palette.border_strong)
+                                                                .bg(palette.bg_elevated)
+                                                                .text_color(palette.text_primary)
+                                                                .flex()
+                                                                .items_center()
+                                                                .hover(|s| s.bg(palette.bg_item_hover))
+                                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                                    let client = this.client.clone();
+                                                                    if is_uncertain {
+                                                                        cx.spawn_in(window, async move |weak, cx| {
+                                                                            if let Err(err) = client.reconcile_uncertain_outbox().await {
+                                                                                let _ = weak.update(cx, |_, cx| {
+                                                                                    cx.emit(WorkbenchEvent::WorkspaceError(err.to_string()));
+                                                                                });
+                                                                            }
+                                                                        })
+                                                                        .detach();
+                                                                    } else {
+                                                                        let mid = mid_retry.clone();
+                                                                        cx.spawn_in(window, async move |weak, cx| {
+                                                                            match client.retry_outbox_item(None, mid).await {
+                                                                                Ok(outcome) => {
+                                                                                    let sid = outcome.session_id;
+                                                                                    let _ = weak.update_in(cx, |this, window, cx| {
+                                                                                        this.sync_route_and_sky(Some(sid.clone()), this.sky_time, window, cx);
+                                                                                        cx.emit(WorkbenchEvent::ActivatedSession(sid));
+                                                                                        cx.notify();
+                                                                                    });
+                                                                                }
+                                                                                Err(err) => {
+                                                                                    let _ = weak.update(cx, |_, cx| {
+                                                                                        cx.emit(WorkbenchEvent::WorkspaceError(err.to_string()));
+                                                                                    });
+                                                                                }
+                                                                            }
+                                                                        })
+                                                                        .detach();
+                                                                    }
+                                                                }))
+                                                                .child(cjk_inline_label(if is_uncertain {
+                                                                    "核对"
+                                                                } else {
+                                                                    "重试"
+                                                                })),
+                                                        )
+                                                        .when(!is_uncertain, |bar| {
+                                                            bar.child(
+                                                                apply_scale(div(), scale::CAPTION_MEDIUM)
+                                                                    .id("home-outbox-edit-btn")
+                                                                    .test_support()
+                                                                    .h(height::INLINE)
+                                                                    .px(space::SM)
+                                                                    .rounded(radius::CONTROL)
+                                                                    .border_1()
+                                                                    .border_color(palette.border_strong)
+                                                                    .bg(palette.bg_elevated)
+                                                                    .text_color(palette.text_primary)
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .hover(|s| s.bg(palette.bg_item_hover))
+                                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                                        match this.client.edit_outbox_item(None, &mid_edit, true) {
+                                                                            Ok(_) => {
+                                                                                this.home_composer.update(cx, |comp, cx| {
+                                                                                    comp.reconcile_external_draft_changes(window, cx);
+                                                                                    comp.focus_handle(cx).focus(window, cx);
+                                                                                    cx.notify();
+                                                                                });
+                                                                            }
+                                                                            Err(err) => cx.emit(WorkbenchEvent::WorkspaceError(err.to_string())),
+                                                                        }
+                                                                        cx.notify();
+                                                                    }))
+                                                                    .child(cjk_inline_label("编辑")),
+                                                            )
+                                                        })
+                                                        .child(
+                                                            apply_scale(div(), scale::CAPTION_MEDIUM)
+                                                                .id("home-outbox-remove-btn")
+                                                                .test_support()
+                                                                .h(height::INLINE)
+                                                                .px(space::SM)
+                                                                .rounded(radius::CONTROL)
+                                                                .border_1()
+                                                                .border_color(palette.border_strong)
+                                                                .bg(palette.bg_elevated)
+                                                                .text_color(palette.status_danger)
+                                                                .flex()
+                                                                .items_center()
+                                                                .hover(|s| s.bg(palette.status_danger_subtle))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    if let Err(err) = this.client.remove_outbox_item(None, &mid_rm) {
+                                                                        cx.emit(WorkbenchEvent::WorkspaceError(err.to_string()));
+                                                                    }
+                                                                    cx.notify();
+                                                                }))
+                                                                .child(cjk_inline_label("移除")),
+                                                        ),
+                                                ),
+                                        )
+                                    },
                                 ),
                         ),
                 )
@@ -1427,6 +1629,24 @@ impl Render for WorkbenchView {
             );
         }
 
+        root
+    }
+}
+
+impl WorkbenchView {
+    /// Renders the workbench image lightbox at `AppShell` root level so its Gaussian-blurred
+    /// backdrop scrim spans the entire window (including sidebar and topbar).
+    pub fn render_lightbox_overlay(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let theme = DesktopThemeGlobal::current(cx);
+        let palette = theme.palette;
+        let transparency_enabled = theme.transparency_enabled;
+        let scale_factor = window.scale_factor();
+        let entity = cx.entity();
+
         if let Some(ref target) = self.lightbox {
             self.last_lightbox = Some(target.clone());
         }
@@ -1439,37 +1659,294 @@ impl Render for WorkbenchView {
         );
         if let Some(ref target) = self.lightbox {
             let ent_close = entity.clone();
-            root = root.child(render_image_lightbox_modal(
-                lightbox_scrim_p,
-                target,
-                &palette,
-                transparency_enabled,
-                scale_factor,
-                window.viewport_size(),
-                &self.lightbox_trap_focus,
-                &self.lightbox_close_focus,
-                move |w, cx| {
-                    ent_close.update(cx, |this, cx| {
-                        let _ = this.dismiss_topmost_surface(w, cx);
+            let ent_strip = entity.clone();
+            let on_strip_env: Option<image_viewer::LightboxActionCb> =
+                target.draft_image_handle.clone().map(|handle| {
+                    let target_instance_id = handle.instance_id();
+                    std::rc::Rc::new(move |_: &mut Window, cx: &mut gpui::App| {
+                        ent_strip.update(cx, |this, cx| {
+                            let active_key = this.client.with_workspace(|ws| ws.active_draft_key());
+                            this.client.with_workspace_mut(|ws| {
+                                for key in [active_key, cst_client::DraftKey::NewSession] {
+                                    if ws.draft(&key).is_some_and(|d| {
+                                        d.images
+                                            .iter()
+                                            .any(|img| img.instance_id() == target_instance_id)
+                                    }) {
+                                        let draft = ws.draft_mut(key);
+                                        if let Some(img) = draft
+                                            .images
+                                            .iter_mut()
+                                            .find(|img| img.instance_id() == target_instance_id)
+                                        {
+                                            img.clear_env_context();
+                                        }
+                                        break;
+                                    }
+                                }
+                            });
+                            if let Some(ref mut lb) = this.lightbox {
+                                lb.env_context = None;
+                                if let Some(ref mut h) = lb.draft_image_handle {
+                                    h.clear_env_context();
+                                }
+                            }
+                            this.home_composer.update(cx, |_, cx| cx.notify());
+                            this.session_composer.update(cx, |_, cx| cx.notify());
+                            cx.emit(WorkbenchEvent::TopNotice(
+                                "已移出附带环境文本，降级为普通图片".to_owned(),
+                            ));
+                            cx.emit(WorkbenchEvent::LightboxChanged);
+                            cx.notify();
+                        });
+                    }) as image_viewer::LightboxActionCb
+                });
+
+            // Build isolated Composer Draft Media Queue nav (`←`/`→`, `i / N`, blank env panel, delete in lightbox)
+            let draft_nav: Option<LightboxQueueNav> = target
+                .draft_image_handle
+                .as_ref()
+                .and_then(|handle| {
+                    let inst_id = handle.instance_id();
+                    let active_key = self.client.with_workspace(|ws| ws.active_draft_key());
+                    self.client.with_workspace(|ws| {
+                        for key in [active_key, cst_client::DraftKey::NewSession] {
+                            if let Some(d) = ws.draft(&key)
+                                && let Some(pos) =
+                                    d.images.iter().position(|img| img.instance_id() == inst_id)
+                            {
+                                return Some((key, pos, d.images.clone()));
+                            }
+                        }
+                        None
+                    })
+                })
+                .map(|(draft_key, pos, imgs)| {
+                    let total = imgs.len();
+                    let make_target = |h: &cst_client::SharedImageHandle,
+                                       idx: usize,
+                                       prior: Option<gpui::FocusHandle>|
+                     -> LightboxImageTarget {
+                        let title = h
+                            .file_name()
+                            .map(|n| SharedString::from(n.to_owned()))
+                            .unwrap_or_else(|| {
+                                SharedString::from(format!("待发送图片 {}", idx + 1))
+                            });
+                        LightboxImageTarget {
+                            title,
+                            dimensions: Some(h.dimensions()),
+                            image: gpui_image_from_handle(h),
+                            prior_focus: prior,
+                            env_context: h.env_context(),
+                            draft_image_handle: Some(h.clone()),
+                            readonly_queue: None,
+                        }
+                    };
+                    let on_prev: Option<image_viewer::LightboxActionCb> = (pos > 0).then(|| {
+                        let ent_prev = entity.clone();
+                        let prev_handle = imgs[pos - 1].clone();
+                        std::rc::Rc::new(move |_: &mut Window, cx: &mut gpui::App| {
+                            ent_prev.update(cx, |this, cx| {
+                                let prior =
+                                    this.lightbox.as_ref().and_then(|lb| lb.prior_focus.clone());
+                                this.lightbox = Some(make_target(&prev_handle, pos - 1, prior));
+                                cx.emit(WorkbenchEvent::LightboxChanged);
+                                cx.notify();
+                            });
+                        }) as image_viewer::LightboxActionCb
                     });
-                },
-            ));
-        } else if lightbox_scrim_p > 0.001 {
-            if let Some(ref target) = self.last_lightbox {
-                root = root.child(render_image_lightbox_modal_inert(
+                    let on_next: Option<image_viewer::LightboxActionCb> =
+                        (pos + 1 < total).then(|| {
+                            let ent_next = entity.clone();
+                            let next_handle = imgs[pos + 1].clone();
+                            std::rc::Rc::new(move |_: &mut Window, cx: &mut gpui::App| {
+                                ent_next.update(cx, |this, cx| {
+                                    let prior = this
+                                        .lightbox
+                                        .as_ref()
+                                        .and_then(|lb| lb.prior_focus.clone());
+                                    this.lightbox = Some(make_target(&next_handle, pos + 1, prior));
+                                    cx.emit(WorkbenchEvent::LightboxChanged);
+                                    cx.notify();
+                                });
+                            }) as image_viewer::LightboxActionCb
+                        });
+                    let ent_del = entity.clone();
+                    let key_del = draft_key.clone();
+                    let on_delete: image_viewer::LightboxActionCb =
+                        std::rc::Rc::new(move |w: &mut Window, cx: &mut gpui::App| {
+                            ent_del.update(cx, |this, cx| {
+                                let mut removed_cap_id: Option<String> = None;
+                                let remaining: Vec<cst_client::SharedImageHandle> =
+                                    this.client.with_workspace_mut(|ws| {
+                                        let d = ws.draft_mut(key_del.clone());
+                                        if pos < d.images.len() {
+                                            let rm = d.images.remove(pos);
+                                            crate::workbench::image_viewer::evict_gpui_image_cache_handle(
+                                                rm.instance_id(),
+                                                cx,
+                                            );
+                                            removed_cap_id = rm.capture_id().map(str::to_owned);
+                                        }
+                                        d.images.clone()
+                                    });
+                                if let Some(cid) = removed_cap_id {
+                                    let client = this.client.clone();
+                                    cx.spawn(async move |_, _| {
+                                        let _ = client.delete_staged_capture(cid).await;
+                                    })
+                                    .detach();
+                                }
+                                this.home_composer.update(cx, |_, cx| cx.notify());
+                                this.session_composer.update(cx, |_, cx| cx.notify());
+                                if remaining.is_empty() {
+                                    let _ = this.dismiss_topmost_surface(w, cx);
+                                } else {
+                                    let next_idx = pos.min(remaining.len() - 1);
+                                    let prior = this
+                                        .lightbox
+                                        .as_ref()
+                                        .and_then(|lb| lb.prior_focus.clone());
+                                    let next_h = &remaining[next_idx];
+                                    let title = next_h
+                                        .file_name()
+                                        .map(|n| SharedString::from(n.to_owned()))
+                                        .unwrap_or_else(|| {
+                                            SharedString::from(format!(
+                                                "待发送图片 {}",
+                                                next_idx + 1
+                                            ))
+                                        });
+                                    this.lightbox = Some(LightboxImageTarget {
+                                        title,
+                                        dimensions: Some(next_h.dimensions()),
+                                        image: gpui_image_from_handle(next_h),
+                                        prior_focus: prior,
+                                        env_context: next_h.env_context(),
+                                        draft_image_handle: Some(next_h.clone()),
+                                        readonly_queue: None,
+                                    });
+                                    cx.emit(WorkbenchEvent::LightboxChanged);
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    LightboxQueueNav {
+                        index: pos,
+                        total,
+                        show_blank_env_panel: true,
+                        on_prev,
+                        on_next,
+                        on_delete: Some(on_delete),
+                    }
+                });
+
+            // 历史消息 / 待发消息只读多图队列导航（B13：`←`/`→`、`i / N`，无删除/剥离）
+            let queue_nav: Option<LightboxQueueNav> = draft_nav.or_else(|| {
+                let ro = target.readonly_queue.as_ref()?;
+                let total = ro.entries.len();
+                if total <= 1 {
+                    return None;
+                }
+                let pos = ro.index.min(total - 1);
+                let entries = std::sync::Arc::clone(&ro.entries);
+                let make_ro_target =
+                    |entries: &std::sync::Arc<Vec<image_viewer::LightboxQueueEntry>>,
+                     idx: usize,
+                     prior: Option<gpui::FocusHandle>|
+                     -> LightboxImageTarget {
+                        let e = &entries[idx];
+                        LightboxImageTarget {
+                            title: e.title.clone(),
+                            dimensions: e.dimensions,
+                            image: std::sync::Arc::clone(&e.image),
+                            prior_focus: prior,
+                            env_context: e.env_context.clone(),
+                            draft_image_handle: None,
+                            readonly_queue: Some(image_viewer::LightboxReadOnlyQueue {
+                                entries: std::sync::Arc::clone(entries),
+                                index: idx,
+                            }),
+                        }
+                    };
+                let on_prev: Option<image_viewer::LightboxActionCb> = (pos > 0).then(|| {
+                    let ent = entity.clone();
+                    let entries_prev = std::sync::Arc::clone(&entries);
+                    std::rc::Rc::new(move |_: &mut Window, cx: &mut gpui::App| {
+                        ent.update(cx, |this, cx| {
+                            let prior =
+                                this.lightbox.as_ref().and_then(|lb| lb.prior_focus.clone());
+                            this.lightbox = Some(make_ro_target(&entries_prev, pos - 1, prior));
+                            cx.emit(WorkbenchEvent::LightboxChanged);
+                            cx.notify();
+                        });
+                    }) as image_viewer::LightboxActionCb
+                });
+                let on_next: Option<image_viewer::LightboxActionCb> =
+                    (pos + 1 < total).then(|| {
+                        let ent = entity.clone();
+                        let entries_next = std::sync::Arc::clone(&entries);
+                        std::rc::Rc::new(move |_: &mut Window, cx: &mut gpui::App| {
+                            ent.update(cx, |this, cx| {
+                                let prior =
+                                    this.lightbox.as_ref().and_then(|lb| lb.prior_focus.clone());
+                                this.lightbox = Some(make_ro_target(&entries_next, pos + 1, prior));
+                                cx.emit(WorkbenchEvent::LightboxChanged);
+                                cx.notify();
+                            });
+                        }) as image_viewer::LightboxActionCb
+                    });
+                Some(LightboxQueueNav {
+                    index: pos,
+                    total,
+                    show_blank_env_panel: false,
+                    on_prev,
+                    on_next,
+                    on_delete: None,
+                })
+            });
+
+            Some(
+                render_image_lightbox_modal_with_nav(
                     lightbox_scrim_p,
                     target,
                     &palette,
                     transparency_enabled,
                     scale_factor,
                     window.viewport_size(),
-                ));
-            }
+                    &self.lightbox_trap_focus,
+                    &self.lightbox_close_focus,
+                    move |w, cx| {
+                        ent_close.update(cx, |this, cx| {
+                            let _ = this.dismiss_topmost_surface(w, cx);
+                        });
+                    },
+                    on_strip_env,
+                    queue_nav,
+                    window,
+                    cx,
+                )
+                .into_any_element(),
+            )
+        } else if lightbox_scrim_p > 0.001 {
+            self.last_lightbox.as_ref().map(|target| {
+                render_image_lightbox_modal_inert(
+                    lightbox_scrim_p,
+                    target,
+                    &palette,
+                    transparency_enabled,
+                    scale_factor,
+                    window.viewport_size(),
+                    window,
+                    cx,
+                )
+                .into_any_element()
+            })
         } else {
             self.last_lightbox = None;
+            None
         }
-
-        root
     }
 }
 

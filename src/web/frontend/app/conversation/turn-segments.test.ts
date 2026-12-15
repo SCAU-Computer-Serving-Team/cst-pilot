@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ContentPart, Message } from "../data/web-state.ts";
 import { splitTurn, type TurnEntry, type TurnPart } from "./conversation-parts.ts";
-import { groupVisibleParts, mergeConsecutiveToolParts, processSegmentLabel, turnSegments } from "./turn-segments.ts";
+import {
+	groupVisibleParts,
+	hasExpandableProcessItems,
+	mergeConsecutiveToolParts,
+	processSegmentLabel,
+	turnSegments,
+} from "./turn-segments.ts";
 
 const entry: TurnEntry = {
 	id: "entry",
@@ -211,4 +217,15 @@ test("同轮连续 codemode 即使间隔纯思考段也合并为单张可翻页�
 	}
 	assert.equal(grouped[1]?.kind, "part");
 	assert.equal(grouped[2]?.kind, "codemode-group");
+});
+
+test("空过程段（例如无思考无工具的失败轮次或纯正文轮次）不可折叠展开", () => {
+	const emptyProcess = turnSegments([]);
+	assert.equal(emptyProcess.length, 1);
+	const emptyRendered = mergeConsecutiveToolParts(emptyProcess[0]!.parts, empty);
+	assert.equal(hasExpandableProcessItems(emptyRendered), false);
+
+	const thinkingProcess = turnSegments(partsOf([{ type: "thinking", thinking: "检查过程" }]));
+	const thinkingRendered = mergeConsecutiveToolParts(thinkingProcess[0]!.parts, empty);
+	assert.equal(hasExpandableProcessItems(thinkingRendered), true);
 });

@@ -12,13 +12,14 @@ import {
 	Copy,
 	LoaderCircle,
 } from "lucide-react";
-import { memo, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { RunningCorner, RunningLight } from "../conversation/running-light";
 import type { TranscriptFormat } from "../conversation/transcript-disclosure";
 import type { Message } from "../data/web-state";
 import { PreviewableImage } from "../images/image-preview";
 import { IconSwap } from "../shell/icon-swap";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
+import { AnimatedCollapse } from "./animated-collapse";
 import { tokenizeJsLines } from "./codemode-highlight";
 import {
 	type CodemodeNestedCallView,
@@ -138,98 +139,6 @@ function HighlightedJs({ code }: { code: string }) {
 	);
 }
 
-/** 可中断、快关慢开的子调用折叠容器（对齐 storybook.html `toggleCollapse`：开 240ms / 关 150ms `--ease-out`）。 */
-function CmCollapse({ open, children }: { open: boolean; children: ReactNode }) {
-	const [rendered, setRendered] = useState(open);
-	const boxRef = useRef<HTMLDivElement>(null);
-	const initialOpenRef = useRef(open);
-
-	if (open && !rendered) setRendered(true);
-
-	useLayoutEffect(() => {
-		const el = boxRef.current;
-		if (!rendered || !el) return;
-
-		if (initialOpenRef.current && open) {
-			initialOpenRef.current = false;
-			el.style.height = "auto";
-			el.style.opacity = "1";
-			return;
-		}
-		initialOpenRef.current = false;
-
-		if (prefersReducedMotion()) {
-			el.style.height = open ? "auto" : "0px";
-			el.style.opacity = open ? "1" : "0";
-			if (!open) setRendered(false);
-			return;
-		}
-
-		const currentH = el.getBoundingClientRect().height;
-		if (open) {
-			const targetH = Math.ceil(el.scrollHeight);
-			if (Math.abs(targetH - currentH) < 1) {
-				el.style.height = "auto";
-				el.style.opacity = "1";
-				return;
-			}
-			el.style.height = `${currentH}px`;
-			el.style.opacity = currentH > 0 ? getComputedStyle(el).opacity : "0";
-			void el.offsetHeight;
-			el.style.height = `${targetH}px`;
-			el.style.opacity = "1";
-			const onEnd = (event: TransitionEvent) => {
-				if (event.target !== el || event.propertyName !== "height") return;
-				el.style.height = "auto";
-				el.removeEventListener("transitionend", onEnd);
-			};
-			el.addEventListener("transitionend", onEnd);
-			return () => el.removeEventListener("transitionend", onEnd);
-		}
-
-		if (currentH < 1) {
-			setRendered(false);
-			return;
-		}
-		el.style.height = `${currentH}px`;
-		el.style.opacity = getComputedStyle(el).opacity;
-		void el.offsetHeight;
-		el.style.height = "0px";
-		el.style.opacity = "0";
-		let done = false;
-		const finish = () => {
-			if (done) return;
-			done = true;
-			setRendered(false);
-		};
-		const onEnd = (event: TransitionEvent) => {
-			if (event.target !== el || event.propertyName !== "height") return;
-			el.removeEventListener("transitionend", onEnd);
-			finish();
-		};
-		el.addEventListener("transitionend", onEnd);
-		const fallback = window.setTimeout(finish, 260);
-		return () => {
-			el.removeEventListener("transitionend", onEnd);
-			window.clearTimeout(fallback);
-		};
-	}, [open, rendered]);
-
-	if (!rendered) return null;
-
-	return (
-		<div
-			ref={boxRef}
-			className="cm-call-collapse"
-			data-open={open ? "true" : "false"}
-			inert={!open}
-			style={initialOpenRef.current && open ? undefined : { height: "0px", opacity: 0 }}
-		>
-			{children}
-		</div>
-	);
-}
-
 function ExportCodemodeCard({ view, index, total }: { view: CodemodeView; index: number; total: number }) {
 	const unclaimedImages = unclaimedCodemodeImages(view.images, view.calls);
 	const elapsed = formatElapsed(view.elapsedMs);
@@ -319,6 +228,12 @@ function ExportCodemodeCard({ view, index, total }: { view: CodemodeView; index:
 				<div className={`cm-detail-box${view.status === "error" ? " cm-detail-box--error" : ""}`}>
 					<pre className="cm-detail-text">{view.raw}</pre>
 				</div>
+			)}
+			{!view.raw.trim() && view.status === "error" && view.errors.length > 0 && (
+				<p className="special-tool-result-error">
+					<CircleAlert size={14} aria-hidden="true" />
+					<span>{view.errors[0]}</span>
+				</p>
 			)}
 			{metaParts.length > 0 && (
 				<footer className="special-tool-footer cm-footer">
@@ -551,7 +466,7 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 										</span>
 									</button>
 									{canExpand && (
-										<CmCollapse open={isOpen}>
+										<AnimatedCollapse open={isOpen} className="cm-call-collapse">
 											<div className="cm-call-detail-inner">
 												<div className="cm-call-rail-col" aria-hidden="true">
 													<span className="cm-call-rail" />
@@ -586,7 +501,7 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 													)}
 												</div>
 											</div>
-										</CmCollapse>
+										</AnimatedCollapse>
 									)}
 								</li>
 							);
@@ -610,7 +525,7 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 				)}
 
 				{hasReturnOutput && (
-					<CmCollapse open={sourceExpanded}>
+					<AnimatedCollapse open={sourceExpanded} className="cm-call-collapse">
 						<div className="cm-return-wrap">
 							<span className="cm-return-label">返回内容</span>
 							<div className="cm-detail-box cm-detail-box--output">
@@ -618,7 +533,7 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 								<CompactCopyButton value={view.raw} label="复制返回内容" />
 							</div>
 						</div>
-					</CmCollapse>
+					</AnimatedCollapse>
 				)}
 
 				{view.status === "error" && view.errors.length > 0 && (

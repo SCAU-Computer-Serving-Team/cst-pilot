@@ -158,7 +158,29 @@ pub async fn handle_exports_route(
         if *method == Method::POST {
             let is_preview = suffix == "exports/preview";
             let body = read_json_body(raw_body, 128 * 1024)?;
-            let options = parse_export_options(&body)?;
+            let mut options = parse_export_options(&body)?;
+            if options.format != "html" && options.compression_preset.is_none() {
+                let capture_cfg = match state.capture.settings.read().await {
+                    Ok(cfg) => cfg,
+                    Err(crate::settings::SettingsError::ConfigurationUnavailable(_)) => {
+                        cst_capture::CaptureSettings::default()
+                    }
+                    Err(err) => return Err(ApiError::from(err)),
+                };
+                let base_preset = if capture_cfg.export_compress_enabled {
+                    capture_cfg.compression.preset
+                } else {
+                    cst_image::CompressionPreset::Lossless
+                };
+                let resolved_preset = if options.format == "jpeg"
+                    && base_preset == cst_image::CompressionPreset::Lossless
+                {
+                    cst_image::CompressionPreset::High
+                } else {
+                    base_preset
+                };
+                options.compression_preset = Some(resolved_preset.as_str().to_owned());
+            }
             let id_owned = id.to_owned();
             if is_preview {
                 let slot = state
