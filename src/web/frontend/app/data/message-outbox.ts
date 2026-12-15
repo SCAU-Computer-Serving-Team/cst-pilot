@@ -16,6 +16,7 @@ export type OutgoingMessage = {
 	state: OutgoingState;
 	attempted: boolean;
 	uncertain?: boolean;
+	storageFull?: boolean;
 	error?: string;
 };
 export type MessageReceipt = {
@@ -57,6 +58,7 @@ export type OutboxTransport = {
 	send(message: OutgoingMessage): Promise<MessageReceipt>;
 	lookup(message: OutgoingMessage): Promise<OutboxLookup>;
 	isRejection(error: unknown): boolean;
+	isStorageFull?: (error: unknown) => boolean;
 };
 
 export function isWaitingItemBlocked(item: OutgoingMessage, records: readonly OutgoingMessage[]): boolean {
@@ -96,6 +98,7 @@ export function parseOutbox(value: string | null): OutgoingMessage[] {
 				"attempted" in item &&
 				typeof item.attempted === "boolean" &&
 				(!("uncertain" in item) || typeof item.uncertain === "boolean") &&
+				(!("storageFull" in item) || typeof item.storageFull === "boolean") &&
 				"state" in item &&
 				["waiting", "sending", "unknown", "failed", "accepted"].includes(String(item.state)) &&
 				["sessionId", "provider", "modelId", "thinkingLevel", "skill", "error"].every(
@@ -253,7 +256,7 @@ export class MessageOutbox {
 		let item = this.find(id);
 		if (!item || item.state === "accepted") return;
 		try {
-			this.update(id, { state: "sending", attempted: true, error: undefined });
+			this.update(id, { state: "sending", attempted: true, storageFull: undefined, error: undefined });
 			if (!item.sessionId) {
 				const sessionId = await this.transport.create(item);
 				if (!this.find(id)) return;
@@ -266,10 +269,12 @@ export class MessageOutbox {
 		} catch (error) {
 			const current = this.find(id);
 			if (!current || current.state === "accepted") return;
-			const rejected = !current.uncertain && this.transport.isRejection(error);
+			const storageFull = Boolean(this.transport.isStorageFull?.(error));
+			const rejected = !current.uncertain && (storageFull || this.transport.isRejection(error));
 			this.update(id, {
 				state: rejected ? "failed" : "unknown",
 				uncertain: current.uncertain || !rejected,
+				storageFull: storageFull || undefined,
 				error: error instanceof Error ? error.message : "发送结果待确认，请核对后重试。",
 			});
 			if (!rejected) await this.check(id);
@@ -330,7 +335,12 @@ export class MessageOutbox {
 		);
 	}
 	/** 正式气泡或可见队列已经承接该条记录后才移除本地占位。 */
-	observe(sessionId: string, receipts: readonly MessageReceipt[], messageIds: readonly string[]) {
+	observe(
+		sessionId: string,
+		receipts: readonly MessageReceipt[],
+		messageIds: readonly string[],
+		options?: { confirmedSnapshot?: boolean },
+	) {
 		const known = new Set(messageIds);
 		const byId = new Map(receipts.map((item) => [item.id, item]));
 		let changed = false;
@@ -339,7 +349,11 @@ export class MessageOutbox {
 		const next = this.records.flatMap((item) => {
 			if (item.sessionId !== sessionId) return [item];
 			const receipt = byId.get(item.id);
-			if (known.has(item.id) || receipt?.status === "cancelled") {
+			if (
+				known.has(item.id) ||
+				receipt?.status === "cancelled" ||
+				(options?.confirmedSnapshot && item.state === "accepted" && !receipt)
+			) {
 				changed = true;
 				acceptedItems.push(item);
 				retiredIds.push(item.id);

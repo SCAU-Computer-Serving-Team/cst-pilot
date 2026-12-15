@@ -1051,9 +1051,13 @@ impl MessageListView {
     ) {
         self.secret_inputs.retain(|call_id, input| {
             let has_result = tool_results.by_call_id().contains_key(call_id);
-            let still_active =
-                find_pending_bitlocker_request(session.bitlocker.as_ref(), call_id, has_result)
-                    .is_some_and(|pending| pending.request_id == input.request_id);
+            let still_active = find_pending_bitlocker_request(
+                session.bitlocker.as_ref(),
+                call_id,
+                None,
+                has_result,
+            )
+            .is_some_and(|pending| pending.request_id == input.request_id);
             if still_active {
                 true
             } else {
@@ -2283,9 +2287,48 @@ impl MessageListView {
             );
         }
 
-        let can_retry = matches!(item.state, OutboxItemState::PausedStorageFull { .. });
-        let recovered = item.state == OutboxItemState::Recovered;
-        let needs_local_intervention = can_retry || recovered;
+        let (can_retry, can_reconcile, can_edit, is_warning, status_note): (
+            bool,
+            bool,
+            bool,
+            bool,
+            Option<String>,
+        ) = match &item.state {
+            OutboxItemState::PausedStorageFull { message } => (
+                true,
+                false,
+                true,
+                false,
+                (!message.trim().is_empty()).then(|| message.clone()),
+            ),
+            OutboxItemState::Failed { message, .. } => (
+                true,
+                false,
+                true,
+                false,
+                Some(if message.trim().is_empty() {
+                    "发送失败，可重试或修改后重发。".to_owned()
+                } else {
+                    message.clone()
+                }),
+            ),
+            OutboxItemState::Uncertain { message } => (
+                false,
+                true,
+                false,
+                true,
+                Some(if message.trim().is_empty() {
+                    "发送结果待确认，请核对会话后再操作。".to_owned()
+                } else {
+                    message.clone()
+                }),
+            ),
+            OutboxItemState::Recovered => (false, false, true, false, Some("已取回，待恢复".to_owned())),
+            OutboxItemState::CreatingSession { .. } | OutboxItemState::Sending => {
+                (false, false, false, false, None)
+            }
+        };
+        let needs_local_intervention = can_retry || can_reconcile || can_edit;
 
         let bubble_row = if needs_local_intervention {
             div()
@@ -2294,9 +2337,17 @@ impl MessageListView {
                 .justify_end()
                 .gap(space::SM)
                 .child(
-                    Icon::new(IconName::CircleAlert)
-                        .size(px(16.0))
-                        .text_color(palette.status_danger),
+                    Icon::new(if is_warning {
+                        IconName::TriangleAlert
+                    } else {
+                        IconName::CircleAlert
+                    })
+                    .size(px(16.0))
+                    .text_color(if is_warning {
+                        palette.status_warning
+                    } else {
+                        palette.status_danger
+                    }),
                 )
                 .child(bubble)
         } else {
@@ -2313,17 +2364,26 @@ impl MessageListView {
             .gap(space::XS)
             .child(bubble_row);
 
-        if recovered {
+        if let Some(note) = status_note {
             outer = outer.child(
                 apply_scale(div(), scale::CAPTION)
-                    .text_color(palette.text_secondary)
-                    .child("已取回，待恢复"),
+                    .max_w(px(560.0))
+                    .text_color(if is_warning {
+                        palette.status_warning
+                    } else if matches!(item.state, OutboxItemState::Recovered) {
+                        palette.text_secondary
+                    } else {
+                        palette.status_danger
+                    })
+                    .child(SharedString::from(note)),
             );
         }
         if needs_local_intervention {
             let sid_retry = session_id.to_owned();
             let mid_retry = mid.clone();
             let ent_retry = entity.clone();
+
+            let ent_reconcile = entity.clone();
 
             let sid_edit = session_id.to_owned();
             let mid_edit = mid.clone();
@@ -2333,7 +2393,7 @@ impl MessageListView {
             let mid_rm = mid.clone();
             let ent_rm = entity.clone();
 
-            let actions = div()
+            let mut actions = div()
                 .id(SharedString::from(format!("outbox-actions-{mid}")))
                 .test_support()
                 .h(height::INLINE)
@@ -2341,8 +2401,8 @@ impl MessageListView {
                 .items_center()
                 .justify_end()
                 .gap(space::XS);
-            let actions = if can_retry {
-                actions.child(icon_action_24(
+            if can_retry {
+                actions = actions.child(icon_action_24(
                     format!("outbox-retry-{mid}"),
                     "重试发送",
                     IconName::RotateCcw,
@@ -2366,53 +2426,73 @@ impl MessageListView {
                             .detach();
                         });
                     },
-                ))
-            } else {
-                actions
-            };
-            outer = outer.child(
-                actions
-                    .child(icon_action_24(
-                        format!("outbox-edit-{mid}"),
-                        "修改消息",
-                        IconName::Pencil,
-                        palette.text_secondary,
-                        false,
-                        palette,
-                        window,
-                        cx,
-                        move |_, cx| {
-                            let s = sid_edit.clone();
-                            let m = mid_edit.clone();
-                            ent_edit.update(cx, |_, cx| {
-                                cx.emit(MessageListEvent::RequestEditOutboxItem {
-                                    session_id: s,
-                                    client_message_id: m,
-                                });
-                            });
-                        },
-                    ))
-                    .child(icon_action_24(
-                        format!("outbox-remove-{mid}"),
-                        "移除",
-                        IconName::Trash,
-                        palette.status_danger,
-                        false,
-                        palette,
-                        window,
-                        cx,
-                        move |_, cx| {
-                            ent_rm.update(cx, |this, cx| {
-                                if let Err(err) =
-                                    this.client.remove_outbox_item(Some(&sid_rm), &mid_rm)
-                                {
-                                    cx.emit(MessageListEvent::ErrorMessage(err.to_string()));
+                ));
+            }
+            if can_reconcile {
+                actions = actions.child(icon_action_24(
+                    format!("outbox-reconcile-{mid}"),
+                    "核对发送结果",
+                    IconName::RefreshCw,
+                    palette.text_secondary,
+                    false,
+                    palette,
+                    window,
+                    cx,
+                    move |_, cx| {
+                        ent_reconcile.update(cx, |this, cx| {
+                            let c = this.client.clone();
+                            cx.spawn(async move |weak, cx| {
+                                if let Err(err) = c.reconcile_uncertain_outbox().await {
+                                    let _ = weak.update(cx, |_, cx| {
+                                        cx.emit(MessageListEvent::ErrorMessage(err.to_string()));
+                                    });
                                 }
-                                cx.notify();
+                            })
+                            .detach();
+                        });
+                    },
+                ));
+            }
+            if can_edit {
+                actions = actions.child(icon_action_24(
+                    format!("outbox-edit-{mid}"),
+                    "修改消息",
+                    IconName::Pencil,
+                    palette.text_secondary,
+                    false,
+                    palette,
+                    window,
+                    cx,
+                    move |_, cx| {
+                        let s = sid_edit.clone();
+                        let m = mid_edit.clone();
+                        ent_edit.update(cx, |_, cx| {
+                            cx.emit(MessageListEvent::RequestEditOutboxItem {
+                                session_id: s,
+                                client_message_id: m,
                             });
-                        },
-                    )),
-            );
+                        });
+                    },
+                ));
+            }
+            outer = outer.child(actions.child(icon_action_24(
+                format!("outbox-remove-{mid}"),
+                "移除",
+                IconName::Trash,
+                palette.status_danger,
+                false,
+                palette,
+                window,
+                cx,
+                move |_, cx| {
+                    ent_rm.update(cx, |this, cx| {
+                        if let Err(err) = this.client.remove_outbox_item(Some(&sid_rm), &mid_rm) {
+                            cx.emit(MessageListEvent::ErrorMessage(err.to_string()));
+                        }
+                        cx.notify();
+                    });
+                },
+            )));
         }
 
         outer.into_any_element()
@@ -2588,6 +2668,7 @@ impl MessageListView {
                 find_pending_bitlocker_request(
                     session.bitlocker.as_ref(),
                     &call.id,
+                    Some(entry_id),
                     tool_result_val.is_some(),
                 )
             })
@@ -3673,7 +3754,13 @@ impl MessageListView {
             let mut h = DefaultHasher::new();
             ob_item.text.len().hash(&mut h);
             ob_item.images.len().hash(&mut h);
-            matches!(ob_item.state, OutboxItemState::Failed { .. }).hash(&mut h);
+            std::mem::discriminant(&ob_item.state).hash(&mut h);
+            match &ob_item.state {
+                OutboxItemState::PausedStorageFull { message }
+                | OutboxItemState::Uncertain { message }
+                | OutboxItemState::Failed { message, .. } => message.len().hash(&mut h),
+                _ => {}
+            }
             rows.push(MessageListRow {
                 key: format!("ob:{}", ob_item.client_message_id),
                 height_sig: h.finish(),

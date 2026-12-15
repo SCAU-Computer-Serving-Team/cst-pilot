@@ -950,16 +950,28 @@ fn apply_frame_to_snapshot(snap: &mut SessionViewSnapshot, frame: BufferedSessio
                 }
                 "bitlocker_requests_changed" => {
                     let candidate = ev.get("bitlocker").unwrap_or(&ev);
+                    let new_epoch = candidate.get("epoch").and_then(Value::as_str);
+                    let cur_epoch = snap
+                        .bitlocker
+                        .as_ref()
+                        .and_then(|b| b.get("epoch"))
+                        .and_then(Value::as_str);
+                    let same_epoch = match (new_epoch, cur_epoch) {
+                        (Some(ne), Some(ce)) => ne == ce,
+                        _ => true,
+                    };
                     let new_rev = candidate.get("revision").and_then(Value::as_i64);
                     let cur_rev = snap
                         .bitlocker
                         .as_ref()
                         .and_then(|b| b.get("revision"))
                         .and_then(Value::as_i64);
-                    if match (new_rev, cur_rev) {
-                        (Some(nr), Some(cr)) => nr >= cr,
-                        _ => true,
-                    } {
+                    if !same_epoch
+                        || match (new_rev, cur_rev) {
+                            (Some(nr), Some(cr)) => nr >= cr,
+                            _ => true,
+                        }
+                    {
                         snap.bitlocker = Some(candidate.clone());
                     }
                 }
@@ -1739,5 +1751,61 @@ mod tests {
             store.export_ready_map()["s-time"].active_turn_started_ms,
             Some(earlier)
         );
+    }
+
+    #[test]
+    fn bitlocker_requests_changed_accepts_lower_revision_on_new_epoch() {
+        let mut store = SessionStore::default();
+        let g = store.begin_loading_if_absent("s-bl").unwrap();
+        store.finish_loading_snapshot(
+            "s-bl",
+            g,
+            json!({
+                "id": "s-bl",
+                "bitlocker": {
+                    "epoch": "epoch-1",
+                    "revision": 5,
+                    "requests": [{"requestId": "req-old", "kind": "password"}]
+                }
+            }),
+        );
+
+        // Same epoch with lower revision is ignored.
+        store.apply_session_event(
+            "s-bl",
+            Some(("ep".into(), 1)),
+            json!({
+                "type": "bitlocker_requests_changed",
+                "bitlocker": {
+                    "epoch": "epoch-1",
+                    "revision": 3,
+                    "requests": []
+                }
+            }),
+            64,
+        );
+        assert_eq!(
+            store.export_ready_map()["s-bl"].bitlocker.as_ref().unwrap()["revision"],
+            5
+        );
+
+        // New epoch with lower revision (e.g., server restart resetting counter to 1) is accepted.
+        store.apply_session_event(
+            "s-bl",
+            Some(("ep".into(), 2)),
+            json!({
+                "type": "bitlocker_requests_changed",
+                "bitlocker": {
+                    "epoch": "epoch-2",
+                    "revision": 1,
+                    "requests": [{"requestId": "req-new", "kind": "decrypt"}]
+                }
+            }),
+            64,
+        );
+        let bl = store.export_ready_map()["s-bl"].bitlocker.clone().unwrap();
+        assert_eq!(bl["epoch"], "epoch-2");
+        assert_eq!(bl["revision"], 1);
+        assert_eq!(bl["requests"][0]["requestId"], "req-new");
     }
 }

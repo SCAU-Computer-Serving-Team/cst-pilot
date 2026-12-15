@@ -491,3 +491,34 @@ test("isWaitingItemBlocked 仅在同会话存在更早未接受记录时返回 t
 	const sendingSame = mk("a", "sending", "s1");
 	assert.equal(isWaitingItemBlocked(waitingNext, [sendingSame, waitingNext]), true);
 });
+
+test("507 空间不足标记为可编辑的 storageFull 失败态；确认快照可清理切分支后遗留的已接受气泡", async () => {
+	class StorageFull extends Error {}
+	const { outbox, storage } = setup({
+		send: async () => {
+			throw new StorageFull("本地磁盘空间不足，请清理后重试。");
+		},
+		isStorageFull: (error) => error instanceof StorageFull,
+	});
+	outbox.enqueue(input("full-1"));
+	await tick();
+	const snap = outbox.getSnapshot()[0];
+	assert.equal(snap.state, "failed");
+	assert.equal(snap.storageFull, true);
+	assert.equal(parseOutbox(storage.value)[0].storageFull, true);
+	assert.equal(outbox.beginEdit("full-1").serialized, input("full-1").serialized);
+	outbox.completeEdit("full-1");
+	assert.deepEqual(outbox.getSnapshot(), []);
+
+	// 确认快照（confirmedSnapshot: true）不含该回执时，清理切分支后不再存在的 accepted 气泡
+	const { outbox: outbox2 } = setup();
+	outbox2.enqueue(input("ghost-1"));
+	await tick();
+	assert.equal(outbox2.getSnapshot()[0]?.state, "accepted");
+	// 非确认快照不清理
+	outbox2.observe("s1", [], []);
+	assert.equal(outbox2.getSnapshot().length, 1);
+	// 确认快照且回执已不在服务端待投递集合 -> 清理
+	outbox2.observe("s1", [], [], { confirmedSnapshot: true });
+	assert.deepEqual(outbox2.getSnapshot(), []);
+});

@@ -100,17 +100,19 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 			const messages = loadedDetail.entries.length
 				? loadedDetail.entries.map(({ message }) => message)
 				: loadedDetail.messages;
+			const hasPendingContent = messages.some((message) => Boolean(message.contentPending));
 			outbox.observe(
 				loadedDetail.id,
 				loadedDetail.queue.items,
 				messages.flatMap((message) =>
 					message.clientMessageId && !message.contentPending ? [message.clientMessageId] : [],
 				),
+				{ confirmedSnapshot: synchronized && !hasPendingContent },
 			);
 		} catch {
 			/* 本地清理失败时保留备份，下一次同步重试。 */
 		}
-	}, [loadedDetail, example, outbox]);
+	}, [loadedDetail, example, outbox, synchronized]);
 	// 共享分支、重新生成与普通提交操作锁，通过 ref 保持传给 Conversation 的回调引用稳定，流式期间不破坏历史轮次 memo。
 	const turnActionBusyRef = useRef(false);
 	const [turnActionBusy, setTurnActionBusy] = useState(false);

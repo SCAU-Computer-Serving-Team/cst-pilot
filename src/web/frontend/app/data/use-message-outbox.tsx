@@ -82,7 +82,11 @@ export function messageOutbox() {
 			isRejection: (error) =>
 				error instanceof SendPreparationError ||
 				(error instanceof ApiFailure &&
-					([400, 401, 403, 404, 413, 422, 429].includes(error.status) || error.code === "credentials_required")),
+					([400, 401, 403, 404, 413, 422, 429, 507].includes(error.status) ||
+						error.code === "credentials_required" ||
+						error.code === "storage_full")),
+			isStorageFull: (error) =>
+				error instanceof ApiFailure && (error.status === 507 || error.code === "storage_full"),
 		},
 		() => {
 			void collectDraftImages().catch(() => {});

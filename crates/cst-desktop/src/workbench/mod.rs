@@ -9,7 +9,7 @@ pub mod turn_segments;
 use std::rc::Rc;
 use std::time::Instant;
 
-use cst_client::{ClientHandle, DraftKey};
+use cst_client::{ClientHandle, DraftKey, OutboxItemState};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{ElementExt as _, FocusTrapElement};
 use gpui_kit::component::Icon;
@@ -1118,6 +1118,200 @@ impl Render for WorkbenchView {
                                         .opacity(comp_op)
                                         .top(px(comp_y))
                                         .child(self.home_composer.clone()),
+                                )
+                                .when_some(
+                                    self.client
+                                        .with_outbox(|ob| ob.home_item().cloned())
+                                        .filter(|item| !item.state.is_in_flight()),
+                                    |el, item| {
+                                        let is_uncertain =
+                                            matches!(item.state, OutboxItemState::Uncertain { .. });
+                                        let status_text = match &item.state {
+                                            OutboxItemState::Uncertain { message } => {
+                                                if message.trim().is_empty() {
+                                                    "新建会话结果待确认，请核对或移除后再发送。".to_owned()
+                                                } else {
+                                                    message.clone()
+                                                }
+                                            }
+                                            OutboxItemState::Failed { message, .. }
+                                            | OutboxItemState::PausedStorageFull { message } => {
+                                                if message.trim().is_empty() {
+                                                    "新建会话失败，请重试、取回编辑或移除。".to_owned()
+                                                } else {
+                                                    message.clone()
+                                                }
+                                            }
+                                            OutboxItemState::Recovered => {
+                                                "上次输入已保留，可编辑或移除。".to_owned()
+                                            }
+                                            OutboxItemState::CreatingSession { .. }
+                                            | OutboxItemState::Sending => String::new(),
+                                        };
+                                        let mid_retry = item.client_message_id.clone();
+                                        let mid_edit = item.client_message_id.clone();
+                                        let mid_rm = item.client_message_id.clone();
+                                        el.child(
+                                            div()
+                                                .id("home-outbox-notice")
+                                                .test_support()
+                                                .relative()
+                                                .w_full()
+                                                .mt(space::SM)
+                                                .px(space::MD)
+                                                .py(space::SM)
+                                                .rounded(radius::ROW)
+                                                .border_1()
+                                                .border_color(palette.border_subtle)
+                                                .bg(palette.bg_modal)
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(space::SM)
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(space::SM)
+                                                        .min_w_0()
+                                                        .flex_1()
+                                                        .child(
+                                                            Icon::new(if is_uncertain {
+                                                                IconName::TriangleAlert
+                                                            } else {
+                                                                IconName::CircleAlert
+                                                            })
+                                                            .size(px(14.0))
+                                                            .text_color(if is_uncertain {
+                                                                palette.status_warning
+                                                            } else {
+                                                                palette.status_danger
+                                                            }),
+                                                        )
+                                                        .child(
+                                                            apply_scale(div(), scale::CAPTION)
+                                                                .min_w_0()
+                                                                .flex_1()
+                                                                .truncate()
+                                                                .text_color(palette.text_primary)
+                                                                .child(SharedString::from(status_text)),
+                                                        ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(space::XS)
+                                                        .flex_shrink_0()
+                                                        .child(
+                                                            apply_scale(div(), scale::CAPTION_MEDIUM)
+                                                                .id("home-outbox-primary-btn")
+                                                                .test_support()
+                                                                .h(height::INLINE)
+                                                                .px(space::SM)
+                                                                .rounded(radius::CONTROL)
+                                                                .border_1()
+                                                                .border_color(palette.border_strong)
+                                                                .bg(palette.bg_elevated)
+                                                                .text_color(palette.text_primary)
+                                                                .flex()
+                                                                .items_center()
+                                                                .hover(|s| s.bg(palette.bg_item_hover))
+                                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                                    let client = this.client.clone();
+                                                                    if is_uncertain {
+                                                                        cx.spawn_in(window, async move |weak, cx| {
+                                                                            if let Err(err) = client.reconcile_uncertain_outbox().await {
+                                                                                let _ = weak.update(cx, |_, cx| {
+                                                                                    cx.emit(WorkbenchEvent::WorkspaceError(err.to_string()));
+                                                                                });
+                                                                            }
+                                                                        })
+                                                                        .detach();
+                                                                    } else {
+                                                                        let mid = mid_retry.clone();
+                                                                        cx.spawn_in(window, async move |weak, cx| {
+                                                                            match client.retry_outbox_item(None, mid).await {
+                                                                                Ok(outcome) => {
+                                                                                    let sid = outcome.session_id;
+                                                                                    let _ = weak.update_in(cx, |this, window, cx| {
+                                                                                        this.sync_route_and_sky(Some(sid.clone()), this.sky_time, window, cx);
+                                                                                        cx.emit(WorkbenchEvent::ActivatedSession(sid));
+                                                                                        cx.notify();
+                                                                                    });
+                                                                                }
+                                                                                Err(err) => {
+                                                                                    let _ = weak.update(cx, |_, cx| {
+                                                                                        cx.emit(WorkbenchEvent::WorkspaceError(err.to_string()));
+                                                                                    });
+                                                                                }
+                                                                            }
+                                                                        })
+                                                                        .detach();
+                                                                    }
+                                                                }))
+                                                                .child(cjk_inline_label(if is_uncertain {
+                                                                    "核对"
+                                                                } else {
+                                                                    "重试"
+                                                                })),
+                                                        )
+                                                        .when(!is_uncertain, |bar| {
+                                                            bar.child(
+                                                                apply_scale(div(), scale::CAPTION_MEDIUM)
+                                                                    .id("home-outbox-edit-btn")
+                                                                    .test_support()
+                                                                    .h(height::INLINE)
+                                                                    .px(space::SM)
+                                                                    .rounded(radius::CONTROL)
+                                                                    .border_1()
+                                                                    .border_color(palette.border_strong)
+                                                                    .bg(palette.bg_elevated)
+                                                                    .text_color(palette.text_primary)
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .hover(|s| s.bg(palette.bg_item_hover))
+                                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                                        match this.client.edit_outbox_item(None, &mid_edit, true) {
+                                                                            Ok(_) => {
+                                                                                this.home_composer.update(cx, |comp, cx| {
+                                                                                    comp.reconcile_external_draft_changes(window, cx);
+                                                                                    comp.focus_handle(cx).focus(window, cx);
+                                                                                    cx.notify();
+                                                                                });
+                                                                            }
+                                                                            Err(err) => cx.emit(WorkbenchEvent::WorkspaceError(err.to_string())),
+                                                                        }
+                                                                        cx.notify();
+                                                                    }))
+                                                                    .child(cjk_inline_label("编辑")),
+                                                            )
+                                                        })
+                                                        .child(
+                                                            apply_scale(div(), scale::CAPTION_MEDIUM)
+                                                                .id("home-outbox-remove-btn")
+                                                                .test_support()
+                                                                .h(height::INLINE)
+                                                                .px(space::SM)
+                                                                .rounded(radius::CONTROL)
+                                                                .border_1()
+                                                                .border_color(palette.border_strong)
+                                                                .bg(palette.bg_elevated)
+                                                                .text_color(palette.status_danger)
+                                                                .flex()
+                                                                .items_center()
+                                                                .hover(|s| s.bg(palette.status_danger_subtle))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    if let Err(err) = this.client.remove_outbox_item(None, &mid_rm) {
+                                                                        cx.emit(WorkbenchEvent::WorkspaceError(err.to_string()));
+                                                                    }
+                                                                    cx.notify();
+                                                                }))
+                                                                .child(cjk_inline_label("移除")),
+                                                        ),
+                                                ),
+                                        )
+                                    },
                                 ),
                         ),
                 )

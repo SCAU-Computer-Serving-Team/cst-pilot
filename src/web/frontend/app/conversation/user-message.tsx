@@ -1,5 +1,5 @@
 import { Button } from "@heroui/react";
-import { Check, Copy, Pencil, RotateCcw } from "lucide-react";
+import { Check, CircleAlert, Copy, Pencil, RotateCcw } from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { OutgoingMessage } from "../data/message-outbox";
 import { messageOutbox } from "../data/use-message-outbox";
@@ -224,76 +224,93 @@ export function UserMessage({
 			}}
 		>
 			<div className="user-message-content">
-				<div ref={morphRef} className="user-bubble-morph" data-editing={editing || undefined}>
-					{editing ? (
-						<div className="user-edit-card">
-							<textarea
-								ref={editInputRef}
-								className="user-edit-input"
-								aria-label="修改消息内容"
-								rows={2}
-								disabled={submitting}
-								value={draft}
-								onChange={(event) => setDraft(event.target.value)}
-								onKeyDown={(event) => {
-									if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-									if (event.key === "Escape") {
-										event.preventDefault();
-										cancelEdit();
-										return;
-									}
-									if (event.key === "Enter" && (!event.shiftKey || event.ctrlKey || event.metaKey)) {
-										event.preventDefault();
-										void submitEdit();
-										return;
-									}
-									handleTextFieldVerticalArrow(event);
-								}}
-							/>
-							<div className="user-edit-actions">
-								<button
-									type="button"
-									className="tier-1-btn-outline user-edit-btn"
+				<div className="user-bubble-row">
+					{!format &&
+						!editing &&
+						outgoing &&
+						outgoingStatusVisible &&
+						(outgoing.state === "failed" || outgoing.state === "unknown") && (
+							<span
+								className="outgoing-fault-badge"
+								data-kind={outgoing.state === "failed" ? "danger" : "warning"}
+								aria-hidden="true"
+							>
+								<CircleAlert size={16} />
+							</span>
+						)}
+					<div ref={morphRef} className="user-bubble-morph" data-editing={editing || undefined}>
+						{editing ? (
+							<div className="user-edit-card">
+								<textarea
+									ref={editInputRef}
+									className="user-edit-input"
+									aria-label="修改消息内容"
+									rows={2}
 									disabled={submitting}
-									onClick={cancelEdit}
-								>
-									取消
-								</button>
-								<button
-									type="button"
-									className="tier-1-btn-primary user-edit-btn"
-									disabled={!canSubmitEdit}
-									onClick={() => void submitEdit()}
-								>
-									{submitting ? "正在生成…" : "保存并重新生成"}
-								</button>
-							</div>
-						</div>
-					) : (
-						<div className="user-bubble">
-							{format ? (
-								displayUserImages.length > 0 && (
-									<div className="user-bubble-export-images">
-										{displayUserImages.map((part, index) => (
-											<MessageImage
-												key={`${index}-${part.mimeType}`}
-												part={part}
-												index={index}
-												format={format}
-											/>
-										))}
-									</div>
-								)
-							) : (
-								<UserBubbleImages
-									hashes={outgoing?.images ?? NO_IMAGE_HASHES}
-									messageId={message.clientMessageId}
-									committed={userImageQueue}
+									value={draft}
+									onChange={(event) => setDraft(event.target.value)}
+									onKeyDown={(event) => {
+										if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+										if (event.key === "Escape") {
+											event.preventDefault();
+											cancelEdit();
+											return;
+										}
+										if (event.key === "Enter" && (!event.shiftKey || event.ctrlKey || event.metaKey)) {
+											event.preventDefault();
+											void submitEdit();
+											return;
+										}
+										handleTextFieldVerticalArrow(event);
+									}}
 								/>
-							)}
-							{originalText.trim().length > 0 && <div className="user-bubble-text">{highlightedOriginal}</div>}
-						</div>
-					)}
+								<div className="user-edit-actions">
+									<button
+										type="button"
+										className="tier-1-btn-outline user-edit-btn"
+										disabled={submitting}
+										onClick={cancelEdit}
+									>
+										取消
+									</button>
+									<button
+										type="button"
+										className="tier-1-btn-primary user-edit-btn"
+										disabled={!canSubmitEdit}
+										onClick={() => void submitEdit()}
+									>
+										{submitting ? "正在生成…" : "保存并重新生成"}
+									</button>
+								</div>
+							</div>
+						) : (
+							<div className="user-bubble">
+								{format ? (
+									displayUserImages.length > 0 && (
+										<div className="user-bubble-export-images">
+											{displayUserImages.map((part, index) => (
+												<MessageImage
+													key={`${index}-${part.mimeType}`}
+													part={part}
+													index={index}
+													format={format}
+												/>
+											))}
+										</div>
+									)
+								) : (
+									<UserBubbleImages
+										hashes={outgoing?.images ?? NO_IMAGE_HASHES}
+										messageId={message.clientMessageId}
+										committed={userImageQueue}
+									/>
+								)}
+								{originalText.trim().length > 0 && (
+									<div className="user-bubble-text">{highlightedOriginal}</div>
+								)}
+							</div>
+						)}
+					</div>
 				</div>
 				{!format && !editing && !outgoing && (
 					<div className="user-bubble-actions">
