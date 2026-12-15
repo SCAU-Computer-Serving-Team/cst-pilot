@@ -644,7 +644,9 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) -> FloatingLightboxLoad {
         match entry {
-            FloatingCaptureEntry::Loaded(h) => FloatingLightboxLoad::Loaded(gpui_image_from_handle(h)),
+            FloatingCaptureEntry::Loaded(h) => {
+                FloatingLightboxLoad::Loaded(gpui_image_from_handle(h))
+            }
             FloatingCaptureEntry::StagedDisk {
                 capture_id,
                 mime_type,
@@ -2124,14 +2126,15 @@ impl AppShell {
                 }
                 FloatingLightboxLoad::Failed => {
                     let ent_retry = entity.clone();
-                    let on_retry: LightboxActionCb = Rc::new(move |_: &mut Window, cx: &mut App| {
-                        ent_retry.update(cx, |this, cx| {
-                            if let Some(item) = this.floating_captures.get(clamped).cloned() {
-                                evict_floating_entry_caches(&item, cx);
-                                cx.notify();
-                            }
+                    let on_retry: LightboxActionCb =
+                        Rc::new(move |_: &mut Window, cx: &mut App| {
+                            ent_retry.update(cx, |this, cx| {
+                                if let Some(item) = this.floating_captures.get(clamped).cloned() {
+                                    evict_floating_entry_caches(&item, cx);
+                                    cx.notify();
+                                }
+                            });
                         });
-                    });
                     let target = LightboxPlaceholderTarget {
                         title,
                         item_id: SharedString::from(entry.dock_cache_key()),
@@ -2760,15 +2763,19 @@ mod tests {
                     )
                 })
                 .unwrap();
-            shell.floating_captures.push(FloatingCaptureEntry::Loaded(loaded_handle));
-            shell.floating_captures.push(FloatingCaptureEntry::StagedDisk {
-                capture_id: missing_id.clone(),
-                mime_type: "image/png".to_owned(),
-                staged_path: Some(missing_path.to_string_lossy().into_owned()),
-                local_copy: None,
-                env_context: None,
-                file_name: Some("missing.png".to_owned()),
-            });
+            shell
+                .floating_captures
+                .push(FloatingCaptureEntry::Loaded(loaded_handle));
+            shell
+                .floating_captures
+                .push(FloatingCaptureEntry::StagedDisk {
+                    capture_id: missing_id.clone(),
+                    mime_type: "image/png".to_owned(),
+                    staged_path: Some(missing_path.to_string_lossy().into_owned()),
+                    local_copy: None,
+                    env_context: None,
+                    file_name: Some("missing.png".to_owned()),
+                });
             shell.floating_lightbox_index = Some(1);
             shell.floating_lightbox_close_focus.focus(window, cx);
             cx.notify();
@@ -2786,7 +2793,11 @@ mod tests {
             window.refresh();
             window.render_frame(cx);
             assert!(window.try_find("image-lightbox-focus-trap").is_some());
-            assert!(window.try_find("image-lightbox-placeholder-stage").is_some());
+            assert!(
+                window
+                    .try_find("image-lightbox-placeholder-stage")
+                    .is_some()
+            );
             assert!(window.try_find("image-lightbox-retry-btn").is_some());
             assert!(window.try_find("image-lightbox-prev-btn").is_some());
             assert!(window.try_find("image-lightbox-delete-btn").is_some());

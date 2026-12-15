@@ -110,10 +110,11 @@ impl ExportParsedPreview {
 
         for (t_idx, turn) in turns.iter().enumerate() {
             if let Some(ref u) = turn.user {
-                let imgs: Vec<Arc<Image>> = extract_user_images(u.raw.get("message").unwrap_or(&u.raw))
-                    .iter()
-                    .filter_map(decode_image_part)
-                    .collect();
+                let imgs: Vec<Arc<Image>> =
+                    extract_user_images(u.raw.get("message").unwrap_or(&u.raw))
+                        .iter()
+                        .filter_map(decode_image_part)
+                        .collect();
                 if !imgs.is_empty() {
                     user_images.insert(t_idx, imgs);
                 }
@@ -135,13 +136,13 @@ impl ExportParsedPreview {
                                 SpecialToolKind::Codemode,
                                 &part.entry_key,
                                 &call.id,
-                            ) && let Some(arr) = res_val
-                                .get("content")
-                                .and_then(Value::as_array)
+                            ) && let Some(arr) = res_val.get("content").and_then(Value::as_array)
                             {
                                 let imgs: Vec<Option<Arc<Image>>> = arr
                                     .iter()
-                                    .filter(|b| b.get("type").and_then(Value::as_str) == Some("image"))
+                                    .filter(|b| {
+                                        b.get("type").and_then(Value::as_str) == Some("image")
+                                    })
                                     .map(|b| {
                                         let mime = b
                                             .get("mimeType")

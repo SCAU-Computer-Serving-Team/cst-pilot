@@ -1354,6 +1354,8 @@ pub fn render_sidebar_exiting(
         )
 }
 
+type SidebarNavClick = Rc<dyn Fn(&mut Window, &mut App)>;
+
 fn sidebar_nav_item(
     id: &'static str,
     icon: IconName,
@@ -1361,7 +1363,7 @@ fn sidebar_nav_item(
     active: bool,
     focus_handle: &FocusHandle,
     palette: &DesktopPalette,
-    on_click: Rc<dyn Fn(&mut Window, &mut App)>,
+    on_click: SidebarNavClick,
 ) -> impl IntoElement {
     let on_key = Rc::clone(&on_click);
     apply_scale(

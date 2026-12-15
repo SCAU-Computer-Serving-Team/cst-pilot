@@ -1469,7 +1469,8 @@ mod tests {
         let mut body = hub.connect(caller, "pre-client", None, CancellationToken::new());
         let first = frame_text(&mut body).await;
         assert!(
-            first.contains("\"sessionId\":\"session-pre\"") && first.contains("\"type\":\"agent_end\""),
+            first.contains("\"sessionId\":\"session-pre\"")
+                && first.contains("\"type\":\"agent_end\""),
             "expected pre-connect missed event to replay before stream_ready, got: {first}"
         );
         let ready = frame_text(&mut body).await;

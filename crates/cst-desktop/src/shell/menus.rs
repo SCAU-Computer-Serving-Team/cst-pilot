@@ -34,8 +34,9 @@ impl AppShell {
         if self.sidebar_batch_mode {
             if idx == 0 {
                 self.dismiss_sidebar_menu(window, cx);
-                self.all_sessions_view
-                    .update(cx, |view, cx| view.delete_sessions_optimistic(vec![sid], cx));
+                self.all_sessions_view.update(cx, |view, cx| {
+                    view.delete_sessions_optimistic(vec![sid], cx)
+                });
             }
             return;
         }
@@ -79,8 +80,9 @@ impl AppShell {
             }
             2 => {
                 self.dismiss_sidebar_menu(window, cx);
-                self.all_sessions_view
-                    .update(cx, |view, cx| view.delete_sessions_optimistic(vec![sid], cx));
+                self.all_sessions_view.update(cx, |view, cx| {
+                    view.delete_sessions_optimistic(vec![sid], cx)
+                });
             }
             _ => {}
         }
@@ -269,7 +271,9 @@ impl AppShell {
                                 let el = el
                                     .test_support()
                                     .a11y_menuitem("sidebar-ctx-rename", "重命名")
-                                    .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                    .when(!kbd_active, |el| {
+                                        el.hover(|s| s.bg(palette.bg_item_active))
+                                    })
                                     .on_prepaint(move |bounds, _, _| tr_rename.set("ctx-0", bounds))
                                     .on_click(move |_, window, cx| {
                                         let target = sid_rename.clone();
@@ -337,7 +341,9 @@ impl AppShell {
                             if interactive {
                                 el.test_support()
                                     .a11y_menuitem("sidebar-ctx-manage", "管理")
-                                    .when(!kbd_active, |el| el.hover(|s| s.bg(palette.bg_item_active)))
+                                    .when(!kbd_active, |el| {
+                                        el.hover(|s| s.bg(palette.bg_item_active))
+                                    })
                                     .on_prepaint(move |bounds, _, _| tr_manage.set("ctx-1", bounds))
                                     .on_click(move |_, window, cx| {
                                         ent_manage.update(cx, |this, cx| {

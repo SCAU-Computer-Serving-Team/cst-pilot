@@ -973,7 +973,11 @@ mod tests {
             )
             .await
             .unwrap();
-        branch.extend(make_branch_entries_for_plan("dep1", "call-dep-1", deprecated));
+        branch.extend(make_branch_entries_for_plan(
+            "dep1",
+            "call-dep-1",
+            deprecated,
+        ));
 
         let err = store
             .execute_in_branch(

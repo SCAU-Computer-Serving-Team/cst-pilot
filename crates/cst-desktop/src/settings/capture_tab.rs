@@ -460,9 +460,10 @@ impl CaptureTabView {
             CaptureTarget::RegionReset => SharedString::from("capture-region-hk-reset"),
             CaptureTarget::QuickRecord => SharedString::from("capture-quick-hk-record"),
             CaptureTarget::QuickReset => SharedString::from("capture-quick-hk-reset"),
-            CaptureTarget::QuickScope => {
-                SharedString::from(format!("capture-quick-scope-{}", self.settings.quick_scope.as_str()))
-            }
+            CaptureTarget::QuickScope => SharedString::from(format!(
+                "capture-quick-scope-{}",
+                self.settings.quick_scope.as_str()
+            )),
             CaptureTarget::QuickNotify => SharedString::from("capture-quick-notify"),
             CaptureTarget::IncludeCursor => SharedString::from("capture-include-cursor"),
             CaptureTarget::HideWindow => SharedString::from("capture-hide-window"),
@@ -499,7 +500,8 @@ impl CaptureTabView {
                 KbdDynamicSpec::control(key, KbdRailPlacement::LeftOutside).with_radius(10.0)
             }
             CaptureTarget::RegionRecord => {
-                let spec = KbdDynamicSpec::control(key, KbdRailPlacement::BottomCenter).with_radius(4.0);
+                let spec =
+                    KbdDynamicSpec::control(key, KbdRailPlacement::BottomCenter).with_radius(4.0);
                 if self.recording_hotkey == Some("regionHotkey") {
                     spec.with_tone(KbdTone::Accent)
                 } else {
@@ -507,7 +509,8 @@ impl CaptureTabView {
                 }
             }
             CaptureTarget::QuickRecord => {
-                let spec = KbdDynamicSpec::control(key, KbdRailPlacement::BottomCenter).with_radius(4.0);
+                let spec =
+                    KbdDynamicSpec::control(key, KbdRailPlacement::BottomCenter).with_radius(4.0);
                 if self.recording_hotkey == Some("quickHotkey") {
                     spec.with_tone(KbdTone::Accent)
                 } else {
@@ -533,7 +536,10 @@ impl CaptureTabView {
         if stops.iter().any(|(_, t)| *t == self.selected_target) {
             self.selected_target
         } else {
-            stops.first().map(|(_, t)| *t).unwrap_or(CaptureTarget::Enabled)
+            stops
+                .first()
+                .map(|(_, t)| *t)
+                .unwrap_or(CaptureTarget::Enabled)
         }
     }
 
@@ -582,17 +588,19 @@ impl CaptureTabView {
                     .unwrap_or(0);
                 let next = (cur as isize + delta).clamp(0, (EDGES.len() - 1) as isize) as usize;
                 if next != cur {
-                    self.patch_settings(
-                        json!({ "compression": { "maxEdgePx": EDGES[next] } }),
-                        cx,
-                    );
+                    self.patch_settings(json!({ "compression": { "maxEdgePx": EDGES[next] } }), cx);
                 }
             }
             _ => {}
         }
     }
 
-    fn activate_target(&mut self, target: CaptureTarget, window: &mut Window, cx: &mut Context<Self>) {
+    fn activate_target(
+        &mut self,
+        target: CaptureTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match target {
             CaptureTarget::LoadRetry => self.reload_settings(cx),
             CaptureTarget::ResetCorrupt => {
@@ -754,7 +762,10 @@ impl CaptureTabView {
         let cur = stops.iter().position(|(_, t)| *t == target).unwrap_or(0);
         let cur_group = stops[cur].0;
 
-        let move_to = |this: &mut Self, next_target: CaptureTarget, w: &mut Window, cx: &mut Context<Self>| {
+        let move_to = |this: &mut Self,
+                       next_target: CaptureTarget,
+                       w: &mut Window,
+                       cx: &mut Context<Self>| {
             this.selected_target = next_target;
             this.kbd_active = true;
             this.last_pointer = Some(w.mouse_position());
@@ -877,7 +888,8 @@ impl Render for CaptureTabView {
             self.selected_target = target;
         }
         let kbd_active = self.kbd_active && self.focus_handle.is_focused(window);
-        let active_spec = (kbd_active && !self.format_dropdown_open).then(|| self.spec_for_target(target));
+        let active_spec =
+            (kbd_active && !self.format_dropdown_open).then(|| self.spec_for_target(target));
         let kbd_props = CaptureSectionKbdProps {
             tracker: self.tracker.clone(),
             kbd_active,
@@ -1042,21 +1054,55 @@ mod tests {
     fn capture_stops_include_lossy_and_custom_reset_controls() {
         let default_lossy =
             build_capture_stops(&cst_capture::CaptureSettings::default(), false, false);
-        assert!(!default_lossy.iter().any(|(_, t)| *t == CaptureTarget::RegionReset));
-        assert!(!default_lossy.iter().any(|(_, t)| *t == CaptureTarget::QuickReset));
-        assert!(default_lossy.iter().any(|(_, t)| *t == CaptureTarget::FormatTrigger));
-        assert!(default_lossy.iter().any(|(_, t)| *t == CaptureTarget::MaxEdge));
+        assert!(
+            !default_lossy
+                .iter()
+                .any(|(_, t)| *t == CaptureTarget::RegionReset)
+        );
+        assert!(
+            !default_lossy
+                .iter()
+                .any(|(_, t)| *t == CaptureTarget::QuickReset)
+        );
+        assert!(
+            default_lossy
+                .iter()
+                .any(|(_, t)| *t == CaptureTarget::FormatTrigger)
+        );
+        assert!(
+            default_lossy
+                .iter()
+                .any(|(_, t)| *t == CaptureTarget::MaxEdge)
+        );
 
-        let mut custom = cst_capture::CaptureSettings::default();
-        custom.region_hotkey = "Alt+Q".to_owned();
-        custom.quick_hotkey = "Alt+W".to_owned();
+        let mut custom = cst_capture::CaptureSettings {
+            region_hotkey: "Alt+Q".to_owned(),
+            quick_hotkey: "Alt+W".to_owned(),
+            ..Default::default()
+        };
         custom.compression.preset = CompressionPreset::Lossless;
         let custom_lossless = build_capture_stops(&custom, true, true);
         assert_eq!(custom_lossless[0].1, CaptureTarget::LoadRetry);
         assert_eq!(custom_lossless[1].1, CaptureTarget::ResetCorrupt);
-        assert!(custom_lossless.iter().any(|(_, t)| *t == CaptureTarget::RegionReset));
-        assert!(custom_lossless.iter().any(|(_, t)| *t == CaptureTarget::QuickReset));
-        assert!(!custom_lossless.iter().any(|(_, t)| *t == CaptureTarget::FormatTrigger));
-        assert!(!custom_lossless.iter().any(|(_, t)| *t == CaptureTarget::MaxEdge));
+        assert!(
+            custom_lossless
+                .iter()
+                .any(|(_, t)| *t == CaptureTarget::RegionReset)
+        );
+        assert!(
+            custom_lossless
+                .iter()
+                .any(|(_, t)| *t == CaptureTarget::QuickReset)
+        );
+        assert!(
+            !custom_lossless
+                .iter()
+                .any(|(_, t)| *t == CaptureTarget::FormatTrigger)
+        );
+        assert!(
+            !custom_lossless
+                .iter()
+                .any(|(_, t)| *t == CaptureTarget::MaxEdge)
+        );
     }
 }

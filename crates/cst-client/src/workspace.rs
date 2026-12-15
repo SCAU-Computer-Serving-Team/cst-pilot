@@ -10,9 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::ClientError;
 
-pub use cst_os::{
-    MAX_IMAGE_DIMENSION_PX, MAX_SINGLE_DECODED_BYTES, MAX_SUBMISSION_IMAGE_BYTES,
-};
+pub use cst_os::{MAX_IMAGE_DIMENSION_PX, MAX_SINGLE_DECODED_BYTES, MAX_SUBMISSION_IMAGE_BYTES};
 /// Global retained compressed-byte budget across all live client image handles (`48 MiB`).
 pub const DEFAULT_GLOBAL_IMAGE_BUDGET_BYTES: usize = 48 * 1024 * 1024;
 

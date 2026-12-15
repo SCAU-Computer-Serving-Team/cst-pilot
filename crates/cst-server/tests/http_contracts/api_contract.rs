@@ -3698,7 +3698,8 @@ async fn p1_07_raw_overlay_submit_handles_oversized_lossless_and_12_mib_boundary
                     let frame = std::str::from_utf8(&frame).unwrap();
                     if let Some(data) = frame.lines().find_map(|line| line.strip_prefix("data: ")) {
                         let event: Value = serde_json::from_str(data).unwrap();
-                        if event["type"] == "capture_oversized" && event["captureId"] == app_cap_id {
+                        if event["type"] == "capture_oversized" && event["captureId"] == app_cap_id
+                        {
                             return event;
                         }
                     }

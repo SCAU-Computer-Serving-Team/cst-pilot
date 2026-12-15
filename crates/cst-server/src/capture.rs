@@ -1669,7 +1669,10 @@ mod tests {
             .expect("decoded-limit capture should save original");
         assert_eq!(evt_decoded["type"], "capture_oversized");
         assert_eq!(evt_decoded["reason"], "decoded_bytes");
-        assert_eq!(evt_decoded["maxDecodedBytes"], cst_os::MAX_SINGLE_DECODED_BYTES);
+        assert_eq!(
+            evt_decoded["maxDecodedBytes"],
+            cst_os::MAX_SINGLE_DECODED_BYTES
+        );
         assert!(
             evt_decoded["message"]
                 .as_str()

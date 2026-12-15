@@ -310,7 +310,7 @@ fn compute_user_bubble_metrics(
     line_height_px: f32,
     scale_factor: f32,
 ) -> UserBubbleMetrics {
-    let max_bubble_w = available_row_w.min(USER_BUBBLE_MAX_W).max(120.0);
+    let max_bubble_w = available_row_w.clamp(120.0, USER_BUBBLE_MAX_W);
     let max_content_w = (max_bubble_w - USER_BUBBLE_H_CHROME).max(USER_BUBBLE_MIN_CONTENT_W);
 
     let per_row = (((max_content_w + USER_BUBBLE_GAP) / (USER_BUBBLE_IMG_W + USER_BUBBLE_GAP))
@@ -1829,84 +1829,85 @@ impl MessageListView {
             })
             .flatten();
 
-        let img_row_with_count = (!images.is_empty()).then(|| {
-            let resolved: Vec<(usize, LightboxQueueEntry)> = images
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, part)| {
-                    let img_arc = self.resolve_image_part(session_id, part, cx)?;
-                    Some((
-                        idx,
-                        LightboxQueueEntry {
-                            title: SharedString::from(format!("用户消息附图 {}", idx + 1)),
-                            dimensions: None,
-                            image: img_arc,
-                            env_context: part.env_context.clone(),
-                        },
-                    ))
-                })
-                .collect();
-            let resolved_count = resolved.len();
-            if resolved_count == 0 {
-                return None;
-            }
-            let queue_entries: Arc<Vec<LightboxQueueEntry>> =
-                Arc::new(resolved.iter().map(|(_, e)| e.clone()).collect());
-            let mut img_row = div().flex().flex_wrap().gap(space::SM);
-            for (q_idx, (idx, entry)) in resolved.into_iter().enumerate() {
-                let ent_open = entity.clone();
-                let img_arc = Arc::clone(&entry.image);
-                let img_open = Arc::clone(&entry.image);
-                let env_ctx = entry.env_context.clone();
-                let has_env = env_ctx.is_some();
-                let title_open = entry.title.clone();
-                let ro_queue = (queue_entries.len() > 1).then(|| LightboxReadOnlyQueue {
-                    entries: Arc::clone(&queue_entries),
-                    index: q_idx,
-                });
-                let user_img_id = SharedString::from(format!("user-msg-img-{turn_key}-{idx}"));
-                img_row = img_row.child(
-                    div()
-                        .id(user_img_id.clone())
-                        .test_support()
-                        .a11y_button(user_img_id, "预览用户消息附图")
-                        .relative()
-                        .w(px(USER_BUBBLE_IMG_W))
-                        .h(px(USER_BUBBLE_IMG_H))
-                        .rounded(radius::ROW)
-                        .border_1()
-                        .border_color(if has_env {
-                            palette.accent_ink
-                        } else {
-                            palette.border_subtle
-                        })
-                        .overflow_hidden()
-                        .on_click(move |_, w, cx| {
-                            let prior = w.focused(cx);
-                            let target = LightboxImageTarget {
-                                title: title_open.clone(),
+        let img_row_with_count = (!images.is_empty())
+            .then(|| {
+                let resolved: Vec<(usize, LightboxQueueEntry)> = images
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, part)| {
+                        let img_arc = self.resolve_image_part(session_id, part, cx)?;
+                        Some((
+                            idx,
+                            LightboxQueueEntry {
+                                title: SharedString::from(format!("用户消息附图 {}", idx + 1)),
                                 dimensions: None,
-                                image: Arc::clone(&img_open),
-                                prior_focus: prior,
-                                env_context: env_ctx.clone(),
-                                draft_image_handle: None,
-                                readonly_queue: ro_queue.clone(),
-                            };
-                            ent_open.update(cx, |_, cx| {
-                                cx.emit(MessageListEvent::OpenLightbox(target));
-                            });
-                        })
-                        .child(
-                            img(ImageSource::Image(img_arc))
-                                .size_full()
-                                .object_fit(ObjectFit::Cover),
-                        )
-                        .children(has_env.then(|| render_env_corner_badge(palette))),
-                );
-            }
-            Some((img_row, resolved_count))
-        })
-        .flatten();
+                                image: img_arc,
+                                env_context: part.env_context.clone(),
+                            },
+                        ))
+                    })
+                    .collect();
+                let resolved_count = resolved.len();
+                if resolved_count == 0 {
+                    return None;
+                }
+                let queue_entries: Arc<Vec<LightboxQueueEntry>> =
+                    Arc::new(resolved.iter().map(|(_, e)| e.clone()).collect());
+                let mut img_row = div().flex().flex_wrap().gap(space::SM);
+                for (q_idx, (idx, entry)) in resolved.into_iter().enumerate() {
+                    let ent_open = entity.clone();
+                    let img_arc = Arc::clone(&entry.image);
+                    let img_open = Arc::clone(&entry.image);
+                    let env_ctx = entry.env_context.clone();
+                    let has_env = env_ctx.is_some();
+                    let title_open = entry.title.clone();
+                    let ro_queue = (queue_entries.len() > 1).then(|| LightboxReadOnlyQueue {
+                        entries: Arc::clone(&queue_entries),
+                        index: q_idx,
+                    });
+                    let user_img_id = SharedString::from(format!("user-msg-img-{turn_key}-{idx}"));
+                    img_row = img_row.child(
+                        div()
+                            .id(user_img_id.clone())
+                            .test_support()
+                            .a11y_button(user_img_id, "预览用户消息附图")
+                            .relative()
+                            .w(px(USER_BUBBLE_IMG_W))
+                            .h(px(USER_BUBBLE_IMG_H))
+                            .rounded(radius::ROW)
+                            .border_1()
+                            .border_color(if has_env {
+                                palette.accent_ink
+                            } else {
+                                palette.border_subtle
+                            })
+                            .overflow_hidden()
+                            .on_click(move |_, w, cx| {
+                                let prior = w.focused(cx);
+                                let target = LightboxImageTarget {
+                                    title: title_open.clone(),
+                                    dimensions: None,
+                                    image: Arc::clone(&img_open),
+                                    prior_focus: prior,
+                                    env_context: env_ctx.clone(),
+                                    draft_image_handle: None,
+                                    readonly_queue: ro_queue.clone(),
+                                };
+                                ent_open.update(cx, |_, cx| {
+                                    cx.emit(MessageListEvent::OpenLightbox(target));
+                                });
+                            })
+                            .child(
+                                img(ImageSource::Image(img_arc))
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover),
+                            )
+                            .children(has_env.then(|| render_env_corner_badge(palette))),
+                    );
+                }
+                Some((img_row, resolved_count))
+            })
+            .flatten();
         let rendered_image_count = img_row_with_count.as_ref().map_or(0, |(_, count)| *count);
         let img_row_opt = img_row_with_count.map(|(row, _)| row);
 
@@ -2623,7 +2624,9 @@ impl MessageListView {
                     message.clone()
                 }),
             ),
-            OutboxItemState::Recovered => (false, false, true, false, Some("已取回，待恢复".to_owned())),
+            OutboxItemState::Recovered => {
+                (false, false, true, false, Some("已取回，待恢复".to_owned()))
+            }
             OutboxItemState::CreatingSession { .. } | OutboxItemState::Sending => {
                 (false, false, false, false, None)
             }

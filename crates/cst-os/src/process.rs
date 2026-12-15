@@ -1590,9 +1590,7 @@ pub fn system_prefers_dark_theme() -> bool {
     #[cfg(windows)]
     {
         use windows::Win32::Foundation::ERROR_SUCCESS;
-        use windows::Win32::System::Registry::{
-            HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW,
-        };
+        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
         use windows::core::w;
 
         let mut value: u32 = 1;

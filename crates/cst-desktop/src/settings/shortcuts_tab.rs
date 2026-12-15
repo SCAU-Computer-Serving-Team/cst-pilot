@@ -176,7 +176,13 @@ fn render_capture_shortcuts_group(
             .then(|| "当前以普通权限降级运行，仅支持捕获非管理员窗口".to_owned())
     });
 
-    let rows: [(&'static str, &'static str, &str, Option<&str>, ShortcutsTarget); 2] = [
+    let rows: [(
+        &'static str,
+        &'static str,
+        &str,
+        Option<&str>,
+        ShortcutsTarget,
+    ); 2] = [
         (
             "regionHotkey",
             "全局框选截图与轻量标注（复制至剪贴板）",
