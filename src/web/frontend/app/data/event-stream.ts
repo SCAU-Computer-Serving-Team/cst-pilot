@@ -64,6 +64,8 @@ class PageEventStreamClient {
 				coordinator.updatePortActivity(localPort, msg.visible, msg.activeAt);
 			} else if (msg.type === "disconnect") {
 				coordinator.removePort(localPort);
+			} else if (msg.type === "standby") {
+				coordinator.enterAppActive();
 			} else if (msg.type === "resume") {
 				coordinator.resumeFromStandby();
 			} else if (msg.type === "reconnect") {
@@ -239,6 +241,13 @@ class PageEventStreamClient {
 		};
 	}
 
+	enterStandby(): void {
+		this.openSessions.clear();
+		this.mode = "app_active";
+		this.transportSend?.({ type: "standby" });
+		for (const listener of this.modeListeners) listener("app_active");
+	}
+
 	resumeFromStandby(): void {
 		if (this.mode === "app_active") {
 			this.mode = "pending";
@@ -267,6 +276,10 @@ export function subscribeSessionEvents(
 
 export function subscribeChannelMode(listener: ChannelModeListener): () => void {
 	return client().subscribeMode(listener);
+}
+
+export function enterEventStreamStandby(): void {
+	client().enterStandby();
 }
 
 export function resumeEventStreamFromStandby(): void {

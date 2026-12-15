@@ -203,6 +203,7 @@ type AppStatePayload = {
 	sessions: SessionRow[];
 	stage: string;
 	channelMode?: string;
+	desktopAttached?: boolean;
 	commands?: string[];
 };
 
@@ -275,6 +276,7 @@ export function useGlobalEvents(onEvent: GlobalEventHandler, enabled = true) {
 export function useSessions() {
 	const [sessions, setSessions] = useState<SessionRow[]>([]);
 	const [stage, setStage] = useState("");
+	const [desktopAttached, setDesktopAttached] = useState(false);
 	const [error, setError] = useState("");
 	const currentRows = useRef<SessionRow[]>([]);
 	const deletions = useRef(new OptimisticSessionDeletion());
@@ -309,6 +311,9 @@ export function useSessions() {
 					if (preloadTargets.length > 0) {
 						void sessionDetails.preload(preloadTargets);
 					}
+				}
+				if (typeof state.desktopAttached === "boolean") {
+					setDesktopAttached(state.desktopAttached);
 				}
 				setStage(nextStage);
 				setError("");
@@ -390,7 +395,7 @@ export function useSessions() {
 		},
 		[updateRows],
 	);
-	return { sessions, stage, error, refresh, beginDeletion, settleDeletion };
+	return { sessions, stage, desktopAttached, error, refresh, beginDeletion, settleDeletion };
 }
 
 export function useSessionTree(id: string | undefined) {

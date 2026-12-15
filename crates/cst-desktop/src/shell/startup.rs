@@ -716,6 +716,10 @@ impl AppShell {
                             if this.exit_dialog.is_none() {
                                 this.restore_surface_focus(prior, window, cx);
                             }
+                            if !window.is_window_active() {
+                                window.activate_window();
+                                let _ = cst_capture::bring_pid_window_to_front(std::process::id());
+                            }
                         }
                     }
                     this.maybe_check_startup_missing_key_and_updates(window, cx);

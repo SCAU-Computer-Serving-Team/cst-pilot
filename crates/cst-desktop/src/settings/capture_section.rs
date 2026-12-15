@@ -632,7 +632,7 @@ fn render_hotkey_recorder_control(
     recording: bool,
     show_reset: bool,
     kbd_active: bool,
-    mono_family: SharedString,
+    _mono_family: SharedString,
     tracker: KbdDynamicBoundsTracker,
     palette: &DesktopPalette,
     on_toggle_record: impl Fn(&mut Window, &mut App) + 'static,
@@ -671,7 +671,6 @@ fn render_hotkey_recorder_control(
         } else {
             palette.bg_surface
         })
-        .font_family(mono_family)
         .text_color(if recording {
             palette.accent_ink
         } else {

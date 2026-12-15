@@ -180,37 +180,7 @@ pub async fn handle_app_route(
     }
 
     if pathname == "/api/app/web/close" && *method == Method::POST {
-        let _activity = state
-            .host
-            .kit()
-            .activity_gate()
-            .enter()
-            .map_err(|msg| ApiError::from(ModeRejection::Updating(msg)))?;
-        let _new_epoch = state.mode.close_web().await.map_err(ApiError::from)?;
-        state.capture.channel_changed().await;
-        cst_collect::emit_collected!(
-            state.host.collection_hub(),
-            cst_collect::EventDomain::Server,
-            cst_collect::SeverityLevel::Info,
-            "server.channel_mode_changed",
-            "操作通道切换至 app_active" => |d| d
-                .with_http_request_id(crate::routes::current_http_request_id())
-                .with_attributes(cst_collect::CollectedPayload::server(
-                    cst_collect::ServerAttributes {
-                        channel_mode: Some("app_active".to_owned()),
-                        active_app_connections: Some(state.mode.active_app_connections()),
-                        ..Default::default()
-                    },
-                ))
-        );
-        state.pool.global_events.publish(
-            "state",
-            &json!({
-                "type": "channel_mode_changed",
-                "mode": "app_active",
-            }),
-        );
-        state.pool.revoke_web_connections().await;
+        switch_to_app_active(state).await?;
         return Ok(Some(json_response(
             StatusCode::OK,
             &json!({ "mode": "app_active" }),
@@ -508,4 +478,39 @@ pub async fn handle_app_route(
     }
 
     Ok(None)
+}
+
+pub(crate) async fn switch_to_app_active(state: &ServerState) -> Result<(), ApiError> {
+    let _activity = state
+        .host
+        .kit()
+        .activity_gate()
+        .enter()
+        .map_err(|msg| ApiError::from(ModeRejection::Updating(msg)))?;
+    let _new_epoch = state.mode.close_web().await.map_err(ApiError::from)?;
+    state.capture.channel_changed().await;
+    cst_collect::emit_collected!(
+        state.host.collection_hub(),
+        cst_collect::EventDomain::Server,
+        cst_collect::SeverityLevel::Info,
+        "server.channel_mode_changed",
+        "操作通道切换至 app_active" => |d| d
+            .with_http_request_id(crate::routes::current_http_request_id())
+            .with_attributes(cst_collect::CollectedPayload::server(
+                cst_collect::ServerAttributes {
+                    channel_mode: Some("app_active".to_owned()),
+                    active_app_connections: Some(state.mode.active_app_connections()),
+                    ..Default::default()
+                },
+            ))
+    );
+    state.pool.global_events.publish(
+        "state",
+        &json!({
+            "type": "channel_mode_changed",
+            "mode": "app_active",
+        }),
+    );
+    state.pool.revoke_web_connections().await;
+    Ok(())
 }

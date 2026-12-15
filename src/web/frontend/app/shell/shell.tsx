@@ -5,6 +5,7 @@ import {
 	LayoutDashboard,
 	LogOut,
 	MessageSquare,
+	Monitor,
 	Moon,
 	PanelLeft,
 	Search,
@@ -38,6 +39,7 @@ import {
 } from "../composer/draft-images";
 import { UserMessage } from "../conversation/user-message";
 import { apiJson, type ProviderStatus, sessionPath } from "../data/api";
+import { enterEventStreamStandby } from "../data/event-stream";
 import { attachTelemetryHints } from "../data/telemetry-hints";
 import { outgoingFor, useMessageOutbox } from "../data/use-message-outbox";
 import { updateCachedWebSettings, useWebSettings } from "../data/web-settings-store";
@@ -552,6 +554,24 @@ export function Sidebar({
 			/* 其他状态事件不影响当前账号状态。 */
 		}
 	}, !inactive);
+	async function returnToDesktop() {
+		if (preview) {
+			setAccountMenuOpen(false);
+			return;
+		}
+		setAccountWorking(true);
+		try {
+			await apiJson("/api/lifecycle/return-desktop", { method: "POST", body: {} });
+			setAccountError("");
+			setAccountMenuOpen(false);
+			enterEventStreamStandby();
+		} catch (cause) {
+			setAccountError(cause instanceof Error ? cause.message : "返回桌面端失败，请重试");
+		} finally {
+			setAccountWorking(false);
+		}
+	}
+
 	async function changeTheme() {
 		const value = nextTheme[theme];
 		if (preview) {
@@ -1018,17 +1038,32 @@ export function Sidebar({
 										<span>反馈问题</span>
 									</a>
 									<hr className="menu-sep" />
-									<button
-										type="button"
-										className="menu-row danger"
-										onClick={() => {
-											setAccountMenuOpen(false);
-											setExitOpen(true);
-										}}
-									>
-										<LogOut size={16} aria-hidden="true" />
-										<span>退出 CST Pilot</span>
-									</button>
+									{state.desktopAttached ? (
+										<button
+											type="button"
+											className="menu-row"
+											aria-disabled={accountWorking || undefined}
+											onClick={() => {
+												if (accountWorking) return;
+												void returnToDesktop();
+											}}
+										>
+											<Monitor size={16} aria-hidden="true" />
+											<span>返回桌面端</span>
+										</button>
+									) : (
+										<button
+											type="button"
+											className="menu-row danger"
+											onClick={() => {
+												setAccountMenuOpen(false);
+												setExitOpen(true);
+											}}
+										>
+											<LogOut size={16} aria-hidden="true" />
+											<span>退出 CST Pilot</span>
+										</button>
+									)}
 									{accountError && (
 										<p role="alert" className="sidebar-error">
 											{accountError}
@@ -1040,7 +1075,7 @@ export function Sidebar({
 					</Popover.Dialog>
 				</Popover.Content>
 			</div>
-			{exitOpen && <ExitDialog onClose={() => setExitOpen(false)} />}
+			{exitOpen && !state.desktopAttached && <ExitDialog onClose={() => setExitOpen(false)} />}
 		</aside>
 	);
 }

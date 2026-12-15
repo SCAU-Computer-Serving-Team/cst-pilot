@@ -359,7 +359,7 @@ a.menu-row[target="_blank"] {
 
 .menu-row-suffix {
   margin-left: auto;
-  color: var(--text-secondary);
+  color: var(--text-muted);
   font-size: var(--font-caption);
   font-weight: 400;
   line-height: var(--line-caption);

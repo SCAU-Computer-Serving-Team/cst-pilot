@@ -5,6 +5,7 @@ export type WorkerIncomingMessage =
 	| { type: "subscribe"; global: boolean; sessions: string[]; visible?: boolean; tabId?: string }
 	| { type: "activity"; visible: boolean; activeAt: number }
 	| { type: "disconnect" }
+	| { type: "standby" }
 	| { type: "resume" }
 	| { type: "reconnect"; sessionId?: string };
 
@@ -896,6 +897,8 @@ if (
 				coordinator.updatePortActivity(portAdapter, !!msg.visible, Number(msg.activeAt));
 			} else if (msg.type === "disconnect") {
 				coordinator.removePort(portAdapter);
+			} else if (msg.type === "standby") {
+				coordinator.enterAppActive();
 			} else if (msg.type === "resume") {
 				coordinator.resumeFromStandby();
 			} else if (msg.type === "reconnect") {

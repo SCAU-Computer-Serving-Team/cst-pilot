@@ -1478,6 +1478,96 @@ async fn revoked_web_requests_cannot_register_any_sse_stream_after_body_collecti
 }
 
 #[tokio::test]
+async fn web_return_desktop_switches_mode_and_blocks_hosted_web_exit() {
+    let fixture = ContractFixture::new();
+    let server = fixture.start_server(false).await;
+    let client = reqwest::Client::new();
+    let (_, ticket) = server.state.mode.open_web(server.port()).await.unwrap();
+    let cookie = server.state.mode.redeem_ticket(&ticket).await.unwrap();
+    let origin = server.base_url();
+
+    let state_body: Value = client
+        .get(format!("{origin}/api/state"))
+        .header(http::header::COOKIE, format!("cst-web-session={cookie}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(state_body["desktopAttached"], json!(true));
+    assert_eq!(state_body["channelMode"], json!("web_active"));
+
+    let exit_resp = client
+        .post(format!("{origin}/api/lifecycle/exit"))
+        .header(http::header::ORIGIN, &origin)
+        .header("x-cst-web-request", "1")
+        .header(http::header::COOKIE, format!("cst-web-session={cookie}"))
+        .json(&json!({ "confirm": "stop" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(exit_resp.status(), http::StatusCode::CONFLICT);
+    let exit_body: Value = exit_resp.json().await.unwrap();
+    assert_eq!(exit_body["error"]["code"], json!("desktop_attached"));
+    assert!(!server.state.mode.is_stopping());
+
+    let return_resp = client
+        .post(format!("{origin}/api/lifecycle/return-desktop"))
+        .header(http::header::ORIGIN, &origin)
+        .header("x-cst-web-request", "1")
+        .header(http::header::COOKIE, format!("cst-web-session={cookie}"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(return_resp.status(), http::StatusCode::OK);
+    let return_body: Value = return_resp.json().await.unwrap();
+    assert_eq!(return_body["mode"], json!("app_active"));
+    assert_eq!(return_body["returned"], json!(true));
+    assert!(!server.state.mode.is_stopping());
+
+    let after_state: Value = client
+        .get(format!("{origin}/api/state"))
+        .header(http::header::COOKIE, format!("cst-web-session={cookie}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after_state["stage"], json!("app_active"));
+    assert_eq!(after_state["channelMode"], json!("app_active"));
+    server.shutdown().await;
+
+    let standalone_fixture = ContractFixture::new();
+    let standalone = standalone_fixture.start_server(true).await;
+    let standalone_origin = standalone.base_url();
+    let standalone_state: Value = client
+        .get(format!("{standalone_origin}/api/state"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(standalone_state["desktopAttached"], json!(false));
+
+    let standalone_return = client
+        .post(format!("{standalone_origin}/api/lifecycle/return-desktop"))
+        .header(http::header::ORIGIN, &standalone_origin)
+        .header("x-cst-web-request", "1")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(standalone_return.status(), http::StatusCode::CONFLICT);
+    let standalone_err: Value = standalone_return.json().await.unwrap();
+    assert_eq!(standalone_err["error"]["code"], json!("standalone_web"));
+    standalone.shutdown().await;
+}
+
+#[tokio::test]
 async fn accepted_mutations_and_duplicate_waiters_do_not_hold_channel_admission() {
     let fixture = ContractFixture::new();
     let server = fixture.start_server(false).await;

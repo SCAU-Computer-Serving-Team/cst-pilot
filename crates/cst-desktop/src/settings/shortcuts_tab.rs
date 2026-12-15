@@ -165,7 +165,7 @@ pub fn render_shortcuts_tab(
 fn render_capture_shortcuts_group(
     props: ShortcutsCaptureProps<'_>,
     kbd_focused: bool,
-    mono_family: SharedString,
+    _mono_family: SharedString,
     palette: &DesktopPalette,
 ) -> impl IntoElement {
     let on_reset = props.on_reset_defaults;
@@ -232,7 +232,7 @@ fn render_capture_shortcuts_group(
             );
         }
 
-        let mut badge = div()
+        let mut badge = apply_scale(div(), scale::CAPTION_MEDIUM)
             .id(row_id)
             .test_support()
             .a11y_button(
@@ -265,9 +265,6 @@ fn render_capture_shortcuts_group(
             .flex()
             .items_center()
             .justify_center()
-            .font_family(mono_family.clone())
-            .text_size(scale::CAPTION.font_size)
-            .line_height(scale::CAPTION.line_height)
             .text_color(if recording {
                 palette.accent_solid
             } else {
