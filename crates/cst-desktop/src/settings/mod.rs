@@ -53,6 +53,9 @@ pub(crate) fn activates_button(event: &gpui::KeyDownEvent) -> bool {
 }
 
 pub(super) fn keystroke_to_hotkey_spec(ks: &gpui::Keystroke) -> Option<String> {
+    if ks.modifiers.platform {
+        return None;
+    }
     let raw = ks.key.as_str().to_ascii_lowercase();
     if matches!(
         raw.as_str(),
@@ -108,6 +111,17 @@ pub(super) fn keystroke_to_hotkey_spec(ks: &gpui::Keystroke) -> Option<String> {
     let spec = parts.join("+");
     cst_capture::HotkeySpec::parse(&spec).ok()?;
     Some(spec)
+}
+
+#[cfg(test)]
+#[test]
+fn capture_hotkey_recording_rejects_windows_modifier() {
+    for (key, expected) in [("f12", "F12"), ("ctrl-f12", "Ctrl+F12")] {
+        let mut stroke = gpui::Keystroke::parse(key).unwrap();
+        assert_eq!(keystroke_to_hotkey_spec(&stroke).as_deref(), Some(expected));
+        stroke.modifiers.platform = true;
+        assert_eq!(keystroke_to_hotkey_spec(&stroke), None);
+    }
 }
 
 pub(crate) fn move_picker_cursor(
@@ -568,8 +582,7 @@ impl SettingsView {
                 self.tools_tab.update(cx, |tab, cx| tab.reload_settings(cx));
             }
             SettingsCategory::Capture | SettingsCategory::Shortcuts => {
-                self.capture_tab
-                    .update(cx, |tab, cx| tab.reload_settings(cx));
+                self.capture_tab.update(cx, CaptureTabView::sync_if_stale);
             }
             _ => {}
         }
@@ -999,7 +1012,7 @@ impl SettingsView {
     ) {
         if let Some(field) = self.recording_hotkey {
             cx.stop_propagation();
-            if event.is_held {
+            if event.is_held || event.keystroke.modifiers.platform {
                 return;
             }
             if event.keystroke.key.as_str() == "escape" {

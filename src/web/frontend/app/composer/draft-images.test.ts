@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { IDBFactory } from "fake-indexeddb";
 import { OUTBOX_KEY } from "../data/message-outbox.ts";
+import { sendOutboxMessage } from "../data/message-outbox-send.ts";
 import { parseImageHashes, REFERENCE_PREFIX, RELOAD_GRACE_MS, readDraftImageHashes } from "./draft-image-references.ts";
 import {
 	addImage,
+	addStagedCaptureImage,
 	collectDraftImages,
 	deleteOutboxImageMeta,
 	encodeImages,
@@ -12,6 +14,7 @@ import {
 	loadImages,
 	releaseImageHolds,
 	setOutboxImageMeta,
+	stripCaptureEnv,
 } from "./draft-images.ts";
 
 class MemoryStorage implements Storage {
@@ -210,7 +213,7 @@ test("格式和预算错误不写入图片", async () => {
 test("截图不写入浏览器 IndexedDB，通过服务端暂存引用跨刷新恢复 envContext；普通图不继承环境信息（P0-07 / B05）", async () => {
 	resetReferences();
 	const env = { summaryText: "win-captured", foregroundWindow: { title: "错误窗口" } };
-	const captured = await addImage(file("same-pixels"), 0, env, "cap-1");
+	const captured = addStagedCaptureImage({ id: "cap-1", file: file("same-pixels"), envContext: env }, 0);
 	const plain = await addImage(file("same-pixels"), 0);
 	assert.equal(captured.hash, "staged:cap-1");
 	assert.notEqual(captured.hash, plain.hash);
@@ -278,5 +281,69 @@ test("截图不写入浏览器 IndexedDB，通过服务端暂存引用跨刷新�
 	} finally {
 		globalThis.fetch = prevFetch;
 		await releaseImageHolds([captured, plain]);
+	}
+});
+
+test("浮窗移除环境文本后，插入草稿、刷新和发件箱发送始终保留移除意图", async (t) => {
+	resetReferences();
+	const envContext = { summaryText: "仅本地保留的环境文本" };
+	const stripped = stripCaptureEnv({ id: "stripped", file: file("a"), envContext });
+	const untouched = { id: "untouched", file: file("b"), envContext };
+	const attached = [addStagedCaptureImage(stripped, 0), addStagedCaptureImage(untouched, 1)];
+	const key = "cst-draft:s1:images";
+	session.setItem(key, JSON.stringify(attached.map(({ hash }) => hash)));
+	const hashes = parseImageHashes(session.getItem(key));
+
+	let posted: unknown;
+	const stagedReads: string[] = [];
+	t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+		const path = String(input);
+		if (path === "/api/sessions/s1/messages" && init?.method === "POST") {
+			posted = JSON.parse(String(init.body));
+			return Response.json({ item: { id: "stripped-message", status: "pending", delivery: "queue" } });
+		}
+		const captureId = /^\/api\/capture\/(stripped|untouched)\/staged\?claimant=/.exec(path)?.[1];
+		assert.ok(captureId, path);
+		stagedReads.push(captureId);
+		return Response.json({
+			id: captureId,
+			mimeType: "image/png",
+			dataBase64: btoa(captureId === "stripped" ? "a" : "b"),
+			envContext,
+		});
+	});
+
+	try {
+		assert.deepEqual(hashes, ["staged-plain:stripped", "staged:untouched"]);
+		const reloaded = await loadImages(hashes);
+		try {
+			assert.equal(reloaded[0]?.envContext, undefined);
+			assert.deepEqual(reloaded[1]?.envContext, envContext);
+		} finally {
+			for (const image of reloaded) URL.revokeObjectURL(image.url);
+		}
+		await sendOutboxMessage({
+			id: "stripped-message",
+			sessionId: "s1",
+			text: "保留两张截图",
+			serialized: "保留两张截图",
+			fromHome: false,
+			createdAt: 0,
+			images: hashes,
+			state: "sending",
+			attempted: true,
+		});
+		assert.deepEqual(stagedReads, ["stripped", "untouched", "stripped", "untouched"]);
+		assert.deepEqual(posted, {
+			id: "stripped-message",
+			text: "保留两张截图",
+			delivery: "queue",
+			images: [
+				{ mimeType: "image/png", data: btoa("a") },
+				{ mimeType: "image/png", data: btoa("b"), envContext },
+			],
+		});
+	} finally {
+		for (const image of attached) URL.revokeObjectURL(image.url);
 	}
 });

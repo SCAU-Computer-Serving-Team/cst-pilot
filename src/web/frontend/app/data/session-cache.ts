@@ -1,4 +1,4 @@
-import type { SessionDetail, SessionRow } from "./web-state";
+import type { InboxSnapshot, SessionDetail, SessionRow } from "./web-state";
 
 /** 按更新时间选取最新十项；不限制日期跨度，不改变列表顺序。 */
 export function recentSessionIds(rows: readonly SessionRow[]): string[] {
@@ -44,6 +44,7 @@ function rowSignature(row: SessionRow): string {
 export class SessionDetailCache {
 	private readonly entries = new Map<string, SessionDetail>();
 	private readonly entryStale = new Map<string, boolean>();
+	private readonly queueSnapshots = new Map<string, InboxSnapshot>();
 	private readonly rowSignatures = new Map<string, string>();
 	private readonly pending = new Map<
 		string,
@@ -105,30 +106,61 @@ export class SessionDetailCache {
 		return this.entries;
 	}
 
-	put(value: SessionDetail): void {
+	put(value: SessionDetail): SessionDetail {
+		const latest = this.queueSnapshots.get(value.id);
+		const merged = latest && latest.version > value.queue.version ? { ...value, queue: latest } : value;
+		this.rememberQueue(value.id, merged.queue);
 		this.revisions.set(value.id, {});
 		this.entries.delete(value.id);
-		this.entries.set(value.id, value);
+		this.entries.set(value.id, merged);
 		this.entryStale.set(value.id, false);
-		while (this.entries.size > this.capacity) {
-			const oldest = this.entries.keys().next().value!;
-			this.entries.delete(oldest);
-			this.entryStale.delete(oldest);
-			if (!this.pending.has(oldest)) this.revisions.delete(oldest);
+		this.evictOldest();
+		return merged;
+	}
+
+	private rememberQueue(id: string, queue: InboxSnapshot): void {
+		this.queueSnapshots.delete(id);
+		this.queueSnapshots.set(id, queue);
+		if (this.queueSnapshots.size > this.capacity) {
+			this.queueSnapshots.delete(this.queueSnapshots.keys().next().value!);
 		}
 	}
 
+	applyQueue(id: string, queue: InboxSnapshot): boolean {
+		const previous = this.queueSnapshots.get(id);
+		if (previous && queue.version < previous.version) return false;
+		this.rememberQueue(id, queue);
+		const detail = this.entries.get(id);
+		if (detail) this.patch({ ...detail, queue });
+		return true;
+	}
+
+	resetQueue(id: string): void {
+		this.queueSnapshots.delete(id);
+	}
+
 	/** 变更事件可以先于列表快照到达；保留首屏数据，同时废弃旧请求。 */
-	markStale(id: string): void {
+	markStale(id: string, cancelPending = false): void {
 		if (this.entries.has(id)) this.entryStale.set(id, true);
-		if (this.pending.has(id)) this.revisions.set(id, {});
+		const pending = this.pending.get(id);
+		if (!pending) return;
+		this.revisions.set(id, {});
+		if (cancelPending) {
+			this.pending.delete(id);
+			pending.controller.abort();
+		}
 	}
 
 	/** 实时补丁只修正当前画面并标记未校验完整快照，不打断已在途的全量读取。 */
 	patch(value: SessionDetail): void {
+		const queue = this.queueSnapshots.get(value.id);
 		this.entries.delete(value.id);
-		this.entries.set(value.id, value);
+		this.entries.set(value.id, queue && queue !== value.queue ? { ...value, queue } : value);
 		this.entryStale.set(value.id, true);
+		this.evictOldest();
+	}
+
+	private evictOldest(): void {
 		while (this.entries.size > this.capacity) {
 			const oldest = this.entries.keys().next().value!;
 			this.entries.delete(oldest);
@@ -141,6 +173,7 @@ export class SessionDetailCache {
 		this.pending.get(id)?.controller.abort();
 		this.entries.delete(id);
 		this.entryStale.delete(id);
+		this.queueSnapshots.delete(id);
 		this.revisions.delete(id);
 		this.pending.delete(id);
 		this.rowSignatures.delete(id);
@@ -186,11 +219,9 @@ export class SessionDetailCache {
 		const request = this.fetchDetail(id, { background, signal: controller.signal })
 			.then(
 				(value) => {
+					if (controller.signal.aborted) throw new StaleSessionDetailError();
 					if (value.id !== id) throw new Error("会话 ID 与请求不一致");
-					if (this.revisions.get(id) === revision) {
-						this.put(value);
-						return value;
-					}
+					if (this.revisions.get(id) === revision) return this.put(value);
 					const current = this.peek(id);
 					if (current && this.isFresh(id)) return current;
 					throw new StaleSessionDetailError(!controller.signal.aborted);

@@ -792,6 +792,7 @@ pub struct SavedOversizedDownload {
     pub file_name: String,
     pub mime_type: String,
     pub bytes: Vec<u8>,
+    pub content_length: usize,
 }
 
 struct OversizedEntry {
@@ -947,19 +948,24 @@ impl OversizedCaptureStore {
             let file_name = entry.info.file_name.clone();
             let mime_type = entry.info.mime_type.clone();
             drop(guard);
+            let content_length = len as usize;
             let bytes = if is_head {
                 Vec::new()
             } else {
-                let mut buf = Vec::with_capacity(len as usize);
-                file.take(MAX_LOSSLESS_CAPTURE_BYTES as u64 + 1)
+                let mut buf = Vec::with_capacity(content_length);
+                file.take(len + 1)
                     .read_to_end(&mut buf)
                     .map_err(|_| Error::IoFailed)?;
+                if buf.len() != content_length {
+                    return Err(Error::IoFailed);
+                }
                 buf
             };
             Ok(SavedOversizedDownload {
                 file_name,
                 mime_type,
                 bytes,
+                content_length,
             })
         })
         .await

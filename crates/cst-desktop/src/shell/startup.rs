@@ -255,6 +255,7 @@ impl AppShell {
             in_flight_capture_ids: BTreeSet::new(),
             locked_quick_targets: std::collections::VecDeque::new(),
             floating_captures: Vec::new(),
+            floating_demotion_in_flight: false,
             last_floating_dock_snapshot: None,
             floating_dock_drag: floating_capture::FloatingDockDragState::default(),
             floating_lightbox_index: None,

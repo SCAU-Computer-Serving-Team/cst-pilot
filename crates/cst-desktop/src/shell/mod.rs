@@ -283,6 +283,7 @@ pub struct AppShell {
     in_flight_capture_ids: BTreeSet<String>,
     locked_quick_targets: std::collections::VecDeque<(String, Option<cst_client::DraftKey>)>,
     floating_captures: Vec<floating_capture::FloatingCaptureEntry>,
+    floating_demotion_in_flight: bool,
     last_floating_dock_snapshot: Option<floating_capture::FloatingDockExitSnapshot>,
     floating_dock_drag: floating_capture::FloatingDockDragState,
     floating_lightbox_index: Option<usize>,

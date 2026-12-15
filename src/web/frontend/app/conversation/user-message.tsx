@@ -15,6 +15,7 @@ import { textOf } from "./conversation-parts";
 import { MessageImage, SUPPORTED_MESSAGE_IMAGE_MIME } from "./message-image";
 import { OutgoingStatus, UserBubbleImages, useOutgoingStatusVisible } from "./outgoing-message";
 import type { TranscriptFormat } from "./transcript-disclosure";
+import { userTurnEditControls } from "./user-turn-edit";
 
 export type UserImagePart = Extract<ContentPart, { type: "image" }>;
 const NO_IMAGE_HASHES: string[] = [];
@@ -34,6 +35,7 @@ export function UserMessage({
 	outgoing,
 	fresh = false,
 	running = false,
+	submitDisabled = false,
 	format,
 	locateQuery,
 	locateFading = false,
@@ -46,6 +48,7 @@ export function UserMessage({
 	outgoing?: OutgoingMessage;
 	fresh?: boolean;
 	running?: boolean;
+	submitDisabled?: boolean;
 	format?: TranscriptFormat;
 	locateQuery?: string;
 	locateFading?: boolean;
@@ -76,6 +79,7 @@ export function UserMessage({
 	const [sizing, setSizing] = useState(false);
 	const [submitting, setSubmitting] = useState(false);
 	const [draft, setDraft] = useState("");
+	const { closeEditor, allowSubmit } = userTurnEditControls(running, submitDisabled, submitting);
 	const editButtonRef = useRef<HTMLButtonElement>(null);
 	const rowRef = useRef<HTMLDivElement>(null);
 	const bubbleRef = useRef<HTMLDivElement>(null);
@@ -205,10 +209,8 @@ export function UserMessage({
 		el.setSelectionRange(el.value.length, el.value.length);
 	}, [editing]);
 	useEffect(() => {
-		if (running && editing && !submitting) {
-			setEditing(false);
-		}
-	}, [editing, running, submitting]);
+		if (editing && closeEditor) setEditing(false);
+	}, [editing, closeEditor]);
 	// 对齐模型选择器 .t-resize 机制：以 CSS 变量驱动气泡宽高 300ms ease-out 连续重算，不取消重建动画、不内置滚动条。
 	useLayoutEffect(() => {
 		if (!sizing) return;
@@ -294,7 +296,7 @@ export function UserMessage({
 		[displayUserImages, entryId, message.clientMessageId],
 	);
 	const outgoingStatusVisible = useOutgoingStatusVisible(outgoing);
-	const canMutate = !running && !submitting && !!entryId && !!onRetryTurn;
+	const canMutate = allowSubmit && !!entryId && !!onRetryTurn;
 	const canRetry = canMutate && (Boolean(originalText.trim()) || userImages.length > 0);
 	const canSubmitEdit = canMutate && (Boolean(draft.trim()) || userImages.length > 0);
 	function enterEdit() {

@@ -703,7 +703,8 @@ export function Conversation({
 										message={turn.user.message}
 										outgoing={outgoingById.get(turn.user.message.clientMessageId ?? "")}
 										fresh={turn.user.message.timestamp >= mountedAt - 2000}
-										running={actionsDisabled}
+										running={running}
+										submitDisabled={actionBusy}
 										locateQuery={isLocatedUser ? activeLocate?.query : undefined}
 										locateFading={isLocatedUser && Boolean(activeLocate?.fading)}
 										onRetryTurn={onRetryTurn}

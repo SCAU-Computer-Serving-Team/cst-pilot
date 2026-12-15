@@ -26,8 +26,8 @@ use crate::session_store::{
     FinishLoadingOutcome, SessionStore, SessionViewSnapshot,
 };
 use crate::sse::{
-    BoundedMultiplexSender, DEFAULT_MAX_MULTIPLEX_QUEUE_BYTES, KeepaliveSignal, MultiplexSignal,
-    SessionCursor, bounded_multiplex_channel, format_single_cursor, run_keepalive_sse_loop,
+    DEFAULT_MAX_MULTIPLEX_QUEUE_BYTES, KeepaliveSignal, MultiplexSignal, SessionCursor,
+    bounded_multiplex_channel, format_single_cursor, run_keepalive_sse_loop,
     run_multiplex_sse_loop,
 };
 use crate::state::{
@@ -2355,7 +2355,7 @@ async fn run_state_reducer_loop(
     mut cmd_rx: mpsc::UnboundedReceiver<WorkerCommand>,
     options: ClientRuntimeOptions,
 ) {
-    let client_id = Uuid::new_v4().to_string();
+    let mut client_id = Uuid::new_v4().to_string();
     let (mux_tx, mut mux_rx) = bounded_multiplex_channel(options.max_multiplex_queue_bytes);
     let (done_tx, mut done_rx) = mpsc::unbounded_channel::<InternalAsyncCompletion>();
 
@@ -2404,47 +2404,8 @@ async fn run_state_reducer_loop(
         next_rev
     };
 
-    let ensure_multiplex_running =
-        |mode: ChannelModeDto,
-         mux_cancel: &mut Option<CancellationToken>,
-         active_gen: &mut u64,
-         confirmed: &mut BTreeSet<String>,
-         http: &AppHttpClient,
-         cid: &str,
-         tx: &BoundedMultiplexSender,
-         root_stop: &CancellationToken| {
-            if mode == ChannelModeDto::WebActive {
-                if let Some(tok) = mux_cancel.take() {
-                    tok.cancel();
-                }
-                confirmed.clear();
-            } else if mux_cancel.is_none() {
-                *active_gen = active_gen.wrapping_add(1);
-                confirmed.clear();
-                let tok = root_stop.child_token();
-                *mux_cancel = Some(tok.clone());
-                tokio::spawn(run_multiplex_sse_loop(
-                    http.clone(),
-                    cid.to_owned(),
-                    *active_gen,
-                    None,
-                    tx.clone(),
-                    tok,
-                ));
-            }
-        };
-
-    // Start multiplex stream initially in AppActive
-    ensure_multiplex_running(
-        ChannelModeDto::AppActive,
-        &mut mux_cancel,
-        &mut active_mux_generation,
-        &mut confirmed_subs,
-        &core.http,
-        &client_id,
-        &mux_tx,
-        &core.stop,
-    );
+    let mut observed_mode = None;
+    let mut web_return_reload: Option<(String, u64)> = None;
 
     const STREAM_PUBLISH_COALESCE_MS: u64 = 16;
     const CONFIG_RECONCILE_INTERVAL_SECS: u64 = 5;
@@ -2467,6 +2428,85 @@ async fn run_state_reducer_loop(
         .unwrap_or_else(tokio::time::Instant::now);
 
     loop {
+        let mode = core.snapshot.lock().expect("snapshot lock").channel_mode;
+        if observed_mode != Some(mode) {
+            // SSE, explicit open/close, and state reconciliation all update the same mode.
+            if let Some(tok) = mux_cancel.take() {
+                tok.cancel();
+            }
+            active_mux_generation = active_mux_generation.wrapping_add(1);
+            confirmed_subs.clear();
+            web_return_reload = None;
+
+            if observed_mode.is_some() {
+                // Ignore state requests started before this mode change.
+                let since = core.alloc_op_revision();
+                core.op_watermarks
+                    .lock()
+                    .expect("op_watermarks lock")
+                    .state_op_rev = since;
+                state_sync_required_since = Some(since);
+                dirty.sessions_and_state = true;
+                if mode == ChannelModeDto::AppActive {
+                    dirty.auth = true;
+                    dirty.models = true;
+                    let active = core
+                        .workspace
+                        .lock()
+                        .expect("workspace lock")
+                        .active_session_id()
+                        .map(str::to_owned);
+                    for sid in session_store.tracked_session_ids() {
+                        if Some(sid.as_str()) != active.as_deref() {
+                            session_store.remove(&sid);
+                            for waiter in pending_session_waiters.remove(&sid).unwrap_or_default() {
+                                let _ = waiter.send(Ok(None));
+                            }
+                        }
+                    }
+                    session_cursors.clear();
+                    preload_queue.clear();
+                    preload_in_flight = None;
+                    pending_usage_sessions.clear();
+                    usage_fetches.cancel_all();
+                    web_return_reload = active.map(|sid| {
+                        let generation = session_store.reset_to_loading(&sid);
+                        (sid, generation)
+                    });
+                    publish(&core, &revision_tx, &mut |snap| {
+                        snap.loaded_sessions = Arc::new(session_store.export_ready_map());
+                    });
+
+                    // The server retains disconnected slots. Start with fresh subscriptions
+                    // and load the active snapshot only after its subscription is installed.
+                    client_id = Uuid::new_v4().to_string();
+                    desired_subs = compute_desired_subscriptions(&core);
+                    sub_debounce_pending = true;
+                    sub_sleep.as_mut().reset(tokio::time::Instant::now());
+                }
+                if !refresh_timer_armed {
+                    refresh_sleep
+                        .as_mut()
+                        .reset(tokio::time::Instant::now() + Duration::from_millis(10));
+                    refresh_timer_armed = true;
+                }
+            }
+
+            if mode == ChannelModeDto::AppActive {
+                let tok = core.stop.child_token();
+                mux_cancel = Some(tok.clone());
+                tokio::spawn(run_multiplex_sse_loop(
+                    core.http.clone(),
+                    client_id.clone(),
+                    active_mux_generation,
+                    None,
+                    mux_tx.clone(),
+                    tok,
+                ));
+            }
+            observed_mode = Some(mode);
+        }
+
         tokio::select! {
             biased;
             _ = core.stop.cancelled() => {
@@ -2544,11 +2584,6 @@ async fn run_state_reducer_loop(
                             &revision_tx,
                             &payload,
                             &mut dirty,
-                            &mut mux_cancel,
-                            &mut active_mux_generation,
-                            &mut confirmed_subs,
-                            &client_id,
-                            &mux_tx,
                         ) && session_store.has_ready(&usage_sid)
                         {
                             pending_usage_sessions.insert(usage_sid);
@@ -3017,16 +3052,6 @@ async fn run_state_reducer_loop(
                         }
 
                         let cur_mode = core.snapshot.lock().expect("snapshot lock").channel_mode;
-                        ensure_multiplex_running(
-                            cur_mode,
-                            &mut mux_cancel,
-                            &mut active_mux_generation,
-                            &mut confirmed_subs,
-                            &core.http,
-                            &client_id,
-                            &mux_tx,
-                            &core.stop,
-                        );
                         let next_subs = compute_desired_subscriptions(&core);
                         if cur_mode == ChannelModeDto::AppActive && next_subs != desired_subs {
                             desired_subs = next_subs;
@@ -3743,16 +3768,6 @@ async fn run_state_reducer_loop(
                             publish(&core, &revision_tx, &mut |snap| {
                                 snap.channel_mode = opened.mode;
                             });
-                            ensure_multiplex_running(
-                                opened.mode,
-                                &mut mux_cancel,
-                                &mut active_mux_generation,
-                                &mut confirmed_subs,
-                                &core.http,
-                                &client_id,
-                                &mux_tx,
-                                &core.stop,
-                            );
                         }
                         let _ = reply.send(res);
                     }
@@ -3762,65 +3777,6 @@ async fn run_state_reducer_loop(
                             publish(&core, &revision_tx, &mut |snap| {
                                 snap.channel_mode = ChannelModeDto::AppActive;
                             });
-                            ensure_multiplex_running(
-                                ChannelModeDto::AppActive,
-                                &mut mux_cancel,
-                                &mut active_mux_generation,
-                                &mut confirmed_subs,
-                                &core.http,
-                                &client_id,
-                                &mux_tx,
-                                &core.stop,
-                            );
-                            dirty.sessions_and_state = true;
-                            dirty.auth = true;
-                            dirty.models = true;
-                            let active = core.workspace.lock().expect("workspace lock").active_session_id().map(str::to_owned);
-                            let stale_sids: Vec<String> = session_store
-                                .tracked_session_ids()
-                                .into_iter()
-                                .filter(|sid| Some(sid.as_str()) != active.as_deref())
-                                .collect();
-                            let mut removed_stale = false;
-                            for sid in stale_sids {
-                                if session_store.remove(&sid) {
-                                    removed_stale = true;
-                                }
-                                session_cursors.remove(&sid);
-                            }
-                            if removed_stale {
-                                publish(&core, &revision_tx, &mut |snap| {
-                                    snap.loaded_sessions = Arc::new(session_store.export_ready_map());
-                                });
-                            }
-                            if let Some(active_sid) = active {
-                                let generation = session_store.reset_to_loading(&active_sid);
-                                let subs = compute_desired_subscriptions(&core);
-                                let last_ids = build_subscription_last_event_ids(
-                                    &subs,
-                                    &confirmed_subs,
-                                    &session_cursors,
-                                );
-                                if let Ok(subscribed) = core
-                                    .http
-                                    .put_multiplex_subscriptions(&client_id, &subs, Some(&last_ids))
-                                    .await
-                                {
-                                    confirmed_subs = parse_subscribed_set(&subscribed, &subs);
-                                    spawn_session_snapshot_fetch(
-                                        core.http.clone(),
-                                        done_tx.clone(),
-                                        active_sid,
-                                        generation,
-                                    );
-                                } else {
-                                    session_store.cancel_loading_if_generation(&active_sid, generation);
-                                }
-                            }
-                            if !refresh_timer_armed {
-                                refresh_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(10));
-                                refresh_timer_armed = true;
-                            }
                         }
                         let _ = reply.send(res.map(|_| ()));
                     }
@@ -3866,8 +3822,14 @@ async fn run_state_reducer_loop(
                     {
                         Ok(subscribed) => {
                             confirmed_subs = parse_subscribed_set(&subscribed, &desired_subs);
+                            if let Some((sid, generation)) = web_return_reload.take()
+                                && confirmed_subs.contains(&sid)
+                                && session_store.loading_generation(&sid) == Some(generation)
+                            {
+                                spawn_session_snapshot_fetch(core.http.clone(), done_tx.clone(), sid, generation);
+                            }
                         }
-                        Err(error) if error.is_disconnected() => {
+                        Err(error) if error.is_disconnected() || web_return_reload.is_some() => {
                             sub_debounce_pending = true;
                             sub_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(500));
                         }
@@ -4023,17 +3985,11 @@ async fn run_state_reducer_loop(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn handle_global_state_payload(
     core: &Arc<SharedClientCore>,
     revision_tx: &watch::Sender<u64>,
     payload: &Value,
     dirty: &mut DirtyRefreshFlags,
-    mux_cancel: &mut Option<CancellationToken>,
-    active_mux_generation: &mut u64,
-    confirmed_subs: &mut BTreeSet<String>,
-    client_id: &str,
-    mux_tx: &BoundedMultiplexSender,
 ) -> Option<String> {
     let ev_type = payload.get("type").and_then(Value::as_str)?;
     let mut usage_session_id = None;
@@ -4095,47 +4051,20 @@ fn handle_global_state_payload(
             }
         },
         "channel_mode_changed" => {
-            let new_mode = if payload.get("mode").and_then(Value::as_str) == Some("web_active") {
-                ChannelModeDto::WebActive
-            } else {
-                ChannelModeDto::AppActive
+            let new_mode = match payload.get("mode").and_then(Value::as_str) {
+                Some("web_active") => ChannelModeDto::WebActive,
+                Some("app_active") => ChannelModeDto::AppActive,
+                _ => return None,
             };
-            let changed = {
-                let mut guard = core.snapshot.lock().expect("snapshot lock");
-                if guard.channel_mode != new_mode {
-                    let mut next = (**guard).clone();
-                    next.channel_mode = new_mode;
-                    next.revision = next.revision.wrapping_add(1);
-                    let r = next.revision;
-                    *guard = Arc::new(next);
-                    drop(guard);
-                    notify_revision(revision_tx, r);
-                    true
-                } else {
-                    false
-                }
-            };
-            if changed {
-                if new_mode == ChannelModeDto::WebActive {
-                    if let Some(tok) = mux_cancel.take() {
-                        tok.cancel();
-                    }
-                    confirmed_subs.clear();
-                } else if mux_cancel.is_none() {
-                    *active_mux_generation = active_mux_generation.wrapping_add(1);
-                    confirmed_subs.clear();
-                    let tok = core.stop.child_token();
-                    *mux_cancel = Some(tok.clone());
-                    tokio::spawn(run_multiplex_sse_loop(
-                        core.http.clone(),
-                        client_id.to_owned(),
-                        *active_mux_generation,
-                        None,
-                        mux_tx.clone(),
-                        tok,
-                    ));
-                }
-                dirty.sessions_and_state = true;
+            let mut guard = core.snapshot.lock().expect("snapshot lock");
+            if guard.channel_mode != new_mode {
+                let mut next = (**guard).clone();
+                next.channel_mode = new_mode;
+                next.revision = next.revision.wrapping_add(1);
+                let revision = next.revision;
+                *guard = Arc::new(next);
+                drop(guard);
+                notify_revision(revision_tx, revision);
             }
         }
         "update_changed" => {
@@ -4294,6 +4223,12 @@ impl UsageFetches {
             .insert(session_id, (seq, task.abort_handle()));
     }
 
+    fn cancel_all(&mut self) {
+        for (_, (_, task)) in std::mem::take(&mut self.in_flight) {
+            task.abort();
+        }
+    }
+
     fn finish(&mut self, session_id: &str, seq: u64) -> bool {
         if self
             .in_flight
@@ -4310,9 +4245,7 @@ impl UsageFetches {
 
 impl Drop for UsageFetches {
     fn drop(&mut self) {
-        for (_, task) in self.in_flight.values() {
-            task.abort();
-        }
+        self.cancel_all();
     }
 }
 

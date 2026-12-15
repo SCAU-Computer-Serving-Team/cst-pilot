@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use cst_capture::HotkeySpec;
@@ -107,6 +108,37 @@ pub enum CaptureTabEvent {
     ErrorMessage(String),
 }
 
+#[derive(Default)]
+struct CaptureSettingsRequests {
+    last_load_revision: Option<u64>,
+    in_flight: bool,
+    patches: VecDeque<(Value, Option<String>)>,
+}
+
+impl CaptureSettingsRequests {
+    fn start_load(&mut self, revision: u64, manual: bool) -> bool {
+        if self.in_flight || (!manual && self.last_load_revision == Some(revision)) {
+            return false;
+        }
+        self.last_load_revision = Some(revision);
+        self.in_flight = true;
+        true
+    }
+
+    fn start_patch(&mut self) -> Option<(Value, Option<String>)> {
+        if self.in_flight {
+            return None;
+        }
+        let patch = self.patches.pop_front()?;
+        self.in_flight = true;
+        Some(patch)
+    }
+
+    fn finish(&mut self) {
+        self.in_flight = false;
+    }
+}
+
 pub struct CaptureTabView {
     client: ClientHandle,
     body_scroll: ScrollHandle,
@@ -114,16 +146,12 @@ pub struct CaptureTabView {
     status: cst_capture::HotkeyStatus,
     config_error: Option<String>,
     load_error: Option<SharedString>,
-    pending_patch: Option<(Value, Option<String>)>,
-    observed_rev: u64,
+    requests: CaptureSettingsRequests,
     recording_hotkey: Option<&'static str>,
     format_dropdown_open: bool,
     format_menu_idx: usize,
     format_menu_kbd_active: bool,
     format_menu_tracker: KbdDynamicBoundsTracker,
-    loaded: bool,
-    loading: bool,
-    saving: bool,
     focus_handle: FocusHandle,
     selected_target: CaptureTarget,
     kbd_active: bool,
@@ -143,7 +171,6 @@ impl CaptureTabView {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
-        let observed_rev = client.snapshot().capture_settings_revision;
         let subs = vec![
             cx.on_focus(&focus_handle, window, |this, window, cx| {
                 if this.suppress_next_focus_kbd {
@@ -182,16 +209,12 @@ impl CaptureTabView {
             status: cst_capture::HotkeyStatus::default(),
             config_error: None,
             load_error: None,
-            pending_patch: None,
-            observed_rev,
+            requests: CaptureSettingsRequests::default(),
             recording_hotkey: None,
             format_dropdown_open: false,
             format_menu_idx: 0,
             format_menu_kbd_active: false,
             format_menu_tracker: KbdDynamicBoundsTracker::new(),
-            loaded: false,
-            loading: false,
-            saving: false,
             focus_handle,
             selected_target: CaptureTarget::Enabled,
             kbd_active: false,
@@ -215,54 +238,52 @@ impl CaptureTabView {
     }
 
     pub fn sync_if_stale(&mut self, cx: &mut Context<Self>) {
-        let rev = self.client.snapshot().capture_settings_revision;
-        if rev != self.observed_rev || self.load_error.is_some() || !self.loaded {
-            self.reload_settings(cx);
-        }
+        self.load_settings(false, cx);
     }
 
     pub fn reload_settings(&mut self, cx: &mut Context<Self>) {
-        if self.loading || self.saving {
+        self.load_settings(true, cx);
+    }
+
+    fn load_settings(&mut self, manual: bool, cx: &mut Context<Self>) {
+        let rev = self.client.snapshot().capture_settings_revision;
+        if !self.requests.start_load(rev, manual) {
             return;
         }
-        self.loading = true;
-        self.observed_rev = self.client.snapshot().capture_settings_revision;
         let client = self.client.clone();
         cx.spawn(async move |weak, cx| {
-            let cap_res = client.get_capture_settings().await;
+            let result = client.get_capture_settings().await;
             let _ = weak.update(cx, |this, cx| {
-                this.loading = false;
-                match cap_res {
-                    Ok(cap_val) => {
-                        this.load_error = None;
-                        if let Some(s) = cap_val.get("settings")
-                            && let Ok(parsed) =
-                                serde_json::from_value::<cst_capture::CaptureSettings>(s.clone())
-                        {
-                            this.settings = parsed;
-                        }
-                        if let Some(st) = cap_val.get("hotkeyStatus")
-                            && let Ok(parsed) =
-                                serde_json::from_value::<cst_capture::HotkeyStatus>(st.clone())
-                        {
-                            this.status = parsed;
-                        }
-                        this.config_error = cap_val
-                            .get("configError")
-                            .and_then(|v| v.as_str())
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned);
-                        this.loaded = true;
-                    }
-                    Err(err) => {
-                        this.load_error = Some(err.to_string().into());
-                    }
+                this.requests.finish();
+                match result {
+                    Ok(value) => this.apply_settings_response(&value),
+                    Err(err) => this.load_error = Some(err.to_string().into()),
                 }
+                this.start_next_patch(cx);
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    fn apply_settings_response(&mut self, value: &Value) {
+        self.load_error = None;
+        if let Some(settings) = value.get("settings")
+            && let Ok(parsed) = serde_json::from_value(settings.clone())
+        {
+            self.settings = parsed;
+        }
+        if let Some(status) = value.get("hotkeyStatus")
+            && let Ok(parsed) = serde_json::from_value(status.clone())
+        {
+            self.status = parsed;
+        }
+        self.config_error = value
+            .get("configError")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
     }
 
     pub fn patch_settings_external(
@@ -284,54 +305,30 @@ impl CaptureTabView {
         success_notice: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.loading {
+        self.requests.patches.push_back((patch, success_notice));
+        self.start_next_patch(cx);
+    }
+
+    fn start_next_patch(&mut self, cx: &mut Context<Self>) {
+        let Some((patch, success_notice)) = self.requests.start_patch() else {
             return;
-        }
-        if self.saving {
-            self.pending_patch = Some((patch, success_notice));
-            return;
-        }
-        self.saving = true;
-        cx.notify();
+        };
         let client = self.client.clone();
         cx.spawn(async move |weak, cx| {
-            let res = client.patch_capture_settings(patch).await;
+            let result = client.patch_capture_settings(patch).await;
             let _ = weak.update(cx, |this, cx| {
-                this.saving = false;
-                match res {
-                    Ok(val) => {
-                        this.load_error = None;
-                        if let Some(s) = val.get("settings")
-                            && let Ok(parsed) =
-                                serde_json::from_value::<cst_capture::CaptureSettings>(s.clone())
-                        {
-                            this.settings = parsed;
-                        }
-                        if let Some(st) = val.get("hotkeyStatus")
-                            && let Ok(parsed) =
-                                serde_json::from_value::<cst_capture::HotkeyStatus>(st.clone())
-                        {
-                            this.status = parsed;
-                        }
-                        this.config_error = val
-                            .get("configError")
-                            .and_then(|v| v.as_str())
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned);
-                        this.loaded = true;
+                this.requests.finish();
+                match result {
+                    Ok(value) => {
+                        this.apply_settings_response(&value);
                         if let Some(msg) = success_notice {
                             cx.emit(CaptureTabEvent::Notice(msg));
                         }
                     }
-                    Err(err) => {
-                        cx.emit(CaptureTabEvent::ErrorMessage(err.to_string()));
-                    }
+                    Err(err) => cx.emit(CaptureTabEvent::ErrorMessage(err.to_string())),
                 }
-                if let Some((next_patch, next_notice)) = this.pending_patch.take() {
-                    this.patch_settings_inner(next_patch, next_notice, cx);
-                } else {
-                    cx.notify();
-                }
+                this.start_next_patch(cx);
+                cx.notify();
             });
         })
         .detach();
@@ -348,7 +345,7 @@ impl CaptureTabView {
         };
         cx.stop_propagation();
         window.prevent_default();
-        if ev.is_held {
+        if ev.is_held || ev.keystroke.modifiers.platform {
             return true;
         }
         if ev.keystroke.key.as_str() == "escape" {
@@ -870,11 +867,7 @@ impl CaptureTabView {
 impl Render for CaptureTabView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let snap = self.client.snapshot();
-        if (!self.loaded && self.load_error.is_none())
-            || snap.capture_settings_revision != self.observed_rev
-        {
-            self.reload_settings(cx);
-        }
+        self.sync_if_stale(cx);
         self.tracker.clear();
         let palette = DesktopThemeGlobal::current(cx).palette;
         let kbd_style = snap.desktop_settings.keyboard_focus_style;
@@ -1005,6 +998,45 @@ impl Render for CaptureTabView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_during_load_and_save_are_sent_in_order() {
+        let mut requests = CaptureSettingsRequests::default();
+        assert!(requests.start_load(0, false));
+        let enabled = (json!({ "enabled": false }), None);
+        let format = (json!({ "compression": { "format": "webp" } }), None);
+        let edge = (json!({ "compression": { "maxEdgePx": 1600 } }), None);
+
+        requests.patches.push_back(enabled.clone());
+        assert!(requests.start_patch().is_none());
+        requests.finish();
+        assert_eq!(requests.start_patch(), Some(enabled));
+
+        requests.patches.push_back(format.clone());
+        requests.patches.push_back(edge.clone());
+        assert!(requests.start_patch().is_none());
+        requests.finish();
+        assert_eq!(requests.start_patch(), Some(format));
+        requests.finish();
+        assert_eq!(requests.start_patch(), Some(edge));
+        requests.finish();
+        assert!(requests.start_patch().is_none());
+    }
+
+    #[test]
+    fn failed_load_waits_for_manual_retry_or_a_new_revision() {
+        let mut requests = CaptureSettingsRequests::default();
+        assert!(requests.start_load(7, false));
+        assert!(!requests.start_load(7, true));
+        requests.finish(); // GET failed.
+        for _ in 0..10 {
+            assert!(!requests.start_load(7, false));
+        }
+        assert!(requests.start_load(7, true));
+        requests.finish(); // Manual retry failed as well.
+        assert!(!requests.start_load(7, false));
+        assert!(requests.start_load(8, false));
+    }
 
     #[test]
     fn capture_stops_include_lossy_and_custom_reset_controls() {

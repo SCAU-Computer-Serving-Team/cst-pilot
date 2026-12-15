@@ -142,25 +142,21 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
     Some(ClipboardItem { entries })
 }
 
-/// Orders candidate clipboard image formats so native encoded formats (`PNG`, `GIF`, `JFIF`,
-/// `image/webp`, `image/svg+xml`, ...) are always preferred over uncompressed `CF_DIB`,
-/// even when the source application placed `CF_DIB` first on the clipboard.
+/// Prefer encoded bitmaps over `CF_DIB`, and use SVG only as a fallback to bitmaps.
 fn prioritize_image_formats(formats: &[u32]) -> Vec<u32> {
     let mut ordered = Vec::new();
-    let mut has_dib = false;
     let cf_dib = CF_DIB.0 as u32;
+    let svg = *CLIPBOARD_SVG_FORMAT;
     for &format in formats {
-        if IMAGE_FORMATS_MAP.contains_key(&format) {
-            if !ordered.contains(&format) {
-                ordered.push(format);
-            }
-        } else if format == cf_dib {
-            has_dib = true;
+        if format != svg && IMAGE_FORMATS_MAP.contains_key(&format) && !ordered.contains(&format) {
+            ordered.push(format);
         }
     }
-    if has_dib {
-        ordered.push(cf_dib);
-    }
+    ordered.extend(
+        [cf_dib, svg]
+            .into_iter()
+            .filter(|format| formats.contains(format)),
+    );
     ordered
 }
 
@@ -445,6 +441,24 @@ mod tests {
             vec![gif, png, cf_dib]
         );
         assert_eq!(prioritize_image_formats(&[cf_dib]), vec![cf_dib]);
+    }
+
+    #[test]
+    fn prioritize_image_formats_prefers_any_bitmap_over_svg() {
+        let svg = *CLIPBOARD_SVG_FORMAT;
+        let dib = CF_DIB.0 as u32;
+        let bitmaps = [
+            *CLIPBOARD_PNG_FORMAT,
+            *CLIPBOARD_JPG_FORMAT,
+            *CLIPBOARD_GIF_FORMAT,
+            *CLIPBOARD_WEBP_MIME_FORMAT,
+        ];
+        assert_eq!(prioritize_image_formats(&[svg, dib, svg]), [dib, svg]);
+        assert_eq!(prioritize_image_formats(&[svg]), [svg]);
+        assert_eq!(
+            prioritize_image_formats(&[&[svg, dib], bitmaps.as_slice()].concat()),
+            [bitmaps.as_slice(), &[dib, svg]].concat()
+        );
     }
 
     #[test]

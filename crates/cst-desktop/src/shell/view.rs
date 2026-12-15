@@ -334,20 +334,6 @@ impl Render for AppShell {
             window,
             cx,
         );
-        let kbd_style = self.snapshot.desktop_settings.keyboard_focus_style;
-        root = self.render_rename_modal(root, chrome, kbd_style, &entity, window, cx);
-        root = self.render_modal_stack(
-            root,
-            chrome,
-            ModalStackFrame {
-                kbd_style,
-                web_locked,
-                mono_family,
-            },
-            &entity,
-            window,
-            cx,
-        );
         if !web_locked {
             if let Some(dock) = self.render_floating_capture_dock(&palette, &entity, window, cx) {
                 root = root.child(dock);
@@ -362,6 +348,21 @@ impl Render for AppShell {
                 root = root.child(lb);
             }
         }
+        // Shell dialogs paint and hit-test above the dock and both image previews.
+        let kbd_style = self.snapshot.desktop_settings.keyboard_focus_style;
+        root = self.render_rename_modal(root, chrome, kbd_style, &entity, window, cx);
+        root = self.render_modal_stack(
+            root,
+            chrome,
+            ModalStackFrame {
+                kbd_style,
+                web_locked,
+                mono_family,
+            },
+            &entity,
+            window,
+            cx,
+        );
         root = root.child(self.tooltip_overlay.clone());
 
         #[cfg(feature = "test-support")]

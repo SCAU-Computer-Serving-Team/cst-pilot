@@ -46,6 +46,10 @@ export function keyEventToCaptureHotkeySpec(event: CaptureHotkeyEventLike): stri
 			parts.push(raw);
 			return parts.join("+");
 		}
+		if (/^Digit[0-9]$/.test(event.code)) {
+			parts.push(event.code.slice(-1));
+			return parts.join("+");
+		}
 	}
 	return null;
 }

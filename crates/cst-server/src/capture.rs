@@ -27,6 +27,7 @@ use crate::settings::SettingsError;
 const MAX_STAGED_CAPTURES: usize = 32;
 const STAGED_CAPTURE_TTL: Duration = Duration::from_secs(1800);
 const OVERLAY_STALE_TIMEOUT: Duration = Duration::from_secs(300);
+const OVERLAY_CANCEL_WAIT: Duration = Duration::from_secs(2);
 /// Stdout carries ONLY small JSON metadata (< 4 KiB); raw image pixels travel via locked binary handoff file (P1-07).
 const MAX_OVERLAY_STDOUT_BYTES: usize = 256 * 1024;
 
@@ -488,7 +489,7 @@ impl CaptureService {
                     _=tokio::time::sleep(Duration::from_secs(15))=>{
                         svc.staging.prune(Instant::now(),None);
                         let old=svc.active_overlay.lock().unwrap().clone();
-                        if let Some(old)=old && old.started_at.elapsed()>=OVERLAY_STALE_TIMEOUT {svc.cancel_overlay(&old);}
+                        if let Some(old)=old && !old.delegated && old.started_at.elapsed()>=OVERLAY_STALE_TIMEOUT {svc.cancel_overlay(&old);}
                     }
                 }
             }
@@ -548,8 +549,7 @@ impl CaptureService {
         }
         let old = self.active_overlay.lock().unwrap().clone();
         if let Some(req) = old {
-            self.cancel_overlay(&req);
-            let _ = tokio::time::timeout(Duration::from_secs(2), req.done.cancelled()).await;
+            self.cancel_and_wait_for_overlay(&req).await;
         }
         let _frames = self.frames.acquire_many(2).await;
         let _encoders = self.encoders.acquire_many(2).await;
@@ -797,6 +797,51 @@ impl CaptureService {
         }
     }
 
+    /// Leaves an accepted submission in charge of its own staging and completion.
+    fn reclaim_delegated_overlay(&self, id: &str) {
+        let mut active = self.active_overlay.lock().unwrap();
+        if active
+            .as_ref()
+            .is_some_and(|req| req.request_id == id && req.delegated && !req.committing)
+            && let Some(req) = active.take()
+        {
+            req.cancel.cancel();
+            req.done.cancel();
+        }
+    }
+
+    fn watch_delegated_overlay(&self, req: ActiveOverlayRequest, presence: CancellationToken) {
+        let svc = self.clone();
+        tokio::spawn(async move {
+            let until_stale = OVERLAY_STALE_TIMEOUT.saturating_sub(req.started_at.elapsed());
+            tokio::select! {
+                _ = req.done.cancelled() => return,
+                _ = presence.cancelled() => {
+                    svc.reclaim_delegated_overlay(&req.request_id);
+                    return;
+                }
+                _ = req.cancel.cancelled() => {}
+                _ = tokio::time::sleep(until_stale) => svc.cancel_overlay(&req),
+            }
+            tokio::select! {
+                _ = req.done.cancelled() => {}
+                _ = presence.cancelled() => svc.reclaim_delegated_overlay(&req.request_id),
+                _ = tokio::time::sleep(OVERLAY_CANCEL_WAIT) => svc.reclaim_delegated_overlay(&req.request_id),
+            }
+        });
+    }
+
+    async fn cancel_and_wait_for_overlay(&self, req: &ActiveOverlayRequest) -> bool {
+        self.cancel_overlay(req);
+        if tokio::time::timeout(OVERLAY_CANCEL_WAIT, req.done.cancelled())
+            .await
+            .is_err()
+        {
+            self.reclaim_delegated_overlay(&req.request_id);
+        }
+        req.done.is_cancelled()
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn region(
         &self,
@@ -815,11 +860,7 @@ impl CaptureService {
                 || old.cancel.is_cancelled()
                 || (old.delegated && self.mode.active_app_connections() == 0)
             {
-                self.cancel_overlay(&old);
-                if tokio::time::timeout(Duration::from_secs(2), old.done.cancelled())
-                    .await
-                    .is_err()
-                {
+                if !self.cancel_and_wait_for_overlay(&old).await {
                     return Ok(json!({"status":"busy"}));
                 }
             } else {
@@ -830,8 +871,7 @@ impl CaptureService {
         // 仅当回传框选未提供 `hide_pid` 且服务端未提权、桌面端在线时退回桌面端委托模式。
         let hide_effective = hide && settings.hide_window_on_button;
         let effective_hide_pid = if hide_effective { hide_pid } else { None };
-        let delegated = !self.mode.is_standalone_web()
-            && self.mode.active_app_connections() > 0
+        let can_delegate = !self.mode.is_standalone_web()
             && mode == RegionCaptureMode::ReturnForComposer
             && effective_hide_pid.is_none()
             && hide_effective
@@ -850,19 +890,24 @@ impl CaptureService {
             if self.stop.is_cancelled() || Binding::from_state(&snapshot) != binding {
                 return Err(CaptureError::Cancelled);
             }
-            *active = Some(ActiveOverlayRequest {
+            let presence = can_delegate
+                .then(|| self.mode.app_presence_token())
+                .flatten();
+            let req = ActiveOverlayRequest {
                 request_id: id.clone(),
                 mode,
                 binding,
                 origin,
                 started_at: Instant::now(),
-                delegated,
+                delegated: presence.is_some(),
                 committing: false,
                 cancel: cancel.clone(),
                 done: CancellationToken::new(),
-            });
-            if delegated {
+            };
+            *active = Some(req.clone());
+            if let Some(presence) = presence {
                 self.global_events.publish("state",&json!({"type":"capture_overlay_request","requestId":id,"target":binding.target.as_str(),"mode":mode,"hideWindow":hide_effective,"delayHideMs":if hide_effective{180}else{0},"settings":settings,"darkMode":dark_mode}));
+                self.watch_delegated_overlay(req, presence);
                 return Ok(json!({"status":"dispatched_desktop","requestId":id}));
             }
         }
@@ -1066,7 +1111,7 @@ impl CaptureService {
     ) -> Result<(), CaptureError> {
         let binding = self.binding()?;
         let mut active = self.active_overlay.lock().unwrap();
-        *active = Some(ActiveOverlayRequest {
+        let req = ActiveOverlayRequest {
             request_id,
             mode: RegionCaptureMode::ReturnForComposer,
             binding,
@@ -1076,7 +1121,11 @@ impl CaptureService {
             committing: false,
             cancel: CancellationToken::new(),
             done: CancellationToken::new(),
-        });
+        };
+        *active = Some(req.clone());
+        if let Some(presence) = self.mode.app_presence_token() {
+            self.watch_delegated_overlay(req, presence);
+        }
         Ok(())
     }
 
@@ -1089,7 +1138,7 @@ impl CaptureService {
             let mut guard = self.active_overlay.lock().unwrap();
             let req = guard
                 .as_mut()
-                .filter(|r| r.request_id == id && !r.committing)
+                .filter(|r| r.request_id == id && !r.committing && !r.cancel.is_cancelled())
                 .ok_or(OverlaySubmitError::RequestMismatch)?;
             if req.mode != RegionCaptureMode::ReturnForComposer {
                 return Err(OverlaySubmitError::UnexpectedMode);
@@ -1102,12 +1151,17 @@ impl CaptureService {
         tokio::spawn(async move {
             let result = svc.deliver_raw_capture(raw, req.binding, Some(&req)).await;
             let mut guard = svc.active_overlay.lock().unwrap();
-            if let Err(err) = &result
-                && !req.cancel.is_cancelled()
+            if guard
+                .as_ref()
+                .is_some_and(|active| active.request_id == req.request_id)
             {
-                svc.failure(req.binding, err);
+                if let Err(err) = &result
+                    && !req.cancel.is_cancelled()
+                {
+                    svc.failure(req.binding, err);
+                }
+                guard.take();
             }
-            guard.take();
             req.done.cancel();
             result.map_err(|_| OverlaySubmitError::StageFailed)
         })
@@ -1170,14 +1224,6 @@ impl CaptureService {
                 "notify": raw.notify,
                 "message": message,
             });
-            if matches!(binding.target, CaptureTargetChannel::App)
-                && let Some(obj) = evt.as_object_mut()
-            {
-                obj.insert(
-                    "savedPath".to_owned(),
-                    json!(saved.saved_path.to_string_lossy()),
-                );
-            }
             if let Some(req) = request
                 && let Some(obj) = evt.as_object_mut()
             {
@@ -1232,6 +1278,10 @@ impl CaptureService {
                     cache_root: Some(self.state_dir.clone()),
                     activation,
                 });
+            }
+            // Shared SSE history is also replayed to Web. Keep the local path on the App response only.
+            if matches!(binding.target, CaptureTargetChannel::App) {
+                evt["savedPath"] = json!(saved.saved_path.to_string_lossy());
             }
             return Ok(evt);
         }
@@ -1319,6 +1369,67 @@ mod tests {
     use super::*;
     use cst_capture::CaptureTrigger;
     use cst_image::{CompressionPreset, ImageFormat};
+
+    #[tokio::test]
+    async fn delegated_overlay_reclaims_on_disconnect_or_cancel_timeout_by_id() {
+        let dir = std::env::temp_dir().join(format!("cst-overlay-reclaim-{}", Uuid::new_v4()));
+        let mode = ModeController::new(crate::mode::ModeControllerConfig::default());
+        let svc = CaptureService::new(
+            dir.clone(),
+            dir.clone(),
+            dir.clone(),
+            dir,
+            mode.clone(),
+            SessionEvents::new(),
+        );
+        let first_client = mode.register_app_connection().unwrap();
+        let second_client = mode.register_app_connection().unwrap();
+        svc.register_delegated_overlay_request("disconnected".into())
+            .unwrap();
+        let disconnected = svc.active_overlay.lock().unwrap().clone().unwrap();
+        drop(first_client);
+        assert!(!disconnected.done.is_cancelled());
+        drop(second_client);
+        // The old presence token stays cancelled even if a new client connects immediately.
+        let _reconnected = mode.register_app_connection().unwrap();
+        tokio::time::timeout(Duration::from_secs(1), disconnected.done.cancelled())
+            .await
+            .unwrap();
+        assert!(!svc.complete_overlay("disconnected", "cancelled", None));
+        assert!(svc.active_overlay.lock().unwrap().is_none());
+
+        svc.register_delegated_overlay_request("ignored-cancel".into())
+            .unwrap();
+        let ignored = svc.active_overlay.lock().unwrap().clone().unwrap();
+        svc.cancel_overlay(&ignored);
+        tokio::time::timeout(
+            OVERLAY_CANCEL_WAIT + Duration::from_secs(1),
+            ignored.done.cancelled(),
+        )
+        .await
+        .unwrap();
+        assert!(!svc.complete_overlay("ignored-cancel", "cancelled", None));
+
+        svc.register_delegated_overlay_request("submitting".into())
+            .unwrap();
+        let mut guard = svc.active_overlay.lock().unwrap();
+        let submitting = guard.as_mut().unwrap();
+        submitting.committing = true;
+        let submitting = submitting.clone();
+        drop(guard);
+        svc.reclaim_delegated_overlay("ignored-cancel");
+        svc.reclaim_delegated_overlay("submitting");
+        assert!(!submitting.done.is_cancelled());
+        assert_eq!(
+            svc.active_overlay
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .request_id,
+            "submitting"
+        );
+    }
 
     #[tokio::test]
     async fn capture_settings_store_persists_validates_and_protects_corrupt_config() {

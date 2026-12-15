@@ -469,14 +469,20 @@ test("手动剪刀 originTabId 与快截 capture_started 严格绑定发起标�
 	assert.equal(bOver.length, 1, "唯一活跃可见页收到 capture_oversized");
 });
 
-test("forceReconnect 关闭旧 SSE 连接并建立新连接", async () => {
+test("forceReconnect 先通知同分片的所有标签页，再重建 SSE 并确认订阅", async () => {
 	const sources: FakeEventSource[] = [];
+	const tabs = [createFakePort(), createFakePort()];
 	const coordinator = new EventStreamCoordinator({
 		debounceMs: 0,
 		createEventSource: (url) => {
-			const s = new FakeEventSource(url);
-			sources.push(s);
-			return s;
+			if (sources.length === 1) {
+				for (const tab of tabs) {
+					assert.ok(tab.messages.some((message) => message.type === "session" && message.name === "error"));
+				}
+			}
+			const source = new FakeEventSource(url);
+			sources.push(source);
+			return source;
 		},
 		fetchImpl: async (input) => {
 			if (String(input) === "/api/events/capabilities") {
@@ -485,16 +491,132 @@ test("forceReconnect 关闭旧 SSE 连接并建立新连接", async () => {
 			return Response.json({ subscribedSessions: ["s1"] });
 		},
 	});
+	for (const tab of tabs) coordinator.updatePort(tab.port, true, ["s1"]);
+	try {
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		const first = sources[0]!;
+		first.emit("state", { type: "stream_ready", subscribedSessions: ["s1"] });
+
+		for (const tab of tabs) tab.messages.length = 0;
+		coordinator.forceReconnect("s1");
+		assert.equal(first.closed, true);
+		assert.equal(sources.length, 2);
+		const second = sources[1]!;
+		assert.equal(second.url, first.url);
+		second.onopen?.(new Event("open"));
+		first.emit("state", { type: "stream_ready", subscribedSessions: ["s1"] });
+		for (const tab of tabs) {
+			assert.deepEqual(
+				tab.messages.filter((message) => message.type === "session").map((message) => message.name),
+				["error"],
+			);
+		}
+
+		second.emit("state", { type: "stream_ready", subscribedSessions: ["s1"] });
+		for (const tab of tabs) {
+			assert.deepEqual(
+				tab.messages.filter((message) => message.type === "session").map((message) => message.name),
+				["error", "open"],
+			);
+		}
+	} finally {
+		for (const tab of tabs) coordinator.removePort(tab.port);
+	}
+});
+
+test("订阅 PUT 超时后退避重试，不依赖新的 SSE 握手", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const sources: FakeEventSource[] = [];
+	const signals: AbortSignal[] = [];
+	const coordinator = new EventStreamCoordinator({
+		debounceMs: 0,
+		initialBackoffMs: 10,
+		subscriptionTimeoutMs: 20,
+		createEventSource: (url) => {
+			const source = new FakeEventSource(url);
+			sources.push(source);
+			return source;
+		},
+		fetchImpl: async (_input, init) => {
+			if (init?.method === "GET") return Response.json({ multiplexStream: true });
+			const signal = init?.signal;
+			assert.ok(signal);
+			signals.push(signal);
+			if (signals.length > 1) return Response.json({ subscribedSessions: ["s1"] });
+			return new Promise((_, reject) =>
+				signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+			);
+		},
+	});
+	const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+	const tab = createFakePort();
+	coordinator.updatePort(tab.port, false, ["s1"]);
+	try {
+		await turn();
+		sources[0]!.emit("state", { type: "stream_ready", subscribedSessions: [] });
+		assert.equal(signals.length, 1);
+		t.mock.timers.tick(20);
+		assert.equal(signals[0]?.aborted, true);
+		await turn();
+
+		t.mock.timers.tick(9);
+		assert.equal(signals.length, 1);
+		t.mock.timers.tick(1);
+		await turn();
+		assert.equal(signals.length, 2);
+		assert.equal(sources.length, 1);
+		assert.ok(tab.messages.some((message) => message.type === "session" && message.name === "open"));
+	} finally {
+		coordinator.removePort(tab.port);
+	}
+});
+
+test("断流或关闭分片将取消 PUT；旧代次的迟到响应不能确认订阅或清除新请求", async () => {
+	const sources: FakeEventSource[] = [];
+	const requests: { signal: AbortSignal; finish: (response: Response) => void }[] = [];
+	const coordinator = new EventStreamCoordinator({
+		debounceMs: 0,
+		createEventSource: (url) => {
+			const source = new FakeEventSource(url);
+			sources.push(source);
+			return source;
+		},
+		fetchImpl: async (_input, init) => {
+			if (init?.method === "GET") return Response.json({ multiplexStream: true });
+			const signal = init?.signal;
+			assert.ok(signal);
+			// 模拟旧 PUT 的响应跨过连接切换，直到测试显式释放才结束。
+			return new Promise<Response>((finish) => requests.push({ signal, finish }));
+		},
+	});
+	const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
 	const tab = createFakePort();
 	coordinator.updatePort(tab.port, true, ["s1"]);
-	await new Promise((r) => setTimeout(r, 10));
-	assert.equal(sources.length, 1);
-	sources[0]!.emit("state", { type: "stream_ready", subscribedSessions: [] });
-	await new Promise((r) => setTimeout(r, 10));
+	try {
+		await turn();
+		sources[0]!.emit("state", { type: "stream_ready", subscribedSessions: [] });
+		assert.equal(requests.length, 1);
 
-	coordinator.forceReconnect("s1");
-	assert.equal(sources[0]!.closed, true, "旧连接被主动关闭");
-	assert.equal(sources.length, 2, "立即建立新 SSE 连接");
-	assert.equal(sources[1]!.url, sources[0]!.url, "保持相同 clientId 复用槽位");
-	coordinator.removePort(tab.port);
+		coordinator.forceReconnect("s1");
+		assert.equal(requests[0]?.signal.aborted, true);
+		sources[1]!.emit("state", { type: "stream_ready", subscribedSessions: [] });
+		assert.equal(requests.length, 2);
+
+		requests[0]!.finish(Response.json({ subscribedSessions: ["s1"] }));
+		await turn();
+		assert.ok(!tab.messages.some((message) => message.type === "session" && message.name === "open"));
+		coordinator.updatePort(tab.port, true, ["s1", "s2"]);
+		assert.equal(requests.length, 2, "旧请求结束不释放新连接的请求槽");
+
+		requests[1]!.finish(Response.json({ subscribedSessions: ["s1"] }));
+		await turn();
+		assert.equal(requests.length, 3);
+		assert.ok(tab.messages.some((message) => message.type === "session" && message.name === "open"));
+	} finally {
+		coordinator.removePort(tab.port);
+	}
+	assert.equal(requests[2]?.signal.aborted, true);
+	requests[2]!.finish(Response.json({ subscribedSessions: ["s1", "s2"] }));
+	await turn();
+	assert.ok(!tab.messages.some((message) => message.type === "session" && message.sessionId === "s2"));
 });

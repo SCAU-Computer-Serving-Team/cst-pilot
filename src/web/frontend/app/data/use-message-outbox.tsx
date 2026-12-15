@@ -5,18 +5,16 @@ import {
 	collectDraftImages,
 	deleteOutboxImageMeta,
 	deleteStagedCaptureIfUnreferenced,
-	encodeImages,
 	getOutboxImageMeta,
-	loadImages,
 	releaseOutboxImagePreviews,
 	sweepUnownedOutboxPreview,
 } from "../composer/draft-images";
 import { draftKey } from "../composer/drafts";
 import { ApiFailure, apiJson, sessionPath } from "./api";
 import { MessageOutbox, type OutgoingMessage, parseMessageReceipt } from "./message-outbox";
+import { SendPreparationError, sendOutboxMessage } from "./message-outbox-send";
 import { useGlobalEvents } from "./web-state";
 
-class SendPreparationError extends Error {}
 let instance: MessageOutbox | undefined;
 const signal = () => AbortSignal.timeout(15_000);
 async function receipt(sessionId: string, id: string) {
@@ -43,32 +41,7 @@ export function messageOutbox() {
 				if (!result || typeof result.id !== "string") throw new Error("新会话创建结果待确认");
 				return result.id;
 			},
-			async send(item) {
-				if (!item.sessionId) throw new Error("会话尚未确认");
-				const metas = getOutboxImageMeta(item.id);
-				const images = await loadImages(item.images, metas);
-				try {
-					if (images.length !== item.images.length)
-						throw new SendPreparationError("待发送图片不完整，请恢复图片后重新提交。");
-					const result = await apiJson<{ item: unknown }>(sessionPath(item.sessionId, "/messages"), {
-						method: "POST",
-						signal: signal(),
-						idempotencyKey: item.id,
-						body: {
-							id: item.id,
-							text: item.text,
-							delivery: "queue",
-							images: await encodeImages(images),
-							...(item.skill ? { skill: item.skill } : {}),
-						},
-					});
-					const accepted = parseMessageReceipt(result?.item);
-					if (accepted.id !== item.id) throw new Error("发送回执无效，请核对发送结果。");
-					return accepted;
-				} finally {
-					for (const image of images) URL.revokeObjectURL(image.url);
-				}
-			},
+			send: sendOutboxMessage,
 			async lookup(item) {
 				if (item.sessionId) return { item: await receipt(item.sessionId, item.id) };
 				const creation = await apiJson<{ status: "missing" | "started" | "done"; sessionId?: string }>(

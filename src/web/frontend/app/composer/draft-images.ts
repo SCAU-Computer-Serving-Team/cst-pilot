@@ -346,26 +346,41 @@ export async function releaseImageHolds(images: DraftImage[]): Promise<void> {
 	await collectDraftImages();
 }
 
-export async function addImage(
-	file: File,
-	currentBytes: number,
-	envContext?: CapturedEnvContext,
-	captureId?: string,
-): Promise<DraftImage> {
+export type StagedCaptureImage = {
+	id: string;
+	file: File;
+	envContext?: CapturedEnvContext;
+	stripEnv?: boolean;
+};
+
+export function stripCaptureEnv<T extends StagedCaptureImage>(
+	capture: T,
+): Omit<T, "envContext" | "stripEnv"> & { envContext?: undefined; stripEnv: true } {
+	return { ...capture, envContext: undefined, stripEnv: true };
+}
+
+function checkImageBudget(file: File, currentBytes: number): void {
 	if (!supported.has(file.type)) throw new Error("仅支持 PNG、JPEG、GIF、WebP 图片");
 	if (file.size + currentBytes > budget) throw new Error("图片总大小不能超过 12 MiB");
-	// 截图采用服务端工具包内受控暂存（.state/captures/），严禁写入浏览器 IndexedDB（B05）
-	if (captureId) {
-		return {
-			instanceId: crypto.randomUUID(),
-			hash: formatStagedImageRef(captureId, false),
-			blob: file,
-			mimeType: file.type,
-			url: URL.createObjectURL(file),
-			envContext,
-			captureId,
-		};
-	}
+}
+
+/** 已领取的截图保留服务端暂存引用，不写入 IndexedDB。 */
+export function addStagedCaptureImage(capture: StagedCaptureImage, currentBytes: number): DraftImage {
+	const { id, file, envContext, stripEnv } = capture;
+	checkImageBudget(file, currentBytes);
+	return {
+		instanceId: crypto.randomUUID(),
+		hash: formatStagedImageRef(id, stripEnv),
+		blob: file,
+		mimeType: file.type,
+		url: URL.createObjectURL(file),
+		envContext: stripEnv ? undefined : envContext,
+		captureId: id,
+	};
+}
+
+export async function addImage(file: File, currentBytes: number, envContext?: CapturedEnvContext): Promise<DraftImage> {
+	checkImageBudget(file, currentBytes);
 	const bytes = await file.arrayBuffer();
 	const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (value) =>
 		value.toString(16).padStart(2, "0"),

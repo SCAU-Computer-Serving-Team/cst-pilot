@@ -108,6 +108,7 @@ fn parse_vk(key: &str) -> Option<u32> {
 pub struct RawDualCtrlStateMachine {
     lctrl_down: bool,
     rctrl_down: bool,
+    other_modifiers_down: u8,
     other_key_pressed_during_hold: bool,
     fired_for_current_hold: bool,
     last_trigger: Option<Instant>,
@@ -125,6 +126,7 @@ impl RawDualCtrlStateMachine {
         Self {
             lctrl_down: false,
             rctrl_down: false,
+            other_modifiers_down: 0,
             other_key_pressed_during_hold: false,
             fired_for_current_hold: false,
             last_trigger: None,
@@ -142,7 +144,7 @@ impl RawDualCtrlStateMachine {
     /// - `vkey == 0xA3` (`VK_RCONTROL`) -> Right Ctrl
     ///
     /// Returns `true` exactly once when both Left Ctrl and Right Ctrl become simultaneously pressed
-    /// without intervening non-Ctrl keys and outside the cooldown window.
+    /// with no other modifiers held, no intervening non-Ctrl key presses, and outside the cooldown.
     pub fn on_raw_key(
         &mut self,
         vkey: u16,
@@ -173,6 +175,23 @@ impl RawDualCtrlStateMachine {
                 self.rctrl_down = true;
             }
         } else {
+            // Raw Input may report generic Shift/Alt: their scan code / E0 flag identifies the side.
+            let modifier = match vkey {
+                0x10 if make_code == 0x36 => 1 << 1,
+                0x10 | 0xA0 => 1 << 0,
+                0xA1 => 1 << 1,
+                0x12 if is_e0 => 1 << 3,
+                0x12 | 0xA4 => 1 << 2,
+                0xA5 => 1 << 3,
+                0x5B => 1 << 4,
+                0x5C => 1 << 5,
+                _ => 0,
+            };
+            if is_break {
+                self.other_modifiers_down &= !modifier;
+            } else {
+                self.other_modifiers_down |= modifier;
+            }
             // Any other key pressed while holding Ctrl (e.g. Ctrl+C / Ctrl+V) cancels dual-ctrl trigger.
             if !is_break && (self.lctrl_down || self.rctrl_down) {
                 self.other_key_pressed_during_hold = true;
@@ -185,6 +204,10 @@ impl RawDualCtrlStateMachine {
             && !self.other_key_pressed_during_hold
             && !self.fired_for_current_hold
         {
+            if self.other_modifiers_down != 0 {
+                self.other_key_pressed_during_hold = true;
+                return false;
+            }
             if let Some(prev) = self.last_trigger
                 && now.saturating_duration_since(prev) < self.cooldown
             {

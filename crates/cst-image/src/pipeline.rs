@@ -1,4 +1,7 @@
 use std::borrow::Cow;
+use std::io::Cursor;
+
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 
 use crate::codec::{
     encode_jpeg_420, encode_jpeg_444, encode_png_lossless_balanced, encode_png_lossless_fast,
@@ -14,10 +17,24 @@ use crate::resize::{fit_within_max_edge, resize_rgba_fast, validate_rgba};
 /// Step-down long-edge ladder used only by the internal multi-turn LLM context budget guard.
 const BUDGET_EDGE_LADDER: &[u32] = &[1920, 1600, 1280, 1024];
 
-/// Decodes any supported encoded image (`PNG`, `JPEG`, `WebP`, `BMP`, `GIF`, `TIFF`) into RGBA8.
+/// Decodes any supported encoded image into RGBA8 in its display orientation.
 pub fn decode_to_rgba(raw: &[u8]) -> Result<(Vec<u8>, u32, u32), ImageError> {
-    let dyn_img = image::load_from_memory(raw).map_err(|e| ImageError::Decode(e.to_string()))?;
-    let rgba = dyn_img.to_rgba8();
+    let mut decoder = ImageReader::new(Cursor::new(raw))
+        .with_guessed_format()
+        .map_err(|err| ImageError::Decode(err.to_string()))?
+        .into_decoder()
+        .map_err(|err| ImageError::Decode(err.to_string()))?;
+    let decode_error = |err: image::ImageError| ImageError::Decode(err.to_string());
+    // Match ImageReader::decode's allocation check before allocating the output image.
+    let mut limits = Limits::default();
+    limits
+        .reserve(decoder.total_bytes())
+        .map_err(decode_error)?;
+    decoder.set_limits(limits).map_err(decode_error)?;
+    let orientation = decoder.orientation().map_err(decode_error)?;
+    let mut image = DynamicImage::from_decoder(decoder).map_err(decode_error)?;
+    image.apply_orientation(orientation);
+    let rgba = image.into_rgba8();
     let (w, h) = rgba.dimensions();
     Ok((rgba.into_raw(), w, h))
 }
@@ -392,6 +409,28 @@ fn finish_image(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decode_applies_jpeg_exif_rotation_to_pixels() {
+        let img = image::RgbImage::from_fn(16, 8, |x, _| {
+            image::Rgb(if x < 8 { [240, 0, 0] } else { [0, 0, 240] })
+        });
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95)
+            .encode_image(&img)
+            .unwrap();
+        // APP1 Exif, little-endian TIFF with a single Orientation SHORT (6 = 90° clockwise).
+        jpeg.splice(
+            2..2,
+            *b"\xff\xe1\x00\x22Exif\x00\x00II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00",
+        );
+
+        let (pixels, w, h) = decode_to_rgba(&jpeg).unwrap();
+        assert_eq!((w, h), (8, 16));
+        assert!(pixels[0] > 200 && pixels[2] < 40, "top pixel should be red");
+        let last = &pixels[pixels.len() - 4..];
+        assert!(last[2] > 200 && last[0] < 40, "bottom pixel should be blue");
+    }
 
     #[test]
     fn lossless_png_export_preserves_exact_rgba_including_transparent_pixels() {

@@ -361,6 +361,7 @@ impl AppShell {
             || self.update_dialog.open
             || self.missing_key_modal.is_some()
             || self.web_switch_confirm.is_some()
+            || self.floating_lightbox_index.is_some()
         {
             return false;
         }
@@ -465,16 +466,16 @@ impl AppShell {
             cx.notify();
             return true;
         }
-        if self.floating_lightbox_index.is_some() {
-            self.close_floating_lightbox(window, cx);
-            return true;
-        }
         if let Some(mk) = self.missing_key_modal.take() {
             self.restore_surface_focus(mk.prior_focus, window, cx);
             cx.notify();
             return true;
         }
         if self.close_sidebar_rename(window, cx) {
+            return true;
+        }
+        if self.floating_lightbox_index.is_some() {
+            self.close_floating_lightbox(window, cx);
             return true;
         }
         if let Some(palette_ent) = self.command_palette.take() {

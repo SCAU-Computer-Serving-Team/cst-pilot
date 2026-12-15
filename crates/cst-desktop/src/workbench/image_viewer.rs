@@ -80,6 +80,7 @@ struct LightboxUiState {
     last_total: usize,
     last_show_env_toggle: bool,
     last_can_delete: bool,
+    last_can_strip_env: bool,
     last_can_prev: bool,
     last_can_next: bool,
     last_drawer_p: f32,
@@ -857,7 +858,7 @@ fn render_kv_row(
 #[allow(clippy::too_many_arguments)]
 fn render_env_context_card(
     ctx_opt: Option<&Value>,
-    can_strip: bool,
+    inert_can_strip_env: bool,
     copied_env: bool,
     shadow_scale: f32,
     inert: bool,
@@ -920,7 +921,7 @@ fn render_env_context_card(
                         }),
                     ),
             );
-            if can_strip {
+            if inert_can_strip_env {
                 right_actions = right_actions.child(
                     apply_scale(div(), scale::CAPTION)
                         .h(px(26.0))
@@ -973,7 +974,7 @@ fn render_env_context_card(
                         .child(copy_icon),
                 );
             }
-            if can_strip && let Some(strip_cb) = on_strip_env {
+            if let Some(strip_cb) = on_strip_env {
                 right_actions = right_actions.child(
                     apply_scale(div(), scale::CAPTION)
                         .id("lightbox-strip-env-btn")
@@ -1268,6 +1269,7 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
         target.title
     ));
     let can_delete_nav = queue_nav.as_ref().is_some_and(|q| q.on_delete.is_some());
+    let can_strip_env = on_strip_env.is_some();
     let can_prev_nav = queue_nav.as_ref().is_some_and(|q| q.on_prev.is_some());
     let can_next_nav = queue_nav.as_ref().is_some_and(|q| q.on_next.is_some());
     let ui_state = window.use_keyed_state("image-lightbox-ui-state", cx, |_, _| LightboxUiState {
@@ -1284,6 +1286,7 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
         last_total: total,
         last_show_env_toggle: show_env_toggle,
         last_can_delete: can_delete_nav,
+        last_can_strip_env: can_strip_env,
         last_can_prev: can_prev_nav,
         last_can_next: can_next_nav,
         last_drawer_p: if show_env_toggle && has_env { 1.0 } else { 0.0 },
@@ -1441,6 +1444,7 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
     if state_snap.last_total != total
         || state_snap.last_show_env_toggle != show_env_toggle
         || state_snap.last_can_delete != can_delete_nav
+        || state_snap.last_can_strip_env != can_strip_env
         || state_snap.last_can_prev != can_prev_nav
         || state_snap.last_can_next != can_next_nav
         || (state_snap.last_drawer_p - drawer_p).abs() > 1e-3
@@ -1452,6 +1456,7 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
             s.last_can_delete = can_delete_nav;
             s.last_can_prev = can_prev_nav;
             s.last_can_next = can_next_nav;
+            s.last_can_strip_env = can_strip_env;
             s.last_drawer_p = drawer_p;
         });
     }
@@ -2284,7 +2289,7 @@ pub fn render_image_lightbox_modal_with_nav<T: Fn(&mut Window, &mut App) + 'stat
                 .opacity(0.01 + 0.99 * drawer_p)
                 .child(render_env_context_card(
                     target.env_context.as_ref(),
-                    target.draft_image_handle.is_some(),
+                    false,
                     copied_env,
                     shadow_scale,
                     false,
@@ -2471,6 +2476,7 @@ pub fn render_image_lightbox_modal_inert(
         last_total: 1,
         last_show_env_toggle: has_env,
         last_can_delete: false,
+        last_can_strip_env: false,
         last_can_prev: false,
         last_can_next: false,
         last_drawer_p: if has_env { 1.0 } else { 0.0 },
@@ -2864,7 +2870,7 @@ pub fn render_image_lightbox_modal_inert(
                 .opacity(0.01 + 0.99 * drawer_p)
                 .child(render_env_context_card(
                     target.env_context.as_ref(),
-                    target.draft_image_handle.is_some(),
+                    state_snap.last_can_strip_env,
                     copied_env,
                     shadow_scale,
                     true,
@@ -2948,6 +2954,8 @@ mod tests {
         images: Vec<Arc<Image>>,
         index: usize,
         closed: bool,
+        env_context: Option<Value>,
+        can_strip_env: bool,
         ui_state: Option<gpui::Entity<LightboxUiState>>,
     }
 
@@ -2960,7 +2968,7 @@ mod tests {
                 dimensions: Some((640, 480)),
                 image: Arc::clone(&self.images[idx]),
                 prior_focus: None,
-                env_context: None,
+                env_context: self.env_context.clone(),
                 draft_image_handle: None,
                 readonly_queue: None,
             };
@@ -2985,6 +2993,15 @@ mod tests {
             let ent_prev = cx.entity();
             let ent_next = cx.entity();
             let ent_close = cx.entity();
+            let on_strip_env = self.can_strip_env.then(|| {
+                let host = cx.entity();
+                Rc::new(move |_: &mut Window, cx: &mut App| {
+                    host.update(cx, |host, cx| {
+                        host.env_context = None;
+                        cx.notify();
+                    });
+                }) as LightboxActionCb
+            });
             let total = self.images.len();
             let nav = LightboxQueueNav {
                 index: idx,
@@ -3023,7 +3040,7 @@ mod tests {
                         cx.notify();
                     });
                 },
-                None,
+                on_strip_env,
                 Some(nav),
                 window,
                 cx,
@@ -3035,6 +3052,44 @@ mod tests {
             );
             div().relative().size_full().child(modal).into_any_element()
         }
+    }
+
+    #[gpui::test]
+    fn lightbox_without_draft_handle_uses_strip_env_capability(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let win = cx.open_window(gpui::size(px(1100.0), px(720.0)), |_, cx| {
+            TestLightboxHost {
+                trap_focus: cx.focus_handle(),
+                close_focus: cx.focus_handle(),
+                images: vec![tiny_png_image(20)],
+                index: 0,
+                closed: false,
+                env_context: Some(serde_json::json!({ "summaryText": "捕获环境" })),
+                can_strip_env: false,
+                ui_state: None,
+            }
+        });
+        cx.simulate_window_pointer_state(*win, true, true);
+        cx.update_window(*win, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("image-lightbox-env-drawer").is_some());
+            assert!(window.try_find("lightbox-strip-env-btn").is_none());
+        })
+        .unwrap();
+        win.update(cx, |host, _, cx| {
+            host.can_strip_env = true;
+            cx.notify();
+        })
+        .unwrap();
+        cx.update_window(*win, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("lightbox-strip-env-btn", cx);
+        })
+        .unwrap();
+        assert!(
+            win.read_with(cx, |host, _| host.env_context.is_none())
+                .unwrap()
+        );
     }
 
     #[gpui::test]
@@ -3055,6 +3110,8 @@ mod tests {
                 images,
                 index: 0,
                 closed: false,
+                env_context: None,
+                can_strip_env: false,
                 ui_state: None,
             }
         });

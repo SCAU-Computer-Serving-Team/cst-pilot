@@ -262,6 +262,7 @@ struct InlineBubbleEdit {
     user_images: Vec<ImageContentPart>,
     textarea: Entity<TextareaState>,
     prior_focus: Option<gpui::FocusHandle>,
+    resume_auto_follow: bool,
     edit_rev: u64,
     _subscription: Subscription,
 }
@@ -1110,7 +1111,7 @@ impl MessageListView {
         cx: &mut Context<Self>,
     ) {
         self.smooth_scroll.cancel();
-        self.auto_follow_bottom = false;
+        self.pause_auto_follow_for_scroll();
         self.locate_clear_task = None;
         self.locate_highlight = Some(LocateHighlightState {
             session_id,
@@ -1127,9 +1128,7 @@ impl MessageListView {
     }
 
     pub fn dismiss_inline_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(edit) = self.inline_edit.take() {
-            self.bubble_morph_turn = Some(edit.turn_key);
-            self.bubble_morph_tick = self.bubble_morph_tick.wrapping_add(1);
+        if let Some(edit) = self.finish_inline_edit_without_retry() {
             if let Some(prior) = edit.prior_focus {
                 prior.focus(window, cx);
             } else {
@@ -1139,6 +1138,21 @@ impl MessageListView {
             return true;
         }
         false
+    }
+
+    fn finish_inline_edit_without_retry(&mut self) -> Option<InlineBubbleEdit> {
+        let edit = self.inline_edit.take()?;
+        self.auto_follow_bottom |= edit.resume_auto_follow;
+        self.bubble_morph_turn = Some(edit.turn_key.clone());
+        self.bubble_morph_tick = self.bubble_morph_tick.wrapping_add(1);
+        Some(edit)
+    }
+
+    fn pause_auto_follow_for_scroll(&mut self) {
+        self.auto_follow_bottom = false;
+        if let Some(edit) = &mut self.inline_edit {
+            edit.resume_auto_follow = false;
+        }
     }
 
     pub fn dismiss_runbook_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1429,7 +1443,7 @@ impl MessageListView {
 
     pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
         self.smooth_scroll.cancel();
-        self.auto_follow_bottom = false;
+        self.pause_auto_follow_for_scroll();
         self.list_state.scroll_to(ListOffset {
             item_ix: 0,
             offset_in_item: px(0.0),
@@ -1441,8 +1455,13 @@ impl MessageListView {
         #[cfg(feature = "test-support")]
         crate::ux_probe::mark_input("scroll_wheel");
         if event.delta_down_px < -1.0 {
-            if self.auto_follow_bottom {
+            let was_following = self.auto_follow_bottom;
+            if event.target_top_px < event.current_top_px || event.current_top_px > 0.0 {
+                self.pause_auto_follow_for_scroll();
+            } else {
                 self.auto_follow_bottom = false;
+            }
+            if was_following {
                 cx.notify();
             }
         } else if event.delta_down_px > 1.0
@@ -1548,6 +1567,11 @@ impl MessageListView {
         if self.action_in_flight || !is_real_entry_id(&user_entry_id) {
             return;
         }
+        let resume_auto_follow = self.auto_follow_bottom
+            || self
+                .inline_edit
+                .as_ref()
+                .is_some_and(|edit| edit.resume_auto_follow);
         self.auto_follow_bottom = false;
         let prior_focus = window.focused(cx);
         let initial = user_text.clone();
@@ -1591,6 +1615,7 @@ impl MessageListView {
             user_images,
             textarea,
             prior_focus,
+            resume_auto_follow,
             edit_rev: 0,
             _subscription: sub,
         });
@@ -1610,10 +1635,7 @@ impl MessageListView {
             return;
         }
         if edited_trimmed == edit.original_text.trim() {
-            if let Some(ed) = self.inline_edit.take() {
-                self.bubble_morph_turn = Some(ed.turn_key);
-                self.bubble_morph_tick = self.bubble_morph_tick.wrapping_add(1);
-            }
+            self.finish_inline_edit_without_retry();
             cx.notify();
             return;
         }
@@ -7589,6 +7611,65 @@ mod tests {
         assert_eq!(narrow.target_w, 360.0);
         assert_eq!(narrow.images_w, 248.0);
         assert_eq!(narrow.images_h, 184.0);
+    }
+
+    #[gpui::test]
+    fn inline_edit_without_changes_restores_follow_unless_scrolled_away(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use cst_client::state::ClientSnapshot;
+
+        cx.update(gpui_kit::init);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = ClientHandle::for_snapshot_test(rt.handle(), ClientSnapshot::default());
+        let window = cx.add_window(|_, _| MessageListView::new(client));
+        window
+            .update(cx, |view, window, cx| {
+                for prior in [true, false] {
+                    for submit in [true, false] {
+                        for scroll_away in [false, true] {
+                            if prior {
+                                view.scroll_to_bottom_and_follow(cx);
+                            } else {
+                                view.scroll_to_top(cx);
+                            }
+                            view.start_inline_edit(
+                                "session".to_owned(),
+                                "turn".to_owned(),
+                                "u1".to_owned(),
+                                "message".to_owned(),
+                                Vec::new(),
+                                window,
+                                cx,
+                            );
+                            assert!(!view.is_auto_following());
+                            if scroll_away {
+                                view.handle_smooth_wheel_event(
+                                    SmoothWheelEvent {
+                                        delta_down_px: -40.0,
+                                        current_top_px: 500.0,
+                                        target_top_px: 460.0,
+                                        max_scroll_px: 500.0,
+                                        animating: true,
+                                    },
+                                    cx,
+                                );
+                            }
+                            if submit {
+                                view.submit_inline_edit(cx);
+                            } else {
+                                assert!(view.dismiss_inline_edit(window, cx));
+                            }
+                            assert!(view.inline_edit_textarea().is_none());
+                            assert_eq!(view.is_auto_following(), prior && !scroll_away);
+                        }
+                    }
+                }
+            })
+            .unwrap();
     }
 
     #[gpui::test]

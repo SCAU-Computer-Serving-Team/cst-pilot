@@ -31,3 +31,17 @@ test("功能键与特殊键支持裸按并正确格式化双 Ctrl 标签", () =>
 	assert.equal(keyEventToCaptureHotkeySpec(keyEv("ScrollLock")), "ScrollLock");
 	assert.equal(formatCaptureHotkeyLabel("LCtrl+RCtrl"), "左 Ctrl + 右 Ctrl");
 });
+
+test("Shift 组合按键从主键盘 Digit0–Digit9 恢复数字", () => {
+	for (const [digit, symbol] of [...")!@#$%^&*("].entries()) {
+		const code = `Digit${digit}`;
+		assert.equal(keyEventToCaptureHotkeySpec(keyEv(symbol, { code, shiftKey: true })), `Shift+${digit}`);
+		assert.equal(
+			keyEventToCaptureHotkeySpec(keyEv(symbol, { code, shiftKey: true, ctrlKey: true })),
+			`Ctrl+Shift+${digit}`,
+		);
+	}
+	assert.equal(keyEventToCaptureHotkeySpec(keyEv("!", { code: "Digit1" })), null);
+	assert.equal(keyEventToCaptureHotkeySpec(keyEv("!", { code: "Numpad1", shiftKey: true })), null);
+	assert.equal(keyEventToCaptureHotkeySpec(keyEv("1", { code: "Digit1", altKey: true })), "Alt+1");
+});

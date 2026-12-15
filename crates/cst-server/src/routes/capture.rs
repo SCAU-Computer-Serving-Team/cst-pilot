@@ -387,7 +387,7 @@ pub async fn handle_capture_route(
                 .read_for_caller(id, caller, *method == Method::HEAD)
                 .await
                 .map_err(map_claim_err)?;
-            let len = file.bytes.len();
+            let len = file.content_length;
             let body = if *method == Method::HEAD {
                 Bytes::new()
             } else {

@@ -3,12 +3,12 @@ import { type ClipboardEvent, type DragEvent, useEffect, useRef, useState } from
 import { EDIT_OUTGOING_EVENT } from "../conversation/outgoing-message";
 import { EDIT_QUEUE_ITEM_EVENT, type EditQueueItemDetail } from "../conversation/queue-panel";
 import { apiJson, sessionPath } from "../data/api";
-import type { CapturedEnvContext } from "../data/types";
 import { messageOutbox } from "../data/use-message-outbox";
 import { useFlipList } from "../shell/use-flip-list";
 import { formatStagedImageRef, parseImageHashes } from "./draft-image-references";
 import {
 	addImage,
+	addStagedCaptureImage,
 	collectDraftImages,
 	type DraftImage,
 	type DraftImageMeta,
@@ -17,6 +17,7 @@ import {
 	loadImages,
 	readDraftKeyImageMeta,
 	releaseImageHolds,
+	type StagedCaptureImage,
 	setDraftKeyImageMeta,
 } from "./draft-images";
 import { readSavedDrafts, type SavedDraft } from "./drafts";
@@ -91,11 +92,7 @@ export function useComposerDraftImages({
 			});
 		};
 	}, [draftKey, setError]);
-	async function attach(
-		files: File[],
-		envContexts?: readonly (CapturedEnvContext | undefined)[],
-		captureIds?: readonly (string | undefined)[],
-	): Promise<boolean> {
+	async function attach(sources: readonly (File | StagedCaptureImage)[]): Promise<boolean> {
 		if (attachmentBusy.current || imagesLoading || sending || submitLock.current || restoring.current) return false;
 		attachmentBusy.current = true;
 		setAttaching(true);
@@ -103,10 +100,11 @@ export function useComposerDraftImages({
 		const added: DraftImage[] = [];
 		try {
 			let total = imagesRef.current.reduce((sum, image) => sum + image.blob.size, 0);
-			for (let idx = 0; idx < files.length; idx++) {
-				const file = files[idx]!;
-				const image = await addImage(file, total, envContexts?.[idx], captureIds?.[idx]);
-				total += file.size;
+			for (const source of sources) {
+				const image = await (source instanceof File
+					? addImage(source, total)
+					: addStagedCaptureImage(source, total));
+				total += image.blob.size;
 				added.push(image);
 			}
 			if (generation !== imageGeneration.current) {

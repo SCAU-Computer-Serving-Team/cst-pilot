@@ -11,7 +11,12 @@ import {
 	useState,
 } from "react";
 import { useLocation, useNavigate } from "react-router";
-import { deleteStagedCaptureBestEffort, getWebCaptureClaimantId } from "../composer/draft-images";
+import {
+	deleteStagedCaptureBestEffort,
+	getWebCaptureClaimantId,
+	type StagedCaptureImage,
+	stripCaptureEnv,
+} from "../composer/draft-images";
 import { draftKey as makeDraftKey } from "../composer/drafts";
 import { apiJson } from "../data/api";
 import type { CapturedEnvContext } from "../data/types";
@@ -53,13 +58,10 @@ function hitTestDropTarget(
 	return { sessionId: null, composerEl: null };
 }
 
-export type CapturedGroupItem = {
-	id: string;
-	file: File;
+export type CapturedGroupItem = StagedCaptureImage & {
 	url: string;
 	mimeType: string;
 	trigger?: string;
-	envContext?: CapturedEnvContext;
 	focusApp?: boolean;
 };
 
@@ -268,9 +270,7 @@ export function FloatingCaptureProvider({
 	);
 
 	const stripFloatingEnvAt = useCallback((index: number) => {
-		const next = floatingQueueRef.current.map((item, idx) =>
-			idx === index ? { ...item, envContext: undefined } : item,
-		);
+		const next = floatingQueueRef.current.map((item, idx) => (idx === index ? stripCaptureEnv(item) : item));
 		floatingQueueRef.current = next;
 		setFloatingQueue(next);
 		onNoticeRef.current?.("已移出附带环境文本，降级为普通图片", "success");

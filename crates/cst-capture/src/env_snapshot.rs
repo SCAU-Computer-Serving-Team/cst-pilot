@@ -4,6 +4,57 @@ use serde::{Deserialize, Serialize};
 
 use crate::screen::{MonitorInfo, WindowRectInfo};
 
+const MAX_UI_TEXT_ITEMS: usize = 24;
+const MAX_UI_TEXT_BYTES: usize = 2400;
+
+fn json_char_bytes(ch: char) -> usize {
+    match ch {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        '\0'..='\u{1f}' => 6,
+        _ => ch.len_utf8(),
+    }
+}
+
+fn truncate_json_text(text: &mut String, max_bytes: usize) {
+    let mut budget = max_bytes;
+    for (offset, ch) in text.char_indices() {
+        let Some(remaining) = budget.checked_sub(json_char_bytes(ch)) else {
+            text.truncate(offset);
+            break;
+        };
+        budget = remaining;
+    }
+}
+
+#[derive(Default)]
+struct UiTextBudget {
+    lines: Vec<String>,
+    bytes: usize,
+}
+
+impl UiTextBudget {
+    fn is_full(&self) -> bool {
+        self.lines.len() >= MAX_UI_TEXT_ITEMS || self.bytes + 2 > MAX_UI_TEXT_BYTES
+    }
+
+    fn push(&mut self, raw: &str) {
+        if self.is_full() {
+            return;
+        }
+        let cleaned = raw.replace(['\r', '\n'], " ");
+        let trimmed = cleaned.trim();
+        if !(2..=360).contains(&trimmed.len()) || self.lines.iter().any(|line| line == trimmed) {
+            return;
+        }
+        // The UI text is serialized twice: as structured lines and in the readable summary.
+        let bytes: usize = trimmed.chars().map(json_char_bytes).sum();
+        if self.bytes + bytes <= MAX_UI_TEXT_BYTES {
+            self.bytes += bytes;
+            self.lines.push(trimmed.to_owned());
+        }
+    }
+}
+
 /// Foreground window metadata captured at `t = 0`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,9 +121,34 @@ impl CapturedEnvContext {
 
     /// Recomputes canonical `summary_text` deterministically from the three structured groups.
     ///
-    /// Server ingestion always calls this method after deserializing structured fields so that
-    /// what the user sees in the Lightbox matches 1:1 with what is sent to the model.
+    /// Bounds structured text before building the duplicate summary, leaving room for JSON
+    /// escaping and fixed metadata under the server's attachment size limit.
     pub fn rebuild_summary_text(&mut self) {
+        let mut ui = UiTextBudget::default();
+        for line in &self.ui_text_summary {
+            ui.push(line);
+            if ui.is_full() {
+                break;
+            }
+        }
+        self.ui_text_summary = ui.lines;
+        let fw = &mut self.foreground_window;
+        truncate_json_text(&mut fw.title, 512);
+        truncate_json_text(&mut fw.process_name, 128);
+        if let Some(path) = &mut fw.executable_path {
+            truncate_json_text(path, 512);
+        }
+        let ss = &mut self.system_state;
+        if let Some(net) = &mut ss.network_summary {
+            truncate_json_text(net, 256);
+        }
+        if let Some(os) = &mut ss.os_summary {
+            truncate_json_text(os, 256);
+        }
+        ss.monitors.truncate(16);
+        for monitor in &mut ss.monitors {
+            truncate_json_text(monitor, 128);
+        }
         self.blocked_password_focus = false;
         let mut lines = Vec::new();
         let fw = &self.foreground_window;
@@ -253,7 +329,7 @@ mod win_env {
     };
     use windows::core::{BOOL, PCSTR, PCWSTR};
 
-    use super::{CapturedEnvContext, ForegroundWindowInfo, SystemStateInfo};
+    use super::{CapturedEnvContext, ForegroundWindowInfo, SystemStateInfo, UiTextBudget};
     use crate::screen::MonitorInfo;
 
     type GetDpiForWindowFn = unsafe extern "system" fn(HWND) -> u32;
@@ -363,68 +439,40 @@ mod win_env {
         Some("未检测到默认网关".to_owned())
     }
 
-    struct ChildCollectState {
+    struct ChildCollectState<'a> {
         deadline: Instant,
-        lines: Vec<String>,
-        total_chars: usize,
+        text: &'a mut UiTextBudget,
     }
 
     unsafe extern "system" fn enum_child_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        // SAFETY: `lparam` points to `ChildCollectState` on the stack of `collect_child_window_text`.
-        let state = unsafe { &mut *(lparam.0 as *mut ChildCollectState) };
-        if Instant::now() >= state.deadline || state.lines.len() >= 24 || state.total_chars >= 2400
-        {
+        // SAFETY: `lparam` points to the state of the synchronous `EnumChildWindows` call.
+        let state = unsafe { &mut *(lparam.0 as *mut ChildCollectState<'_>) };
+        if Instant::now() >= state.deadline || state.text.is_full() {
             return BOOL(0);
         }
         // SAFETY: Querying visibility of child control.
-        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
-            return BOOL(1);
-        }
-        let text = read_window_text(hwnd);
-        if text.len() >= 2 && text.len() <= 360 {
-            let cleaned = text.replace(['\r', '\n'], " ");
-            let trimmed = cleaned.trim();
-            if !trimmed.is_empty() && !state.lines.iter().any(|existing| existing == trimmed) {
-                state.total_chars += trimmed.len();
-                state.lines.push(trimmed.to_owned());
-            }
+        if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            state.text.push(&read_window_text(hwnd));
         }
         BOOL(1)
     }
 
-    fn collect_child_window_text(fg_hwnd: HWND, deadline: Instant) -> Vec<String> {
-        let mut state = ChildCollectState {
-            deadline,
-            lines: Vec::new(),
-            total_chars: 0,
-        };
+    fn collect_child_window_text(fg_hwnd: HWND, deadline: Instant, text: &mut UiTextBudget) {
+        let mut state = ChildCollectState { deadline, text };
         // SAFETY: `state` remains live for the synchronous `EnumChildWindows` traversal.
         let _ = unsafe {
             EnumChildWindows(
                 Some(fg_hwnd),
                 Some(enum_child_proc),
-                LPARAM(&mut state as *mut ChildCollectState as isize),
+                LPARAM(&mut state as *mut ChildCollectState<'_> as isize),
             )
         };
-        state.lines
     }
 
     struct UiaRequest {
         raw_hwnd: isize,
         deadline: Instant,
-        reply: std::sync::mpsc::SyncSender<Vec<String>>,
-    }
-
-    fn push_unique_ui_line(raw: &str, lines: &mut Vec<String>, total_chars: &mut usize) {
-        let cleaned = raw.replace(['\r', '\n'], " ");
-        let trimmed = cleaned.trim();
-        if trimmed.len() >= 2
-            && trimmed.len() <= 360
-            && !lines.iter().any(|existing| existing == trimmed)
-        {
-            *total_chars += trimmed.len();
-            lines.push(trimmed.to_owned());
-        }
+        reply: std::sync::mpsc::SyncSender<UiTextBudget>,
     }
 
     /// Walks a live window using batched `IUIAutomationCacheRequest` (`Element | Children`) on the
@@ -435,36 +483,35 @@ mod win_env {
         cache_req: &IUIAutomationCacheRequest,
         fg_hwnd: HWND,
         deadline: Instant,
-    ) -> Vec<String> {
+    ) -> UiTextBudget {
+        let mut text = UiTextBudget::default();
         if Instant::now() >= deadline {
-            return Vec::new();
+            return text;
         }
         // SAFETY: `uia` and `cache_req` live on this dedicated MTA worker thread.
         let Ok(root) = (unsafe { uia.ElementFromHandleBuildCache(fg_hwnd, cache_req) }) else {
-            return Vec::new();
+            return text;
         };
-        let mut lines = Vec::<String>::with_capacity(24);
-        let mut total_chars = 0usize;
         let mut queue: Vec<IUIAutomationElement> = Vec::with_capacity(32);
 
         // SAFETY: `root` and its cached children were populated by `ElementFromHandleBuildCache`
         // with `UIA_NamePropertyId` and `TreeScope_Element | TreeScope_Children` on this MTA thread.
         unsafe {
             if let Ok(name_bstr) = root.CachedName() {
-                push_unique_ui_line(&name_bstr.to_string(), &mut lines, &mut total_chars);
+                text.push(&name_bstr.to_string());
             }
-            if let Ok(children) = root.GetCachedChildren()
+            if !text.is_full()
+                && Instant::now() < deadline
+                && let Ok(children) = root.GetCachedChildren()
                 && let Ok(len) = children.Length()
             {
-                let count = len.clamp(0, 32);
-                for i in 0..count {
+                for i in 0..len.clamp(0, 32) {
+                    if text.is_full() || Instant::now() >= deadline {
+                        break;
+                    }
                     if let Ok(child) = children.GetElement(i) {
                         if let Ok(name_bstr) = child.CachedName() {
-                            push_unique_ui_line(
-                                &name_bstr.to_string(),
-                                &mut lines,
-                                &mut total_chars,
-                            );
+                            text.push(&name_bstr.to_string());
                         }
                         if queue.len() < 16 {
                             queue.push(child);
@@ -477,12 +524,7 @@ mod win_env {
         // Shallow BFS expansion using cached walker fetches (strictly capped at 24 RPCs & deadline).
         let mut idx = 0usize;
         let mut rpcs = 0usize;
-        while idx < queue.len()
-            && rpcs < 24
-            && lines.len() < 24
-            && total_chars < 2400
-            && Instant::now() < deadline
-        {
+        while idx < queue.len() && rpcs < 24 && !text.is_full() && Instant::now() < deadline {
             let node = queue[idx].clone();
             idx += 1;
             rpcs += 1;
@@ -493,29 +535,27 @@ mod win_env {
                 continue;
             };
             for _ in 0..10 {
-                if Instant::now() >= deadline || lines.len() >= 24 || total_chars >= 2400 {
+                if Instant::now() >= deadline || text.is_full() {
                     break;
                 }
                 // SAFETY: `child` and its cached children were populated by `cache_req` above.
                 unsafe {
                     if let Ok(name_bstr) = child.CachedName() {
-                        push_unique_ui_line(&name_bstr.to_string(), &mut lines, &mut total_chars);
+                        text.push(&name_bstr.to_string());
                     }
-                    if let Ok(sub) = child.GetCachedChildren()
+                    if !text.is_full()
+                        && Instant::now() < deadline
+                        && let Ok(sub) = child.GetCachedChildren()
                         && let Ok(sub_len) = sub.Length()
                     {
                         for j in 0..sub_len.clamp(0, 16) {
-                            if lines.len() >= 24 || total_chars >= 2400 {
+                            if text.is_full() || Instant::now() >= deadline {
                                 break;
                             }
                             if let Ok(el) = sub.GetElement(j)
                                 && let Ok(name_bstr) = el.CachedName()
                             {
-                                push_unique_ui_line(
-                                    &name_bstr.to_string(),
-                                    &mut lines,
-                                    &mut total_chars,
-                                );
+                                text.push(&name_bstr.to_string());
                             }
                         }
                     }
@@ -524,7 +564,7 @@ mod win_env {
                     queue.push(child.clone());
                 }
                 rpcs += 1;
-                if rpcs >= 24 || Instant::now() >= deadline {
+                if rpcs >= 24 || text.is_full() || Instant::now() >= deadline {
                     break;
                 }
                 // SAFETY: `walker`, `child`, and `cache_req` are valid on this MTA thread.
@@ -536,13 +576,20 @@ mod win_env {
                 child = next;
             }
         }
-        lines
+        text
     }
 
     const MAX_LIVE_UIA_WORKERS: usize = 3;
 
+    #[derive(Clone)]
+    struct UiaWorkerHandle {
+        generation: u64,
+        tx: std::sync::mpsc::SyncSender<UiaRequest>,
+    }
+
     struct UiaWorkerPool {
-        current: Option<std::sync::mpsc::SyncSender<UiaRequest>>,
+        current: Option<UiaWorkerHandle>,
+        generation: u64,
         live_threads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
 
@@ -550,11 +597,12 @@ mod win_env {
         fn new() -> Self {
             Self {
                 current: None,
+                generation: 0,
                 live_threads: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             }
         }
 
-        fn spawn_worker(&mut self) -> Option<std::sync::mpsc::SyncSender<UiaRequest>> {
+        fn spawn_worker(&mut self) -> Option<UiaWorkerHandle> {
             use std::sync::atomic::Ordering;
             if self.live_threads.load(Ordering::SeqCst) >= MAX_LIVE_UIA_WORKERS {
                 return None;
@@ -611,42 +659,43 @@ mod win_env {
 
                     while let Ok(req) = rx.recv() {
                         if Instant::now() >= req.deadline {
-                            let _ = req.reply.try_send(Vec::new());
+                            let _ = req.reply.try_send(UiTextBudget::default());
                             continue;
                         }
                         let hwnd = HWND(req.raw_hwnd as *mut _);
-                        let lines = if let Some((ref uia, ref walker, ref cache_req)) = uia_bundle {
+                        let text = if let Some((ref uia, ref walker, ref cache_req)) = uia_bundle {
                             collect_uia_cached(uia, walker, cache_req, hwnd, req.deadline)
                         } else {
-                            Vec::new()
+                            UiTextBudget::default()
                         };
-                        let _ = req.reply.try_send(lines);
+                        let _ = req.reply.try_send(text);
                     }
                 });
             if spawned.is_ok() {
-                self.current = Some(tx.clone());
-                Some(tx)
+                self.generation += 1;
+                let worker = UiaWorkerHandle {
+                    generation: self.generation,
+                    tx,
+                };
+                self.current = Some(worker.clone());
+                Some(worker)
             } else {
                 self.live_threads.fetch_sub(1, Ordering::SeqCst);
                 None
             }
         }
 
-        fn ensure_sender(&mut self) -> Option<std::sync::mpsc::SyncSender<UiaRequest>> {
-            if let Some(ref tx) = self.current {
-                return Some(tx.clone());
-            }
-            self.spawn_worker()
+        fn ensure_sender(&mut self) -> Option<UiaWorkerHandle> {
+            self.current.clone().or_else(|| self.spawn_worker())
         }
 
-        /// Retires a wedged worker handle so the next capture can spawn a clean replacement
-        /// up to `MAX_LIVE_UIA_WORKERS`, preventing one hung UIA provider from starving all apps (P2-05).
-        fn retire_if_same(&mut self, failed: &std::sync::mpsc::SyncSender<UiaRequest>) {
-            let is_same = self
+        /// Retires only the generation that failed, even if another request already replaced it.
+        fn retire_if_same(&mut self, generation: u64) {
+            if self
                 .current
                 .as_ref()
-                .is_some_and(|cur| std::ptr::eq(cur as *const _, failed as *const _));
-            if is_same || self.current.is_some() {
+                .is_some_and(|worker| worker.generation == generation)
+            {
                 self.current = None;
             }
         }
@@ -671,52 +720,60 @@ mod win_env {
             return Vec::new();
         }
         let deadline = Instant::now() + Duration::from_millis(75);
-        let sender = uia_pool().lock().ok().and_then(|mut p| p.ensure_sender());
-        let mut lines = if let Some(tx) = sender {
-            let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel::<Vec<String>>(1);
-            let sent = tx.try_send(UiaRequest {
+        let worker = uia_pool().lock().ok().and_then(|mut p| p.ensure_sender());
+        let mut text = UiTextBudget::default();
+        if let Some(worker) = worker {
+            use std::sync::mpsc::TrySendError;
+
+            let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
+            let failed = match worker.tx.try_send(UiaRequest {
                 raw_hwnd,
                 deadline,
                 reply: reply_tx,
-            });
-            match sent {
+            }) {
                 Ok(()) => match reply_rx
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 {
-                    Ok(v) => v,
-                    Err(_) => {
-                        if let Ok(mut pool) = uia_pool().lock() {
-                            pool.retire_if_same(&tx);
-                            let _ = pool.ensure_sender();
-                        }
-                        Vec::new()
+                    Ok(reply) => {
+                        text = reply;
+                        false
                     }
+                    Err(_) => true,
                 },
-                Err(_) => {
-                    if let Ok(mut pool) = uia_pool().lock() {
-                        pool.retire_if_same(&tx);
-                        let _ = pool.ensure_sender();
-                    }
-                    Vec::new()
-                }
-            }
-        } else {
-            Vec::new()
-        };
-
-        // Independent fast Win32 child-window fallback (runs even when UIA timed out or wedged).
-        if lines.len() < 4 {
-            let fallback_deadline = Instant::now() + Duration::from_millis(20);
-            for line in collect_child_window_text(HWND(raw_hwnd as *mut _), fallback_deadline) {
-                if lines.len() >= 24 {
-                    break;
-                }
-                if !lines.iter().any(|existing| existing == &line) {
-                    lines.push(line);
-                }
+                Err(TrySendError::Disconnected(_)) => true,
+                Err(TrySendError::Full(_)) => false,
+            };
+            if failed && let Ok(mut pool) = uia_pool().lock() {
+                pool.retire_if_same(worker.generation);
+                let _ = pool.ensure_sender();
             }
         }
-        lines
+
+        // Win32 fallback shares the same budget even when UIA already returned some text.
+        if text.lines.len() < 4 && !text.is_full() {
+            collect_child_window_text(
+                HWND(raw_hwnd as *mut _),
+                Instant::now() + Duration::from_millis(20),
+                &mut text,
+            );
+        }
+        text.lines
+    }
+
+    #[test]
+    fn late_uia_timeout_leaves_replacement_worker_running() {
+        let mut pool = UiaWorkerPool::new();
+        let old = pool.ensure_sender().expect("initial UIA worker");
+        pool.retire_if_same(old.generation);
+        let replacement = pool.ensure_sender().expect("replacement UIA worker");
+        assert!(replacement.generation > old.generation);
+
+        pool.retire_if_same(old.generation);
+
+        assert_eq!(
+            pool.ensure_sender().unwrap().generation,
+            replacement.generation
+        );
     }
 
     pub(super) fn capture_windows_env(

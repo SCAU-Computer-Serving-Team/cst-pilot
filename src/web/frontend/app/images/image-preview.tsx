@@ -7,6 +7,7 @@ import { IconSwap } from "../shell/icon-swap";
 import { readDurationMs, readEasing } from "../shell/motion-tokens";
 import { projectMomentum } from "../shell/use-drawer-gesture";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
+import { handleLightboxPanKey } from "./lightbox-pan-key";
 
 export type PreviewQueueItem = {
 	id: string;
@@ -535,15 +536,10 @@ function ImagePreview({
 
 	useEffect(() => {
 		const onKeyDown = (event: KeyboardEvent) => {
-			if (
-				!isKeyboardActiveDialog(dialog.current) ||
-				event.defaultPrevented ||
-				event.isComposing ||
-				event.keyCode === 229
-			)
+			const modal = dialog.current;
+			if (!isKeyboardActiveDialog(modal) || event.defaultPrevented || event.isComposing || event.keyCode === 229)
 				return;
-			if (event.code === "Space" && !event.ctrlKey && !event.metaKey && !event.altKey) {
-				event.preventDefault();
+			if (handleLightboxPanKey(event, modal, canvasRef.current, scrim.current)) {
 				if (!spaceHeldRef.current) setSpaceHeld(true);
 				return;
 			}
@@ -930,6 +926,8 @@ function ImagePreview({
 						<div
 							ref={canvasRef}
 							role="application"
+							// biome-ignore lint/a11y/noNoninteractiveTabindex: 画布有空格抓手快捷键，需要可通过 Tab 聚焦。
+							tabIndex={0}
 							aria-label="图片预览画布"
 							className="image-preview-canvas"
 							data-space-pan={spaceHeld ? "true" : "false"}

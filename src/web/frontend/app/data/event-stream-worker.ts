@@ -38,6 +38,7 @@ export interface CoordinatorOptions {
 	debounceMs?: number;
 	initialBackoffMs?: number;
 	maxBackoffMs?: number;
+	subscriptionTimeoutMs?: number;
 	createId?: () => string;
 }
 
@@ -71,7 +72,7 @@ class MultiplexShard {
 	readonly lastEventIds = new Map<string, string>();
 	source: EventSourceLike | null = null;
 	streamReady = false;
-	inFlight = false;
+	private subscriptionRequest?: AbortController;
 	stopped = false;
 	retryAttempt = 0;
 	reconnectAttempt = 0;
@@ -93,13 +94,27 @@ class MultiplexShard {
 			clearTimeout(this.reconnectTimer);
 			this.reconnectTimer = undefined;
 		}
-		this.clearRetryTimer();
-		this.streamReady = false;
+		this.disconnectStream();
 		if (this.source) {
 			this.source.close();
 			this.source = null;
 		}
 		this.ensureConnected();
+	}
+
+	private invalidateStream(): void {
+		this.streamReady = false;
+		const request = this.subscriptionRequest;
+		this.subscriptionRequest = undefined;
+		request?.abort();
+		this.clearDebounceTimer();
+		this.clearRetryTimer();
+	}
+
+	private disconnectStream(): void {
+		this.invalidateStream();
+		if (this.isPrimary) this.coordinator.broadcastGlobal("error");
+		for (const sid of this.assignedSessions) this.coordinator.broadcastSession(sid, "error");
 	}
 
 	ensureConnected(): void {
@@ -114,13 +129,10 @@ class MultiplexShard {
 		};
 		source.onerror = () => {
 			if (this.stopped || this.source !== source) return;
-			this.streamReady = false;
-			if (this.isPrimary) this.coordinator.broadcastGlobal("error");
-			for (const sid of this.assignedSessions) this.coordinator.broadcastSession(sid, "error");
+			this.disconnectStream();
 			if (source.readyState === EVENT_SOURCE_CLOSED) {
 				source.close();
 				this.source = null;
-				this.clearRetryTimer();
 				this.scheduleReconnect();
 			}
 		};
@@ -278,10 +290,14 @@ class MultiplexShard {
 	}
 
 	async syncSubscriptions(): Promise<void> {
-		if (this.stopped || !this.streamReady || this.inFlight) return;
+		if (this.stopped || !this.streamReady || this.subscriptionRequest) return;
 		if (setsEqual(this.desiredSessions, this.confirmedSessions)) return;
 
-		this.inFlight = true;
+		// 请求归属发起时的连接；断开时先释放请求槽，再取消旧请求。
+		const request = new AbortController();
+		this.subscriptionRequest = request;
+		const timeout = setTimeout(() => request.abort(), this.coordinator.subscriptionTimeoutMs);
+		request.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
 		this.clearRetryTimer();
 		const target = [...this.desiredSessions];
 		const lastEventIds: Record<string, string> = {};
@@ -304,6 +320,7 @@ class MultiplexShard {
 				`/api/events/stream/${encodeURIComponent(this.clientId)}/subscriptions`,
 				{
 					method: "PUT",
+					signal: request.signal,
 					cache: "no-store",
 					credentials: "same-origin",
 					headers: {
@@ -319,6 +336,7 @@ class MultiplexShard {
 				error?: { code?: string; message?: string; sessionId?: string };
 			} | null;
 
+			request.signal.throwIfAborted();
 			if (response.ok) {
 				outcome = {
 					kind: "ok",
@@ -338,10 +356,11 @@ class MultiplexShard {
 		} catch {
 			outcome = { kind: "transient" };
 		} finally {
-			this.inFlight = false;
+			clearTimeout(timeout);
 		}
 
-		if (this.stopped || !this.streamReady) return;
+		if (this.subscriptionRequest !== request) return;
+		this.subscriptionRequest = undefined;
 
 		if (outcome.kind === "ok") {
 			const previousConfirmed = this.confirmedSessions;
@@ -386,9 +405,7 @@ class MultiplexShard {
 
 	stop(): void {
 		this.stopped = true;
-		this.streamReady = false;
-		this.clearDebounceTimer();
-		this.clearRetryTimer();
+		this.invalidateStream();
 		if (this.reconnectTimer !== undefined) {
 			clearTimeout(this.reconnectTimer);
 			this.reconnectTimer = undefined;
@@ -414,6 +431,7 @@ export class EventStreamCoordinator {
 	readonly debounceMs: number;
 	readonly initialBackoffMs: number;
 	readonly maxBackoffMs: number;
+	readonly subscriptionTimeoutMs: number;
 	readonly createId: () => string;
 
 	private mode: "unprobed" | "probing" | "multiplex" | "app_active" = "unprobed";
@@ -437,6 +455,7 @@ export class EventStreamCoordinator {
 		this.debounceMs = options.debounceMs ?? 40;
 		this.initialBackoffMs = options.initialBackoffMs ?? 250;
 		this.maxBackoffMs = options.maxBackoffMs ?? 5000;
+		this.subscriptionTimeoutMs = options.subscriptionTimeoutMs ?? 15_000;
 		this.createId = options.createId ?? (() => crypto.randomUUID());
 	}
 

@@ -5,6 +5,7 @@ import { useNavigate } from "react-router";
 import { ModelKeyDialog } from "../auth/model-key-dialog";
 import { type CapturedGroupItem, useFloatingCaptures } from "../capture/floating-capture-context";
 import { ApiFailure, apiJson } from "../data/api";
+import { validateMessageLength } from "../data/message-text";
 import { useCommands } from "../data/web-state";
 import { type PreviewQueueItem, QueueImageLightbox } from "../images/image-preview";
 import { ConfirmDialog } from "../shell/app-dialogs";
@@ -337,11 +338,7 @@ export function Composer({
 			draftKey,
 			onReceive: async (items: CapturedGroupItem[]) => {
 				if (!items.length) return false;
-				const attached = await attachRef.current(
-					items.map((item) => item.file),
-					items.map((item) => item.envContext),
-					items.map((item) => item.id),
-				);
+				const attached = await attachRef.current(items);
 				if (!attached) return false;
 				const hasEnv = items.some((item) => Boolean(item.envContext));
 				const msg =
@@ -458,7 +455,7 @@ export function Composer({
 				if (!model) return;
 				if (busyRef.current) return;
 				if (editorRevision.current !== revision) return;
-				if (body.length > 100_000) throw new Error("消息不能超过 100000 个字符");
+				validateMessageLength(body);
 				await onSend(body, {
 					provider: model.provider,
 					modelId: model.id,

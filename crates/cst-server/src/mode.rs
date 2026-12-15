@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::sync::{Notify, OwnedRwLockReadGuard, RwLock};
 use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -111,6 +112,7 @@ pub struct WebOpenResponse {
 
 struct PresenceInner {
     active_app_connections: usize,
+    app_presence: CancellationToken,
     presence_epoch: u64,
     phase: AppPresenceState,
     timer_task: Option<JoinHandle<()>>,
@@ -174,6 +176,7 @@ impl ModeController {
             })),
             presence: Arc::new(Mutex::new(PresenceInner {
                 active_app_connections: 0,
+                app_presence: CancellationToken::new(),
                 presence_epoch: 0,
                 phase: initial_phase,
                 timer_task: None,
@@ -214,6 +217,12 @@ impl ModeController {
             .active_app_connections
     }
 
+    /// Cancelled as soon as the last connection in this period of desktop presence closes.
+    pub(crate) fn app_presence_token(&self) -> Option<CancellationToken> {
+        let inner = self.presence.lock().expect("presence lock");
+        (inner.active_app_connections > 0).then(|| inner.app_presence.clone())
+    }
+
     pub fn presence_epoch(&self) -> u64 {
         self.presence.lock().expect("presence lock").presence_epoch
     }
@@ -233,6 +242,9 @@ impl ModeController {
         if let Some(task) = inner.timer_task.take() {
             task.abort();
         }
+        if inner.active_app_connections == 0 {
+            inner.app_presence = CancellationToken::new();
+        }
         inner.active_app_connections += 1;
         inner.presence_epoch = inner.presence_epoch.wrapping_add(1);
         inner.phase = AppPresenceState::Connected;
@@ -248,6 +260,9 @@ impl ModeController {
             return;
         }
         inner.active_app_connections -= 1;
+        if inner.active_app_connections == 0 {
+            inner.app_presence.cancel();
+        }
         if inner.active_app_connections > 0
             || self.config.standalone_web
             || inner.phase == AppPresenceState::ShuttingDown

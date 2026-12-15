@@ -172,15 +172,11 @@ impl ImageStore {
             let env_context = match obj.get("envContext") {
                 None | Some(Value::Null) => None,
                 Some(val) if val.is_object() => {
-                    let encoded_len = serde_json::to_vec(val).map_or(usize::MAX, |v| v.len());
-                    if encoded_len > MAX_IMAGE_ENV_CONTEXT_BYTES {
-                        return Err(AttachmentError::InvalidInput(
-                            "图片环境信息体积超出上限".to_owned(),
-                        ));
-                    }
-                    // P0-06: Validate structured fields and canonically rebuild `summaryText` server-side.
+                    validate_env_context_size(val)?;
                     let canonical = cst_kit::image_context::canonicalize_env_context(val)
                         .map_err(AttachmentError::InvalidInput)?;
+                    // Rebuilding summaryText duplicates structured text and can grow the attachment.
+                    validate_env_context_size(&canonical)?;
                     Some(canonical)
                 }
                 Some(_) => {
@@ -295,11 +291,68 @@ impl ImageStore {
     }
 }
 
+fn validate_env_context_size(value: &Value) -> Result<(), AttachmentError> {
+    if serde_json::to_vec(value).map_or(usize::MAX, |v| v.len()) > MAX_IMAGE_ENV_CONTEXT_BYTES {
+        return Err(AttachmentError::InvalidInput(
+            "图片环境信息体积超出上限".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use base64::engine::general_purpose::STANDARD;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn dense_capture_env_context_fits_before_and_after_canonicalization() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let store = ImageStore::new(&dir);
+        let mut ctx = cst_capture::CapturedEnvContext::default();
+        ctx.foreground_window.title = "窗口\\\"".repeat(600);
+        ctx.foreground_window.executable_path = Some("C:\\目录".repeat(1000));
+        ctx.system_state.monitors = vec!["显示器".repeat(100); 20];
+        ctx.ui_text_summary = (0..100)
+            .map(|i| format!("{i:03} {}", "控件\\\"".repeat(42)))
+            .collect();
+        ctx.rebuild_summary_text();
+        assert!(!ctx.ui_text_summary.is_empty());
+        assert!(ctx.ui_text_summary.len() <= 24);
+        assert!(ctx.ui_text_summary.iter().map(String::len).sum::<usize>() <= 2400);
+
+        let raw = serde_json::to_value(ctx).unwrap();
+        assert!(serde_json::to_vec(&raw).unwrap().len() < MAX_IMAGE_ENV_CONTEXT_BYTES);
+        let image = STANDARD.encode(b"\x89PNG\r\n\x1a\n");
+        let refs = store
+            .accept(
+                "dense",
+                &json!([
+                    {"mimeType": "image/png", "data": image, "envContext": raw}
+                ]),
+            )
+            .await
+            .unwrap();
+        let accepted = refs[0].env_context.as_ref().unwrap();
+        assert_eq!(accepted["uiTextSummary"], raw["uiTextSummary"]);
+        assert!(serde_json::to_vec(accepted).unwrap().len() < MAX_IMAGE_ENV_CONTEXT_BYTES);
+
+        // A client may omit summaryText. The rebuilt copy must still fit the same limit.
+        let expands = json!({"uiTextSummary": vec!["控件".repeat(90); 20]});
+        assert!(validate_env_context_size(&expands).is_ok());
+        let error = store
+            .accept(
+                "expanded",
+                &json!([
+                    {"mimeType": "image/png", "data": image, "envContext": expands}
+                ]),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, AttachmentError::InvalidInput(_)));
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[tokio::test]
     async fn partial_batch_rolls_back_only_new_hashes() {

@@ -85,6 +85,15 @@ export function loadSetting<T>(path: string, options?: { background?: boolean })
 	current.pending = request;
 	return request;
 }
+export async function patchSetting<T>(path: string, patch: Record<string, unknown>): Promise<void> {
+	const generation = settingGeneration(path);
+	const saved = await apiJson<T>(path, { method: "PATCH", body: patch });
+	if (!cacheSetting(path, saved, generation)) {
+		// 复用设置变更触发的读取；读取错误由订阅者展示。
+		void loadSetting<T>(path).catch(() => {});
+	}
+}
+
 export function preloadSettings(paths: readonly string[] = settingsPaths): Promise<PromiseSettledResult<unknown>[]> {
 	return Promise.allSettled(paths.map((path) => loadSetting(path, { background: true })));
 }

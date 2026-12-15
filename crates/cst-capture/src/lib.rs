@@ -492,6 +492,29 @@ mod tests {
     }
 
     #[test]
+    fn raw_dual_ctrl_ignores_held_shift_alt_and_win() {
+        let now = Instant::now();
+        for (vk, scan, extended) in [
+            (0x10, 0x2A, false),
+            (0xA1, 0x36, false),
+            (0x12, 0x38, false),
+            (0x12, 0x38, true),
+            (0x5B, 0x5B, true),
+            (0x5C, 0x5C, true),
+        ] {
+            let mut sm = RawDualCtrlStateMachine::default();
+            assert!(!sm.on_raw_key(vk, scan, extended, false, now));
+            assert!(!sm.on_raw_key(0xA2, 0x1D, false, false, now));
+            assert!(!sm.on_raw_key(0xA3, 0x1D, true, false, now), "vk={vk:#x}");
+            sm.on_raw_key(0xA3, 0x1D, true, true, now);
+            sm.on_raw_key(0xA2, 0x1D, false, true, now);
+            sm.on_raw_key(vk, scan, extended, true, now);
+            assert!(!sm.on_raw_key(0xA2, 0x1D, false, false, now));
+            assert!(sm.on_raw_key(0xA3, 0x1D, true, false, now));
+        }
+    }
+
+    #[test]
     fn captured_frame_validates_buffer_length() {
         assert!(CapturedFrame::new(vec![0u8; 12], 2, 2, 0, 0, vec![]).is_err());
         assert!(CapturedFrame::new(vec![0u8; 16], 2, 2, 0, 0, vec![]).is_ok());

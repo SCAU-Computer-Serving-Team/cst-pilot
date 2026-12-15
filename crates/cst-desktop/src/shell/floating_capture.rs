@@ -1,9 +1,11 @@
 use std::cell::Cell;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use cst_client::{DraftKey, SharedImageHandle};
+use cst_client::{DraftKey, ImageBudgetPool, SharedImageHandle};
 use gpui::{
     AnyElement, Bounds, CursorStyle, Image, ImageSource, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, StyledImage as _,
@@ -30,6 +32,30 @@ use crate::workbench::image_viewer::{
 /// 软上限：超出 12 张时优先把最旧的内存句柄降级为磁盘暂存引用，不静默丢弃已领取截图（B07）。
 const SOFT_FLOATING_MEMORY_CAP: usize = 12;
 
+pub(super) struct DesktopStagingFile(PathBuf);
+
+impl DesktopStagingFile {
+    fn write(directory: &Path, bytes: &[u8]) -> std::io::Result<Arc<Self>> {
+        std::fs::create_dir_all(directory)?;
+        let path = directory.join(uuid::Uuid::new_v4().to_string());
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        let owned = Arc::new(Self(path));
+        let result = file.write_all(bytes);
+        drop(file);
+        result?;
+        Ok(owned)
+    }
+}
+
+impl Drop for DesktopStagingFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// 暂存悬浮窗队列项：优先持有内存图像句柄，当全局解码池满或超出软上限时自动降级为可重试的磁盘引用（B07）。
 #[derive(Clone)]
 pub(super) enum FloatingCaptureEntry {
@@ -38,6 +64,7 @@ pub(super) enum FloatingCaptureEntry {
         capture_id: String,
         mime_type: String,
         staged_path: Option<String>,
+        local_copy: Option<Arc<DesktopStagingFile>>,
         env_context: Option<serde_json::Value>,
         file_name: Option<String>,
     },
@@ -72,19 +99,47 @@ impl FloatingCaptureEntry {
         }
     }
 
-    fn demote_to_disk(&self) -> Option<Self> {
+    fn disk_path(&self) -> Option<&Path> {
         match self {
-            Self::Loaded(h) => {
-                let capture_id = h.capture_id()?.to_owned();
-                Some(Self::StagedDisk {
-                    capture_id,
-                    mime_type: h.mime_type().to_owned(),
-                    staged_path: Some(h.staged_path()?.to_owned()),
-                    env_context: h.env_context(),
-                    file_name: h.file_name().map(str::to_owned),
-                })
+            Self::Loaded(_) => None,
+            Self::StagedDisk {
+                local_copy: Some(copy),
+                ..
+            } => Some(&copy.0),
+            Self::StagedDisk { staged_path, .. } => staged_path.as_deref().map(Path::new),
+        }
+    }
+
+    fn load_for_insert(&self, pool: &ImageBudgetPool) -> Result<SharedImageHandle, String> {
+        match self {
+            Self::Loaded(handle) => Ok(handle.clone()),
+            Self::StagedDisk {
+                capture_id,
+                staged_path,
+                local_copy,
+                env_context,
+                file_name,
+                ..
+            } => {
+                let path = self
+                    .disk_path()
+                    .ok_or("暂存截图文件路径缺失，无法重新加载")?;
+                let bytes =
+                    std::fs::read(path).map_err(|err| format!("读取暂存截图失败：{err}"))?;
+                // Only a live server path may become a TUI draft link. The desktop copy
+                // belongs to the floating queue and is removed after insertion.
+                let staged_path = staged_path
+                    .clone()
+                    .filter(|path| local_copy.is_none() || Path::new(path).is_file());
+                pool.admit_captured_image(
+                    bytes,
+                    file_name.clone(),
+                    env_context.clone(),
+                    Some(capture_id.clone()),
+                    staged_path,
+                )
+                .map_err(|err| err.to_string())
             }
-            Self::StagedDisk { .. } => Some(self.clone()),
         }
     }
 }
@@ -201,7 +256,7 @@ thread_local! {
     };
 }
 
-fn read_staged_file_capped(path: &str) -> Option<Vec<u8>> {
+fn read_staged_file_capped(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read as _;
     let file = std::fs::File::open(path).ok()?;
     let meta = file.metadata().ok()?;
@@ -539,38 +594,24 @@ impl AppShell {
             None => {}
         }
 
-        enum Source {
-            Memory { mime: String, bytes: Vec<u8> },
-            Disk { mime: String, path: String },
+        if matches!(entry, FloatingCaptureEntry::StagedDisk { .. }) && entry.disk_path().is_none() {
+            return None;
         }
-        let source = match entry {
-            FloatingCaptureEntry::Loaded(h) => Source::Memory {
-                mime: h.mime_type().to_owned(),
-                bytes: h.compressed_bytes().to_vec(),
-            },
-            FloatingCaptureEntry::StagedDisk {
-                staged_path: Some(path),
-                mime_type,
-                ..
-            } => Source::Disk {
-                mime: mime_type.clone(),
-                path: path.clone(),
-            },
-            FloatingCaptureEntry::StagedDisk { .. } => return None,
-        };
+        let source = entry.clone();
 
         DOCK_THUMB_CACHE.with(|c| c.borrow_mut().mark_loading(key.clone()));
         let bg = cx.background_executor().clone();
         cx.spawn(async move |weak, cx| {
             let built = bg
                 .spawn(async move {
-                    match source {
-                        Source::Memory { mime, bytes } => {
-                            build_bounded_dock_thumbnail_bytes(&mime, &bytes)
-                        }
-                        Source::Disk { mime, path } => {
-                            let raw = read_staged_file_capped(&path)?;
-                            build_bounded_dock_thumbnail_bytes(&mime, &raw)
+                    match &source {
+                        FloatingCaptureEntry::Loaded(handle) => build_bounded_dock_thumbnail_bytes(
+                            handle.mime_type(),
+                            handle.compressed_bytes(),
+                        ),
+                        FloatingCaptureEntry::StagedDisk { mime_type, .. } => {
+                            let raw = read_staged_file_capped(source.disk_path()?)?;
+                            build_bounded_dock_thumbnail_bytes(mime_type, &raw)
                         }
                     }
                 })
@@ -598,10 +639,10 @@ impl AppShell {
             FloatingCaptureEntry::Loaded(h) => Some(gpui_image_from_handle(h)),
             FloatingCaptureEntry::StagedDisk {
                 capture_id,
-                staged_path: Some(path),
                 mime_type,
                 ..
             } => {
+                entry.disk_path()?;
                 let existing = DISK_LIGHTBOX_CACHE.with(|c| c.borrow_mut().lookup(capture_id));
                 match existing {
                     Some(AsyncImageSlot::Loaded { image, .. }) => return Some(image),
@@ -609,13 +650,13 @@ impl AppShell {
                     None => {}
                 }
                 let cid = capture_id.clone();
-                let path = path.clone();
+                let source = entry.clone();
                 let mime = mime_type.clone();
                 DISK_LIGHTBOX_CACHE.with(|c| c.borrow_mut().mark_loading(cid.clone()));
                 let bg = cx.background_executor().clone();
                 cx.spawn(async move |weak, cx| {
                     let loaded = bg
-                        .spawn(async move { read_staged_file_capped(&path) })
+                        .spawn(async move { read_staged_file_capped(source.disk_path()?) })
                         .await;
                     let _ = weak.update(cx, |_, cx| {
                         let finished = loaded.map(|bytes| {
@@ -629,7 +670,6 @@ impl AppShell {
                 .detach();
                 None
             }
-            FloatingCaptureEntry::StagedDisk { .. } => None,
         }
     }
 
@@ -640,30 +680,77 @@ impl AppShell {
         cx.notify();
     }
 
-    fn push_floating_entry(&mut self, entry: FloatingCaptureEntry, cx: &mut App) {
+    fn push_floating_entry(&mut self, entry: FloatingCaptureEntry, cx: &mut Context<Self>) {
         self.floating_captures.push(entry);
-        // 超过软上限 12 张时，把最早的内存句柄按需降级为磁盘暂存引用，释放解码池而不丢失截图（B07）
+        self.capture_dock_exit_snapshot();
+        self.demote_floating_entries(cx);
+    }
+
+    fn demote_floating_entries(&mut self, cx: &mut Context<Self>) {
+        if self.floating_demotion_in_flight {
+            return;
+        }
         let loaded_count = self
             .floating_captures
             .iter()
-            .filter(|e| matches!(e, FloatingCaptureEntry::Loaded(_)))
+            .filter(|entry| matches!(entry, FloatingCaptureEntry::Loaded(_)))
             .count();
-        if loaded_count > SOFT_FLOATING_MEMORY_CAP {
-            let mut to_demote = loaded_count - SOFT_FLOATING_MEMORY_CAP;
-            for slot in &mut self.floating_captures {
-                if to_demote == 0 {
-                    break;
-                }
-                if let FloatingCaptureEntry::Loaded(h) = &*slot
-                    && let Some(demoted) = slot.demote_to_disk()
-                {
-                    evict_gpui_image_cache_handle(h.instance_id(), cx);
-                    *slot = demoted;
-                    to_demote -= 1;
-                }
-            }
+        if loaded_count <= SOFT_FLOATING_MEMORY_CAP {
+            return;
         }
-        self.capture_dock_exit_snapshot();
+        let Some(oldest) = self.floating_captures.iter().find_map(|entry| match entry {
+            FloatingCaptureEntry::Loaded(handle) if handle.capture_id().is_some() => {
+                Some(handle.clone())
+            }
+            _ => None,
+        }) else {
+            return;
+        };
+
+        self.floating_demotion_in_flight = true;
+        let instance_id = oldest.instance_id();
+        let background = cx.background_executor().clone();
+        cx.spawn(async move |weak, cx| {
+            let result = background
+                .spawn(async move {
+                    let dir = std::env::temp_dir()
+                        .join("cst-pilot")
+                        .join("floating-captures");
+                    DesktopStagingFile::write(&dir, oldest.compressed_bytes())
+                })
+                .await;
+            let _ = weak.update(cx, |this, cx| {
+                this.floating_demotion_in_flight = false;
+                match result {
+                    Ok(copy) => {
+                        for entry in &mut this.floating_captures {
+                            if let FloatingCaptureEntry::Loaded(handle) = entry
+                                && handle.instance_id() == instance_id
+                                && let Some(capture_id) = handle.capture_id()
+                            {
+                                *entry = FloatingCaptureEntry::StagedDisk {
+                                    capture_id: capture_id.to_owned(),
+                                    mime_type: handle.mime_type().to_owned(),
+                                    staged_path: handle.staged_path().map(str::to_owned),
+                                    local_copy: Some(copy),
+                                    env_context: handle.env_context(),
+                                    file_name: handle.file_name().map(str::to_owned),
+                                };
+                                evict_gpui_image_cache_handle(instance_id, cx);
+                                cx.notify();
+                                break;
+                            }
+                        }
+                        this.demote_floating_entries(cx);
+                    }
+                    Err(err) => {
+                        // Keep the original handle. A later capture can retry the demotion.
+                        eprintln!("写入桌面截图暂存文件失败：{err}");
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn ingest_captured_payload(
@@ -696,6 +783,7 @@ impl AppShell {
                         capture_id: payload.id.clone(),
                         mime_type: payload.mime_type.clone(),
                         staged_path: payload.staged_path.clone(),
+                        local_copy: None,
                         env_context: env_val,
                         file_name,
                     },
@@ -738,6 +826,7 @@ impl AppShell {
                         capture_id: payload.id.clone(),
                         mime_type: payload.mime_type.clone(),
                         staged_path: payload.staged_path.clone(),
+                        local_copy: None,
                         env_context: env_val,
                         file_name,
                     },
@@ -830,64 +919,32 @@ impl AppShell {
         self.floating_lightbox_prior_focus = None;
 
         // 按需把磁盘暂存引用装入内存图像池；任意一项加载失败则完整回滚整组，不丢任何截图（B07）
-        let mut handles = Vec::with_capacity(entries.len());
-        let mut failed_err: Option<String> = None;
-        for entry in &entries {
-            match entry {
-                FloatingCaptureEntry::Loaded(h) => handles.push(h.clone()),
-                FloatingCaptureEntry::StagedDisk {
-                    capture_id,
-                    staged_path,
-                    env_context,
-                    file_name,
-                    ..
-                } => {
-                    let Some(path) = staged_path.as_deref() else {
-                        failed_err = Some("暂存截图文件路径缺失，无法重新加载".to_owned());
-                        break;
-                    };
-                    let bytes = match std::fs::read(path) {
-                        Ok(b) => b,
-                        Err(err) => {
-                            failed_err = Some(format!("读取暂存截图失败：{err}"));
-                            break;
-                        }
-                    };
-                    let admit = self.client.with_workspace(|ws| {
-                        ws.image_pool().admit_captured_image(
-                            bytes,
-                            file_name.clone(),
-                            env_context.clone(),
-                            Some(capture_id.clone()),
-                            staged_path.clone(),
-                        )
-                    });
-                    match admit {
-                        Ok(h) => handles.push(h),
-                        Err(err) => {
-                            failed_err = Some(err.to_string());
-                            break;
-                        }
-                    }
-                }
+        let pool = self.client.with_workspace(|ws| ws.image_pool().clone());
+        let handles = entries
+            .iter()
+            .map(|entry| entry.load_for_insert(&pool))
+            .collect::<Result<Vec<_>, _>>();
+        let handles = match handles {
+            Ok(handles) => handles,
+            Err(msg) => {
+                self.floating_captures = entries;
+                self.show_workspace_error(msg, cx);
+                cx.notify();
+                return;
             }
-        }
-        if let Some(msg) = failed_err {
-            self.floating_captures = entries;
-            self.show_workspace_error(msg, cx);
-            cx.notify();
-            return;
-        }
+        };
 
         // 主动点击悬浮窗加号或拖拽到左侧会话行：显式交接输入焦点到目标编辑器（C07）
-        if let Err(restored) =
-            self.insert_capture_handles(handles, target_session_id, true, true, window, cx)
+        if self
+            .insert_capture_handles(handles, target_session_id, true, true, window, cx)
+            .is_err()
         {
-            self.floating_captures = restored
-                .into_iter()
-                .map(FloatingCaptureEntry::Loaded)
-                .collect();
+            self.floating_captures = entries;
             cx.notify();
+        } else {
+            for entry in &entries {
+                evict_floating_entry_caches(entry, cx);
+            }
         }
     }
 
@@ -2056,6 +2113,166 @@ fn resolve_drop_target_on_release(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::AppContext as _;
+    use gpui_kit::test::TestWindowExt as _;
+
+    fn capture_png() -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgba8(2, 2)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    }
+
+    fn test_shell(
+        cx: &mut gpui::TestAppContext,
+        rt: &tokio::runtime::Runtime,
+    ) -> gpui::WindowHandle<AppShell> {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::shell::register_shell_keys(cx);
+        });
+        let snapshot = cst_client::state::ClientSnapshot::default();
+        let geometry = crate::resolve_startup_window_geometry(&snapshot.desktop_settings, &[]);
+        let client = cst_client::ClientHandle::for_snapshot_test(rt.handle(), snapshot);
+        cx.open_window(gpui::size(px(1200.0), px(760.0)), move |window, cx| {
+            AppShell::new(client, &geometry, None, window, cx)
+        })
+    }
+
+    #[gpui::test]
+    fn overflow_capture_survives_server_cleanup_and_is_removed_after_insert(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let win = test_shell(cx, &rt);
+        let png = capture_png();
+        let server_file = DesktopStagingFile::write(&std::env::temp_dir(), &png).unwrap();
+        let server_path = server_file.0.clone();
+        let first_id = uuid::Uuid::new_v4().to_string();
+
+        win.update(cx, |shell, _, cx| {
+            let pool = shell.client.with_workspace(|ws| ws.image_pool().clone());
+            for i in 0..=SOFT_FLOATING_MEMORY_CAP {
+                let handle = pool
+                    .admit_captured_image(
+                        png.clone(),
+                        Some(format!("capture-{i}.png")),
+                        None,
+                        Some(if i == 0 {
+                            first_id.clone()
+                        } else {
+                            format!("{first_id}-{i}")
+                        }),
+                        Some(server_path.to_string_lossy().into_owned()),
+                    )
+                    .unwrap();
+                shell.push_floating_entry(FloatingCaptureEntry::Loaded(handle), cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let local_path = win
+            .read_with(cx, |shell, _| {
+                assert_eq!(shell.floating_captures.len(), SOFT_FLOATING_MEMORY_CAP + 1);
+                shell.floating_captures[0]
+                    .disk_path()
+                    .expect("overflow entry was demoted")
+                    .to_path_buf()
+            })
+            .unwrap();
+
+        drop(server_file);
+        assert!(!server_path.exists());
+        assert_ne!(server_path, local_path);
+        assert_eq!(read_staged_file_capped(&local_path), Some(png.clone()));
+
+        win.update(cx, |shell, window, cx| {
+            shell.insert_floating_captures_into_session(None, window, cx);
+            assert!(shell.floating_captures.is_empty());
+            shell.client.with_workspace(|ws| {
+                let draft = ws.draft(&DraftKey::NewSession).unwrap();
+                assert_eq!(draft.images.len(), SOFT_FLOATING_MEMORY_CAP + 1);
+                assert_eq!(draft.images[0].capture_id(), Some(first_id.as_str()));
+                assert_eq!(draft.images[0].compressed_bytes(), png.as_slice());
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(!local_path.exists());
+    }
+
+    #[gpui::test]
+    fn floating_lightbox_keeps_focus_until_a_higher_modal_opens(cx: &mut gpui::TestAppContext) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let win = test_shell(cx, &rt);
+        cx.simulate_window_pointer_state(*win, true, true);
+        win.update(cx, |shell, window, cx| {
+            assert!(shell.focus_primary_input(window, cx));
+            let handle = shell
+                .client
+                .with_workspace(|ws| {
+                    ws.image_pool().admit_captured_image(
+                        capture_png(),
+                        None,
+                        None,
+                        Some("modal-test".to_owned()),
+                        None,
+                    )
+                })
+                .unwrap();
+            shell.push_floating_entry(FloatingCaptureEntry::Loaded(handle), cx);
+            shell.floating_lightbox_prior_focus = window.focused(cx);
+            shell.floating_lightbox_index = Some(0);
+            shell.floating_lightbox_close_focus.focus(window, cx);
+            cx.notify();
+        })
+        .unwrap();
+        cx.update_window(*win, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("ctrl-j", cx);
+        })
+        .unwrap();
+        win.update(cx, |shell, window, cx| {
+            assert!(shell.floating_lightbox_close_focus.is_focused(window));
+            assert!(!shell.focus_primary_input(window, cx));
+            shell.exit_dialog = Some(super::super::ExitDialogModalState {
+                report: cst_client::ExitCheckReport {
+                    running_sessions: 0,
+                    pending_server_inbox: 0,
+                    active_exports: 0,
+                    active_runbook_runs: 0,
+                    unresolved_local_outbox: 0,
+                    unsent_drafts: 1,
+                },
+                exiting: false,
+                prior_focus: window.focused(cx),
+            });
+            shell.exit_cancel_focus.focus(window, cx);
+            cx.notify();
+        })
+        .unwrap();
+        cx.update_window(*win, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("exit-dialog-cancel-btn", cx);
+        })
+        .unwrap();
+        win.read_with(cx, |shell, _| {
+            assert!(
+                shell.exit_dialog.is_none(),
+                "exit dialog must receive the click"
+            );
+            assert_eq!(shell.floating_lightbox_index, Some(0));
+        })
+        .unwrap();
+    }
     use gpui::{point, size};
 
     #[test]
@@ -2147,10 +2364,9 @@ mod tests {
     async fn dock_thumb_drag_hits_composer_and_sidebar_while_click_opens_preview(
         cx: &mut gpui::TestAppContext,
     ) {
-        use gpui::{AppContext as _, Render};
+        use gpui::Render;
         use gpui_kit::InputEvent as _;
         use gpui_kit::prelude::FluentBuilder as _;
-        use gpui_kit::test::TestWindowExt;
 
         struct DockDragHarness {
             drag: FloatingDockDragState,

@@ -3490,6 +3490,13 @@ async fn p1_07_raw_overlay_submit_handles_oversized_lossless_and_12_mib_boundary
     }
     assert!(server.state.mode.active_app_connections() > 0);
 
+    let global_events = &server.state.pool.global_events;
+    let before_capture = format!(
+        "{}:{}",
+        global_events.epoch(),
+        global_events.current_sequence()
+    );
+
     // 1) App channel: submit 24 MiB lossless capture via /api/capture/submit-raw -> capture_oversized.
     let req_app = "req-app-24m".to_owned();
     server
@@ -3576,6 +3583,25 @@ async fn p1_07_raw_overlay_submit_handles_oversized_lossless_and_12_mib_boundary
             .and_then(|v| v.to_str().ok()),
         Some("default-src 'none'; sandbox")
     );
+    let dl_head = client
+        .head(format!("{base}{app_download_url}"))
+        .header("Host", &host_header)
+        .header("X-CST-Client", "app")
+        .bearer_auth(server.app_token())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(dl_head.status(), http::StatusCode::OK);
+    let expected_length = big_bytes.len().to_string();
+    assert_eq!(
+        dl_head.headers()[http::header::CONTENT_LENGTH],
+        expected_length
+    );
+    assert_eq!(
+        dl_head.headers()[http::header::CONTENT_LENGTH],
+        dl_app.headers()[http::header::CONTENT_LENGTH]
+    );
+    assert!(dl_head.bytes().await.unwrap().is_empty());
     assert_eq!(dl_app.bytes().await.unwrap().as_ref(), big_bytes.as_slice());
 
     let open_app = client
@@ -3646,6 +3672,43 @@ async fn p1_07_raw_overlay_submit_handles_oversized_lossless_and_12_mib_boundary
     let (_, ticket) = server.state.mode.open_web(server.port()).await.unwrap();
     let web_cookie = server.state.mode.redeem_ticket(&ticket).await.unwrap();
     let web_cookie_hdr = format!("cst-web-session={web_cookie}");
+
+    for (endpoint, cursor) in [
+        ("/api/events", before_capture.clone()),
+        (
+            "/api/events/stream?clientId=oversized-replay",
+            format!("global:{before_capture}"),
+        ),
+    ] {
+        let mut web_replay = client
+            .get(format!("{base}{endpoint}"))
+            .header("Host", &host_header)
+            .header("Cookie", &web_cookie_hdr)
+            .header("Last-Event-ID", cursor)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(web_replay.status(), http::StatusCode::OK);
+        let replayed = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut buf = Vec::new();
+            loop {
+                buf.extend(web_replay.chunk().await.unwrap().expect("Web SSE replay"));
+                while let Some(end) = buf.windows(2).position(|w| w == b"\n\n") {
+                    let frame: Vec<_> = buf.drain(..end + 2).collect();
+                    let frame = std::str::from_utf8(&frame).unwrap();
+                    if let Some(data) = frame.lines().find_map(|line| line.strip_prefix("data: ")) {
+                        let event: Value = serde_json::from_str(data).unwrap();
+                        if event["type"] == "capture_oversized" && event["captureId"] == app_cap_id {
+                            return event;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("replay oversized App capture to Web");
+        assert!(replayed.get("savedPath").is_none());
+    }
 
     let cross_channel_dl = client
         .get(format!("{base}{app_download_url}"))

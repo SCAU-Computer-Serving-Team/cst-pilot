@@ -7,10 +7,9 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { apiJson } from "../data/api";
+import { patchSetting } from "../data/settings-resource-cache";
 import { formatCaptureHotkeyLabel as formatHotkeyLabel, keyEventToCaptureHotkeySpec } from "../settings/capture-hotkey";
 import { focusSettingsStop, SettingsLoadState, useSettingsFeedback } from "../settings/settings-frame";
-import { cacheSetting } from "../settings/settings-resource-cache";
 import { SettingsSegment } from "../settings/settings-segment";
 import { useSettingsResource } from "../settings/use-settings-resource";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
@@ -191,11 +190,7 @@ export default function CaptureSettings() {
 			if (busy) return;
 			setBusy(true);
 			try {
-				const saved = await apiJson<CaptureSettingsPayload>("/api/settings/capture", {
-					method: "PATCH",
-					body: patch,
-				});
-				cacheSetting("/api/settings/capture", saved);
+				await patchSetting<CaptureSettingsPayload>("/api/settings/capture", patch);
 				feedback(customMessage);
 			} catch (cause) {
 				feedback(cause instanceof Error ? cause.message : "保存截图与图像压缩设置失败", "warning");

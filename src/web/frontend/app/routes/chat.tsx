@@ -4,10 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams, useViewTransitionState } from "react-router";
 import { Composer, type ComposerConfig } from "../composer/composer";
 import {
-	addImage,
-	type DraftImage,
 	deleteOutboxImageMeta,
-	releaseImageHolds,
 	releaseOutboxImagePreviews,
 	setOutboxImageMeta,
 	setOutboxImagePreviews,
@@ -16,6 +13,7 @@ import { Conversation, type LocateRequest } from "../conversation/conversation";
 import { conversationDelivery } from "../conversation/conversation-parts";
 import { QuestionPanel } from "../conversation/question-panel";
 import { QueuePanel } from "../conversation/queue-panel";
+import { rewindAndResendUserTurn } from "../conversation/retry-user-turn";
 import type { UserImagePart } from "../conversation/user-message";
 import { apiJson, sessionPath } from "../data/api";
 import type { PendingBitLocker } from "../data/bitlocker-state";
@@ -47,18 +45,6 @@ type ChatToast = {
 	onAction?: () => void;
 };
 
-function imagePartToFile(part: UserImagePart, index: number): File {
-	try {
-		const raw = atob(part.data.trim());
-		const bytes = new Uint8Array(raw.length);
-		for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-		const ext = part.mimeType.split("/")[1] || "png";
-		return new File([bytes], `turn-image-${index}.${ext}`, { type: part.mimeType });
-	} catch {
-		throw new Error("无法读取历史消息的附图。");
-	}
-}
-
 export default function Chat() {
 	const { sessionId } = useParams();
 	return <SessionChat key={sessionId} sessionId={sessionId} />;
@@ -73,6 +59,7 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 		detail: loadedDetail,
 		streaming,
 		error,
+		loadError,
 		synchronized,
 		refresh,
 		recordRunbookExecution,
@@ -416,46 +403,10 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 			if (!nextText.trim() && userImages.length === 0) return false;
 			turnActionBusyRef.current = true;
 			setTurnActionBusy(true);
-			const held: DraftImage[] = [];
 			try {
-				let totalBytes = 0;
-				for (let index = 0; index < userImages.length; index++) {
-					const part = userImages[index]!;
-					const file = imagePartToFile(part, index);
-					held.push(await addImage(file, totalBytes, part.envContext));
-					totalBytes += file.size;
-				}
-				const imageHashes = held.map((image) => image.hash);
-				const resendRecord = {
-					id: crypto.randomUUID(),
-					sessionId,
-					text: nextText,
-					serialized: nextText,
-					images: imageHashes,
-				};
-				// 在修改服务端会话叶节点前按完整待入箱记录尺寸预检本地发件箱可写性，避免服务端回退后本地落盘失败。
-				outbox.verifyWritable(resendRecord);
-				const nav = await apiJson<NavigateResult>(sessionPath(sessionId, "/tree/navigate"), {
-					method: "POST",
-					idempotencyKey: crypto.randomUUID(),
-					body: { entryId: userEntryId, summarize: false },
-				});
-				if (nav?.cancelled) return false;
-				// 服务端已回退叶节点：无论当前路由是否仍挂载，都必须立即将新消息送入全局发件箱继续投递。
-				setOutboxImageMeta(
-					resendRecord.id,
-					held.map((img) => (img.envContext ? { envContext: img.envContext } : undefined)),
-				);
-				if (held.length) setOutboxImagePreviews(resendRecord.id, held);
-				try {
-					outbox.enqueue(resendRecord);
-				} catch (error) {
-					deleteOutboxImageMeta(resendRecord.id);
-					releaseOutboxImagePreviews(resendRecord.id);
-					throw error;
-				}
-				if (active.current) void refresh().catch(() => {});
-				return true;
+				const resent = await rewindAndResendUserTurn(sessionId, userEntryId, nextText, userImages, outbox);
+				if (resent && active.current) void refresh().catch(() => {});
+				return resent;
 			} catch (cause) {
 				if (active.current)
 					showToast("danger", cause instanceof Error ? cause.message : "重新生成失败，请重试", 4500);
@@ -463,8 +414,6 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 			} finally {
 				turnActionBusyRef.current = false;
 				if (active.current) setTurnActionBusy(false);
-				for (const image of held) URL.revokeObjectURL(image.url);
-				if (held.length) void releaseImageHolds(held).catch(() => {});
 			}
 		},
 		[sessionId, example, refresh, outbox, showToast],
@@ -553,7 +502,7 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 					</Popover>
 				)}
 			</header>
-			{error && detail && presentError(error).kind !== "connection" && (
+			{error && detail && ((syncPending && loadError) || presentError(error).kind !== "connection") && (
 				<ErrorNotice message={error} onRetry={() => void refresh()} />
 			)}
 			<div className="chat-message-surface">
