@@ -19,6 +19,7 @@ class PageEventStreamClient {
 	private mode: "pending" | "multiplex" | "app_active" = "pending";
 	private readonly globalListeners = new Set<GlobalEventHandler>();
 	private readonly sessionListeners = new Map<string, Set<SessionStreamHandler>>();
+	private readonly openSessions = new Set<string>();
 	private readonly modeListeners = new Set<ChannelModeListener>();
 
 	private transportSend: ((msg: WorkerIncomingMessage) => void) | null = null;
@@ -65,6 +66,8 @@ class PageEventStreamClient {
 				coordinator.removePort(localPort);
 			} else if (msg.type === "resume") {
 				coordinator.resumeFromStandby();
+			} else if (msg.type === "reconnect") {
+				coordinator.forceReconnect(msg.sessionId);
 			}
 		};
 	}
@@ -85,6 +88,7 @@ class PageEventStreamClient {
 		if (this.lifecycleBound || typeof window === "undefined") return;
 		this.lifecycleBound = true;
 		window.addEventListener("pagehide", () => {
+			this.openSessions.clear();
 			this.transportSend?.({ type: "disconnect" });
 		});
 		window.addEventListener("pageshow", () => {
@@ -120,6 +124,9 @@ class PageEventStreamClient {
 		if (msg.type === "mode") {
 			const prev = this.mode;
 			this.mode = msg.mode;
+			if (msg.mode === "app_active") {
+				this.openSessions.clear();
+			}
 			if (prev !== msg.mode) {
 				reportWebLog({
 					level: "info",
@@ -155,6 +162,8 @@ class PageEventStreamClient {
 		}
 
 		if (msg.type === "session") {
+			if (msg.name === "open") this.openSessions.add(msg.sessionId);
+			else if (msg.name === "error") this.openSessions.delete(msg.sessionId);
 			const listeners = this.sessionListeners.get(msg.sessionId);
 			if (!listeners) return;
 			for (const handler of listeners) {
@@ -164,6 +173,7 @@ class PageEventStreamClient {
 		}
 
 		if (msg.type === "session_not_found") {
+			this.openSessions.delete(msg.sessionId);
 			const listeners = this.sessionListeners.get(msg.sessionId);
 			if (!listeners) return;
 			for (const handler of listeners) {
@@ -183,12 +193,24 @@ class PageEventStreamClient {
 
 	subscribeSession(sessionId: string, handler: SessionStreamHandler): { close: () => void; reconnect: () => void } {
 		let set = this.sessionListeners.get(sessionId);
+		const alreadySubscribed = Boolean(set && set.size > 0);
 		if (!set) {
 			set = new Set();
 			this.sessionListeners.set(sessionId, set);
 		}
 		set.add(handler);
 		this.pushSubscriptionState();
+		if (alreadySubscribed && this.mode === "multiplex" && this.openSessions.has(sessionId)) {
+			queueMicrotask(() => {
+				if (
+					this.mode === "multiplex" &&
+					this.openSessions.has(sessionId) &&
+					this.sessionListeners.get(sessionId)?.has(handler)
+				) {
+					handler("open");
+				}
+			});
+		}
 		return {
 			close: () => {
 				const current = this.sessionListeners.get(sessionId);
@@ -196,11 +218,15 @@ class PageEventStreamClient {
 					current.delete(handler);
 					if (current.size === 0) {
 						this.sessionListeners.delete(sessionId);
+						this.openSessions.delete(sessionId);
 					}
 				}
 				this.pushSubscriptionState();
 			},
 			reconnect: () => {
+				this.openSessions.delete(sessionId);
+				this.ensureTransport();
+				this.transportSend?.({ type: "reconnect", sessionId });
 				this.pushSubscriptionState();
 			},
 		};

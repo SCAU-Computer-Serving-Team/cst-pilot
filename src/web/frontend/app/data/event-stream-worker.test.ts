@@ -468,3 +468,33 @@ test("手动剪刀 originTabId 与快截 capture_started 严格绑定发起标�
 	assert.equal(aOver.length, 0, "隐藏页不应收到 capture_oversized");
 	assert.equal(bOver.length, 1, "唯一活跃可见页收到 capture_oversized");
 });
+
+test("forceReconnect 关闭旧 SSE 连接并建立新连接", async () => {
+	const sources: FakeEventSource[] = [];
+	const coordinator = new EventStreamCoordinator({
+		debounceMs: 0,
+		createEventSource: (url) => {
+			const s = new FakeEventSource(url);
+			sources.push(s);
+			return s;
+		},
+		fetchImpl: async (input) => {
+			if (String(input) === "/api/events/capabilities") {
+				return Response.json({ stage: "ready", channelMode: "web_active", multiplexStream: true });
+			}
+			return Response.json({ subscribedSessions: ["s1"] });
+		},
+	});
+	const tab = createFakePort();
+	coordinator.updatePort(tab.port, true, ["s1"]);
+	await new Promise((r) => setTimeout(r, 10));
+	assert.equal(sources.length, 1);
+	sources[0]!.emit("state", { type: "stream_ready", subscribedSessions: [] });
+	await new Promise((r) => setTimeout(r, 10));
+
+	coordinator.forceReconnect("s1");
+	assert.equal(sources[0]!.closed, true, "旧连接被主动关闭");
+	assert.equal(sources.length, 2, "立即建立新 SSE 连接");
+	assert.equal(sources[1]!.url, sources[0]!.url, "保持相同 clientId 复用槽位");
+	coordinator.removePort(tab.port);
+});

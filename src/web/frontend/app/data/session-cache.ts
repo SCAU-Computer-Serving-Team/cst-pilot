@@ -124,10 +124,17 @@ export class SessionDetailCache {
 		if (this.pending.has(id)) this.revisions.set(id, {});
 	}
 
-	/** 实时补丁只修正当前画面，不能替代对完整快照的校验。 */
+	/** 实时补丁只修正当前画面并标记未校验完整快照，不打断已在途的全量读取。 */
 	patch(value: SessionDetail): void {
-		this.put(value);
-		this.markStale(value.id);
+		this.entries.delete(value.id);
+		this.entries.set(value.id, value);
+		this.entryStale.set(value.id, true);
+		while (this.entries.size > this.capacity) {
+			const oldest = this.entries.keys().next().value!;
+			this.entries.delete(oldest);
+			this.entryStale.delete(oldest);
+			if (!this.pending.has(oldest)) this.revisions.delete(oldest);
+		}
 	}
 
 	remove(id: string): void {
@@ -202,18 +209,26 @@ export class SessionDetailCache {
 		return request;
 	}
 
-	async load(id: string, fresh = false): Promise<SessionDetail> {
+	async load(id: string, fresh = false, options?: { signal?: AbortSignal }): Promise<SessionDetail> {
+		const signal = options?.signal;
+		if (signal?.aborted) throw new StaleSessionDetailError(false);
 		if (!fresh && !this.pending.has(id)) {
 			const cached = this.peek(id);
 			if (cached && this.isFresh(id)) return Promise.resolve(cached);
 		}
 		const release = this.beginForegroundLoad();
+		const maxRetries = 4;
+		let attempts = 0;
 		try {
 			for (;;) {
+				if (signal?.aborted) throw new StaleSessionDetailError(false);
 				try {
-					return await this.loadInternal(id, fresh, false);
+					const result = await this.loadInternal(id, fresh, false);
+					if (signal?.aborted) throw new StaleSessionDetailError(false);
+					return result;
 				} catch (cause) {
-					if (!(cause instanceof StaleSessionDetailError && cause.retry)) throw cause;
+					if (signal?.aborted) throw new StaleSessionDetailError(false);
+					if (!(cause instanceof StaleSessionDetailError && cause.retry) || ++attempts > maxRetries) throw cause;
 				}
 			}
 		} finally {

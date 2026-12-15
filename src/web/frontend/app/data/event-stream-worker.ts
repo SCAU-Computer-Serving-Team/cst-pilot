@@ -5,7 +5,8 @@ export type WorkerIncomingMessage =
 	| { type: "subscribe"; global: boolean; sessions: string[]; visible?: boolean; tabId?: string }
 	| { type: "activity"; visible: boolean; activeAt: number }
 	| { type: "disconnect" }
-	| { type: "resume" };
+	| { type: "resume" }
+	| { type: "reconnect"; sessionId?: string };
 
 export type WorkerOutgoingMessage =
 	| { type: "mode"; mode: "multiplex" | "app_active" }
@@ -83,6 +84,21 @@ class MultiplexShard {
 		this.coordinator = coordinator;
 		this.clientId = clientId;
 		this.isPrimary = isPrimary;
+	}
+
+	forceReconnect(): void {
+		if (this.stopped) return;
+		if (this.reconnectTimer !== undefined) {
+			clearTimeout(this.reconnectTimer);
+			this.reconnectTimer = undefined;
+		}
+		this.clearRetryTimer();
+		this.streamReady = false;
+		if (this.source) {
+			this.source.close();
+			this.source = null;
+		}
+		this.ensureConnected();
 	}
 
 	ensureConnected(): void {
@@ -518,6 +534,21 @@ export class EventStreamCoordinator {
 		}
 	}
 
+	forceReconnect(sessionId?: string): void {
+		if (this.mode === "app_active") return;
+		if (this.mode === "unprobed") {
+			if (this.hasAnySubscriptions()) void this.probeCapabilities();
+			return;
+		}
+		const targets = sessionId
+			? this.shards.filter((s) => s.assignedSessions.has(sessionId) || s.desiredSessions.has(sessionId))
+			: this.shards;
+		const effective = targets.length > 0 ? targets : this.shards.slice(0, 1);
+		for (const shard of effective) {
+			shard.forceReconnect();
+		}
+	}
+
 	recheckCapabilities(): void {
 		if (this.mode === "multiplex") this.mode = "unprobed";
 		if (this.mode === "unprobed" && this.hasAnySubscriptions()) {
@@ -867,6 +898,8 @@ if (
 				coordinator.removePort(portAdapter);
 			} else if (msg.type === "resume") {
 				coordinator.resumeFromStandby();
+			} else if (msg.type === "reconnect") {
+				coordinator.forceReconnect(typeof msg.sessionId === "string" ? msg.sessionId : undefined);
 			}
 		};
 		port.start();

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiJson } from "../data/api";
-import { subscribeGlobalEvents, subscribeSessionEvents } from "../data/event-stream";
+import { subscribeChannelMode, subscribeGlobalEvents, subscribeSessionEvents } from "../data/event-stream";
 
 interface SessionContextUsage {
 	tokens: number | null;
@@ -63,6 +63,12 @@ export function useSessionUsage(sessionId: string | undefined, enabled: boolean)
 		refresh();
 		let sawGlobalError = false;
 		let sawSessionError = false;
+		const stopMode = subscribeChannelMode((mode) => {
+			if (mode === "app_active") {
+				sawGlobalError = true;
+				sawSessionError = true;
+			}
+		});
 		const stopGlobal = subscribeGlobalEvents((name, event) => {
 			if (name === "error") {
 				sawGlobalError = true;
@@ -123,6 +129,7 @@ export function useSessionUsage(sessionId: string | undefined, enabled: boolean)
 		});
 		return () => {
 			subscription.current = null;
+			stopMode();
 			stopGlobal();
 			session.close();
 			window.clearTimeout(timer);

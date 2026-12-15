@@ -427,6 +427,11 @@ export function useSessionTree(id: string | undefined) {
 			}, 80);
 		};
 		let sawStreamError = false;
+		const stopMode = subscribeChannelMode((mode) => {
+			if (mode === "app_active") {
+				sawStreamError = true;
+			}
+		});
 		const sub = subscribeSessionEvents(id, (name, data) => {
 			if (name === "open") {
 				setError("");
@@ -464,6 +469,7 @@ export function useSessionTree(id: string | undefined) {
 			refreshRef.current = null;
 			window.clearTimeout(refreshTimer);
 			controller?.abort();
+			stopMode();
 			sub.close();
 		};
 	}, [id]);
@@ -516,6 +522,8 @@ export function useSessionTitle(sessionId: string | undefined, initial: string, 
 export function useSessionDetail(id: string | undefined) {
 	const activeId = useRef(id);
 	const requestSequence = useRef(0);
+	const invalidationSequence = useRef(0);
+	const loadAbortRef = useRef<AbortController | undefined>(undefined);
 	activeId.current = id;
 	const [detail, setDetail] = useState<SessionDetail | undefined>(() => sessionDetails.peek(id));
 	const [streaming, setStreaming] = useState<Message>();
@@ -526,12 +534,19 @@ export function useSessionDetail(id: string | undefined) {
 	const [confirmedId, setConfirmedId] = useState<string>();
 	const refresh = useCallback(async () => {
 		if (!id) return;
+		loadAbortRef.current?.abort();
+		const controller = new AbortController();
+		loadAbortRef.current = controller;
 		const sequence = ++requestSequence.current;
+		const invSeq = invalidationSequence.current;
 		const readAfterSubscription = streamReady.current;
 		try {
-			const state = await sessionDetails.load(id, true);
-			if (activeId.current !== id || sequence !== requestSequence.current) return;
-			if (readAfterSubscription && streamReady.current) setConfirmedId(id);
+			const state = await sessionDetails.load(id, true, { signal: controller.signal });
+			if (activeId.current !== id || controller.signal.aborted) return;
+			if (readAfterSubscription && streamReady.current && invSeq === invalidationSequence.current) {
+				setConfirmedId(id);
+			}
+			if (sequence !== requestSequence.current) return;
 			bitlockerState.current = newestBitLocker(bitlockerState.current, state.bitlocker);
 			const next = { ...state, bitlocker: bitlockerState.current };
 			sessionDetails.put(next);
@@ -549,6 +564,7 @@ export function useSessionDetail(id: string | undefined) {
 		} catch (cause) {
 			if (
 				activeId.current !== id ||
+				controller.signal.aborted ||
 				sequence !== requestSequence.current ||
 				cause instanceof StaleSessionDetailError
 			)
@@ -573,9 +589,16 @@ export function useSessionDetail(id: string | undefined) {
 		let sub: { close: () => void; reconnect: () => void } | undefined;
 		const invalidate = () => {
 			++requestSequence.current;
+			++invalidationSequence.current;
 			setConfirmedId(undefined);
 			sessionDetails.markStale(id);
 		};
+		const stopMode = subscribeChannelMode((mode) => {
+			if (mode === "app_active") {
+				streamReady.current = false;
+				invalidate();
+			}
+		});
 		const scheduleRefresh = () => {
 			window.clearTimeout(refreshTimer);
 			refreshTimer = window.setTimeout(() => {
@@ -726,7 +749,15 @@ export function useSessionDetail(id: string | undefined) {
 				health.pulse();
 				try {
 					const queue: InboxSnapshot = JSON.parse(data ?? "null");
-					setDetail((state) => (state ? { ...state, queue } : state));
+					setDetail((state) => {
+						if (!state) return state;
+						if (typeof queue?.version === "number" && queue.version < (state.queue?.version ?? -1)) {
+							return state;
+						}
+						const next = { ...state, queue };
+						sessionDetails.patch(next);
+						return next;
+					});
 				} catch {
 					void refresh();
 				}
@@ -755,6 +786,7 @@ export function useSessionDetail(id: string | undefined) {
 			if (!event.persisted) return;
 			streamReady.current = false;
 			invalidate();
+			sub?.reconnect();
 			void refresh();
 		};
 		window.addEventListener("pageshow", onPageShow);
@@ -762,9 +794,13 @@ export function useSessionDetail(id: string | undefined) {
 			window.removeEventListener("pageshow", onPageShow);
 			streamReady.current = false;
 			++requestSequence.current;
+			++invalidationSequence.current;
+			loadAbortRef.current?.abort();
+			loadAbortRef.current = undefined;
 			pacer.reset();
 			window.clearTimeout(refreshTimer);
 			health.stop();
+			stopMode();
 			sub?.close();
 			sub = undefined;
 		};

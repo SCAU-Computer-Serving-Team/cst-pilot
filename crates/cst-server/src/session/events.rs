@@ -669,6 +669,7 @@ struct MultiplexSlotState {
     subscribed_sessions: BTreeSet<String>,
     attachments: HashMap<String, SessionAttachment>,
     emitted_cursors: BTreeMap<String, (String, u64)>,
+    pending_connect_cursors: BTreeMap<String, Option<(String, u64)>>,
     active_subscriber: Option<Arc<SseSubscriber>>,
     expiry_task: Option<JoinHandle<()>>,
 }
@@ -911,6 +912,7 @@ impl MultiplexHub {
                     subscribed_sessions: BTreeSet::new(),
                     attachments: HashMap::new(),
                     emitted_cursors: cursors,
+                    pending_connect_cursors: BTreeMap::new(),
                     active_subscriber: None,
                     expiry_task: None,
                 }))
@@ -937,6 +939,7 @@ impl MultiplexHub {
             // Seed every source from the client vector before emitting any replay frame.
             // The previous connection may have queued events the client never received.
             if let Some(raw_vector) = last_event_id {
+                guard.pending_connect_cursors.clear();
                 let parsed = Self::parse_vector_cursor(raw_vector);
                 guard.emitted_cursors.clear();
                 let sources = std::iter::once(("global".to_owned(), self.global_events.clone()))
@@ -983,6 +986,39 @@ impl MultiplexHub {
                         self.global_events.current_sequence(),
                     ),
                 );
+                let pending = std::mem::take(&mut guard.pending_connect_cursors);
+                let mut replays = Vec::new();
+                for (source, stored_cursor) in pending {
+                    let Some(events) = guard.attachments.get(&source).map(|a| a.events.clone())
+                    else {
+                        continue;
+                    };
+                    let epoch = events.epoch().to_owned();
+                    let cursor = stored_cursor.as_ref().map(|(e, s)| (e.as_str(), *s));
+                    let (current_seq, records) = events.replay_for_multiplex(cursor);
+                    if let (Some((_, from_seq)), Some(records)) = (cursor, records) {
+                        guard
+                            .emitted_cursors
+                            .insert(source.clone(), (epoch.clone(), from_seq));
+                        replays.push((source, epoch, records));
+                    } else {
+                        Self::enqueue_reset(&subscriber, &source);
+                        guard.emitted_cursors.insert(source, (epoch, current_seq));
+                    }
+                }
+                for (source, epoch, records) in replays {
+                    for rec in records {
+                        Self::enqueue_record(
+                            &mut guard,
+                            &subscriber,
+                            &source,
+                            &epoch,
+                            rec.sequence,
+                            rec.event_name,
+                            &rec.data_json,
+                        );
+                    }
+                }
             }
 
             // Always emit the `stream_ready` handshake frame with the current subscribedSessions
@@ -1117,6 +1153,7 @@ impl MultiplexHub {
                     subscribed_sessions: BTreeSet::new(),
                     attachments: HashMap::new(),
                     emitted_cursors: cursors,
+                    pending_connect_cursors: BTreeMap::new(),
                     active_subscriber: None,
                     expiry_task: None,
                 }))
@@ -1146,6 +1183,7 @@ impl MultiplexHub {
         for sid in &removed {
             guard.subscribed_sessions.remove(sid);
             guard.emitted_cursors.remove(sid);
+            guard.pending_connect_cursors.remove(sid);
             if let Some(att) = guard.attachments.remove(sid) {
                 att.events.unregister_multiplex_forwarder(att.forwarder_id);
                 att.events.decrement_multiplex_ref();
@@ -1220,6 +1258,19 @@ impl MultiplexHub {
                     );
                 }
             } else {
+                let stored_cursor = if let Some(last_id) = update.last_event_ids.get(&sid) {
+                    last_id
+                        .split_once(':')
+                        .and_then(|(e, s)| s.parse::<u64>().ok().map(|seq| (e.to_owned(), seq)))
+                } else {
+                    Some((
+                        sess_events.epoch().to_owned(),
+                        sess_events.current_sequence(),
+                    ))
+                };
+                guard
+                    .pending_connect_cursors
+                    .insert(sid.clone(), stored_cursor);
                 guard.emitted_cursors.insert(
                     sid.clone(),
                     (
@@ -1385,5 +1436,43 @@ mod tests {
         );
         let live = frame_text(&mut body).await;
         assert!(live.starts_with(&format!("id: global:{}:{latest}\n", source.epoch())));
+    }
+
+    #[tokio::test]
+    async fn pre_connect_update_subscriptions_preserves_cursor_and_replays_on_connect() {
+        let global = SessionEvents::new();
+        let session = SessionEvents::new();
+        let seq1 = session.publish("session", &json!({"type": "turn_start"}));
+        let cursor_at_1 = format!("{}:{seq1}", session.epoch());
+        let hub = MultiplexHub::new(global.clone());
+        let caller = CallerIdentity::App;
+        let source = session.clone();
+        let resolver: SessionEventsResolver = Arc::new(move |_| Some(source.clone()));
+
+        // Subscribe before SSE connects, providing last_event_ids at seq1.
+        let mut last_event_ids = BTreeMap::new();
+        last_event_ids.insert("session-pre".to_owned(), cursor_at_1);
+        hub.update_subscriptions(
+            caller,
+            "pre-client",
+            MultiplexSubscriptionUpdate {
+                sessions: vec!["session-pre".into()],
+                last_event_ids,
+            },
+            &resolver,
+        )
+        .unwrap();
+
+        // Emit seq2 after subscribe but before connect().
+        session.publish("session", &json!({"type": "agent_end"}));
+
+        let mut body = hub.connect(caller, "pre-client", None, CancellationToken::new());
+        let first = frame_text(&mut body).await;
+        assert!(
+            first.contains("\"sessionId\":\"session-pre\"") && first.contains("\"type\":\"agent_end\""),
+            "expected pre-connect missed event to replay before stream_ready, got: {first}"
+        );
+        let ready = frame_text(&mut body).await;
+        assert!(ready.contains("\"type\":\"stream_ready\""));
     }
 }

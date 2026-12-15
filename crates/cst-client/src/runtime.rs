@@ -3744,6 +3744,23 @@ async fn run_state_reducer_loop(
                             dirty.auth = true;
                             dirty.models = true;
                             let active = core.workspace.lock().expect("workspace lock").active_session_id().map(str::to_owned);
+                            let stale_sids: Vec<String> = session_store
+                                .tracked_session_ids()
+                                .into_iter()
+                                .filter(|sid| Some(sid.as_str()) != active.as_deref())
+                                .collect();
+                            let mut removed_stale = false;
+                            for sid in stale_sids {
+                                if session_store.remove(&sid) {
+                                    removed_stale = true;
+                                }
+                                session_cursors.remove(&sid);
+                            }
+                            if removed_stale {
+                                publish(&core, &revision_tx, &mut |snap| {
+                                    snap.loaded_sessions = Arc::new(session_store.export_ready_map());
+                                });
+                            }
                             if let Some(active_sid) = active {
                                 let generation = session_store.reset_to_loading(&active_sid);
                                 let subs = compute_desired_subscriptions(&core);

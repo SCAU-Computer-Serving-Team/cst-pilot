@@ -299,3 +299,37 @@ test("后台请求发出前重新检查让路条件", async () => {
 	await warm;
 	assert.equal(calls, 1);
 });
+
+test("patch 不打断在途全量读取，且 AbortSignal 中止后释放前台计数", async () => {
+	const req = deferred<SessionDetail>();
+	let reads = 0;
+	const cache = new SessionDetailCache(async () => {
+		reads++;
+		return req.promise;
+	});
+	const loading = cache.load("s1", true);
+	cache.patch({ ...detail("s1"), running: true });
+	assert.equal(cache.peek("s1")?.running, true);
+	assert.equal(cache.isFresh("s1"), false);
+	req.resolve({ ...detail("s1"), running: false });
+	const resolved = await loading;
+	assert.equal(resolved.running, false);
+	assert.equal(reads, 1, "live patch 不得触发全量读取重试循环");
+	assert.equal(cache.isFresh("s1"), true);
+
+	// AbortSignal 中止前台 load 后，不得阻断后续后台预载（前台计数正确归零）。
+	const hung = deferred<SessionDetail>();
+	const fetched: string[] = [];
+	const cache2 = new SessionDetailCache(async (id) => {
+		fetched.push(id);
+		if (id === "aborted") return hung.promise;
+		return detail(id);
+	});
+	const ac = new AbortController();
+	const p = cache2.load("aborted", true, { signal: ac.signal });
+	ac.abort();
+	hung.resolve(detail("aborted"));
+	await assert.rejects(p, StaleSessionDetailError);
+	await cache2.preload(["bg"]);
+	assert.ok(fetched.includes("bg"), "前台中止后后台预载仍能继续");
+});
