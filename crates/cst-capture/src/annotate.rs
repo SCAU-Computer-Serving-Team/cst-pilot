@@ -155,6 +155,7 @@ pub struct AnnotationStack {
 }
 
 impl AnnotationStack {
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }

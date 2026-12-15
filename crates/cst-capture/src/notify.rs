@@ -1,3 +1,5 @@
+#![cfg_attr(not(windows), allow(dead_code))]
+
 //! Native Windows notification delivery for Dual-Ctrl quick captures.
 //!
 //! - Plan A (primary): WinRT `ToastNotificationManager` using per-user HKCU AUMID registration

@@ -320,6 +320,7 @@ impl HotkeyDaemon {
         disabled: bool,
         on_trigger: HotkeyTriggerCallback,
     ) -> Self {
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut daemon = Self {
             status: Arc::new(Mutex::new(HotkeyStatus {
                 enabled: initial.enabled,

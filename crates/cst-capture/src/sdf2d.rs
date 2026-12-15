@@ -1,3 +1,5 @@
+#![cfg_attr(not(windows), allow(dead_code))]
+
 //! Zero-dependency analytical SDF 2D anti-aliased software rasterizer shared by
 //! `annotate.rs` (RGBA8 output buffer) and `overlay.rs` (BGRA8 Win32 DIB surface).
 

@@ -1,3 +1,5 @@
+#![cfg_attr(not(windows), allow(dead_code))]
+
 use std::path::Path;
 
 use crate::config::{CaptureError, CaptureSettings, RegionCaptureMode};

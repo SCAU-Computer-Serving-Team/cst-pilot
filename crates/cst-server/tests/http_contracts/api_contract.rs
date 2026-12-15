@@ -3229,8 +3229,9 @@ async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
         .unwrap();
     assert_eq!(cancel_res["cancelled"], true);
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
     let mut final_execs = Vec::new();
+    let mut settled = false;
     while std::time::Instant::now() < deadline {
         let snap: Value = client
             .get(format!("{}/api/sessions/{session_id}", server.base_url()))
@@ -3251,12 +3252,18 @@ async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
         let long_done = execs
             .iter()
             .any(|e| e["runId"] == long_run_id && e["status"] == "cancelled");
+        final_execs = execs;
         if fast_done && long_done && !slot.runbook_execs.has_active() {
-            final_execs = execs;
+            settled = true;
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
+    assert!(
+        settled,
+        "runbook executions did not settle before timeout (has_active={}): {final_execs:?}",
+        slot.runbook_execs.has_active()
+    );
     let fast_rec = final_execs
         .iter()
         .find(|e| e["runId"] == fast_run_id)

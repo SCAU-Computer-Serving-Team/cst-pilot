@@ -236,6 +236,8 @@ fn prune_orphaned_staged_files(captures_dir: &Path) {
     let Some(leaf) = lease.leaf_handle() else {
         return;
     };
+    #[cfg(not(windows))]
+    let _ = leaf;
     let Ok(dir) = storage.directory(relative, false) else {
         return;
     };
