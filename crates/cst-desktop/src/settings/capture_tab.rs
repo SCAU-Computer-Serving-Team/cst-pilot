@@ -127,6 +127,7 @@ pub struct CaptureTabView {
     focus_handle: FocusHandle,
     selected_target: CaptureTarget,
     kbd_active: bool,
+    suppress_next_focus_kbd: bool,
     last_pointer: Option<Point<Pixels>>,
     tracker: KbdDynamicBoundsTracker,
     _subscriptions: Vec<Subscription>,
@@ -143,24 +144,37 @@ impl CaptureTabView {
     ) -> Self {
         let focus_handle = cx.focus_handle().tab_stop(true);
         let observed_rev = client.snapshot().capture_settings_revision;
-        let subs = vec![cx.on_blur(&focus_handle, window, |this, _, cx| {
-            let mut dirty = false;
-            if this.recording_hotkey.take().is_some() {
-                dirty = true;
-            }
-            if this.kbd_active {
-                this.kbd_active = false;
-                dirty = true;
-            }
-            if this.format_menu_kbd_active {
-                this.format_menu_kbd_active = false;
-                dirty = true;
-            }
-            this.tracker.cancel_pending_scroll();
-            if dirty {
-                cx.notify();
-            }
-        })];
+        let subs = vec![
+            cx.on_focus(&focus_handle, window, |this, window, cx| {
+                if this.suppress_next_focus_kbd {
+                    this.suppress_next_focus_kbd = false;
+                    return;
+                }
+                if !this.kbd_active && !this.format_dropdown_open {
+                    this.kbd_active = true;
+                    this.last_pointer = Some(window.mouse_position());
+                    cx.notify();
+                }
+            }),
+            cx.on_blur(&focus_handle, window, |this, _, cx| {
+                let mut dirty = false;
+                if this.recording_hotkey.take().is_some() {
+                    dirty = true;
+                }
+                if this.kbd_active {
+                    this.kbd_active = false;
+                    dirty = true;
+                }
+                if this.format_menu_kbd_active {
+                    this.format_menu_kbd_active = false;
+                    dirty = true;
+                }
+                this.tracker.cancel_pending_scroll();
+                if dirty {
+                    cx.notify();
+                }
+            }),
+        ];
         Self {
             client,
             body_scroll,
@@ -181,6 +195,7 @@ impl CaptureTabView {
             focus_handle,
             selected_target: CaptureTarget::Enabled,
             kbd_active: false,
+            suppress_next_focus_kbd: false,
             last_pointer: None,
             tracker: KbdDynamicBoundsTracker::new(),
             _subscriptions: subs,
@@ -872,7 +887,9 @@ impl Render for CaptureTabView {
         let active_spec = (kbd_active && !self.format_dropdown_open).then(|| self.spec_for_target(target));
         let kbd_props = CaptureSectionKbdProps {
             tracker: self.tracker.clone(),
-            format_menu_kbd_active: self.format_menu_kbd_active && self.focus_handle.is_focused(window),
+            kbd_active,
+            format_menu_kbd_active: self.format_menu_kbd_active
+                && self.focus_handle.is_focused(window),
             format_menu_idx: self.format_menu_idx,
             format_menu_tracker: self.format_menu_tracker.clone(),
             kbd_style,
@@ -908,20 +925,11 @@ impl Render for CaptureTabView {
             }))
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
-                let mut dirty = false;
-                if this.kbd_active
+                if (this.kbd_active || this.format_menu_kbd_active)
                     && pointer_moved_past_threshold(&mut this.last_pointer, ev.position)
                 {
                     this.kbd_active = false;
-                    dirty = true;
-                }
-                if this.format_menu_kbd_active
-                    && pointer_moved_past_threshold(&mut this.last_pointer, ev.position)
-                {
                     this.format_menu_kbd_active = false;
-                    dirty = true;
-                }
-                if dirty {
                     cx.notify();
                 }
             }))
@@ -958,18 +966,23 @@ impl Render for CaptureTabView {
                             this.recording_hotkey = None;
                         } else {
                             this.recording_hotkey = Some(field);
+                            this.suppress_next_focus_kbd = true;
                             this.focus_handle.focus(window, cx);
                         }
                         cx.notify();
                     });
                 }),
-                Rc::new(move |open, _, cx| {
+                Rc::new(move |open, window, cx| {
                     e_fmt.update(cx, |this, cx| {
                         this.kbd_active = false;
                         this.recording_hotkey = None;
                         if this.format_dropdown_open != open {
                             this.format_dropdown_open = open;
                             this.format_menu_kbd_active = false;
+                            if open {
+                                this.suppress_next_focus_kbd = true;
+                                this.focus_handle.focus(window, cx);
+                            }
                             cx.notify();
                         }
                     });

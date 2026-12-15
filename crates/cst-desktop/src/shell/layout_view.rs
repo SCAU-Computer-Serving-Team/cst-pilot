@@ -344,6 +344,9 @@ impl AppShell {
                                     this.recent_drawer_prior_focus = None;
                                 }
                                 this.topbar_session_more_open = true;
+                                this.topbar_session_more_idx = 0;
+                                this.topbar_session_more_kbd_active = false;
+                                this.topbar_session_more_last_pointer = Some(w.mouse_position());
                                 this.topbar_session_more_prior_focus =
                                     Some(this.topbar_session_more_focus.clone());
                                 this.topbar_session_more_focus.focus(w, cx);

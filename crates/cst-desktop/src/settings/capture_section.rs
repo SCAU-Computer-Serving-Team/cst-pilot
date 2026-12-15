@@ -28,6 +28,7 @@ pub type CaptureRetryFn = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub struct CaptureSectionKbdProps {
     pub tracker: KbdDynamicBoundsTracker,
+    pub kbd_active: bool,
     pub format_menu_kbd_active: bool,
     pub format_menu_idx: usize,
     pub format_menu_tracker: KbdDynamicBoundsTracker,
@@ -86,68 +87,72 @@ pub fn render_capture_and_compression_sections(
     if let Some(err_msg) = load_error {
         let cb_retry = Rc::clone(&on_retry_load);
         let tr_retry = kbd.tracker.clone();
+        let mut retry_btn = apply_scale(div(), scale::UI_MEDIUM)
+            .id("capture-retry-load-btn")
+            .test_support()
+            .a11y_button("capture-retry-load-btn", "重新读取截图设置")
+            .h(px(28.0))
+            .px(px(12.0))
+            .rounded(radius::CONTROL)
+            .border_1()
+            .border_color(palette.border_strong)
+            .bg(palette.bg_surface)
+            .text_color(palette.text_primary)
+            .flex()
+            .items_center()
+            .on_prepaint(move |bounds, _, _| {
+                tr_retry.set("capture-retry-load-btn", bounds);
+            })
+            .active(|s| s.bg(palette.bg_active_press))
+            .on_click(move |_, w, cx| {
+                cb_retry(w, cx);
+            })
+            .child(cjk_inline_label("重试"));
+        if !kbd.kbd_active {
+            retry_btn = retry_btn.hover(|s| s.bg(palette.bg_item_hover));
+        }
         g1 = g1.child(render_setting_row(
             "capture-row-load-error",
             "无法读取截图与压缩配置",
             Some((err_msg, true, true)),
             palette,
-            apply_scale(div(), scale::UI_MEDIUM)
-                .id("capture-retry-load-btn")
-                .test_support()
-                .a11y_button("capture-retry-load-btn", "重新读取截图设置")
-                .cursor_pointer()
-                .h(px(28.0))
-                .px(px(12.0))
-                .rounded(radius::CONTROL)
-                .border_1()
-                .border_color(palette.border_strong)
-                .bg(palette.bg_surface)
-                .text_color(palette.text_primary)
-                .flex()
-                .items_center()
-                .on_prepaint(move |bounds, _, _| {
-                    tr_retry.set("capture-retry-load-btn", bounds);
-                })
-                .hover(|s| s.bg(palette.bg_item_hover))
-                .active(|s| s.bg(palette.bg_active_press))
-                .on_click(move |_, w, cx| {
-                    cb_retry(w, cx);
-                })
-                .child(cjk_inline_label("重试")),
+            retry_btn,
         ));
     }
 
     if let Some(err_msg) = config_error {
         let cb_reset = Rc::clone(&on_patch);
         let tr_corrupt = kbd.tracker.clone();
+        let mut corrupt_btn = apply_scale(div(), scale::UI_MEDIUM)
+            .id("capture-reset-corrupt-btn")
+            .test_support()
+            .a11y_button("capture-reset-corrupt-btn", "恢复默认配置")
+            .h(px(28.0))
+            .px(px(12.0))
+            .rounded(radius::CONTROL)
+            .border_1()
+            .border_color(palette.border_strong)
+            .bg(palette.bg_surface)
+            .text_color(palette.text_primary)
+            .flex()
+            .items_center()
+            .on_prepaint(move |bounds, _, _| {
+                tr_corrupt.set("capture-reset-corrupt-btn", bounds);
+            })
+            .active(|s| s.bg(palette.bg_active_press))
+            .on_click(move |_, w, cx| {
+                cb_reset(json!({ "reset": true }), w, cx);
+            })
+            .child(cjk_inline_label("恢复默认"));
+        if !kbd.kbd_active {
+            corrupt_btn = corrupt_btn.hover(|s| s.bg(palette.bg_item_hover));
+        }
         g1 = g1.child(render_setting_row(
             "capture-row-config-corrupt",
             "配置文件已损坏",
             Some((err_msg, true, true)),
             palette,
-            apply_scale(div(), scale::UI_MEDIUM)
-                .id("capture-reset-corrupt-btn")
-                .test_support()
-                .a11y_button("capture-reset-corrupt-btn", "恢复默认配置")
-                .cursor_pointer()
-                .h(px(28.0))
-                .px(px(12.0))
-                .rounded(radius::CONTROL)
-                .border_1()
-                .border_color(palette.border_strong)
-                .bg(palette.bg_surface)
-                .text_color(palette.text_primary)
-                .flex()
-                .items_center()
-                .on_prepaint(move |bounds, _, _| {
-                    tr_corrupt.set("capture-reset-corrupt-btn", bounds);
-                })
-                .hover(|s| s.bg(palette.bg_item_hover))
-                .active(|s| s.bg(palette.bg_active_press))
-                .on_click(move |_, w, cx| {
-                    cb_reset(json!({ "reset": true }), w, cx);
-                })
-                .child(cjk_inline_label("恢复默认")),
+            corrupt_btn,
         ));
     }
 
@@ -203,6 +208,7 @@ pub fn render_capture_and_compression_sections(
             &settings.region_hotkey,
             recording_field == Some("regionHotkey"),
             region_is_custom,
+            kbd.kbd_active,
             mono_family.clone(),
             kbd.tracker.clone(),
             palette,
@@ -234,6 +240,7 @@ pub fn render_capture_and_compression_sections(
             &settings.quick_hotkey,
             recording_field == Some("quickHotkey"),
             quick_is_custom,
+            kbd.kbd_active,
             mono_family.clone(),
             kbd.tracker.clone(),
             palette,
@@ -255,6 +262,7 @@ pub fn render_capture_and_compression_sections(
                 ("foregroundWindow", "当前窗口"),
             ],
             settings.quick_scope.as_str(),
+            kbd.kbd_active,
             kbd.tracker.clone(),
             palette,
             Rc::clone(&on_patch),
@@ -369,6 +377,7 @@ pub fn render_capture_and_compression_sections(
                 CompressionPreset::High => "high",
                 CompressionPreset::Lossless => "lossless",
             },
+            kbd.kbd_active,
             kbd.tracker.clone(),
             palette,
             preset_patch_cb,
@@ -390,6 +399,7 @@ pub fn render_capture_and_compression_sections(
     let on_menu_lossy = Rc::clone(&on_set_format_menu_open);
     let pal_lossy = *palette;
     let tr_lossy = kbd.tracker.clone();
+    let lossy_kbd_active = kbd.kbd_active;
     let tr_fmt_menu = kbd.format_menu_tracker.clone();
     let fmt_kbd_active = kbd.format_menu_kbd_active;
     let fmt_menu_idx = kbd.format_menu_idx;
@@ -408,6 +418,7 @@ pub fn render_capture_and_compression_sections(
                 render_format_dropdown(
                     comp_format,
                     interactive && format_menu_open,
+                    lossy_kbd_active,
                     tr_lossy.clone(),
                     fmt_kbd_active,
                     fmt_menu_idx,
@@ -435,6 +446,7 @@ pub fn render_capture_and_compression_sections(
                         ("1280", "1280 px"),
                     ],
                     max_edge_str,
+                    lossy_kbd_active,
                     tr_lossy.clone(),
                     &pal_lossy,
                     on_patch_lossy,
@@ -584,7 +596,6 @@ fn render_switch(
         .id(id)
         .test_support()
         .a11y_checkbox(id, label, checked)
-        .cursor_pointer()
         .relative()
         .w(px(36.0))
         .h(px(20.0))
@@ -620,6 +631,7 @@ fn render_hotkey_recorder_control(
     current_hotkey: &str,
     recording: bool,
     show_reset: bool,
+    kbd_active: bool,
     mono_family: SharedString,
     tracker: KbdDynamicBoundsTracker,
     palette: &DesktopPalette,
@@ -634,76 +646,77 @@ fn render_hotkey_recorder_control(
     let rec_id = SharedString::from(format!("{id_prefix}-record"));
     let tr_rec = tracker.clone();
     let rec_key = rec_id.clone();
-    let mut row = div().flex().items_center().gap(px(8.0)).child(
-        apply_scale(div(), scale::CAPTION_MEDIUM)
-            .id(rec_id.clone())
-            .test_support()
-            .a11y_button(
-                rec_id,
-                if recording {
-                    "取消快捷键录制"
-                } else {
-                    a11y_label
-                },
-            )
-            .cursor_pointer()
-            .h(px(28.0))
-            .px(px(10.0))
-            .rounded(radius::CONTROL)
-            .border_1()
-            .border_color(if recording {
-                palette.accent_ink
+    let mut rec_btn = apply_scale(div(), scale::CAPTION_MEDIUM)
+        .id(rec_id.clone())
+        .test_support()
+        .a11y_button(
+            rec_id,
+            if recording {
+                "取消快捷键录制"
             } else {
-                palette.border_subtle
-            })
-            .bg(if recording {
-                palette.accent_subtle
-            } else {
-                palette.bg_surface
-            })
-            .font_family(mono_family)
-            .text_color(if recording {
-                palette.accent_ink
-            } else {
-                palette.text_primary
-            })
-            .flex()
-            .items_center()
-            .on_prepaint(move |bounds, _, _| {
-                tr_rec.set(rec_key.clone(), bounds);
-            })
-            .hover(|s| {
-                s.border_color(palette.border_strong)
-                    .bg(palette.bg_item_hover)
-            })
-            .active(|s| s.bg(palette.bg_active_press))
-            .on_click(move |_, w, cx| on_toggle_record(w, cx))
-            .child(SharedString::from(display)),
-    );
+                a11y_label
+            },
+        )
+        .h(px(28.0))
+        .px(px(10.0))
+        .rounded(radius::CONTROL)
+        .border_1()
+        .border_color(if recording {
+            palette.accent_ink
+        } else {
+            palette.border_subtle
+        })
+        .bg(if recording {
+            palette.accent_subtle
+        } else {
+            palette.bg_surface
+        })
+        .font_family(mono_family)
+        .text_color(if recording {
+            palette.accent_ink
+        } else {
+            palette.text_primary
+        })
+        .flex()
+        .items_center()
+        .on_prepaint(move |bounds, _, _| {
+            tr_rec.set(rec_key.clone(), bounds);
+        })
+        .active(|s| s.bg(palette.bg_active_press))
+        .on_click(move |_, w, cx| on_toggle_record(w, cx))
+        .child(SharedString::from(display));
+    if !kbd_active {
+        rec_btn = rec_btn.hover(|s| {
+            s.border_color(palette.border_strong)
+                .bg(palette.bg_item_hover)
+        });
+    }
+    let mut row = div().flex().items_center().gap(px(8.0)).child(rec_btn);
 
     if show_reset {
         let reset_id = SharedString::from(format!("{id_prefix}-reset"));
         let reset_key = reset_id.clone();
-        row = row.child(
-            apply_scale(div(), scale::CAPTION)
-                .id(reset_id.clone())
-                .test_support()
-                .a11y_button(reset_id, "恢复默认快捷键")
-                .cursor_pointer()
-                .h(px(28.0))
-                .px(px(6.0))
-                .rounded(radius::CONTROL)
-                .text_color(palette.text_secondary)
-                .flex()
-                .items_center()
-                .on_prepaint(move |bounds, _, _| {
-                    tracker.set(reset_key.clone(), bounds);
-                })
-                .hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary))
-                .active(|s| s.bg(palette.bg_active_press))
-                .on_click(move |_, w, cx| on_reset(w, cx))
-                .child(cjk_inline_label("恢复默认")),
-        );
+        let mut reset_btn = apply_scale(div(), scale::CAPTION)
+            .id(reset_id.clone())
+            .test_support()
+            .a11y_button(reset_id, "恢复默认快捷键")
+            .h(px(28.0))
+            .px(px(6.0))
+            .rounded(radius::CONTROL)
+            .text_color(palette.text_secondary)
+            .flex()
+            .items_center()
+            .on_prepaint(move |bounds, _, _| {
+                tracker.set(reset_key.clone(), bounds);
+            })
+            .active(|s| s.bg(palette.bg_active_press))
+            .on_click(move |_, w, cx| on_reset(w, cx))
+            .child(cjk_inline_label("恢复默认"));
+        if !kbd_active {
+            reset_btn =
+                reset_btn.hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary));
+        }
+        row = row.child(reset_btn);
     }
     row
 }
@@ -721,6 +734,7 @@ fn render_segmented_control(
     prefix: &'static str,
     options: &[(&str, &str)],
     current: &str,
+    kbd_active: bool,
     tracker: KbdDynamicBoundsTracker,
     palette: &DesktopPalette,
     on_patch: CapturePatchFn,
@@ -819,66 +833,61 @@ fn render_segmented_control(
         let cache_item = Rc::clone(&cache_rc);
         let tr_item = tracker.clone();
         let key_item = btn_id.clone();
-        track = track.child(
-            apply_scale(
-                div(),
-                if selected {
-                    scale::CAPTION_MEDIUM
-                } else {
-                    scale::CAPTION
-                },
-            )
-            .id(btn_id.clone())
-            .test_support()
-            .a11y_button(btn_id, label_owned)
-            .cursor_pointer()
-            .relative()
-            .h(px(24.0))
-            .px(px(10.0))
-            .rounded(radius::CONTROL)
-            .bg(if selected && !has_measured {
-                palette.bg_elevated
+        let mut btn = apply_scale(
+            div(),
+            if selected {
+                scale::CAPTION_MEDIUM
             } else {
-                gpui::transparent_black()
-            })
-            .text_color(if selected {
-                palette.text_primary
-            } else {
-                palette.text_secondary
-            })
-            .flex()
-            .items_center()
-            .hover(move |s| {
-                if selected {
-                    s
-                } else {
-                    s.text_color(palette.text_primary)
+                scale::CAPTION
+            },
+        )
+        .id(btn_id.clone())
+        .test_support()
+        .a11y_button(btn_id, label_owned)
+        .relative()
+        .h(px(24.0))
+        .px(px(10.0))
+        .rounded(radius::CONTROL)
+        .bg(if selected && !has_measured {
+            palette.bg_elevated
+        } else {
+            gpui::transparent_black()
+        })
+        .text_color(if selected {
+            palette.text_primary
+        } else {
+            palette.text_secondary
+        })
+        .flex()
+        .items_center()
+        .on_prepaint(move |bounds: Bounds<Pixels>, window, _| {
+            tr_item.set(key_item.clone(), bounds);
+            let left = f32::from(bounds.origin.x);
+            let width = f32::from(bounds.size.width);
+            let mut c = cache_item.borrow_mut();
+            let changed = c
+                .items
+                .get(idx)
+                .is_none_or(|&(l, w)| (l - left).abs() > 0.5 || (w - width).abs() > 0.5);
+            if changed {
+                if idx >= c.items.len() {
+                    c.items.resize(idx + 1, (0.0, 0.0));
                 }
-            })
-            .on_prepaint(move |bounds: Bounds<Pixels>, window, _| {
-                tr_item.set(key_item.clone(), bounds);
-                let left = f32::from(bounds.origin.x);
-                let width = f32::from(bounds.size.width);
-                let mut c = cache_item.borrow_mut();
-                let changed = c
-                    .items
-                    .get(idx)
-                    .is_none_or(|&(l, w)| (l - left).abs() > 0.5 || (w - width).abs() > 0.5);
-                if changed {
-                    if idx >= c.items.len() {
-                        c.items.resize(idx + 1, (0.0, 0.0));
-                    }
-                    c.items[idx] = (left, width);
-                    window.refresh();
-                }
-            })
-            .on_click(move |_, w, cx| {
-                if !selected {
-                    cb(build_patch(&val_owned), w, cx);
-                }
-            })
-            .child(cjk_inline_label(label)),
-        );
+                c.items[idx] = (left, width);
+                window.refresh();
+            }
+        })
+        .on_click(move |_, w, cx| {
+            if !selected {
+                cb(build_patch(&val_owned), w, cx);
+            }
+        })
+        .child(cjk_inline_label(label));
+        if !kbd_active && !selected {
+            let hover_fg = palette.text_primary;
+            btn = btn.hover(move |s| s.text_color(hover_fg));
+        }
+        track = track.child(btn);
     }
     track.into_any_element()
 }
@@ -888,6 +897,7 @@ fn render_segmented_control(
 fn render_format_dropdown(
     current: ImageFormat,
     is_open: bool,
+    kbd_active: bool,
     tracker: KbdDynamicBoundsTracker,
     menu_kbd_active: bool,
     menu_idx: usize,
@@ -919,14 +929,13 @@ fn render_format_dropdown(
         cx,
     );
 
-    let trigger = apply_scale(div(), scale::CAPTION_MEDIUM)
+    let mut trigger = apply_scale(div(), scale::CAPTION_MEDIUM)
         .id("capture-format-trigger")
         .test_support()
         .a11y_button(
             "capture-format-trigger",
             format!("图片格式：{}", format_label(current)),
         )
-        .cursor_pointer()
         .h(px(28.0))
         .min_w(px(76.0))
         .px(px(10.0))
@@ -946,7 +955,6 @@ fn render_format_dropdown(
         .on_prepaint(move |bounds, _, _| {
             tracker.set("capture-format-trigger", bounds);
         })
-        .hover(|s| s.bg(palette.bg_item_hover))
         .active(|s| s.bg(palette.bg_active_press))
         .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -956,6 +964,9 @@ fn render_format_dropdown(
         })
         .child(cjk_inline_label(format_label(current)))
         .child(chev);
+    if !kbd_active {
+        trigger = trigger.hover(|s| s.bg(palette.bg_item_hover));
+    }
 
     let mut wrap = div().relative().child(trigger);
 
@@ -998,7 +1009,6 @@ fn render_format_dropdown(
                 .flex()
                 .items_center()
                 .justify_between()
-                .cursor_pointer()
                 .text_color(palette.text_primary)
                 .bg(if selected {
                     palette.bg_item_active

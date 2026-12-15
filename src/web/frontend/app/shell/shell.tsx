@@ -996,9 +996,12 @@ export function Sidebar({
 									<button
 										type="button"
 										className="menu-row"
-										disabled={accountWorking}
+										aria-disabled={accountWorking || undefined}
 										aria-label={`主题，当前${themeLabels[theme]}，切换为${themeLabels[nextTheme[theme]]}`}
-										onClick={() => void changeTheme()}
+										onClick={() => {
+											if (accountWorking) return;
+											void changeTheme();
+										}}
 									>
 										<ThemeIcon size={16} aria-hidden="true" />
 										<span>主题</span>

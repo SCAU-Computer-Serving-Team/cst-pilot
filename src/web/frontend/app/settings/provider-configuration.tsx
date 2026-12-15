@@ -411,8 +411,11 @@ export function ProviderConfigurationForm({
 								<button
 									type="button"
 									className="settings-inline-action"
-									disabled={endpointBusy || removing || pending}
-									onClick={() => void updateEndpoint(null)}
+									aria-disabled={endpointBusy || removing || pending || undefined}
+									onClick={() => {
+										if (endpointBusy || removing || pending) return;
+										void updateEndpoint(null);
+									}}
 								>
 									恢复默认
 								</button>
@@ -430,8 +433,11 @@ export function ProviderConfigurationForm({
 							<button
 								type="button"
 								className="settings-inline-action"
-								disabled={endpointBusy || removing || pending}
-								onClick={() => void updateEndpoint(null)}
+								aria-disabled={endpointBusy || removing || pending || undefined}
+								onClick={() => {
+									if (endpointBusy || removing || pending) return;
+									void updateEndpoint(null);
+								}}
 							>
 								恢复默认
 							</button>
@@ -475,8 +481,9 @@ export function ProviderConfigurationForm({
 									<button
 										type="button"
 										className="settings-inline-action"
-										disabled={endpointBusy || removing || pending}
+										aria-disabled={endpointBusy || removing || pending || undefined}
 										onClick={() => {
+											if (endpointBusy || removing || pending) return;
 											setBaseUrl(defaultUrl);
 											setError("");
 											if (provider.configuredBaseUrl) {
@@ -491,8 +498,11 @@ export function ProviderConfigurationForm({
 									<button
 										type="button"
 										className="settings-inline-action settings-inline-action--accent"
-										disabled={endpointBusy || removing || pending}
-										onClick={() => void updateEndpoint(trimmedUrl || null)}
+										aria-disabled={endpointBusy || removing || pending || undefined}
+										onClick={() => {
+											if (endpointBusy || removing || pending) return;
+											void updateEndpoint(trimmedUrl || null);
+										}}
 									>
 										{endpointBusy ? "保存中…" : "保存地址"}
 									</button>
@@ -517,16 +527,22 @@ export function ProviderConfigurationForm({
 							<button
 								type="button"
 								className="settings-inline-action"
-								disabled={catalogBusy || removing}
-								onClick={() => void testConnection()}
+								aria-disabled={catalogBusy || removing || undefined}
+								onClick={() => {
+									if (catalogBusy || removing) return;
+									void testConnection();
+								}}
 							>
 								{catalogBusy ? "检测中…" : "测试连接"}
 							</button>
 							<button
 								type="button"
 								className="settings-inline-action settings-inline-action--primary"
-								disabled={removing}
-								onClick={() => setEditingKey(true)}
+								aria-disabled={removing || undefined}
+								onClick={() => {
+									if (removing) return;
+									setEditingKey(true);
+								}}
 							>
 								更换密钥
 							</button>
@@ -596,8 +612,11 @@ export function ProviderConfigurationForm({
 									<button
 										type="button"
 										className="settings-inline-action"
-										disabled={catalogBusy || removing}
-										onClick={() => void testConnection()}
+										aria-disabled={catalogBusy || removing || undefined}
+										onClick={() => {
+											if (catalogBusy || removing) return;
+											void testConnection();
+										}}
 									>
 										{catalogBusy ? "检测中…" : "测试连接"}
 									</button>
@@ -621,8 +640,11 @@ export function ProviderConfigurationForm({
 								<button
 									type="button"
 									className="settings-inline-action"
-									disabled={catalogBusy || removing}
-									onClick={() => void refreshCatalog(true)}
+									aria-disabled={catalogBusy || removing || undefined}
+									onClick={() => {
+										if (catalogBusy || removing) return;
+										void refreshCatalog(true);
+									}}
 								>
 									{catalogBusy ? "检测中…" : "测试连接"}
 								</button>
@@ -679,8 +701,11 @@ export function ProviderConfigurationForm({
 								type="button"
 								className="btn-icon sm-28"
 								aria-label="刷新可用模型"
-								disabled={catalogBusy || removing}
-								onClick={() => void refreshCatalog(false)}
+								aria-disabled={catalogBusy || removing || undefined}
+								onClick={() => {
+									if (catalogBusy || removing) return;
+									void refreshCatalog(false);
+								}}
 							>
 								<RefreshCw size={14} className={catalogBusy ? "icon-spin" : undefined} aria-hidden="true" />
 							</button>

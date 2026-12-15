@@ -79,6 +79,7 @@ export function ComposerActions({
 			role="toolbar"
 			aria-label="输入框操作栏"
 			className="composer-actions"
+			data-kbd-active={footerKbdActive && footerActiveId !== null ? "true" : undefined}
 			style={{ position: "relative" }}
 			onKeyDown={handleFooterKeyDown}
 			onFocus={(event) => {
@@ -90,6 +91,7 @@ export function ComposerActions({
 					const key = `footer-${idx}`;
 					footerItemRefs.current.set(key, event.target);
 					setFooterActiveId(key);
+					if (event.target.matches(":focus-visible")) setFooterKbdActive(true);
 				}
 			}}
 			onBlur={(event) => {

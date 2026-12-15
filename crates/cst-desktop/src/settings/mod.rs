@@ -32,7 +32,9 @@ use crate::settings::general_tab::{
 };
 use crate::settings::preferences_tab::{PreferencesTabEvent, PreferencesTabView};
 use crate::settings::providers_tab::{ProvidersTabEvent, ProvidersTabView};
-use crate::settings::shortcuts_tab::{ShortcutsCaptureProps, render_shortcuts_tab};
+use crate::settings::shortcuts_tab::{
+    ShortcutsCaptureProps, ShortcutsTarget, render_shortcuts_tab, shortcuts_targets,
+};
 use crate::settings::tools_tab::{ToolsTabEvent, ToolsTabView};
 use crate::theme::kbd_focus::{
     DialogNavStep, KbdDynamicBoundsTracker, pointer_moved_past_threshold, resolve_dialog_nav_key,
@@ -292,6 +294,9 @@ pub struct SettingsView {
     logs_layout_override: Option<cst_os::KitLayout>,
     shortcuts_focus: FocusHandle,
     shortcuts_kbd_active: bool,
+    shortcuts_idx: usize,
+    shortcuts_last_pointer: Option<Point<Pixels>>,
+    shortcuts_tracker: KbdDynamicBoundsTracker,
     recording_hotkey: Option<&'static str>,
     providers_tab: Entity<ProvidersTabView>,
     preferences_tab: Entity<PreferencesTabView>,
@@ -431,13 +436,14 @@ impl SettingsView {
                 cx.notify();
             }
         }));
-        subs.push(cx.on_focus(&shortcuts_focus, window, |this, _, cx| {
+        subs.push(cx.on_focus(&shortcuts_focus, window, |this, window, cx| {
             let suppressed = this
                 .suppress_focus_kbd_for
                 .take()
                 .is_some_and(|h| h == this.shortcuts_focus);
             if !suppressed {
                 this.shortcuts_kbd_active = true;
+                this.shortcuts_last_pointer = Some(window.mouse_position());
             }
             cx.notify();
         }));
@@ -476,6 +482,9 @@ impl SettingsView {
             logs_layout_override: None,
             shortcuts_focus,
             shortcuts_kbd_active: false,
+            shortcuts_idx: 0,
+            shortcuts_last_pointer: None,
+            shortcuts_tracker: KbdDynamicBoundsTracker::new(),
             recording_hotkey: None,
             providers_tab,
             preferences_tab,
@@ -1016,43 +1025,128 @@ impl SettingsView {
         {
             return;
         }
+        let targets = {
+            let t = self.capture_tab.read(cx);
+            shortcuts_targets(t.settings())
+        };
+        if !targets.is_empty() {
+            self.shortcuts_idx = self.shortcuts_idx.min(targets.len() - 1);
+        } else {
+            self.shortcuts_idx = 0;
+        }
         let vp_h = f32::from(self.body_scroll.bounds().size.height).max(240.0);
         let page_step = (vp_h - 64.0).max(120.0);
+        let scrolled_down = f32::from(self.body_scroll.offset().y) < -1.0;
         match event.keystroke.key.as_str() {
             "up" => {
-                if f32::from(self.body_scroll.offset().y) >= -1.0 {
-                    self.focus_tab_bar_from_content(window, cx);
-                } else {
+                self.shortcuts_kbd_active = true;
+                self.shortcuts_last_pointer = Some(window.mouse_position());
+                if scrolled_down {
                     scroll_step_y(&self.body_scroll, 48.0);
-                    cx.notify();
+                } else if self.shortcuts_idx > 0 {
+                    self.shortcuts_idx -= 1;
+                    if let Some(target) = targets.get(self.shortcuts_idx) {
+                        scroll_dynamic_target_into_view(
+                            &self.body_scroll,
+                            &self.shortcuts_tracker,
+                            target.track_key(),
+                            16.0,
+                            window,
+                        );
+                    }
+                } else {
+                    self.focus_tab_bar_from_content(window, cx);
                 }
                 cx.stop_propagation();
+                cx.notify();
             }
             "down" => {
-                let _ = scroll_step_y(&self.body_scroll, -48.0);
+                self.shortcuts_kbd_active = true;
+                self.shortcuts_last_pointer = Some(window.mouse_position());
+                if self.shortcuts_idx + 1 < targets.len() {
+                    self.shortcuts_idx += 1;
+                    if let Some(target) = targets.get(self.shortcuts_idx) {
+                        scroll_dynamic_target_into_view(
+                            &self.body_scroll,
+                            &self.shortcuts_tracker,
+                            target.track_key(),
+                            16.0,
+                            window,
+                        );
+                    }
+                } else {
+                    let _ = scroll_step_y(&self.body_scroll, -48.0);
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "enter" | "space" if !event.is_held => {
+                self.shortcuts_kbd_active = true;
+                self.shortcuts_last_pointer = Some(window.mouse_position());
+                if let Some(&target) = targets.get(self.shortcuts_idx) {
+                    match target {
+                        ShortcutsTarget::ResetDefaults => {
+                            self.recording_hotkey = None;
+                            self.shortcuts_idx = 0;
+                            self.capture_tab.update(cx, |tab, cx| {
+                                tab.patch_settings_external(
+                                    serde_json::json!({
+                                        "regionHotkey": "F1",
+                                        "quickHotkey": "LCtrl+RCtrl",
+                                    }),
+                                    Some("已恢复默认截图快捷键。".to_owned()),
+                                    cx,
+                                );
+                            });
+                        }
+                        ShortcutsTarget::RegionHotkey => {
+                            self.recording_hotkey = Some("regionHotkey");
+                        }
+                        ShortcutsTarget::QuickHotkey => {
+                            self.recording_hotkey = Some("quickHotkey");
+                        }
+                    }
+                }
                 cx.stop_propagation();
                 cx.notify();
             }
             "pageup" => {
-                if f32::from(self.body_scroll.offset().y) >= -1.0 {
+                self.shortcuts_kbd_active = true;
+                self.shortcuts_last_pointer = Some(window.mouse_position());
+                if !scrolled_down && self.shortcuts_idx == 0 {
                     self.focus_tab_bar_from_content(window, cx);
+                } else if !scrolled_down {
+                    self.shortcuts_idx = 0;
                 } else {
                     scroll_step_y(&self.body_scroll, page_step);
-                    cx.notify();
                 }
                 cx.stop_propagation();
+                cx.notify();
             }
             "pagedown" => {
+                self.shortcuts_kbd_active = true;
+                self.shortcuts_last_pointer = Some(window.mouse_position());
+                if !targets.is_empty() {
+                    self.shortcuts_idx = targets.len() - 1;
+                }
                 let _ = scroll_step_y(&self.body_scroll, -page_step);
                 cx.stop_propagation();
                 cx.notify();
             }
             "home" => {
+                self.shortcuts_kbd_active = true;
+                self.shortcuts_last_pointer = Some(window.mouse_position());
+                self.shortcuts_idx = 0;
                 self.body_scroll.set_offset(point(px(0.0), px(0.0)));
                 cx.stop_propagation();
                 cx.notify();
             }
             "end" => {
+                self.shortcuts_kbd_active = true;
+                self.shortcuts_last_pointer = Some(window.mouse_position());
+                if !targets.is_empty() {
+                    self.shortcuts_idx = targets.len() - 1;
+                }
                 let max_y = f32::from(self.body_scroll.max_offset().y).max(0.0);
                 self.body_scroll.set_offset(point(px(0.0), px(-max_y)));
                 cx.stop_propagation();
@@ -1523,10 +1617,20 @@ impl Render for SettingsView {
             .gap(space::GROUP)
             .on_key_down(cx.listener(Self::handle_tab_bar_key))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
+                let mut changed = false;
                 if this.tab_kbd_active
                     && pointer_moved_past_threshold(&mut this.tab_last_pointer, ev.position)
                 {
                     this.tab_kbd_active = false;
+                    changed = true;
+                }
+                if this.shortcuts_kbd_active
+                    && pointer_moved_past_threshold(&mut this.shortcuts_last_pointer, ev.position)
+                {
+                    this.shortcuts_kbd_active = false;
+                    changed = true;
+                }
+                if changed {
                     cx.notify();
                 }
             }));
@@ -1739,6 +1843,10 @@ impl Render for SettingsView {
                     let t = self.capture_tab.read(cx);
                     (t.settings().clone(), t.status().clone())
                 };
+                let targets = shortcuts_targets(&cap_settings);
+                let active_target = targets
+                    .get(self.shortcuts_idx.min(targets.len().saturating_sub(1)))
+                    .copied();
                 render_shortcuts_tab(
                     ShortcutsCaptureProps {
                         settings: &cap_settings,
@@ -1746,6 +1854,7 @@ impl Render for SettingsView {
                         recording_field: self.recording_hotkey,
                         on_toggle_record: Rc::new(move |field, w, cx| {
                             e_record.update(cx, |this, cx| {
+                                this.shortcuts_kbd_active = false;
                                 if this.recording_hotkey == Some(field) {
                                     this.recording_hotkey = None;
                                 } else {
@@ -1759,7 +1868,9 @@ impl Render for SettingsView {
                         }),
                         on_reset_defaults: Rc::new(move |_, cx| {
                             e_reset.update(cx, |this, cx| {
+                                this.shortcuts_kbd_active = false;
                                 this.recording_hotkey = None;
+                                this.shortcuts_idx = 0;
                                 this.capture_tab.update(cx, |tab, cx| {
                                     tab.patch_settings_external(
                                         serde_json::json!({
@@ -1773,6 +1884,8 @@ impl Render for SettingsView {
                                 cx.notify();
                             });
                         }),
+                        tracker: self.shortcuts_tracker.clone(),
+                        active_target,
                     },
                     mono_family,
                     &palette,
@@ -1782,6 +1895,8 @@ impl Render for SettingsView {
                     Rc::new(move |ev, w, cx| {
                         e_short_key.update(cx, |this, cx| this.handle_shortcuts_key(ev, w, cx));
                     }),
+                    window,
+                    cx,
                 )
                 .into_any_element()
             }
@@ -1838,10 +1953,20 @@ impl Render for SettingsView {
             .flex()
             .flex_col()
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _w, cx| {
+                let mut changed = false;
                 if this.tab_kbd_active
                     && pointer_moved_past_threshold(&mut this.tab_last_pointer, ev.position)
                 {
                     this.tab_kbd_active = false;
+                    changed = true;
+                }
+                if this.shortcuts_kbd_active
+                    && pointer_moved_past_threshold(&mut this.shortcuts_last_pointer, ev.position)
+                {
+                    this.shortcuts_kbd_active = false;
+                    changed = true;
+                }
+                if changed {
                     cx.notify();
                 }
             }))

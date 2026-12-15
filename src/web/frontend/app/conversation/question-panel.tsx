@@ -53,16 +53,22 @@ export function QuestionPanel({
 				<div className="question-controls">
 					<Button
 						className="tier-1-btn-primary question-apply"
-						isDisabled={busy}
-						onPress={() => void respond(true)}
+						aria-disabled={busy || undefined}
+						onPress={() => {
+							if (busy) return;
+							void respond(true);
+						}}
 					>
 						确认
 					</Button>
 					<Button
 						variant="ghost"
 						className="btn-ghost question-skip"
-						isDisabled={busy}
-						onPress={() => void respond(false)}
+						aria-disabled={busy || undefined}
+						onPress={() => {
+							if (busy) return;
+							void respond(false);
+						}}
 					>
 						取消
 					</Button>
@@ -128,16 +134,23 @@ export function QuestionPanel({
 					<div className="question-action-buttons">
 						<Button
 							className="tier-1-btn-primary question-apply"
-							isDisabled={busy || (question.kind === "select" && !value)}
-							onPress={() => void respond(value)}
+							isDisabled={question.kind === "select" && !value}
+							aria-disabled={busy || undefined}
+							onPress={() => {
+								if (busy) return;
+								void respond(value);
+							}}
 						>
 							提交
 						</Button>
 						<Button
 							variant="ghost"
 							className="btn-ghost question-skip"
-							isDisabled={busy}
-							onPress={() => void respond(null)}
+							aria-disabled={busy || undefined}
+							onPress={() => {
+								if (busy) return;
+								void respond(null);
+							}}
 						>
 							跳过
 						</Button>

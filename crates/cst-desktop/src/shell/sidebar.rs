@@ -109,6 +109,9 @@ pub fn render_sidebar(
     account_initial: SharedString,
     account_menu_open: bool,
     collapse_btn_focus: &FocusHandle,
+    new_btn_focus: &FocusHandle,
+    dashboard_btn_focus: &FocusHandle,
+    all_sessions_btn_focus: &FocusHandle,
     account_btn_focus: &FocusHandle,
     settings_btn_focus: &FocusHandle,
     palette: &DesktopPalette,
@@ -658,6 +661,15 @@ pub fn render_sidebar(
                                         .items_center()
                                         .justify_center()
                                         .on_icon_press(press_state)
+                                        .on_key_down({
+                                            let on_col_key = Rc::clone(&on_collapse);
+                                            move |ev, window, cx| {
+                                                if crate::settings::activates_button(ev) {
+                                                    cx.stop_propagation();
+                                                    (on_col_key)(window, cx);
+                                                }
+                                            }
+                                        })
                                         .on_click(move |_, window, cx| (on_collapse)(window, cx))
                                         .child(motion::animated_icon_press(
                                             "sidebar-collapse-btn",
@@ -715,6 +727,7 @@ pub fn render_sidebar(
                                             false,
                                             Some(hs),
                                         )
+                                        .track_focus(new_btn_focus)
                                         .tab_index(0)
                                         .w(height::CONTROL)
                                         .h(height::CONTROL)
@@ -724,6 +737,15 @@ pub fn render_sidebar(
                                         .items_center()
                                         .justify_center()
                                         .on_icon_press(press_state)
+                                        .on_key_down({
+                                            let on_new_key = Rc::clone(&on_new);
+                                            move |ev, window, cx| {
+                                                if crate::settings::activates_button(ev) {
+                                                    cx.stop_propagation();
+                                                    (on_new_key)(window, cx);
+                                                }
+                                            }
+                                        })
                                         .on_click(move |_, window, cx| (on_new)(window, cx))
                                         .child(motion::animated_icon_press(
                                             "sidebar-new-session-btn",
@@ -768,16 +790,18 @@ pub fn render_sidebar(
                                         IconName::LayoutDashboard,
                                         "仪表盘",
                                         false,
+                                        dashboard_btn_focus,
                                         palette,
-                                        move |w, cx| (on_dash)(w, cx),
+                                        on_dash,
                                     ))
                                     .child(sidebar_nav_item(
                                         "sidebar-all-sessions-btn",
                                         IconName::RotateCcwClock,
                                         "全部会话",
                                         !batch_mode && matches!(route, ShellRoute::AllSessions),
+                                        all_sessions_btn_focus,
                                         palette,
-                                        move |w, cx| (on_all)(w, cx),
+                                        on_all,
                                     )),
                             )
                             // 2c. Recent sessions group `CzUNm` (`28px` header + `8px` gap + scrollable list)
@@ -1335,9 +1359,11 @@ fn sidebar_nav_item(
     icon: IconName,
     label: &'static str,
     active: bool,
+    focus_handle: &FocusHandle,
     palette: &DesktopPalette,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
+    on_click: Rc<dyn Fn(&mut Window, &mut App)>,
 ) -> impl IntoElement {
+    let on_key = Rc::clone(&on_click);
     apply_scale(
         div(),
         if active {
@@ -1349,6 +1375,7 @@ fn sidebar_nav_item(
     .id(id)
     .test_support()
     .a11y_button(id, label)
+    .track_focus(focus_handle)
     .tab_index(0)
     .h(px(36.0))
     .px(space::MD)
@@ -1368,6 +1395,12 @@ fn sidebar_nav_item(
         } else {
             palette.bg_item_hover
         })
+    })
+    .on_key_down(move |ev, w, cx| {
+        if crate::settings::activates_button(ev) {
+            cx.stop_propagation();
+            on_key(w, cx);
+        }
     })
     .on_click(move |_, w, cx| on_click(w, cx))
     .child(

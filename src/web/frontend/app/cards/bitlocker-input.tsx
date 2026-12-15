@@ -94,6 +94,9 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 				setBusy(false);
 				setShow(false);
 				setError(cause.message);
+				requestAnimationFrame(() => {
+					document.getElementById(`key-${request.requestId}`)?.focus({ preventScroll: true });
+				});
 			} else {
 				setPassword("");
 				setShow(false);
@@ -185,19 +188,36 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 				</p>
 			)}
 			{uncertain && (
-				<button type="button" className="special-tool-link" disabled={busy} onClick={() => void reconcile()}>
+				<button
+					type="button"
+					className="special-tool-link"
+					aria-disabled={busy || undefined}
+					onClick={() => {
+						if (busy) return;
+						void reconcile();
+					}}
+				>
 					重新同步
 				</button>
 			)}
 			<div className="special-tool-actions">
-				<button type="submit" className="tier-1-btn-primary" disabled={busy || uncertain || !seconds}>
+				<button
+					type="submit"
+					className="tier-1-btn-primary"
+					disabled={uncertain || !seconds}
+					aria-disabled={busy || undefined}
+				>
 					{request.kind === "decrypt" ? "确认关闭加密" : request.kind === "parameter" ? "确认解锁" : "解锁"}
 				</button>
 				<button
 					type="button"
 					className="tier-1-btn-outline"
-					disabled={busy || uncertain || !seconds}
-					onClick={() => void submit(true)}
+					disabled={uncertain || !seconds}
+					aria-disabled={busy || undefined}
+					onClick={() => {
+						if (busy) return;
+						void submit(true);
+					}}
 				>
 					取消
 				</button>

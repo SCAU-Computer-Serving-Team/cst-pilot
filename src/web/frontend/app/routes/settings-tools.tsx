@@ -345,7 +345,7 @@ export default function ToolsSettings() {
 					: "未配置";
 
 		return (
-			<div key={`subpage-${subpage}`} className="settings-subpage-enter">
+			<div key={`subpage-${subpage}`} className="settings-subpage-enter" data-settings-subpage="true">
 				<div className="settings-subpage-head">
 					<button ref={backButtonRef} type="button" className="settings-back" onClick={closeSubpage}>
 						<ArrowLeft size={14} aria-hidden="true" />
@@ -458,16 +458,20 @@ export default function ToolsSettings() {
 								<button
 									type="button"
 									className="settings-inline-action"
-									disabled={testing || busy}
-									onClick={() => void runProbe()}
+									aria-disabled={testing || busy || undefined}
+									onClick={() => {
+										if (testing || busy) return;
+										void runProbe();
+									}}
 								>
 									{testing ? "测试中…" : "测试连接"}
 								</button>
 								<button
 									type="button"
 									className="settings-inline-action settings-inline-action--primary"
-									disabled={busy}
+									aria-disabled={busy || undefined}
 									onClick={() => {
+										if (busy) return;
 										setEditingKey((prev) => {
 											if (prev) setApiKeyDraft("");
 											return !prev;
@@ -480,12 +484,15 @@ export default function ToolsSettings() {
 									<button
 										type="button"
 										className="settings-inline-action"
-										disabled={busy}
-										onClick={() => {
+										aria-disabled={busy || undefined}
+										onClick={(event) => {
+											if (busy) return;
+											const sibling = event.currentTarget.previousElementSibling as HTMLElement | null;
 											setClearKey(true);
 											setEditingKey(false);
 											setApiKeyDraft("");
 											if (isExa) setExaDeepEnabled(false);
+											requestAnimationFrame(() => focusSettingsStop(sibling));
 										}}
 									>
 										清除
@@ -543,7 +550,7 @@ export default function ToolsSettings() {
 												label="深度档位"
 												value={exaDeepType === "deep-lite" ? "deep-lite" : "deep"}
 												items={DEEP_TYPE_ITEMS}
-												disabled={busy}
+												busy={busy}
 												onChange={(val) => setExaDeepType(val === "deep-lite" ? "deep-lite" : "deep")}
 											/>
 										</div>
@@ -553,7 +560,7 @@ export default function ToolsSettings() {
 												label="深度超时"
 												value={String(exaDeepTimeoutMs)}
 												items={DEEP_TIMEOUT_ITEMS}
-												disabled={busy}
+												busy={busy}
 												onChange={(val) => setExaDeepTimeoutMs(Number(val))}
 											/>
 										</div>
@@ -564,10 +571,24 @@ export default function ToolsSettings() {
 					)}
 
 					<div className="settings-custom-actions">
-						<Button variant="secondary" isDisabled={busy} onPress={closeSubpage}>
+						<Button
+							variant="secondary"
+							aria-disabled={busy || undefined}
+							onPress={() => {
+								if (busy) return;
+								closeSubpage();
+							}}
+						>
 							取消
 						</Button>
-						<Button variant="primary" isDisabled={busy} onPress={() => void saveSubpage()}>
+						<Button
+							variant="primary"
+							aria-disabled={busy || undefined}
+							onPress={() => {
+								if (busy) return;
+								void saveSubpage();
+							}}
+						>
 							{busy ? "保存中…" : "保存变更"}
 						</Button>
 					</div>

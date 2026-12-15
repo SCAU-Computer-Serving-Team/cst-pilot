@@ -34,6 +34,9 @@ impl AppShell {
 
         let root_focus = cx.focus_handle();
         let sidebar_collapse_focus = cx.focus_handle().tab_stop(true);
+        let sidebar_new_focus = cx.focus_handle().tab_stop(true);
+        let sidebar_dashboard_focus = cx.focus_handle().tab_stop(true);
+        let sidebar_all_sessions_focus = cx.focus_handle().tab_stop(true);
         let topbar_expand_focus = cx.focus_handle().tab_stop(true);
         let topbar_recent_focus = cx.focus_handle().tab_stop(true);
         let topbar_session_more_focus = cx.focus_handle().tab_stop(true);
@@ -208,6 +211,10 @@ impl AppShell {
             sidebar_context_menu: None,
             sidebar_menu_prior_focus: None,
             sidebar_menu_focus: cx.focus_handle(),
+            sidebar_menu_idx: 0,
+            sidebar_menu_kbd_active: false,
+            sidebar_menu_last_pointer: None,
+            sidebar_menu_tracker: crate::theme::kbd_focus::KbdDynamicBoundsTracker::new(),
             rename_modal: None,
             rename_trap_focus: cx.focus_handle(),
             recent_drawer_open: false,
@@ -216,8 +223,16 @@ impl AppShell {
             topbar_session_more_open: false,
             topbar_session_more_prior_focus: None,
             topbar_session_more_anchor_x: Rc::new(std::cell::Cell::new(220.0)),
+            topbar_session_more_idx: 0,
+            topbar_session_more_kbd_active: false,
+            topbar_session_more_last_pointer: None,
+            topbar_session_more_tracker: crate::theme::kbd_focus::KbdDynamicBoundsTracker::new(),
             account_menu_open: false,
             account_menu_prior_focus: None,
+            account_menu_idx: 0,
+            account_menu_kbd_active: false,
+            account_menu_last_pointer: None,
+            account_menu_tracker: crate::theme::kbd_focus::KbdDynamicBoundsTracker::new(),
             web_switch_confirm: None,
             web_switch_trap_focus: cx.focus_handle(),
             web_switch_cancel_focus: cx.focus_handle().tab_stop(true),
@@ -262,6 +277,9 @@ impl AppShell {
             allow_immediate_close: false,
             root_focus: root_focus.clone(),
             sidebar_collapse_focus,
+            sidebar_new_focus,
+            sidebar_dashboard_focus,
+            sidebar_all_sessions_focus,
             topbar_expand_focus,
             topbar_recent_focus,
             topbar_session_more_focus,

@@ -408,7 +408,7 @@ export default function Settings() {
 				hasActiveBlockingModal(document) ||
 				hasActiveBlockingPopover(document) ||
 				document.querySelector(
-					'.palette-scrim, .standby-scrim, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-recording="true"], .is-recording',
+					'.palette-scrim, .standby-scrim, [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-recording="true"], .is-recording, [data-settings-subpage="true"]',
 				)
 			) {
 				return;

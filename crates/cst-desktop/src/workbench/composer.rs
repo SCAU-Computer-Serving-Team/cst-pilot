@@ -20,6 +20,7 @@ use gpui_kit::component::input::{
     OutdentInline, Textarea, TextareaState,
 };
 use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
@@ -283,6 +284,7 @@ pub struct ComposerView {
     queue_selected_id: Option<String>,
     queue_action: Option<QueueRowAction>,
     attach_btn_focus: FocusHandle,
+    capture_btn_focus: FocusHandle,
     model_btn_focus: FocusHandle,
     context_btn_focus: FocusHandle,
     send_btn_focus: FocusHandle,
@@ -340,6 +342,7 @@ impl ComposerView {
         });
 
         let attach_btn_focus = cx.focus_handle().tab_stop(true);
+        let capture_btn_focus = cx.focus_handle().tab_stop(true);
         let model_btn_focus = cx.focus_handle().tab_stop(true);
         let context_btn_focus = cx.focus_handle().tab_stop(true);
         let send_btn_focus = cx.focus_handle().tab_stop(true);
@@ -409,6 +412,7 @@ impl ComposerView {
             queue_selected_id: None,
             queue_action: None,
             attach_btn_focus,
+            capture_btn_focus,
             model_btn_focus,
             context_btn_focus,
             send_btn_focus,
@@ -1938,15 +1942,40 @@ impl ComposerView {
         }
     }
 
+    fn trigger_region_capture(&mut self, cx: &mut Context<Self>) {
+        let dark_mode = crate::theme::DesktopThemeGlobal::current(cx)
+            .palette
+            .mode
+            .is_dark();
+        let client = self.client.clone();
+        let origin_draft_key = match &self.draft_key {
+            DraftKey::NewSession => "new".to_owned(),
+            DraftKey::Session(sid) => format!("session:{sid}"),
+        };
+        cx.spawn(async move |weak, cx| {
+            if let Err(err) = client
+                .trigger_capture("region", true, dark_mode, Some(origin_draft_key))
+                .await
+            {
+                let _ = weak.update(cx, |_, cx| {
+                    cx.emit(ComposerHostEvent::ErrorMessage(err.to_string()));
+                });
+            }
+        })
+        .detach();
+    }
+
     fn footer_focused_slot(&self, window: &Window) -> Option<usize> {
         if self.attach_btn_focus.is_focused(window) {
             Some(0)
-        } else if self.context_btn_focus.is_focused(window) {
+        } else if self.capture_btn_focus.is_focused(window) {
             Some(1)
-        } else if self.model_btn_focus.is_focused(window) {
+        } else if self.context_btn_focus.is_focused(window) {
             Some(2)
-        } else if self.send_btn_focus.is_focused(window) {
+        } else if self.model_btn_focus.is_focused(window) {
             Some(3)
+        } else if self.send_btn_focus.is_focused(window) {
+            Some(4)
         } else {
             None
         }
@@ -1968,6 +1997,7 @@ impl ComposerView {
         };
         let focuses = [
             &self.attach_btn_focus,
+            &self.capture_btn_focus,
             &self.context_btn_focus,
             &self.model_btn_focus,
             &self.send_btn_focus,
@@ -1992,9 +2022,10 @@ impl ComposerView {
                 cx.stop_propagation();
                 match slot {
                     0 => self.open_attach_dialog(cx),
-                    1 => self.toggle_context_popover(provider, window, cx),
-                    2 => self.toggle_model_picker(true, window, cx),
-                    3 => {
+                    1 => self.trigger_region_capture(cx),
+                    2 => self.toggle_context_popover(provider, window, cx),
+                    3 => self.toggle_model_picker(true, window, cx),
+                    4 => {
                         if let Some(sid_abort) = abort_session_id {
                             let c = self.client.clone();
                             cx.spawn(async move |weak, cx| {
@@ -2988,6 +3019,7 @@ impl Render for ComposerView {
         // 4. Bottom `28px` action bar (`QG05v`)
         self.footer_tracker.clear();
         let tr_attach = self.footer_tracker.clone();
+        let tr_capture = self.footer_tracker.clone();
         let tr_ctx = self.footer_tracker.clone();
         let tr_model = self.footer_tracker.clone();
         let tr_send = self.footer_tracker.clone();
@@ -3026,7 +3058,7 @@ impl Render for ComposerView {
         let ent_ctx_btn = entity.clone();
         let prov_for_ctx = cur_provider.clone();
         let context_ring = div()
-            .on_prepaint(move |bounds, _, _| tr_ctx.set("footer-1", bounds))
+            .on_prepaint(move |bounds, _, _| tr_ctx.set("footer-2", bounds))
             .child(render_context_ring_button(
                 percent_opt,
                 &self.context_btn_focus,
@@ -3072,7 +3104,7 @@ impl Render for ComposerView {
                     this.toggle_model_picker(false, w, cx);
                 });
             })
-            .on_prepaint(move |bounds, _, _| tr_model.set("footer-2", bounds))
+            .on_prepaint(move |bounds, _, _| tr_model.set("footer-3", bounds))
             .child(
                 div()
                     .max_w(px(148.0))
@@ -3160,7 +3192,7 @@ impl Render for ComposerView {
                     ent_send.update(cx, |this, cx| this.trigger_submit_from_button(w, cx));
                 }
             })
-            .on_prepaint(move |bounds, _, _| tr_send.set("footer-3", bounds))
+            .on_prepaint(move |bounds, _, _| tr_send.set("footer-4", bounds))
             .child(motion::animated_icon_swap(
                 "composer-send-mode",
                 is_abort_mode,
@@ -3348,7 +3380,7 @@ impl Render for ComposerView {
                 .then(|| self.footer_focused_slot(window))
                 .flatten();
         let footer_spec = footer_slot.map(|slot| {
-            let tone = if slot == 3 {
+            let tone = if slot == 4 {
                 KbdTone::Accent
             } else {
                 KbdTone::Neutral
@@ -3363,39 +3395,24 @@ impl Render for ComposerView {
             .test_support()
             .a11y_button("composer-capture-btn", "框选截图")
             .desktop_tooltip("composer-capture-btn", "框选截图")
+            .track_focus(&self.capture_btn_focus)
             .tab_index(0)
-            .cursor_pointer()
             .w(height::COMPACT)
             .h(height::COMPACT)
             .rounded(radius::CONTROL)
             .flex()
             .items_center()
             .justify_center()
-            .hover(|s| s.bg(palette.bg_item_hover))
+            .when(!self.footer_kbd_active, |el| {
+                el.hover(|s| s.bg(palette.bg_item_hover))
+            })
             .on_click(move |_, _window, cx| {
-                let dark_mode = crate::theme::DesktopThemeGlobal::current(cx)
-                    .palette
-                    .mode
-                    .is_dark();
                 ent_capture.update(cx, |this, cx| {
-                    let client = this.client.clone();
-                    let origin_draft_key = match &this.draft_key {
-                        DraftKey::NewSession => "new".to_owned(),
-                        DraftKey::Session(sid) => format!("session:{sid}"),
-                    };
-                    cx.spawn(async move |weak, cx| {
-                        if let Err(err) = client
-                            .trigger_capture("region", true, dark_mode, Some(origin_draft_key))
-                            .await
-                        {
-                            let _ = weak.update(cx, |_, cx| {
-                                cx.emit(ComposerHostEvent::ErrorMessage(err.to_string()));
-                            });
-                        }
-                    })
-                    .detach();
+                    this.footer_kbd_active = false;
+                    this.trigger_region_capture(cx);
                 });
             })
+            .on_prepaint(move |bounds, _, _| tr_capture.set("footer-1", bounds))
             .child(
                 Icon::new(IconName::Scissors)
                     .size(px(15.0))

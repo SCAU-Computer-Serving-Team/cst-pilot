@@ -434,8 +434,10 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 						ref={setItemRef("save")}
 						type="button"
 						className="tier-1-btn-primary export-generate"
-						disabled={running || !snapshot || previewPending}
+						disabled={!snapshot || previewPending}
+						aria-disabled={running || undefined}
 						onClick={() => {
+							if (running) return;
 							clearKeyboard();
 							void generate();
 						}}

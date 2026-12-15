@@ -39,7 +39,7 @@ export function CatalogRefreshButton() {
 		<button
 			type="button"
 			className="tier-1-btn-outline settings-action settings-catalog-refresh"
-			disabled={working}
+			aria-disabled={working || undefined}
 			aria-busy={working}
 			onClick={() => void refresh()}
 		>
