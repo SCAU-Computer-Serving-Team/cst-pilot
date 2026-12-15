@@ -182,6 +182,10 @@ impl WorkbenchView {
         self.lightbox.is_some() || self.pending_edit_confirm.is_some()
     }
 
+    pub(crate) fn has_visual_modal(&self) -> bool {
+        self.has_modal() || self.last_lightbox.is_some()
+    }
+
     pub fn mark_left_home_route(&mut self) {
         self.welcome_stagger_done = true;
     }
@@ -1587,6 +1591,7 @@ impl WorkbenchView {
                                             let rm = d.images.remove(pos);
                                             crate::workbench::image_viewer::evict_gpui_image_cache_handle(
                                                 rm.instance_id(),
+                                                cx,
                                             );
                                             removed_cap_id = rm.capture_id().map(str::to_owned);
                                         }
@@ -1739,6 +1744,8 @@ impl WorkbenchView {
                     transparency_enabled,
                     scale_factor,
                     window.viewport_size(),
+                    window,
+                    cx,
                 )
                 .into_any_element()
             })

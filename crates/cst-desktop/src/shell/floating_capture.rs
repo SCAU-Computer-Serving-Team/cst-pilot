@@ -72,19 +72,19 @@ impl FloatingCaptureEntry {
         }
     }
 
-    fn demote_to_disk(self) -> Option<Self> {
+    fn demote_to_disk(&self) -> Option<Self> {
         match self {
             Self::Loaded(h) => {
                 let capture_id = h.capture_id()?.to_owned();
                 Some(Self::StagedDisk {
                     capture_id,
                     mime_type: h.mime_type().to_owned(),
-                    staged_path: h.staged_path().map(str::to_owned),
+                    staged_path: Some(h.staged_path()?.to_owned()),
                     env_context: h.env_context(),
                     file_name: h.file_name().map(str::to_owned),
                 })
             }
-            Self::StagedDisk { .. } => Some(self),
+            Self::StagedDisk { .. } => Some(self.clone()),
         }
     }
 }
@@ -215,10 +215,10 @@ fn read_staged_file_capped(path: &str) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= MAX_DISK_PREVIEW_READ_BYTES).then_some(bytes)
 }
 
-fn evict_floating_entry_caches(entry: &FloatingCaptureEntry) {
+fn evict_floating_entry_caches(entry: &FloatingCaptureEntry, cx: &mut App) {
     match entry {
         FloatingCaptureEntry::Loaded(h) => {
-            evict_gpui_image_cache_handle(h.instance_id());
+            evict_gpui_image_cache_handle(h.instance_id(), cx);
             let dock_key = format!("loaded:{}", h.instance_id());
             DOCK_THUMB_CACHE.with(|c| c.borrow_mut().remove(&dock_key));
             if let Some(cid) = h.capture_id() {
@@ -273,9 +273,10 @@ pub(crate) enum FloatingDropTarget {
     Composer,
 }
 
-/// 窗口内实时投放区域注册表（仅在拖拽悬浮窗时由侧栏会话行与输入框写入，平时零开销）。
+/// 窗口内实时投放区域注册表（仅在悬浮窗显示或拖拽时由侧栏会话行与输入框写入，平时零开销）。
 #[derive(Default)]
 pub(crate) struct FloatingCaptureDropTargets {
+    pub(crate) dock_visible: bool,
     pub(crate) dragging: bool,
     pub(crate) hovered: Option<FloatingDropTarget>,
     pub(crate) sidebar_rows: Vec<(String, Bounds<Pixels>)>,
@@ -285,6 +286,17 @@ pub(crate) struct FloatingCaptureDropTargets {
 impl gpui::Global for FloatingCaptureDropTargets {}
 
 impl FloatingCaptureDropTargets {
+    pub(crate) fn register_sidebar_row(
+        &mut self,
+        id: String,
+        bounds: Bounds<Pixels>,
+        clip: Bounds<Pixels>,
+    ) {
+        if bounds.intersects(&clip) {
+            self.sidebar_rows.push((id, bounds.intersect(&clip)));
+        }
+    }
+
     pub(crate) fn hit_test(&self, point: Point<Pixels>) -> Option<FloatingDropTarget> {
         for (sid, bounds) in &self.sidebar_rows {
             if bounds.contains(&point) {
@@ -456,6 +468,7 @@ impl FloatingDockDragState {
         self.bob_weight = 0.0;
         if cx.has_global::<FloatingCaptureDropTargets>() {
             let g = cx.global_mut::<FloatingCaptureDropTargets>();
+            g.dock_visible = false;
             g.dragging = false;
             g.hovered = None;
             g.sidebar_rows.clear();
@@ -627,7 +640,7 @@ impl AppShell {
         cx.notify();
     }
 
-    fn push_floating_entry(&mut self, entry: FloatingCaptureEntry) {
+    fn push_floating_entry(&mut self, entry: FloatingCaptureEntry, cx: &mut App) {
         self.floating_captures.push(entry);
         // 超过软上限 12 张时，把最早的内存句柄按需降级为磁盘暂存引用，释放解码池而不丢失截图（B07）
         let loaded_count = self
@@ -641,22 +654,12 @@ impl AppShell {
                 if to_demote == 0 {
                     break;
                 }
-                if matches!(slot, FloatingCaptureEntry::Loaded(_)) {
-                    let placeholder = FloatingCaptureEntry::StagedDisk {
-                        capture_id: String::new(),
-                        mime_type: String::new(),
-                        staged_path: None,
-                        env_context: None,
-                        file_name: None,
-                    };
-                    let old = std::mem::replace(slot, placeholder);
-                    if let FloatingCaptureEntry::Loaded(ref h) = old {
-                        evict_gpui_image_cache_handle(h.instance_id());
-                    }
-                    if let Some(demoted) = old.demote_to_disk() {
-                        *slot = demoted;
-                        to_demote -= 1;
-                    }
+                if let FloatingCaptureEntry::Loaded(h) = &*slot
+                    && let Some(demoted) = slot.demote_to_disk()
+                {
+                    evict_gpui_image_cache_handle(h.instance_id(), cx);
+                    *slot = demoted;
+                    to_demote -= 1;
                 }
             }
         }
@@ -688,13 +691,16 @@ impl AppShell {
         else {
             // 解码失败但磁盘暂存文件存在时，保留磁盘暂存引用至浮窗供重试或显式丢弃（B07 / P1-08）
             if payload.staged_path.is_some() {
-                self.push_floating_entry(FloatingCaptureEntry::StagedDisk {
-                    capture_id: payload.id.clone(),
-                    mime_type: payload.mime_type.clone(),
-                    staged_path: payload.staged_path.clone(),
-                    env_context: env_val,
-                    file_name,
-                });
+                self.push_floating_entry(
+                    FloatingCaptureEntry::StagedDisk {
+                        capture_id: payload.id.clone(),
+                        mime_type: payload.mime_type.clone(),
+                        staged_path: payload.staged_path.clone(),
+                        env_context: env_val,
+                        file_name,
+                    },
+                    cx,
+                );
                 if is_quick && payload.notify {
                     self.emit_quick_capture_os_notice(payload, None, false);
                 }
@@ -727,13 +733,16 @@ impl AppShell {
             Ok(h) => h,
             Err(err) => {
                 // 内存池预算拒绝时不丢失已领取截图：保留可重试磁盘引用在右下角浮窗（B07 / P1-08）
-                self.push_floating_entry(FloatingCaptureEntry::StagedDisk {
-                    capture_id: payload.id.clone(),
-                    mime_type: payload.mime_type.clone(),
-                    staged_path: payload.staged_path.clone(),
-                    env_context: env_val,
-                    file_name,
-                });
+                self.push_floating_entry(
+                    FloatingCaptureEntry::StagedDisk {
+                        capture_id: payload.id.clone(),
+                        mime_type: payload.mime_type.clone(),
+                        staged_path: payload.staged_path.clone(),
+                        env_context: env_val,
+                        file_name,
+                    },
+                    cx,
+                );
                 if is_quick && payload.notify {
                     self.emit_quick_capture_os_notice(payload, notice_thumb, false);
                 }
@@ -759,7 +768,7 @@ impl AppShell {
             {
                 // 直插失败（如单次发送 12 MiB 上限）严禁丢弃已领取结果，回退进右下角暂存浮窗（B07）
                 for h in rollback {
-                    self.push_floating_entry(FloatingCaptureEntry::Loaded(h));
+                    self.push_floating_entry(FloatingCaptureEntry::Loaded(h), cx);
                 }
                 if is_quick && payload.notify {
                     self.emit_quick_capture_os_notice(payload, notice_thumb, false);
@@ -772,7 +781,7 @@ impl AppShell {
         }
 
         // 非对话页或等待响应期间已切换会话：压入右下角精简悬浮窗队列
-        self.push_floating_entry(FloatingCaptureEntry::Loaded(handle));
+        self.push_floating_entry(FloatingCaptureEntry::Loaded(handle), cx);
         if is_quick && payload.notify {
             self.emit_quick_capture_os_notice(payload, notice_thumb, false);
         }
@@ -892,7 +901,7 @@ impl AppShell {
         self.floating_lightbox_index = None;
         self.floating_lightbox_prior_focus = None;
         for entry in &drained {
-            evict_floating_entry_caches(entry);
+            evict_floating_entry_caches(entry, cx);
         }
         let cids: Vec<String> = drained
             .into_iter()
@@ -922,9 +931,8 @@ impl AppShell {
         if handles.is_empty() {
             return Ok(());
         }
-        let draft_key = if let Some(sid) = target_session_id {
-            self.activate_session_by_id(sid.clone(), cx);
-            DraftKey::Session(sid)
+        let draft_key = if let Some(sid) = &target_session_id {
+            DraftKey::Session(sid.clone())
         } else if self.is_on_composer_route() {
             match self.route {
                 ShellRoute::Session => self
@@ -991,6 +999,9 @@ impl AppShell {
 
         match attach_res {
             Ok(()) => {
+                if let Some(sid) = target_session_id {
+                    self.activate_session_by_id(sid, cx);
+                }
                 if in_tui {
                     self.tui_view.update(cx, |tv, cx| {
                         tv.sync_draft_from_workspace();
@@ -1053,20 +1064,27 @@ impl AppShell {
         clear_composer_bounds: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.floating_dock_drag.dragging {
+        let dock_visible = !self.floating_captures.is_empty();
+        if dock_visible || self.floating_dock_drag.dragging {
             let g = cx.default_global::<FloatingCaptureDropTargets>();
-            g.dragging = true;
+            g.dock_visible = dock_visible;
+            g.dragging = self.floating_dock_drag.dragging;
             g.sidebar_rows.clear();
-            if clear_composer_bounds {
+            if clear_composer_bounds || !self.is_on_composer_route() {
                 g.composer_bounds = None;
+            }
+            if !self.floating_dock_drag.dragging {
+                g.hovered = None;
             }
         } else if cx.has_global::<FloatingCaptureDropTargets>() {
             let g = cx.global_mut::<FloatingCaptureDropTargets>();
-            if g.dragging
+            if g.dock_visible
+                || g.dragging
                 || g.hovered.is_some()
                 || !g.sidebar_rows.is_empty()
                 || g.composer_bounds.is_some()
             {
+                g.dock_visible = false;
                 g.dragging = false;
                 g.hovered = None;
                 g.sidebar_rows.clear();
@@ -1165,7 +1183,12 @@ impl AppShell {
         if !self.floating_dock_drag.is_pointer_active() {
             return;
         }
+        let was_dragging = self.floating_dock_drag.dragging;
         self.finish_floating_dock_drag(ev.position, false, window, cx);
+        if was_dragging {
+            // 在捕获阶段拦截已完成的拖拽松手，阻止底层缩略图、侧栏会话行或输入框按钮触发误点击。
+            cx.stop_propagation();
+        }
     }
 
     pub(super) fn handle_floating_dock_mouse_up_out(
@@ -1193,7 +1216,10 @@ impl AppShell {
         self.floating_dock_drag.last_pointer = None;
 
         // 严格只按松手瞬间坐标与当前活跃窗口命中区判定投放；禁止回退到上一次 move 残留的 `hovered`（P1-04）。
-        let window_active = window.is_window_active();
+        let window_active = window.is_window_active()
+            && !self.blocks_workspace_shortcuts(cx)
+            && self.sidebar_context_menu.is_none()
+            && self.floating_lightbox_index.is_none();
         let target = cx.try_global::<FloatingCaptureDropTargets>().and_then(|g| {
             resolve_drop_target_on_release(g, release_point, was_dragging, cancelled, window_active)
         });
@@ -1201,8 +1227,11 @@ impl AppShell {
             let g = cx.global_mut::<FloatingCaptureDropTargets>();
             g.dragging = false;
             g.hovered = None;
-            g.sidebar_rows.clear();
-            g.composer_bounds = None;
+            if self.floating_captures.is_empty() {
+                g.dock_visible = false;
+                g.sidebar_rows.clear();
+                g.composer_bounds = None;
+            }
         }
 
         if !was_dragging {
@@ -1675,19 +1704,25 @@ impl AppShell {
             .items_center()
             .justify_center()
             .on_click(move |_, w, cx| {
-                cx.stop_propagation();
                 let prior = w.focused(cx);
-                ent_thumb.update(cx, |this, cx| {
-                    if this.floating_dock_drag.take_suppressed_click() {
-                        return;
+                let handled = ent_thumb.update(cx, |this, cx| {
+                    if this.floating_dock_drag.dragging
+                        || this.floating_dock_drag.take_suppressed_click()
+                    {
+                        return false;
                     }
                     if !this.floating_captures.is_empty() {
                         this.floating_lightbox_prior_focus = prior;
                         this.floating_lightbox_index = Some(this.floating_captures.len() - 1);
                         this.floating_lightbox_close_focus.focus(w, cx);
                         cx.notify();
+                        return true;
                     }
+                    false
                 });
+                if handled {
+                    cx.stop_propagation();
+                }
             });
         let thumb_container = if let Some(img_arc) = thumb_img {
             thumb_container
@@ -1741,11 +1776,12 @@ impl AppShell {
                             .border_color(palette.border_strong)
                     })
                     .on_click(move |_, w, cx| {
-                        cx.stop_propagation();
                         let prior = w.focused(cx);
-                        ent_more.update(cx, |this, cx| {
-                            if this.floating_dock_drag.take_suppressed_click() {
-                                return;
+                        let handled = ent_more.update(cx, |this, cx| {
+                            if this.floating_dock_drag.dragging
+                                || this.floating_dock_drag.take_suppressed_click()
+                            {
+                                return false;
                             }
                             if !this.floating_captures.is_empty() {
                                 this.floating_lightbox_prior_focus = prior;
@@ -1753,8 +1789,13 @@ impl AppShell {
                                     Some(this.floating_captures.len() - 1);
                                 this.floating_lightbox_close_focus.focus(w, cx);
                                 cx.notify();
+                                return true;
                             }
+                            false
                         });
+                        if handled {
+                            cx.stop_propagation();
+                        }
                     })
                     .child(SharedString::from(format!("+{extra}"))),
             );
@@ -1928,7 +1969,7 @@ impl AppShell {
                             this.capture_dock_exit_snapshot();
                         }
                         let removed = this.floating_captures.remove(clamped);
-                        evict_floating_entry_caches(&removed);
+                        evict_floating_entry_caches(&removed, cx);
                         if let Some(cid) = removed.capture_id().map(str::to_owned) {
                             let client = this.client.clone();
                             cx.spawn(async move |_, _| {
@@ -1987,6 +2028,8 @@ impl AppShell {
                     chrome.transparency_enabled,
                     chrome.scale_factor,
                     window.viewport_size(),
+                    window,
+                    cx,
                 )
                 .into_any_element()
             })
@@ -2016,8 +2059,25 @@ mod tests {
     use gpui::{point, size};
 
     #[test]
+    fn sidebar_projection_rejects_rows_hidden_by_scroll_clip() {
+        let rect = |y| Bounds {
+            origin: point(px(0.0), px(y)),
+            size: size(px(200.0), px(36.0)),
+        };
+        let mut targets = FloatingCaptureDropTargets::default();
+        targets.register_sidebar_row("hidden".into(), rect(8.0), rect(60.0));
+        targets.register_sidebar_row("partial".into(), rect(39.0), rect(60.0));
+        assert_eq!(targets.hit_test(point(px(40.0), px(50.0))), None);
+        assert_eq!(
+            targets.hit_test(point(px(40.0), px(66.0))),
+            Some(FloatingDropTarget::SidebarSession("partial".into()))
+        );
+    }
+
+    #[test]
     fn release_outside_drop_target_never_falls_back_to_stale_hovered_session() {
         let mut targets = FloatingCaptureDropTargets {
+            dock_visible: true,
             dragging: true,
             hovered: Some(FloatingDropTarget::SidebarSession("session-a".into())),
             sidebar_rows: vec![(
@@ -2081,5 +2141,288 @@ mod tests {
         cache.remove("k2");
         assert_eq!(cache.total_bytes, 0);
         assert!(cache.lookup("k2").is_none());
+    }
+
+    #[gpui::test]
+    async fn dock_thumb_drag_hits_composer_and_sidebar_while_click_opens_preview(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{AppContext as _, Render};
+        use gpui_kit::InputEvent as _;
+        use gpui_kit::prelude::FluentBuilder as _;
+        use gpui_kit::test::TestWindowExt;
+
+        struct DockDragHarness {
+            drag: FloatingDockDragState,
+            dropped: Vec<FloatingDropTarget>,
+            preview_opens: usize,
+            snap_backs: usize,
+        }
+
+        impl Render for DockDragHarness {
+            fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                {
+                    let g = cx.default_global::<FloatingCaptureDropTargets>();
+                    g.dock_visible = true;
+                    g.dragging = self.drag.dragging;
+                    g.sidebar_rows.clear();
+                    g.composer_bounds = None;
+                }
+                let ent_down = cx.entity();
+                let ent_click = cx.entity();
+                let is_dragging = self.drag.dragging;
+                let (dock_x, dock_y) = if is_dragging {
+                    self.drag.current_pos
+                } else {
+                    (520.0, 360.0)
+                };
+
+                div()
+                    .id("drag-harness-root")
+                    .size_full()
+                    .relative()
+                    .when(self.drag.is_pointer_active(), |el| {
+                        el.on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                            if !ev.dragging() {
+                                this.drag.pending = None;
+                                this.drag.dragging = false;
+                                return;
+                            }
+                            if !this.drag.dragging
+                                && let Some(pending) = this.drag.pending
+                            {
+                                let dx = f32::from(ev.position.x - pending.start_pointer.x);
+                                let dy = f32::from(ev.position.y - pending.start_pointer.y);
+                                if dx.hypot(dy) < DOCK_DRAG_THRESHOLD_PX {
+                                    return;
+                                }
+                                this.drag.dragging = true;
+                                this.drag.suppress_next_click = true;
+                                this.drag.grab_offset = pending.grab_offset;
+                                this.drag.pending = None;
+                            }
+                            if this.drag.dragging {
+                                this.drag.current_pos = (
+                                    f32::from(ev.position.x) - this.drag.grab_offset.0,
+                                    f32::from(ev.position.y) - this.drag.grab_offset.1,
+                                );
+                                cx.notify();
+                            }
+                        }))
+                        .capture_any_mouse_up(cx.listener(|this, ev: &MouseUpEvent, window, cx| {
+                            if ev.button != MouseButton::Left {
+                                return;
+                            }
+                            let was_dragging = this.drag.dragging;
+                            this.drag.pending = None;
+                            this.drag.dragging = false;
+                            if !was_dragging {
+                                return;
+                            }
+                            let hit = cx.try_global::<FloatingCaptureDropTargets>().and_then(|g| {
+                                resolve_drop_target_on_release(
+                                    g,
+                                    ev.position,
+                                    true,
+                                    false,
+                                    window.is_window_active(),
+                                )
+                            });
+                            if let Some(target) = hit {
+                                this.dropped.push(target);
+                            } else {
+                                this.snap_backs += 1;
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        }))
+                    })
+                    .child(
+                        div()
+                            .id("harness-sidebar-row")
+                            .test_support()
+                            .absolute()
+                            .left(px(16.0))
+                            .top(px(40.0))
+                            .w(px(180.0))
+                            .h(px(36.0))
+                            .on_prepaint(|bounds, _, cx| {
+                                let g = cx.global_mut::<FloatingCaptureDropTargets>();
+                                if g.dock_visible || g.dragging {
+                                    g.sidebar_rows.push(("sess-1".into(), bounds));
+                                }
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("harness-composer")
+                            .test_support()
+                            .absolute()
+                            .left(px(240.0))
+                            .top(px(340.0))
+                            .w(px(240.0))
+                            .h(px(90.0))
+                            .on_prepaint(|bounds, _, cx| {
+                                let g = cx.global_mut::<FloatingCaptureDropTargets>();
+                                if g.dock_visible || g.dragging {
+                                    g.composer_bounds = Some(bounds);
+                                }
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("harness-dock")
+                            .test_support()
+                            .absolute()
+                            .left(px(dock_x))
+                            .top(px(dock_y))
+                            .w(px(124.0))
+                            .h(px(108.0))
+                            .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
+                                cx.stop_propagation();
+                                ent_down.update(cx, |this, cx| {
+                                    this.drag.current_pos = (dock_x, dock_y);
+                                    this.drag.suppress_next_click = false;
+                                    this.drag.pending = Some(DockPendingPress {
+                                        start_pointer: ev.position,
+                                        grab_offset: (
+                                            f32::from(ev.position.x) - dock_x,
+                                            f32::from(ev.position.y) - dock_y,
+                                        ),
+                                    });
+                                    cx.notify();
+                                });
+                            })
+                            .child(
+                                div()
+                                    .id("harness-dock-thumb")
+                                    .test_support()
+                                    .size_full()
+                                    .on_click(move |_, _, cx| {
+                                        let handled = ent_click.update(cx, |this, cx| {
+                                            if this.drag.dragging
+                                                || this.drag.take_suppressed_click()
+                                            {
+                                                return false;
+                                            }
+                                            this.preview_opens += 1;
+                                            cx.notify();
+                                            true
+                                        });
+                                        if handled {
+                                            cx.stop_propagation();
+                                        }
+                                    }),
+                            ),
+                    )
+            }
+        }
+
+        let win = cx.open_window(size(px(720.0), px(520.0)), |_, _| DockDragHarness {
+            drag: FloatingDockDragState::default(),
+            dropped: Vec::new(),
+            preview_opens: 0,
+            snap_backs: 0,
+        });
+        cx.simulate_window_pointer_state(*win, true, true);
+
+        let drag_to = |cx: &mut gpui::TestAppContext, to: Point<Pixels>| {
+            cx.update_window(*win, |_, window, cx| {
+                window.render_frame(cx);
+                let from = window.find("harness-dock-thumb").bounds().center();
+                window.dispatch_event(
+                    MouseDownEvent {
+                        button: MouseButton::Left,
+                        position: from,
+                        click_count: 1,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.render_frame(cx);
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position: to,
+                        pressed_button: Some(MouseButton::Left),
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.render_frame(cx);
+                window.dispatch_event(
+                    MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: to,
+                        click_count: 1,
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.render_frame(cx);
+            })
+            .unwrap();
+        };
+
+        let (composer_pt, sidebar_pt, blank_pt) = cx
+            .update_window(*win, |_, window, cx| {
+                window.render_frame(cx);
+                (
+                    window.find("harness-composer").bounds().center(),
+                    window.find("harness-sidebar-row").bounds().center(),
+                    point(px(300.0), px(120.0)),
+                )
+            })
+            .unwrap();
+
+        // 1. 拖动缩略图到主输入框：命中 Composer 且不误开预览
+        drag_to(cx, composer_pt);
+        // 2. 拖动缩略图到左侧会话行：命中 SidebarSession("sess-1") 且不误开预览
+        drag_to(cx, sidebar_pt);
+        // 3. 拖动缩略图到空白区：触发回弹且不误开预览
+        drag_to(cx, blank_pt);
+
+        // 4. 普通点击缩略图：正常打开预览
+        cx.update_window(*win, |_, window, cx| {
+            let thumb = window.find("harness-dock-thumb").bounds().center();
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: thumb,
+                    click_count: 1,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: thumb,
+                    click_count: 1,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+        })
+        .unwrap();
+
+        win.read_with(cx, |v, _| {
+            assert_eq!(
+                v.dropped,
+                vec![
+                    FloatingDropTarget::Composer,
+                    FloatingDropTarget::SidebarSession("sess-1".into()),
+                ]
+            );
+            assert_eq!(v.snap_backs, 1);
+            assert_eq!(v.preview_opens, 1);
+        })
+        .unwrap();
     }
 }

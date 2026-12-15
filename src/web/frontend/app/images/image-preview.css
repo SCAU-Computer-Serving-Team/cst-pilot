@@ -3,9 +3,10 @@
 .draft-image-open { position: relative; }
 .image-open:focus-visible, .draft-image-open:focus-visible { outline: none; box-shadow: var(--focus-shadow); }
 .image-open--has-env > img { border: 1px solid var(--accent-ink); border-radius: inherit; }
-/* 草稿缩略图由外层 .draft-image[data-has-env="true"] 绘制单道外框，内部图片不再重复描边（C04） */
+/* 草稿缩略图与用户消息气泡缩略图由外层按钮绘制单道外框，内部图片不再重复描边（C04） */
 .draft-image .image-open--has-env > img,
-.draft-image .draft-image-open > img { border: 0; }
+.draft-image .draft-image-open > img,
+.user-bubble-images .image-open--has-env > img { border: 0; }
 
 /* 软底 `Layers + 环境` 徽章（对齐 `s7lysV` / `tuufL` / `Ov07k`：18px 高度、$bg-modal 底、1px $border-subtle、$accent-ink 图标与文字） */
 .image-env-badge {
@@ -64,6 +65,7 @@
 	width: min(1240px, calc(100vw - var(--space-group) * 2));
 	max-width: 100%;
 	cursor: zoom-out;
+	will-change: transform, opacity;
 }
 .image-preview-counter {
 	display: inline-flex;

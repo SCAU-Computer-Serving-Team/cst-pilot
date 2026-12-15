@@ -71,12 +71,14 @@ mod tooltip;
 
 /// Motion curves & durations strictly aligned with `design/storybook.html`.
 pub mod motion {
+    use std::ops::Range;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use gpui::{
-        Animation, AnimationExt as _, AnyElement, ElementId, Entity, InteractiveElement as _,
-        MouseButton, ParentElement as _, PathBuilder, Rgba, StatefulInteractiveElement,
-        Subscription, Transformation, canvas, div,
+        Animation, AnimationExt as _, AnyElement, ElementId, Entity, FontFeatures, HighlightStyle,
+        InteractiveElement as _, MouseButton, ParentElement as _, PathBuilder, Rgba,
+        StatefulInteractiveElement, StyledText, Subscription, TextRun, Transformation, canvas, div,
     };
     use gpui_kit::assets::IconName;
     use gpui_kit::base::motion::{Transition, TransitionId, transition};
@@ -1404,12 +1406,46 @@ pub mod motion {
 
     type ActiveDigitSwaps = std::collections::BTreeMap<(usize, usize), ActiveDigitSwap>;
 
+    /// OpenType tabular numerals (`tnum=1`) so numeric counters maintain uniform glyph width.
+    pub fn tabular_nums_features() -> FontFeatures {
+        FontFeatures(Arc::new(vec![("tnum".to_owned(), 1)]))
+    }
+
+    /// Measures the maximum logical advance width of ASCII digits `0..=9` under `typography`
+    /// with `tnum=1`, snapped up to a full device pixel so every digit slot stays horizontally
+    /// pinned regardless of proportional font fallbacks or rolling-digit transitions.
+    fn measure_tabular_digit_width(typography: super::TypographyScale, window: &Window) -> f32 {
+        let mut font = window.text_style().font();
+        font.weight = typography.weight;
+        font.features = tabular_nums_features();
+        let mut max_w = 0.0_f32;
+        for ch in '0'..='9' {
+            let s = SharedString::from(ch.to_string());
+            let run = TextRun {
+                len: 1,
+                font: font.clone(),
+                color: Hsla::default(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let w = f32::from(
+                window
+                    .text_system()
+                    .shape_line(s, typography.font_size, &[run], None)
+                    .width,
+            );
+            max_w = max_w.max(w);
+        }
+        let scale = window.scale_factor().max(1.0);
+        (max_w * scale).ceil() / scale
+    }
+
     /// Digit-aware inline status label with `RunningLight` per-grapheme highlight sweep.
     ///
-    /// When only numbers change (e.g. `工作中 52s` -> `工作中 53s` or `59s` -> `60s`), stationary
-    /// characters stay pinned while ONLY the changed decimal places roll vertically (`180ms ease_out`,
-    /// `±6px`). When the static skeleton changes (e.g. `工作中 52s` -> `已工作 52.3s`), performs a single
-    /// whole-label cross-slide.
+    /// Static text segments are ALWAYS shaped as single DirectWrite runs (via `StyledText` color
+    /// highlights during sweep) and numeric digits occupy measured tabular-width slots so
+    /// sweeping, rolling, and settled states share identical horizontal kerning with zero jitter.
     #[allow(clippy::too_many_arguments)]
     pub fn animated_status_label(
         id: impl Into<SharedString>,
@@ -1516,6 +1552,16 @@ pub mod motion {
         let window_live = window.is_window_active() && window.is_visible() && !minimized;
         let should_sweep = sweep_allowed && !reduce_motion && window_live;
         let scale_factor = window.scale_factor();
+        let tabular = tabular_nums_features();
+        let has_any_digits = next_text.bytes().any(|b| b.is_ascii_digit())
+            || active_full_swap
+                .as_ref()
+                .is_some_and(|(prev, _)| prev.bytes().any(|b| b.is_ascii_digit()));
+        let digit_w = if has_any_digits {
+            measure_tabular_digit_width(typography, window)
+        } else {
+            0.0
+        };
         let phase = if should_sweep {
             let cycle_ms = RUNNING_LIGHT_CYCLE.as_millis();
             (now.saturating_duration_since(sweep_started_at).as_millis() % cycle_ms) as f32
@@ -1524,146 +1570,156 @@ pub mod motion {
             0.0
         };
 
-        let render_line =
-            |line_text: &str, enable_sweep: bool, digit_anims: &ActiveDigitSwaps| -> AnyElement {
-                let total_glyphs = crate::workbench::turn_segments::light_glyphs(line_text).len();
-                if !enable_sweep && digit_anims.is_empty() {
-                    return super::apply_scale(div(), typography)
-                        .pb(super::space::MICRO)
-                        .relative()
-                        .flex()
-                        .items_center()
-                        .text_color(base_color)
-                        .child(SharedString::from(line_text.to_owned()))
-                        .into_any_element();
-                }
+        let render_line = |line_text: &str,
+                           enable_sweep: bool,
+                           digit_anims: &ActiveDigitSwaps|
+         -> AnyElement {
+            let total_glyphs = crate::workbench::turn_segments::light_glyphs(line_text).len();
+            let mut row = super::apply_scale(div(), typography)
+                .font_features(tabular.clone())
+                .pb(super::space::MICRO)
+                .relative()
+                .flex()
+                .items_center()
+                .text_color(base_color);
 
-                let mut row = super::apply_scale(div(), typography)
-                    .pb(super::space::MICRO)
-                    .relative()
-                    .flex()
-                    .items_center();
+            if enable_sweep {
+                row = row.child(
+                    canvas(
+                        |bounds, window, _| {
+                            if bounds.intersects(&window.content_mask().bounds) {
+                                #[cfg(feature = "test-support")]
+                                crate::ux_probe::record_running_light_frame();
+                                window.request_animation_frame();
+                            }
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                );
+            }
 
-                if enable_sweep {
-                    row = row.child(
-                        canvas(
-                            |bounds, window, _| {
-                                if bounds.intersects(&window.content_mask().bounds) {
-                                    #[cfg(feature = "test-support")]
-                                    crate::ux_probe::record_running_light_frame();
-                                    window.request_animation_frame();
-                                }
-                            },
-                            |_, (), _, _| {},
-                        )
-                        .absolute()
-                        .size_full(),
-                    );
-                }
-
-                let mut glyph_idx = 0usize;
-                let mut digit_run_idx = 0usize;
-                for seg in split_label_digits(line_text) {
-                    match seg {
-                        LabelSegment::Static(text_part) => {
-                            if enable_sweep {
-                                for g in crate::workbench::turn_segments::light_glyphs(text_part) {
+            let mut glyph_idx = 0usize;
+            let mut digit_run_idx = 0usize;
+            for seg in split_label_digits(line_text) {
+                match seg {
+                    LabelSegment::Static(text_part) => {
+                        let ranges = crate::workbench::turn_segments::light_glyph_ranges(text_part);
+                        let part_glyphs = ranges.len();
+                        if enable_sweep {
+                            let highlights: Vec<(Range<usize>, HighlightStyle)> = ranges
+                                .into_iter()
+                                .enumerate()
+                                .map(|(local_i, range)| {
                                     let col = crate::workbench::turn_segments::glyph_blend_color(
                                         base_color,
                                         highlight_color,
-                                        glyph_idx,
+                                        glyph_idx + local_i,
                                         total_glyphs,
                                         phase,
                                     );
-                                    row = row.child(
-                                        div()
-                                            .text_color(col)
-                                            .child(SharedString::from(g.to_owned())),
-                                    );
-                                    glyph_idx += 1;
-                                }
-                            } else {
-                                let part_glyphs =
-                                    crate::workbench::turn_segments::light_glyphs(text_part).len();
-                                row = row.child(
-                                    div()
-                                        .text_color(base_color)
-                                        .child(SharedString::from(text_part.to_owned())),
-                                );
-                                glyph_idx += part_glyphs;
-                            }
-                        }
-                        LabelSegment::Digits(digits_str) => {
-                            let d_bytes = digits_str.as_bytes();
-                            for (pos, &b) in d_bytes.iter().enumerate() {
-                                let ch = b as char;
-                                let place = d_bytes.len() - 1 - pos;
-                                let col = if enable_sweep {
-                                    crate::workbench::turn_segments::glyph_blend_color(
-                                        base_color,
-                                        highlight_color,
-                                        glyph_idx,
-                                        total_glyphs,
-                                        phase,
+                                    (
+                                        range,
+                                        HighlightStyle {
+                                            color: Some(col),
+                                            ..Default::default()
+                                        },
                                     )
-                                } else {
-                                    base_color
-                                };
-                                if let Some(&ActiveDigitSwap {
-                                    prev: prev_opt,
-                                    progress,
-                                    dir,
-                                }) = digit_anims.get(&(digit_run_idx, place))
-                                {
-                                    let mut slot = div()
-                                        .relative()
-                                        .overflow_hidden()
-                                        .flex()
-                                        .items_center()
-                                        .child(
-                                            div()
-                                                .relative()
-                                                .top(px(snap_device_px(
-                                                    6.0 * dir * (1.0 - progress),
-                                                    scale_factor,
-                                                )))
-                                                .opacity(0.01 + 0.99 * progress)
-                                                .text_color(col)
-                                                .child(SharedString::from(ch.to_string())),
-                                        );
-                                    if let Some(prev_ch) = prev_opt {
-                                        let exit_op = (1.0 - progress * 1.5).clamp(0.0, 1.0);
-                                        if exit_op > 0.01 {
-                                            slot = slot.child(
-                                                div()
-                                                    .absolute()
-                                                    .left_0()
-                                                    .top(px(snap_device_px(
-                                                        -6.0 * dir * progress,
-                                                        scale_factor,
-                                                    )))
-                                                    .opacity(exit_op)
-                                                    .text_color(col)
-                                                    .child(SharedString::from(prev_ch.to_string())),
-                                            );
-                                        }
-                                    }
-                                    row = row.child(slot);
-                                } else {
-                                    row = row.child(
+                                })
+                                .collect();
+                            row = row.child(
+                                StyledText::new(SharedString::from(text_part.to_owned()))
+                                    .with_highlights(highlights),
+                            );
+                        } else {
+                            row = row.child(SharedString::from(text_part.to_owned()));
+                        }
+                        glyph_idx += part_glyphs;
+                    }
+                    LabelSegment::Digits(digits_str) => {
+                        let d_bytes = digits_str.as_bytes();
+                        for (pos, &b) in d_bytes.iter().enumerate() {
+                            let ch = b as char;
+                            let place = d_bytes.len() - 1 - pos;
+                            let col = if enable_sweep {
+                                crate::workbench::turn_segments::glyph_blend_color(
+                                    base_color,
+                                    highlight_color,
+                                    glyph_idx,
+                                    total_glyphs,
+                                    phase,
+                                )
+                            } else {
+                                base_color
+                            };
+                            if let Some(&ActiveDigitSwap {
+                                prev: prev_opt,
+                                progress,
+                                dir,
+                            }) = digit_anims.get(&(digit_run_idx, place))
+                            {
+                                let mut slot = div()
+                                    .w(px(digit_w))
+                                    .flex_shrink_0()
+                                    .relative()
+                                    .overflow_hidden()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
                                         div()
+                                            .relative()
+                                            .top(px(snap_device_px(
+                                                6.0 * dir * (1.0 - progress),
+                                                scale_factor,
+                                            )))
+                                            .opacity(0.01 + 0.99 * progress)
                                             .text_color(col)
                                             .child(SharedString::from(ch.to_string())),
                                     );
+                                if let Some(prev_ch) = prev_opt {
+                                    let exit_op = (1.0 - progress * 1.5).clamp(0.0, 1.0);
+                                    if exit_op > 0.01 {
+                                        slot = slot.child(
+                                            div()
+                                                .absolute()
+                                                .left_0()
+                                                .right_0()
+                                                .top(px(snap_device_px(
+                                                    -6.0 * dir * progress,
+                                                    scale_factor,
+                                                )))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .opacity(exit_op)
+                                                .text_color(col)
+                                                .child(SharedString::from(prev_ch.to_string())),
+                                        );
+                                    }
                                 }
-                                glyph_idx += 1;
+                                row = row.child(slot);
+                            } else {
+                                row = row.child(
+                                    div()
+                                        .w(px(digit_w))
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_color(col)
+                                        .child(SharedString::from(ch.to_string())),
+                                );
                             }
-                            digit_run_idx += 1;
+                            glyph_idx += 1;
                         }
+                        digit_run_idx += 1;
                     }
                 }
-                row.into_any_element()
-            };
+            }
+            row.into_any_element()
+        };
 
         if window_live && (!active_digits.is_empty() || active_full_swap.is_some()) {
             window.request_animation_frame();

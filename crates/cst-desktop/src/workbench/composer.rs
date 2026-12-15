@@ -1455,6 +1455,7 @@ impl ComposerView {
                 let removed = d.images.remove(index);
                 crate::workbench::image_viewer::evict_gpui_image_cache_handle(
                     removed.instance_id(),
+                    cx,
                 );
                 removed_capture_id = removed.capture_id().map(str::to_owned);
             }
@@ -3492,12 +3493,16 @@ impl Render for ComposerView {
             .border_color(card_border_color)
             .bg(palette.bg_workspace)
             .shadow(card_shadows)
-            .on_prepaint(|bounds, _, cx| {
-                if cx.has_global::<crate::shell::floating_capture::FloatingCaptureDropTargets>() {
+            .on_prepaint(|bounds, window, cx| {
+                let visible = bounds.intersect(&window.content_mask().bounds);
+                if visible.size.width > px(0.0)
+                    && visible.size.height > px(0.0)
+                    && cx.has_global::<crate::shell::floating_capture::FloatingCaptureDropTargets>()
+                {
                     let g = cx
                         .global_mut::<crate::shell::floating_capture::FloatingCaptureDropTargets>();
-                    if g.dragging {
-                        g.composer_bounds = Some(bounds);
+                    if g.dock_visible || g.dragging {
+                        g.composer_bounds = Some(visible);
                     }
                 }
             })

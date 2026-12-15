@@ -26,7 +26,11 @@ impl Render for AppShell {
             self.route == ShellRoute::Session && self.session_subview == SessionSubView::Chat;
         let workbench_has_modal = matches!(self.route, ShellRoute::Home | ShellRoute::Session)
             && self.workbench.read(cx).has_modal();
+        let workbench_visual_modal = matches!(self.route, ShellRoute::Home | ShellRoute::Session)
+            && self.workbench.read(cx).has_visual_modal();
         let floating_lightbox_open = self.floating_lightbox_index.is_some();
+        let floating_lightbox_visual =
+            floating_lightbox_open || self.last_floating_lightbox.is_some();
         let transient_blocked =
             self.blocks_transient_surfaces(cx) || workbench_has_modal || floating_lightbox_open;
         if transient_blocked {
@@ -46,8 +50,8 @@ impl Render for AppShell {
             || self.update_dialog.open
             || self.update_dialog.handoff_locked
             || self.command_palette.is_some()
-            || workbench_has_modal
-            || floating_lightbox_open;
+            || workbench_visual_modal
+            || floating_lightbox_visual;
         let sky_time = self.shader_scheduler.sample_for_window(
             self.route.uses_sky_shader() && !self.shows_tui(),
             web_locked,
@@ -124,8 +128,9 @@ impl Render for AppShell {
         };
 
         let entity = cx.entity();
-        let overlay_drag_or_lightbox =
-            floating_lightbox_open || workbench_has_modal || self.floating_dock_drag.is_dragging();
+        let overlay_drag_or_lightbox = floating_lightbox_visual
+            || workbench_visual_modal
+            || self.floating_dock_drag.is_dragging();
         let route_animating =
             route_sample.home_enter.is_some() || route_sample.chat_enter.is_some();
         let composer_drop_hovered = cx
@@ -158,7 +163,14 @@ impl Render for AppShell {
         };
         let body_state_changed = self.last_body_cache_key.as_ref() != Some(&body_cache_key);
         self.last_body_cache_key = Some(body_cache_key);
-        let allow_body_cache = overlay_drag_or_lightbox && !route_animating && !body_state_changed;
+        let composer_bounds_ready = !self.is_on_composer_route()
+            || cx
+                .try_global::<floating_capture::FloatingCaptureDropTargets>()
+                .is_some_and(|g| g.composer_bounds.is_some());
+        let allow_body_cache = overlay_drag_or_lightbox
+            && !route_animating
+            && !body_state_changed
+            && (!self.floating_dock_drag.is_dragging() || composer_bounds_ready);
 
         self.prepare_floating_drop_targets(!allow_body_cache, cx);
 
@@ -243,12 +255,11 @@ impl Render for AppShell {
                 el.on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
                     this.handle_floating_dock_mouse_move(ev, window, cx);
                 }))
-                .on_mouse_up(
-                    gpui::MouseButton::Left,
-                    cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| {
+                .capture_any_mouse_up(cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| {
+                    if ev.button == gpui::MouseButton::Left {
                         this.handle_floating_dock_mouse_up(ev, window, cx);
-                    }),
-                )
+                    }
+                }))
                 .on_mouse_up_out(
                     gpui::MouseButton::Left,
                     cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| {

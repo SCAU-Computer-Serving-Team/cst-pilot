@@ -267,14 +267,18 @@ pub fn render_sidebar(
                 })
                 .flex()
                 .items_center()
-                .on_prepaint(move |bounds, _, cx| {
+                .on_prepaint(move |bounds, window, cx| {
                     if !batch_mode
                         && cx.has_global::<super::floating_capture::FloatingCaptureDropTargets>()
                     {
                         let g =
                             cx.global_mut::<super::floating_capture::FloatingCaptureDropTargets>();
-                        if g.dragging {
-                            g.sidebar_rows.push((sid_prepaint.clone(), bounds));
+                        if g.dock_visible || g.dragging {
+                            g.register_sidebar_row(
+                                sid_prepaint.clone(),
+                                bounds,
+                                window.content_mask().bounds,
+                            );
                         }
                     }
                 })

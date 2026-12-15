@@ -30,6 +30,13 @@ export function resolveDialogTabTarget<T>(
 	return !activeInside || activeInside === last ? first : null;
 }
 
+/** 非模态退场层不接管键盘。 */
+export function isKeyboardActiveDialog<T extends Pick<HTMLDialogElement, "open" | "inert">>(
+	dialog: T | null,
+): dialog is T {
+	return Boolean(dialog?.open && !dialog.inert);
+}
+
 /** 将 Tab / Shift+Tab 严格循环限制在原生模态 <dialog> 内部，防止焦点逃逸到 document.body。 */
 function trapDialogTab(event: KeyboardEvent, dialog: HTMLDialogElement | null): boolean {
 	if (
@@ -39,8 +46,7 @@ function trapDialogTab(event: KeyboardEvent, dialog: HTMLDialogElement | null): 
 		event.metaKey ||
 		event.isComposing ||
 		event.keyCode === 229 ||
-		!dialog ||
-		!dialog.open
+		!isKeyboardActiveDialog(dialog)
 	)
 		return false;
 	const items = focusableElements(dialog);

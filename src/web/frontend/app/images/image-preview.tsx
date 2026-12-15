@@ -2,7 +2,7 @@ import { Check, ChevronLeft, ChevronRight, Copy, Layers, Trash2 } from "lucide-r
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { CapturedEnvContext } from "../data/types";
-import { useDialogFocusTrap } from "../shell/dialog-focus";
+import { isKeyboardActiveDialog, useDialogFocusTrap } from "../shell/dialog-focus";
 import { IconSwap } from "../shell/icon-swap";
 import { readDurationMs, readEasing } from "../shell/motion-tokens";
 import { projectMomentum } from "../shell/use-drawer-gesture";
@@ -196,10 +196,8 @@ export function PreviewableImage({
 				)}
 			</button>
 			{opened &&
-				image.current &&
 				createPortal(
 					<ImagePreview
-						image={image.current}
 						queue={effectiveQueue}
 						initialIndex={clampedInitial}
 						onStripEnvAt={onStripEnvAt ?? (onStripEnv ? () => onStripEnv() : undefined)}
@@ -279,7 +277,6 @@ export function QueueImageLightbox({
 	if (queue.length === 0) return null;
 	return createPortal(
 		<ImagePreview
-			image={null}
 			queue={queue}
 			initialIndex={Math.max(0, Math.min(initialIndex, queue.length - 1))}
 			onStripEnvAt={onStripEnvAt}
@@ -293,7 +290,6 @@ export function QueueImageLightbox({
 }
 
 function ImagePreview({
-	image,
 	queue,
 	initialIndex,
 	onStripEnvAt,
@@ -302,7 +298,6 @@ function ImagePreview({
 	onBeginClose,
 	onClose,
 }: {
-	image: HTMLImageElement | null;
 	queue: readonly PreviewQueueItem[];
 	initialIndex: number;
 	onStripEnvAt?: (index: number) => void;
@@ -347,11 +342,11 @@ function ImagePreview({
 	);
 	const pendingSlideDirRef = useRef<-1 | 0 | 1>(0);
 	const dialog = useRef<HTMLDialogElement>(null);
+	const stackRef = useRef<HTMLDivElement>(null);
 	const zoom = useRef<HTMLDivElement>(null);
 	const canvasRef = useRef<HTMLDivElement>(null);
 	const slideLayerRef = useRef<HTMLDivElement>(null);
 	const scrim = useRef<HTMLDivElement>(null);
-	const counterRef = useRef<HTMLSpanElement>(null);
 	const requestClose = useRef<(immediate?: boolean) => void>(() => {});
 	const onBeginCloseRef = useRef(onBeginClose);
 	const onCloseRef = useRef(onClose);
@@ -540,7 +535,13 @@ function ImagePreview({
 
 	useEffect(() => {
 		const onKeyDown = (event: KeyboardEvent) => {
-			if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+			if (
+				!isKeyboardActiveDialog(dialog.current) ||
+				event.defaultPrevented ||
+				event.isComposing ||
+				event.keyCode === 229
+			)
+				return;
 			if (event.code === "Space" && !event.ctrlKey && !event.metaKey && !event.altKey) {
 				event.preventDefault();
 				if (!spaceHeldRef.current) setSpaceHeld(true);
@@ -608,10 +609,7 @@ function ImagePreview({
 				const mx = event.clientX - (rect.left + rect.width / 2);
 				const my = event.clientY - (rect.top + rect.height / 2);
 				setView((prev) => {
-					const nextScale = Math.min(
-						LIGHTBOX_MAX_ZOOM,
-						Math.max(LIGHTBOX_MIN_ZOOM, prev.scale * factor),
-					);
+					const nextScale = Math.min(LIGHTBOX_MAX_ZOOM, Math.max(LIGHTBOX_MIN_ZOOM, prev.scale * factor));
 					if (Math.abs(nextScale - prev.scale) < 1e-4) return prev;
 					const ratio = nextScale / prev.scale;
 					const nextX = Math.max(-3200, Math.min(3200, mx - (mx - prev.x) * ratio));
@@ -620,8 +618,7 @@ function ImagePreview({
 				});
 				return;
 			}
-			const unitScale =
-				event.deltaMode === 1 ? 28 : event.deltaMode === 2 ? rect.height * 0.85 : 1;
+			const unitScale = event.deltaMode === 1 ? 28 : event.deltaMode === 2 ? rect.height * 0.85 : 1;
 			let dx = event.deltaX * unitScale;
 			let dy = event.deltaY * unitScale;
 			if (event.shiftKey && Math.abs(dx) < 1e-4) {
@@ -642,36 +639,26 @@ function ImagePreview({
 
 	useLayoutEffect(() => {
 		const modal = dialog.current;
-		const content = zoom.current;
+		const stack = stackRef.current;
+		const dragTarget = zoom.current;
 		const background = scrim.current;
-		if (!modal || !content || !background) return;
+		if (!modal || !stack || !dragTarget || !background) return;
 		const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-		const visibility = image ? image.style.visibility : "";
 		const overflow = document.documentElement.style.overflow;
 		const initialWidth = window.innerWidth;
 		let animation: Animation | undefined;
 		let fade: Animation | undefined;
-		let counterFade: Animation | undefined;
 		let closing = false;
 		const cancelAnimations = () => {
 			animation?.cancel();
 			fade?.cancel();
-			counterFade?.cancel();
 			animation = undefined;
 			fade = undefined;
-			counterFade = undefined;
 		};
 		const clearInline = () => {
-			content.style.removeProperty("transform");
+			stack.style.removeProperty("transform");
+			stack.style.removeProperty("opacity");
 			background.style.removeProperty("opacity");
-			counterRef.current?.style.removeProperty("opacity");
-		};
-		const transform = () => {
-			if (!image) return "scale(0.96)";
-			const source = image.getBoundingClientRect();
-			const target = content.getBoundingClientRect();
-			if (!image.isConnected || !source.width || !source.height || !target.width || !target.height) return "none";
-			return `translate(${source.left + source.width / 2 - target.left - target.width / 2}px, ${source.top + source.height / 2 - target.top - target.height / 2}px) scale(${source.width / target.width}, ${source.height / target.height})`;
 		};
 		const options = (token: string, fallbackMs: number) => ({
 			duration: readDurationMs(modal, token, fallbackMs),
@@ -680,20 +667,17 @@ function ImagePreview({
 		modal.showModal();
 		modal.focus({ preventScroll: true });
 		document.documentElement.style.overflow = "hidden";
+		// 对齐桌面端 apply_modal_motion：整个堆叠层（计数胶囊 + 图片卡 + 右侧环境抽屉）同步 240ms 入场 / 150ms 退场
 		if (!motion.matches) {
-			animation = content.animate([{ transform: transform() }, { transform: "none" }], options("--normal", 240));
+			animation = stack.animate(
+				[
+					{ opacity: 0, transform: "translate3d(0, 6px, 0)" },
+					{ opacity: 1, transform: "translate3d(0, 0, 0)" },
+				],
+				options("--normal", 240),
+			);
 			fade = background.animate([{ opacity: 0 }, { opacity: 1 }], options("--normal", 240));
-			if (counterRef.current) {
-				counterFade = counterRef.current.animate(
-					[
-						{ opacity: 0, transform: "translateY(4px)" },
-						{ opacity: 1, transform: "translateY(0)" },
-					],
-					options("--normal", 240),
-				);
-			}
 		}
-		if (image) image.style.visibility = "hidden";
 		closedRef.current = false;
 		let focusRestored = false;
 		const finishExit = () => {
@@ -708,10 +692,10 @@ function ImagePreview({
 		const close = (immediate = false) => {
 			if (closing && !immediate) return;
 			closing = true;
-			const currentTransform = getComputedStyle(content).transform;
+			const computedStack = getComputedStyle(stack);
+			const currentTransform = computedStack.transform === "none" ? "translate3d(0, 0, 0)" : computedStack.transform;
+			const currentStackOpacity = computedStack.opacity;
 			const opacity = getComputedStyle(background).opacity;
-			const counterEl = counterRef.current;
-			const counterOpacity = counterEl ? getComputedStyle(counterEl).opacity : "1";
 			cancelAnimations();
 			clearInline();
 			document.documentElement.style.overflow = overflow;
@@ -719,7 +703,6 @@ function ImagePreview({
 				finishExit();
 				return;
 			}
-			const targetTransform = transform();
 			exitingLayerRef.current = true;
 			if (modal.open) modal.close();
 			modal.setAttribute("data-exiting", "true");
@@ -727,20 +710,14 @@ function ImagePreview({
 			modal.show();
 			focusRestored = true;
 			onBeginCloseRef.current();
-			animation = content.animate(
-				[{ transform: currentTransform }, { transform: targetTransform }],
+			animation = stack.animate(
+				[
+					{ opacity: currentStackOpacity, transform: currentTransform },
+					{ opacity: 0, transform: "translate3d(0, 6px, 0)" },
+				],
 				options("--fast", 150),
 			);
 			fade = background.animate([{ opacity }, { opacity: 0 }], options("--fast", 150));
-			if (counterEl) {
-				counterFade = counterEl.animate(
-					[
-						{ opacity: counterOpacity, transform: "translateY(0)" },
-						{ opacity: 0, transform: "translateY(4px)" },
-					],
-					options("--fast", 150),
-				);
-			}
 			void animation.finished.then(finishExit, () => {});
 		};
 		requestClose.current = close;
@@ -751,8 +728,8 @@ function ImagePreview({
 		let dragging = false;
 		let lastDy = 0;
 		let startTransform = new DOMMatrixReadOnly();
+		let startStackOpacity = 1;
 		let startOpacity = 1;
-		let startCounterOpacity = 1;
 		let samples: Array<{ y: number; t: number }> = [];
 
 		const computeVelocityY = (now: number) => {
@@ -786,27 +763,26 @@ function ImagePreview({
 			const dy = event.clientY - startY;
 			if (!dragging) {
 				if (Math.hypot(dx, dy) < 8) return;
-				const tr = getComputedStyle(content).transform;
+				const computedStack = getComputedStyle(stack);
+				const tr = computedStack.transform;
 				startTransform = tr === "none" ? new DOMMatrixReadOnly() : new DOMMatrixReadOnly(tr);
+				startStackOpacity = Number(computedStack.opacity);
 				startOpacity = Number(getComputedStyle(background).opacity);
-				startCounterOpacity = counterRef.current ? Number(getComputedStyle(counterRef.current).opacity) : 1;
 				cancelAnimations();
 				dragging = true;
 				try {
-					content.setPointerCapture(event.pointerId);
+					dragTarget.setPointerCapture(event.pointerId);
 				} catch {
 					/* 合成事件不支持捕获时静默降级 */
 				}
 			}
 			lastDy = dy;
 			const absY = Math.abs(dy);
-			const dragScale = Math.max(0.84, 1 - absY / 1400);
-			const dragOpacity = Math.max(0.15, 1 - absY / 420);
-			content.style.transform = `translate3d(${startTransform.m41 + dx * 0.25}px, ${startTransform.m42 + dy}px, 0) scale(${startTransform.m11 * dragScale}, ${startTransform.m22 * dragScale})`;
+			const dragScale = Math.max(0.92, 1 - absY / 2400);
+			const dragOpacity = Math.max(0.2, 1 - absY / 420);
+			stack.style.transform = `translate3d(${startTransform.m41 + dx * 0.25}px, ${startTransform.m42 + dy}px, 0) scale(${startTransform.m11 * dragScale}, ${startTransform.m22 * dragScale})`;
+			stack.style.opacity = String(startStackOpacity * Math.max(0.45, 1 - absY / 620));
 			background.style.opacity = String(startOpacity * dragOpacity);
-			if (counterRef.current) {
-				counterRef.current.style.opacity = String(startCounterOpacity * Math.max(0, 1 - absY / 160));
-			}
 			samples.push({ y: event.clientY, t: event.timeStamp });
 			if (samples.length > 8) samples.shift();
 		};
@@ -817,7 +793,7 @@ function ImagePreview({
 			pointerId = null;
 			dragging = false;
 			try {
-				if (content.hasPointerCapture(event.pointerId)) content.releasePointerCapture(event.pointerId);
+				if (dragTarget.hasPointerCapture(event.pointerId)) dragTarget.releasePointerCapture(event.pointerId);
 			} catch {
 				/* 忽略释放失败 */
 			}
@@ -828,32 +804,29 @@ function ImagePreview({
 				close(false);
 				return;
 			}
-			const currentTransform = content.style.transform || "none";
+			const currentTransform = stack.style.transform || "translate3d(0, 0, 0)";
+			const currentStackOpacity = stack.style.opacity || "1";
 			const currentBg = background.style.opacity || "1";
-			const currentCounter = counterRef.current?.style.opacity || "1";
 			clearInline();
 			if (motion.matches) return;
-			animation = content.animate(
-				[{ transform: currentTransform }, { transform: "none" }],
+			animation = stack.animate(
+				[
+					{ opacity: currentStackOpacity, transform: currentTransform },
+					{ opacity: 1, transform: "translate3d(0, 0, 0)" },
+				],
 				options("--normal", 240),
 			);
 			fade = background.animate([{ opacity: currentBg }, { opacity: 1 }], options("--normal", 240));
-			if (counterRef.current) {
-				counterFade = counterRef.current.animate(
-					[{ opacity: currentCounter }, { opacity: 1 }],
-					options("--normal", 240),
-				);
-			}
 		};
 		const onPointerUp = (event: PointerEvent) => finishDrag(event, false);
 		const onPointerCancel = (event: PointerEvent) => finishDrag(event, true);
 		const onLostCapture = (event: PointerEvent) => {
-			if (event.target === content) finishDrag(event, true);
+			if (event.target === dragTarget) finishDrag(event, true);
 		};
 
-		content.addEventListener("pointerdown", onPointerDown);
-		content.addEventListener("pointermove", onPointerMove);
-		content.addEventListener("lostpointercapture", onLostCapture);
+		dragTarget.addEventListener("pointerdown", onPointerDown);
+		dragTarget.addEventListener("pointermove", onPointerMove);
+		dragTarget.addEventListener("lostpointercapture", onLostCapture);
 		window.addEventListener("pointerup", onPointerUp);
 		window.addEventListener("pointercancel", onPointerCancel);
 
@@ -874,19 +847,20 @@ function ImagePreview({
 			exitingLayerRef.current = false;
 			modal.removeAttribute("data-exiting");
 			modal.inert = false;
-			content.removeEventListener("pointerdown", onPointerDown);
-			content.removeEventListener("pointermove", onPointerMove);
-			content.removeEventListener("lostpointercapture", onLostCapture);
+			dragTarget.removeEventListener("pointerdown", onPointerDown);
+			dragTarget.removeEventListener("pointermove", onPointerMove);
+			dragTarget.removeEventListener("lostpointercapture", onLostCapture);
 			window.removeEventListener("pointerup", onPointerUp);
 			window.removeEventListener("pointercancel", onPointerCancel);
-			if (pointerId !== null && content.hasPointerCapture(pointerId)) content.releasePointerCapture(pointerId);
+			if (pointerId !== null && dragTarget.hasPointerCapture(pointerId)) {
+				dragTarget.releasePointerCapture(pointerId);
+			}
 			window.removeEventListener("resize", onResize);
 			motion.removeEventListener("change", reduceMotion);
-			if (image) image.style.visibility = visibility;
 			document.documentElement.style.overflow = overflow;
 			if (modal.open) modal.close();
 		};
-	}, [image]);
+	}, []);
 
 	if (!current) return null;
 	const envContext = current.envContext;
@@ -943,9 +917,9 @@ function ImagePreview({
 			}}
 		>
 			<div ref={scrim} className="tier-3-scrim image-preview-scrim" aria-hidden="true" />
-			<div className="image-preview-stack">
+			<div ref={stackRef} className="image-preview-stack">
 				{queue.length > 1 && (
-					<span ref={counterRef} className="image-preview-counter" aria-live="polite">
+					<span className="image-preview-counter" aria-live="polite">
 						{clampedIndex + 1} / {queue.length}
 					</span>
 				)}
