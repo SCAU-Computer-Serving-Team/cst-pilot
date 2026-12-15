@@ -1,4 +1,5 @@
 import { specialToolKind } from "../cards/tool-kind.ts";
+import type { OutgoingMessage } from "../data/message-outbox.ts";
 import type { ContentPart, Message, QueueItem } from "../data/web-state";
 
 type Thinking = Extract<ContentPart, { type: "thinking" }>;
@@ -39,8 +40,30 @@ export function orderedParts(content: ContentPart[]): ConversationPart[] {
 }
 
 /** Show pending queue items and failures the user can recover or remove. */
-export function visibleQueueItems(items: QueueItem[]): QueueItem[] {
+export function visibleQueueItems(items: readonly QueueItem[]): QueueItem[] {
 	return items.filter((item) => item.status === "failed" || (item.status === "pending" && item.delivery !== "direct"));
+}
+
+/** 投递期间，气泡与队列只展示一处。 */
+export function conversationDelivery(
+	outgoing: readonly OutgoingMessage[],
+	items: readonly QueueItem[],
+	running: boolean,
+	paused: boolean,
+	committedIds: ReadonlySet<string>,
+) {
+	const outgoingIds = new Set(outgoing.map((item) => item.id));
+	const firstPending = !running && !paused ? items.find((item) => item.status === "pending") : undefined;
+	const immediateId = firstPending && outgoingIds.has(firstPending.id) ? firstPending.id : undefined;
+	const suppressedIds = new Set(committedIds);
+	if (immediateId) suppressedIds.add(immediateId);
+	const queueItems = visibleQueueItems(items).filter((item) => !suppressedIds.has(item.id));
+	const queueVisibleIds = new Set(queueItems.map((item) => item.id));
+	return {
+		queueItems,
+		suppressedIds,
+		outgoing: outgoing.filter((item) => !queueVisibleIds.has(item.id)),
+	};
 }
 
 export type TurnEntry = { id?: string; message: Message };
@@ -82,6 +105,45 @@ export function activeTurnIndex(turns: Turn[], running: boolean): number {
 	let last = turns.length - 1;
 	while (last >= 0 && turns[last]!.summary) last -= 1; // 分支总结块不参与活动轮次判定
 	return last;
+}
+
+function isSettledTurn(turn: Turn): boolean {
+	if (turn.summary) return true;
+	const last = turn.assistants.at(-1);
+	if (!last) return false;
+	return last.message.stopReason != null && last.message.stopReason !== "toolUse";
+}
+
+/**
+ * 计算合并乐观发件箱后的实时工作轮次索引：
+ * - 服务端正在执行旧的未完成轮次时，排队中的乐观消息不会抢占当前工作轮次；
+ * - 尚未收到 `agent_start`，或已收到 `agent_start` 但新用户消息尚未进入 `entries`（旧轮次已完成或为空）时，
+ *   持续保持末尾发送中/待同步的乐观轮次为活动轮次，避免 `<AssistantTurn>` 卸载重挂与误标旧轮次。
+ */
+export function activeShownTurnIndex(
+	turns: Turn[],
+	pendingStates: readonly ("waiting" | "sending" | "unknown" | "failed" | "accepted")[],
+	running: boolean,
+): number {
+	let latestPending = -1;
+	for (let i = pendingStates.length - 1; i >= 0; i -= 1) {
+		const state = pendingStates[i];
+		if (state === "waiting" || state === "sending" || state === "accepted") {
+			latestPending = turns.length + i;
+			break;
+		}
+	}
+	if (!running) return latestPending;
+	const formalActive = activeTurnIndex(turns, true);
+	if (latestPending >= 0 && (formalActive < 0 || isSettledTurn(turns[formalActive]!))) {
+		return latestPending;
+	}
+	return formalActive;
+}
+
+/** 运行中耗时按整秒递增（0..999ms 为 1 秒，1000..1999ms 为 2 秒），与桌面端一致，避免在 1 秒停滞两拍。 */
+export function liveElapsedDurationMs(elapsedMs: number): number {
+	return (Math.floor(Math.max(0, elapsedMs) / 1000) + 1) * 1000;
 }
 
 /** Live chat shows the final state of a turn; exports retain errors from earlier attempts. */

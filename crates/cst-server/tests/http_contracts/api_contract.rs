@@ -1300,6 +1300,19 @@ async fn multiplex_subscriptions_pin_all_32_sessions_and_reject_missing_sources_
         .await
         .unwrap();
     assert_eq!(state_resp["multiplexStream"], json!(true));
+    let caps: Value = client
+        .get(format!("{}/api/events/capabilities", server.base_url()))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(caps["multiplexStream"], json!(true));
+    assert_eq!(caps["channelMode"], state_resp["channelMode"]);
+    assert!(caps.get("sessions").is_none());
 
     let response = client
         .put(&url)

@@ -16,13 +16,16 @@ import { usePresenceExit } from "../shell/use-presence-exit";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 import { AssistantContent } from "./assistant-content";
 import {
+	activeShownTurnIndex,
 	activeTurnIndex,
 	formatDuration,
 	groupTurns,
 	isConversationMessage,
+	liveElapsedDurationMs,
 	type Turn,
 	textOf,
 } from "./conversation-parts";
+import { canUnfollowScroll, remainingScrollBelow, shouldShowBackToBottom } from "./conversation-scroll";
 import { SummaryEntry } from "./summary-entry";
 import { useVirtualTurns } from "./use-virtual-turns";
 import { type UserImagePart, UserMessage } from "./user-message";
@@ -73,35 +76,43 @@ function AssistantTurnImpl({
 	});
 	const shell = useWorkspaceShell();
 	const tooltipsDisabled = Boolean(shell?.appActive);
+	const work = turn.assistants.map(({ message }) => message.work).filter((value) => value !== undefined);
+	const observedStart = turn.user?.message.timestamp ?? work[0]?.startedAt ?? turn.assistants[0]?.message.timestamp;
+	const [firstStart] = useState(() => observedStart ?? now);
+	const startedAt = live ? firstStart : (observedStart ?? firstStart);
+	const endedAt = work.length ? Math.max(...work.map((value) => value.endedAt)) : undefined;
 	useEffect(() => {
 		if (!live) return;
 		let timer: number | null = null;
-		const start = () => {
-			if (document.hidden) return;
-			setNow(Date.now());
-			if (timer === null) timer = window.setInterval(() => setNow(Date.now()), 1000);
-		};
 		const stop = () => {
 			if (timer !== null) {
-				window.clearInterval(timer);
+				window.clearTimeout(timer);
 				timer = null;
 			}
 		};
+		const schedule = () => {
+			stop();
+			if (document.hidden) return;
+			const current = Date.now();
+			setNow(current);
+			const elapsedMs = Math.max(0, current - startedAt);
+			const delay = 1000 - (elapsedMs % 1000);
+			timer = window.setTimeout(schedule, Math.max(16, delay));
+		};
 		const onVisibility = () => {
 			if (document.hidden) stop();
-			else start();
+			else schedule();
 		};
-		start();
+		schedule();
 		document.addEventListener("visibilitychange", onVisibility);
 		return () => {
 			stop();
 			document.removeEventListener("visibilitychange", onVisibility);
 		};
-	}, [live]);
-	const work = turn.assistants.map(({ message }) => message.work).filter((value) => value !== undefined);
-	const startedAt = turn.user?.message.timestamp ?? work[0]?.startedAt ?? turn.assistants[0]?.message.timestamp ?? now;
-	const endedAt = work.length ? Math.max(...work.map((value) => value.endedAt)) : undefined;
-	const elapsed = formatDuration(Math.max((live ? now : (endedAt ?? startedAt)) - startedAt, live ? 1000 : 0));
+	}, [live, startedAt]);
+	const elapsed = formatDuration(
+		live ? liveElapsedDurationMs(now - startedAt) : Math.max((endedAt ?? startedAt) - startedAt, 0),
+	);
 	const userEntryId = turn.user?.id;
 	const userText = turn.user ? textOf(turn.user.message) : "";
 	const userImages: UserImagePart[] =
@@ -255,16 +266,34 @@ export function Conversation({
 }) {
 	const actionsDisabled = running || actionBusy;
 	const scroll = useRef<HTMLDivElement>(null);
+	const virtualTrackRef = useRef<HTMLDivElement>(null);
 	const scrollCheckRaf = useRef<number | null>(null);
 	const followingRef = useRef(true);
+	const showBackToBottomRef = useRef(false);
 	const lastScrollTopRef = useRef(0);
 	const [following, setFollowing] = useState(true);
-	const updateFollowing = useCallback((next: boolean) => {
-		if (followingRef.current === next) return;
-		followingRef.current = next;
-		setFollowing(next);
+	const [showBackToBottom, setShowBackToBottom] = useState(false);
+	const syncBackToBottom = useCallback((nextFollowing: boolean, el: HTMLElement | null) => {
+		const scrollable = el ? canUnfollowScroll(el.scrollHeight, el.clientHeight) : false;
+		const effectiveFollowing = scrollable ? nextFollowing : true;
+		if (followingRef.current !== effectiveFollowing) {
+			followingRef.current = effectiveFollowing;
+			setFollowing(effectiveFollowing);
+		}
+		const remainingBelow = el ? remainingScrollBelow(el.scrollHeight, el.scrollTop, el.clientHeight) : 0;
+		const nextShow = shouldShowBackToBottom(effectiveFollowing, remainingBelow);
+		if (showBackToBottomRef.current !== nextShow) {
+			showBackToBottomRef.current = nextShow;
+			setShowBackToBottom(nextShow);
+		}
 	}, []);
-	const backToBottomPresence = usePresenceExit(!following);
+	const updateFollowing = useCallback(
+		(next: boolean) => {
+			syncBackToBottom(next, scroll.current);
+		},
+		[syncBackToBottom],
+	);
+	const backToBottomPresence = usePresenceExit(showBackToBottom);
 	const [error, setError] = useState("");
 	const [visibleCount, setVisibleCount] = useState(80);
 	const prependAnchor = useRef<{ key: string; top: number } | null>(null);
@@ -382,6 +411,15 @@ export function Conversation({
 		[history, outgoing],
 	);
 	const outgoingById = useMemo(() => new Map(pendingTurns.map((item) => [item.id, item])), [pendingTurns]);
+	const shownActive = useMemo(
+		() =>
+			activeShownTurnIndex(
+				turns,
+				pendingTurns.map((item) => item.state),
+				running,
+			),
+		[pendingTurns, running, turns],
+	);
 	const shownTurns: Turn[] = useMemo(
 		() => [
 			...turns,
@@ -430,18 +468,31 @@ export function Conversation({
 
 	const smoothWheel = useSmoothWheel(scroll, {
 		onUserWheel: (deltaY) => {
-			if (deltaY < 0) updateFollowing(false);
+			const el = scroll.current;
+			if (deltaY < 0 && el && canUnfollowScroll(el.scrollHeight, el.clientHeight)) {
+				syncBackToBottom(false, el);
+			}
 		},
 		onUserInterrupt: (source, key) => {
-			if (source === "key" && key && ["ArrowUp", "PageUp", "Home"].includes(key)) {
-				updateFollowing(false);
+			const el = scroll.current;
+			if (
+				source === "key" &&
+				key &&
+				["ArrowUp", "PageUp", "Home"].includes(key) &&
+				el &&
+				canUnfollowScroll(el.scrollHeight, el.clientHeight)
+			) {
+				syncBackToBottom(false, el);
 			}
 		},
 		onSettle: (settledTop, maxScroll, lastDeltaY) => {
 			lastScrollTopRef.current = settledTop;
-			if (lastDeltaY > 1 && maxScroll > 0.5 && maxScroll - settledTop <= 28) {
-				updateFollowing(true);
-			}
+			const el = scroll.current;
+			const nextFollowing =
+				maxScroll <= 1 || (lastDeltaY > 1 && maxScroll > 0.5 && maxScroll - settledTop <= 28)
+					? true
+					: followingRef.current;
+			syncBackToBottom(nextFollowing, el);
 		},
 	});
 
@@ -521,15 +572,27 @@ export function Conversation({
 		}
 		virtualTurns.syncNow(true);
 	}, [visibleCount]);
+	useEffect(() => {
+		const el = scroll.current;
+		if (!el || typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(() => {
+			syncBackToBottom(followingRef.current, scroll.current);
+		});
+		observer.observe(el);
+		if (virtualTrackRef.current) observer.observe(virtualTrackRef.current);
+		return () => observer.disconnect();
+	}, [syncBackToBottom]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: entries 与 streaming 只作为滚动触发信号，不在 effect 体内读取
 	useLayoutEffect(() => {
 		const el = scroll.current;
-		if (el && following && followingRef.current) {
+		if (!el) return;
+		if (following && followingRef.current) {
 			el.scrollTo({ top: el.scrollHeight });
 			lastScrollTopRef.current = el.scrollTop;
 			virtualTurns.syncNow();
 		}
-	}, [entries, streaming, following, outgoing, virtualTurns.endIndex]);
+		syncBackToBottom(followingRef.current, el);
+	}, [entries, streaming, following, outgoing, virtualTurns.endIndex, syncBackToBottom]);
 	const mountedSlice =
 		virtualTurns.endIndex >= virtualTurns.startIndex
 			? shownTurns.slice(virtualTurns.startIndex, virtualTurns.endIndex + 1)
@@ -548,15 +611,22 @@ export function Conversation({
 						const prevTop = lastScrollTopRef.current;
 						const curTop = el.scrollTop;
 						lastScrollTopRef.current = curTop;
-						if (smoothWheel.isAnimating()) return;
-						const dist = el.scrollHeight - curTop - el.clientHeight;
-						if (curTop < prevTop - 0.5 && dist >= 0.5) {
-							updateFollowing(false);
-						} else if (!followingRef.current && curTop > prevTop + 0.5 && dist <= 2) {
-							updateFollowing(true);
-						} else if (followingRef.current && dist >= 100) {
-							updateFollowing(false);
+						if (smoothWheel.isAnimating()) {
+							syncBackToBottom(followingRef.current, el);
+							return;
 						}
+						const dist = remainingScrollBelow(el.scrollHeight, curTop, el.clientHeight);
+						let nextFollowing = followingRef.current;
+						if (!canUnfollowScroll(el.scrollHeight, el.clientHeight)) {
+							nextFollowing = true;
+						} else if (curTop < prevTop - 0.5 && dist >= 0.5) {
+							nextFollowing = false;
+						} else if (!nextFollowing && curTop > prevTop + 0.5 && dist <= 2) {
+							nextFollowing = true;
+						} else if (nextFollowing && dist >= 100) {
+							nextFollowing = false;
+						}
+						syncBackToBottom(nextFollowing, el);
 					});
 				}}
 			>
@@ -587,6 +657,7 @@ export function Conversation({
 					</Button>
 				)}
 				<div
+					ref={virtualTrackRef}
 					className="conversation-virtual-track"
 					style={{
 						paddingTop: virtualTurns.topSpacerPx > 0 ? virtualTurns.topSpacerPx : undefined,
@@ -611,7 +682,7 @@ export function Conversation({
 								</div>
 							);
 						}
-						const live = turnIndex === active;
+						const live = turnIndex === shownActive;
 						const isLocatedUser = Boolean(locateMatchId && turn.user?.id === locateMatchId);
 						const isLocatedAssistant = Boolean(
 							locateMatchId && turn.assistants.some((entry) => entry.id === locateMatchId),

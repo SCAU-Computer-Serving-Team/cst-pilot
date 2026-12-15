@@ -35,7 +35,84 @@ const draftKeyImageMeta = new Map<
 	string,
 	Array<{ hash: string; envContext?: CapturedEnvContext; captureId?: string }>
 >();
+export type OutboxImagePreview = {
+	instanceId: string;
+	hash: string;
+	mimeType: string;
+	url: string;
+	envContext?: CapturedEnvContext;
+};
+
 const outboxImageMeta = new Map<string, Array<DraftImageMeta | undefined>>();
+type OutboxPreviewEntry = {
+	items: OutboxImagePreview[];
+	readers: number;
+	retired: boolean;
+	expired?: boolean;
+	idleTimer?: number;
+};
+const outboxImagePreviews = new Map<string, OutboxPreviewEntry>();
+
+function disposePreviews(entry: OutboxPreviewEntry): void {
+	if (entry.retired && entry.readers === 0) {
+		for (const item of entry.items) URL.revokeObjectURL(item.url);
+	}
+}
+
+export function setOutboxImagePreviews(messageId: string, images: readonly DraftImage[]): void {
+	releaseOutboxImagePreviews(messageId);
+	if (!images.length || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return;
+	const items: OutboxImagePreview[] = images.map((image) => ({
+		instanceId: image.instanceId,
+		hash: image.hash,
+		mimeType: image.mimeType,
+		url: URL.createObjectURL(image.blob),
+		envContext: image.envContext,
+	}));
+	outboxImagePreviews.set(messageId, { items, readers: 0, retired: false });
+}
+
+export function getOutboxImagePreviews(messageId: string): readonly OutboxImagePreview[] | undefined {
+	return outboxImagePreviews.get(messageId)?.items;
+}
+
+/** 正式图片解码完成或气泡卸载前，已打开的灯箱与缩略图继续持有同一 URL。 */
+export function holdOutboxImagePreviews(messageId: string, items: readonly OutboxImagePreview[]): () => void {
+	const entry = outboxImagePreviews.get(messageId);
+	if (!entry || entry.items !== items) return () => {};
+	entry.readers++;
+	let released = false;
+	return () => {
+		if (released) return;
+		released = true;
+		entry.readers--;
+		if (entry.readers === 0 && entry.expired && outboxImagePreviews.get(messageId) === entry) {
+			releaseOutboxImagePreviews(messageId);
+		} else {
+			disposePreviews(entry);
+		}
+	};
+}
+
+/** 已确认入箱但未打开的历史会话，最终释放无界面持有的预览。 */
+export function sweepUnownedOutboxPreview(messageId: string): void {
+	const entry = outboxImagePreviews.get(messageId);
+	if (!entry || entry.idleTimer !== undefined || typeof window === "undefined") return;
+	entry.idleTimer = window.setTimeout(() => {
+		entry.idleTimer = undefined;
+		entry.expired = true;
+		if (entry.readers === 0 && outboxImagePreviews.get(messageId) === entry) releaseOutboxImagePreviews(messageId);
+	}, 60_000);
+}
+
+export function releaseOutboxImagePreviews(messageId: string): void {
+	const entry = outboxImagePreviews.get(messageId);
+	if (!entry) return;
+	outboxImagePreviews.delete(messageId);
+	if (entry.idleTimer !== undefined) window.clearTimeout(entry.idleTimer);
+	entry.retired = true;
+	disposePreviews(entry);
+}
 
 export function setDraftKeyImageMeta(draftKey: string, images: readonly DraftImage[]): void {
 	if (images.length === 0) {

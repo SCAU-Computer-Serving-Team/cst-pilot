@@ -8,10 +8,12 @@ import {
 	type DraftImage,
 	deleteOutboxImageMeta,
 	releaseImageHolds,
+	releaseOutboxImagePreviews,
 	setOutboxImageMeta,
+	setOutboxImagePreviews,
 } from "../composer/draft-images";
 import { Conversation, type LocateRequest } from "../conversation/conversation";
-import { visibleQueueItems } from "../conversation/conversation-parts";
+import { conversationDelivery } from "../conversation/conversation-parts";
 import { QuestionPanel } from "../conversation/question-panel";
 import { QueuePanel } from "../conversation/queue-panel";
 import type { UserImagePart } from "../conversation/user-message";
@@ -71,6 +73,7 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 		detail: loadedDetail,
 		streaming,
 		error,
+		synchronized,
 		refresh,
 		recordRunbookExecution,
 	} = useSessionDetail(example ? undefined : sessionId);
@@ -92,17 +95,22 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 	);
 	const detail = loadedDetail ?? (outgoing.length ? pendingDetail : undefined);
 	useEffect(() => {
-		if (!detail || example) return;
+		if (!loadedDetail || example) return;
 		try {
+			const messages = loadedDetail.entries.length
+				? loadedDetail.entries.map(({ message }) => message)
+				: loadedDetail.messages;
 			outbox.observe(
-				detail.id,
-				detail.queue.items,
-				detail.entries.flatMap(({ message }) => (message.clientMessageId ? [message.clientMessageId] : [])),
+				loadedDetail.id,
+				loadedDetail.queue.items,
+				messages.flatMap((message) =>
+					message.clientMessageId && !message.contentPending ? [message.clientMessageId] : [],
+				),
 			);
 		} catch {
 			/* 本地清理失败时保留备份，下一次同步重试。 */
 		}
-	}, [detail, example, outbox]);
+	}, [loadedDetail, example, outbox]);
 	// 共享分支、重新生成与普通提交操作锁，通过 ref 保持传给 Conversation 的回调引用稳定，流式期间不破坏历史轮次 memo。
 	const turnActionBusyRef = useRef(false);
 	const [turnActionBusy, setTurnActionBusy] = useState(false);
@@ -112,7 +120,10 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 		composerSubmittingRef.current = submitting;
 		setComposerSubmitting(submitting);
 	}, []);
-	const sessionMutationBusy = turnActionBusy || composerSubmitting;
+	const syncPending = !example && !synchronized;
+	const syncPendingRef = useRef(syncPending);
+	syncPendingRef.current = syncPending;
+	const sessionMutationBusy = turnActionBusy || composerSubmitting || syncPending;
 	const runningNow = Boolean(detail?.running || streaming);
 	const runningRef = useRef(runningNow);
 	runningRef.current = runningNow;
@@ -272,16 +283,25 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 		() => (detail ? (detail.entries?.length ? detail.entries : detail.messages.map((message) => ({ message }))) : []),
 		[detail],
 	);
-	const queued = !!detail && visibleQueueItems(detail.queue.items).some((item) => item.status === "pending");
+	const queue = detail?.queue;
+	const delivery = useMemo(() => {
+		const committedIds = new Set(
+			entries.flatMap(({ message }) => (message.clientMessageId ? [message.clientMessageId] : [])),
+		);
+		return conversationDelivery(outgoing, queue?.items ?? [], runningNow, queue?.paused ?? false, committedIds);
+	}, [entries, outgoing, queue, runningNow]);
+	const queued = delivery.queueItems.some((item) => item.status === "pending");
 	async function send(text: string, config: ComposerConfig) {
-		if (!sessionId) throw new Error("会话尚未就绪");
+		if (!sessionId || syncPendingRef.current) throw new Error("会话尚未就绪");
 		if (turnActionBusyRef.current) throw new Error("正在切换分支，请稍后重试");
-		const { messageId, imageMetas, ...payload } = config;
+		const { messageId, imageMetas, imagePreviews, ...payload } = config;
 		if (imageMetas) setOutboxImageMeta(messageId, imageMetas);
+		if (imagePreviews?.length) setOutboxImagePreviews(messageId, imagePreviews);
 		try {
 			outbox.enqueue({ ...payload, id: messageId, sessionId, text });
 		} catch (error) {
 			deleteOutboxImageMeta(messageId);
+			releaseOutboxImagePreviews(messageId);
 			throw error;
 		}
 	}
@@ -315,14 +335,14 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 		return () => window.removeEventListener("keydown", onEscape);
 	}, [example, runningNow, shell?.appActive, shell?.overlay, stop]);
 	async function command(name: "compact", text: string) {
-		if (!sessionId) return;
+		if (!sessionId || syncPendingRef.current) return;
 		if (name === "compact")
 			await apiJson(sessionPath(sessionId, "/compact"), { method: "POST", body: { instructions: text } });
 		await refresh();
 	}
 	const forkDirectly = useCallback(
 		async (explicitEntryId?: string) => {
-			if (!sessionId || turnActionBusyRef.current || composerSubmittingRef.current) return;
+			if (!sessionId || syncPendingRef.current || turnActionBusyRef.current || composerSubmittingRef.current) return;
 			if (runningRef.current) {
 				showToast("warning", "请等待当前回复完成后再分支新会话。", 3200);
 				return;
@@ -371,7 +391,14 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 	// 修改用户消息或重新生成回复（对齐桌面端 retry_user_turn 与 PaRHN）：先校验发件箱可写，再定位节点并确保重发入箱。
 	const retryUserTurn = useCallback(
 		async (userEntryId: string, nextText: string, userImages: UserImagePart[]): Promise<boolean> => {
-			if (!sessionId || example || turnActionBusyRef.current || composerSubmittingRef.current) return false;
+			if (
+				!sessionId ||
+				example ||
+				syncPendingRef.current ||
+				turnActionBusyRef.current ||
+				composerSubmittingRef.current
+			)
+				return false;
 			if (runningRef.current) {
 				showToast("warning", "请等待当前回复完成后再重新生成。", 3200);
 				return false;
@@ -413,10 +440,12 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 					resendRecord.id,
 					held.map((img) => (img.envContext ? { envContext: img.envContext } : undefined)),
 				);
+				if (held.length) setOutboxImagePreviews(resendRecord.id, held);
 				try {
 					outbox.enqueue(resendRecord);
 				} catch (error) {
 					deleteOutboxImageMeta(resendRecord.id);
+					releaseOutboxImagePreviews(resendRecord.id);
 					throw error;
 				}
 				if (active.current) void refresh().catch(() => {});
@@ -527,7 +556,9 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 						key={detail.id}
 						className="chat-loaded"
 						data-session-id={detail.id}
-						data-snapshot-entered={entrance.current?.snapshot || undefined}
+						data-snapshot-entered={
+							entrance.current?.snapshot || (!loadedDetail && outgoing.length > 0) || undefined
+						}
 						data-linear-text-enter={
 							linearEntering && !entrance.current?.snapshot && !detail.running && !streaming ? "true" : undefined
 						}
@@ -535,7 +566,7 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 						<Conversation
 							id={detail.id}
 							entries={entries}
-							outgoing={outgoing}
+							outgoing={delivery.outgoing}
 							requests={detail.bitlocker?.requests ?? EMPTY_REQUESTS}
 							runbookExecutions={detail.runbookExecutions}
 							deprecatedRunbooks={detail.deprecatedRunbooks}
@@ -570,12 +601,18 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 					<QuestionPanel key={question.requestId} id={detail.id} question={question} refresh={refresh} />
 				))}
 				{detail && (
-					<QueuePanel id={detail.id} queue={detail.queue} disabled={sessionMutationBusy} refresh={refresh} />
+					<QueuePanel
+						id={detail.id}
+						queue={detail.queue}
+						suppressedIds={delivery.suppressedIds}
+						disabled={sessionMutationBusy}
+						refresh={refresh}
+					/>
 				)}
 				<Composer
 					key={sessionId}
 					sessionId={sessionId}
-					busy={turnActionBusy}
+					busy={turnActionBusy || syncPending}
 					onSubmittingChange={handleComposerSubmittingChange}
 					queueActive={!example && queued}
 					contextUsage={detail?.contextUsage}

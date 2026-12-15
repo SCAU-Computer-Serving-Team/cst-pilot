@@ -693,14 +693,16 @@ impl MessageDecorators {
             return;
         }
 
-        if include_work_and_tools && role == "assistant" {
+        if role == "assistant" {
             if let Some(work) = guard.work_records.get(&ts)
                 && let Some(obj) = msg.as_object_mut()
                 && let Ok(work_val) = serde_json::to_value(work)
             {
                 obj.insert("work".to_owned(), work_val);
             }
-            if let Some(content) = msg.get_mut("content").and_then(Value::as_array_mut) {
+            if include_work_and_tools
+                && let Some(content) = msg.get_mut("content").and_then(Value::as_array_mut)
+            {
                 for part in content {
                     if part.get("type").and_then(Value::as_str) != Some("toolCall") {
                         continue;

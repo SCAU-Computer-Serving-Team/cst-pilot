@@ -5,6 +5,7 @@ import { useNavigate } from "react-router";
 import { ModelKeyDialog } from "../auth/model-key-dialog";
 import { type CapturedGroupItem, useFloatingCaptures } from "../capture/floating-capture-context";
 import { ApiFailure, apiJson } from "../data/api";
+import { useCommands } from "../data/web-state";
 import { type PreviewQueueItem, QueueImageLightbox } from "../images/image-preview";
 import { ConfirmDialog } from "../shell/app-dialogs";
 import { ErrorNotice } from "../shell/error-notice";
@@ -28,6 +29,7 @@ import { ContextMeter } from "./context-meter";
 import {
 	clearDraftKeyImageMeta,
 	collectDraftImages,
+	type DraftImage,
 	type DraftImageMeta,
 	getWebCaptureClaimantId,
 } from "./draft-images";
@@ -42,9 +44,11 @@ export type ComposerConfig = {
 	messageId: string;
 	images: string[];
 	imageMetas?: (DraftImageMeta | undefined)[];
+	imagePreviews?: DraftImage[];
 	serialized: string;
 	skill?: string;
 };
+const FALLBACK_COMMANDS = ["/compact", "/fork"] as const;
 const commandLabels: Record<string, string> = {
 	"/compact": "压缩上下文",
 	"/fork": "派生当前会话",
@@ -124,7 +128,8 @@ export function Composer({
 		}
 	});
 	const shell = useWorkspaceShell();
-	const [commands, setCommands] = useState<string[]>([]);
+	const rawCommands = useCommands(FALLBACK_COMMANDS);
+	const commands = useMemo(() => rawCommands.filter((name) => name in commandLabels), [rawCommands]);
 	const [commandIndex, setCommandIndex] = useState(0);
 	const [suggestionsVisible, setSuggestionsVisible] = useState(true);
 	const [files, setFiles] = useState<{ path: string; dir: string }[]>([]);
@@ -372,19 +377,6 @@ export function Composer({
 			})),
 		[images],
 	);
-	useEffect(() => {
-		let active = true;
-		apiJson<{ commands: string[] }>("/api/state")
-			.then((state) => {
-				if (active) setCommands(state.commands.filter((name) => name in commandLabels));
-			})
-			.catch(() => {
-				if (active) setCommands(["/compact", "/fork"]);
-			});
-		return () => {
-			active = false;
-		};
-	}, []);
 	const {
 		selected,
 		thinking,
@@ -478,6 +470,7 @@ export function Composer({
 							? { envContext: image.envContext, captureId: image.captureId }
 							: undefined,
 					),
+					imagePreviews: submittedImages,
 					serialized,
 					skill: command.startsWith("/skill:") ? command.slice(7) : undefined,
 				});
@@ -689,48 +682,6 @@ export function Composer({
 					<span className="notification-message">{captureNotice.message}</span>
 				</Notification>
 			)}
-			{!!images.length && (
-				<ul className="composer-attachments" aria-label="待发送图片">
-					{images.map((image, index) => {
-						return (
-							<li
-								className="draft-image"
-								data-has-env={Boolean(image.envContext) || undefined}
-								key={image.instanceId}
-								ref={draftImageFlip.register(image.url)}
-							>
-								<button
-									type="button"
-									className="draft-image-open"
-									aria-label={`查看图片 ${index + 1}`}
-									onClick={(event) => {
-										const imgEl = event.currentTarget.querySelector("img");
-										if (imgEl?.naturalWidth) {
-											setDraftPreview({ index, trigger: event.currentTarget });
-										}
-									}}
-								>
-									<img src={image.url} alt={`待发送图片 ${index + 1}`} />
-									{image.envContext && (
-										<span className="image-env-badge" aria-hidden="true">
-											<Layers size={10} strokeWidth={2.1} aria-hidden="true" />
-											<span>环境</span>
-										</span>
-									)}
-								</button>
-								<button
-									className="draft-image-remove"
-									type="button"
-									aria-label={`移除图片 ${index + 1}`}
-									onClick={() => removeImage(index)}
-								>
-									<X size={12} aria-hidden="true" />
-								</button>
-							</li>
-						);
-					})}
-				</ul>
-			)}
 			{draftPreview !== null && draftPreviewQueue.length > 0 && (
 				<QueueImageLightbox
 					queue={draftPreviewQueue}
@@ -756,6 +707,48 @@ export function Composer({
 				onDragLeave={dragLeave}
 				onDrop={dropFiles}
 			>
+				{!!images.length && (
+					<ul className="composer-attachments" aria-label="待发送图片">
+						{images.map((image, index) => {
+							return (
+								<li
+									className="draft-image"
+									data-has-env={Boolean(image.envContext) || undefined}
+									key={image.instanceId}
+									ref={draftImageFlip.register(image.url)}
+								>
+									<button
+										type="button"
+										className="draft-image-open"
+										aria-label={`查看图片 ${index + 1}`}
+										onClick={(event) => {
+											const imgEl = event.currentTarget.querySelector("img");
+											if (imgEl?.naturalWidth) {
+												setDraftPreview({ index, trigger: event.currentTarget });
+											}
+										}}
+									>
+										<img src={image.url} alt={`待发送图片 ${index + 1}`} />
+										{image.envContext && (
+											<span className="image-env-badge" aria-hidden="true">
+												<Layers size={10} strokeWidth={2.1} aria-hidden="true" />
+												<span>环境</span>
+											</span>
+										)}
+									</button>
+									<button
+										className="draft-image-remove"
+										type="button"
+										aria-label={`移除图片 ${index + 1}`}
+										onClick={() => removeImage(index)}
+									>
+										<X size={12} aria-hidden="true" />
+									</button>
+								</li>
+							);
+						})}
+					</ul>
+				)}
 				{summaryTag && (
 					<div className="composer-command composer-summary-tag">
 						<span className="composer-chip-icon" aria-hidden="true">

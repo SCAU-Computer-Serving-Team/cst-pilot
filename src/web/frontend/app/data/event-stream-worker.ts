@@ -94,7 +94,6 @@ class MultiplexShard {
 		source.onopen = () => {
 			if (this.stopped || this.source !== source) return;
 			if (this.isPrimary) this.coordinator.broadcastGlobal("open");
-			for (const sid of this.assignedSessions) this.coordinator.broadcastSession(sid, "open");
 		};
 		source.onerror = () => {
 			if (this.stopped || this.source !== source) return;
@@ -132,6 +131,9 @@ class MultiplexShard {
 						);
 						this.clearRetryTimer();
 						this.retryAttempt = 0;
+						for (const sid of this.confirmedSessions) {
+							this.coordinator.broadcastSession(sid, "open");
+						}
 						this.scheduleSync(0);
 						return;
 					}
@@ -322,7 +324,7 @@ class MultiplexShard {
 			this.inFlight = false;
 		}
 
-		if (this.stopped) return;
+		if (this.stopped || !this.streamReady) return;
 
 		if (outcome.kind === "ok") {
 			const previousConfirmed = this.confirmedSessions;
@@ -469,7 +471,7 @@ export class EventStreamCoordinator {
 			this.reconcileShards();
 			for (const sid of validSessions) {
 				const wasSubscribed = previousSessions?.has(sid) ?? false;
-				if (!wasSubscribed && this.shards.some((s) => s.confirmedSessions.has(sid))) {
+				if (!wasSubscribed && this.shards.some((s) => s.streamReady && s.confirmedSessions.has(sid))) {
 					port.postMessage({ type: "session", sessionId: sid, name: "open" });
 				}
 			}
@@ -546,7 +548,7 @@ export class EventStreamCoordinator {
 		}
 
 		try {
-			const response = await this.fetchImpl("/api/state", {
+			const response = await this.fetchImpl("/api/events/capabilities", {
 				method: "GET",
 				cache: "no-store",
 				credentials: "same-origin",
@@ -583,7 +585,7 @@ export class EventStreamCoordinator {
 		}
 
 		if (this.mode !== "probing") return;
-		// Transient failure on GET /api/state: notify error & schedule retry backoff
+		// Transient failure on the capability probe: notify error & schedule retry backoff
 		this.mode = "unprobed";
 		this.broadcastGlobal("error");
 		for (const sub of this.ports.values()) {

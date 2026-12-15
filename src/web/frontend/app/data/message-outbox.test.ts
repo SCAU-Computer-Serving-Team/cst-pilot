@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	isWaitingItemBlocked,
 	MessageOutbox,
 	type MessageReceipt,
 	OUTBOX_KEY,
@@ -236,6 +237,12 @@ test("按消息身份承接历史和队列，相同文本及旧版本快照不�
 	outbox.observe("s1", [], []);
 	assert.equal(outbox.getSnapshot()[0].state, "accepted");
 	outbox.observe("s1", [{ ...receipt("b"), delivery: "queue" }], []);
+	assert.equal(outbox.getSnapshot()[0]?.state, "accepted");
+	outbox.observe("s1", [{ id: "b", delivery: "queue", status: "delivering" }], []);
+	assert.equal(outbox.getSnapshot()[0]?.id, "b");
+	outbox.observe("s1", [{ id: "b", delivery: "queue", status: "delivered" }], []);
+	assert.equal(outbox.getSnapshot()[0]?.id, "b");
+	outbox.observe("s1", [], ["b"]);
 	assert.deepEqual(outbox.getSnapshot(), []);
 });
 
@@ -458,4 +465,29 @@ test("统一终态生命周期回调覆盖首次成功、查询确认、手动�
 		{ id: "fail-rm", reason: "removed" },
 		{ id: "fail-edit", reason: "edited" },
 	]);
+});
+
+test("isWaitingItemBlocked 仅在同会话存在更早未接受记录时返回 true，新首条不闪现等待态", () => {
+	const mk = (id: string, state: "waiting" | "sending" | "failed" | "accepted", sessionId = "s1") => ({
+		...input(id, sessionId),
+		fromHome: false,
+		createdAt: 1,
+		state,
+		attempted: state !== "waiting",
+	});
+	const solo = mk("a", "waiting");
+	assert.equal(isWaitingItemBlocked(solo, [solo]), false);
+
+	const acceptedOlder = mk("a", "accepted");
+	const waitingNext = mk("b", "waiting");
+	assert.equal(isWaitingItemBlocked(waitingNext, [acceptedOlder, waitingNext]), false);
+
+	const failedOther = mk("x", "failed", "s2");
+	assert.equal(isWaitingItemBlocked(waitingNext, [failedOther, waitingNext]), false);
+
+	const failedSame = mk("a", "failed", "s1");
+	assert.equal(isWaitingItemBlocked(waitingNext, [failedSame, waitingNext]), true);
+
+	const sendingSame = mk("a", "sending", "s1");
+	assert.equal(isWaitingItemBlocked(waitingNext, [sendingSame, waitingNext]), true);
 });

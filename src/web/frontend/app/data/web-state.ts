@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TreeNode } from "../tree/branch-tree";
-import { apiJson } from "./api";
+import { apiJson, hasActiveForegroundRequests, runBackgroundRequest, waitForForegroundIdle } from "./api";
 import { type BitLockerSnapshot, newestBitLocker } from "./bitlocker-state";
 import type { AutoRetryState } from "./error-presenter";
 import {
@@ -94,8 +94,23 @@ function updateRunbookExecutionOutput(
 	return copy;
 }
 
-const sessionDetails = new SessionDetailCache((id) =>
-	apiJson<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`),
+const sessionDetails = new SessionDetailCache(
+	(id, options) => {
+		const read = () =>
+			apiJson<SessionDetail>(`/api/sessions/${encodeURIComponent(id)}`, {
+				background: options?.background,
+				signal: options
+					? AbortSignal.any([options.signal, AbortSignal.timeout(15_000)])
+					: AbortSignal.timeout(15_000),
+			});
+		return options?.background ? runBackgroundRequest(read) : read();
+	},
+	{
+		capacity: 20,
+		paceMs: 20,
+		isForegroundBusy: hasActiveForegroundRequests,
+		waitForForegroundIdle,
+	},
 );
 
 export type SearchContentKind = "user" | "assistant" | "tool" | "summary";
@@ -146,6 +161,11 @@ export function invalidateCachedSessionDetail(id: string): void {
 	sessionDetails.remove(id);
 }
 
+/** 侧边栏悬停/聚焦时优先插队预取单个会话详情。 */
+export function prefetchSessionDetail(id: string): void {
+	void sessionDetails.prefetch(id);
+}
+
 export async function searchSessionsApi(
 	params: {
 		query: string;
@@ -179,7 +199,68 @@ export async function searchSessionsApi(
 	};
 }
 
+type AppStatePayload = {
+	sessions: SessionRow[];
+	stage: string;
+	channelMode?: string;
+	commands?: string[];
+};
+
 let knownSessions: readonly SessionRow[] = [];
+let knownSessionsLoaded = false;
+const knownSessionsListeners = new Set<() => void>();
+let knownCommands: string[] | null = null;
+const knownCommandsListeners = new Set<() => void>();
+let pendingAppState: Promise<AppStatePayload> | null = null;
+
+function publishKnownSessions(rows: readonly SessionRow[]): void {
+	knownSessions = rows;
+	knownSessionsLoaded = true;
+	for (const listener of knownSessionsListeners) listener();
+}
+
+function publishKnownCommands(commands: readonly string[]): void {
+	knownCommands = [...commands];
+	for (const listener of knownCommandsListeners) listener();
+}
+
+function fetchAppState(forceFresh = false): Promise<AppStatePayload> {
+	if (!forceFresh && pendingAppState) return pendingAppState;
+	const request = apiJson<AppStatePayload>("/api/state").finally(() => {
+		if (pendingAppState === request) pendingAppState = null;
+	});
+	pendingAppState = request;
+	return request;
+}
+
+/** 共享斜杠命令列表：复用 `/api/state` 响应，避免输入框每次挂载重复请求。 */
+export function useCommands(fallback: readonly string[]): string[] {
+	const [commands, setCommands] = useState<string[] | null>(() => knownCommands);
+	useEffect(() => {
+		if (knownCommands !== null) setCommands(knownCommands);
+		const sync = () => setCommands(knownCommands);
+		knownCommandsListeners.add(sync);
+		let active = true;
+		if (knownCommands === null) {
+			fetchAppState(false)
+				.then((state) => {
+					if (Array.isArray(state.commands)) {
+						publishKnownCommands(state.commands);
+					} else if (active) {
+						setCommands([...fallback]);
+					}
+				})
+				.catch(() => {
+					if (active && knownCommands === null) setCommands([...fallback]);
+				});
+		}
+		return () => {
+			active = false;
+			knownCommandsListeners.delete(sync);
+		};
+	}, [fallback]);
+	return commands ?? [];
+}
 
 /** 订阅全局事件流：通过聚合流或单流回退分发；enabled 为 false 时不占连接。 */
 export function useGlobalEvents(onEvent: GlobalEventHandler, enabled = true) {
@@ -198,40 +279,49 @@ export function useSessions() {
 	const currentRows = useRef<SessionRow[]>([]);
 	const deletions = useRef(new OptimisticSessionDeletion());
 	const preloaded = useRef(false);
+	const sawStreamError = useRef(false);
 	const updateRows = useCallback((rows: SessionRow[]) => {
 		currentRows.current = rows;
-		knownSessions = rows;
+		publishKnownSessions(rows);
 		setSessions(rows);
 	}, []);
 	const requestSequence = useRef(0);
 	const refreshTimer = useRef<number | undefined>(undefined);
-	const refresh = useCallback(async () => {
-		const sequence = ++requestSequence.current;
-		try {
-			const state = await apiJson<{ sessions: SessionRow[]; stage: string; channelMode?: string }>("/api/state");
-			if (sequence !== requestSequence.current) return;
-			const nextStage = state.channelMode === "app_active" ? "app_active" : state.stage;
-			const rows = deletions.current.reconcile(state.sessions);
-			updateRows(rows);
-			if (nextStage !== "preview" && nextStage !== "app_active") {
-				resumeEventStreamFromStandby();
-				sessionDetails.reconcile(state.sessions);
-				const topTen = recentSessionIds(rows);
-				const missingTopTen = preloaded.current ? topTen.filter((id) => !sessionDetails.has(id)) : topTen;
-				preloaded.current = true;
-				if (missingTopTen.length > 0) {
-					void sessionDetails.preload(missingTopTen);
+	const runRefresh = useCallback(
+		async (forceFresh: boolean) => {
+			const sequence = ++requestSequence.current;
+			try {
+				const state = await fetchAppState(forceFresh);
+				if (sequence !== requestSequence.current) return;
+				if (Array.isArray(state.commands)) publishKnownCommands(state.commands);
+				const nextStage = state.channelMode === "app_active" ? "app_active" : state.stage;
+				const rows = deletions.current.reconcile(state.sessions);
+				updateRows(rows);
+				if (nextStage !== "preview" && nextStage !== "app_active") {
+					resumeEventStreamFromStandby();
+					sessionDetails.reconcile(state.sessions);
+					const runningIds = new Set(rows.filter((row) => row.running).map((row) => row.id));
+					const topTen = recentSessionIds(rows);
+					const preloadTargets = preloaded.current
+						? topTen.filter((id) => !sessionDetails.isFresh(id) && !runningIds.has(id))
+						: topTen;
+					preloaded.current = true;
+					if (preloadTargets.length > 0) {
+						void sessionDetails.preload(preloadTargets);
+					}
 				}
+				setStage(nextStage);
+				setError("");
+			} catch (cause) {
+				if (sequence === requestSequence.current)
+					setError(cause instanceof Error ? cause.message : "会话列表加载失败");
 			}
-			setStage(nextStage);
-			setError("");
-		} catch (cause) {
-			if (sequence === requestSequence.current)
-				setError(cause instanceof Error ? cause.message : "会话列表加载失败");
-		}
-	}, [updateRows]);
+		},
+		[updateRows],
+	);
+	const refresh = useCallback(() => runRefresh(true), [runRefresh]);
 	useEffect(() => {
-		void refresh();
+		void runRefresh(false);
 		const unsubMode = subscribeChannelMode((mode) => {
 			if (mode === "app_active") {
 				setStage("app_active");
@@ -243,14 +333,24 @@ export function useSessions() {
 			++requestSequence.current;
 			window.clearTimeout(refreshTimer.current);
 		};
-	}, [refresh]);
+	}, [runRefresh]);
 	useGlobalEvents(
 		(name, event) => {
 			if (name === "error") {
+				sawStreamError.current = true;
 				setError("连接已断开。请确认 pi 仍在运行。");
 				return;
 			}
-			if (name === "state") {
+			if (name === "open") {
+				setError("");
+				if (!sawStreamError.current) {
+					if (!stage) void runRefresh(false);
+					return;
+				}
+				sawStreamError.current = false;
+			} else if (name === "reset") {
+				sawStreamError.current = false;
+			} else if (name === "state") {
 				try {
 					const payload = JSON.parse(event?.data ?? "null");
 					if (payload?.type === "channel_mode_changed") {
@@ -263,6 +363,7 @@ export function useSessions() {
 						return;
 					}
 					if (payload?.type !== "sessions_changed") return;
+					if (typeof payload.sessionId === "string") sessionDetails.markStale(payload.sessionId);
 				} catch {
 					return;
 				}
@@ -272,7 +373,7 @@ export function useSessions() {
 				void refresh();
 			}, 40);
 		},
-		!!stage && stage !== "preview" && stage !== "app_active",
+		stage !== "preview" && stage !== "app_active",
 	);
 	const beginDeletion = useCallback(
 		(ids: readonly string[]) => {
@@ -325,10 +426,14 @@ export function useSessionTree(id: string | undefined) {
 				void refresh();
 			}, 80);
 		};
+		let sawStreamError = false;
 		const sub = subscribeSessionEvents(id, (name, data) => {
 			if (name === "open") {
 				setError("");
-				void refresh();
+				if (sawStreamError) {
+					sawStreamError = false;
+					void refresh();
+				}
 				return;
 			}
 			if (name === "session") {
@@ -342,6 +447,7 @@ export function useSessionTree(id: string | undefined) {
 				return;
 			}
 			if (name === "reset") {
+				sawStreamError = false;
 				void refresh();
 				return;
 			}
@@ -350,6 +456,7 @@ export function useSessionTree(id: string | undefined) {
 				return;
 			}
 			if (name === "error") {
+				sawStreamError = true;
 				setError("事件流已断开。请确认 pi 仍在运行；恢复后页面会自动同步。");
 			}
 		});
@@ -368,35 +475,41 @@ export function useSessionTree(id: string | undefined) {
 	return { tree: current?.tree, leafId: current?.leafId ?? null, error: current?.error ?? "", refresh };
 }
 
-/** 会话标题：从会话列表里查当前会话的名字，找不到用「新对话」。 */
+/** 会话标题：直接订阅共享会话列表，仅在列表尚未载入时共用一次 `/api/state` 请求。 */
 export function useSessionTitle(sessionId: string | undefined, initial: string, enabled = true) {
 	const [title, setTitle] = useState(() => knownSessions.find((row) => row.id === sessionId)?.title ?? initial);
-	const [revision, setRevision] = useState(0);
-	useGlobalEvents((name, event) => {
-		if (name === "open" || name === "reset") setRevision((value) => value + 1);
-		if (name !== "state") return;
-		try {
-			if (JSON.parse(event?.data ?? "null")?.type === "sessions_changed") setRevision((value) => value + 1);
-		} catch {
-			/* 下一次会话事件重新同步。 */
+	useEffect(() => {
+		if (!sessionId) {
+			setTitle(initial);
+			return;
 		}
-	}, enabled && !!sessionId);
-	useEffect(() => {
+		const syncFromKnown = () => {
+			const matched = knownSessions.find((row) => row.id === sessionId);
+			if (matched) setTitle(matched.title);
+			else if (knownSessionsLoaded) setTitle("新对话");
+		};
 		setTitle(knownSessions.find((row) => row.id === sessionId)?.title ?? initial);
-	}, [initial, sessionId]);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: sessions_changed 版本号触发标题同步
-	useEffect(() => {
-		if (!sessionId || !enabled) return;
+		knownSessionsListeners.add(syncFromKnown);
 		let active = true;
-		apiJson<{ sessions: { id: string; title: string }[] }>("/api/sessions")
-			.then((data) => {
-				if (active) setTitle(data.sessions.find((item) => item.id === sessionId)?.title ?? "新对话");
-			})
-			.catch(() => undefined);
+		if (enabled && !knownSessionsLoaded) {
+			fetchAppState(false)
+				.then((state) => {
+					if (!active) return;
+					if (!knownSessionsLoaded && Array.isArray(state.sessions)) {
+						publishKnownSessions(state.sessions);
+					}
+					if (knownCommands === null && Array.isArray(state.commands)) {
+						publishKnownCommands(state.commands);
+					}
+					syncFromKnown();
+				})
+				.catch(() => undefined);
+		}
 		return () => {
 			active = false;
+			knownSessionsListeners.delete(syncFromKnown);
 		};
-	}, [sessionId, enabled, revision]);
+	}, [initial, sessionId, enabled]);
 	return title;
 }
 
@@ -409,12 +522,16 @@ export function useSessionDetail(id: string | undefined) {
 	const pacer = useMemo(() => new StreamPacer(setStreaming), []);
 	const bitlockerState = useRef<BitLockerSnapshot>(detail?.bitlocker ?? { revision: -1, requests: [] });
 	const [error, setError] = useState("");
+	const streamReady = useRef(false);
+	const [confirmedId, setConfirmedId] = useState<string>();
 	const refresh = useCallback(async () => {
 		if (!id) return;
 		const sequence = ++requestSequence.current;
+		const readAfterSubscription = streamReady.current;
 		try {
 			const state = await sessionDetails.load(id, true);
 			if (activeId.current !== id || sequence !== requestSequence.current) return;
+			if (readAfterSubscription && streamReady.current) setConfirmedId(id);
 			bitlockerState.current = newestBitLocker(bitlockerState.current, state.bitlocker);
 			const next = { ...state, bitlocker: bitlockerState.current };
 			sessionDetails.put(next);
@@ -441,15 +558,24 @@ export function useSessionDetail(id: string | undefined) {
 	}, [id, pacer]);
 	useEffect(() => {
 		const cached = sessionDetails.peek(id);
+		const freshIdleHit = Boolean(id && cached && !cached.running && sessionDetails.isFresh(id));
+		streamReady.current = false;
+		setConfirmedId(undefined);
 		setDetail(cached);
 		setStreaming(undefined);
 		setError("");
 		bitlockerState.current = cached?.bitlocker ?? { revision: -1, requests: [] };
 		if (!id) return;
-		void refresh();
+		// 命中新鲜空闲预载缓存时直接零请求切入；运行中、标脏或未缓存会话发起单次前景拉取。
+		if (!freshIdleHit) void refresh();
 		// 一次工具循环会连发 agent_start、message_start、message_end 等事件：尾随去抖合并成一次全量拉取。
 		let refreshTimer: number | undefined;
 		let sub: { close: () => void; reconnect: () => void } | undefined;
+		const invalidate = () => {
+			++requestSequence.current;
+			setConfirmedId(undefined);
+			sessionDetails.markStale(id);
+		};
 		const scheduleRefresh = () => {
 			window.clearTimeout(refreshTimer);
 			refreshTimer = window.setTimeout(() => {
@@ -457,6 +583,7 @@ export function useSessionDetail(id: string | undefined) {
 			}, 80);
 		};
 		const health = new StreamHealth(() => {
+			invalidate();
 			void refresh();
 			sub?.reconnect();
 		});
@@ -464,8 +591,12 @@ export function useSessionDetail(id: string | undefined) {
 			if (activeId.current !== id) return;
 			if (name === "open") {
 				health.pulse();
-				setError("");
-				void refresh();
+				if (!streamReady.current) {
+					streamReady.current = true;
+					// 首次订阅无重放游标，快照必须在服务端确认订阅后读取。
+					invalidate();
+					void refresh();
+				}
 				return;
 			}
 			if (name === "heartbeat") {
@@ -476,6 +607,7 @@ export function useSessionDetail(id: string | undefined) {
 				health.pulse();
 				try {
 					const change = JSON.parse(data ?? "null");
+					if (change.type === "session_tree" || change.type === "compaction_end") invalidate();
 					if (change.type === "message_update" && change.message?.role === "assistant")
 						pacer.update(change.message);
 					if (
@@ -491,7 +623,7 @@ export function useSessionDetail(id: string | undefined) {
 								change.message.role === "assistant" && change.message.stopReason !== "error"
 									? { ...committed, autoRetry: null }
 									: committed;
-							sessionDetails.put(next);
+							sessionDetails.patch(next);
 							return next;
 						});
 						if (change.message.role === "assistant") setStreaming(undefined);
@@ -502,7 +634,7 @@ export function useSessionDetail(id: string | undefined) {
 						setDetail((state) => {
 							if (!state || state.id !== id) return state;
 							const next = applyRetryLifecycleEvent(state, change, receivedAt);
-							sessionDetails.put(next);
+							sessionDetails.patch(next);
 							return next;
 						});
 					}
@@ -525,7 +657,7 @@ export function useSessionDetail(id: string | undefined) {
 								...state,
 								runbookExecutions: upsertRunbookExecution(state.runbookExecutions, execution),
 							};
-							sessionDetails.put(next);
+							sessionDetails.patch(next);
 							return next;
 						});
 						scheduleRefresh();
@@ -542,7 +674,7 @@ export function useSessionDetail(id: string | undefined) {
 							const nextList = updateRunbookExecutionOutput(state.runbookExecutions, runId, output);
 							if (!nextList) return state;
 							const next = { ...state, runbookExecutions: nextList };
-							sessionDetails.put(next);
+							sessionDetails.patch(next);
 							return next;
 						});
 					}
@@ -562,7 +694,7 @@ export function useSessionDetail(id: string | undefined) {
 								startedAt,
 								change.partialResult?.details,
 							);
-							if (next !== state) sessionDetails.put(next);
+							if (next !== state) sessionDetails.patch(next);
 							return next;
 						});
 					}
@@ -601,20 +733,34 @@ export function useSessionDetail(id: string | undefined) {
 				return;
 			}
 			if (name === "reset") {
+				invalidate();
 				health.pulse();
 				pacer.reset();
 				void refresh();
 				return;
 			}
 			if (name === "not_found") {
+				streamReady.current = false;
+				invalidate();
 				setError(data || "会话不存在");
 				return;
 			}
 			if (name === "error") {
+				streamReady.current = false;
+				invalidate();
 				setError("事件流已断开。请确认 pi 仍在运行；恢复后页面会自动同步。");
 			}
 		});
+		const onPageShow = (event: PageTransitionEvent) => {
+			if (!event.persisted) return;
+			streamReady.current = false;
+			invalidate();
+			void refresh();
+		};
+		window.addEventListener("pageshow", onPageShow);
 		return () => {
+			window.removeEventListener("pageshow", onPageShow);
+			streamReady.current = false;
 			++requestSequence.current;
 			pacer.reset();
 			window.clearTimeout(refreshTimer);
@@ -633,7 +779,7 @@ export function useSessionDetail(id: string | undefined) {
 					...state,
 					runbookExecutions: upsertRunbookExecution(state.runbookExecutions, execution),
 				};
-				sessionDetails.put(next);
+				sessionDetails.patch(next);
 				return next;
 			});
 			void refresh();
@@ -644,6 +790,7 @@ export function useSessionDetail(id: string | undefined) {
 	return {
 		detail: currentDetail,
 		streaming: currentDetail ? streaming : undefined,
+		synchronized: confirmedId !== undefined && confirmedId === id,
 		error,
 		refresh,
 		setDetail,

@@ -59,6 +59,16 @@ export type OutboxTransport = {
 	isRejection(error: unknown): boolean;
 };
 
+export function isWaitingItemBlocked(item: OutgoingMessage, records: readonly OutgoingMessage[]): boolean {
+	if (item.state !== "waiting") return false;
+	const index = records.findIndex((entry) => entry.id === item.id);
+	if (index <= 0) return false;
+	const lane = item.sessionId ?? `home:${item.id}`;
+	return records
+		.slice(0, index)
+		.some((older) => (older.sessionId ?? `home:${older.id}`) === lane && older.state !== "accepted");
+}
+
 export function parseOutbox(value: string | null): OutgoingMessage[] {
 	if (value === null) return [];
 	const parsed: unknown = JSON.parse(value);
@@ -111,17 +121,20 @@ export class MessageOutbox {
 	private readonly transport: OutboxTransport;
 	private readonly changed?: () => void;
 	private readonly onTerminal?: (item: OutgoingMessage, reason: OutboxTerminalReason) => void;
+	private readonly onRetired?: (id: string) => void;
 	readonly recoveryError: string | undefined;
 	constructor(
 		storage: Pick<Storage, "getItem" | "setItem">,
 		transport: OutboxTransport,
 		changed?: () => void,
 		onTerminal?: (item: OutgoingMessage, reason: OutboxTerminalReason) => void,
+		onRetired?: (id: string) => void,
 	) {
 		this.storage = storage;
 		this.transport = transport;
 		this.changed = changed;
 		this.onTerminal = onTerminal;
+		this.onRetired = onRetired;
 		let saved: OutgoingMessage[] = [];
 		try {
 			saved = parseOutbox(storage.getItem(OUTBOX_KEY));
@@ -313,9 +326,7 @@ export class MessageOutbox {
 	}
 	async checkAll() {
 		await Promise.allSettled(
-			this.records
-				.filter((item) => item.state === "unknown" || item.state === "accepted")
-				.map((item) => this.check(item.id)),
+			this.records.filter((item) => item.state === "unknown").map((item) => this.check(item.id)),
 		);
 	}
 	/** 正式气泡或可见队列已经承接该条记录后才移除本地占位。 */
@@ -324,26 +335,22 @@ export class MessageOutbox {
 		const byId = new Map(receipts.map((item) => [item.id, item]));
 		let changed = false;
 		const acceptedItems: OutgoingMessage[] = [];
+		const retiredIds: string[] = [];
 		const next = this.records.flatMap((item) => {
 			if (item.sessionId !== sessionId) return [item];
 			const receipt = byId.get(item.id);
-			if (known.has(item.id)) {
+			if (known.has(item.id) || receipt?.status === "cancelled") {
 				changed = true;
 				acceptedItems.push(item);
+				retiredIds.push(item.id);
 				return [];
 			}
 			if (receipt?.uncertain) {
 				if (item.state !== "unknown" || !item.uncertain) changed = true;
 				return [{ ...item, state: "unknown" as const, uncertain: true }];
 			}
-			if (
-				receipt &&
-				(receipt.delivery !== "direct" || ["failed", "cancelled", "delivered"].includes(receipt.status))
-			) {
-				changed = true;
-				acceptedItems.push(item);
-				return [];
-			}
+			// A queue receipt is not the user message. Retain the placeholder through
+			// delivery, even when the queue panel temporarily owns its presentation.
 			if (receipt && item.state !== "accepted") {
 				changed = true;
 				acceptedItems.push(item);
@@ -354,6 +361,7 @@ export class MessageOutbox {
 		if (changed) {
 			this.save(next);
 			for (const item of acceptedItems) this.emitTerminal(item, "accepted");
+			for (const id of retiredIds) this.onRetired?.(id);
 			this.pump();
 		}
 	}

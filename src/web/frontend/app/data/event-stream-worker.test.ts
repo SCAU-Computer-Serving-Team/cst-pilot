@@ -86,12 +86,12 @@ test("只读能力协商：失败后退避重试，先建 SSE 待 stream_ready �
 			const method = init?.method ?? "GET";
 			const body = init?.body ? JSON.parse(String(init.body)) : undefined;
 			requests.push({ url, method, body });
-			if (url === "/api/state") return stateResponse();
+			if (url === "/api/events/capabilities") return stateResponse();
 			return new Response(JSON.stringify({ subscribedSessions: body?.sessions ?? [] }), { status: 200 });
 		},
 	});
 
-	const { port } = createFakePort();
+	const { port, messages } = createFakePort();
 	muxCoordinator.updatePort(port, true, ["s1"]);
 	await new Promise((r) => setTimeout(r, 5));
 	assert.equal(muxCoordinator.currentMode, "unprobed", "503 后等待重试");
@@ -100,12 +100,23 @@ test("只读能力协商：失败后退避重试，先建 SSE 待 stream_ready �
 	assert.equal(muxCoordinator.currentMode, "multiplex");
 	assert.equal(sources.length, 1);
 	assert.equal(requests.filter((r) => r.method === "PUT").length, 0, "收到 stream_ready 前不发送首次 PUT");
+	sources[0]!.onopen?.(new Event("open"));
+	assert.equal(
+		messages.some((message) => message.type === "session" && message.name === "open"),
+		false,
+	);
 
 	sources[0]!.emit("state", { type: "stream_ready", subscribedSessions: [] }, "global:e0:1");
 	await new Promise((r) => setTimeout(r, 10));
 	const puts = requests.filter((r) => r.method === "PUT");
 	assert.equal(puts.length, 1);
 	assert.deepEqual(puts[0]!.body, { sessions: ["s1"], lastEventIds: {} });
+	assert.equal(messages.filter((message) => message.type === "session" && message.name === "open").length, 1);
+	const late = createFakePort();
+	muxCoordinator.updatePort(late.port, false, ["s1"]);
+	assert.ok(late.messages.some((message) => message.type === "session" && message.name === "open"));
+	muxCoordinator.removePort(port);
+	muxCoordinator.removePort(late.port);
 });
 
 test("已关闭的 SSE 退避重建并恢复所有端口，原生重连中的连接不重复创建", async () => {
@@ -122,7 +133,7 @@ test("已关闭的 SSE 退避重建并恢复所有端口，原生重连中的连
 			return source;
 		},
 		fetchImpl: async (input, init) => {
-			if (String(input) === "/api/state") {
+			if (String(input) === "/api/events/capabilities") {
 				stateCalls++;
 				return Response.json({ stage: appActive ? "app_active" : "ready", multiplexStream: true });
 			}
@@ -218,7 +229,7 @@ test("单在途订阅合并、握手恢复、业务 404 按会话剔除、失败
 		},
 		fetchImpl: async (input, init) => {
 			const url = String(input);
-			if (url === "/api/state") {
+			if (url === "/api/events/capabilities") {
 				return new Response(JSON.stringify({ stage: "ready", channelMode: "web_active", multiplexStream: true }), {
 					status: 200,
 				});
@@ -335,7 +346,7 @@ test("截图完成事件仅单播到唯一最近活跃标签页，避免多标�
 			return s;
 		},
 		fetchImpl: async (input) => {
-			if (String(input) === "/api/state") {
+			if (String(input) === "/api/events/capabilities") {
 				return Response.json({ stage: "ready", channelMode: "web_active", multiplexStream: true, sessions: [] });
 			}
 			return Response.json({ subscribedSessions: [] });
@@ -393,7 +404,7 @@ test("手动剪刀 originTabId 与快截 capture_started 严格绑定发起标�
 			return s;
 		},
 		fetchImpl: async (input) => {
-			if (String(input) === "/api/state") {
+			if (String(input) === "/api/events/capabilities") {
 				return Response.json({ stage: "ready", channelMode: "web_active", multiplexStream: true, sessions: [] });
 			}
 			return Response.json({ subscribedSessions: [] });

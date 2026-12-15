@@ -11,11 +11,13 @@ import {
 } from "react";
 import { Link } from "react-router";
 import { useFloatingCaptures } from "../capture/floating-capture-context";
+import { prefetchSessionDetail } from "../data/web-state";
 import type { SessionItem } from "./session-actions";
 import { displaySessionTitle } from "./session-list";
 
 const LONG_PRESS_MS = 450;
 const MOVE_TOLERANCE_PX = 10;
+const HOVER_PREFETCH_DELAY_MS = 80;
 
 export function SessionEntry({
 	session,
@@ -50,10 +52,12 @@ export function SessionEntry({
 }) {
 	const rowRef = useRef<HTMLDivElement>(null);
 	const timerRef = useRef<number | null>(null);
+	const prefetchTimerRef = useRef<number | null>(null);
 	const originRef = useRef<{ x: number; y: number } | null>(null);
 	const suppressClickRef = useRef(false);
 	const floatingCaptures = useFloatingCaptures();
 	const canReceiveCaptureDrop = !managing && !preview && !disabled;
+	const canHoverPrefetch = !managing && !preview && !active && !disabled && !inactive;
 	const captureDropActive = canReceiveCaptureDrop && floatingCaptures?.hoveredDropSessionId === session.id;
 
 	const cancelLongPress = useCallback(() => {
@@ -64,11 +68,34 @@ export function SessionEntry({
 		originRef.current = null;
 	}, []);
 
-	useEffect(() => () => cancelLongPress(), [cancelLongPress]);
-	// 切换批量管理、禁用、折叠隐藏或预览状态时立即取消挂起的长按，避免折叠/切态后弹出菜单。
+	const cancelPrefetch = useCallback(() => {
+		if (prefetchTimerRef.current !== null) {
+			window.clearTimeout(prefetchTimerRef.current);
+			prefetchTimerRef.current = null;
+		}
+	}, []);
+
+	const schedulePrefetch = useCallback(() => {
+		if (!canHoverPrefetch) return;
+		cancelPrefetch();
+		prefetchTimerRef.current = window.setTimeout(() => {
+			prefetchTimerRef.current = null;
+			prefetchSessionDetail(session.id);
+		}, HOVER_PREFETCH_DELAY_MS);
+	}, [canHoverPrefetch, cancelPrefetch, session.id]);
+
+	useEffect(
+		() => () => {
+			cancelLongPress();
+			cancelPrefetch();
+		},
+		[cancelLongPress, cancelPrefetch],
+	);
+	// 切换批量管理、禁用、折叠隐藏或预览状态时立即取消挂起的长按与悬停预取。
 	useEffect(() => {
 		if (managing || disabled || inactive || preview) cancelLongPress();
-	}, [managing, disabled, inactive, preview, cancelLongPress]);
+		if (!canHoverPrefetch) cancelPrefetch();
+	}, [managing, disabled, inactive, preview, canHoverPrefetch, cancelLongPress, cancelPrefetch]);
 
 	function startLongPress(x: number, y: number) {
 		if (disabled || inactive || preview) return;
@@ -196,7 +223,16 @@ export function SessionEntry({
 						to={`/s/${session.id}${preview ? "?preview=1" : ""}`}
 						viewTransition={viewTransition}
 						title={title}
-						onPointerDown={handlePointerDown}
+						onPointerEnter={(event) => {
+							if (event.pointerType !== "touch") schedulePrefetch();
+						}}
+						onPointerLeave={cancelPrefetch}
+						onFocus={schedulePrefetch}
+						onBlur={cancelPrefetch}
+						onPointerDown={(event) => {
+							cancelPrefetch();
+							handlePointerDown(event);
+						}}
 						onPointerMove={handlePointerMove}
 						onPointerUp={cancelLongPress}
 						onPointerCancel={cancelLongPress}

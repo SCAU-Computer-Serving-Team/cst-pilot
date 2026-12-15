@@ -8,6 +8,8 @@ import {
 	encodeImages,
 	getOutboxImageMeta,
 	loadImages,
+	releaseOutboxImagePreviews,
+	sweepUnownedOutboxPreview,
 } from "../composer/draft-images";
 import { draftKey } from "../composer/drafts";
 import { ApiFailure, apiJson, sessionPath } from "./api";
@@ -88,6 +90,9 @@ export function messageOutbox() {
 		(item, reason) => {
 			const metas = getOutboxImageMeta(item.id);
 			deleteOutboxImageMeta(item.id);
+			// 已接收消息的本地预览图留待正式快照（!contentPending）替换后再释放，避免 SSE 剥图窗口闪烁。
+			if (reason === "accepted") sweepUnownedOutboxPreview(item.id);
+			else releaseOutboxImagePreviews(item.id);
 			// 转回草稿编辑时仅转移所有权，不删除服务端暂存截图文件（B06）
 			if (reason === "edited") return;
 			const stagedIds = new Set<string>();
@@ -102,6 +107,7 @@ export function messageOutbox() {
 				deleteStagedCaptureIfUnreferenced(captureId, item.id);
 			}
 		},
+		releaseOutboxImagePreviews,
 	);
 	// 页面在保存发送记录后中断时，移除同 ID 的原草稿副本，保留后续新草稿。
 	for (const item of instance.getSnapshot()) {

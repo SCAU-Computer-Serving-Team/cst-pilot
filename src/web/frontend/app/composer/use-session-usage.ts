@@ -61,8 +61,22 @@ export function useSessionUsage(sessionId: string | undefined, enabled: boolean)
 		};
 		subscription.current = { id: sessionId, refresh };
 		refresh();
+		let sawGlobalError = false;
+		let sawSessionError = false;
 		const stopGlobal = subscribeGlobalEvents((name, event) => {
-			if (name === "open" || name === "reset") {
+			if (name === "error") {
+				sawGlobalError = true;
+				return;
+			}
+			if (name === "open") {
+				if (sawGlobalError) {
+					sawGlobalError = false;
+					schedule();
+				}
+				return;
+			}
+			if (name === "reset") {
+				sawGlobalError = false;
 				schedule();
 				return;
 			}
@@ -75,7 +89,19 @@ export function useSessionUsage(sessionId: string | undefined, enabled: boolean)
 			}
 		});
 		const session = subscribeSessionEvents(sessionId, (name, data) => {
-			if (name === "open" || name === "reset") {
+			if (name === "error") {
+				sawSessionError = true;
+				return;
+			}
+			if (name === "open") {
+				if (sawSessionError) {
+					sawSessionError = false;
+					schedule();
+				}
+				return;
+			}
+			if (name === "reset") {
+				sawSessionError = false;
 				schedule();
 				return;
 			}

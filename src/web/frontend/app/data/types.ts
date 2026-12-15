@@ -49,6 +49,7 @@ export type Message = {
 	content: string | ContentPart[];
 	timestamp: number;
 	clientMessageId?: string;
+	contentPending?: boolean;
 	work?: { startedAt: number; endedAt: number };
 	summary?: string;
 	tokensBefore?: number;

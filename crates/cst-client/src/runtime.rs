@@ -2601,7 +2601,7 @@ async fn run_state_reducer_loop(
                             if let Some(cmid) = committed_message
                                 .and_then(|m| m.get("clientMessageId"))
                                 .and_then(Value::as_str)
-                                && delivery::accept(&core,&session_id,cmid)
+                                && delivery::accept(&core,&session_id,cmid,true)
                             {
                                 session_dirty = true;
                                 needs_immediate_publish = true;
@@ -2630,11 +2630,36 @@ async fn run_state_reducer_loop(
                                         .and_then(Value::as_str),
                                     Some("compaction" | "branch_summary")
                                 ));
+                            let will_retry = event
+                                .get("willRetry")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            let starts_live_turn = matches!(
+                                ev_type,
+                                Some("agent_start" | "turn_start" | "message_start" | "message_update")
+                            );
+                            let settles_live_turn = ev_type == Some("agent_settled")
+                                || (ev_type == Some("agent_end") && !will_retry);
                             if session_store.apply_session_event(&session_id, session_cursor, event, approx_bytes) {
+                                if starts_live_turn
+                                    && let Some(started_ms) = core
+                                        .outbox
+                                        .lock()
+                                        .expect("outbox lock")
+                                        .take_accepted_turn_start(&session_id)
+                                {
+                                    session_store.seed_active_turn_started_ms(&session_id, started_ms);
+                                }
                                 session_dirty = true;
                                 if !is_high_freq_delta {
                                     needs_immediate_publish = true;
                                 }
+                            }
+                            if settles_live_turn {
+                                core.outbox
+                                    .lock()
+                                    .expect("outbox lock")
+                                    .clear_accepted_turn_start(&session_id);
                             }
                             if needs_snapshot_reload
                                 && (session_store.has_ready(&session_id)
@@ -2657,16 +2682,17 @@ async fn run_state_reducer_loop(
                             if let Some(ref cur) = session_cursor {
                                 update_monotonic_session_cursor(&mut session_cursors, &session_id, cur);
                             }
-                            let ids: Vec<String> = queue
-                                .get("items")
-                                .and_then(Value::as_array)
-                                .map(|arr| {
-                                    arr.iter()
-                                        .filter_map(|i| i.get("id").and_then(Value::as_str).map(str::to_owned))
-                                        .collect()
-                                })
-                                .unwrap_or_default();
-                            for id in &ids{delivery::accept(&core,&session_id,id);}
+                            let paused = queue.get("paused").and_then(Value::as_bool) == Some(true);
+                            if paused {
+                                core.outbox.lock().expect("outbox lock").clear_accepted_turn_start(&session_id);
+                            }
+                            if let Some(items) = queue.get("items").and_then(Value::as_array) {
+                                for item in items {
+                                    if let Some(id) = item.get("id").and_then(Value::as_str) {
+                                        delivery::accept(&core, &session_id, id, !paused && delivery::receipt_may_start_turn(item));
+                                    }
+                                }
+                            }
                             if session_store.apply_queue_snapshot(&session_id, session_cursor, queue, approx_bytes) {
                                 session_dirty = true;
                                 needs_immediate_publish = true;
@@ -3083,9 +3109,22 @@ async fn run_state_reducer_loop(
                                 if let Some(ref cur) = loaded.event_cursor {
                                     update_monotonic_session_cursor(&mut session_cursors, &session_id, cur);
                                 }
-                                let inbox_ids = loaded.server_inbox_ids();
-                                if !inbox_ids.is_empty() {
-                                    for id in &inbox_ids{delivery::accept(&core,&session_id,id);}
+                                if loaded.running
+                                    && let Some(started_ms) = core
+                                        .outbox
+                                        .lock()
+                                        .expect("outbox lock")
+                                        .take_accepted_turn_start(&session_id)
+                                {
+                                    session_store.seed_active_turn_started_ms(&session_id, started_ms);
+                                }
+                                let paused = loaded.queue.as_ref().and_then(|queue| queue.get("paused")).and_then(Value::as_bool) == Some(true);
+                                for id in loaded.server_inbox_ids() {
+                                    let may_start = !loaded.running && !paused && loaded.queue
+                                        .as_ref().and_then(|queue| queue.get("items")).and_then(Value::as_array)
+                                        .and_then(|items| items.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id.as_str())))
+                                        .is_some_and(delivery::receipt_may_start_turn);
+                                    delivery::accept(&core, &session_id, &id, may_start);
                                 }
                                 let pinned = collect_pinned_sessions(&core);
                                 session_store.evict_lru(&pinned);

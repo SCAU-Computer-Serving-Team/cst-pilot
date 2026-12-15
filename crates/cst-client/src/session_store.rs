@@ -510,6 +510,41 @@ impl SessionStore {
         )
     }
 
+    /// Anchors `active_turn_started_ms` on an already-running session snapshot to an earlier
+    /// client-local submit timestamp so the live `"工作中 Xs"` timer never resets when SSE
+    /// `agent_start` arrives after optimistic outbox rendering.
+    pub fn seed_active_turn_started_ms(&mut self, session_id: &str, started_ms: u64) -> bool {
+        let (snapshot, last_touched) = match self.slots.get_mut(session_id) {
+            Some(SlotState::Ready {
+                snapshot,
+                last_touched,
+                ..
+            }) => (snapshot, last_touched),
+            Some(SlotState::Loading {
+                previous: Some((snapshot, last_touched)),
+                ..
+            }) => (snapshot, last_touched),
+            _ => return false,
+        };
+        if !snapshot.running {
+            return false;
+        }
+        if snapshot
+            .active_turn_started_ms
+            .is_some_and(|existing| existing <= started_ms)
+        {
+            return false;
+        }
+        let mut updated = (**snapshot).clone();
+        updated.active_turn_started_ms = Some(started_ms);
+        updated.revision = self.next_revision;
+        self.next_revision = self.next_revision.wrapping_add(1);
+        *last_touched = self.next_touch;
+        self.next_touch = self.next_touch.wrapping_add(1);
+        *snapshot = Arc::new(updated);
+        true
+    }
+
     pub fn apply_queue_snapshot(
         &mut self,
         session_id: &str,
@@ -1671,5 +1706,38 @@ mod tests {
         let final_exec = &store.export_ready_map()["s-rb"].runbook_executions[0];
         assert_eq!(final_exec.status, "succeeded");
         assert_eq!(final_exec.output, "ok");
+    }
+
+    #[test]
+    fn seed_active_turn_started_ms_anchors_running_turn_to_earlier_submit_time() {
+        let mut store = SessionStore::default();
+        let g = store.begin_loading_if_absent("s-time").unwrap();
+        store.finish_loading_snapshot("s-time", g, json!({"id": "s-time", "running": false}));
+
+        // Idle session must ignore seed
+        assert!(!store.seed_active_turn_started_ms("s-time", 1_000));
+
+        // Once SSE `agent_start` marks session running, seeding with an earlier local send timestamp succeeds
+        assert!(store.apply_session_event(
+            "s-time",
+            Some(("ep".into(), 1)),
+            json!({"type": "agent_start"}),
+            64,
+        ));
+        let sse_ts = store.export_ready_map()["s-time"]
+            .active_turn_started_ms
+            .expect("agent_start sets active_turn_started_ms");
+        let earlier = sse_ts.saturating_sub(1_200);
+        assert!(store.seed_active_turn_started_ms("s-time", earlier));
+        assert_eq!(
+            store.export_ready_map()["s-time"].active_turn_started_ms,
+            Some(earlier)
+        );
+        // A later timestamp must not overwrite the earlier anchor
+        assert!(!store.seed_active_turn_started_ms("s-time", sse_ts));
+        assert_eq!(
+            store.export_ready_map()["s-time"].active_turn_started_ms,
+            Some(earlier)
+        );
     }
 }

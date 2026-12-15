@@ -65,6 +65,53 @@ export class ApiFailure extends Error {
 	}
 }
 
+let activeForegroundRequests = 0;
+const foregroundIdleWaiters = new Set<() => void>();
+
+export function hasActiveForegroundRequests(): boolean {
+	return activeForegroundRequests > 0;
+}
+
+export function waitForForegroundIdle(): Promise<void> {
+	if (activeForegroundRequests === 0) return Promise.resolve();
+	return new Promise((resolve) => {
+		foregroundIdleWaiters.add(resolve);
+	});
+}
+
+function beginForegroundRequest(): () => void {
+	activeForegroundRequests++;
+	let settled = false;
+	return () => {
+		if (settled) return;
+		settled = true;
+		activeForegroundRequests = Math.max(0, activeForegroundRequests - 1);
+		if (activeForegroundRequests === 0 && foregroundIdleWaiters.size > 0) {
+			const waiters = [...foregroundIdleWaiters];
+			foregroundIdleWaiters.clear();
+			for (const resolve of waiters) resolve();
+		}
+	};
+}
+
+/** 串行预载共享入口；开始 I/O 前再次检查前台队列。 */
+function createBackgroundRequestQueue(isBusy: () => boolean, waitUntilIdle: () => Promise<void>) {
+	let tail = Promise.resolve();
+	return function run<T>(work: () => Promise<T>): Promise<T> {
+		const request = tail.then(async () => {
+			while (isBusy()) await waitUntilIdle();
+			return work();
+		});
+		tail = request.then(
+			() => undefined,
+			() => undefined,
+		);
+		return request;
+	};
+}
+
+export const runBackgroundRequest = createBackgroundRequestQueue(hasActiveForegroundRequests, waitForForegroundIdle);
+
 export async function apiJson<T>(
 	path: string,
 	options: {
@@ -72,61 +119,68 @@ export async function apiJson<T>(
 		body?: unknown;
 		signal?: AbortSignal;
 		idempotencyKey?: string;
+		background?: boolean;
 	} = {},
 ): Promise<T> {
-	const method = options.method ?? "GET";
-	let response: Response;
+	const releaseForeground = options.background ? undefined : beginForegroundRequest();
 	try {
-		response = await fetch(path, {
-			method,
-			cache: "no-store",
-			credentials: "same-origin",
-			signal: options.signal,
-			headers:
-				method === "GET"
-					? undefined
-					: {
-							"Content-Type": "application/json",
-							"X-CST-Web-Request": "1",
-							"Idempotency-Key": options.idempotencyKey ?? crypto.randomUUID(),
-						},
-			body: method === "GET" ? undefined : JSON.stringify(options.body ?? {}),
-		});
-	} catch (error) {
-		if (options.signal?.aborted) throw error;
-		reportWebLog({
-			level: "error",
-			eventName: "web.api_failure",
-			message: `本机接口网络异常：${method} ${path}`,
-			attributes: { routePath: path },
-			error: {
-				errorKind: "network_error",
-				errorMessage: error instanceof Error ? error.message : String(error),
-			},
-		});
-		throw new Error("无法连接 CST Pilot。请确认 pi 仍在运行，再重试。", { cause: error });
-	}
-	const data: unknown = await response.json().catch(() => null);
-	if (!response.ok) {
-		const message = (data as ApiError | null)?.error?.message;
-		const code = (data as ApiError | null)?.error?.code;
-		const finalMsg = typeof message === "string" ? message : `请求未完成（${response.status}），请重试。`;
-		if (response.status >= 500) {
+		const method = options.method ?? "GET";
+		let response: Response;
+		try {
+			response = await fetch(path, {
+				method,
+				cache: "no-store",
+				credentials: "same-origin",
+				signal: options.signal,
+				headers:
+					method === "GET"
+						? undefined
+						: {
+								"Content-Type": "application/json",
+								"X-CST-Web-Request": "1",
+								"Idempotency-Key": options.idempotencyKey ?? crypto.randomUUID(),
+							},
+				body: method === "GET" ? undefined : JSON.stringify(options.body ?? {}),
+			});
+		} catch (error) {
+			if (options.signal?.aborted) throw error;
 			reportWebLog({
 				level: "error",
 				eventName: "web.api_failure",
-				message: finalMsg,
-				attributes: { routePath: path, httpStatus: response.status },
+				message: `本机接口网络异常：${method} ${path}`,
+				attributes: { routePath: path },
 				error: {
-					errorKind: "http_error",
-					errorCode: code,
-					errorMessage: finalMsg,
+					errorKind: "network_error",
+					errorMessage: error instanceof Error ? error.message : String(error),
 				},
 			});
+			throw new Error("无法连接 CST Pilot。请确认 pi 仍在运行，再重试。", { cause: error });
 		}
-		throw new ApiFailure(finalMsg, response.status, code);
+		const data: unknown = await response.json().catch(() => null);
+		options.signal?.throwIfAborted();
+		if (!response.ok) {
+			const message = (data as ApiError | null)?.error?.message;
+			const code = (data as ApiError | null)?.error?.code;
+			const finalMsg = typeof message === "string" ? message : `请求未完成（${response.status}），请重试。`;
+			if (response.status >= 500) {
+				reportWebLog({
+					level: "error",
+					eventName: "web.api_failure",
+					message: finalMsg,
+					attributes: { routePath: path, httpStatus: response.status },
+					error: {
+						errorKind: "http_error",
+						errorCode: code,
+						errorMessage: finalMsg,
+					},
+				});
+			}
+			throw new ApiFailure(finalMsg, response.status, code);
+		}
+		return data as T;
+	} finally {
+		releaseForeground?.();
 	}
-	return data as T;
 }
 
 export type CatalogRefreshResult = {

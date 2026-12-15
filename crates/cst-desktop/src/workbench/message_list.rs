@@ -484,7 +484,19 @@ enum MessageListRowKind {
     Outbox {
         outbox_idx: usize,
     },
+    OutboxWorking {
+        started_ms: u64,
+    },
     Compacting,
+}
+
+fn next_live_second_delay_ms(started_ms: Option<u64>, now_ms: u64) -> u64 {
+    let Some(start) = started_ms else {
+        return 1000;
+    };
+    let elapsed = now_ms.saturating_sub(start);
+    let rem = 1000 - (elapsed % 1000);
+    rem.clamp(16, 1000) + 12
 }
 
 #[derive(Clone)]
@@ -3297,6 +3309,7 @@ impl MessageListView {
         live_turn_idx: Option<usize>,
         active_locate: Option<&(usize, String, String, f32)>,
         outbox_items: &[OutboxItem],
+        optimistic_working_started_ms: Option<u64>,
     ) -> Vec<MessageListRow> {
         let tool_results = all_tool_results.by_call_id();
         let mut rows = Vec::with_capacity(turns.len().saturating_sub(window_start) * 4 + 4);
@@ -3672,6 +3685,20 @@ impl MessageListView {
             });
         }
 
+        if !session.running
+            && let Some(started_ms) = optimistic_working_started_ms
+        {
+            rows.push(MessageListRow {
+                key: format!("ob-work:{}", session.id),
+                height_sig: 1,
+                kind: MessageListRowKind::OutboxWorking { started_ms },
+                top_gap: space::LG,
+                bottom_pad: px(0.0),
+                turn_idx: None,
+                locate_bar: None,
+            });
+        }
+
         if session.compacting {
             rows.push(MessageListRow {
                 key: format!("compacting:{}", session.id),
@@ -3927,6 +3954,14 @@ impl MessageListView {
                 };
                 self.render_outbox_bubble(&session.id, ob_item, palette, entity, window, cx)
             }
+            MessageListRowKind::OutboxWorking { started_ms } => self.render_optimistic_working_row(
+                &session.id,
+                started_ms,
+                rctx.running_light_allowed,
+                palette,
+                window,
+                cx,
+            ),
             MessageListRowKind::Compacting => {
                 let now = cx.background_executor().now();
                 let started_instant = *self
@@ -4319,6 +4354,134 @@ impl MessageListView {
                 cx,
             ))
             .into_any_element()
+    }
+
+    fn render_optimistic_working_row(
+        &mut self,
+        session_id: &str,
+        started_ms: u64,
+        running_light_allowed: bool,
+        palette: &DesktopPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let now = cx.background_executor().now();
+        let started_instant = *self
+            .turn_started_instants
+            .entry(format!("optimistic:{session_id}:{started_ms}"))
+            .or_insert(now);
+        let live_elapsed_ms = now_epoch_ms().saturating_sub(started_ms);
+        let label = format!("工作中 {}", format_live_duration_zh(live_elapsed_ms));
+        div()
+            .id(SharedString::from(format!(
+                "process-hdr-optimistic-{session_id}"
+            )))
+            .test_support()
+            .w_full()
+            .h(height::CONTROL)
+            .border_b_1()
+            .border_color(palette.bg_surface)
+            .flex()
+            .items_center()
+            .gap(space::SM)
+            .text_color(palette.text_secondary)
+            .child(motion::animated_status_label(
+                format!("process-hdr-optimistic-base-{session_id}"),
+                SharedString::from(label),
+                running_light_allowed,
+                started_instant,
+                palette.text_secondary,
+                palette.text_primary,
+                scale::BODY,
+                window,
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn ensure_live_elapsed_timer(
+        &mut self,
+        active: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !active {
+            self.live_elapsed_timer_task = None;
+            return;
+        }
+        if self.live_elapsed_timer_task.is_some() {
+            return;
+        }
+        let win_handle = window.window_handle();
+        self.live_elapsed_timer_task = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                let sleep_ms = weak
+                    .update(cx, |this, _| {
+                        let sid = this.session_id.as_deref()?;
+                        let started_ms = this
+                            .client
+                            .snapshot()
+                            .loaded_sessions
+                            .get(sid)
+                            .filter(|s| s.running)
+                            .and_then(|s| s.active_turn_started_ms)
+                            .or_else(|| {
+                                this.client
+                                    .with_outbox(|ob| ob.optimistic_turn_started_ms(sid))
+                            });
+                        Some(next_live_second_delay_ms(started_ms, now_epoch_ms()))
+                    })
+                    .ok()
+                    .flatten()
+                    .unwrap_or(1000);
+                cx.background_executor()
+                    .timer(Duration::from_millis(sleep_ms))
+                    .await;
+                let keep_going = weak
+                    .update(cx, |this, cx| {
+                        let Some(ref sid) = this.session_id else {
+                            this.live_elapsed_timer_task = None;
+                            return false;
+                        };
+                        let has_optimistic = this
+                            .client
+                            .with_outbox(|ob| ob.optimistic_turn_started_ms(sid).is_some());
+                        let still_running =
+                            has_optimistic
+                                || this.client.snapshot().loaded_sessions.get(sid).is_some_and(
+                                    |s| {
+                                        s.running
+                                            || s.runbook_executions
+                                                .iter()
+                                                .any(|e| e.status == "running")
+                                    },
+                                );
+                        if !still_running {
+                            this.live_elapsed_timer_task = None;
+                            cx.notify();
+                            return false;
+                        }
+                        let Ok(active) = win_handle.update(cx, |_, window, _| {
+                            let vp = window.viewport_size();
+                            window.is_window_active()
+                                && window.is_visible()
+                                && f32::from(vp.width) > 1.0
+                                && f32::from(vp.height) > 1.0
+                        }) else {
+                            this.live_elapsed_timer_task = None;
+                            return false;
+                        };
+                        if active {
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5694,16 +5857,61 @@ impl Render for MessageListView {
             return div().size_full().into_any_element();
         };
 
+        let (outbox_items, optimistic_working_started_ms) = self.client.with_outbox(|ob| {
+            (
+                ob.session_items(sid).to_vec(),
+                ob.optimistic_turn_started_ms(sid),
+            )
+        });
+        let running_light_allowed = !reduce_motion
+            && snap.channel_mode != cst_client::ChannelModeDto::WebActive
+            && !crate::background::has_active_hardware_diagnostic(&snap);
+
         let Some(session) = snap.loaded_sessions.get(sid).cloned() else {
-            self.live_elapsed_timer_task = None;
             self.grouped_turn_cache = None;
             self.prepared_session_cache = None;
             // Session data was not ready immediately; animate once it finishes loading.
             self.suppress_immediate_reveal = false;
             self.retain_seen_secret_inputs(false, cx);
+            if outbox_items.is_empty() && optimistic_working_started_ms.is_none() {
+                self.live_elapsed_timer_task = None;
+                return div()
+                    .id("message-list-loading")
+                    .size_full()
+                    .into_any_element();
+            }
+            self.ensure_live_elapsed_timer(optimistic_working_started_ms.is_some(), window, cx);
+            let entity = cx.entity();
+            let mut col = div()
+                .w_full()
+                .max_w(layout::CENTER_COLUMN_MAX_WIDTH)
+                .mx_auto()
+                .flex()
+                .flex_col();
+            for item in &outbox_items {
+                col =
+                    col.child(div().w_full().pt(space::GROUP).child(
+                        self.render_outbox_bubble(sid, item, &palette, &entity, window, cx),
+                    ));
+            }
+            if let Some(started_ms) = optimistic_working_started_ms {
+                col = col.child(div().w_full().pt(space::LG).child(
+                    self.render_optimistic_working_row(
+                        sid,
+                        started_ms,
+                        running_light_allowed,
+                        &palette,
+                        window,
+                        cx,
+                    ),
+                ));
+            }
             return div()
-                .id("message-list-loading")
+                .id("message-list-optimistic-loading")
                 .size_full()
+                .px(space::GROUP)
+                .pb(space::GROUP)
+                .child(col)
                 .into_any_element();
         };
         if session.running && self.inline_edit.is_some() {
@@ -5870,59 +6078,12 @@ impl Render for MessageListView {
             .runbook_executions
             .iter()
             .any(|e| e.status == "running");
-        if live_turn_idx.is_some() || has_running_runbook {
-            if self.live_elapsed_timer_task.is_none() {
-                let win_handle = window.window_handle();
-                self.live_elapsed_timer_task = Some(cx.spawn(async move |weak, cx| {
-                    loop {
-                        cx.background_executor().timer(Duration::from_secs(1)).await;
-                        let keep_going = weak
-                            .update(cx, |this, cx| {
-                                let Some(ref sid) = this.session_id else {
-                                    this.live_elapsed_timer_task = None;
-                                    return false;
-                                };
-                                let still_running =
-                                    this.client.snapshot().loaded_sessions.get(sid).is_some_and(
-                                        |s| {
-                                            s.running
-                                                || s.runbook_executions
-                                                    .iter()
-                                                    .any(|e| e.status == "running")
-                                        },
-                                    );
-                                if !still_running {
-                                    this.live_elapsed_timer_task = None;
-                                    return false;
-                                }
-                                let Ok(active) = win_handle.update(cx, |_, window, _| {
-                                    let vp = window.viewport_size();
-                                    window.is_window_active()
-                                        && window.is_visible()
-                                        && f32::from(vp.width) > 1.0
-                                        && f32::from(vp.height) > 1.0
-                                }) else {
-                                    this.live_elapsed_timer_task = None;
-                                    return false;
-                                };
-                                if active {
-                                    cx.notify();
-                                }
-                                true
-                            })
-                            .unwrap_or(false);
-                        if !keep_going {
-                            break;
-                        }
-                    }
-                }));
-            }
-        } else {
-            self.live_elapsed_timer_task = None;
-        }
-        let running_light_allowed = !reduce_motion
-            && snap.channel_mode != cst_client::ChannelModeDto::WebActive
-            && !crate::background::has_active_hardware_diagnostic(&snap);
+        let show_optimistic_working = !session.running && optimistic_working_started_ms.is_some();
+        self.ensure_live_elapsed_timer(
+            live_turn_idx.is_some() || show_optimistic_working || has_running_runbook,
+            window,
+            cx,
+        );
 
         let markdown_style = build_markdown_style(&palette);
 
@@ -5931,7 +6092,6 @@ impl Render for MessageListView {
         let window_start = total_turns.saturating_sub(self.visible_turn_limit);
         let hidden_earlier_count = window_start;
 
-        let outbox_items = self.client.with_outbox(|ob| ob.session_items(sid).to_vec());
         self.retain_active_secret_inputs(&session, tool_results, cx);
 
         let rows = self.build_virtual_rows(
@@ -5944,6 +6104,7 @@ impl Render for MessageListView {
             live_turn_idx,
             active_locate.as_ref(),
             &outbox_items,
+            optimistic_working_started_ms,
         );
         let list_session_changed = sync_virtual_list_state(
             &self.list_state,
@@ -5954,7 +6115,11 @@ impl Render for MessageListView {
         );
 
         if self.auto_follow_bottom
-            && (list_session_changed || revision_changed || live_turn_idx.is_some())
+            && (list_session_changed
+                || revision_changed
+                || live_turn_idx.is_some()
+                || show_optimistic_working
+                || !outbox_items.is_empty())
         {
             self.list_state.scroll_to_end();
         }
@@ -6945,5 +7110,16 @@ mod tests {
             Some(0)
         );
         assert_eq!(empty_waiting.turns[0].segments[0].key, "process-start");
+    }
+
+    #[test]
+    fn live_second_delay_aligns_to_next_whole_second_boundary() {
+        // At 0ms elapsed -> wakes at ~1012ms (just past 1000ms -> ticks 1s -> 2s)
+        assert_eq!(next_live_second_delay_ms(Some(10_000), 10_000), 1012);
+        // At 350ms elapsed -> wakes in 662ms (at 1012ms elapsed)
+        assert_eq!(next_live_second_delay_ms(Some(10_000), 10_350), 662);
+        // At 995ms elapsed -> clamps minimum wait safely above 0
+        assert_eq!(next_live_second_delay_ms(Some(10_000), 10_995), 28);
+        assert_eq!(next_live_second_delay_ms(None, 10_000), 1000);
     }
 }

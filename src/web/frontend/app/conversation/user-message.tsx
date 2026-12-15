@@ -14,10 +14,11 @@ import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 import { textOf } from "./conversation-parts";
 import { MessageImage, SUPPORTED_MESSAGE_IMAGE_MIME } from "./message-image";
-import { OutgoingImages, OutgoingStatus } from "./outgoing-message";
+import { OutgoingStatus, UserBubbleImages, useOutgoingStatusVisible } from "./outgoing-message";
 import type { TranscriptFormat } from "./transcript-disclosure";
 
 export type UserImagePart = Extract<ContentPart, { type: "image" }>;
+const NO_IMAGE_HASHES: string[] = [];
 
 /** 乐观气泡与正式气泡共享组件和 key；确认只更新内容，不重新播放入场。 */
 export function UserMessage({
@@ -182,13 +183,14 @@ export function UserMessage({
 	const userImageQueue = useMemo<PreviewQueueItem[]>(
 		() =>
 			displayUserImages.map((part, idx) => ({
-				id: `${entryId ?? message.clientMessageId ?? "user"}-${idx}`,
+				id: `${message.clientMessageId ?? entryId ?? "user"}-${idx}`,
 				src: `data:${part.mimeType};base64,${part.data}`,
 				alt: `附图 ${idx + 1}`,
 				envContext: part.envContext,
 			})),
 		[displayUserImages, entryId, message.clientMessageId],
 	);
+	const outgoingStatusVisible = useOutgoingStatusVisible(outgoing);
 	const canMutate = !running && !submitting && !!entryId && !!onRetryTurn;
 	const canRetry = canMutate && (Boolean(originalText.trim()) || userImages.length > 0);
 	const canSubmitEdit = canMutate && (Boolean(draft.trim()) || userImages.length > 0);
@@ -269,25 +271,31 @@ export function UserMessage({
 						</div>
 					) : (
 						<div className="user-bubble">
-							{highlightedOriginal}
-							{outgoing ? (
-								<OutgoingImages hashes={outgoing.images} messageId={outgoing.id} />
+							{format ? (
+								displayUserImages.length > 0 && (
+									<div className="user-bubble-export-images">
+										{displayUserImages.map((part, index) => (
+											<MessageImage
+												key={`${index}-${part.mimeType}`}
+												part={part}
+												index={index}
+												format={format}
+											/>
+										))}
+									</div>
+								)
 							) : (
-								displayUserImages.map((part, index) => (
-									<MessageImage
-										key={`${index}-${part.mimeType}`}
-										part={part}
-										index={index}
-										format={format}
-										queue={userImageQueue}
-										queueIndex={index}
-									/>
-								))
+								<UserBubbleImages
+									hashes={outgoing?.images ?? NO_IMAGE_HASHES}
+									messageId={message.clientMessageId}
+									committed={userImageQueue}
+								/>
 							)}
+							{originalText.trim().length > 0 && <div className="user-bubble-text">{highlightedOriginal}</div>}
 						</div>
 					)}
 				</div>
-				{!format && !outgoing && !editing && (
+				{!format && !editing && !outgoing && (
 					<div className="user-bubble-actions">
 						<ActionTooltip label={copied ? "已复制" : "复制"} isDisabled={tooltipsDisabled}>
 							<Button
@@ -338,7 +346,10 @@ export function UserMessage({
 						</ActionTooltip>
 					</div>
 				)}
-				{outgoing && <OutgoingStatus item={outgoing} />}
+				{!format && !editing && outgoing && !outgoingStatusVisible && (
+					<div className="user-bubble-actions user-bubble-actions--placeholder" aria-hidden="true" />
+				)}
+				{outgoing && <OutgoingStatus item={outgoing} visible={outgoingStatusVisible} />}
 			</div>
 		</div>
 	);
