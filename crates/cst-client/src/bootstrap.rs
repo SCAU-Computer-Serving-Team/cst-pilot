@@ -305,7 +305,7 @@ pub enum ServerLaunchOutcome {
     Spawned(PendingServerLaunch),
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 type TestUnelevatedSpawner =
     Arc<dyn Fn(&Path, &BootstrapOptions) -> Result<SpawnedServerHandle, ClientError> + Send + Sync>;
 
@@ -316,7 +316,7 @@ pub struct PendingServerLaunch {
     spawned: SpawnedServerHandle,
     spawned_via_uac: bool,
     deadline: Instant,
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     test_unelevated_spawner: Option<TestUnelevatedSpawner>,
 }
 
@@ -400,13 +400,13 @@ impl PendingServerLaunch {
         self.options.require_elevation = false;
         self.spawned_via_uac = false;
         let server_exe = self.options.server_exe_for(&self.canonical_root);
-        #[cfg(test)]
+        #[cfg(all(test, windows))]
         let next_handle = if let Some(spawner) = &self.test_unelevated_spawner {
             spawner(&self.canonical_root, &self.options)?
         } else {
             spawn_direct_server_process(&server_exe, &self.canonical_root, &self.options, true)?
         };
-        #[cfg(not(test))]
+        #[cfg(not(all(test, windows)))]
         let next_handle =
             spawn_direct_server_process(&server_exe, &self.canonical_root, &self.options, true)?;
         self.spawned = next_handle;
@@ -644,7 +644,7 @@ pub async fn probe_or_spawn_server(
         spawned,
         spawned_via_uac,
         deadline: Instant::now() + options.startup_timeout,
-        #[cfg(test)]
+        #[cfg(all(test, windows))]
         test_unelevated_spawner: None,
     }))
 }
@@ -700,7 +700,7 @@ enum SpawnedServerHandle {
     Direct(std::process::Child),
     #[cfg(windows)]
     Elevated(std::os::windows::io::OwnedHandle),
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     Mock {
         pid: u32,
         exited: Arc<AtomicBool>,
@@ -720,7 +720,7 @@ impl SpawnedServerHandle {
                 let pid = unsafe { GetProcessId(HANDLE(handle.as_raw_handle())) };
                 (pid != 0).then_some(pid)
             }
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Mock { pid, .. } => Some(*pid),
         }
     }
@@ -750,7 +750,7 @@ impl SpawnedServerHandle {
                     None
                 }
             }
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Mock { exited, .. } => exited
                 .load(Ordering::SeqCst)
                 .then(|| "模拟退出码：0".to_owned()),
@@ -770,7 +770,7 @@ impl SpawnedServerHandle {
                 // SAFETY: `handle` owns the elevated child process handle returned by ShellExecuteExW.
                 let _ = unsafe { TerminateProcess(HANDLE(handle.as_raw_handle()), 1) };
             }
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             Self::Mock {
                 exited, terminated, ..
             } => {

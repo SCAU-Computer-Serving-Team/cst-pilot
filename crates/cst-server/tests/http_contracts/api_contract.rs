@@ -3229,7 +3229,7 @@ async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
         .unwrap();
     assert_eq!(cancel_res["cancelled"], true);
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
     let mut final_execs = Vec::new();
     let mut settled = false;
     while std::time::Instant::now() < deadline {
@@ -3259,11 +3259,75 @@ async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    assert!(
-        settled,
-        "runbook executions did not settle before timeout (has_active={}): {final_execs:?}",
-        slot.runbook_execs.has_active()
-    );
+    if !settled {
+        let probe_exec = cst_kit::runbook::exec::execute_powershell_step(
+            cst_kit::runbook::exec::RunbookExecRequest {
+                run_id: "diag-probe".into(),
+                runbook_id: "diag-rb".into(),
+                version: 1,
+                step_index: 0,
+                entry_id: None,
+                tool_call_id: None,
+                command: r#"Write-Output "probe-ok""#.into(),
+                kit_root: fixture.root.0.clone(),
+                timeout: Duration::from_secs(6),
+                cancel: CancellationToken::new(),
+            },
+            None,
+        )
+        .await;
+        let bare_probe = tokio::task::spawn_blocking(|| {
+            let ps = cst_kit::runbook::exec::resolve_powershell_51().unwrap();
+            let encoded =
+                cst_kit::runbook::exec::encode_powershell_script(r#"Write-Output "bare-ok""#);
+            let t0 = std::time::Instant::now();
+            let mut child = std::process::Command::new(ps)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-NoLogo",
+                    "-InputFormat",
+                    "None",
+                    "-OutputFormat",
+                    "Text",
+                    "-EncodedCommand",
+                    &encoded,
+                ])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|e| format!("spawn err: {e}"))?;
+            let wait_deadline = std::time::Instant::now() + Duration::from_secs(6);
+            loop {
+                match child.try_wait() {
+                    Ok(Some(st)) => {
+                        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+                        return Ok::<_, String>(format!(
+                            "exited={st} elapsed_ms={} stdout={:?} stderr={:?}",
+                            t0.elapsed().as_millis(),
+                            String::from_utf8_lossy(&out.stdout),
+                            String::from_utf8_lossy(&out.stderr),
+                        ));
+                    }
+                    Ok(None) if std::time::Instant::now() < wait_deadline => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Ok(None) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Ok("timed_out_6s".to_owned());
+                    }
+                    Err(e) => return Err(format!("try_wait err: {e}")),
+                }
+            }
+        })
+        .await;
+        panic!(
+            "runbook executions did not settle before timeout (has_active={}): {final_execs:?}\nprobe_exec={probe_exec:?}\nbare_probe={bare_probe:?}",
+            slot.runbook_execs.has_active()
+        );
+    }
     let fast_rec = final_execs
         .iter()
         .find(|e| e["runId"] == fast_run_id)

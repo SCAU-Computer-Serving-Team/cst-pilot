@@ -654,11 +654,8 @@ fn run_windows_ps51_blocking(
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
     use windows::Win32::Foundation::{
-        CloseHandle, ERROR_OPERATION_ABORTED, GENERIC_READ, HANDLE, HANDLE_FLAG_INHERIT,
-        SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
-    };
-    use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        CloseHandle, ERROR_OPERATION_ABORTED, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
+        WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows::Win32::System::Diagnostics::Debug::{
         GetThreadErrorMode, SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
@@ -827,19 +824,12 @@ fn run_windows_ps51_blocking(
         let reader = Handle(read_h);
         let writer = Handle(write_h);
 
-        let nul_name: Vec<u16> = OsStr::new("NUL").encode_wide().chain([0]).collect();
-        let nul_stdin = Handle(
-            CreateFileW(
-                PCWSTR(nul_name.as_ptr()),
-                GENERIC_READ.0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                None,
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                None,
-            )
-            .map_err(|e| format!("无法打开 NUL 输入设备：{e}"))?,
-        );
+        let mut stdin_read_h = HANDLE::default();
+        let mut stdin_write_h = HANDLE::default();
+        CreatePipe(&mut stdin_read_h, &mut stdin_write_h, None, 0)
+            .map_err(|e| format!("无法创建空输入管道：{e}"))?;
+        let stdin_reader = Handle(stdin_read_h);
+        drop(Handle(stdin_write_h));
 
         let mut attr_size = 0usize;
         let _ = InitializeProcThreadAttributeList(None, 1, None, &mut attr_size);
@@ -851,7 +841,7 @@ fn run_windows_ps51_blocking(
             ptr: attr_ptr,
             _memory: attr_mem,
         };
-        let inherit_handles = [nul_stdin.0, writer.0];
+        let inherit_handles = [stdin_reader.0, writer.0];
         UpdateProcThreadAttribute(
             attributes.ptr,
             0,
@@ -869,7 +859,7 @@ fn run_windows_ps51_blocking(
         };
         startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        startup.StartupInfo.hStdInput = nul_stdin.0;
+        startup.StartupInfo.hStdInput = stdin_reader.0;
         startup.StartupInfo.hStdOutput = writer.0;
         startup.StartupInfo.hStdError = writer.0;
 
@@ -883,7 +873,7 @@ fn run_windows_ps51_blocking(
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let mark_res =
-                SetHandleInformation(nul_stdin.0, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
+                SetHandleInformation(stdin_reader.0, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
                     .and_then(|()| {
                         SetHandleInformation(writer.0, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
                     });
@@ -907,7 +897,7 @@ fn run_windows_ps51_blocking(
                 Err(err) => Err(err),
             };
             drop(writer);
-            drop(nul_stdin);
+            drop(stdin_reader);
             res
         };
         create_res.map_err(|e| format!("无法启动 PowerShell 5.1 子进程：{e}"))?;
