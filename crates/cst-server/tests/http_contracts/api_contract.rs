@@ -3229,7 +3229,7 @@ async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
         .unwrap();
     assert_eq!(cancel_res["cancelled"], true);
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(25);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     let mut final_execs = Vec::new();
     let mut settled = false;
     while std::time::Instant::now() < deadline {
@@ -3260,29 +3260,62 @@ async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     if !settled {
-        let probe_exec = cst_kit::runbook::exec::execute_powershell_step(
-            cst_kit::runbook::exec::RunbookExecRequest {
-                run_id: "diag-probe".into(),
-                runbook_id: "diag-rb".into(),
-                version: 1,
-                step_index: 0,
-                entry_id: None,
-                tool_call_id: None,
-                command: r#"Write-Output "probe-ok""#.into(),
-                kit_root: fixture.root.0.clone(),
-                timeout: Duration::from_secs(6),
-                cancel: CancellationToken::new(),
-            },
-            None,
-        )
-        .await;
-        let bare_probe = tokio::task::spawn_blocking(|| {
+        let ablation = tokio::task::spawn_blocking(|| {
+            use std::os::windows::process::CommandExt;
+
+            const ALLOWED: &[&str] = &[
+                "ALLUSERSPROFILE",
+                "APPDATA",
+                "COMMONPROGRAMFILES",
+                "COMMONPROGRAMFILES(X86)",
+                "COMMONPROGRAMW6432",
+                "COMPUTERNAME",
+                "DRIVERDATA",
+                "HOMEDRIVE",
+                "HOMEPATH",
+                "LOCALAPPDATA",
+                "LOGONSERVER",
+                "NUMBER_OF_PROCESSORS",
+                "ONEDRIVE",
+                "OS",
+                "PROCESSOR_ARCHITECTURE",
+                "PROCESSOR_IDENTIFIER",
+                "PROCESSOR_LEVEL",
+                "PROCESSOR_REVISION",
+                "PROGRAMDATA",
+                "PROGRAMFILES",
+                "PROGRAMFILES(X86)",
+                "PROGRAMW6432",
+                "PUBLIC",
+                "SYSTEMDRIVE",
+                "SYSTEMROOT",
+                "TEMP",
+                "TMP",
+                "USERDOMAIN",
+                "USERDOMAIN_ROAMINGPROFILE",
+                "USERNAME",
+                "USERPROFILE",
+                "WINDIR",
+            ];
             let ps = cst_kit::runbook::exec::resolve_powershell_51().unwrap();
             let encoded =
-                cst_kit::runbook::exec::encode_powershell_script(r#"Write-Output "bare-ok""#);
-            let t0 = std::time::Instant::now();
-            let mut child = std::process::Command::new(ps)
-                .args([
+                cst_kit::runbook::exec::encode_powershell_script(r#"Write-Output "probe-ok""#);
+            let sys_dir = cst_os::system_directory().unwrap();
+            let ps_dir = sys_dir.join("WindowsPowerShell").join("v1.0");
+            let mut san_path = sys_dir.as_os_str().to_os_string();
+            san_path.push(";");
+            san_path.push(sys_dir.join("Wbem"));
+            san_path.push(";");
+            san_path.push(&ps_dir);
+            let san_psmod = ps_dir.join("Modules").into_os_string();
+            let san_comspec = sys_dir.join("cmd.exe").into_os_string();
+            let probe_cwd =
+                std::env::temp_dir().join(format!("cst-rb-ablate-{}", uuid::Uuid::new_v4()));
+            let _ = std::fs::create_dir(&probe_cwd);
+
+            let run_variant = |name: &str, cfg: &dyn Fn(&mut std::process::Command)| -> String {
+                let mut cmd = std::process::Command::new(&ps);
+                cmd.args([
                     "-NoProfile",
                     "-NonInteractive",
                     "-NoLogo",
@@ -3295,37 +3328,124 @@ async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
                 ])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("spawn err: {e}"))?;
-            let wait_deadline = std::time::Instant::now() + Duration::from_secs(6);
-            loop {
-                match child.try_wait() {
-                    Ok(Some(st)) => {
-                        let out = child.wait_with_output().map_err(|e| e.to_string())?;
-                        return Ok::<_, String>(format!(
-                            "exited={st} elapsed_ms={} stdout={:?} stderr={:?}",
-                            t0.elapsed().as_millis(),
-                            String::from_utf8_lossy(&out.stdout),
-                            String::from_utf8_lossy(&out.stderr),
-                        ));
+                .stderr(std::process::Stdio::piped());
+                cfg(&mut cmd);
+                let t0 = std::time::Instant::now();
+                let mut child = match cmd.spawn() {
+                    Ok(c) => c,
+                    Err(e) => return format!("{name}=spawn_err({e})"),
+                };
+                let cap = std::time::Instant::now() + Duration::from_secs(7);
+                loop {
+                    match child.try_wait() {
+                        Ok(Some(st)) => {
+                            let ms = t0.elapsed().as_millis();
+                            let out = child.wait_with_output().ok();
+                            let stdout = out
+                                .as_ref()
+                                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                                .unwrap_or_default();
+                            return format!("{name}=ok({st},{ms}ms,{stdout:?})");
+                        }
+                        Ok(None) if std::time::Instant::now() < cap => {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        Ok(None) => {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            return format!("{name}=TIMEOUT_7s");
+                        }
+                        Err(e) => return format!("{name}=wait_err({e})"),
                     }
-                    Ok(None) if std::time::Instant::now() < wait_deadline => {
-                        std::thread::sleep(Duration::from_millis(50));
-                    }
-                    Ok(None) => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Ok("timed_out_6s".to_owned());
-                    }
-                    Err(e) => return Err(format!("try_wait err: {e}")),
                 }
+            };
+
+            let apply_sanitized =
+                |cmd: &mut std::process::Command, keep_psmod: bool, keep_path: bool| {
+                    cmd.env_clear();
+                    for (k, v) in std::env::vars_os() {
+                        if let Some(ks) = k.to_str() {
+                            let up = ks.to_ascii_uppercase();
+                            if ALLOWED.contains(&up.as_str())
+                                || (keep_psmod && up == "PSMODULEPATH")
+                                || (keep_path && up == "PATH")
+                            {
+                                cmd.env(k, v);
+                            }
+                        }
+                    }
+                    if !keep_path {
+                        cmd.env("PATH", &san_path);
+                    }
+                    cmd.env("PATHEXT", ".COM;.EXE");
+                    if !keep_psmod {
+                        cmd.env("PSModulePath", &san_psmod);
+                    }
+                    cmd.env("ComSpec", &san_comspec);
+                };
+
+            let mut lines = Vec::new();
+            lines.push(run_variant("v0_bare", &|_| {}));
+            lines.push(run_variant("v1_no_window", &|c| {
+                c.creation_flags(0x0800_0000);
+            }));
+            lines.push(run_variant("v2_new_group", &|c| {
+                c.creation_flags(0x0000_0200);
+            }));
+            lines.push(run_variant("v3_temp_cwd", &|c| {
+                c.current_dir(&probe_cwd);
+            }));
+            let v4 = run_variant("v4_sanitized_env", &|c| apply_sanitized(c, false, false));
+            let v4_timed_out = v4.contains("TIMEOUT");
+            lines.push(v4);
+            lines.push(run_variant("v5_env_keep_psmod", &|c| {
+                apply_sanitized(c, true, false);
+            }));
+            lines.push(run_variant("v6_env_keep_path", &|c| {
+                apply_sanitized(c, false, true);
+            }));
+            lines.push(run_variant("v7_only_psmod", &|c| {
+                c.env("PSModulePath", &san_psmod);
+            }));
+            lines.push(run_variant("v8_all_cmd", &|c| {
+                apply_sanitized(c, false, false);
+                c.creation_flags(0x0800_0000 | 0x0000_0200);
+                c.current_dir(&probe_cwd);
+            }));
+            if v4_timed_out {
+                let mut stripped_keys: Vec<String> = std::env::vars_os()
+                    .filter_map(|(k, _)| {
+                        let ks = k.to_str()?.to_owned();
+                        (!ALLOWED.contains(&ks.to_ascii_uppercase().as_str())).then_some(ks)
+                    })
+                    .collect();
+                stripped_keys.sort();
+                lines.push(format!("stripped_keys={stripped_keys:?}"));
             }
+            let _ = std::fs::remove_dir_all(&probe_cwd);
+            lines.join("\n")
         })
         .await;
+        let probe_exec = cst_kit::runbook::exec::execute_powershell_step(
+            cst_kit::runbook::exec::RunbookExecRequest {
+                run_id: "diag-probe".into(),
+                runbook_id: "diag-rb".into(),
+                version: 1,
+                step_index: 0,
+                entry_id: None,
+                tool_call_id: None,
+                command: r#"Write-Output "probe-ok""#.into(),
+                kit_root: fixture.root.0.clone(),
+                timeout: Duration::from_secs(35),
+                cancel: CancellationToken::new(),
+            },
+            None,
+        )
+        .await;
         panic!(
-            "runbook executions did not settle before timeout (has_active={}): {final_execs:?}\nprobe_exec={probe_exec:?}\nbare_probe={bare_probe:?}",
-            slot.runbook_execs.has_active()
+            "runbook executions did not settle before timeout (has_active={}): {final_execs:?}\nablation:\n{}\nprobe_exec_35s={probe_exec:?}",
+            slot.runbook_execs.has_active(),
+            ablation.unwrap_or_else(|e| format!("join_err({e})")),
         );
     }
     let fast_rec = final_execs
