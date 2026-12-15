@@ -476,6 +476,7 @@ impl ServerState {
         self.capture.shutdown().await;
         self.oauth_flows.close_all().await;
         self.exports.close().await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), self.host.updates().shutdown()).await;
         cleanup_discovery_file(&self.kit_root, std::process::id(), self.port());
         *guard = true;
         let stop = self.server_stop.clone();

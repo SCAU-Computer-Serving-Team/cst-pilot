@@ -45,7 +45,7 @@ pub use process::{
     ensure_process_elevated, is_elevated, is_process_alive, launch_detached,
     probe_public_os_environment, query_machine_app_path, query_process_image_path,
     query_process_token_info, relaunch_gui_unelevated_via_shell, system_directory,
-    windows_directory,
+    system_prefers_dark_theme, windows_directory,
 };
 pub use update_types::{HandoffRequest, LaunchReceipt, RestartUi, RollbackReason, UpdateReport};
 

@@ -629,7 +629,11 @@ impl CaptureService {
                             .map(|s| s.theme)
                     }
                 }
-                .is_ok_and(|t| t == crate::settings::ThemeMode::Dark);
+                .is_ok_and(|t| match t {
+                    crate::settings::ThemeMode::Dark => true,
+                    crate::settings::ThemeMode::Light => false,
+                    crate::settings::ThemeMode::System => cst_os::system_prefers_dark_theme(),
+                });
                 match svc.settings.read().await {
                     Ok(current) if current == settings => {
                         svc.region(

@@ -1585,6 +1585,38 @@ pub fn probe_public_os_environment() -> PublicOsEnvironment {
     }
 }
 
+/// Returns `true` when Windows user settings prefer dark app theme (`AppsUseLightTheme == 0`).
+pub fn system_prefers_dark_theme() -> bool {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::ERROR_SUCCESS;
+        use windows::Win32::System::Registry::{
+            HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW,
+        };
+        use windows::core::w;
+
+        let mut value: u32 = 1;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        // SAFETY: Both string literals are NUL-terminated UTF-16 and `size` bounds `value`.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+                w!("AppsUseLightTheme"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&mut value as *mut u32).cast()),
+                Some(&mut size),
+            )
+        };
+        status == ERROR_SUCCESS && value == 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
