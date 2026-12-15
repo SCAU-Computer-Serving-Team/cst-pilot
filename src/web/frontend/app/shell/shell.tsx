@@ -1,16 +1,16 @@
-import { Button, Popover } from "@heroui/react";
+import { Popover } from "@heroui/react";
 import {
 	ChevronDown,
-	CircleUserRound,
 	History,
 	LayoutDashboard,
-	LogIn,
-	MessageSquareWarning,
+	LogOut,
+	MessageSquare,
+	Moon,
 	PanelLeft,
-	Power,
 	Search,
 	Settings,
 	SquarePen,
+	Sun,
 	SunMoon,
 	User,
 	X,
@@ -30,11 +30,17 @@ import { describeAccount } from "../account/format";
 import { useAccount } from "../account/use-account";
 import { accountProvider, loginPath } from "../auth/providers";
 import { Composer, type ComposerConfig } from "../composer/composer";
-import { deleteOutboxImageMeta, setOutboxImageMeta } from "../composer/draft-images";
+import {
+	deleteOutboxImageMeta,
+	releaseOutboxImagePreviews,
+	setOutboxImageMeta,
+	setOutboxImagePreviews,
+} from "../composer/draft-images";
 import { UserMessage } from "../conversation/user-message";
 import { apiJson, type ProviderStatus, sessionPath } from "../data/api";
 import { attachTelemetryHints } from "../data/telemetry-hints";
 import { outgoingFor, useMessageOutbox } from "../data/use-message-outbox";
+import { updateCachedWebSettings, useWebSettings } from "../data/web-settings-store";
 import {
 	type ContentSearchMatch,
 	getCachedSessionDetails,
@@ -71,6 +77,7 @@ import {
 	searchLocalPreloadedSessions,
 } from "./sidebar-search";
 import { currentTheme, nextTheme, type Theme, themeLabels } from "./theme";
+import { ActionTooltip } from "./tooltip-group";
 
 function avatarInitialFor(label: string): string {
 	const trimmed = label.trim();
@@ -116,6 +123,7 @@ export function Sidebar({
 	preview = false,
 	startup = false,
 	collapsed = false,
+	overlay = false,
 	sidebarRef,
 	collapseButtonRef,
 	onCollapse,
@@ -124,6 +132,7 @@ export function Sidebar({
 	preview?: boolean;
 	startup?: boolean;
 	collapsed?: boolean;
+	overlay?: boolean;
 	sidebarRef?: React.RefObject<HTMLElement | null>;
 	collapseButtonRef?: React.RefObject<HTMLButtonElement | null>;
 	onCollapse: () => void;
@@ -458,13 +467,30 @@ export function Sidebar({
 	const { account: cstoaAccount, refresh: refreshCstoaAccount } = useAccount();
 	const cstoaSummary = describeAccount(cstoaAccount);
 	const teamRequiresLogin = team?.requiresLogin || cstoaAccount?.requiresLogin;
-	const accountTriggerRef = useRef<HTMLButtonElement>(null);
-	usePanelDismiss(accountMenuOpen, () => setAccountMenuOpen(false), accountTriggerRef);
+	const footerRowRef = useRef<HTMLDivElement>(null);
+	const accountOpenerRef = useRef<HTMLButtonElement | null>(null);
+	const closeAccountMenuOnly = useCallback((restoreFocus = false) => {
+		const hadFocusInside =
+			typeof document !== "undefined" && Boolean(document.activeElement?.closest(".sidebar-account-popover"));
+		setAccountMenuOpen(false);
+		if (restoreFocus || hadFocusInside) {
+			requestAnimationFrame(() => accountOpenerRef.current?.focus({ preventScroll: true }));
+		}
+	}, []);
+	usePanelDismiss(accountMenuOpen, () => closeAccountMenuOnly(true), footerRowRef);
 	function closeAccountMenu() {
 		setAccountMenuOpen(false);
 		onNavigate?.();
 	}
-	const [theme, setTheme] = useState<Theme>(currentTheme);
+	function toggleAccountMenu(opener: HTMLButtonElement | null) {
+		if (opener) accountOpenerRef.current = opener;
+		setAccountMenuOpen((open) => {
+			const next = !open;
+			if (next) void refreshCstoaAccount();
+			return next;
+		});
+	}
+	const [previewTheme, setPreviewTheme] = useState<Theme>(currentTheme);
 	const topRef = useRef<HTMLDivElement>(null);
 	const focusSession = useCallback((id?: string) => {
 		requestAnimationFrame(() => {
@@ -480,6 +506,8 @@ export function Sidebar({
 	const retainSelection = management.retain;
 	const appActive = !preview && state.stage === "app_active";
 	const inactive = preview || appActive;
+	const webSettings = useWebSettings(!inactive);
+	const theme = preview ? previewTheme : webSettings.theme;
 
 	// 侧栏折叠或切入软件端待机态时，关闭所有悬浮层/弹窗并退出多选，避免穿透遮罩。
 	useEffect(() => {
@@ -507,54 +535,34 @@ export function Sidebar({
 			setAccountError(cause instanceof Error ? cause.message : "无法读取登录状态");
 		}
 	}, [inactive]);
-	const refreshTheme = useCallback(async () => {
-		if (inactive) return;
-		try {
-			const settings = await apiJson<{ theme: Theme }>("/api/settings");
-			document.documentElement.dataset.theme = settings.theme;
-			setTheme(settings.theme);
-		} catch {
-			/* 页面仍使用当前主题；主题按钮提交失败时另行提示。 */
-		}
-	}, [inactive]);
-	useEffect(() => {
-		const root = document.documentElement;
-		const observer = new MutationObserver(() => setTheme(currentTheme()));
-		observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
-		return () => observer.disconnect();
-	}, []);
 	useEffect(() => {
 		if (inactive) return;
 		void refreshAccount();
-		void refreshTheme();
-	}, [inactive, refreshAccount, refreshTheme]);
+	}, [inactive, refreshAccount]);
 	useGlobalEvents((name, event) => {
 		if (name === "reset") {
 			void refreshAccount();
-			void refreshTheme();
 			return;
 		}
 		if (name !== "state") return;
 		try {
 			const type = JSON.parse(event?.data ?? "null")?.type;
 			if (type === "auth_changed") void refreshAccount();
-			if (type === "settings_changed") void refreshTheme();
 		} catch {
-			/* 其他状态事件不影响当前主题。 */
+			/* 其他状态事件不影响当前账号状态。 */
 		}
 	}, !inactive);
 	async function changeTheme() {
 		const value = nextTheme[theme];
 		if (preview) {
 			document.documentElement.dataset.theme = value;
-			setTheme(value);
+			setPreviewTheme(value);
 			return;
 		}
 		setAccountWorking(true);
 		try {
 			await apiJson("/api/settings", { method: "PATCH", body: { theme: value } });
-			document.documentElement.dataset.theme = value;
-			setTheme(value);
+			updateCachedWebSettings({ theme: value });
 			setAccountError("");
 		} catch (cause) {
 			setAccountError(cause instanceof Error ? cause.message : "主题切换失败，请重试");
@@ -898,107 +906,136 @@ export function Sidebar({
 			</div>
 			<SessionActionsOverlay actions={actions} />
 
-			{/* 3. 底部账号与设置菜单栏（fMdf9，高 36px，整行统一作为 Popover 触发器确保 React Aria 焦距与外部点击完全自洽） */}
+			{/* 3. 底部账号与设置菜单栏（对齐桌面端 fMdf9：左侧账号槽位 + 右侧独立 32×32 设置齿轮，右侧弹出账号菜单） */}
 			<div className="sidebar-footer">
-				<Popover
-					isOpen={accountMenuOpen}
-					onOpenChange={(open) => {
-						setAccountMenuOpen(open);
-						if (open) void refreshCstoaAccount();
-					}}
-				>
-					<Button
-						ref={accountTriggerRef}
-						variant="ghost"
-						className="sidebar-footer-row sidebar-account-btn sidebar-account-trigger"
-						aria-label={`账号与设置菜单：${accountDisplayName}`}
-						data-open={accountMenuOpen || undefined}
+				<div ref={footerRowRef} className="sidebar-footer-row">
+					<button
+						type="button"
+						className="sidebar-account-btn"
+						aria-label={`账号菜单：${accountDisplayName}`}
+						aria-haspopup="menu"
+						aria-expanded={accountMenuOpen}
+						onClick={(event) => toggleAccountMenu(event.currentTarget)}
 					>
 						<span className="sidebar-avatar" aria-hidden="true">
 							{accountInitial ? accountInitial : <User size={13} />}
 						</span>
 						<span className="sidebar-account-label">{accountDisplayName}</span>
-						<span className="sidebar-footer-gear" aria-hidden="true">
-							<Settings size={18} />
-						</span>
-					</Button>
-					<Popover.Content
-						placement="top end"
-						offset={8}
-						containerPadding={12}
-						className="tier-2-glass tier-2-menu sidebar-account-popover"
-					>
-						<Popover.Dialog aria-label="账号菜单" className="tier-2-menu-list sidebar-account-menu">
-							{(cstoaSummary || preview) && (
+					</button>
+					<ActionTooltip label="账号与设置菜单" placement="top">
+						<button
+							type="button"
+							className="btn-icon sidebar-settings-btn sidebar-account-trigger"
+							aria-label="账号与设置菜单"
+							aria-haspopup="menu"
+							aria-expanded={accountMenuOpen}
+							data-active={accountMenuOpen || location.pathname.startsWith("/settings") || undefined}
+							onClick={(event) => toggleAccountMenu(event.currentTarget)}
+						>
+							<Settings size={18} aria-hidden="true" />
+						</button>
+					</ActionTooltip>
+				</div>
+				<Popover.Content
+					isOpen={accountMenuOpen}
+					onOpenChange={(open) => {
+						if (!open) {
+							closeAccountMenuOnly(true);
+							return;
+						}
+						setAccountMenuOpen(true);
+						void refreshCstoaAccount();
+					}}
+					triggerRef={footerRowRef}
+					placement={overlay ? "top end" : "right bottom"}
+					offset={overlay ? 8 : 24}
+					containerPadding={12}
+					className="tier-2-glass tier-2-menu sidebar-account-popover"
+				>
+					<Popover.Dialog aria-label="账号菜单" className="tier-2-menu-list sidebar-account-menu">
+						{(() => {
+							const showIdentity = Boolean(cstoaSummary || preview);
+							const identityText = preview
+								? "示例账号 · 设计预览"
+								: cstoaAccount?.signedIn
+									? [cstoaAccount.profile.name, cstoaAccount.profile.studentId].filter(Boolean).join(" · ") ||
+										cstoaSummary?.identity
+									: cstoaSummary?.identity;
+							const ThemeIcon = theme === "light" ? Sun : theme === "dark" ? Moon : SunMoon;
+							const signedInActive = teamSignedIn && !teamRequiresLogin;
+							return (
 								<>
-									<div className="sidebar-account-identity">
-										<strong title={preview ? "示例账号 · 设计预览" : cstoaSummary?.identity}>
-											{preview ? "示例账号 · 设计预览" : cstoaSummary?.identity}
-										</strong>
-									</div>
+									{showIdentity && identityText && (
+										<>
+											<div className="sidebar-account-identity">
+												<strong title={identityText}>{identityText}</strong>
+											</div>
+											<hr className="menu-sep" />
+										</>
+									)}
+									{signedInActive ? (
+										<Link className="menu-row" to="/account" viewTransition onClick={closeAccountMenu}>
+											<User size={16} aria-hidden="true" />
+											<span>账号信息</span>
+										</Link>
+									) : (
+										<Link
+											className="menu-row"
+											to={loginPath("cstoa", "oauth", "/account")}
+											viewTransition={location.pathname.endsWith("/export")}
+											onClick={closeAccountMenu}
+										>
+											<User size={16} aria-hidden="true" />
+											<span>{teamRequiresLogin ? "重新登录 CSTOA" : "登录 CSTOA"}</span>
+										</Link>
+									)}
+									<Link className="menu-row" to="/settings" viewTransition onClick={closeAccountMenu}>
+										<Settings size={16} aria-hidden="true" />
+										<span>设置</span>
+									</Link>
+									<button
+										type="button"
+										className="menu-row"
+										disabled={accountWorking}
+										aria-label={`主题，当前${themeLabels[theme]}，切换为${themeLabels[nextTheme[theme]]}`}
+										onClick={() => void changeTheme()}
+									>
+										<ThemeIcon size={16} aria-hidden="true" />
+										<span>主题</span>
+										<small className="menu-row-suffix">{themeLabels[theme]}</small>
+									</button>
+									<a
+										className="menu-row"
+										href="https://github.com/SCAU-Computer-Serving-Team/cst-pilot/issues/new"
+										onClick={closeAccountMenu}
+										target="_blank"
+										rel="noopener noreferrer"
+									>
+										<MessageSquare size={16} aria-hidden="true" />
+										<span>反馈问题</span>
+									</a>
 									<hr className="menu-sep" />
+									<button
+										type="button"
+										className="menu-row danger"
+										onClick={() => {
+											setAccountMenuOpen(false);
+											setExitOpen(true);
+										}}
+									>
+										<LogOut size={16} aria-hidden="true" />
+										<span>退出 CST Pilot</span>
+									</button>
+									{accountError && (
+										<p role="alert" className="sidebar-error">
+											{accountError}
+										</p>
+									)}
 								</>
-							)}
-							<Link className="menu-row" to="/account" viewTransition onClick={closeAccountMenu}>
-								<CircleUserRound size={16} aria-hidden="true" />
-								<span>账号信息</span>
-							</Link>
-							{(!teamSignedIn || teamRequiresLogin) && (
-								<Link
-									className="menu-row"
-									to={loginPath("cstoa", "oauth", "/account")}
-									viewTransition={location.pathname.endsWith("/export")}
-									onClick={closeAccountMenu}
-								>
-									<LogIn size={16} aria-hidden="true" />
-									<span>{teamRequiresLogin ? "重新登录 CSTOA" : "登录 CSTOA"}</span>
-								</Link>
-							)}
-							<Link className="menu-row" to="/settings" viewTransition onClick={closeAccountMenu}>
-								<Settings size={16} aria-hidden="true" />
-								<span>设置</span>
-							</Link>
-							<button
-								type="button"
-								className="menu-row"
-								disabled={accountWorking}
-								aria-label={`主题，当前${themeLabels[theme]}，切换为${themeLabels[nextTheme[theme]]}`}
-								onClick={() => void changeTheme()}
-							>
-								<SunMoon size={16} aria-hidden="true" />
-								<span>主题</span>
-								<small className="menu-row-suffix">{themeLabels[theme]}</small>
-							</button>
-							<a
-								className="menu-row"
-								href="https://github.com/SCAU-Computer-Serving-Team/cst-pilot/issues/new"
-								onClick={closeAccountMenu}
-								target="_blank"
-								rel="noopener noreferrer"
-							>
-								<MessageSquareWarning size={16} aria-hidden="true" />
-								<span>反馈问题</span>
-							</a>
-							<hr className="menu-sep" />
-							<button
-								type="button"
-								className="menu-row danger"
-								onClick={() => {
-									setAccountMenuOpen(false);
-									setExitOpen(true);
-								}}
-							>
-								<Power size={16} aria-hidden="true" />
-								<span>退出 CST Pilot</span>
-							</button>
-							{accountError && (
-								<p role="alert" className="sidebar-error">
-									{accountError}
-								</p>
-							)}
-						</Popover.Dialog>
-					</Popover.Content>
-				</Popover>
+							);
+						})()}
+					</Popover.Dialog>
+				</Popover.Content>
 			</div>
 			{exitOpen && <ExitDialog onClose={() => setExitOpen(false)} />}
 		</aside>
@@ -1044,12 +1081,14 @@ export function HomeSurface({
 		? []
 		: outgoingFor(records).filter((item) => item.state === "failed" || item.state === "unknown");
 	async function send(text: string, config: ComposerConfig) {
-		const { messageId, imageMetas, ...payload } = config;
+		const { messageId, imageMetas, imagePreviews, ...payload } = config;
 		if (imageMetas) setOutboxImageMeta(messageId, imageMetas);
+		if (imagePreviews?.length) setOutboxImagePreviews(messageId, imagePreviews);
 		try {
 			outbox.enqueue({ ...payload, id: messageId, text });
 		} catch (error) {
 			deleteOutboxImageMeta(messageId);
+			releaseOutboxImagePreviews(messageId);
 			throw error;
 		}
 	}

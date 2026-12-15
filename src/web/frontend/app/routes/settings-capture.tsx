@@ -1,10 +1,18 @@
 import { Check, ChevronDown, TriangleAlert } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+	type FocusEvent as ReactFocusEvent,
+	type MouseEvent as ReactMouseEvent,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { apiJson } from "../data/api";
-import { SettingsLoadState, useSettingsFeedback } from "../settings/settings-frame";
+import { focusSettingsStop, SettingsLoadState, useSettingsFeedback } from "../settings/settings-frame";
 import { cacheSetting } from "../settings/settings-resource-cache";
 import { SettingsSegment } from "../settings/settings-segment";
 import { useSettingsResource } from "../settings/use-settings-resource";
+import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { usePresenceExit } from "../shell/use-presence-exit";
 
 type CaptureCompressionPreset = "low" | "medium" | "high" | "lossless";
@@ -101,22 +109,37 @@ function SettingsSwitch({
 	label,
 	checked,
 	disabled,
+	busy,
+	buttonRef,
+	onFocus,
+	onBlur,
 	onChange,
 }: {
 	label: string;
 	checked: boolean;
 	disabled?: boolean;
-	onChange: (next: boolean) => void;
+	busy?: boolean;
+	buttonRef?: (node: HTMLButtonElement | null) => void;
+	onFocus?: (event: ReactFocusEvent<HTMLButtonElement>) => void;
+	onBlur?: (event: ReactFocusEvent<HTMLButtonElement>) => void;
+	onChange: (next: boolean, event: ReactMouseEvent<HTMLButtonElement>) => void;
 }) {
 	return (
 		<button
+			ref={buttonRef}
 			type="button"
 			role="switch"
 			aria-label={label}
 			aria-checked={checked}
+			aria-disabled={disabled || busy || undefined}
 			disabled={disabled}
 			className="settings-switch"
-			onClick={() => onChange(!checked)}
+			onFocus={onFocus}
+			onBlur={onBlur}
+			onClick={(event) => {
+				if (disabled || busy) return;
+				onChange(!checked, event);
+			}}
 		>
 			<span className="settings-switch-thumb" aria-hidden="true" />
 		</button>
@@ -126,13 +149,61 @@ function SettingsSwitch({
 export default function CaptureSettings() {
 	const captureState = useSettingsResource<CaptureSettingsPayload>("/api/settings/capture");
 	const feedback = useSettingsFeedback();
+	const kbdStyle = useKeyboardFocusStyle();
 	const [busy, setBusy] = useState(false);
 	const [recordingHotkey, setRecordingHotkey] = useState<"regionHotkey" | "quickHotkey" | null>(null);
 	const [formatMenuOpen, setFormatMenuOpen] = useState(false);
 	const formatMenuPresence = usePresenceExit(formatMenuOpen ? true : null, 150);
+	const stackRef = useRef<HTMLDivElement>(null);
+	const controlRefs = useRef<Map<string, HTMLElement>>(new Map());
+	const [focusedControlId, setFocusedControlId] = useState<string | null>(null);
+	const [kbdActive, setKbdActive] = useState(false);
+	const clearKbd = useCallback(() => setKbdActive(false), []);
+	usePointerMutex(kbdActive, clearKbd);
+
+	const regionTriggerRef = useRef<HTMLButtonElement | null>(null);
+	const quickTriggerRef = useRef<HTMLButtonElement | null>(null);
 	const formatMenuRef = useRef<HTMLDivElement>(null);
-	const formatTriggerRef = useRef<HTMLButtonElement>(null);
+	const formatListRef = useRef<HTMLDivElement>(null);
+	const formatTriggerRef = useRef<HTMLButtonElement | null>(null);
 	const formatOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+	const formatOptionMapRef = useRef<Map<string, HTMLElement>>(new Map());
+	const [formatFocusedId, setFormatFocusedId] = useState<string | null>(null);
+	const [formatMenuKbd, setFormatMenuKbd] = useState(false);
+	const formatMenuOpenedFromKbdRef = useRef(false);
+
+	const registerControl = useCallback((id: string, extraRef?: (node: HTMLButtonElement | null) => void) => {
+		return (node: HTMLButtonElement | null) => {
+			if (node) controlRefs.current.set(id, node);
+			else controlRefs.current.delete(id);
+			extraRef?.(node);
+		};
+	}, []);
+
+	const controlFocusProps = useCallback(
+		(id: string) => ({
+			onFocus: (event: ReactFocusEvent<HTMLButtonElement>) => {
+				const fromKbdEntry = event.currentTarget.dataset.kbdFocusEntry === "true";
+				delete event.currentTarget.dataset.kbdFocusEntry;
+				setFocusedControlId(id);
+				if (fromKbdEntry || event.currentTarget.matches(":focus-visible")) {
+					setKbdActive(true);
+				}
+			},
+			onBlur: (event: ReactFocusEvent<HTMLButtonElement>) => {
+				setFocusedControlId((prev) => (prev === id ? null : prev));
+				if (!stackRef.current?.contains(event.relatedTarget as Node | null)) {
+					setKbdActive(false);
+				}
+			},
+		}),
+		[],
+	);
+
+	const syncClickPointerState = useCallback((detail: number) => {
+		if (detail > 0) setKbdActive(false);
+		else setKbdActive(true);
+	}, []);
 
 	const currentPreset: CaptureCompressionPreset = captureState.data?.settings?.compression?.preset ?? "medium";
 	const showLossyOptions = currentPreset !== "lossless";
@@ -168,17 +239,27 @@ export default function CaptureSettings() {
 
 	useEffect(() => {
 		if (!recordingHotkey) return;
+		const restoreRecordingTrigger = (field: "regionHotkey" | "quickHotkey") => {
+			const trigger = field === "regionHotkey" ? regionTriggerRef.current : quickTriggerRef.current;
+			if (trigger) {
+				setKbdActive(true);
+				focusSettingsStop(trigger);
+			}
+		};
 		const onKeyDown = (event: KeyboardEvent) => {
 			event.preventDefault();
 			event.stopPropagation();
 			if (event.key === "Escape") {
+				const field = recordingHotkey;
 				setRecordingHotkey(null);
+				restoreRecordingTrigger(field);
 				return;
 			}
 			const spec = keyEventToCaptureHotkeySpec(event);
 			if (!spec) return;
 			const targetField = recordingHotkey;
 			setRecordingHotkey(null);
+			restoreRecordingTrigger(targetField);
 			void patchCapture({ [targetField]: spec }, `快捷键已更新为 ${formatHotkeyLabel(spec)}`);
 		};
 		window.addEventListener("keydown", onKeyDown, true);
@@ -186,13 +267,24 @@ export default function CaptureSettings() {
 	}, [recordingHotkey, patchCapture]);
 
 	useEffect(() => {
-		if (!formatMenuOpen) return;
+		if (!formatMenuOpen) {
+			setFormatFocusedId(null);
+			setFormatMenuKbd(false);
+			return;
+		}
 		const activeFormat: CaptureImageFormat = captureState.data?.settings?.compression?.format ?? "png";
 		const selectedIdx = Math.max(0, FORMAT_OPTIONS.indexOf(activeFormat));
+		setFormatFocusedId(activeFormat);
+		setFormatMenuKbd(formatMenuOpenedFromKbdRef.current);
 		const frame = requestAnimationFrame(() => {
-			formatOptionRefs.current[selectedIdx]?.focus();
+			const optionEl = formatOptionRefs.current[selectedIdx];
+			if (optionEl) {
+				if (formatMenuOpenedFromKbdRef.current) optionEl.dataset.kbdFocusEntry = "true";
+				optionEl.focus();
+			}
 		});
 		const onPointerDown = (event: PointerEvent) => {
+			setFormatMenuKbd(false);
 			if (formatMenuRef.current && !formatMenuRef.current.contains(event.target as Node)) {
 				setFormatMenuOpen(false);
 			}
@@ -202,7 +294,8 @@ export default function CaptureSettings() {
 				event.preventDefault();
 				event.stopPropagation();
 				setFormatMenuOpen(false);
-				formatTriggerRef.current?.focus();
+				setKbdActive(true);
+				focusSettingsStop(formatTriggerRef.current);
 			}
 		};
 		window.addEventListener("pointerdown", onPointerDown, true);
@@ -232,7 +325,11 @@ export default function CaptureSettings() {
 	const unelevated = hotkeyStatus?.elevated === false;
 
 	return (
-		<div className="settings-stack">
+		<div
+			ref={stackRef}
+			className="settings-stack settings-capture"
+			data-kbd-active={kbdActive && focusedControlId !== null ? "true" : undefined}
+		>
 			{configError && (
 				<div className="settings-capture-alert" role="alert">
 					<div className="settings-capture-alert-copy">
@@ -240,10 +337,16 @@ export default function CaptureSettings() {
 						<span>{configError}</span>
 					</div>
 					<button
+						ref={registerControl("reset-config")}
 						type="button"
 						className="settings-btn-subtle"
-						disabled={busy}
-						onClick={() => void patchCapture({ reset: true }, "已恢复默认截图与图像压缩配置")}
+						aria-disabled={busy || undefined}
+						{...controlFocusProps("reset-config")}
+						onClick={(event) => {
+							if (busy) return;
+							syncClickPointerState(event.detail);
+							void patchCapture({ reset: true }, "已恢复默认截图与图像压缩配置");
+						}}
 					>
 						恢复默认配置
 					</button>
@@ -272,10 +375,16 @@ export default function CaptureSettings() {
 							<span className="settings-description">软件启动时注册全局热键，随时呼出截图</span>
 						</div>
 						<SettingsSwitch
+							buttonRef={registerControl("enabled")}
 							label="全局截图热键"
 							checked={cap.enabled}
-							disabled={captureDisabled || busy || captureState.loading}
-							onChange={(next) => void patchCapture({ enabled: next })}
+							disabled={captureDisabled}
+							busy={busy || captureState.loading}
+							{...controlFocusProps("enabled")}
+							onChange={(next, event) => {
+								syncClickPointerState(event.detail);
+								void patchCapture({ enabled: next });
+							}}
 						/>
 					</div>
 					<div className="settings-flat-row">
@@ -290,10 +399,19 @@ export default function CaptureSettings() {
 						</div>
 						<div className="settings-hotkey-control">
 							<button
+								ref={registerControl("regionHotkey", (node) => {
+									regionTriggerRef.current = node;
+								})}
 								type="button"
 								className={`settings-hotkey-trigger${recordingHotkey === "regionHotkey" ? " is-recording" : ""}`}
-								disabled={captureDisabled || busy || captureState.loading}
-								onClick={() => setRecordingHotkey((cur) => (cur === "regionHotkey" ? null : "regionHotkey"))}
+								aria-disabled={captureDisabled || busy || captureState.loading || undefined}
+								disabled={captureDisabled}
+								{...controlFocusProps("regionHotkey")}
+								onClick={(event) => {
+									if (captureDisabled || busy || captureState.loading) return;
+									syncClickPointerState(event.detail);
+									setRecordingHotkey((cur) => (cur === "regionHotkey" ? null : "regionHotkey"));
+								}}
 							>
 								{recordingHotkey === "regionHotkey"
 									? "按下组合键…（Esc 取消）"
@@ -301,10 +419,23 @@ export default function CaptureSettings() {
 							</button>
 							{cap.regionHotkey && cap.regionHotkey !== "F1" && (
 								<button
+									ref={registerControl("regionHotkey-reset")}
 									type="button"
 									className="settings-link-btn"
-									disabled={captureDisabled || busy}
-									onClick={() => void patchCapture({ regionHotkey: "F1" }, "已恢复默认热键 F1")}
+									aria-disabled={captureDisabled || busy || undefined}
+									disabled={captureDisabled}
+									{...controlFocusProps("regionHotkey-reset")}
+									onClick={(event) => {
+										if (captureDisabled || busy) return;
+										const fromKeyboard = event.detail === 0;
+										if (fromKeyboard && regionTriggerRef.current) {
+											setKbdActive(true);
+											focusSettingsStop(regionTriggerRef.current);
+										} else {
+											setKbdActive(false);
+										}
+										void patchCapture({ regionHotkey: "F1" }, "已恢复默认热键 F1");
+									}}
 								>
 									恢复默认
 								</button>
@@ -327,10 +458,19 @@ export default function CaptureSettings() {
 						</div>
 						<div className="settings-hotkey-control">
 							<button
+								ref={registerControl("quickHotkey", (node) => {
+									quickTriggerRef.current = node;
+								})}
 								type="button"
 								className={`settings-hotkey-trigger${recordingHotkey === "quickHotkey" ? " is-recording" : ""}`}
-								disabled={captureDisabled || busy || captureState.loading}
-								onClick={() => setRecordingHotkey((cur) => (cur === "quickHotkey" ? null : "quickHotkey"))}
+								aria-disabled={captureDisabled || busy || captureState.loading || undefined}
+								disabled={captureDisabled}
+								{...controlFocusProps("quickHotkey")}
+								onClick={(event) => {
+									if (captureDisabled || busy || captureState.loading) return;
+									syncClickPointerState(event.detail);
+									setRecordingHotkey((cur) => (cur === "quickHotkey" ? null : "quickHotkey"));
+								}}
 							>
 								{recordingHotkey === "quickHotkey"
 									? "按下组合键…（Esc 取消）"
@@ -338,10 +478,23 @@ export default function CaptureSettings() {
 							</button>
 							{cap.quickHotkey && cap.quickHotkey !== "LCtrl+RCtrl" && (
 								<button
+									ref={registerControl("quickHotkey-reset")}
 									type="button"
 									className="settings-link-btn"
-									disabled={captureDisabled || busy}
-									onClick={() => void patchCapture({ quickHotkey: "LCtrl+RCtrl" }, "已恢复默认快截热键")}
+									aria-disabled={captureDisabled || busy || undefined}
+									disabled={captureDisabled}
+									{...controlFocusProps("quickHotkey-reset")}
+									onClick={(event) => {
+										if (captureDisabled || busy) return;
+										const fromKeyboard = event.detail === 0;
+										if (fromKeyboard && quickTriggerRef.current) {
+											setKbdActive(true);
+											focusSettingsStop(quickTriggerRef.current);
+										} else {
+											setKbdActive(false);
+										}
+										void patchCapture({ quickHotkey: "LCtrl+RCtrl" }, "已恢复默认快截热键");
+									}}
 								>
 									恢复默认
 								</button>
@@ -368,10 +521,16 @@ export default function CaptureSettings() {
 							<span className="settings-description">双 Ctrl 截图成功后弹出 Windows 通知，点击可切回应用</span>
 						</div>
 						<SettingsSwitch
+							buttonRef={registerControl("quickNotify")}
 							label="快速截图系统通知"
 							checked={cap.quickNotify ?? true}
-							disabled={captureDisabled || busy || captureState.loading}
-							onChange={(next) => void patchCapture({ quickNotify: next })}
+							disabled={captureDisabled}
+							busy={busy || captureState.loading}
+							{...controlFocusProps("quickNotify")}
+							onChange={(next, event) => {
+								syncClickPointerState(event.detail);
+								void patchCapture({ quickNotify: next });
+							}}
 						/>
 					</div>
 					<div className="settings-flat-row">
@@ -379,10 +538,16 @@ export default function CaptureSettings() {
 							<span>截图包含鼠标指针</span>
 						</div>
 						<SettingsSwitch
+							buttonRef={registerControl("includeCursor")}
 							label="截图包含鼠标指针"
 							checked={cap.includeCursor ?? false}
-							disabled={captureDisabled || busy || captureState.loading}
-							onChange={(next) => void patchCapture({ includeCursor: next })}
+							disabled={captureDisabled}
+							busy={busy || captureState.loading}
+							{...controlFocusProps("includeCursor")}
+							onChange={(next, event) => {
+								syncClickPointerState(event.detail);
+								void patchCapture({ includeCursor: next });
+							}}
 						/>
 					</div>
 					{captureState.error && (
@@ -437,17 +602,38 @@ export default function CaptureSettings() {
 								</div>
 								<div className="settings-format-dropdown" ref={formatMenuRef}>
 									<button
-										ref={formatTriggerRef}
+										ref={registerControl("formatTrigger", (node) => {
+											formatTriggerRef.current = node;
+										})}
 										type="button"
 										className="settings-format-trigger"
 										aria-haspopup="listbox"
 										aria-expanded={formatMenuOpen}
 										aria-label={`图片格式：${FORMAT_LABELS[format]}`}
-										disabled={!showLossyOptions || captureDisabled || busy || captureState.loading}
-										onClick={() => setFormatMenuOpen((v) => !v)}
+										aria-disabled={
+											!showLossyOptions || captureDisabled || busy || captureState.loading || undefined
+										}
+										disabled={!showLossyOptions || captureDisabled}
+										{...controlFocusProps("formatTrigger")}
+										onClick={(event) => {
+											if (!showLossyOptions || captureDisabled || busy || captureState.loading) return;
+											const fromKeyboard = event.detail === 0;
+											formatMenuOpenedFromKbdRef.current = fromKeyboard;
+											syncClickPointerState(event.detail);
+											setFormatMenuOpen((v) => !v);
+										}}
 										onKeyDown={(event) => {
-											if (!formatMenuOpen && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+											if (
+												!formatMenuOpen &&
+												event.altKey &&
+												event.key === "ArrowDown" &&
+												!captureDisabled &&
+												!busy &&
+												!captureState.loading
+											) {
 												event.preventDefault();
+												formatMenuOpenedFromKbdRef.current = true;
+												setKbdActive(true);
 												setFormatMenuOpen(true);
 											}
 										}}
@@ -457,9 +643,13 @@ export default function CaptureSettings() {
 									</button>
 									{formatMenuPresence.mounted && (
 										<div
-											ref={formatMenuPresence.surfaceRef}
+											ref={(node) => {
+												formatListRef.current = node;
+												formatMenuPresence.surfaceRef(node);
+											}}
 											className="settings-format-menu"
 											data-state={formatMenuPresence.state}
+											data-kbd-active={formatMenuKbd && formatFocusedId ? "true" : undefined}
 											inert={formatMenuPresence.exiting || undefined}
 											aria-hidden={formatMenuPresence.exiting || undefined}
 											role="listbox"
@@ -469,17 +659,21 @@ export default function CaptureSettings() {
 												const curIdx = Math.max(0, formatOptionRefs.current.indexOf(activeEl));
 												if (event.key === "ArrowDown") {
 													event.preventDefault();
+													setFormatMenuKbd(true);
 													const next = (curIdx + 1) % FORMAT_OPTIONS.length;
 													formatOptionRefs.current[next]?.focus();
 												} else if (event.key === "ArrowUp") {
 													event.preventDefault();
+													setFormatMenuKbd(true);
 													const prev = (curIdx - 1 + FORMAT_OPTIONS.length) % FORMAT_OPTIONS.length;
 													formatOptionRefs.current[prev]?.focus();
 												} else if (event.key === "Home") {
 													event.preventDefault();
+													setFormatMenuKbd(true);
 													formatOptionRefs.current[0]?.focus();
 												} else if (event.key === "End") {
 													event.preventDefault();
+													setFormatMenuKbd(true);
 													formatOptionRefs.current[FORMAT_OPTIONS.length - 1]?.focus();
 												} else if (event.key === "Tab") {
 													setFormatMenuOpen(false);
@@ -493,14 +687,31 @@ export default function CaptureSettings() {
 														key={fmt}
 														ref={(node) => {
 															formatOptionRefs.current[idx] = node;
+															if (node) formatOptionMapRef.current.set(fmt, node);
+															else formatOptionMapRef.current.delete(fmt);
 														}}
 														type="button"
 														role="option"
 														aria-selected={selected}
 														className="settings-format-option"
-														onClick={() => {
+														onFocus={(event) => {
+															const fromEntry = event.currentTarget.dataset.kbdFocusEntry === "true";
+															delete event.currentTarget.dataset.kbdFocusEntry;
+															setFormatFocusedId(fmt);
+															if (fromEntry || event.currentTarget.matches(":focus-visible")) {
+																setFormatMenuKbd(true);
+															}
+														}}
+														onClick={(event) => {
+															const fromKeyboard = event.detail === 0;
 															setFormatMenuOpen(false);
-															formatTriggerRef.current?.focus();
+															if (fromKeyboard) {
+																setKbdActive(true);
+																focusSettingsStop(formatTriggerRef.current);
+															} else {
+																setKbdActive(false);
+																formatTriggerRef.current?.focus();
+															}
 															if (!selected) {
 																void patchCapture({ compression: { format: fmt } });
 															}
@@ -511,6 +722,14 @@ export default function CaptureSettings() {
 													</button>
 												);
 											})}
+											<KbdFocusOverlay
+												containerRef={formatListRef}
+												itemRefs={formatOptionMapRef}
+												targetId={formatMenuKbd ? formatFocusedId : null}
+												style={kbdStyle}
+												railPlacement="inside"
+												bracketOutset={0}
+											/>
 										</div>
 									)}
 								</div>
@@ -537,14 +756,28 @@ export default function CaptureSettings() {
 							<span className="settings-description">开启后，导出会话图片默认采用此处图像质量</span>
 						</div>
 						<SettingsSwitch
+							buttonRef={registerControl("exportCompressEnabled")}
 							label="会话导出同步压缩"
 							checked={cap.exportCompressEnabled ?? true}
-							disabled={captureDisabled || busy || captureState.loading}
-							onChange={(next) => void patchCapture({ exportCompressEnabled: next })}
+							disabled={captureDisabled}
+							busy={busy || captureState.loading}
+							{...controlFocusProps("exportCompressEnabled")}
+							onChange={(next, event) => {
+								syncClickPointerState(event.detail);
+								void patchCapture({ exportCompressEnabled: next });
+							}}
 						/>
 					</div>
 				</div>
 			</section>
+			<KbdFocusOverlay
+				containerRef={stackRef}
+				itemRefs={controlRefs}
+				targetId={kbdActive ? focusedControlId : null}
+				style={kbdStyle}
+				railPlacement="outside"
+				bracketOutset={4}
+			/>
 		</div>
 	);
 }

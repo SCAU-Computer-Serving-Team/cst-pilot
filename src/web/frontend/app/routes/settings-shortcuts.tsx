@@ -1,7 +1,7 @@
 import { TriangleAlert } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiJson } from "../data/api";
-import { SettingsSection, useSettingsFeedback } from "../settings/settings-frame";
+import { focusSettingsStop, SettingsSection, useSettingsFeedback } from "../settings/settings-frame";
 import { cacheSetting } from "../settings/settings-resource-cache";
 import { useSettingsResource } from "../settings/use-settings-resource";
 
@@ -132,6 +132,8 @@ export default function ShortcutSettings() {
 		return () => window.removeEventListener("keydown", onKeyDown, true);
 	}, [recordingField, saveHotkeyPatch]);
 
+	const regionBtnRef = useRef<HTMLButtonElement>(null);
+	const quickBtnRef = useRef<HTMLButtonElement>(null);
 	const cap = captureState.data?.settings;
 	const status = captureState.data?.hotkeyStatus;
 	const regionKey = cap?.regionHotkey ?? "F1";
@@ -158,12 +160,16 @@ export default function ShortcutSettings() {
 							)}
 						</div>
 						<button
+							ref={regionBtnRef}
 							type="button"
 							className="settings-key-kbd"
 							data-recording={recordingField === "regionHotkey" || undefined}
-							disabled={busy || !cap}
+							aria-disabled={busy || !cap || undefined}
+							disabled={!cap}
 							aria-label="点击录制框选截图热键"
-							onClick={() => setRecordingField(recordingField === "regionHotkey" ? null : "regionHotkey")}
+							onClick={() => {
+								if (!busy && cap) setRecordingField(recordingField === "regionHotkey" ? null : "regionHotkey");
+							}}
 						>
 							{recordingField === "regionHotkey" ? "请按键（Esc 取消）" : formatHotkeyLabel(regionKey)}
 						</button>
@@ -179,12 +185,16 @@ export default function ShortcutSettings() {
 							)}
 						</div>
 						<button
+							ref={quickBtnRef}
 							type="button"
 							className="settings-key-kbd"
 							data-recording={recordingField === "quickHotkey" || undefined}
-							disabled={busy || !cap}
+							aria-disabled={busy || !cap || undefined}
+							disabled={!cap}
 							aria-label="点击录制快速截图热键"
-							onClick={() => setRecordingField(recordingField === "quickHotkey" ? null : "quickHotkey")}
+							onClick={() => {
+								if (!busy && cap) setRecordingField(recordingField === "quickHotkey" ? null : "quickHotkey");
+							}}
 						>
 							{recordingField === "quickHotkey" ? "请按键（Esc 取消）" : formatHotkeyLabel(quickKey)}
 						</button>
@@ -195,13 +205,17 @@ export default function ShortcutSettings() {
 							<button
 								type="button"
 								className="settings-inline-action"
-								disabled={busy}
-								onClick={() =>
+								aria-disabled={busy || undefined}
+								onClick={(event) => {
+									if (busy) return;
+									if (event.detail === 0 && regionBtnRef.current) {
+										focusSettingsStop(regionBtnRef.current);
+									}
 									void saveHotkeyPatch(
 										{ regionHotkey: "F1", quickHotkey: "LCtrl+RCtrl" },
 										"已恢复默认截图快捷键",
-									)
-								}
+									);
+								}}
 							>
 								恢复默认
 							</button>

@@ -1,7 +1,8 @@
 import { Monitor, Moon, Scan, Sun, Tally1 } from "lucide-react";
 import { useRef } from "react";
 import { apiJson } from "../data/api";
-import { SettingsLoadState, useSettingsFeedback } from "../settings/settings-frame";
+import { updateCachedWebSettings } from "../data/web-settings-store";
+import { focusSettingsStop, SettingsLoadState, useSettingsFeedback } from "../settings/settings-frame";
 import { SettingsSegment } from "../settings/settings-segment";
 import { useSettingsResource } from "../settings/use-settings-resource";
 import { applyKeyboardFocusStyle, type KeyboardFocusStyle, normalizeKeyboardFocusStyle } from "../shell/kbd-focus";
@@ -29,25 +30,18 @@ export default function GeneralSettings() {
 	const listRef = useRef<HTMLElement>(null);
 
 	function focusRow(rowIdx: number): boolean {
-		if (rowIdx < 0) {
-			const navTab = document.querySelector<HTMLElement>(
-				'.settings-nav-link.is-current, .settings-nav-link[tabindex="0"]',
-			);
-			if (!navTab) return false;
-			navTab.focus();
-			return true;
-		}
+		if (rowIdx < 0) return false;
 		const rows = listRef.current?.querySelectorAll<HTMLElement>(".settings-flat-row");
 		const target = rows?.[rowIdx]?.querySelector<HTMLElement>('.settings-chip[tabindex="0"], .settings-chip');
 		if (!target) return false;
-		target.focus();
+		focusSettingsStop(target);
 		return true;
 	}
 
 	async function updateTheme(value: string) {
 		if (!state.data || !themes.some((item) => item.id === value)) return;
 		const next = value as Theme;
-		document.documentElement.dataset.theme = next;
+		updateCachedWebSettings({ theme: next });
 		const ok = await state.mutateLatest(
 			(current) => ({
 				theme: next,
@@ -58,17 +52,19 @@ export default function GeneralSettings() {
 					method: "PATCH",
 					body: { theme: draft.theme },
 				});
-				return {
+				const resolved = {
 					theme: saved.theme,
 					keyboardFocusStyle: normalizeKeyboardFocusStyle(
 						saved.keyboardFocusStyle ?? confirmed.keyboardFocusStyle,
 					),
 				};
+				updateCachedWebSettings(resolved);
+				return resolved;
 			},
 			{
 				coalesceKey: "theme",
 				onRollback: (confirmed) => {
-					document.documentElement.dataset.theme = confirmed.theme || currentTheme();
+					updateCachedWebSettings({ theme: confirmed.theme || currentTheme() });
 				},
 			},
 		);

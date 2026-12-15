@@ -490,7 +490,7 @@ function WorkspaceShell({
 			}
 			if (action === "open_settings") {
 				if (state.overlay) state.closeSidebar(false);
-				state.navigate("/settings", { viewTransition: true });
+				state.navigate("/settings", { viewTransition: true, state: { enterSettingsFromKbd: true } });
 				return;
 			}
 			if (action === "new_session") {
@@ -519,7 +519,7 @@ function WorkspaceShell({
 					else changeCollapsed(!collapsed);
 					return;
 				case "open_settings":
-					navigate("/settings", { viewTransition: true });
+					navigate("/settings", { viewTransition: true, state: { enterSettingsFromKbd: true } });
 					return;
 				case "open_session":
 					navigate(`/s/${encodeURIComponent(target.sessionId)}`, { viewTransition: true });
@@ -818,6 +818,7 @@ function WorkspaceShell({
 								preview={preview}
 								startup={initialPage && !homeTransition && !collapsed}
 								collapsed={collapsed}
+								overlay={overlay}
 								sidebarRef={sidebarRef}
 								collapseButtonRef={collapseButtonRef}
 								onCollapse={() => closeSidebar(overlay)}

@@ -75,10 +75,12 @@ export function SettingsSegment({
 			!event.shiftKey &&
 			(event.key === "ArrowUp" || event.key === "ArrowDown")
 		) {
-			event.preventDefault();
 			const moved = onVerticalNav(event.key === "ArrowUp" ? -1 : 1);
-			if (moved !== false) setKbdActive(false);
-			return;
+			if (moved !== false) {
+				event.preventDefault();
+				setKbdActive(false);
+				return;
+			}
 		}
 		if (disabled || busy) return;
 		const buttons = [...(groupRef.current?.querySelectorAll<HTMLElement>(".settings-chip") ?? [])];
@@ -160,13 +162,19 @@ export function SettingsSegment({
 						className="settings-chip"
 						data-selected={selected || undefined}
 						onFocus={(event) => {
+							const fromKbdEntry = event.currentTarget.dataset.kbdFocusEntry === "true";
+							delete event.currentTarget.dataset.kbdFocusEntry;
 							setFocusedId(item.id);
-							if (event.currentTarget.matches(":focus-visible")) setKbdActive(true);
+							if (fromKbdEntry || event.currentTarget.matches(":focus-visible")) {
+								setKbdActive(true);
+							}
 						}}
-						onClick={() => {
+						onClick={(event) => {
 							if (itemDisabled || busy) return;
-							setKbdActive(false);
-							keyboardSelection.current = false;
+							const fromPointer = event.detail > 0;
+							if (fromPointer) setKbdActive(false);
+							else setKbdActive(true);
+							keyboardSelection.current = !fromPointer;
 							if (!selected) onChange(item.id);
 						}}
 					>

@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use cst_capture::{CaptureSettings, HotkeySpec, HotkeyStatus, QuickCaptureScope};
+use cst_client::KeyboardFocusStyleDto;
 use cst_image::{CompressionPreset, ImageFormat};
 use gpui::{AnyElement, Bounds, Pixels};
 use gpui_kit::assets::IconName;
@@ -15,12 +16,23 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use crate::accessibility::A11yElementExt as _;
+use crate::theme::kbd_focus::{
+    KbdDynamicBoundsTracker, KbdDynamicSpec, KbdRailPlacement, render_gliding_dynamic_indicator,
+};
 use crate::theme::{DesktopPalette, apply_scale, cjk_inline_label, motion, radius, scale, space};
 
 pub type CapturePatchFn = Rc<dyn Fn(Value, &mut Window, &mut App)>;
 pub type CaptureRecordToggleFn = Rc<dyn Fn(&'static str, &mut Window, &mut App)>;
 pub type CaptureFormatMenuFn = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 pub type CaptureRetryFn = Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub struct CaptureSectionKbdProps {
+    pub tracker: KbdDynamicBoundsTracker,
+    pub format_menu_kbd_active: bool,
+    pub format_menu_idx: usize,
+    pub format_menu_tracker: KbdDynamicBoundsTracker,
+    pub kbd_style: KeyboardFocusStyleDto,
+}
 
 fn format_hotkey_display(raw: &str) -> String {
     if matches!(HotkeySpec::parse(raw), Ok(HotkeySpec::DualCtrl)) {
@@ -52,6 +64,7 @@ pub fn render_capture_and_compression_sections(
     load_error: Option<&str>,
     recording_field: Option<&'static str>,
     format_menu_open: bool,
+    kbd: &CaptureSectionKbdProps,
     palette: &DesktopPalette,
     on_patch: CapturePatchFn,
     on_retry_load: CaptureRetryFn,
@@ -66,13 +79,13 @@ pub fn render_capture_and_compression_sections(
     // ─── Group 1: 截图与热键 ─────────────────────────────────────────
     let mut g1 = div()
         .w_full()
-        .pt(px(40.0))
         .flex()
         .flex_col()
         .child(section_heading("截图与热键", palette));
 
     if let Some(err_msg) = load_error {
         let cb_retry = Rc::clone(&on_retry_load);
+        let tr_retry = kbd.tracker.clone();
         g1 = g1.child(render_setting_row(
             "capture-row-load-error",
             "无法读取截图与压缩配置",
@@ -92,6 +105,9 @@ pub fn render_capture_and_compression_sections(
                 .text_color(palette.text_primary)
                 .flex()
                 .items_center()
+                .on_prepaint(move |bounds, _, _| {
+                    tr_retry.set("capture-retry-load-btn", bounds);
+                })
                 .hover(|s| s.bg(palette.bg_item_hover))
                 .active(|s| s.bg(palette.bg_active_press))
                 .on_click(move |_, w, cx| {
@@ -103,6 +119,7 @@ pub fn render_capture_and_compression_sections(
 
     if let Some(err_msg) = config_error {
         let cb_reset = Rc::clone(&on_patch);
+        let tr_corrupt = kbd.tracker.clone();
         g1 = g1.child(render_setting_row(
             "capture-row-config-corrupt",
             "配置文件已损坏",
@@ -122,6 +139,9 @@ pub fn render_capture_and_compression_sections(
                 .text_color(palette.text_primary)
                 .flex()
                 .items_center()
+                .on_prepaint(move |bounds, _, _| {
+                    tr_corrupt.set("capture-reset-corrupt-btn", bounds);
+                })
                 .hover(|s| s.bg(palette.bg_item_hover))
                 .active(|s| s.bg(palette.bg_active_press))
                 .on_click(move |_, w, cx| {
@@ -151,6 +171,7 @@ pub fn render_capture_and_compression_sections(
             "capture-enabled",
             "全局截图快捷键",
             settings.enabled,
+            kbd.tracker.clone(),
             palette,
             move |next, w, cx| cb_enable(json!({ "enabled": next }), w, cx),
             window,
@@ -168,6 +189,7 @@ pub fn render_capture_and_compression_sections(
     });
     let region_sub: Option<(&str, bool, bool)> =
         region_conflict_line.as_deref().map(|s| (s, true, true));
+    let region_is_custom = !settings.region_hotkey.trim().eq_ignore_ascii_case("F1");
     let cb_rec_region = Rc::clone(&on_toggle_record);
     let cb_reset_region = Rc::clone(&on_patch);
     g1 = g1.child(render_setting_row(
@@ -180,8 +202,9 @@ pub fn render_capture_and_compression_sections(
             "框选截图热键",
             &settings.region_hotkey,
             recording_field == Some("regionHotkey"),
-            true,
+            region_is_custom,
             mono_family.clone(),
+            kbd.tracker.clone(),
             palette,
             move |w, cx| cb_rec_region("regionHotkey", w, cx),
             move |w, cx| cb_reset_region(json!({ "regionHotkey": "F1" }), w, cx),
@@ -212,6 +235,7 @@ pub fn render_capture_and_compression_sections(
             recording_field == Some("quickHotkey"),
             quick_is_custom,
             mono_family.clone(),
+            kbd.tracker.clone(),
             palette,
             move |w, cx| cb_rec_quick("quickHotkey", w, cx),
             move |w, cx| cb_reset_quick(json!({ "quickHotkey": "LCtrl+RCtrl" }), w, cx),
@@ -231,6 +255,7 @@ pub fn render_capture_and_compression_sections(
                 ("foregroundWindow", "当前窗口"),
             ],
             settings.quick_scope.as_str(),
+            kbd.tracker.clone(),
             palette,
             Rc::clone(&on_patch),
             |v| json!({ "quickScope": v }),
@@ -254,6 +279,7 @@ pub fn render_capture_and_compression_sections(
             "capture-quick-notify",
             "快速截图系统通知",
             settings.quick_notify,
+            kbd.tracker.clone(),
             palette,
             move |next, w, cx| cb_notify(json!({ "quickNotify": next }), w, cx),
             window,
@@ -272,6 +298,7 @@ pub fn render_capture_and_compression_sections(
             "capture-include-cursor",
             "截图包含鼠标指针",
             settings.include_cursor,
+            kbd.tracker.clone(),
             palette,
             move |next, w, cx| cb_cursor(json!({ "includeCursor": next }), w, cx),
             window,
@@ -290,6 +317,7 @@ pub fn render_capture_and_compression_sections(
             "capture-hide-window",
             "点击按钮截图时隐藏窗口",
             settings.hide_window_on_button,
+            kbd.tracker.clone(),
             palette,
             move |next, w, cx| cb_hide(json!({ "hideWindowOnButton": next }), w, cx),
             window,
@@ -341,6 +369,7 @@ pub fn render_capture_and_compression_sections(
                 CompressionPreset::High => "high",
                 CompressionPreset::Lossless => "lossless",
             },
+            kbd.tracker.clone(),
             palette,
             preset_patch_cb,
             |v| json!({ "compression": { "preset": v } }),
@@ -360,6 +389,11 @@ pub fn render_capture_and_compression_sections(
     let on_patch_lossy = Rc::clone(&on_patch);
     let on_menu_lossy = Rc::clone(&on_set_format_menu_open);
     let pal_lossy = *palette;
+    let tr_lossy = kbd.tracker.clone();
+    let tr_fmt_menu = kbd.format_menu_tracker.clone();
+    let fmt_kbd_active = kbd.format_menu_kbd_active;
+    let fmt_menu_idx = kbd.format_menu_idx;
+    let fmt_kbd_style = kbd.kbd_style;
     if let Some(lossy_rows) = motion::animated_collapse_with_exit(
         "capture-lossy-options-collapse",
         show_lossy_options,
@@ -374,6 +408,11 @@ pub fn render_capture_and_compression_sections(
                 render_format_dropdown(
                     comp_format,
                     interactive && format_menu_open,
+                    tr_lossy.clone(),
+                    fmt_kbd_active,
+                    fmt_menu_idx,
+                    tr_fmt_menu.clone(),
+                    fmt_kbd_style,
                     &pal_lossy,
                     Rc::clone(&on_patch_lossy),
                     on_menu_lossy,
@@ -396,6 +435,7 @@ pub fn render_capture_and_compression_sections(
                         ("1280", "1280 px"),
                     ],
                     max_edge_str,
+                    tr_lossy.clone(),
                     &pal_lossy,
                     on_patch_lossy,
                     |v| {
@@ -429,6 +469,7 @@ pub fn render_capture_and_compression_sections(
             "capture-export-compress",
             "会话导出同步压缩",
             settings.export_compress_enabled,
+            kbd.tracker.clone(),
             palette,
             move |next, w, cx| cb_export(json!({ "exportCompressEnabled": next }), w, cx),
             window,
@@ -516,10 +557,12 @@ fn render_setting_row(
 
 /// Apple-fluid pill Switch (`cst-pilot-desktop.pen` `DYuTj` / `JR7pn`: `36×20`, `2px` pad, `16×16` white knob,
 /// interruptible `240ms ease_in_out` thumb slide + smooth track fill interpolation).
+#[allow(clippy::too_many_arguments)]
 fn render_switch(
     id: &'static str,
     label: &'static str,
     checked: bool,
+    tracker: KbdDynamicBoundsTracker,
     palette: &DesktopPalette,
     on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
     window: &mut Window,
@@ -541,7 +584,6 @@ fn render_switch(
         .id(id)
         .test_support()
         .a11y_checkbox(id, label, checked)
-        .tab_index(0)
         .cursor_pointer()
         .relative()
         .w(px(36.0))
@@ -553,6 +595,9 @@ fn render_switch(
         .border_color(track_border)
         .flex()
         .items_center()
+        .on_prepaint(move |bounds, _, _| {
+            tracker.set(id, bounds);
+        })
         .on_click(move |_, w, cx| {
             on_toggle(!checked, w, cx);
         })
@@ -576,6 +621,7 @@ fn render_hotkey_recorder_control(
     recording: bool,
     show_reset: bool,
     mono_family: SharedString,
+    tracker: KbdDynamicBoundsTracker,
     palette: &DesktopPalette,
     on_toggle_record: impl Fn(&mut Window, &mut App) + 'static,
     on_reset: impl Fn(&mut Window, &mut App) + 'static,
@@ -585,19 +631,21 @@ fn render_hotkey_recorder_control(
     } else {
         format_hotkey_display(current_hotkey)
     };
+    let rec_id = SharedString::from(format!("{id_prefix}-record"));
+    let tr_rec = tracker.clone();
+    let rec_key = rec_id.clone();
     let mut row = div().flex().items_center().gap(px(8.0)).child(
         apply_scale(div(), scale::CAPTION_MEDIUM)
-            .id(SharedString::from(format!("{id_prefix}-record")))
+            .id(rec_id.clone())
             .test_support()
             .a11y_button(
-                SharedString::from(format!("{id_prefix}-record")),
+                rec_id,
                 if recording {
                     "取消快捷键录制"
                 } else {
                     a11y_label
                 },
             )
-            .tab_index(0)
             .cursor_pointer()
             .h(px(28.0))
             .px(px(10.0))
@@ -621,6 +669,9 @@ fn render_hotkey_recorder_control(
             })
             .flex()
             .items_center()
+            .on_prepaint(move |bounds, _, _| {
+                tr_rec.set(rec_key.clone(), bounds);
+            })
             .hover(|s| {
                 s.border_color(palette.border_strong)
                     .bg(palette.bg_item_hover)
@@ -631,15 +682,13 @@ fn render_hotkey_recorder_control(
     );
 
     if show_reset {
+        let reset_id = SharedString::from(format!("{id_prefix}-reset"));
+        let reset_key = reset_id.clone();
         row = row.child(
             apply_scale(div(), scale::CAPTION)
-                .id(SharedString::from(format!("{id_prefix}-reset")))
+                .id(reset_id.clone())
                 .test_support()
-                .a11y_button(
-                    SharedString::from(format!("{id_prefix}-reset")),
-                    "恢复默认快捷键",
-                )
-                .tab_index(0)
+                .a11y_button(reset_id, "恢复默认快捷键")
                 .cursor_pointer()
                 .h(px(28.0))
                 .px(px(6.0))
@@ -647,6 +696,9 @@ fn render_hotkey_recorder_control(
                 .text_color(palette.text_secondary)
                 .flex()
                 .items_center()
+                .on_prepaint(move |bounds, _, _| {
+                    tracker.set(reset_key.clone(), bounds);
+                })
                 .hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary))
                 .active(|s| s.bg(palette.bg_active_press))
                 .on_click(move |_, w, cx| on_reset(w, cx))
@@ -669,6 +721,7 @@ fn render_segmented_control(
     prefix: &'static str,
     options: &[(&str, &str)],
     current: &str,
+    tracker: KbdDynamicBoundsTracker,
     palette: &DesktopPalette,
     on_patch: CapturePatchFn,
     build_patch: impl Fn(&str) -> Value + Copy + 'static,
@@ -764,6 +817,8 @@ fn render_segmented_control(
         let btn_id = SharedString::from(format!("{prefix}-{val}"));
         let label_owned = label.to_owned();
         let cache_item = Rc::clone(&cache_rc);
+        let tr_item = tracker.clone();
+        let key_item = btn_id.clone();
         track = track.child(
             apply_scale(
                 div(),
@@ -776,7 +831,6 @@ fn render_segmented_control(
             .id(btn_id.clone())
             .test_support()
             .a11y_button(btn_id, label_owned)
-            .tab_index(0)
             .cursor_pointer()
             .relative()
             .h(px(24.0))
@@ -802,6 +856,7 @@ fn render_segmented_control(
                 }
             })
             .on_prepaint(move |bounds: Bounds<Pixels>, window, _| {
+                tr_item.set(key_item.clone(), bounds);
                 let left = f32::from(bounds.origin.x);
                 let width = f32::from(bounds.size.width);
                 let mut c = cache_item.borrow_mut();
@@ -833,12 +888,18 @@ fn render_segmented_control(
 fn render_format_dropdown(
     current: ImageFormat,
     is_open: bool,
+    tracker: KbdDynamicBoundsTracker,
+    menu_kbd_active: bool,
+    menu_idx: usize,
+    menu_tracker: KbdDynamicBoundsTracker,
+    kbd_style: KeyboardFocusStyleDto,
     palette: &DesktopPalette,
     on_patch: CapturePatchFn,
     on_set_open: CaptureFormatMenuFn,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
+    menu_tracker.clear();
     let pop_p = motion::surface_presence(
         "capture-format-popover-p",
         is_open,
@@ -865,7 +926,6 @@ fn render_format_dropdown(
             "capture-format-trigger",
             format!("图片格式：{}", format_label(current)),
         )
-        .tab_index(0)
         .cursor_pointer()
         .h(px(28.0))
         .min_w(px(76.0))
@@ -883,6 +943,9 @@ fn render_format_dropdown(
         .items_center()
         .justify_between()
         .gap(px(8.0))
+        .on_prepaint(move |bounds, _, _| {
+            tracker.set("capture-format-trigger", bounds);
+        })
         .hover(|s| s.bg(palette.bg_item_hover))
         .active(|s| s.bg(palette.bg_active_press))
         .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
@@ -899,6 +962,7 @@ fn render_format_dropdown(
     if pop_p > 0.01 {
         let mut menu = div()
             .id("capture-format-menu")
+            .relative()
             .occlude()
             .w(px(156.0))
             .p(px(4.0))
@@ -912,19 +976,22 @@ fn render_format_dropdown(
             .capture_any_mouse_down(crate::shell::keep_popover_open_on_mouse_down)
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
-        for (val, fmt, label) in [
+        const FORMAT_ITEMS: [(&str, ImageFormat, &str); 3] = [
             ("png", ImageFormat::Png, "PNG"),
             ("webp", ImageFormat::Webp, "WebP"),
             ("jpeg", ImageFormat::Jpeg, "JPEG"),
-        ] {
-            let selected = current == fmt;
+        ];
+        for (idx, (val, fmt, label)) in FORMAT_ITEMS.iter().enumerate() {
+            let selected = current == *fmt;
             let cb = Rc::clone(&on_patch);
             let close_cb = Rc::clone(&on_set_open);
             let item_id = SharedString::from(format!("capture-format-{val}"));
+            let tr_opt = menu_tracker.clone();
+            let key_opt = item_id.clone();
             let mut row = apply_scale(div(), scale::CAPTION)
                 .id(item_id.clone())
                 .test_support()
-                .a11y_button(item_id, label)
+                .a11y_button(item_id, *label)
                 .h(px(28.0))
                 .px(px(8.0))
                 .rounded(radius::CONTROL)
@@ -938,15 +1005,21 @@ fn render_format_dropdown(
                 } else {
                     gpui::transparent_black()
                 })
-                .hover(|s| s.bg(palette.bg_item_hover))
+                .on_prepaint(move |bounds, _, _| {
+                    tr_opt.set(key_opt.clone(), bounds);
+                })
                 .on_click(move |_, w, cx| {
                     cx.stop_propagation();
                     close_cb(false, w, cx);
                     if !selected {
-                        cb(json!({ "compression": { "format": val } }), w, cx);
+                        cb(json!({ "compression": { "format": *val } }), w, cx);
                     }
                 })
-                .child(cjk_inline_label(label));
+                .child(cjk_inline_label(*label));
+
+            if !menu_kbd_active {
+                row = row.hover(|s| s.bg(palette.bg_item_hover));
+            }
 
             if selected {
                 row = row.child(
@@ -956,7 +1029,26 @@ fn render_format_dropdown(
                 );
             }
             menu = menu.child(row);
+            let _ = idx;
         }
+
+        let menu_spec = (is_open && menu_kbd_active).then(|| {
+            let clamped = menu_idx.min(FORMAT_ITEMS.len() - 1);
+            KbdDynamicSpec::control(
+                format!("capture-format-{}", FORMAT_ITEMS[clamped].0),
+                KbdRailPlacement::LeftInside,
+            )
+            .with_radius(6.0)
+        });
+        menu = menu.child(render_gliding_dynamic_indicator(
+            "capture-format-menu-kbd",
+            kbd_style,
+            menu_spec,
+            menu_tracker,
+            palette,
+            window,
+            cx,
+        ));
 
         let pop_el = motion::apply_popover_motion(
             menu,

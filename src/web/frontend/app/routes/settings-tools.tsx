@@ -222,13 +222,27 @@ export default function ToolsSettings() {
 	const providerFlip = useFlipList(order.join("|"));
 
 	async function moveProvider(idx: number, delta: number) {
-		if (!state.data) return;
+		if (!state.data || busy) return;
 		const nextOrder = [...normalizedOrder(state.data)];
 		const target = idx + delta;
 		if (target < 0 || target >= nextOrder.length) return;
+		const movingId = nextOrder[idx];
 		providerFlip.capture();
 		const [item] = nextOrder.splice(idx, 1);
 		nextOrder.splice(target, 0, item);
+		if (
+			document.activeElement instanceof HTMLElement &&
+			document.activeElement.classList.contains("settings-model-arrow") &&
+			((target === 0 && delta < 0) || (target === nextOrder.length - 1 && delta > 0))
+		) {
+			requestAnimationFrame(() => {
+				const altAction = delta < 0 ? "down" : "up";
+				const sibling = document.querySelector<HTMLElement>(
+					`.settings-model-arrow[data-provider="${CSS.escape(movingId)}"][data-dir="${altAction}"]`,
+				);
+				sibling?.focus();
+			});
+		}
 		await patchImmediate({ providerOrder: nextOrder });
 	}
 
@@ -640,8 +654,11 @@ export default function ToolsSettings() {
 								<Checkbox
 									aria-label={`启用 ${title}`}
 									isSelected={enabled}
-									isDisabled={busy}
-									onChange={(selected) => void patchImmediate({ providers: { [pid]: { enabled: selected } } })}
+									aria-disabled={busy || undefined}
+									onChange={(selected) => {
+										if (busy) return;
+										void patchImmediate({ providers: { [pid]: { enabled: selected } } });
+									}}
 								>
 									<Checkbox.Control>
 										<Checkbox.Indicator />
@@ -657,18 +674,28 @@ export default function ToolsSettings() {
 									<button
 										type="button"
 										className="settings-model-arrow"
+										data-provider={pid}
+										data-dir="up"
 										aria-label={`上移 ${title}`}
-										disabled={idx === 0 || busy}
-										onClick={() => void moveProvider(idx, -1)}
+										aria-disabled={idx === 0 || busy || undefined}
+										disabled={idx === 0}
+										onClick={() => {
+											if (!busy) void moveProvider(idx, -1);
+										}}
 									>
 										<ArrowUp size={14} aria-hidden="true" />
 									</button>
 									<button
 										type="button"
 										className="settings-model-arrow"
+										data-provider={pid}
+										data-dir="down"
 										aria-label={`下移 ${title}`}
-										disabled={idx === order.length - 1 || busy}
-										onClick={() => void moveProvider(idx, 1)}
+										aria-disabled={idx === order.length - 1 || busy || undefined}
+										disabled={idx === order.length - 1}
+										onClick={() => {
+											if (!busy) void moveProvider(idx, 1);
+										}}
 									>
 										<ArrowDown size={14} aria-hidden="true" />
 									</button>

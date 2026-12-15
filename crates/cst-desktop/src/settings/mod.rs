@@ -321,7 +321,8 @@ impl SettingsView {
             cx.new(|cx| PreferencesTabView::new(client.clone(), body_scroll.clone(), window, cx));
         let tools_tab =
             cx.new(|cx| ToolsTabView::new(client.clone(), body_scroll.clone(), window, cx));
-        let capture_tab = cx.new(|cx| CaptureTabView::new(client.clone(), window, cx));
+        let capture_tab =
+            cx.new(|cx| CaptureTabView::new(client.clone(), body_scroll.clone(), window, cx));
 
         let tab_bar_focus = cx.focus_handle().tab_stop(true);
         let general_focus = cx.focus_handle().tab_stop(true);

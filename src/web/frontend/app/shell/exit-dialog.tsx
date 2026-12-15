@@ -42,7 +42,7 @@ export function ExitDialog({ onClose }: { onClose: () => void }) {
 			if (document.querySelector(".standby-scrim")) return;
 			const target = [
 				...document.querySelectorAll<HTMLElement>(
-					".sidebar-account-trigger, .sidebar-restore-inline, .sidebar-restore",
+					".sidebar-settings-btn, .sidebar-account-btn, .sidebar-account-trigger, .sidebar-restore-inline, .sidebar-restore",
 				),
 			].find((candidate) => !candidate.closest("[inert]"));
 			target?.focus({ preventScroll: true });
