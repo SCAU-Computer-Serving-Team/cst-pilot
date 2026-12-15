@@ -141,7 +141,7 @@ pub fn read_and_delete_overlay_binary_handoff(
             .map_err(|e| format!("检查叠加层回传文件失败：{e}"))?;
 
     #[cfg(not(windows))]
-    let mut non_win_identity = None;
+    let non_win_identity;
 
     let read_res = {
         let opened = cst_os::try_open_read_in_pinned_dir(leaf, &path, temp_file_name.as_ref())
@@ -183,7 +183,7 @@ pub fn read_and_delete_overlay_binary_handoff(
         }
         #[cfg(not(windows))]
         {
-            non_win_identity = Some(opened_identity);
+            non_win_identity = opened_identity;
         }
         res
     };
@@ -197,10 +197,7 @@ pub fn read_and_delete_overlay_binary_handoff(
     #[cfg(not(windows))]
     if lease.leaf_same_handle(&dir).unwrap_or(false)
         && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
-        && FileIdentity::from_path(&path)
-            .ok()
-            .zip(non_win_identity)
-            .is_some_and(|(id, expected)| id == expected)
+        && FileIdentity::from_path(&path).is_ok_and(|id| id == non_win_identity)
     {
         let _ = fs::remove_file(&path);
     }

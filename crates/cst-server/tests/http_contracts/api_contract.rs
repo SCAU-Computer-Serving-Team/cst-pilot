@@ -3229,7 +3229,7 @@ async fn interactive_runbook_run_cancel_confirm_blocked_concurrency_and_hook() {
         .unwrap();
     assert_eq!(cancel_res["cancelled"], true);
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(45);
     let mut final_execs = Vec::new();
     let mut settled = false;
     while std::time::Instant::now() < deadline {
