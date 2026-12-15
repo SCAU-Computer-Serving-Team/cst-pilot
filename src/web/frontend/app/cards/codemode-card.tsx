@@ -229,6 +229,12 @@ function ExportCodemodeCard({ view, index, total }: { view: CodemodeView; index:
 					<pre className="cm-detail-text">{view.raw}</pre>
 				</div>
 			)}
+			{!view.raw.trim() && view.status === "error" && view.errors.length > 0 && (
+				<p className="special-tool-result-error">
+					<CircleAlert size={14} aria-hidden="true" />
+					<span>{view.errors[0]}</span>
+				</p>
+			)}
 			{metaParts.length > 0 && (
 				<footer className="special-tool-footer cm-footer">
 					<small className="cm-footer-meta">{metaParts.join(" · ")}</small>

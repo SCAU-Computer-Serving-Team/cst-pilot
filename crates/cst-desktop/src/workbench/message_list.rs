@@ -1115,11 +1115,7 @@ impl MessageListView {
                         });
                         return;
                     }
-                    Some(input.update(cx, |secret, cx| {
-                        let payload = secret.snapshot_zeroizing_payload();
-                        secret.clear(cx);
-                        payload
-                    }))
+                    Some(input.update(cx, |secret, _cx| secret.snapshot_zeroizing_payload()))
                 }
                 SecretInputEvent::CancelRequested => {
                     input.update(cx, |secret, cx| secret.clear(cx));
@@ -1148,7 +1144,15 @@ impl MessageListView {
                     let Some(state) = this.secret_inputs.get_mut(&call_key) else {
                         return;
                     };
-                    if state.entity.entity_id() != input_id || prompt.is_expired() {
+                    if state.entity.entity_id() != input_id {
+                        return;
+                    }
+                    if prompt.is_expired() {
+                        state.busy = false;
+                        state.entity.update(cx, |secret, cx| {
+                            secret.clear(cx);
+                            secret.set_disabled(true, cx);
+                        });
                         return;
                     }
                     let invalid_message = match &res {
@@ -2812,6 +2816,7 @@ impl MessageListView {
                 pending_bitlocker,
                 secret_input,
                 runbook_steps: &runbook_steps,
+                codemode_images: &[],
                 details_expanded,
                 warning_hovered,
                 transparency_enabled,
@@ -2850,16 +2855,9 @@ impl MessageListView {
                 let s_id = sid_runbook.clone();
                 ent_runbook.update(cx, |this, cx| {
                     let c = this.client.clone();
-                    let was_ui_exported = this
-                        .exported_runbooks
-                        .contains_key(&(e_id.clone(), c_id.clone()));
                     let expected_sid = s_id.clone();
                     cx.spawn(async move |weak, cx| {
-                        let res = if was_ui_exported {
-                            c.export_session_runbook(s_id, e_id, c_id, true).await
-                        } else {
-                            c.open_session_runbook(s_id, e_id, c_id).await
-                        };
+                        let res = c.open_session_runbook(s_id, e_id, c_id).await;
                         match res {
                             Ok(val) => {
                                 if val.get("launched") == Some(&Value::Bool(false))

@@ -1,6 +1,10 @@
 import { TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiJson } from "../data/api";
+import {
+	formatCaptureHotkeyLabel as formatHotkeyLabel,
+	keyEventToCaptureHotkeySpec as keyEventToHotkeySpec,
+} from "../settings/capture-hotkey";
 import { focusSettingsStop, SettingsSection, useSettingsFeedback } from "../settings/settings-frame";
 import { cacheSetting } from "../settings/settings-resource-cache";
 import { useSettingsResource } from "../settings/use-settings-resource";
@@ -54,38 +58,6 @@ const staticShortcutGroups = [
 		items: [{ command: "上下移动已启用模型或排队消息顺序", keys: "Alt + ↑ / ↓" }],
 	},
 ] as const;
-
-function formatHotkeyLabel(spec: string): string {
-	if (spec === "LCtrl+RCtrl") return "左 Ctrl + 右 Ctrl";
-	return spec.replaceAll("+", " + ");
-}
-
-function keyEventToHotkeySpec(event: KeyboardEvent): string | null {
-	if (event.key === "Escape") return null;
-	if (["Control", "Shift", "Alt", "Meta"].includes(event.key)) return null;
-	const parts: string[] = [];
-	if (event.ctrlKey) parts.push("Ctrl");
-	if (event.altKey) parts.push("Alt");
-	if (event.shiftKey) parts.push("Shift");
-	const raw = event.key.length === 1 ? event.key.toUpperCase() : event.key;
-	if (/^F([1-9]|1[0-9]|2[0-4])$/i.test(raw)) {
-		parts.push(raw.toUpperCase());
-		return parts.join("+");
-	}
-	if (raw === "PrintScreen") {
-		parts.push("PrtSc");
-		return parts.join("+");
-	}
-	if (raw === "Pause" || raw === "ScrollLock") {
-		parts.push(raw);
-		return parts.join("+");
-	}
-	if (/^[A-Z0-9]$/.test(raw) && parts.length > 0) {
-		parts.push(raw);
-		return parts.join("+");
-	}
-	return null;
-}
 
 export default function ShortcutSettings() {
 	const captureState = useSettingsResource<CaptureShortcutsPayload>("/api/settings/capture");

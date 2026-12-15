@@ -1,7 +1,7 @@
 import { ExternalLink, Eye, EyeOff } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ApiFailure, apiJson, sessionPath } from "../data/api";
-import type { BitLockerSnapshot, PendingBitLocker } from "../data/bitlocker-state";
+import { type BitLockerSnapshot, normalizeRecoveryPassword, type PendingBitLocker } from "../data/bitlocker-state";
 import { IconSwap } from "../shell/icon-swap";
 import { conversionLabel, lockLabel } from "./special-tool-data";
 
@@ -70,8 +70,8 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 	}
 	async function submit(cancel = false) {
 		if (busy || uncertain || !seconds) return;
-		const trimmed = password.trim();
-		if (!cancel && request.kind === "password" && !/^\d{6}(?:-\d{6}){7}$/.test(trimmed)) {
+		const normalized = normalizeRecoveryPassword(password);
+		if (!cancel && request.kind === "password" && !/^\d{6}(?:-\d{6}){7}$/.test(normalized)) {
 			setError("请输入八组六位数字，用连字符分隔。");
 			return;
 		}
@@ -80,7 +80,7 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 		const answer = cancel
 			? { cancel: true }
 			: request.kind === "password"
-				? { password: trimmed }
+				? { password: normalized }
 				: { confirm: true };
 		// 始终强制回到掩码态；取消立即清空，非 400 字段错或成功时清空，400 字段错保留原输入供就地修正。
 		setShow(false);
@@ -160,7 +160,8 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 							onCopy={(e) => e.preventDefault()}
 							onCut={(e) => e.preventDefault()}
 							onChange={(e) => {
-								setPassword(e.target.value);
+								const raw = e.target.value;
+								setPassword(/^\d{48}$/.test(raw.trim()) ? normalizeRecoveryPassword(raw) : raw);
 								if (error) setError("");
 							}}
 						/>

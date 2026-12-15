@@ -690,7 +690,14 @@ fn push_turn_segment_item(
             && matches!(item.part, ConversationPart::Tools(_))
             && matches!(
                 prev.parts.last(),
-                Some(last_part) if matches!(last_part.part, ConversationPart::Tools(_))
+                Some(last_part)
+                    if matches!(last_part.part, ConversationPart::Tools(_))
+                        && (last_part.entry_key == item.entry_key
+                            || !matches!(
+                                &item.part,
+                                ConversationPart::Tools(calls)
+                                    if calls.iter().any(|c| is_runbook_tool(&c.name))
+                            ))
             )
         {
             if let ConversationPart::Tools(new_calls) = item.part
@@ -1203,5 +1210,85 @@ mod tests {
         let ranges = light_glyph_ranges(label);
         let reconstructed: Vec<&str> = ranges.iter().map(|r| &label[r.clone()]).collect();
         assert_eq!(reconstructed, vec!["工", "作", "中", " ", "1", "0", "s"]);
+    }
+
+    #[test]
+    fn adjacent_normal_tool_and_runbook_management_call_keep_entry_keys() {
+        let raw_entries = vec![
+            json!({
+                "id": "u1",
+                "message": { "role": "user", "content": "整理清单", "timestamp": 100 }
+            }),
+            json!({
+                "id": "a1",
+                "message": {
+                    "role": "assistant",
+                    "timestamp": 101,
+                    "content": [
+                        { "type": "toolCall", "id": "call-ls", "name": "ls", "arguments": { "path": "." } }
+                    ]
+                }
+            }),
+            json!({
+                "id": "r1",
+                "message": {
+                    "role": "toolResult",
+                    "toolCallId": "call-ls",
+                    "toolName": "ls",
+                    "content": [{ "type": "text", "text": "ok" }],
+                    "isError": false
+                }
+            }),
+            json!({
+                "id": "a2",
+                "message": {
+                    "role": "assistant",
+                    "timestamp": 102,
+                    "content": [
+                        { "type": "toolCall", "id": "call-rb-list", "name": "runbook", "arguments": { "action": "list" } }
+                    ]
+                }
+            }),
+            json!({
+                "id": "r2",
+                "message": {
+                    "role": "toolResult",
+                    "toolCallId": "call-rb-list",
+                    "toolName": "runbook",
+                    "content": [{ "type": "text", "text": "{\"runbook\":{\"action\":\"listed\"}}" }],
+                    "details": { "runbook": { "action": "listed", "count": 0, "items": [] } },
+                    "isError": false
+                }
+            }),
+            json!({
+                "id": "a3",
+                "message": {
+                    "role": "assistant",
+                    "timestamp": 103,
+                    "content": [{ "type": "text", "text": "完成" }]
+                }
+            }),
+        ];
+        let (turns, results) = group_turns_and_results(&raw_entries);
+        assert_eq!(turns.len(), 1);
+        let split = split_turn(&turns[0].assistants);
+        let segments = build_turn_segments_with_results(split.process, results.by_call_id());
+        let process_seg = segments
+            .iter()
+            .find(|s| s.kind == TurnSegmentKind::Process)
+            .expect("process segment");
+        let mut matched_runbook = false;
+        for part in &process_seg.parts {
+            if let ConversationPart::Tools(calls) = &part.part {
+                for call in calls {
+                    if call.id == "call-rb-list" {
+                        assert_eq!(part.entry_key, "a2");
+                        assert!(results.for_normal(&part.entry_key, call).is_some());
+                        matched_runbook = true;
+                    }
+                }
+            }
+        }
+        assert!(matched_runbook);
     }
 }
