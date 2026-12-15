@@ -363,7 +363,7 @@ impl WorkbenchView {
         }
         if self
             .message_list
-            .update(cx, |ml, cx| ml.dismiss_inline_edit(cx))
+            .update(cx, |ml, cx| ml.dismiss_inline_edit(window, cx))
         {
             return true;
         }

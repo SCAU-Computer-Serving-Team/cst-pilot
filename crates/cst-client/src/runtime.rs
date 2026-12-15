@@ -563,6 +563,38 @@ impl CstClient {
 }
 
 impl ClientHandle {
+    #[cfg(feature = "test-support")]
+    pub fn for_snapshot_test(
+        rt_handle: &tokio::runtime::Handle,
+        snapshot: ClientSnapshot,
+    ) -> Self {
+        let app_identity = ProcessIdentity::current().expect("process identity");
+        let http = AppHttpClient::new(1, "test-token").expect("dummy loopback client");
+        let (revision_tx, revision_rx) = watch::channel(snapshot.revision.max(1));
+        let (_wakeup_tx, wakeup_rx) = watch::channel(0u64);
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded_channel();
+        let core = Arc::new(SharedClientCore {
+            kit_root: PathBuf::from("."),
+            app_identity,
+            rt_handle: rt_handle.clone(),
+            http,
+            next_op_revision: AtomicU64::new(1),
+            op_watermarks: Mutex::new(OpWatermarks::default()),
+            snapshot: Mutex::new(Arc::new(snapshot)),
+            workspace: Mutex::new(WorkspaceState::default()),
+            outbox: Mutex::new(SessionOutbox::default()),
+            send_tails: Mutex::new(BTreeMap::new()),
+            pending_thinking: Mutex::new(BTreeMap::new()),
+            presenter_cache: Mutex::new(ToolPresenterCache::default()),
+            revision_tx,
+            revision_rx,
+            wakeup_rx,
+            cmd_tx,
+            stop: CancellationToken::new(),
+        });
+        Self { core }
+    }
+
     pub fn kit_root(&self) -> &Path {
         &self.core.kit_root
     }

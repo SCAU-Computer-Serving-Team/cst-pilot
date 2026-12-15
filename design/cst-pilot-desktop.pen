@@ -11096,6 +11096,133 @@
                 },
                 {
                   "type": "frame",
+                  "id": "sZwTX",
+                  "name": "用户消息 · 编辑态",
+                  "width": 816,
+                  "reusable": true,
+                  "layout": "vertical",
+                  "gap": "$space-tight",
+                  "alignItems": "end",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "XepPs",
+                      "name": "用户气泡 · 编辑态",
+                      "effect": [
+                        {
+                          "type": "shadow",
+                          "shadowType": "inner",
+                          "color": "$highlight-top",
+                          "offset": {
+                            "x": 0,
+                            "y": 1
+                          }
+                        },
+                        {
+                          "type": "shadow",
+                          "shadowType": "outer",
+                          "color": "$shadow-panel-sm",
+                          "offset": {
+                            "x": 0,
+                            "y": 2
+                          },
+                          "blur": 8
+                        }
+                      ],
+                      "stroke": "$border-strong",
+                      "strokeWidth": 1,
+                      "strokeAlignment": "inner",
+                      "fill": "$bg-surface",
+                      "cornerRadius": "$radius-row",
+                      "gap": "$space-micro",
+                      "padding": [
+                        "$space-component",
+                        "$space-section"
+                      ],
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "nFDt9",
+                          "name": "编辑正文对齐槽",
+                          "padding": [
+                            0,
+                            0,
+                            "$space-micro",
+                            0
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "hz5o2",
+                              "name": "编辑正文",
+                              "fill": "$text-primary",
+                              "fontFamily": "Source Han Sans CN",
+                              "fontSize": "$font-body",
+                              "fontWeight": "normal",
+                              "lineHeight": 1.5,
+                              "content": "C 盘红了只剩十几 G，帮我排查大文件和系统缓存"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "rectangle",
+                          "id": "p1Rdp",
+                          "name": "编辑光标",
+                          "width": 2,
+                          "height": 20,
+                          "fill": "$accent-ink",
+                          "cornerRadius": 1
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "ipKe9",
+                      "name": "编辑操作栏",
+                      "height": 24,
+                      "gap": "$space-tight",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "id": "YMbNI",
+                          "type": "ref",
+                          "ref": "AxUEZ",
+                          "name": "取消编辑",
+                          "width": 24,
+                          "height": 24,
+                          "descendants": {
+                            "DfvN3": {
+                              "icon": "x",
+                              "width": 14,
+                              "height": 14,
+                              "fill": "$text-secondary"
+                            }
+                          }
+                        },
+                        {
+                          "id": "RyNej",
+                          "type": "ref",
+                          "ref": "AxUEZ",
+                          "name": "确认修改并重新生成",
+                          "width": 24,
+                          "height": 24,
+                          "descendants": {
+                            "DfvN3": {
+                              "icon": "check",
+                              "width": 14,
+                              "height": 14,
+                              "fill": "$accent-ink"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
                   "id": "b0aK5",
                   "name": "气泡操作栏",
                   "height": 24,
@@ -11557,6 +11684,12 @@
                   "type": "ref",
                   "ref": "CpxAu",
                   "name": "用户消息 · 深色"
+                },
+                {
+                  "id": "D34z5i",
+                  "type": "ref",
+                  "ref": "sZwTX",
+                  "name": "用户消息 · 编辑态 · 深色"
                 },
                 {
                   "id": "tglIY",
@@ -125399,7 +125532,7 @@
           "height": 960,
           "stroke": "$border-strong",
           "strokeWidth": 1,
-          "url": "storybook.html#/story/codemode-card",
+          "url": "storybook.html#/story/user-message",
           "cornerRadius": "$radius-row"
         }
       ]

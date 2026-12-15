@@ -329,7 +329,11 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 				return;
 			}
 			const active = document.activeElement;
-			if (active instanceof HTMLElement && active.closest(".composer-input, .turn-inline-editor")) return;
+			if (
+				active instanceof HTMLElement &&
+				active.closest(".composer-input, .user-edit-input, .user-bubble--editing")
+			)
+				return;
 			event.preventDefault();
 			void stop();
 		};

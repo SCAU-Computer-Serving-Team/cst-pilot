@@ -2533,6 +2533,37 @@ impl DesktopPalette {
         }
         shadows
     }
+
+    /// Subtle top edge light + soft neutral focus halo for inline-edited user bubbles (`sZwTX`),
+    /// scaled with `focus_t` so entering and exiting edit mode transitions smoothly.
+    pub fn inline_edit_shadows(&self, focus_t: f32) -> Vec<BoxShadow> {
+        if focus_t <= 0.001 {
+            return Vec::new();
+        }
+        let halo = match self.mode {
+            ResolvedTheme::Light => c(0x1111_140E),
+            ResolvedTheme::Dark => c(0xF2F2_F40E),
+        };
+        motion::scale_shadows(
+            vec![
+                BoxShadow {
+                    color: self.highlight_top,
+                    offset: point(px(0.0), px(1.0)),
+                    blur_radius: px(0.0),
+                    spread_radius: px(0.0),
+                    inset: true,
+                },
+                BoxShadow {
+                    color: halo,
+                    offset: point(px(0.0), px(2.0)),
+                    blur_radius: px(9.0),
+                    spread_radius: px(1.0),
+                    inset: false,
+                },
+            ],
+            focus_t,
+        )
+    }
 }
 
 pub fn resolve_theme_mode(pref: ThemeModeDto, appearance: WindowAppearance) -> ResolvedTheme {

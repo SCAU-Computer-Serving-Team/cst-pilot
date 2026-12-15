@@ -20,6 +20,7 @@ use gpui::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
+use gpui_kit::base::motion::{MotionStatus, Transition, transition_with_status};
 use gpui_kit::base::text::TextViewStyle;
 use gpui_kit::component::input::{Enter, Textarea, TextareaState};
 use gpui_kit::component::{Icon, Sizable as _};
@@ -260,49 +261,238 @@ struct InlineBubbleEdit {
     original_text: String,
     user_images: Vec<ImageContentPart>,
     textarea: Entity<TextareaState>,
+    prior_focus: Option<gpui::FocusHandle>,
+    edit_rev: u64,
     _subscription: Subscription,
 }
 
-/// Measures the live inline-editing user bubble width from GPUI's actual text shaping metrics so
-/// the bubble wraps edited text in real time without premature wrapping or clipping.
-fn measure_inline_bubble_width(text: &str, has_images: bool, window: &Window) -> f32 {
-    const MAX_BUBBLE_W: f32 = 560.0;
-    // Bubble horizontal padding (`12px` each side = `24px`) plus `Textarea::xsmall()` internal
-    // `input_px()` (`4px` each side = `8px`) matches the resting user bubble's `16px` text inset.
-    const BUBBLE_H_PAD: f32 = 24.0;
-    const TEXTAREA_INNER_H_PAD: f32 = 8.0;
-    // Caret and subpixel shaping headroom so single lines never soft-wrap prematurely.
-    const CARET_SAFETY_PX: f32 = 12.0;
+const USER_BUBBLE_MAX_W: f32 = 640.0;
+const USER_BUBBLE_MIN_CONTENT_W: f32 = 40.0;
+const USER_BUBBLE_H_CHROME: f32 = 34.0; // 16px * 2 padding + 1px * 2 border
+const USER_BUBBLE_V_CHROME: f32 = 26.0; // 12px * 2 padding + 1px * 2 border
+const USER_BUBBLE_GAP: f32 = 8.0;
+const USER_BUBBLE_IMG_W: f32 = 120.0;
+const USER_BUBBLE_IMG_H: f32 = 88.0;
+const USER_BUBBLE_TEXT_OPTICAL_PB: f32 = 2.0; // space::MICRO (`OHKyz` / `nFDt9`)
+const USER_BUBBLE_CARET_HEADROOM: f32 = 4.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct UserBubbleMetrics {
+    max_bubble_w: f32,
+    content_w: f32,
+    images_w: f32,
+    images_h: f32,
+    text_slot_h: f32,
+    target_w: f32,
+    target_h: f32,
+}
+
+fn ceil_to_device_px(logical_px: f32, scale_factor: f32) -> f32 {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    (logical_px * scale).ceil() / scale
+}
+
+/// Computes deterministic user-bubble box metrics from shaped text metrics and attached image count,
+/// matching `design/storybook.html` `@story:user-message` and `cst-pilot-desktop.pen` (`CpxAu` / `sZwTX`).
+#[allow(clippy::too_many_arguments)]
+fn compute_user_bubble_metrics(
+    raw_max_line_w: f32,
+    visual_lines: usize,
+    has_text: bool,
+    image_count: usize,
+    is_editing: bool,
+    available_row_w: f32,
+    line_height_px: f32,
+    scale_factor: f32,
+) -> UserBubbleMetrics {
+    let max_bubble_w = available_row_w.min(USER_BUBBLE_MAX_W).max(120.0);
+    let max_content_w = (max_bubble_w - USER_BUBBLE_H_CHROME).max(USER_BUBBLE_MIN_CONTENT_W);
+
+    let per_row = (((max_content_w + USER_BUBBLE_GAP) / (USER_BUBBLE_IMG_W + USER_BUBBLE_GAP))
+        .floor() as usize)
+        .max(1);
+    let img_cols = if image_count > 0 {
+        image_count.min(per_row)
+    } else {
+        0
+    };
+    let img_rows = if image_count > 0 {
+        image_count.div_ceil(per_row)
+    } else {
+        0
+    };
+    let images_w = if img_cols > 0 {
+        img_cols as f32 * USER_BUBBLE_IMG_W + (img_cols - 1) as f32 * USER_BUBBLE_GAP
+    } else {
+        0.0
+    };
+    let images_h = if img_rows > 0 {
+        img_rows as f32 * USER_BUBBLE_IMG_H + (img_rows - 1) as f32 * USER_BUBBLE_GAP
+    } else {
+        0.0
+    };
+
+    let show_text = is_editing || has_text;
+    let caret_headroom = if is_editing {
+        USER_BUBBLE_CARET_HEADROOM
+    } else {
+        0.0
+    };
+    let text_content_w = if show_text {
+        (raw_max_line_w + caret_headroom).clamp(USER_BUBBLE_MIN_CONTENT_W, max_content_w)
+    } else {
+        0.0
+    };
+    let min_content_w = if is_editing {
+        USER_BUBBLE_MIN_CONTENT_W
+    } else {
+        0.0
+    };
+    let content_w = text_content_w
+        .max(images_w)
+        .clamp(min_content_w, max_content_w);
+
+    let text_slot_h = if show_text {
+        let lines = visual_lines.max(1) as f32;
+        ceil_to_device_px(lines * line_height_px, scale_factor) + USER_BUBBLE_TEXT_OPTICAL_PB
+    } else {
+        0.0
+    };
+    let inner_h = if images_h > 0.0 && text_slot_h > 0.0 {
+        images_h + USER_BUBBLE_GAP + text_slot_h
+    } else {
+        images_h + text_slot_h
+    };
+    let target_w = (content_w + USER_BUBBLE_H_CHROME)
+        .max(USER_BUBBLE_MIN_CONTENT_W + USER_BUBBLE_H_CHROME)
+        .min(max_bubble_w)
+        .ceil();
+    let target_h = (inner_h + USER_BUBBLE_V_CHROME)
+        .max(line_height_px + USER_BUBBLE_TEXT_OPTICAL_PB + USER_BUBBLE_V_CHROME)
+        .ceil();
+
+    UserBubbleMetrics {
+        max_bubble_w,
+        content_w,
+        images_w,
+        images_h,
+        text_slot_h,
+        target_w,
+        target_h,
+    }
+}
+
+/// Synchronously measures user-bubble target width and wrapped height via GPUI's text shaper
+/// before layout so entering edit mode, typing, and line wraps animate from Frame 0 without jump.
+fn measure_user_bubble_layout(
+    text: &str,
+    image_count: usize,
+    is_editing: bool,
+    available_row_w: f32,
+    window: &Window,
+    cx: &App,
+) -> UserBubbleMetrics {
+    let scale_factor = window.scale_factor();
+    let line_height_px = f32::from(scale::BODY.line_height);
+    let has_text = !text.trim().is_empty();
+    let show_text = is_editing || has_text;
 
     let mut font = window.text_style().font();
+    font.family = DesktopThemeGlobal::current(cx).ui_font_family;
     font.weight = scale::BODY.weight;
 
-    let mut max_line_w: f32 = 0.0;
-    for raw_line in text.split('\n') {
-        let line = raw_line.trim_end_matches('\r');
-        if line.is_empty() {
-            continue;
+    let mut raw_max_line_w: f32 = 0.0;
+    if show_text {
+        for raw_line in text.split('\n') {
+            let line = raw_line.trim_end_matches('\r');
+            if line.is_empty() {
+                continue;
+            }
+            let run = TextRun {
+                len: line.len(),
+                font: font.clone(),
+                color: Hsla::default(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped_w = f32::from(
+                window
+                    .text_system()
+                    .shape_line(line.to_owned().into(), scale::BODY.font_size, &[run], None)
+                    .width,
+            )
+            .ceil();
+            raw_max_line_w = raw_max_line_w.max(shaped_w);
         }
-        let run = TextRun {
-            len: line.len(),
-            font: font.clone(),
-            color: Hsla::default(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let shaped_w = f32::from(
-            window
-                .text_system()
-                .shape_line(line.to_owned().into(), scale::BODY.font_size, &[run], None)
-                .width,
-        )
-        .ceil();
-        max_line_w = max_line_w.max(shaped_w);
     }
 
-    let min_w = if has_images { 168.0 } else { 72.0 };
-    (max_line_w + BUBBLE_H_PAD + TEXTAREA_INNER_H_PAD + CARET_SAFETY_PX).clamp(min_w, MAX_BUBBLE_W)
+    // Pass 1 resolves target `content_w` (considering both unwrapped text width and image grid width).
+    let provisional = compute_user_bubble_metrics(
+        raw_max_line_w,
+        1,
+        has_text,
+        image_count,
+        is_editing,
+        available_row_w,
+        line_height_px,
+        scale_factor,
+    );
+
+    let mut visual_lines: usize = 0;
+    if show_text {
+        let wrap_w = px(provisional.content_w.max(USER_BUBBLE_MIN_CONTENT_W));
+        for raw_line in text.split('\n') {
+            let line = raw_line.trim_end_matches('\r');
+            if line.is_empty() {
+                visual_lines += 1;
+                continue;
+            }
+            let run = TextRun {
+                len: line.len(),
+                font: font.clone(),
+                color: Hsla::default(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line_wraps = window
+                .text_system()
+                .shape_text(
+                    line.to_owned().into(),
+                    scale::BODY.font_size,
+                    &[run],
+                    Some(wrap_w),
+                    None,
+                )
+                .ok()
+                .map(|wrapped| {
+                    wrapped
+                        .iter()
+                        .map(|wl| wl.wrap_boundaries.len() + 1)
+                        .sum::<usize>()
+                        .max(1)
+                })
+                .unwrap_or(1);
+            visual_lines += line_wraps;
+        }
+        visual_lines = visual_lines.max(1);
+    }
+
+    compute_user_bubble_metrics(
+        raw_max_line_w,
+        visual_lines,
+        has_text,
+        image_count,
+        is_editing,
+        available_row_w,
+        line_height_px,
+        scale_factor,
+    )
 }
 
 pub(crate) fn is_real_entry_id(id: &str) -> bool {
@@ -524,6 +714,7 @@ struct VirtualRenderContext {
     running_light_allowed: bool,
     transparency_enabled: bool,
     scale_factor: f32,
+    viewport_w: f32,
     palette: DesktopPalette,
     reveal_dy: Pixels,
     reveal_op: f32,
@@ -844,6 +1035,8 @@ pub struct MessageListView {
     suppress_immediate_reveal: bool,
     content_reveal: motion::SurfaceReveal,
     inline_edit: Option<InlineBubbleEdit>,
+    bubble_morph_turn: Option<String>,
+    bubble_morph_tick: u64,
     locate_highlight: Option<LocateHighlightState>,
     locate_clear_task: Option<Task<()>>,
     live_elapsed_timer_task: Option<Task<()>>,
@@ -900,6 +1093,8 @@ impl MessageListView {
             suppress_immediate_reveal: false,
             content_reveal: motion::SurfaceReveal::default(),
             inline_edit: None,
+            bubble_morph_turn: None,
+            bubble_morph_tick: 0,
             locate_highlight: None,
             locate_clear_task: None,
             live_elapsed_timer_task: None,
@@ -931,8 +1126,15 @@ impl MessageListView {
         self.locate_highlight.as_ref().map(|h| h.entry_id.as_str())
     }
 
-    pub fn dismiss_inline_edit(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.inline_edit.take().is_some() {
+    pub fn dismiss_inline_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(edit) = self.inline_edit.take() {
+            self.bubble_morph_turn = Some(edit.turn_key);
+            self.bubble_morph_tick = self.bubble_morph_tick.wrapping_add(1);
+            if let Some(prior) = edit.prior_focus {
+                prior.focus(window, cx);
+            } else {
+                window.blur(cx);
+            }
             cx.notify();
             return true;
         }
@@ -977,6 +1179,7 @@ impl MessageListView {
         self.session_id = next_id;
         self.revealed_session_id = None;
         self.inline_edit = None;
+        self.bubble_morph_turn = None;
         // Switching Session A -> Session B always plays the local message-surface reveal;
         // entering from Home/other routes lets the route transition lead if data is already cached,
         // while async loads still glide in once settled.
@@ -1345,25 +1548,41 @@ impl MessageListView {
         if self.action_in_flight || !is_real_entry_id(&user_entry_id) {
             return;
         }
+        self.auto_follow_bottom = false;
+        let prior_focus = window.focused(cx);
         let initial = user_text.clone();
+        let end_pos = gpui_kit::base::input::Position::new(
+            initial.bytes().filter(|byte| *byte == b'\n').count() as u32,
+            initial.rsplit('\n').next().unwrap_or("").chars().count() as u32,
+        );
         let textarea = cx.new(|cx| {
             let mut st = TextareaState::new(window, cx)
                 .soft_wrap(true)
-                .auto_grow(1, 14);
+                .auto_grow(1, 512);
             st.set_value(initial, window, cx);
             st
         });
         textarea.update(cx, |st, cx| {
-            st.focus(window, cx);
+            st.set_cursor_position(end_pos, window, cx);
         });
         let mut last_live_text = user_text.clone();
-        let sub = cx.observe(&textarea, move |_, ta, cx| {
+        let sub_turn_key = turn_key.clone();
+        let sub = cx.observe(&textarea, move |this, ta, cx| {
             let current = ta.read(cx).value();
             if current.as_ref() != last_live_text.as_str() {
                 last_live_text = current.to_string();
+                if let Some(ed) = this.inline_edit.as_mut()
+                    && ed.turn_key == sub_turn_key
+                {
+                    ed.edit_rev = ed.edit_rev.wrapping_add(1);
+                }
+                this.bubble_morph_turn = Some(sub_turn_key.clone());
+                this.bubble_morph_tick = this.bubble_morph_tick.wrapping_add(1);
                 cx.notify();
             }
         });
+        self.bubble_morph_turn = Some(turn_key.clone());
+        self.bubble_morph_tick = self.bubble_morph_tick.wrapping_add(1);
         self.inline_edit = Some(InlineBubbleEdit {
             session_id,
             turn_key,
@@ -1371,6 +1590,8 @@ impl MessageListView {
             original_text: user_text,
             user_images,
             textarea,
+            prior_focus,
+            edit_rev: 0,
             _subscription: sub,
         });
         cx.notify();
@@ -1389,12 +1610,16 @@ impl MessageListView {
             return;
         }
         if edited_trimmed == edit.original_text.trim() {
-            self.inline_edit = None;
+            if let Some(ed) = self.inline_edit.take() {
+                self.bubble_morph_turn = Some(ed.turn_key);
+                self.bubble_morph_tick = self.bubble_morph_tick.wrapping_add(1);
+            }
             cx.notify();
             return;
         }
         let edited_payload = edited_trimmed.to_owned();
         let edit = self.inline_edit.take().expect("checked inline_edit");
+        self.bubble_morph_turn = None;
         self.retry_user_turn(
             edit.session_id,
             edit.user_entry_id,
@@ -1564,6 +1789,7 @@ impl MessageListView {
         turn_key: &str,
         user_entry: &TurnEntry,
         locate_inline: Option<(&str, f32)>,
+        viewport_w: f32,
         palette: &DesktopPalette,
         entity: &Entity<Self>,
         window: &mut Window,
@@ -1581,7 +1807,7 @@ impl MessageListView {
             })
             .flatten();
 
-        let img_row_opt = (!images.is_empty()).then(|| {
+        let img_row_with_count = (!images.is_empty()).then(|| {
             let resolved: Vec<(usize, LightboxQueueEntry)> = images
                 .iter()
                 .enumerate()
@@ -1598,6 +1824,10 @@ impl MessageListView {
                     ))
                 })
                 .collect();
+            let resolved_count = resolved.len();
+            if resolved_count == 0 {
+                return None;
+            }
             let queue_entries: Arc<Vec<LightboxQueueEntry>> =
                 Arc::new(resolved.iter().map(|(_, e)| e.clone()).collect());
             let mut img_row = div().flex().flex_wrap().gap(space::SM);
@@ -1619,8 +1849,8 @@ impl MessageListView {
                         .test_support()
                         .a11y_button(user_img_id, "预览用户消息附图")
                         .relative()
-                        .w(px(120.0))
-                        .h(px(88.0))
+                        .w(px(USER_BUBBLE_IMG_W))
+                        .h(px(USER_BUBBLE_IMG_H))
                         .rounded(radius::ROW)
                         .border_1()
                         .border_color(if has_env {
@@ -1652,49 +1882,29 @@ impl MessageListView {
                         .children(has_env.then(|| render_env_corner_badge(palette))),
                 );
             }
-            img_row
-        });
+            Some((img_row, resolved_count))
+        })
+        .flatten();
+        let rendered_image_count = img_row_with_count.as_ref().map_or(0, |(_, count)| *count);
+        let img_row_opt = img_row_with_count.map(|(row, _)| row);
 
         #[derive(Clone, Copy, Default)]
-        struct UserBubbleMorphState {
+        struct UserBubbleLayoutCache {
             was_editing: bool,
-            view_w: f32,
-            view_h: f32,
-            edit_h: f32,
-            from_w: f32,
-            to_w: f32,
-            from_h: f32,
-            to_h: f32,
-            started_at: Option<Instant>,
+            last_row_w: f32,
+            resting_w: f32,
+            resting_h: f32,
+            edit_text_hash: u64,
+            edit_content_w_bits: u32,
+            edit_text_h_override: Option<f32>,
         }
 
-        const MORPH_MS: f32 = 200.0;
-        let eval_morph = |s: &UserBubbleMorphState, now: Instant| -> (f32, f32, bool) {
-            let Some(started) = s.started_at else {
-                return (s.to_w, s.to_h, false);
-            };
-            let raw = (now.saturating_duration_since(started).as_secs_f32() * 1000.0 / MORPH_MS)
-                .clamp(0.0, 1.0);
-            if raw >= 1.0 {
-                return (s.to_w, s.to_h, false);
-            }
-            let inv = 1.0 - raw;
-            let eased = 1.0 - inv * inv * inv;
-            (
-                s.from_w + (s.to_w - s.from_w) * eased,
-                s.from_h + (s.to_h - s.from_h) * eased,
-                true,
-            )
-        };
-
-        let morph_state = window.use_keyed_state(
+        let bubble_cache = window.use_keyed_state(
             SharedString::from(format!("user-bubble-morph-{turn_key}")),
             cx,
-            |_, _| UserBubbleMorphState::default(),
+            |_, _| UserBubbleLayoutCache::default(),
         );
-        let now = Instant::now();
         let scale_factor = window.scale_factor();
-        let reduce_motion = cx.reduce_motion();
         let is_editing = editing_textarea.is_some();
         let edit_focus_t = motion::animated_state_progress(
             SharedString::from(format!("user-bubble-edit-focus-{turn_key}")),
@@ -1703,120 +1913,129 @@ impl MessageListView {
             cx,
         );
 
-        let desired_w = if let Some(ref edit_ta) = editing_textarea {
-            let live_text = edit_ta.read(cx).value();
-            measure_inline_bubble_width(live_text.as_ref(), img_row_opt.is_some(), window)
+        let available_row_w = if viewport_w > 1.0 {
+            (viewport_w - f32::from(space::GROUP) * 2.0)
+                .clamp(120.0, f32::from(layout::CENTER_COLUMN_MAX_WIDTH))
         } else {
-            morph_state.read(cx).view_w
+            f32::from(layout::CENTER_COLUMN_MAX_WIDTH)
         };
-        let desired_h = {
-            let snap = *morph_state.read(cx);
-            if is_editing {
-                if snap.edit_h > 1.0 {
-                    snap.edit_h
+        let row_w_rounded = available_row_w.round();
+
+        let live_edit_text = editing_textarea
+            .as_ref()
+            .map(|ta| ta.read(cx).value().to_string());
+        let active_text = live_edit_text.as_deref().unwrap_or(text.as_str());
+        let metrics = measure_user_bubble_layout(
+            active_text,
+            rendered_image_count,
+            is_editing,
+            available_row_w,
+            window,
+            cx,
+        );
+        let live_text_hash = {
+            let mut h = DefaultHasher::new();
+            active_text.hash(&mut h);
+            h.finish()
+        };
+        let content_w_bits = metrics.content_w.to_bits();
+
+        let snap = *bubble_cache.read(cx);
+        let row_width_changed =
+            snap.last_row_w > 1.0 && (snap.last_row_w - row_w_rounded).abs() > 0.5;
+        if snap.last_row_w != row_w_rounded {
+            bubble_cache.update(cx, |s, _| {
+                s.last_row_w = row_w_rounded;
+                if row_width_changed {
+                    s.resting_w = 0.0;
+                    s.resting_h = 0.0;
+                    s.edit_text_h_override = None;
+                }
+            });
+        }
+
+        let effective_target_w = if !is_editing && !row_width_changed && snap.resting_w > 1.0 {
+            snap.resting_w
+        } else {
+            metrics.target_w
+        };
+        let effective_target_h = if is_editing {
+            if let Some(override_h) = snap.edit_text_h_override
+                && snap.edit_text_hash == live_text_hash
+                && snap.edit_content_w_bits == content_w_bits
+            {
+                let inner_h = if metrics.images_h > 0.0 {
+                    metrics.images_h + USER_BUBBLE_GAP + override_h
                 } else {
-                    snap.view_h
-                }
-            } else {
-                snap.view_h
-            }
-        };
-
-        let (anim_w, anim_h, morph_active) = {
-            let snap = *morph_state.read(cx);
-            let mode_changed = snap.was_editing != is_editing;
-            let target_w = if desired_w > 1.0 {
-                desired_w
-            } else {
-                snap.to_w
-            };
-            let target_h = if desired_h > 1.0 {
-                desired_h
-            } else {
-                snap.to_h
-            };
-
-            if reduce_motion {
-                if mode_changed
-                    || (snap.to_w - target_w).abs() > 0.5
-                    || (snap.to_h - target_h).abs() > 0.5
-                    || snap.started_at.is_some()
-                {
-                    morph_state.update(cx, |s, _| {
-                        s.was_editing = is_editing;
-                        s.from_w = target_w;
-                        s.to_w = target_w;
-                        s.from_h = target_h;
-                        s.to_h = target_h;
-                        s.started_at = None;
-                    });
-                }
-                (target_w, target_h, false)
-            } else {
-                let (live_w, live_h, was_animating) = eval_morph(&snap, now);
-                let size_changed = (is_editing || was_animating || mode_changed)
-                    && ((target_w > 1.0 && (snap.to_w - target_w).abs() > 0.75)
-                        || (target_h > 1.0 && (snap.to_h - target_h).abs() > 0.75));
-                if mode_changed || size_changed {
-                    let start_w = if live_w > 1.0 {
-                        live_w
-                    } else if snap.view_w > 1.0 {
-                        snap.view_w
-                    } else {
-                        target_w
-                    };
-                    let start_h = if live_h > 1.0 {
-                        live_h
-                    } else if snap.view_h > 1.0 {
-                        snap.view_h
-                    } else {
-                        target_h
-                    };
-                    let should_animate =
-                        (start_w - target_w).abs() > 0.75 || (start_h - target_h).abs() > 0.75;
-                    morph_state.update(cx, |s, _| {
-                        s.was_editing = is_editing;
-                        s.from_w = start_w;
-                        s.to_w = target_w;
-                        s.from_h = start_h;
-                        s.to_h = target_h;
-                        s.started_at = should_animate.then_some(now);
-                    });
-                    if should_animate {
-                        window.request_animation_frame();
-                        (
-                            motion::snap_device_px(start_w, scale_factor),
-                            motion::snap_device_px(start_h, scale_factor),
-                            true,
-                        )
-                    } else {
-                        (target_w, target_h, false)
-                    }
-                } else if was_animating {
-                    window.request_animation_frame();
-                    (
-                        motion::snap_device_px(live_w, scale_factor),
-                        motion::snap_device_px(live_h, scale_factor),
-                        true,
+                    override_h
+                };
+                (inner_h + USER_BUBBLE_V_CHROME)
+                    .max(
+                        f32::from(scale::BODY.line_height)
+                            + USER_BUBBLE_TEXT_OPTICAL_PB
+                            + USER_BUBBLE_V_CHROME,
                     )
-                } else {
-                    if snap.started_at.is_some() {
-                        morph_state.update(cx, |s, _| s.started_at = None);
-                    }
-                    (target_w, target_h, false)
-                }
+                    .ceil()
+            } else {
+                metrics.target_h
             }
+        } else if !row_width_changed && snap.resting_h > 1.0 {
+            snap.resting_h
+        } else {
+            metrics.target_h
         };
-        let morph_w_active = morph_active && anim_w > 1.0;
-        let morph_h_active = morph_active && anim_h > 1.0;
+
+        // Align with Model Picker `.t-resize`: `300ms ease_out` CSS-spec interruptible transitions
+        // for edit-mode enter/typing/exit; snap immediately on window resize or at idle rest.
+        let should_instant = row_width_changed || (!is_editing && !snap.was_editing);
+        let resize_policy = if should_instant {
+            Transition::new(Duration::ZERO)
+        } else {
+            Transition::new(motion::RESIZE).ease(motion::ease_out())
+        };
+        let w_mv = transition_with_status(
+            SharedString::from(format!("user-bubble-resize-w-{turn_key}")),
+            effective_target_w,
+            resize_policy.clone(),
+            window,
+            cx,
+        );
+        let h_mv = transition_with_status(
+            SharedString::from(format!("user-bubble-resize-h-{turn_key}")),
+            effective_target_h,
+            resize_policy,
+            window,
+            cx,
+        );
+        let morph_active = matches!(w_mv.status, MotionStatus::Running | MotionStatus::Delayed)
+            || matches!(h_mv.status, MotionStatus::Running | MotionStatus::Delayed);
+        let anim_w = motion::snap_device_px(w_mv.value, scale_factor);
+        let anim_h = motion::snap_device_px(h_mv.value, scale_factor);
+
+        if is_editing {
+            if !snap.was_editing {
+                bubble_cache.update(cx, |s, _| s.was_editing = true);
+            }
+        } else if snap.was_editing && !morph_active {
+            bubble_cache.update(cx, |s, _| {
+                s.was_editing = false;
+                s.edit_text_h_override = None;
+            });
+        }
+        if morph_active {
+            self.bubble_morph_turn = Some(turn_key.to_owned());
+            self.bubble_morph_tick = self.bubble_morph_tick.wrapping_add(1);
+        } else if self.bubble_morph_turn.as_deref() == Some(turn_key) {
+            self.bubble_morph_turn = None;
+        }
 
         if let Some(edit_textarea) = editing_textarea {
-            let live_text = edit_textarea.read(cx).value().to_string();
-            let edit_w = if morph_w_active {
-                anim_w.max(72.0)
-            } else {
-                desired_w.max(72.0)
-            };
+            let live_text = live_edit_text.unwrap_or_default();
+            let inner_box_w = (metrics.target_w - 2.0).max(1.0);
+            let min_bubble_w = USER_BUBBLE_MIN_CONTENT_W + USER_BUBBLE_H_CHROME;
+            let min_bubble_h = f32::from(scale::BODY.line_height)
+                + USER_BUBBLE_TEXT_OPTICAL_PB
+                + USER_BUBBLE_V_CHROME;
 
             let ent_submit_key = entity.clone();
             let ent_cancel_key = entity.clone();
@@ -1824,64 +2043,37 @@ impl MessageListView {
             let ta_for_esc = edit_textarea.clone();
             let ta_for_up = edit_textarea.clone();
             let ta_for_down = edit_textarea.clone();
-            let morph_edit_prepaint = morph_state.clone();
-
-            let mut edit_inner = div()
-                .w_full()
-                .px(px(12.0))
-                .py(space::MD)
-                .flex()
-                .flex_col()
-                .justify_center()
-                .gap(space::SM)
-                .on_prepaint(move |bounds, window, cx| {
-                    let h = f32::from(bounds.size.height);
-                    if h > 1.0 && (morph_edit_prepaint.read(cx).edit_h - h).abs() > 0.75 {
-                        morph_edit_prepaint.update(cx, |s, _| s.edit_h = h);
-                        window.request_animation_frame();
-                    }
-                });
-
-            if let Some(img_row) = img_row_opt {
-                edit_inner = edit_inner.child(img_row);
-            }
-
-            edit_inner = edit_inner.child(
-                div().w_full().min_h(scale::BODY.line_height).child(
-                    Textarea::new(&edit_textarea)
-                        .accessibility_id(SharedString::from(format!(
-                            "user-inline-edit-input-{turn_key}"
-                        )))
-                        .aria_label("编辑用户消息")
-                        .xsmall()
-                        .appearance(false)
-                        .bordered(false)
-                        .p_0()
-                        .w_full()
-                        .text_size(scale::BODY.font_size)
-                        .line_height(scale::BODY.line_height),
-                ),
-            );
+            let cache_edit_prepaint = bubble_cache.clone();
+            let predicted_text_slot_h = metrics.text_slot_h;
 
             let edit_border = motion::lerp_hsla(
                 gpui::transparent_black(),
                 palette.border_focus,
                 edit_focus_t,
             );
+            // Top-right anchored bubble (`items_end` + `justify_start`): right edge stays pinned
+            // while editing width changes, line 1 stays locked at top `12px` with zero vertical jump,
+            // and `overflow_hidden` cleanly clips height transitions without triggering Textarea scroll.
             let mut edit_bubble = div()
                 .id(SharedString::from(format!(
                     "user-inline-edit-bubble-{turn_key}"
                 )))
                 .test_support()
-                .w(px(edit_w))
-                .max_w_full()
+                .w(px(anim_w.max(min_bubble_w)))
+                .h(px(anim_h.max(min_bubble_h)))
+                .max_w(px(metrics.max_bubble_w))
                 .rounded(radius::ROW)
                 .border_1()
                 .border_color(edit_border)
+                .shadow(palette.inline_edit_shadows(edit_focus_t))
                 .bg(palette.bg_surface)
+                .overflow_hidden()
+                .py(space::MD)
                 .flex()
                 .flex_col()
-                .justify_center()
+                .items_end()
+                .justify_start()
+                .gap(space::SM)
                 .capture_action(move |_: &gpui_kit::component::input::MoveUp, window, cx| {
                     if crate::shell::input_nav::handle_textarea_vertical_boundary(
                         &ta_for_up, false, window, cx,
@@ -1924,15 +2116,71 @@ impl MessageListView {
                     {
                         cx.stop_propagation();
                         ent_cancel_key.update(cx, |this, cx| {
-                            let _ = this.dismiss_inline_edit(cx);
+                            let _ = this.dismiss_inline_edit(window, cx);
                         });
                     }
-                })
-                .child(edit_inner);
+                });
 
-            if morph_h_active {
-                edit_bubble = edit_bubble.h(px(anim_h.max(24.0))).overflow_hidden();
+            if let Some(img_row) = img_row_opt {
+                edit_bubble = edit_bubble.child(
+                    div()
+                        .self_start()
+                        .flex_shrink_0()
+                        .px(space::LG)
+                        .max_w(px(inner_box_w))
+                        .child(img_row),
+                );
             }
+
+            edit_bubble = edit_bubble.child(
+                div()
+                    .flex_shrink_0()
+                    .w(px(inner_box_w))
+                    .px(px(12.0))
+                    .pb(space::MICRO)
+                    .min_h(scale::BODY.line_height + space::MICRO)
+                    .on_prepaint(move |bounds, window, cx| {
+                        let actual_h = f32::from(bounds.size.height);
+                        if actual_h <= 1.0 {
+                            return;
+                        }
+                        let cur = *cache_edit_prepaint.read(cx);
+                        let baseline = if cur.edit_text_hash == live_text_hash
+                            && cur.edit_content_w_bits == content_w_bits
+                        {
+                            cur.edit_text_h_override.unwrap_or(predicted_text_slot_h)
+                        } else {
+                            predicted_text_slot_h
+                        };
+                        if (actual_h - baseline).abs() > 2.0 {
+                            let next_override = if (actual_h - predicted_text_slot_h).abs() <= 2.0 {
+                                None
+                            } else {
+                                Some(actual_h)
+                            };
+                            cache_edit_prepaint.update(cx, |s, _| {
+                                s.edit_text_hash = live_text_hash;
+                                s.edit_content_w_bits = content_w_bits;
+                                s.edit_text_h_override = next_override;
+                            });
+                            window.request_animation_frame();
+                        }
+                    })
+                    .child(
+                        Textarea::new(&edit_textarea)
+                            .accessibility_id(SharedString::from(format!(
+                                "user-inline-edit-input-{turn_key}"
+                            )))
+                            .aria_label("编辑用户消息")
+                            .xsmall()
+                            .appearance(false)
+                            .bordered(false)
+                            .p_0()
+                            .w_full()
+                            .text_size(scale::BODY.font_size)
+                            .line_height(scale::BODY.line_height),
+                    ),
+            );
 
             let ent_cancel_btn = entity.clone();
             let ent_submit_btn = entity.clone();
@@ -1958,17 +2206,18 @@ impl MessageListView {
                     palette,
                     window,
                     cx,
-                    move |_, cx| {
+                    move |w, cx| {
                         ent_cancel_btn.update(cx, |this, cx| {
-                            let _ = this.dismiss_inline_edit(cx);
+                            let _ = this.dismiss_inline_edit(w, cx);
                         });
                     },
                 ))
-                .child(icon_action_24(
+                .child(icon_action_24_tinted(
                     format!("user-inline-edit-submit-{turn_key}"),
-                    "保存并重新生成",
+                    "确认修改并重新生成",
                     IconName::Check,
                     palette.accent_ink,
+                    palette.accent_subtle,
                     submit_disabled,
                     palette,
                     window,
@@ -1980,8 +2229,6 @@ impl MessageListView {
                     },
                 ));
 
-            // Right-middle anchored wrapper: right edge stays pinned via `items_end`/`justify_end`,
-            // vertical resize expands smoothly around the bubble midpoint via `items_center`.
             return div()
                 .id(SharedString::from(format!("turn-user-{turn_key}")))
                 .test_support()
@@ -1990,90 +2237,117 @@ impl MessageListView {
                 .flex_col()
                 .items_end()
                 .gap(space::XS)
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .child(edit_bubble),
-                )
+                .child(edit_bubble)
                 .child(edit_actions)
                 .into_any_element();
         }
 
-        let morph_view_prepaint = morph_state.clone();
-        let mut bubble_inner = div()
-            .max_w(px(560.0))
-            .px(space::LG)
-            .py(space::MD)
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .on_prepaint(move |bounds, _window, cx| {
-                let w = f32::from(bounds.size.width);
-                let h = f32::from(bounds.size.height);
-                let snap = *morph_view_prepaint.read(cx);
-                if (w > 1.0 && (snap.view_w - w).abs() > 0.75)
-                    || (h > 1.0 && (snap.view_h - h).abs() > 0.75)
-                {
-                    morph_view_prepaint.update(cx, |s, _| {
-                        if w > 1.0 {
-                            s.view_w = w;
-                            if s.started_at.is_none() && !s.was_editing {
-                                s.to_w = w;
-                                s.from_w = w;
-                            }
-                        }
-                        if h > 1.0 {
-                            s.view_h = h;
-                            if s.started_at.is_none() && !s.was_editing {
-                                s.to_h = h;
-                                s.from_h = h;
-                            }
-                        }
-                    });
-                }
-            });
-
-        if let Some(img_row) = img_row_opt {
-            bubble_inner = bubble_inner.child(img_row);
-        }
-
-        if !text.trim().is_empty() {
-            let text_el = if let Some((q, alpha)) = locate_inline {
-                render_located_text(&text, q, alpha, palette.text_primary, palette)
-            } else {
-                SharedString::from(text.clone()).into_any_element()
-            };
-            bubble_inner = bubble_inner.child(
-                apply_scale(div(), scale::BODY)
-                    .pb(space::MICRO)
-                    .text_color(palette.text_primary)
-                    .child(text_el),
-            );
-        }
-
+        let cache_view_prepaint = bubble_cache.clone();
         let view_border = motion::lerp_hsla(
             gpui::transparent_black(),
             palette.border_focus,
             edit_focus_t,
         );
-        let mut bubble = div()
-            .max_w(px(560.0))
-            .rounded(radius::ROW)
-            .border_1()
-            .border_color(view_border)
-            .bg(palette.bg_surface)
-            .flex()
-            .flex_col()
-            .child(bubble_inner);
-        if morph_w_active {
-            bubble = bubble.w(px(anim_w.max(48.0))).overflow_hidden();
-        }
-        if morph_h_active {
-            bubble = bubble.h(px(anim_h.max(24.0))).overflow_hidden();
-        }
+        let bubble = if morph_active {
+            let inner_box_w = (effective_target_w - 2.0).max(1.0);
+            let mut animating_bubble = div()
+                .w(px(anim_w.max(48.0)))
+                .h(px(anim_h.max(24.0)))
+                .max_w(px(metrics.max_bubble_w))
+                .rounded(radius::ROW)
+                .border_1()
+                .border_color(view_border)
+                .shadow(palette.inline_edit_shadows(edit_focus_t))
+                .bg(palette.bg_surface)
+                .overflow_hidden()
+                .py(space::MD)
+                .flex()
+                .flex_col()
+                .items_end()
+                .justify_start()
+                .gap(space::SM);
+            if let Some(img_row) = img_row_opt {
+                animating_bubble = animating_bubble.child(
+                    div()
+                        .self_start()
+                        .flex_shrink_0()
+                        .px(space::LG)
+                        .max_w(px(inner_box_w))
+                        .child(img_row),
+                );
+            }
+            if !text.trim().is_empty() {
+                let text_el = if let Some((q, alpha)) = locate_inline {
+                    render_located_text(&text, q, alpha, palette.text_primary, palette)
+                } else {
+                    SharedString::from(text.clone()).into_any_element()
+                };
+                animating_bubble = animating_bubble.child(
+                    apply_scale(div(), scale::BODY)
+                        .flex_shrink_0()
+                        .w(px(inner_box_w))
+                        .px(space::LG)
+                        .pb(space::MICRO)
+                        .text_color(palette.text_primary)
+                        .child(text_el),
+                );
+            }
+            animating_bubble
+        } else {
+            let mut bubble_inner = div()
+                .max_w(px(metrics.max_bubble_w))
+                .px(space::LG)
+                .py(space::MD)
+                .flex()
+                .flex_col()
+                .gap(space::SM);
+
+            if let Some(img_row) = img_row_opt {
+                bubble_inner = bubble_inner.child(img_row);
+            }
+
+            if !text.trim().is_empty() {
+                let text_el = if let Some((q, alpha)) = locate_inline {
+                    render_located_text(&text, q, alpha, palette.text_primary, palette)
+                } else {
+                    SharedString::from(text.clone()).into_any_element()
+                };
+                bubble_inner = bubble_inner.child(
+                    apply_scale(div(), scale::BODY)
+                        .pb(space::MICRO)
+                        .text_color(palette.text_primary)
+                        .child(text_el),
+                );
+            }
+
+            div()
+                .max_w(px(metrics.max_bubble_w))
+                .rounded(radius::ROW)
+                .border_1()
+                .border_color(view_border)
+                .shadow(palette.inline_edit_shadows(edit_focus_t))
+                .bg(palette.bg_surface)
+                .flex()
+                .flex_col()
+                .on_prepaint(move |bounds, _window, cx| {
+                    let w = f32::from(bounds.size.width).ceil();
+                    let h = f32::from(bounds.size.height).ceil();
+                    let snap = *cache_view_prepaint.read(cx);
+                    if (w > 1.0 && (snap.resting_w - w).abs() > 0.5)
+                        || (h > 1.0 && (snap.resting_h - h).abs() > 0.5)
+                    {
+                        cache_view_prepaint.update(cx, |s, _| {
+                            if w > 1.0 {
+                                s.resting_w = w;
+                            }
+                            if h > 1.0 {
+                                s.resting_h = h;
+                            }
+                        });
+                    }
+                })
+                .child(bubble_inner)
+        };
 
         let copy_id = SharedString::from(format!("user-copy-{turn_key}"));
         let is_copied = self.copy_tracker.is_copied(copy_id.as_ref());
@@ -2204,7 +2478,7 @@ impl MessageListView {
         let in_flight = item.state.is_in_flight();
 
         let mut bubble = div()
-            .max_w(px(560.0))
+            .max_w(px(USER_BUBBLE_MAX_W))
             .px(space::LG)
             .py(space::MD)
             .rounded(radius::ROW)
@@ -2371,7 +2645,7 @@ impl MessageListView {
         if let Some(note) = status_note {
             outer = outer.child(
                 apply_scale(div(), scale::CAPTION)
-                    .max_w(px(560.0))
+                    .max_w(px(USER_BUBBLE_MAX_W))
                     .text_color(if is_warning {
                         palette.status_warning
                     } else if matches!(item.state, OutboxItemState::Recovered) {
@@ -3453,13 +3727,20 @@ impl MessageListView {
 
             let mut pushed_user = false;
             if turn.user.is_some() {
-                let is_editing = self
+                let active_edit = self
                     .inline_edit
                     .as_ref()
-                    .is_some_and(|e| e.session_id == session.id && e.turn_key == turn_key);
+                    .filter(|e| e.session_id == session.id && e.turn_key == turn_key);
+                let is_editing = active_edit.is_some();
                 let mut h = DefaultHasher::new();
                 messages_generation.hash(&mut h);
                 is_editing.hash(&mut h);
+                if let Some(ed) = active_edit {
+                    ed.edit_rev.hash(&mut h);
+                }
+                if self.bubble_morph_turn.as_deref() == Some(turn_key.as_str()) {
+                    self.bubble_morph_tick.hash(&mut h);
+                }
                 self.attachment_generation.hash(&mut h);
                 rows.push(MessageListRow {
                     key: format!("u:{turn_key}"),
@@ -3912,6 +4193,7 @@ impl MessageListView {
                     &turn_key,
                     user_entry,
                     user_locate,
+                    rctx.viewport_w,
                     palette,
                     entity,
                     window,
@@ -6001,6 +6283,7 @@ impl Render for MessageListView {
         };
         if session.running && self.inline_edit.is_some() {
             self.inline_edit = None;
+            self.bubble_morph_turn = None;
         }
 
         if self.revealed_session_id.as_deref() != Some(sid.as_str()) {
@@ -6241,7 +6524,9 @@ impl Render for MessageListView {
 
         let entity = cx.entity();
         let remaining_below_px = list_remaining_below_px(&self.list_state);
-        let viewport_ready = f32::from(self.list_state.viewport_bounds().size.height) > 1.0;
+        let viewport_bounds = self.list_state.viewport_bounds();
+        let viewport_ready = f32::from(viewport_bounds.size.height) > 1.0;
+        let viewport_w = f32::from(viewport_bounds.size.width);
         let show_scroll_bottom_btn = !self.auto_follow_bottom
             && match remaining_below_px {
                 Some(rem) => rem > 36.0,
@@ -6271,6 +6556,7 @@ impl Render for MessageListView {
             running_light_allowed,
             transparency_enabled,
             scale_factor,
+            viewport_w,
             palette,
             reveal_dy,
             reveal_op,
@@ -6634,10 +6920,11 @@ fn format_timestamp_hhmm(ts_ms: u64) -> Option<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn icon_action_24_element(
+fn icon_action_24_element_with_hover(
     id: impl Into<SharedString>,
     label: &'static str,
     icon: Icon,
+    hover_bg: gpui_kit::Hsla,
     disabled: bool,
     palette: &DesktopPalette,
     window: &mut Window,
@@ -6670,11 +6957,7 @@ fn icon_action_24_element(
     let hover_t = motion::animated_state_progress(id_shared.clone(), hovered, window, cx);
     let press_t = motion::animated_press_progress(id_shared.clone(), pressed, window, cx);
     let bg = motion::lerp_hsla(
-        motion::lerp_hsla(
-            gpui_kit::transparent_black(),
-            palette.bg_item_hover,
-            hover_t,
-        ),
+        motion::lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t),
         palette.bg_active_press,
         press_t,
     );
@@ -6704,6 +6987,56 @@ fn icon_action_24_element(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn icon_action_24_element(
+    id: impl Into<SharedString>,
+    label: &'static str,
+    icon: Icon,
+    disabled: bool,
+    palette: &DesktopPalette,
+    window: &mut Window,
+    cx: &mut App,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    icon_action_24_element_with_hover(
+        id,
+        label,
+        icon,
+        palette.bg_item_hover,
+        disabled,
+        palette,
+        window,
+        cx,
+        on_click,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn icon_action_24_tinted(
+    id: impl Into<SharedString>,
+    label: &'static str,
+    icon: IconName,
+    icon_color: gpui_kit::Hsla,
+    hover_bg: gpui_kit::Hsla,
+    disabled: bool,
+    palette: &DesktopPalette,
+    window: &mut Window,
+    cx: &mut App,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    icon_action_24_element_with_hover(
+        id,
+        label,
+        Icon::new(icon).size(px(14.0)).text_color(icon_color),
+        hover_bg,
+        disabled,
+        palette,
+        window,
+        cx,
+        on_click,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn icon_action_24(
     id: impl Into<SharedString>,
     label: &'static str,
@@ -6715,10 +7048,12 @@ fn icon_action_24(
     cx: &mut App,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    icon_action_24_element(
+    icon_action_24_tinted(
         id,
         label,
-        Icon::new(icon).size(px(14.0)).text_color(icon_color),
+        icon,
+        icon_color,
+        palette.bg_item_hover,
         disabled,
         palette,
         window,
@@ -7206,5 +7541,175 @@ mod tests {
         // At 995ms elapsed -> clamps minimum wait safely above 0
         assert_eq!(next_live_second_delay_ms(Some(10_000), 10_995), 28);
         assert_eq!(next_live_second_delay_ms(None, 10_000), 1000);
+    }
+
+    #[test]
+    fn user_bubble_metrics_handle_single_multiline_and_attached_images() {
+        // 1. Short single-line text in edit mode keeps 40px min content + 34px chrome = 74px,
+        //    and exact 24px body + 2px optical pb + 26px chrome = 52px height.
+        let tiny = compute_user_bubble_metrics(16.0, 1, true, 0, true, 816.0, 24.0, 1.0);
+        assert_eq!(tiny.target_w, 74.0);
+        assert_eq!(tiny.target_h, 52.0);
+
+        // 2. Long multi-line text clamps width to 640px and grows height without scrollbar cap.
+        let long = compute_user_bubble_metrics(1200.0, 3, true, 0, true, 816.0, 24.0, 1.0);
+        assert_eq!(long.max_bubble_w, 640.0);
+        assert_eq!(long.content_w, 606.0);
+        assert_eq!(long.target_w, 640.0);
+        assert_eq!(long.target_h, 3.0 * 24.0 + 2.0 + 26.0);
+
+        // 3. Two attached images + short text expand width to 2*120 + 8 + 34 = 282px,
+        //    and height to 88 + 8 + (24 + 2) + 26 = 148px.
+        let two_img_edit = compute_user_bubble_metrics(32.0, 1, true, 2, true, 816.0, 24.0, 1.0);
+        assert_eq!(two_img_edit.images_w, 248.0);
+        assert_eq!(two_img_edit.images_h, 88.0);
+        assert_eq!(two_img_edit.target_w, 282.0);
+        assert_eq!(two_img_edit.target_h, 148.0);
+
+        // 4. Pure-image resting bubble (no text, not editing) omits text row & 8px gap:
+        //    height = 88 + 26 = 114px; entering edit mode smoothly expands 114 -> 148px.
+        let pure_img_view = compute_user_bubble_metrics(0.0, 0, false, 2, false, 816.0, 24.0, 1.0);
+        assert_eq!(pure_img_view.target_w, 282.0);
+        assert_eq!(pure_img_view.target_h, 114.0);
+        let pure_img_edit = compute_user_bubble_metrics(0.0, 1, false, 2, true, 816.0, 24.0, 1.0);
+        assert_eq!(pure_img_edit.target_w, 282.0);
+        assert_eq!(pure_img_edit.target_h, 148.0);
+
+        // 5. Five images wrap across 2 rows (4 + 1 inside 606px content width):
+        //    images_w = 4*120 + 3*8 = 504px, images_h = 2*88 + 8 = 184px.
+        let five_img = compute_user_bubble_metrics(32.0, 1, true, 5, true, 816.0, 24.0, 1.0);
+        assert_eq!(five_img.images_w, 504.0);
+        assert_eq!(five_img.images_h, 184.0);
+        assert_eq!(five_img.target_w, 538.0);
+        assert_eq!(five_img.target_h, 184.0 + 8.0 + 26.0 + 26.0);
+
+        // 6. Narrow viewport clamps bubble width to available row width and wraps 3 images to 2 per row.
+        let narrow = compute_user_bubble_metrics(400.0, 2, true, 3, true, 360.0, 24.0, 1.0);
+        assert_eq!(narrow.max_bubble_w, 360.0);
+        assert_eq!(narrow.target_w, 360.0);
+        assert_eq!(narrow.images_w, 248.0);
+        assert_eq!(narrow.images_h, 184.0);
+    }
+
+    #[gpui::test]
+    async fn message_list_renders_user_bubble_and_inline_edit_inside_virtual_list(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use cst_client::state::ClientSnapshot;
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(gpui_kit::init);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let session_id = "sess-user-bubble-list-render".to_owned();
+        let entry = serde_json::json!({
+            "id": "u1",
+            "message": {
+                "role": "user",
+                "content": "这张图片的大小是多大的"
+            }
+        });
+        let session = Arc::new(SessionViewSnapshot {
+            id: session_id.clone(),
+            cwd: None,
+            revision: 1,
+            event_cursor: None,
+            leaf_id: Some("u1".into()),
+            running: false,
+            compacting: false,
+            auto_retry: None,
+            messages: Arc::new(vec![entry.clone()]),
+            entries: Arc::new(vec![entry]),
+            context_usage: None,
+            usage: None,
+            queue: None,
+            ui: None,
+            bitlocker: None,
+            streaming_assistant: None,
+            active_tools: Arc::new(BTreeMap::new()),
+            active_turn_started_ms: None,
+            runbook_executions: Arc::new(Vec::new()),
+            runbook_exec_available: true,
+            estimated_bytes: 128,
+        });
+        let mut loaded_sessions = BTreeMap::new();
+        loaded_sessions.insert(session_id.clone(), session);
+        let mut snapshot = ClientSnapshot::default();
+        snapshot.revision = 1;
+        snapshot.loaded_sessions = Arc::new(loaded_sessions);
+        let client = ClientHandle::for_snapshot_test(rt.handle(), snapshot);
+        let sid_init = session_id.clone();
+
+        let window = cx.add_window(|_window, cx| {
+            let mut view = MessageListView::new(client);
+            view.set_session_id(Some(sid_init), cx);
+            view
+        });
+
+        // Frame 1: initial render of TurnUser inside `gpui::list` must never re-entrantly borrow `ListState`.
+        cx.update_window(*window, |_view, window, cx| {
+            window.refresh();
+            window.render_frame(cx);
+        })
+        .unwrap();
+
+        // Enter inline edit mode and step animation frames + multi-line text update + dismiss.
+        window
+            .update(cx, |view, window, cx| {
+                view.start_inline_edit(
+                    session_id.clone(),
+                    "u1".to_owned(),
+                    "u1".to_owned(),
+                    "这张图片的大小是多大的".to_owned(),
+                    Vec::new(),
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+
+        for _ in 0..3 {
+            cx.executor().advance_clock(Duration::from_millis(60));
+            cx.update_window(*window, |_view, window, cx| {
+                window.refresh();
+                window.render_frame(cx);
+            })
+            .unwrap();
+        }
+
+        window
+            .update(cx, |view, window, cx| {
+                if let Some(ed) = view.inline_edit.as_ref() {
+                    ed.textarea.update(cx, |ta, cx| {
+                        ta.set_value("第一行内容\n第二行追加内容", window, cx);
+                    });
+                }
+                cx.notify();
+            })
+            .unwrap();
+
+        cx.executor().advance_clock(Duration::from_millis(120));
+        cx.update_window(*window, |_view, window, cx| {
+            window.refresh();
+            window.render_frame(cx);
+        })
+        .unwrap();
+
+        window
+            .update(cx, |view, window, cx| {
+                assert!(view.dismiss_inline_edit(window, cx));
+            })
+            .unwrap();
+
+        cx.executor().advance_clock(Duration::from_millis(350));
+        cx.update_window(*window, |_view, window, cx| {
+            window.refresh();
+            window.render_frame(cx);
+        })
+        .unwrap();
     }
 }

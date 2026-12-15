@@ -65,7 +65,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     subpage-header    | 子页标题栏       | xWJOf              | 1040 × 44     | dirtyGuard
     settings-tabs     | 设置分类栏       | VPWAF              | 816 × 40      | tabIndicator
     composer          | 消息输入框       | ZWAs1              | 600 × 88      | focus, flip, popover, pageSlide, ime
-    user-message      | 用户消息气泡     | CpxAu              | 816 × auto    | modal
+    user-message      | 用户消息气泡     | CpxAu, sZwTX       | 816 × auto    | focus, hover, iconSwap
     message-actions   | 消息操作栏       | b0aK5, VS7mw       | auto × 24     | runningLight, iconSwap, hover
     compaction-summary| 上下文压缩消息   | ln9GA, l6foNm      | 816 × auto    | collapse, chevron, iconSwap, runningLight
     session-row       | 会话列表行       | lzrMn              | 768 × 44      | hover
@@ -4054,6 +4054,141 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     box-shadow: inset 0 1px 0 var(--highlight-top), var(--focus-shadow), var(--craft-stack);
   }
 
+  /* 用户消息气泡 CpxAu / 编辑态 sZwTX（对齐模型选择器 .t-resize 机制：CSS 变量驱动宽高，300ms ease-out 连续重算，overflow: clip 防止聚焦滚动跳变，保持 12×16px 内边距） */
+  .um-bubble {
+    box-sizing: border-box;
+    width: var(--um-w, auto);
+    height: var(--um-h, auto);
+    background: var(--bg-surface);
+    border: 1px solid transparent;
+    box-shadow: none;
+    border-radius: var(--radius-row);
+    padding: var(--space-component) var(--space-section);
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 24px;
+    font-weight: 400;
+    color: var(--text-primary);
+    overflow: clip;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    justify-content: flex-start;
+    gap: var(--space-inline);
+    transition:
+      width var(--duration-resize) var(--ease-out),
+      height var(--duration-resize) var(--ease-out),
+      border-color var(--fast) var(--ease-out),
+      box-shadow var(--fast) var(--ease-out);
+  }
+  .um-bubble[data-instant="true"] { transition: none !important; }
+  .um-bubble[data-editing="true"] {
+    border-color: var(--border-focus);
+    box-shadow: inset 0 1px 0 var(--highlight-top), var(--focus-shadow);
+  }
+  .um-images {
+    align-self: flex-start;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-inline);
+    flex-shrink: 0;
+  }
+  .um-images[hidden] { display: none; }
+  .um-img-tile {
+    position: relative;
+    flex: 0 0 auto;
+    width: 120px;
+    height: 88px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-row);
+    background: var(--bg-workspace);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    color: var(--text-secondary);
+    cursor: pointer;
+    transition: border-color var(--fast) var(--ease-out), transform var(--fast) var(--ease-out);
+  }
+  .um-img-tile:hover { border-color: var(--border-strong); transform: translateY(-1px); }
+  .um-img-tile[data-has-env="true"] { border-color: var(--accent-ink); }
+  .um-img-env-badge {
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    background: var(--accent-solid);
+    color: var(--text-on-accent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .um-bubble-text,
+  .um-bubble-ta {
+    display: block;
+    flex-shrink: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    font: inherit;
+    line-height: inherit;
+    letter-spacing: inherit;
+    color: inherit;
+    text-align: left;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+  }
+  .um-bubble-text[hidden],
+  .um-bubble-ta[hidden] { display: none; }
+  .um-bubble-ta {
+    resize: none;
+    overflow: hidden;
+    cursor: text;
+  }
+  .um-probe-host {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 0;
+    height: 0;
+    overflow: hidden;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .um-probe {
+    position: absolute;
+    top: 0;
+    left: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 24px;
+    font-weight: 400;
+  }
+  .um-probe--line {
+    display: inline-block;
+    white-space: pre;
+    width: max-content;
+  }
+  .um-probe--wrap {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    min-height: 24px;
+  }
+  .um-action-confirm { color: var(--accent-ink); }
+  .um-action-confirm:hover:not(:disabled) { background: var(--accent-tint); color: var(--accent-ink); }
+  .um-action-confirm:disabled { opacity: 0.45; pointer-events: none; }
+
   .skill-chip-mkffr {
     height: 28px;
     padding: 0 8px 0 4px;
@@ -5281,6 +5416,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "lzrMn":  "768 × 44 px",
     "c4PWw":  "816 × 56 px",
     "CpxAu":  "816 × 自适应",
+    "sZwTX":  "816 × 自适应",
     "b0aK5":  "自适应 × 24 px",
     "VS7mw":  "自适应 × 24 px",
     "ln9GA":  "816 × 自适应",
@@ -5387,7 +5523,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "context-menu":         ["popover", "hover", "kbdNav"],
     "menu-item":            ["hover", "kbdNav"],
     "composer":             ["focus", "flip", "popover", "pageSlide", "progressSmooth", "iconSwap", "tooltipGroup"],
-    "user-message":         ["hover", "modal", "tooltipGroup"],
+    "user-message":         ["focus", "hover", "iconSwap", "tooltipGroup"],
     "message-actions":      ["runningLight", "iconSwap", "streamAppend", "hover", "tooltipGroup"],
     "compaction-summary":   ["collapse", "chevron", "iconSwap", "runningLight"],
     "markdown-prose":       ["streamAppend", "iconSwap", "hover"],
@@ -5506,8 +5642,9 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       ["聚焦与动效", "输入聚焦切换 $border-focus 与柔和阴影；增删附件胶囊 250ms 补位，右下双级选择器 300ms 伸缩"]
     ],
     "user-message": [
-      ["气泡样式", "内边距上下 12px / 左右 16px，圆角 8px，右对齐排版"],
-      ["底部操作栏", "气泡下方紧跟复制、修改、重新生成三个 24px 图标钮；草稿非空时点击修改先弹保护确认"]
+      ["气泡样式", "内边距上下 12px / 左右 16px，圆角 8px，右对齐排版（最大宽 640px）；附带图片时按 120×88px 缩略图排布于文字上方（间距 8px，带环境采集的截图用 $accent-ink 描边）"],
+      ["编辑态", "保持 $bg-surface 底色与附图显示，亮起 1px $border-focus 与柔和外阴影；按文本与附图尺寸实时重算气泡宽高并自动换行（overflow: clip 防止光标滚动跳变），不内置滚动条"],
+      ["底部操作栏", "常态为复制、修改、重新生成三枚 24px 图标钮；编辑态切为 x（取消）与 check（确认修改并自动重新生成；附图非空时允许提交纯图消息）"]
     ],
     "message-actions": [
       ["操作栏排布", "24px 图标钮水平排列（间距 4px），悬停铺浅灰底 $bg-hover"],
@@ -9003,16 +9140,17 @@ const STORIES = [
     ]
   },
 
-  /* @story:user-message | pen:CpxAu | cat:chat */
+  /* @story:user-message | pen:CpxAu,sZwTX | cat:chat */
   {
     id: "user-message",
     category: "00D",
     zh: "用户消息",
     en: "User Message",
-    penIds: ["CpxAu"],
+    penIds: ["CpxAu", "sZwTX"],
     meta: [
-      ["母版尺寸", "行宽 816px 右对齐 · 气泡内边距 12 × 16px · 圆角 8px"],
-      ["底部操作栏", "SHcR1 (高 24px · 3 × 24×24 copy / pencil / rotate-ccw)"]
+      ["母版尺寸", "行宽 816px 右对齐 · 气泡内边距 12 × 16px · 最大宽 640px · 圆角 8px"],
+      ["底部操作栏", "SHcR1 (高 24px · 常态 copy / pencil / rotate-ccw · 编辑态 x / check)"],
+      ["编辑态", "sZwTX (保持 $bg-surface · 亮起 1px $border-focus 与柔和外阴影 · 自动换行并按内容重算宽高，无内置滚动条)"]
     ],
     thumb: `
       <div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px;">
@@ -9023,75 +9161,310 @@ const STORIES = [
     mount(stageEl, controlsEl) {
       let disk507 = false;
       let editing = false;
+      let imgCount = 0; // 0 | 1 | 2
       let msgText = "C 盘红了只剩十几 G，帮我看看是什么占满了，能不能直接清？";
+      const SAMPLE_IMAGES = [
+        { id: "cap-disk", label: "磁盘管理.png", icon: "hard-drive", hasEnv: true },
+        { id: "cap-task", label: "资源监视器.png", icon: "activity", hasEnv: false }
+      ];
+      const H_CHROME = 34; // 16px * 2 padding + 1px * 2 border
+      const V_CHROME = 26; // 12px * 2 padding + 1px * 2 border
+      const MIN_CONTENT_W = 40;
+      const MAX_BUBBLE_W = 640;
+      const IMG_W = 120;
+      const IMG_H = 88;
+      const IMG_GAP = 8;
+
       controlsEl.innerHTML = `
+        <div class="seg-track" id="um-img-seg" role="radiogroup" aria-label="气泡附图数量" style="height:28px;">
+          <div class="seg-pill"></div>
+          <button type="button" class="seg-item" data-img-cnt="0" data-active="true" style="height:24px;font-size:12px;">无附图</button>
+          <button type="button" class="seg-item" data-img-cnt="1" data-active="false" style="height:24px;font-size:12px;">1 张附图</button>
+          <button type="button" class="seg-item" data-img-cnt="2" data-active="false" style="height:24px;font-size:12px;">2 张附图</button>
+        </div>
         <label style="display:inline-flex;align-items:center;gap:6px;">
           <button type="button" class="chk-box" id="um-507-chk" data-checked="false">${icon("check", 11)}</button><span>507 未受理</span>
         </label>
       `;
       stageEl.classList.add("stretch");
-      stageEl.innerHTML = `<div id="um-wrap" style="width:100%;max-width:816px;margin:0 auto;"></div>`;
-      const wrap = stageEl.querySelector("#um-wrap");
-      const tips = bindStoryTooltips(wrap);
-
-      function render() {
-        wrap.innerHTML = `
-          <div data-pen-id="CpxAu" style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
-            <div style="display:flex;align-items:center;gap:8px;max-width:85%;">
-              ${disk507 ? `<span style="color:var(--status-danger);display:inline-flex;" title="本机磁盘已满 (507)">${icon("circle-alert", 16)}</span>` : ""}
-              <div style="background:var(--bg-surface);border-radius:8px;padding:12px 16px;font-size:16px;line-height:24px;color:var(--text-primary);transition:width 200ms ease-out,height 200ms ease-out;">
-                ${editing
-                  ? `<textarea id="um-inline-ta" rows="2" style="width:360px;max-width:100%;background:transparent;border:0;outline:none;resize:none;padding:0;margin:0;font:inherit;line-height:inherit;color:inherit;display:block;">${msgText}</textarea>`
-                  : `<span>${msgText}</span>`}
+      // 固定顶缘起始流式容器，避免编辑换行或切换附图时因舞台垂直居中导致首行文字上下漂移。
+      stageEl.innerHTML = `
+        <div id="um-wrap" style="position:relative;width:100%;max-width:816px;min-height:220px;padding-top:16px;margin:0 auto;display:flex;flex-direction:column;justify-content:flex-start;">
+          <div id="um-root" data-pen-id="CpxAu" style="position:relative;display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+            <div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;width:100%;">
+              <span id="um-507-badge" style="color:var(--status-danger);display:none;flex-shrink:0;" title="本机磁盘已满 (507)">${icon("circle-alert", 16)}</span>
+              <div id="um-bubble" class="um-bubble" data-editing="false" data-instant="true">
+                <div id="um-images" class="um-images" hidden></div>
+                <span id="um-view-text" class="um-bubble-text"></span>
+                <textarea id="um-inline-ta" class="um-bubble-ta" rows="1" aria-label="编辑用户消息" hidden></textarea>
               </div>
             </div>
-            <div data-pen-id="SHcR1" style="height:24px;display:inline-flex;align-items:center;gap:4px;">
-              ${editing
-                ? `<span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" id="um-edit-cancel" aria-label="取消编辑">${icon("x", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">取消编辑</span></span>
-                   <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" id="um-edit-save" style="color:var(--accent-ink);" aria-label="保存并发送">${icon("check", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">保存并发送</span></span>`
-                : `<span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" id="um-copy" aria-label="复制消息">${icon("copy", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">复制消息</span></span>
-                   <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" id="um-edit" aria-label="修改消息">${icon("pencil", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">修改消息</span></span>
-                   <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" id="um-retry" aria-label="重新生成">${icon("rotate-ccw", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">重新生成</span></span>
-                   ${disk507 ? `<span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" id="um-rm" style="color:var(--status-danger);" aria-label="移除">${icon("trash-2", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">移除</span></span>` : ""}`}
+            <div id="um-actions" data-pen-id="SHcR1" style="height:24px;display:inline-flex;align-items:center;gap:4px;"></div>
+            <div class="um-probe-host" aria-hidden="true">
+              <span id="um-line-probe" class="um-probe um-probe--line"></span>
+              <div id="um-wrap-probe" class="um-probe um-probe--wrap"></div>
             </div>
           </div>
-        `;
+        </div>
+      `;
+
+      const wrap = stageEl.querySelector("#um-wrap");
+      const root = wrap.querySelector("#um-root");
+      const badge507 = wrap.querySelector("#um-507-badge");
+      const bubble = wrap.querySelector("#um-bubble");
+      const imagesEl = wrap.querySelector("#um-images");
+      const viewTextEl = wrap.querySelector("#um-view-text");
+      const ta = wrap.querySelector("#um-inline-ta");
+      const actionsEl = wrap.querySelector("#um-actions");
+      const lineProbe = wrap.querySelector("#um-line-probe");
+      const wrapProbe = wrap.querySelector("#um-wrap-probe");
+      const imgSeg = controlsEl.querySelector("#um-img-seg");
+      const tips = bindStoryTooltips(wrap);
+      let lastRowW = Math.floor(wrap.clientWidth || 816);
+      let lastTargetW = 0;
+      let lastTargetH = 0;
+
+      function activeText() {
+        return editing ? ta.value : msgText;
+      }
+
+      function renderImages() {
+        const list = SAMPLE_IMAGES.slice(0, imgCount);
+        imagesEl.hidden = list.length === 0;
+        if (list.length === 0) {
+          imagesEl.innerHTML = "";
+          return;
+        }
+        imagesEl.innerHTML = list.map((img) => `
+          <button type="button" class="um-img-tile" data-open-lb="${img.label}" data-has-env="${img.hasEnv}" title="预览附图：${img.label}">
+            ${icon(img.icon, 20)}
+            <span class="mono" style="font-size:10px;line-height:14px;">${img.label}</span>
+            ${img.hasEnv ? `<span class="um-img-env-badge" title="附带窗口环境上下文">${icon("sparkles", 11)}</span>` : ""}
+          </button>
+        `).join("");
+        imagesEl.querySelectorAll("[data-open-lb]").forEach((tile) => {
+          tile.addEventListener("click", () => openLightbox({ caption: tile.dataset.openLb, triggerEl: tile }));
+        });
+      }
+
+      function recalcBubbleSize(text, { instant = false } = {}) {
+        const zoom = wrap.closest("#sb-zoom-plane") ? (AppState.zoom || 1) : 1;
+        const rowW = Math.floor(wrap.clientWidth || 816);
+        lastRowW = rowW;
+        const badgeAllowance = (disk507 && !editing) ? 24 : 0;
+        const maxBubbleW = Math.max(120, Math.min(MAX_BUBBLE_W, rowW - badgeAllowance));
+        const maxContentW = Math.max(MIN_CONTENT_W, maxBubbleW - H_CHROME);
+
+        const perRow = Math.max(1, Math.floor((maxContentW + IMG_GAP) / (IMG_W + IMG_GAP)));
+        const imgCols = imgCount > 0 ? Math.min(imgCount, perRow) : 0;
+        const imgRows = imgCount > 0 ? Math.ceil(imgCount / perRow) : 0;
+        const imagesW = imgCols > 0 ? imgCols * IMG_W + (imgCols - 1) * IMG_GAP : 0;
+        const imagesH = imgRows > 0 ? imgRows * IMG_H + (imgRows - 1) * IMG_GAP : 0;
+
+        const showText = editing || text.trim().length > 0;
+        let textContentW = 0;
+        let textContentH = 0;
+
+        if (showText) {
+          lineProbe.textContent = text.length > 0 ? text : " ";
+          const rawLineW = Math.ceil(lineProbe.getBoundingClientRect().width / zoom);
+          const caretHeadroom = editing ? 2 : 0;
+          textContentW = Math.max(MIN_CONTENT_W, Math.min(maxContentW, rawLineW + caretHeadroom));
+        }
+
+        const contentW = Math.max(
+          editing ? MIN_CONTENT_W : 0,
+          Math.min(maxContentW, Math.max(textContentW, imagesW))
+        );
+
+        if (showText) {
+          wrapProbe.style.width = `${contentW}px`;
+          wrapProbe.textContent = text.length === 0 ? " " : (text.endsWith("\n") ? `${text}\u200b` : text);
+          textContentH = Math.max(24, Math.ceil(wrapProbe.getBoundingClientRect().height / zoom));
+        }
+
+        if (imgCount > 0) {
+          imagesEl.style.maxWidth = `${contentW}px`;
+        }
+
         if (editing) {
-          const ta = wrap.querySelector("#um-inline-ta");
-          ta.focus();
-          ta.setSelectionRange(ta.value.length, ta.value.length);
-          wrap.querySelector("#um-edit-cancel").addEventListener("click", () => { editing = false; render(); });
-          wrap.querySelector("#um-edit-save").addEventListener("click", () => {
-            if (ta.value.trim()) msgText = ta.value.trim();
-            editing = false;
-            render();
-            showToast({ text: "已原地更新并重新生成" });
-          });
+          ta.style.width = `${contentW}px`;
+          ta.style.height = `${textContentH}px`;
+          const taScrollH = Math.ceil(ta.scrollHeight);
+          if (taScrollH > textContentH) {
+            textContentH = taScrollH;
+            ta.style.height = `${textContentH}px`;
+          }
+          ta.scrollTop = 0;
+          ta.scrollLeft = 0;
+        } else if (showText) {
+          viewTextEl.style.width = `${contentW}px`;
+        }
+
+        const innerH = imagesH > 0 && textContentH > 0
+          ? imagesH + IMG_GAP + textContentH
+          : imagesH + textContentH;
+        const targetW = Math.max(MIN_CONTENT_W + H_CHROME, contentW + H_CHROME);
+        const targetH = Math.max(24 + V_CHROME, innerH + V_CHROME);
+        const sizeChanged = targetW !== lastTargetW || targetH !== lastTargetH;
+        if (!sizeChanged && !instant) return;
+        lastTargetW = targetW;
+        lastTargetH = targetH;
+
+        if (instant || AppState.reducedMotion) {
+          bubble.dataset.instant = "true";
+          bubble.style.setProperty("--um-w", `${targetW}px`);
+          bubble.style.setProperty("--um-h", `${targetH}px`);
+          bubble.offsetHeight;
+          bubble.dataset.instant = "false";
         } else {
-          wrap.querySelector("#um-copy").addEventListener("click", (e) => {
+          if (bubble.dataset.instant !== "false") bubble.dataset.instant = "false";
+          bubble.style.setProperty("--um-w", `${targetW}px`);
+          bubble.style.setProperty("--um-h", `${targetH}px`);
+        }
+
+        if (typeof scheduleBlueprintMeasure === "function") {
+          scheduleBlueprintMeasure(instant || AppState.reducedMotion ? 0 : Math.ceil(ms(340)));
+        }
+      }
+
+      function syncSaveDisabled() {
+        const saveBtn = actionsEl.querySelector("#um-edit-save");
+        if (saveBtn) saveBtn.disabled = ta.value.trim().length === 0 && imgCount === 0;
+      }
+
+      function renderActions() {
+        tips.closeAll(true);
+        actionsEl.innerHTML = editing
+          ? `<span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" id="um-edit-cancel" aria-label="取消编辑">${icon("x", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">取消编辑</span></span>
+             <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24 um-action-confirm" id="um-edit-save" aria-label="确认修改并重新生成">${icon("check", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">确认修改并重新生成</span></span>`
+          : `<span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" id="um-copy" aria-label="复制消息">${icon("copy", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">复制消息</span></span>
+             <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" id="um-edit" aria-label="修改消息">${icon("pencil", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">修改消息</span></span>
+             <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" id="um-retry" aria-label="重新生成">${icon("rotate-ccw", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">重新生成</span></span>
+             ${disk507 ? `<span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" id="um-rm" style="color:var(--status-danger);" aria-label="移除">${icon("trash-2", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">移除</span></span>` : ""}`;
+
+        if (editing) {
+          actionsEl.querySelector("#um-edit-cancel").addEventListener("click", cancelEdit);
+          actionsEl.querySelector("#um-edit-save").addEventListener("click", commitEdit);
+          syncSaveDisabled();
+        } else {
+          actionsEl.querySelector("#um-copy").addEventListener("click", (e) => {
             const b = e.currentTarget;
             b.innerHTML = `<span style="color:var(--status-success);display:inline-flex;">${icon("check", 14)}</span>`;
             setTimeout(() => { b.innerHTML = icon("copy", 14); }, 1200);
           });
-          wrap.querySelector("#um-edit").addEventListener("click", () => { editing = true; render(); });
-          wrap.querySelector("#um-retry").addEventListener("click", () => showToast({ text: "已回退本轮并重新生成" }));
-          wrap.querySelector("#um-rm")?.addEventListener("click", () => showToast({ text: "已移除未受理气泡" }));
+          actionsEl.querySelector("#um-edit").addEventListener("click", enterEdit);
+          actionsEl.querySelector("#um-retry").addEventListener("click", () => showToast({ text: "已回退本轮并重新生成" }));
+          actionsEl.querySelector("#um-rm")?.addEventListener("click", () => showToast({ text: "已移除未受理气泡" }));
         }
         tips.refresh();
       }
-      controlsEl.querySelector("#um-507-chk").addEventListener("click", (e) => { disk507 = !disk507; e.currentTarget.dataset.checked = String(disk507); render(); });
-      render();
+
+      function syncMode({ instant = false, restoreEditFocus = false } = {}) {
+        root.dataset.penId = editing ? "sZwTX" : "CpxAu";
+        bubble.dataset.editing = String(editing);
+        badge507.style.display = (disk507 && !editing) ? "inline-flex" : "none";
+        renderImages();
+        viewTextEl.textContent = msgText;
+        viewTextEl.hidden = editing || msgText.trim().length === 0;
+        ta.hidden = !editing;
+        renderActions();
+        recalcBubbleSize(activeText(), { instant });
+        if (editing) {
+          ta.focus();
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+        } else if (restoreEditFocus) {
+          actionsEl.querySelector("#um-edit")?.focus();
+        }
+      }
+
+      function enterEdit() {
+        if (editing) return;
+        editing = true;
+        ta.value = msgText;
+        syncMode({ instant: false });
+      }
+
+      function cancelEdit() {
+        if (!editing) return;
+        editing = false;
+        syncMode({ instant: false, restoreEditFocus: true });
+      }
+
+      function commitEdit() {
+        if (!editing) return;
+        const next = ta.value.trim();
+        if (!next && imgCount === 0) return;
+        const changed = next !== msgText.trim();
+        if (changed) msgText = next;
+        editing = false;
+        syncMode({ instant: false, restoreEditFocus: true });
+        if (changed) showToast({ text: "已确认修改并自动重新生成" });
+      }
+
+      ta.addEventListener("input", () => {
+        recalcBubbleSize(ta.value, { instant: false });
+        syncSaveDisabled();
+      });
+
+      ta.addEventListener("keydown", (e) => {
+        if (e.isComposing || e.keyCode === 229 || AppState.imeComposing) return;
+        if (e.key === "Escape") { e.preventDefault(); cancelEdit(); return; }
+        if (e.key === "Enter" && (!e.shiftKey || e.ctrlKey || e.metaKey)) { e.preventDefault(); commitEdit(); }
+      });
+
+      imgSeg.querySelectorAll("[data-img-cnt]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          imgCount = Number(btn.dataset.imgCnt);
+          imgSeg.querySelectorAll("[data-img-cnt]").forEach((b) => {
+            b.dataset.active = String(b === btn);
+          });
+          updateSegPill(imgSeg);
+          if (imgCount === 0 && !editing && msgText.trim().length === 0) {
+            msgText = "C 盘红了只剩十几 G，帮我看看是什么占满了，能不能直接清？";
+          }
+          syncMode({ instant: false });
+        });
+      });
+
+      controlsEl.querySelector("#um-507-chk").addEventListener("click", (e) => {
+        disk507 = !disk507;
+        e.currentTarget.dataset.checked = String(disk507);
+        syncMode({ instant: false });
+      });
+
+      if (typeof ResizeObserver !== "undefined") {
+        // 仅监听容器宽度变化（窗口缩放），避免气泡自身高度过渡触发 instant 复位打断动画。
+        const ro = new ResizeObserver(() => {
+          const nextRowW = Math.floor(wrap.clientWidth || 816);
+          if (nextRowW === lastRowW) return;
+          lastRowW = nextRowW;
+          recalcBubbleSize(activeText(), { instant: true });
+        });
+        ro.observe(wrap);
+        AppState.cleanups.push(() => ro.disconnect());
+      }
+      if (document.fonts?.ready) {
+        document.fonts.ready.then(() => {
+          if (wrap.isConnected) recalcBubbleSize(activeText(), { instant: true });
+        });
+      }
+
+      requestAnimationFrame(() => updateSegPill(imgSeg));
+      syncMode({ instant: true });
     },
     states: [
       { name: "默认母版", sub: "CpxAu", html: `<div style="background:var(--bg-surface);padding:8px 12px;border-radius:8px;font-size:13px;">C 盘红了只剩十几 G…</div>` },
+      { name: "编辑态", sub: "sZwTX", html: `<div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;"><div style="background:var(--bg-surface);border:1px solid var(--border-focus);box-shadow:inset 0 1px 0 var(--highlight-top),var(--focus-shadow);padding:8px 12px;border-radius:8px;font-size:13px;">C 盘红了只剩十几 G<span style="display:inline-block;width:2px;height:14px;background:var(--accent-ink);vertical-align:-2px;margin-left:2px;border-radius:1px;"></span></div><div style="display:inline-flex;gap:4px;color:var(--text-secondary);">${icon("x",13)}<span style="color:var(--accent-ink);display:inline-flex;">${icon("check",13)}</span></div></div>` },
+      { name: "附带图片", sub: "120×88", html: `<div style="display:flex;flex-direction:column;align-items:flex-start;gap:6px;background:var(--bg-surface);padding:8px 10px;border-radius:8px;font-size:12px;"><div style="display:flex;gap:6px;"><span style="width:44px;height:32px;border-radius:5px;border:1px solid var(--accent-ink);background:var(--bg-workspace);display:inline-flex;align-items:center;justify-content:center;color:var(--text-secondary);">${icon("hard-drive",13)}</span><span style="width:44px;height:32px;border-radius:5px;border:1px solid var(--border-subtle);background:var(--bg-workspace);display:inline-flex;align-items:center;justify-content:center;color:var(--text-secondary);">${icon("activity",13)}</span></div><span>帮我看这两张截图</span></div>` },
       { name: "507 未受理", sub: "Tier-3B", html: `<div style="display:flex;align-items:center;gap:6px;"><span style="color:var(--status-danger);">${icon("circle-alert",15)}</span><div style="background:var(--bg-surface);padding:8px 12px;border-radius:8px;font-size:13px;">C 盘红了只剩十几 G…</div></div>` }
     ],
     hosts: {
-      gpui: { note: "$bg-surface 灰底 8px 圆角气泡，右下方 3 枚 24×24 操作按钮常驻显示；点击修改直接在原气泡内无感编辑并按右中锚点平滑伸缩。", html: `<span class="mono" style="font-size:12px;">CpxAu · 816px 右对齐</span>` },
-      web: { note: "支持附图点击原比例放大与原气泡内修改消息。", html: `<span class="mono" style="font-size:12px;">常驻 24px 操作栏</span>` }
+      gpui: { note: "$bg-surface 灰底 8px 圆角气泡，附图以 120×88px 缩略图置于文字上方（点击进灯箱预览）；进入编辑态保留附图并保持 12×16px 内边距，亮起 1px $border-focus 边框，按内容自动换行并重算气泡宽高，下方切为 x / check，确认后自动回退并重新生成。", html: `<span class="mono" style="font-size:12px;">CpxAu / sZwTX · 816px 右对齐</span>` },
+      web: { note: "原气泡内联编辑（保留 120×88px 附图与 --bg-surface 底色），通过 CSS 变量按 300ms ease-out 连续重算宽高并使用 overflow: clip 防止光标滚动跳变，无内置滚动条；下方 24px 栏切为 Lucide x / check 图标。", html: `<span class="mono" style="font-size:12px;">常驻 24px 操作栏</span>` }
     },
     contracts: [
-      ["原地气泡编辑", "点击「修改消息」直接在原气泡内无感编辑，右中锚点自适应动画缩放，不干扰底部输入框草稿", "507 磁盘写满时气泡左侧标红并增加移除钮"]
+      ["原地气泡编辑", "点击「修改消息」保持原气泡底色、附图与四周 12×16px 内边距，亮起 1px $border-focus 边框与柔和外阴影；编辑中按文字与附图尺寸实时重算气泡宽高并自动换行（右顶锚定平滑过渡，overflow: clip 防止文字上下跳变，不内置滚动条）；下方 24px 栏切换为 x（取消）与 check（确认），确认改动后自动重新生成", "附带图片时气泡宽度不窄于缩略图行且支持清空文字提交纯图；507 磁盘写满时气泡左侧标红并增加移除钮"]
     ]
   },
 

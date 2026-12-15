@@ -281,27 +281,33 @@ a.context-more[target="_blank"] { cursor: pointer; }
 /* 正文、空态与输入框共用宽度上限、窗口留白和居中规则。 */
 .conversation > *, .chat-empty, .chat-composer-area { width: calc(100% - var(--chat-column-gutter) - var(--chat-column-gutter)); max-width: var(--chat-column-max-width); min-width: 0; box-sizing: border-box; padding-inline: 0; margin-inline: auto; }
 .user-line { display: flex; justify-content: end; }
-.user-bubble-morph { display: flex; justify-content: flex-end; width: fit-content; max-width: min(640px, 100%); border-radius: var(--radius-row); }
-.user-bubble-morph[data-editing="true"] { width: min(640px, 100%); }
-.user-bubble-morph[data-morphing="true"] { overflow: hidden; will-change: width, height; }
-.user-bubble { display: flex; flex-direction: column; gap: var(--space-inline); width: fit-content; margin: 0; max-width: min(640px, 100%); padding: var(--space-component) var(--space-section); border-radius: var(--radius-row); background: var(--bg-surface); color: var(--text-primary); font-size: var(--font-body); line-height: var(--line-body); }
-.user-bubble-text { white-space: pre-wrap; overflow-wrap: anywhere; }
-.user-bubble-images { display: flex; flex-wrap: wrap; gap: var(--space-inline); }
+.user-bubble-row { position: relative; width: 100%; }
+.user-bubble { box-sizing: border-box; flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; justify-content: flex-start; gap: var(--space-inline); width: var(--bubble-w, fit-content); height: var(--bubble-h, auto); margin: 0; max-width: min(640px, 100%); padding: var(--space-component) var(--space-section); border: 1px solid transparent; border-radius: var(--radius-row); background: var(--bg-surface); color: var(--text-primary); font-size: var(--font-body); line-height: var(--line-body); transition: width var(--duration-resize) var(--ease-out), height var(--duration-resize) var(--ease-out), border-color var(--fast) var(--ease-out), box-shadow var(--fast) var(--ease-out); }
+.user-bubble[data-sizing="active"] { overflow: clip; }
+.user-bubble[data-sizing="instant"] { transition: none !important; }
+@media (prefers-reduced-motion: reduce) { .user-bubble { transition: none; } }
+.user-message-content .user-bubble.user-bubble--editing,
+.user-bubble--editing { min-width: min(74px, 100%); border-color: var(--border-focus); box-shadow: inset 0 1px 0 var(--highlight-top), var(--focus-shadow); }
+.user-bubble-text { flex-shrink: 0; width: 100%; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; }
+.user-bubble-images { align-self: flex-start; flex-shrink: 0; display: flex; flex-wrap: wrap; gap: var(--space-inline); }
 .user-bubble-images .image-open { flex: 0 0 auto; width: 120px; height: 88px; border: 1px solid var(--border-subtle); border-radius: var(--radius-row); background: var(--bg-workspace); overflow: hidden; }
 .user-bubble-images .image-open--has-env { border-color: var(--accent-ink); }
 .user-bubble-images .image-open > img,
 .user-bubble-images .message-image { width: 100%; height: 100%; max-width: none; max-height: none; margin-top: 0; border: 0; border-radius: 0; object-fit: cover; display: block; }
-.user-bubble-export-images { display: flex; flex-direction: column; gap: var(--space-inline); }
+.user-bubble-export-images { align-self: flex-start; display: flex; flex-direction: column; gap: var(--space-inline); }
 .user-bubble-actions { display: flex; align-items: center; gap: var(--space-tight); height: var(--h-inline); }
 .user-bubble-actions--placeholder { visibility: hidden; pointer-events: none; }
 .user-bubble-actions .btn-icon[data-copied],
 .user-bubble-actions .btn-icon[data-copied]:is(:hover, [data-hovered="true"]),
 .answer-actions .btn-icon[data-copied],
 .answer-actions .btn-icon[data-copied]:is(:hover, [data-hovered="true"]) { color: var(--status-success); }
-.user-edit-card { width: 100%; display: flex; flex-direction: column; gap: var(--space-inline); padding: var(--space-component); border: 1px solid var(--border-focus); border-radius: var(--radius-row); background: var(--bg-workspace); box-shadow: inset 0 1px 0 var(--highlight-top), var(--focus-shadow); }
-.user-edit-input { width: 100%; min-height: 48px; max-height: 240px; padding: 0; border: 0; outline: none; resize: none; background: transparent; color: var(--text-primary); font-size: var(--font-body); line-height: var(--line-body); }
-.user-edit-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-inline); }
-.user-edit-btn { height: var(--h-compact); min-height: var(--h-compact); font-size: var(--font-caption); }
+.user-bubble-actions .btn-icon.user-edit-confirm { color: var(--accent-ink); }
+.user-bubble-actions .btn-icon.user-edit-confirm:is(:hover, [data-hovered="true"]):not(:disabled, [aria-disabled="true"], [data-disabled="true"]) { background: var(--accent-tint); color: var(--accent-ink); }
+.user-edit-input { display: block; flex-shrink: 0; min-width: 0; min-height: var(--line-body); padding: 0; margin: 0; border: 0; outline: none; background: transparent; color: var(--text-primary); font: inherit; font-size: var(--font-body); line-height: var(--line-body); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; resize: none; overflow: hidden; cursor: text; }
+.user-edit-probe-host { position: absolute; top: 0; left: 0; width: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
+.user-edit-probe { position: absolute; top: 0; left: 0; margin: 0; padding: 0; border: 0; font-family: var(--font-sans); font-size: var(--font-body); line-height: var(--line-body); font-weight: 400; }
+.user-edit-probe--line { display: inline-block; white-space: pre; width: max-content; }
+.user-edit-probe--wrap { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; min-height: var(--line-body); }
 .assistant-block { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-component); }
 .turn-visible { display:flex; flex-direction:column; gap:var(--space-component); width:100%; min-width:0; }
 .conversation-status { display: flex; align-items: center; gap: var(--space-inline); min-height: var(--h-compact); color: var(--text-secondary); }
