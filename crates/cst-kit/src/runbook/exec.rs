@@ -417,7 +417,7 @@ pub fn encode_powershell_script(user_command: &str) -> String {
 }
 
 /// Executes a validated Windows PowerShell 5.1 command in an isolated temp directory,
-/// sanitized environment, `NUL` stdin, and dedicated `KILL_ON_JOB_CLOSE` Job Object.
+/// sanitized environment, closed stdin pipe, and dedicated `KILL_ON_JOB_CLOSE` Job Object.
 pub async fn execute_powershell_step(
     req: RunbookExecRequest,
     on_output: Option<StreamOutputCallback>,
@@ -1125,7 +1125,19 @@ fn run_windows_ps51_blocking(
 /// variables (strips `CST_*`, `PI_*`, proxy settings, and AI/cloud credentials).
 #[cfg(windows)]
 fn build_sanitized_env_block(system_dir: &Path) -> Vec<u16> {
+    build_sanitized_env_block_from(system_dir, std::env::vars_os())
+}
+
+#[cfg(windows)]
+fn build_sanitized_env_block_from<I>(system_dir: &Path, vars: I) -> Vec<u16>
+where
+    I: IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+{
     use std::os::windows::ffi::OsStrExt;
+    // `PSMODULEANALYSISCACHEPATH` is preserved alongside `LOCALAPPDATA` so Windows Server /
+    // VDI / CI hosts that pre-warm a machine module analysis cache avoid a 20-30s inbox
+    // module rescan on every short-lived PowerShell 5.1 run while `PSModulePath` stays locked
+    // to System32.
     const ALLOWED_KEYS: &[&str] = &[
         "ALLUSERSPROFILE",
         "APPDATA",
@@ -1149,6 +1161,7 @@ fn build_sanitized_env_block(system_dir: &Path) -> Vec<u16> {
         "PROGRAMFILES",
         "PROGRAMFILES(X86)",
         "PROGRAMW6432",
+        "PSMODULEANALYSISCACHEPATH",
         "PUBLIC",
         "SYSTEMDRIVE",
         "SYSTEMROOT",
@@ -1161,7 +1174,8 @@ fn build_sanitized_env_block(system_dir: &Path) -> Vec<u16> {
         "WINDIR",
     ];
 
-    let mut entries: Vec<(String, std::ffi::OsString)> = std::env::vars_os()
+    let mut entries: Vec<(String, std::ffi::OsString)> = vars
+        .into_iter()
         .filter_map(|(k, v)| {
             let key_str = k.to_str()?;
             let upper = key_str.to_ascii_uppercase();
@@ -1759,7 +1773,18 @@ mod tests {
     #[test]
     fn elevated_environment_uses_system_search_paths() {
         let system_dir = Path::new(r"X:\TestWindows\System32");
-        let block = build_sanitized_env_block(system_dir);
+        let block = build_sanitized_env_block_from(
+            system_dir,
+            [
+                (
+                    "PSModuleAnalysisCachePath".into(),
+                    r"C:\PSModuleAnalysisCachePath\ModuleAnalysisCache".into(),
+                ),
+                ("PSModulePath".into(), r"C:\Untrusted\Modules".into()),
+                ("CST_SECRET_TOKEN".into(), "must-strip".into()),
+                ("SystemRoot".into(), r"X:\TestWindows".into()),
+            ],
+        );
         let vars: Vec<String> = block
             .split(|&unit| unit == 0)
             .map(String::from_utf16_lossy)
@@ -1771,6 +1796,12 @@ mod tests {
             )
         );
         assert!(vars.iter().any(|v| v == "PATHEXT=.COM;.EXE"));
+        assert!(
+            vars.iter().any(|v| v
+                == r"PSModuleAnalysisCachePath=C:\PSModuleAnalysisCachePath\ModuleAnalysisCache")
+        );
+        assert!(!vars.iter().any(|v| v.contains("CST_SECRET_TOKEN")));
+        assert!(!vars.iter().any(|v| v.contains(r"C:\Untrusted\Modules")));
     }
 
     #[test]

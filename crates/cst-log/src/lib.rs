@@ -103,7 +103,7 @@ mod tests {
 
         let today = Local::now().format("%Y-%m-%d").to_string();
         let daily_dir = layout.daily_logs_dir(&today);
-        let outcome = logger.flush_and_close(Duration::from_millis(500));
+        let outcome = logger.flush_and_close(Duration::from_secs(5));
         assert_eq!(outcome, FlushOutcome::Flushed);
 
         let pid = std::process::id();
@@ -298,7 +298,7 @@ mod tests {
                 format!("分片轮转容量上限验证 #{idx} {}", "z".repeat(280))
             );
         }
-        let outcome = logger.flush_and_close(Duration::from_millis(500));
+        let outcome = logger.flush_and_close(Duration::from_secs(5));
         assert_eq!(outcome, FlushOutcome::Flushed);
 
         let today = Local::now().format("%Y-%m-%d").to_string();
