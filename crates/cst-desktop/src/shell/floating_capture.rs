@@ -23,10 +23,11 @@ use crate::accessibility::A11yElementExt as _;
 use crate::theme::motion::DesktopTooltipExt as _;
 use crate::theme::{DesktopPalette, motion, radius};
 use crate::workbench::image_viewer::{
-    LightboxActionCb, LightboxImageTarget, LightboxQueueNav, build_bounded_dock_thumbnail_bytes,
-    evict_gpui_image_cache_handle, gpui_image_from_bytes, gpui_image_from_handle,
-    render_env_corner_badge_scaled, render_image_lightbox_modal_inert,
-    render_image_lightbox_modal_with_nav,
+    LightboxActionCb, LightboxImageTarget, LightboxPlaceholderTarget, LightboxQueueNav,
+    LightboxStagePlaceholder, build_bounded_dock_thumbnail_bytes, evict_gpui_image_cache_handle,
+    gpui_image_from_bytes, gpui_image_from_handle, render_env_corner_badge_scaled,
+    render_image_lightbox_modal_inert, render_image_lightbox_modal_with_nav,
+    render_image_lightbox_placeholder_modal_with_nav,
 };
 
 /// 软上限：超出 12 张时优先把最旧的内存句柄降级为磁盘暂存引用，不静默丢弃已领取截图（B07）。
@@ -547,6 +548,12 @@ impl FloatingDockDragState {
 
 const DOCK_DRAG_THRESHOLD_PX: f32 = 5.0;
 
+enum FloatingLightboxLoad {
+    Loaded(Arc<Image>),
+    Loading,
+    Failed,
+}
+
 impl AppShell {
     pub(super) fn is_on_composer_route(&self) -> bool {
         matches!(self.route, ShellRoute::Home)
@@ -630,23 +637,29 @@ impl AppShell {
     }
 
     /// 灯箱预览按需加载：内存句柄走 24 MiB 字节预算 LRU，磁盘降级项在后台线程异步读盘并入 16 MiB 预算（P2-08）。
+    /// 返回三态以便加载中/失败时保留完整灯箱交互框架（上一张、下一张、删除、重试与关闭）。
     fn ensure_lightbox_image_loaded(
         &self,
         entry: &FloatingCaptureEntry,
         cx: &mut Context<Self>,
-    ) -> Option<Arc<Image>> {
+    ) -> FloatingLightboxLoad {
         match entry {
-            FloatingCaptureEntry::Loaded(h) => Some(gpui_image_from_handle(h)),
+            FloatingCaptureEntry::Loaded(h) => FloatingLightboxLoad::Loaded(gpui_image_from_handle(h)),
             FloatingCaptureEntry::StagedDisk {
                 capture_id,
                 mime_type,
                 ..
             } => {
-                entry.disk_path()?;
+                if entry.disk_path().is_none() {
+                    return FloatingLightboxLoad::Failed;
+                }
                 let existing = DISK_LIGHTBOX_CACHE.with(|c| c.borrow_mut().lookup(capture_id));
                 match existing {
-                    Some(AsyncImageSlot::Loaded { image, .. }) => return Some(image),
-                    Some(AsyncImageSlot::Loading | AsyncImageSlot::Failed) => return None,
+                    Some(AsyncImageSlot::Loaded { image, .. }) => {
+                        return FloatingLightboxLoad::Loaded(image);
+                    }
+                    Some(AsyncImageSlot::Loading) => return FloatingLightboxLoad::Loading,
+                    Some(AsyncImageSlot::Failed) => return FloatingLightboxLoad::Failed,
                     None => {}
                 }
                 let cid = capture_id.clone();
@@ -668,7 +681,7 @@ impl AppShell {
                     });
                 })
                 .detach();
-                None
+                FloatingLightboxLoad::Loading
             }
         }
     }
@@ -1950,40 +1963,26 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let active_target = self.floating_lightbox_index.and_then(|idx| {
+        let active_entry = self.floating_lightbox_index.and_then(|idx| {
             let total = self.floating_captures.len();
             if total == 0 {
                 return None;
             }
             let clamped = idx.min(total - 1);
-            let entry = self.floating_captures[clamped].clone();
-            let image = self.ensure_lightbox_image_loaded(&entry, cx)?;
-            let (dimensions, draft_handle) = match &entry {
-                FloatingCaptureEntry::Loaded(h) => (Some(h.dimensions()), Some(h.clone())),
-                FloatingCaptureEntry::StagedDisk { .. } => (None, None),
-            };
-            let target = LightboxImageTarget {
-                title: SharedString::from(format!("暂存截图 {}", clamped + 1)),
-                dimensions,
-                image,
-                prior_focus: self.floating_lightbox_prior_focus.clone(),
-                env_context: entry.env_context(),
-                draft_image_handle: draft_handle,
-                readonly_queue: None,
-            };
-            Some((clamped, total, entry.has_env_context(), target))
+            Some((clamped, total, self.floating_captures[clamped].clone()))
         });
 
         let scrim_p = motion::surface_presence(
             "floating-image-lightbox",
-            active_target.is_some(),
+            active_entry.is_some(),
             motion::MODAL_OPEN,
             window,
             cx,
         );
 
-        if let Some((clamped, total, has_env, target)) = active_target {
-            self.last_floating_lightbox = Some(target.clone());
+        if let Some((clamped, total, entry)) = active_entry {
+            let has_env = entry.has_env_context();
+            let title = SharedString::from(format!("暂存截图 {}", clamped + 1));
 
             let ent_close = entity.clone();
             let ent_strip = entity.clone();
@@ -2045,35 +2044,127 @@ impl AppShell {
                 });
             });
 
-            return Some(
-                render_image_lightbox_modal_with_nav(
-                    scrim_p,
-                    &target,
-                    &chrome.palette,
-                    chrome.transparency_enabled,
-                    chrome.scale_factor,
-                    window.viewport_size(),
-                    &self.floating_lightbox_trap_focus,
-                    &self.floating_lightbox_close_focus,
-                    move |w, cx| {
-                        ent_close.update(cx, |this, cx| {
-                            this.close_floating_lightbox(w, cx);
+            let queue_nav = Some(LightboxQueueNav {
+                index: clamped,
+                total,
+                show_blank_env_panel: true,
+                on_prev,
+                on_next,
+                on_delete: Some(on_delete),
+            });
+
+            match self.ensure_lightbox_image_loaded(&entry, cx) {
+                FloatingLightboxLoad::Loaded(image) => {
+                    let (dimensions, draft_handle) = match &entry {
+                        FloatingCaptureEntry::Loaded(h) => (Some(h.dimensions()), Some(h.clone())),
+                        FloatingCaptureEntry::StagedDisk { .. } => (None, None),
+                    };
+                    let target = LightboxImageTarget {
+                        title,
+                        dimensions,
+                        image,
+                        prior_focus: self.floating_lightbox_prior_focus.clone(),
+                        env_context: entry.env_context(),
+                        draft_image_handle: draft_handle,
+                        readonly_queue: None,
+                    };
+                    self.last_floating_lightbox = Some(target.clone());
+                    return Some(
+                        render_image_lightbox_modal_with_nav(
+                            scrim_p,
+                            &target,
+                            &chrome.palette,
+                            chrome.transparency_enabled,
+                            chrome.scale_factor,
+                            window.viewport_size(),
+                            &self.floating_lightbox_trap_focus,
+                            &self.floating_lightbox_close_focus,
+                            move |w, cx| {
+                                ent_close.update(cx, |this, cx| {
+                                    this.close_floating_lightbox(w, cx);
+                                });
+                            },
+                            on_strip_env,
+                            queue_nav,
+                            window,
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                }
+                FloatingLightboxLoad::Loading => {
+                    let target = LightboxPlaceholderTarget {
+                        title,
+                        item_id: SharedString::from(entry.dock_cache_key()),
+                        env_context: entry.env_context(),
+                        stage: LightboxStagePlaceholder::Loading,
+                    };
+                    return Some(
+                        render_image_lightbox_placeholder_modal_with_nav(
+                            scrim_p,
+                            &target,
+                            &chrome.palette,
+                            chrome.transparency_enabled,
+                            chrome.scale_factor,
+                            window.viewport_size(),
+                            &self.floating_lightbox_trap_focus,
+                            &self.floating_lightbox_close_focus,
+                            move |w, cx| {
+                                ent_close.update(cx, |this, cx| {
+                                    this.close_floating_lightbox(w, cx);
+                                });
+                            },
+                            on_strip_env,
+                            queue_nav,
+                            window,
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                }
+                FloatingLightboxLoad::Failed => {
+                    let ent_retry = entity.clone();
+                    let on_retry: LightboxActionCb = Rc::new(move |_: &mut Window, cx: &mut App| {
+                        ent_retry.update(cx, |this, cx| {
+                            if let Some(item) = this.floating_captures.get(clamped).cloned() {
+                                evict_floating_entry_caches(&item, cx);
+                                cx.notify();
+                            }
                         });
-                    },
-                    on_strip_env,
-                    Some(LightboxQueueNav {
-                        index: clamped,
-                        total,
-                        show_blank_env_panel: true,
-                        on_prev,
-                        on_next,
-                        on_delete: Some(on_delete),
-                    }),
-                    window,
-                    cx,
-                )
-                .into_any_element(),
-            );
+                    });
+                    let target = LightboxPlaceholderTarget {
+                        title,
+                        item_id: SharedString::from(entry.dock_cache_key()),
+                        env_context: entry.env_context(),
+                        stage: LightboxStagePlaceholder::Failed {
+                            message: SharedString::from("暂存截图读取失败，文件不可读或已移出。"),
+                            on_retry: Some(on_retry),
+                        },
+                    };
+                    return Some(
+                        render_image_lightbox_placeholder_modal_with_nav(
+                            scrim_p,
+                            &target,
+                            &chrome.palette,
+                            chrome.transparency_enabled,
+                            chrome.scale_factor,
+                            window.viewport_size(),
+                            &self.floating_lightbox_trap_focus,
+                            &self.floating_lightbox_close_focus,
+                            move |w, cx| {
+                                ent_close.update(cx, |this, cx| {
+                                    this.close_floating_lightbox(w, cx);
+                                });
+                            },
+                            on_strip_env,
+                            queue_nav,
+                            window,
+                            cx,
+                        )
+                        .into_any_element(),
+                    );
+                }
+            }
         }
 
         if scrim_p > 0.001 {
@@ -2640,5 +2731,95 @@ mod tests {
             assert_eq!(v.preview_opens, 1);
         })
         .unwrap();
+    }
+
+    #[gpui::test]
+    fn failed_staged_disk_capture_keeps_lightbox_controls_and_recovers_on_retry(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let win = test_shell(cx, &rt);
+        let png = capture_png();
+        let missing_path =
+            std::env::temp_dir().join(format!("cst-missing-capture-{}.png", uuid::Uuid::new_v4()));
+        let missing_id = format!("staged-missing-{}", uuid::Uuid::new_v4());
+
+        win.update(cx, |shell, window, cx| {
+            let loaded_handle = shell
+                .client
+                .with_workspace(|ws| {
+                    ws.image_pool().admit_captured_image(
+                        png.clone(),
+                        Some("loaded.png".to_owned()),
+                        None,
+                        Some("loaded-0".to_owned()),
+                        None,
+                    )
+                })
+                .unwrap();
+            shell.floating_captures.push(FloatingCaptureEntry::Loaded(loaded_handle));
+            shell.floating_captures.push(FloatingCaptureEntry::StagedDisk {
+                capture_id: missing_id.clone(),
+                mime_type: "image/png".to_owned(),
+                staged_path: Some(missing_path.to_string_lossy().into_owned()),
+                local_copy: None,
+                env_context: None,
+                file_name: Some("missing.png".to_owned()),
+            });
+            shell.floating_lightbox_index = Some(1);
+            shell.floating_lightbox_close_focus.focus(window, cx);
+            cx.notify();
+        })
+        .unwrap();
+
+        // Render frame 1 (triggers async load -> Loading placeholder), settle background read -> Failed placeholder.
+        cx.update_window(*win, |_, window, cx| {
+            window.refresh();
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(*win, |_, window, cx| {
+            window.refresh();
+            window.render_frame(cx);
+            assert!(window.try_find("image-lightbox-focus-trap").is_some());
+            assert!(window.try_find("image-lightbox-placeholder-stage").is_some());
+            assert!(window.try_find("image-lightbox-retry-btn").is_some());
+            assert!(window.try_find("image-lightbox-prev-btn").is_some());
+            assert!(window.try_find("image-lightbox-delete-btn").is_some());
+        })
+        .unwrap();
+
+        // Restore the missing file on disk, click Retry, and confirm the image loads cleanly.
+        std::fs::write(&missing_path, &png).unwrap();
+        cx.update_window(*win, |_, window, cx| {
+            window.click("image-lightbox-retry-btn", cx);
+            window.refresh();
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(*win, |_, window, cx| {
+            window.refresh();
+            window.render_frame(cx);
+            assert!(window.try_find("image-lightbox-retry-btn").is_none());
+            assert!(window.try_find("image-lightbox-copy-btn").is_some());
+        })
+        .unwrap();
+
+        // Verify navigation back to index 0 works from the same lightbox.
+        cx.update_window(*win, |_, window, cx| {
+            window.click("image-lightbox-prev-btn", cx);
+        })
+        .unwrap();
+        win.read_with(cx, |shell, _| {
+            assert_eq!(shell.floating_lightbox_index, Some(0));
+        })
+        .unwrap();
+
+        let _ = std::fs::remove_file(&missing_path);
     }
 }

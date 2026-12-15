@@ -51,7 +51,7 @@ pub use screen::{
 };
 
 /// Single-image message attachment ceiling enforced consistently before staging/delivery (P1-07).
-pub const MAX_COMPOSER_CAPTURE_BYTES: usize = 12 * 1024 * 1024;
+pub const MAX_COMPOSER_CAPTURE_BYTES: usize = cst_os::MAX_SUBMISSION_IMAGE_BYTES;
 /// Upper safety bound for full-resolution lossless captures (covers high-entropy 8K RGBA PNGs).
 pub const MAX_LOSSLESS_CAPTURE_BYTES: usize = 160 * 1024 * 1024;
 

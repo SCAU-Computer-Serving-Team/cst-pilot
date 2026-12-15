@@ -10,12 +10,9 @@ use sha2::{Digest, Sha256};
 
 use crate::error::ClientError;
 
-/// Maximum compressed payload size per single message submission (`12 MiB`).
-pub const MAX_SUBMISSION_IMAGE_BYTES: usize = 12 * 1024 * 1024;
-/// Maximum width or height of a single image in pixels (`8192 px`).
-pub const MAX_IMAGE_DIMENSION_PX: u32 = 8192;
-/// Maximum decoded RGBA frame bytes of a single image (`36 MiB`, decompression-bomb guard).
-pub const MAX_SINGLE_DECODED_BYTES: usize = 36 * 1024 * 1024;
+pub use cst_os::{
+    MAX_IMAGE_DIMENSION_PX, MAX_SINGLE_DECODED_BYTES, MAX_SUBMISSION_IMAGE_BYTES,
+};
 /// Global retained compressed-byte budget across all live client image handles (`48 MiB`).
 pub const DEFAULT_GLOBAL_IMAGE_BUDGET_BYTES: usize = 48 * 1024 * 1024;
 

@@ -1199,18 +1199,42 @@ impl CaptureService {
             return Err(CaptureError::Cancelled);
         }
 
-        // P1-07 Option A：单张截图超过对话 12 MiB 上限时，保持无损全分辨率原像素完整落盘，
-        // 不进入草稿暂存槽、不发虚假 capture_ready 成功事件，改为广播 capture_oversized 引导另存或切至「高」档重截。
-        if raw.bytes.len() > MAX_COMPOSER_CAPTURE_BYTES {
+        // Single-image attachment limits shared with `cst-client::workspace::ImageBudgetPool`:
+        // encoded bytes (> 12 MiB), long edge (> 8192 px), or decoded RGBA (> 36 MiB).
+        // Any violation keeps the full lossless original on disk and emits `capture_oversized`
+        // instead of staging an unrecoverable `capture_ready` entry.
+        if let Err(violation) =
+            cst_os::check_composer_image_limits(raw.bytes.len(), raw.width, raw.height)
+        {
             let saved = self.oversized.save_original(&raw, binding.target).await?;
             let size_label = cst_capture::format_notice_bytes(saved.bytes);
-            let message = format!(
-                "当前截图为 {size_label}（{}×{}），超出单条对话 12 MiB 上限；原图已完整保存，可直接查看或切换至「高」档重截。",
-                saved.width, saved.height
-            );
+            let (notice_title, message) = match violation {
+                cst_os::ComposerImageLimitViolation::EncodedBytes { .. } => (
+                    "截图超出 12 MiB 对话上限",
+                    format!(
+                        "当前截图为 {size_label}（{}×{}），超出单条对话 12 MiB 上限；原图已完整保存，可直接查看或切换至「高」档重截。",
+                        saved.width, saved.height
+                    ),
+                ),
+                cst_os::ComposerImageLimitViolation::Dimension { max_edge, .. } => (
+                    "截图超出单张尺寸上限",
+                    format!(
+                        "当前截图分辨率为 {}×{}（{size_label}），超出单张图片 {max_edge}×{max_edge} 像素上限；原图已完整保存，可直接查看或切换至「高」档重截。",
+                        saved.width, saved.height
+                    ),
+                ),
+                cst_os::ComposerImageLimitViolation::DecodedRgbaBytes { .. } => (
+                    "截图超出单张解码内存上限",
+                    format!(
+                        "当前截图分辨率为 {}×{}（{size_label}），解码位图超出单张图片 36 MiB 上限；原图已完整保存，可直接查看或切换至「高」档重截。",
+                        saved.width, saved.height
+                    ),
+                ),
+            };
             let download_url = format!("/api/capture/saved/{}/download", saved.id);
             let mut evt = json!({
                 "type": "capture_oversized",
+                "reason": violation.reason_code(),
                 "target": binding.target.as_str(),
                 "captureId": saved.id,
                 "trigger": raw.trigger,
@@ -1219,6 +1243,8 @@ impl CaptureService {
                 "height": saved.height,
                 "bytes": saved.bytes,
                 "maxBytes": MAX_COMPOSER_CAPTURE_BYTES,
+                "maxDimensionPx": cst_os::MAX_IMAGE_DIMENSION_PX,
+                "maxDecodedBytes": cst_os::MAX_SINGLE_DECODED_BYTES,
                 "fileName": saved.file_name,
                 "downloadUrl": download_url,
                 "notify": raw.notify,
@@ -1269,7 +1295,7 @@ impl CaptureService {
                     cst_capture::NoticeActivation::None
                 };
                 cst_capture::show_quick_capture_notification(cst_capture::QuickCaptureNotice {
-                    title: "截图超出 12 MiB 对话上限".to_owned(),
+                    title: notice_title.to_owned(),
                     body: format!(
                         "{}×{} · {size_label} · 原图已保存至本地，可切换至「高」档重截",
                         saved.width, saved.height
@@ -1599,6 +1625,98 @@ mod tests {
                 .expect("delete")
         );
         assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn lossless_capture_exceeding_decoded_or_dimension_limit_routes_to_oversized_original() {
+        let dir = std::env::temp_dir().join(format!("cst-cap-limits-{}", Uuid::new_v4()));
+        let _ = fs::create_dir_all(&dir);
+        let mode = ModeController::new(crate::mode::ModeControllerConfig::default());
+        let events = SessionEvents::new();
+        let svc = CaptureService::new(
+            dir.clone(),
+            dir.clone(),
+            dir.clone(),
+            dir.clone(),
+            mode.clone(),
+            events.clone(),
+        );
+        let binding = svc.binding().unwrap();
+        let tiny_png: Vec<u8> = vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0,
+            0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0, 0x90, 0x77, 0x53, 0xDE,
+        ];
+
+        // 1) 5120x2880 low-byte lossless PNG (< 12 MiB encoded, 56.25 MiB > 36 MiB decoded RGBA).
+        let raw_decoded = RawCapturedImage {
+            id: "cap-decoded-limit".to_owned(),
+            trigger: CaptureTrigger::Quick,
+            mime_type: "image/png".to_owned(),
+            bytes: tiny_png.clone(),
+            width: 5120,
+            height: 2880,
+            original_bytes: 5120 * 2880 * 4,
+            sha256: "a".repeat(64),
+            env_context: None,
+            copied_to_clipboard: false,
+            focus_app: false,
+            notify: false,
+        };
+        let evt_decoded = svc
+            .deliver_raw_capture(raw_decoded, binding, None)
+            .await
+            .expect("decoded-limit capture should save original");
+        assert_eq!(evt_decoded["type"], "capture_oversized");
+        assert_eq!(evt_decoded["reason"], "decoded_bytes");
+        assert_eq!(evt_decoded["maxDecodedBytes"], cst_os::MAX_SINGLE_DECODED_BYTES);
+        assert!(
+            evt_decoded["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("36 MiB"))
+        );
+        assert!(
+            evt_decoded["savedPath"]
+                .as_str()
+                .is_some_and(|p| Path::new(p).is_file())
+        );
+        // Must NOT enter draft staging slot.
+        assert_eq!(
+            svc.staging
+                .claim_for_caller("cap-decoded-limit", CallerIdentity::App)
+                .await
+                .unwrap_err(),
+            CaptureClaimError::NotFound
+        );
+
+        // 2) 8200x64 low-byte PNG (< 12 MiB encoded, < 36 MiB decoded, > 8192 px long edge).
+        let raw_dim = RawCapturedImage {
+            id: "cap-dim-limit".to_owned(),
+            trigger: CaptureTrigger::Region,
+            mime_type: "image/png".to_owned(),
+            bytes: tiny_png,
+            width: 8200,
+            height: 64,
+            original_bytes: 8200 * 64 * 4,
+            sha256: "b".repeat(64),
+            env_context: None,
+            copied_to_clipboard: false,
+            focus_app: false,
+            notify: false,
+        };
+        let evt_dim = svc
+            .deliver_raw_capture(raw_dim, binding, None)
+            .await
+            .expect("dimension-limit capture should save original");
+        assert_eq!(evt_dim["type"], "capture_oversized");
+        assert_eq!(evt_dim["reason"], "dimension");
+        assert_eq!(evt_dim["maxDimensionPx"], cst_os::MAX_IMAGE_DIMENSION_PX);
+        assert!(
+            evt_dim["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("8192×8192"))
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

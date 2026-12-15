@@ -2,8 +2,19 @@ import { ArrowLeft, Download } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { apiJson, sessionPath } from "../data/api";
+import { cachedSetting, invalidateSetting, loadSetting, subscribeSetting } from "../data/settings-resource-cache";
 import type { ExportOptions, ExportSnapshot, SessionExport } from "../data/types";
+import { useGlobalEvents } from "../data/web-state";
 import { ExportPreview } from "../exports/export-preview";
+import {
+	buildExportRequestBody,
+	CAPTURE_SETTINGS_PATH,
+	clampPresetForFormat,
+	type ExportQualityPreset,
+	type GlobalCaptureExportDefaults,
+	resolveGlobalExportDefaultPreset,
+	shouldRefreshExportCaptureDefaults,
+} from "../exports/export-quality";
 import { ExportResult } from "../exports/export-result";
 import { ExportSelect } from "../exports/export-select";
 import { ErrorNotice } from "../shell/error-notice";
@@ -11,8 +22,6 @@ import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shel
 import { isNavigationKeyEvent } from "../shell/keyboard-navigation";
 import { useSmoothWheel } from "../shell/smooth-wheel";
 import { SidebarHeaderToggle, useWorkspaceShell } from "../shell/workspace-shell-context";
-
-type ExportQualityPreset = NonNullable<ExportOptions["compressionPreset"]>;
 
 const EXPORT_FOCUS_KEYS = ["format", "preset", "theme", "thinking", "tools", "save", "open"] as const;
 type ExportFocusKey = (typeof EXPORT_FOCUS_KEYS)[number];
@@ -23,15 +32,6 @@ const QUALITY_TIERS: readonly { id: ExportQualityPreset; label: string }[] = [
 	{ id: "high", label: "高" },
 	{ id: "lossless", label: "无损" },
 ];
-
-type GlobalCaptureExportDefaults = {
-	settings?: {
-		exportCompressEnabled?: boolean;
-		compression?: {
-			preset?: ExportQualityPreset;
-		};
-	};
-};
 
 function initialOptions(): ExportOptions {
 	const theme = document.documentElement.dataset.theme;
@@ -46,29 +46,6 @@ function initialOptions(): ExportOptions {
 	};
 }
 
-function clampPresetForFormat(
-	format: ExportOptions["format"],
-	preset: ExportQualityPreset | undefined,
-): ExportQualityPreset | undefined {
-	if (!preset || format === "html") return undefined;
-	return format === "jpeg" && preset === "lossless" ? "high" : preset;
-}
-
-function buildExportRequestBody(
-	options: ExportOptions,
-	userOverridePreset: ExportQualityPreset | undefined,
-): ExportOptions {
-	const base: ExportOptions = {
-		format: options.format,
-		theme: options.theme,
-		includeThinking: options.includeThinking,
-		includeTools: options.includeTools,
-	};
-	// 仅在用户显式覆盖质量档时传递 compressionPreset；未覆盖时省略该字段，由服务端统一解析全局默认（P1-12）
-	const explicit = clampPresetForFormat(options.format, userOverridePreset);
-	return explicit ? { ...base, compressionPreset: explicit } : base;
-}
-
 export default function ExportSession() {
 	const { sessionId = "" } = useParams();
 	return <ExportSessionContent key={sessionId} sessionId={sessionId} />;
@@ -78,8 +55,11 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 	const navigate = useNavigate();
 	const shell = useWorkspaceShell();
 	const [options, setOptions] = useState<ExportOptions>(initialOptions);
-	const [globalDefaultPreset, setGlobalDefaultPreset] = useState<ExportQualityPreset | undefined>(undefined);
+	const [globalDefaultPreset, setGlobalDefaultPreset] = useState<ExportQualityPreset | undefined>(() =>
+		resolveGlobalExportDefaultPreset(cachedSetting<GlobalCaptureExportDefaults>(CAPTURE_SETTINGS_PATH)),
+	);
 	const [userOverridePreset, setUserOverridePreset] = useState<ExportQualityPreset | undefined>(undefined);
+	const sawStreamError = useRef(false);
 	const [snapshot, setSnapshot] = useState<ExportSnapshot>();
 	const [result, setResult] = useState<SessionExport>();
 	const [busy, setBusy] = useState(false);
@@ -114,21 +94,33 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 		};
 	}, []);
 	useEffect(() => {
-		const controller = new AbortController();
-		void apiJson<GlobalCaptureExportDefaults>("/api/settings/capture", { signal: controller.signal })
-			.then((payload) => {
-				if (controller.signal.aborted) return;
-				const enabled = payload?.settings?.exportCompressEnabled ?? true;
-				const basePreset: ExportQualityPreset = enabled
-					? (payload?.settings?.compression?.preset ?? "medium")
-					: "lossless";
-				setGlobalDefaultPreset(basePreset);
-			})
-			.catch(() => {
-				/* 读取全局截图设置失败时保持未加载态，提交省略 compressionPreset 由服务端解析默认 */
-			});
-		return () => controller.abort();
+		const unsubscribe = subscribeSetting(CAPTURE_SETTINGS_PATH, (value) => {
+			if (value !== undefined) {
+				setGlobalDefaultPreset(resolveGlobalExportDefaultPreset(value as GlobalCaptureExportDefaults));
+			}
+		});
+		// 挂载时从服务端刷新一次，避免离开设置页期间桌面端或另一标签页已修改默认画质。
+		invalidateSetting(CAPTURE_SETTINGS_PATH);
+		void loadSetting<GlobalCaptureExportDefaults>(CAPTURE_SETTINGS_PATH).catch(() => {
+			/* 读取全局截图设置失败时保持现有态，提交省略 compressionPreset 由服务端解析默认 */
+		});
+		return unsubscribe;
 	}, []);
+	useGlobalEvents((name, raw) => {
+		if (name === "error") {
+			sawStreamError.current = true;
+			return;
+		}
+		if (name === "reset") {
+			sawStreamError.current = false;
+			return;
+		}
+		if (!shouldRefreshExportCaptureDefaults(name, raw?.data, sawStreamError.current)) return;
+		if (name === "open") sawStreamError.current = false;
+		invalidateSetting(CAPTURE_SETTINGS_PATH);
+		void loadSetting<GlobalCaptureExportDefaults>(CAPTURE_SETTINGS_PATH).catch(() => {});
+	});
+	const activePreset = clampPresetForFormat(options.format, userOverridePreset ?? globalDefaultPreset);
 	useEffect(() => {
 		key.current = undefined;
 		setResult(undefined);
@@ -138,7 +130,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 		const controller = new AbortController();
 		void apiJson<ExportSnapshot>(sessionPath(sessionId, "/exports/preview"), {
 			method: "POST",
-			body: buildExportRequestBody(options, userOverridePreset),
+			body: buildExportRequestBody(options, activePreset),
 			signal: controller.signal,
 		})
 			.then((value) => {
@@ -151,7 +143,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 				if (!controller.signal.aborted) setPreviewError(cause instanceof Error ? cause.message : "预览未能加载");
 			});
 		return () => controller.abort();
-	}, [sessionId, options, userOverridePreset]);
+	}, [sessionId, options, activePreset]);
 	useEffect(() => {
 		if (!result || result.status === "completed" || result.status === "failed") return;
 		const controller = new AbortController();
@@ -170,7 +162,6 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 	const running = busy || result?.status === "queued" || result?.status === "rendering";
 	const isImageExport = options.format !== "html";
 	const isJpeg = options.format === "jpeg";
-	const activePreset = clampPresetForFormat(options.format, userOverridePreset ?? globalDefaultPreset);
 	const hasOpenButton = result?.status === "completed";
 	const visibleKeys: ExportFocusKey[] = useMemo(
 		() => [
@@ -200,7 +191,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 		try {
 			const value = await apiJson<SessionExport>(sessionPath(sessionId, "/exports"), {
 				method: "POST",
-				body: buildExportRequestBody(options, userOverridePreset),
+				body: buildExportRequestBody(options, activePreset),
 				idempotencyKey: key.current,
 			});
 			if (active.current) {
@@ -212,7 +203,7 @@ function ExportSessionContent({ sessionId }: { sessionId: string }) {
 		} finally {
 			if (active.current) setBusy(false);
 		}
-	}, [running, snapshot, previewPending, sessionId, options, userOverridePreset]);
+	}, [running, snapshot, previewPending, sessionId, options, activePreset]);
 	useEffect(() => {
 		if (overlayBlocked) return;
 		const onKey = (event: KeyboardEvent) => {

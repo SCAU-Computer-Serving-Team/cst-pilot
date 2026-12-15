@@ -3,6 +3,7 @@
 pub mod bitlocker_password;
 pub mod discovery;
 pub mod fs_safe;
+pub mod image_limits;
 pub mod json;
 pub mod layout;
 pub mod locks;
@@ -32,6 +33,10 @@ pub use fs_safe::{
     is_same_existing_file, is_storage_full_io, is_transient_replace_error, link_count,
     open_exclusive_temp_file_in_pinned_dir, open_read_in_pinned_dir, pin_child_directory_handle,
     pin_directory_handle, try_open_read_in_pinned_dir, try_pin_child_directory_handle,
+};
+pub use image_limits::{
+    ComposerImageLimitViolation, MAX_IMAGE_DIMENSION_PX, MAX_SINGLE_DECODED_BYTES,
+    MAX_SUBMISSION_IMAGE_BYTES, check_composer_image_limits,
 };
 pub use json::{parse_local_json, parse_strict_json, strip_json_comments};
 pub use layout::{
