@@ -129,6 +129,8 @@ pub struct AllSessionsView {
     scroll_handle: VirtualListScrollHandle,
     smooth_scroll: SmoothWheelController,
     batch_mode: bool,
+    confirm_batch_delete: bool,
+    confirm_delete_trap_focus: FocusHandle,
     selected_ids: BTreeSet<String>,
     optimistically_hidden_ids: BTreeSet<String>,
     optimistic_titles: BTreeMap<String, String>,
@@ -156,6 +158,8 @@ impl AllSessionsView {
             scroll_handle: VirtualListScrollHandle::new(),
             smooth_scroll: SmoothWheelController::new(),
             batch_mode: false,
+            confirm_batch_delete: false,
+            confirm_delete_trap_focus: cx.focus_handle(),
             selected_ids: BTreeSet::new(),
             optimistically_hidden_ids: BTreeSet::new(),
             optimistic_titles: BTreeMap::new(),
@@ -283,10 +287,16 @@ impl AllSessionsView {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.has_rename_modal()
+            || self.confirm_batch_delete
             || self.context_menu.is_some()
             || !self.focus.is_focused(window)
             || event.keystroke.modifiers != gpui::Modifiers::default()
         {
+            return;
+        }
+        if event.keystroke.key.as_str() == "escape" && !self.batch_mode {
+            cx.stop_propagation();
+            cx.emit(AllSessionsEvent::NavigateBack);
             return;
         }
         let sessions = self.session_rows();
@@ -343,7 +353,10 @@ impl AllSessionsView {
     }
 
     pub fn dismiss_batch_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.has_rename_modal() {
+        if self.confirm_batch_delete {
+            self.confirm_batch_delete = false;
+            self.focus.focus(window, cx);
+        } else if self.has_rename_modal() {
             self.close_rename(window, cx);
         } else if self.context_menu.take().is_some() {
             self.focus.focus(window, cx);
@@ -392,15 +405,30 @@ impl AllSessionsView {
         cx.notify();
     }
 
-    fn execute_batch_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn request_batch_delete_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.prune_selection(&self.visible_sessions());
         if self.selected_ids.is_empty() {
             return;
         }
-        let targets = std::mem::take(&mut self.selected_ids).into_iter().collect();
+        self.confirm_batch_delete = true;
+        self.confirm_delete_trap_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn execute_batch_delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prune_selection(&self.visible_sessions());
+        self.confirm_batch_delete = false;
+        if self.selected_ids.is_empty() {
+            self.focus.focus(window, cx);
+            cx.notify();
+            return;
+        }
+        let targets: Vec<String> = std::mem::take(&mut self.selected_ids).into_iter().collect();
+        let count = targets.len();
         self.batch_mode = false;
         self.focus.focus(window, cx);
         self.delete_sessions_optimistic(targets, cx);
+        cx.emit(AllSessionsEvent::Notice(format!("已删除 {count} 个会话")));
     }
 
     pub(crate) fn delete_sessions_optimistic(
@@ -1463,6 +1491,7 @@ impl Render for AllSessionsView {
                 .child(cjk_inline_label("完成"))
                 .into_any_element()
         } else {
+            let can_manage = !visible.is_empty();
             apply_scale(div(), scale::UI_MEDIUM)
                 .id("all-sessions-enter-batch-btn")
                 .test_support()
@@ -1470,16 +1499,23 @@ impl Render for AllSessionsView {
                 .h(height::CONTROL)
                 .px(space::MD)
                 .rounded(radius::CONTROL)
-                .text_color(palette.text_secondary)
+                .text_color(if can_manage {
+                    palette.text_secondary
+                } else {
+                    palette.text_muted
+                })
                 .flex()
                 .items_center()
-                .hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.context_menu = None;
-                    this.batch_mode = true;
-                    this.selected_ids.clear();
-                    cx.notify();
-                }))
+                .when(!can_manage, |el| el.opacity(0.45).cursor_default())
+                .when(can_manage, |el| {
+                    el.hover(|s| s.bg(palette.bg_item_hover).text_color(palette.text_primary))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.context_menu = None;
+                            this.batch_mode = true;
+                            this.selected_ids.clear();
+                            cx.notify();
+                        }))
+                })
                 .child(cjk_inline_label("管理"))
                 .into_any_element()
         };
@@ -1549,7 +1585,7 @@ impl Render for AllSessionsView {
                                 .items_center()
                                 .hover(|s| s.bg(palette.bg_item_hover))
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.execute_batch_delete(window, cx)
+                                    this.request_batch_delete_confirm(window, cx)
                                 }))
                                 .child(cjk_inline_label("删除")),
                         ),
@@ -1558,6 +1594,7 @@ impl Render for AllSessionsView {
 
         let kbd_style = self.client.snapshot().desktop_settings.keyboard_focus_style;
         let kbd_target = if self.has_rename_modal()
+            || self.confirm_batch_delete
             || self.context_menu.is_some()
             || !self.focus.is_focused(window)
         {
@@ -1695,6 +1732,147 @@ impl Render for AllSessionsView {
             None
         };
 
+        let batch_delete_confirm_overlay = self.confirm_batch_delete.then(|| {
+            let count = selected_count.max(1);
+            let card = render_frosted_surface(
+                "all-sessions-batch-delete-modal",
+                FrostedGlassSpec::modal(&palette, 8.0),
+                palette.bg_modal,
+                transparency_enabled,
+                scale_factor,
+            )
+            .test_support()
+            .a11y_dialog(
+                "all-sessions-batch-delete-modal",
+                format!("确认删除 {count} 个会话"),
+            )
+            .w(layout::MODAL_STANDARD_WIDTH)
+            .rounded(radius::ROW)
+            .border_1()
+            .border_color(palette.border_subtle)
+            .p(px(20.0))
+            .flex()
+            .flex_col()
+            .gap(space::MD)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key.as_str() == "escape" {
+                    cx.stop_propagation();
+                    this.confirm_batch_delete = false;
+                    this.focus.focus(window, cx);
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::SM)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .child(
+                                Icon::new(IconName::CircleAlert)
+                                    .size(px(16.0))
+                                    .text_color(palette.status_danger),
+                            )
+                            .child(
+                                apply_scale(div(), scale::BODY_SEMIBOLD)
+                                    .text_color(palette.text_primary)
+                                    .child(cjk_inline_label(format!("删除 {count} 个会话？"))),
+                            ),
+                    )
+                    .child(
+                        apply_scale(div(), scale::UI)
+                            .text_color(palette.text_secondary)
+                            .child("删除后无法恢复。"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(space::SM)
+                    .child(
+                        apply_scale(div(), scale::UI_MEDIUM)
+                            .id("all-sessions-cancel-batch-delete-btn")
+                            .test_support()
+                            .a11y_button("all-sessions-cancel-batch-delete-btn", "取消")
+                            .h(height::CONTROL)
+                            .px(space::MD)
+                            .rounded(radius::CONTROL)
+                            .border_1()
+                            .border_color(palette.border_strong)
+                            .bg(palette.bg_elevated)
+                            .text_color(palette.text_primary)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(palette.bg_item_hover))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm_batch_delete = false;
+                                this.focus.focus(window, cx);
+                                cx.notify();
+                            }))
+                            .child(cjk_inline_label("取消")),
+                    )
+                    .child(
+                        apply_scale(div(), scale::UI_MEDIUM)
+                            .id("all-sessions-confirm-batch-delete-btn")
+                            .test_support()
+                            .a11y_button("all-sessions-confirm-batch-delete-btn", "确认删除")
+                            .h(height::CONTROL)
+                            .px(space::LG)
+                            .rounded(radius::CONTROL)
+                            .bg(palette.status_danger)
+                            .text_color(palette.text_on_accent)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.opacity(0.9))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.execute_batch_delete(window, cx);
+                            }))
+                            .child(cjk_inline_label("确认删除")),
+                    ),
+            );
+            render_frosted_scrim(
+                "all-sessions-batch-delete-scrim",
+                FrostedGlassSpec::scrim(&palette),
+                palette.bg_scrim,
+                transparency_enabled,
+                scale_factor,
+            )
+            .test_support()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.confirm_batch_delete = false;
+                    this.focus.focus(window, cx);
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(card.focus_trap(
+                        "all-sessions-batch-delete-focus-trap",
+                        &self.confirm_delete_trap_focus,
+                    )),
+            )
+        });
+
         div()
             .id("all-sessions-view")
             .test_support()
@@ -1748,6 +1926,7 @@ impl Render for AllSessionsView {
                     .children(menu_overlay),
             )
             .children(rename_overlay)
+            .children(batch_delete_confirm_overlay)
     }
 }
 

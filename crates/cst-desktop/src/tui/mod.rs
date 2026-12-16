@@ -399,9 +399,15 @@ impl TuiView {
         }
     }
 
-    fn resolve_tui_theme(_mode: ThemeModeDto, _appearance: WindowAppearance) -> ResolvedTuiTheme {
-        // Phase 10 dark-only TUI specification (`10.tui.md` §2.3 & §6.1).
-        ResolvedTuiTheme::Dark
+    fn resolve_tui_theme(mode: ThemeModeDto, appearance: WindowAppearance) -> ResolvedTuiTheme {
+        match mode {
+            ThemeModeDto::Light => ResolvedTuiTheme::Light,
+            ThemeModeDto::Dark => ResolvedTuiTheme::Dark,
+            ThemeModeDto::System => match appearance {
+                WindowAppearance::Light | WindowAppearance::VibrantLight => ResolvedTuiTheme::Light,
+                _ => ResolvedTuiTheme::Dark,
+            },
+        }
     }
 
     fn animations_frozen(&self, window: &Window, cx: &App) -> bool {
@@ -2500,7 +2506,11 @@ impl Render for TuiView {
                 bitlocker_modal.or_else(|| self.last_bitlocker_modal.clone())
         {
             let interactive = bitlocker_open;
-            let dark_palette = DesktopPalette::for_mode(ResolvedTheme::Dark);
+            let dark_palette = DesktopPalette::for_mode(if resolved_theme.is_dark() {
+                ResolvedTheme::Dark
+            } else {
+                ResolvedTheme::Light
+            });
             let scale_factor = window.scale_factor().max(1.0);
             let transparency_enabled = theme_global.transparency_enabled;
             let mono = theme_global.mono_font_family.clone();
@@ -2662,7 +2672,11 @@ impl Render for TuiView {
         } else if show_tree && let Some(modal) = tree_modal.or_else(|| self.last_tree_modal.clone())
         {
             let interactive = tree_open;
-            let dark_palette = DesktopPalette::for_mode(ResolvedTheme::Dark);
+            let dark_palette = DesktopPalette::for_mode(if resolved_theme.is_dark() {
+                ResolvedTheme::Dark
+            } else {
+                ResolvedTheme::Light
+            });
             let scale_factor = window.scale_factor().max(1.0);
             let transparency_enabled = theme_global.transparency_enabled;
             let mono = theme_global.mono_font_family.clone();

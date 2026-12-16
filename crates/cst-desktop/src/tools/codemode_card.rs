@@ -309,6 +309,7 @@ fn render_cm_image_thumb(
         .child(
             img(ImageSource::Image(Arc::clone(&img_arc)))
                 .size_full()
+                .rounded(radius::CONTROL)
                 .object_fit(ObjectFit::Cover),
         );
 

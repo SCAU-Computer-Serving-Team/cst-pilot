@@ -337,10 +337,11 @@ pub mod motion {
         } else {
             0.0
         };
+        let duration = if expanded { NORMAL } else { SURFACE_CLOSE };
         let turns = transition(
             tid,
             target,
-            Transition::new(NORMAL).ease(ease_out()),
+            Transition::new(duration).ease(ease_out()),
             window,
             cx,
         );
@@ -740,9 +741,24 @@ pub mod motion {
         })
     }
 
+    static COLLAPSE_LAYOUT_EPOCH: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+
+    /// Monotonic epoch bumped while any `animated_collapse*` transition is actively changing
+    /// height (and once on settle) so GPUI virtual `ListState` re-measures expanding/collapsing
+    /// rows without polling or burning frames at rest.
+    pub fn collapse_layout_epoch() -> u64 {
+        COLLAPSE_LAYOUT_EPOCH.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn bump_collapse_layout_epoch() {
+        COLLAPSE_LAYOUT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
     struct CollapseState {
         height: Pixels,
         body_focus: gpui::FocusHandle,
+        was_animating: bool,
     }
 
     /// Context adapter allowing `animated_collapse*` to accept either `&mut App` or `&mut Context<T>`.
@@ -813,6 +829,7 @@ pub mod motion {
         let state = window.use_keyed_state(state_id, cx.as_app_mut(), |_, cx| CollapseState {
             height: px(0.0),
             body_focus: cx.focus_handle(),
+            was_animating: false,
         });
         let height = state.read(cx.as_app()).height;
         let body_focus = state.read(cx.as_app()).body_focus.clone();
@@ -825,6 +842,19 @@ pub mod motion {
             cx.as_app_mut(),
         )
         .clamp(0.0, 1.0);
+
+        let is_animating = if open {
+            progress < 0.999
+        } else {
+            progress > 0.001 && height > px(0.0)
+        };
+        let prev_animating = state.read(cx.as_app()).was_animating;
+        if is_animating || prev_animating {
+            bump_collapse_layout_epoch();
+            if prev_animating != is_animating {
+                state.update(cx.as_app_mut(), |s, _| s.was_animating = is_animating);
+            }
+        }
 
         if !open {
             if body_focus.contains_focused(window, cx.as_app()) {
@@ -868,6 +898,7 @@ pub mod motion {
             .on_prepaint(move |bounds, window, cx| {
                 if state.read(cx).height != bounds.size.height {
                     state.update(cx, |state, _| state.height = bounds.size.height);
+                    bump_collapse_layout_epoch();
                     if !settled {
                         window.request_animation_frame();
                     }

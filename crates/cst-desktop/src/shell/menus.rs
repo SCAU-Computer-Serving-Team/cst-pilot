@@ -506,7 +506,7 @@ impl AppShell {
                     .px(space::SM)
                     .py(space::MD)
                     .text_color(palette.text_muted)
-                    .child("暂无历史对话"),
+                    .child("暂无历史会话"),
             );
         } else {
             for sess in &sorted {

@@ -296,7 +296,7 @@ impl CaptureTabView {
     }
 
     fn patch_settings(&mut self, patch: Value, cx: &mut Context<Self>) {
-        self.patch_settings_inner(patch, None, cx);
+        self.patch_settings_inner(patch, Some("已自动保存".to_owned()), cx);
     }
 
     fn patch_settings_inner(

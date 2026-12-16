@@ -1817,7 +1817,9 @@ impl MessageListView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        let text = extract_message_text(&user_entry.raw);
+        let text = cst_client::conversation::format_skill_user_message(&extract_message_text(
+            &user_entry.raw,
+        ));
         let images = extract_user_images(&user_entry.raw);
 
         let editing_textarea = (!session_running)
@@ -1866,11 +1868,16 @@ impl MessageListView {
                         index: q_idx,
                     });
                     let user_img_id = SharedString::from(format!("user-msg-img-{turn_key}-{idx}"));
+                    let img_a11y_label = if queue_entries.len() > 1 {
+                        format!("预览用户消息附图（{}/{}）", q_idx + 1, queue_entries.len())
+                    } else {
+                        "预览用户消息附图".to_owned()
+                    };
                     img_row = img_row.child(
                         div()
                             .id(user_img_id.clone())
                             .test_support()
-                            .a11y_button(user_img_id, "预览用户消息附图")
+                            .a11y_button(user_img_id, img_a11y_label)
                             .relative()
                             .w(px(USER_BUBBLE_IMG_W))
                             .h(px(USER_BUBBLE_IMG_H))
@@ -1900,6 +1907,7 @@ impl MessageListView {
                             .child(
                                 img(ImageSource::Image(img_arc))
                                     .size_full()
+                                    .rounded(radius::ROW)
                                     .object_fit(ObjectFit::Cover),
                             )
                             .children(has_env.then(|| render_env_corner_badge(palette))),
@@ -2571,6 +2579,7 @@ impl MessageListView {
                         .child(
                             img(ImageSource::Image(gpui_img))
                                 .size_full()
+                                .rounded(radius::ROW)
                                 .object_fit(ObjectFit::Cover),
                         )
                         .children(has_env.then(|| render_env_corner_badge(palette))),
@@ -3830,6 +3839,7 @@ impl MessageListView {
                             messages_generation.hash(&mut h);
                             is_live_turn.hash(&mut h);
                             seg_expanded.hash(&mut h);
+                            motion::collapse_layout_epoch().hash(&mut h);
                             if seg_expanded {
                                 for (part_idx, tp) in segment.parts.iter().enumerate() {
                                     match &tp.part {
@@ -3861,6 +3871,12 @@ impl MessageListView {
                                                 }
                                             }
                                         }
+                                        ConversationPart::Special { call, .. } => {
+                                            let dkey = (tp.entry_key.clone(), call.id.clone());
+                                            self.expanded_special_details
+                                                .contains(&dkey)
+                                                .hash(&mut h);
+                                        }
                                         _ => {}
                                     }
                                 }
@@ -3884,6 +3900,7 @@ impl MessageListView {
                                 let mut h = DefaultHasher::new();
                                 messages_generation.hash(&mut h);
                                 is_live_turn.hash(&mut h);
+                                motion::collapse_layout_epoch().hash(&mut h);
                                 let row_key = match item {
                                     PreparedVisibleItem::CodemodeGroup {
                                         group_key,
@@ -4035,16 +4052,18 @@ impl MessageListView {
                     });
                 }
 
-                let top_gap = next_asst_gap(pushed_user, &mut pushed_assistant);
-                rows.push(MessageListRow {
-                    key: format!("ft:{turn_key}"),
-                    height_sig: u64::from(is_live_turn),
-                    kind: MessageListRowKind::TurnAssistantFooter { turn_idx },
-                    top_gap,
-                    bottom_pad: px(0.0),
-                    turn_idx: Some(turn_idx),
-                    locate_bar: None,
-                });
+                if !is_live_turn {
+                    let top_gap = next_asst_gap(pushed_user, &mut pushed_assistant);
+                    rows.push(MessageListRow {
+                        key: format!("ft:{turn_key}"),
+                        height_sig: u64::from(is_live_turn),
+                        kind: MessageListRowKind::TurnAssistantFooter { turn_idx },
+                        top_gap,
+                        bottom_pad: px(0.0),
+                        turn_idx: Some(turn_idx),
+                        locate_bar: None,
+                    });
+                }
             }
 
             if let Some(alpha) = locate_alpha {

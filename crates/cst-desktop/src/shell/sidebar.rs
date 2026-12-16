@@ -148,7 +148,7 @@ pub fn render_sidebar(
                 .child(if has_search_query {
                     "无匹配会话"
                 } else {
-                    "暂无历史对话"
+                    "暂无历史会话"
                 }),
         );
     } else {
@@ -378,6 +378,14 @@ pub fn render_sidebar(
                 cx.focus_handle().tab_stop(true)
             });
             row = row
+                .children(sess.running.then(|| {
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(palette.accent_solid)
+                        .flex_shrink_0()
+                }))
                 .child(
                     div()
                         .flex_1()
@@ -1038,7 +1046,7 @@ pub fn render_sidebar_exiting(
                 .child(if has_search_query {
                     "无匹配会话"
                 } else {
-                    "暂无历史对话"
+                    "暂无历史会话"
                 }),
         );
     } else {
@@ -1106,7 +1114,15 @@ pub fn render_sidebar_exiting(
                 );
             }
             recent_list = recent_list.child(
-                row.child(
+                row.children(sess.running.then(|| {
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(palette.accent_solid)
+                        .flex_shrink_0()
+                }))
+                .child(
                     div()
                         .flex_1()
                         .min_w_0()
@@ -1387,7 +1403,11 @@ fn sidebar_nav_item(
     } else {
         gpui_kit::transparent_black()
     })
-    .text_color(palette.text_primary)
+    .text_color(if active {
+        palette.text_primary
+    } else {
+        palette.text_secondary
+    })
     .flex()
     .items_center()
     .gap(space::MD)

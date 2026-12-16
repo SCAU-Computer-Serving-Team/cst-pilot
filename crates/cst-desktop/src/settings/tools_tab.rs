@@ -490,7 +490,12 @@ impl ToolsTabView {
         }
         let prev = self.settings.clone();
         self.settings.enabled = enabled;
-        self.patch_immediate(json!({ "enabled": enabled }), None, Some(prev), cx);
+        self.patch_immediate(
+            json!({ "enabled": enabled }),
+            Some("已自动保存"),
+            Some(prev),
+            cx,
+        );
     }
 
     fn toggle_tun_allow(&mut self, allow: bool, cx: &mut Context<Self>) {
@@ -507,7 +512,7 @@ impl ToolsTabView {
         self.settings.ssrf.allow_ranges = ranges.clone();
         self.patch_immediate(
             json!({ "ssrf": { "allowRanges": ranges } }),
-            None,
+            Some("已自动保存"),
             Some(prev),
             cx,
         );
@@ -532,7 +537,7 @@ impl ToolsTabView {
         };
         self.patch_immediate(
             json!({ "providers": { provider_id: { "enabled": next } } }),
-            None,
+            Some("已自动保存"),
             Some(prev),
             cx,
         );
@@ -551,7 +556,12 @@ impl ToolsTabView {
         let prev = self.settings.clone();
         self.settings.provider_order.swap(idx, target);
         let order = self.settings.provider_order.clone();
-        self.patch_immediate(json!({ "providerOrder": order }), None, Some(prev), cx);
+        self.patch_immediate(
+            json!({ "providerOrder": order }),
+            Some("已自动保存"),
+            Some(prev),
+            cx,
+        );
         Some(target)
     }
 

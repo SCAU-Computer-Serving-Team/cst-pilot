@@ -1778,14 +1778,16 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
     let zoom_scale = state_snap
         .zoom_scale
         .clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+    let nav_horizontal_reserve = if total > 1 { 112.0 } else { 0.0 };
+    let avail_stage_w = (stage_w - nav_horizontal_reserve).max(120.0);
     let (fit_w, fit_h) = match resolved_dims {
         Some((iw, ih)) if iw > 0 && ih > 0 => {
-            let ratio = (stage_w / iw as f32)
+            let ratio = (avail_stage_w / iw as f32)
                 .min(stage_h_inner / ih as f32)
                 .min(1.0);
             ((iw as f32 * ratio).max(1.0), (ih as f32 * ratio).max(1.0))
         }
-        _ => (stage_w, stage_h_inner),
+        _ => (avail_stage_w, stage_h_inner),
     };
 
     // 单一光标状态机：拖动中全窗锁定握拳，按住空格在图像预览区直接变手掌，其余恢复默认箭头。
@@ -2564,6 +2566,53 @@ fn render_image_lightbox_modal_core<T: Fn(&mut Window, &mut App) + 'static>(
                 }
                 return;
             }
+            let ui_zoom_key = ui_space_down.clone();
+            if no_mods && has_image {
+                match ev.keystroke.key.as_str() {
+                    "+" | "=" => {
+                        cx.stop_propagation();
+                        w.prevent_default();
+                        ui_zoom_key.update(cx, |s, cx| {
+                            let next =
+                                (s.zoom_scale * 1.25).clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+                            if (next - s.zoom_scale).abs() > 0.001 {
+                                s.zoom_scale = next;
+                                cx.notify();
+                            }
+                        });
+                        return;
+                    }
+                    "-" | "_" => {
+                        cx.stop_propagation();
+                        w.prevent_default();
+                        ui_zoom_key.update(cx, |s, cx| {
+                            let next =
+                                (s.zoom_scale / 1.25).clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+                            if (next - s.zoom_scale).abs() > 0.001 {
+                                s.zoom_scale = next;
+                                if next <= 1.001 {
+                                    s.pan_x = 0.0;
+                                    s.pan_y = 0.0;
+                                }
+                                cx.notify();
+                            }
+                        });
+                        return;
+                    }
+                    "0" if !mods.shift => {
+                        cx.stop_propagation();
+                        w.prevent_default();
+                        ui_zoom_key.update(cx, |s, cx| {
+                            s.zoom_scale = 1.0;
+                            s.pan_x = 0.0;
+                            s.pan_y = 0.0;
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    _ => {}
+                }
+            }
             if no_mods && !mods.shift {
                 match ev.keystroke.key.as_str() {
                     "left" => {
@@ -2759,14 +2808,16 @@ pub fn render_image_lightbox_modal_inert(
     let zoom_scale = state_snap
         .zoom_scale
         .clamp(LIGHTBOX_MIN_ZOOM, LIGHTBOX_MAX_ZOOM);
+    let nav_horizontal_reserve = if total > 1 { 112.0 } else { 0.0 };
+    let avail_stage_w = (stage_w - nav_horizontal_reserve).max(120.0);
     let (fit_w, fit_h) = match resolved_dims {
         Some((iw, ih)) if iw > 0 && ih > 0 => {
-            let ratio = (stage_w / iw as f32)
+            let ratio = (avail_stage_w / iw as f32)
                 .min(stage_h_inner / ih as f32)
                 .min(1.0);
             ((iw as f32 * ratio).max(1.0), (ih as f32 * ratio).max(1.0))
         }
-        _ => (stage_w, stage_h_inner),
+        _ => (avail_stage_w, stage_h_inner),
     };
     let scaled_w = (fit_w * zoom_scale).max(16.0);
     let scaled_h = (fit_h * zoom_scale).max(16.0);

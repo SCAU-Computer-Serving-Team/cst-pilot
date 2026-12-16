@@ -1570,9 +1570,19 @@ impl ComposerView {
         }
 
         let snap = self.client.snapshot();
-        let active_provider = self.current_model_choice(&snap).0;
+        let (active_provider, _, _, resolved_thinking) = self.current_model_choice(&snap);
 
         let target_key = self.draft_key.clone();
+        // Ensure the displayed default thinking level on the welcome screen is sent to
+        // `POST /api/sessions` even when the user did not manually toggle the picker.
+        if target_key == DraftKey::NewSession && resolved_thinking != "off" {
+            self.client.with_workspace_mut(|ws| {
+                let draft = ws.draft_model_mut(DraftKey::NewSession);
+                if draft.selected_thinking_level.is_none() {
+                    draft.selected_thinking_level = Some(resolved_thinking.clone());
+                }
+            });
+        }
         self.submitting = Some(target_key.clone());
         let client = self.client.clone();
         let submission = client.begin_submit_draft(target_key.clone());
@@ -2838,6 +2848,7 @@ impl Render for ComposerView {
                         .child(
                             img(ImageSource::Image(gpui_img))
                                 .size_full()
+                                .rounded(radius::ROW)
                                 .object_fit(ObjectFit::Cover),
                         )
                         .children(has_env.then(|| render_env_corner_badge(&palette)))
@@ -3165,7 +3176,12 @@ impl Render for ComposerView {
             motion::icon_press_state("composer-send-btn-b0mrik", window, cx);
         let send_press_t =
             motion::animated_press_progress("composer-send-btn-b0mrik", send_pressed, window, cx);
-        let send_bg = motion::lerp_hsla(palette.accent_solid, palette.accent_hover, send_press_t);
+        let send_disabled = !is_abort_mode && !has_draft_content;
+        let send_bg = if send_disabled {
+            palette.accent_solid
+        } else {
+            motion::lerp_hsla(palette.accent_solid, palette.accent_hover, send_press_t)
+        };
         let send_label = if is_abort_mode {
             "停止生成"
         } else {
@@ -3185,8 +3201,11 @@ impl Render for ComposerView {
             .flex()
             .items_center()
             .justify_center()
-            .hover(|s| s.bg(palette.accent_hover))
-            .on_icon_press(send_press)
+            .when(send_disabled, |el| el.opacity(0.42).cursor_default())
+            .when(!send_disabled, |el| {
+                el.hover(|s| s.bg(palette.accent_hover))
+                    .on_icon_press(send_press)
+            })
             .on_click(move |_, w, cx| {
                 if let Some(ref sid_abort) = abort_session_id {
                     let s = sid_abort.clone();
