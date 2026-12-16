@@ -210,7 +210,14 @@ async fn persisted_settings(page: &WebPage, server: &E2eServerHarness) {
     );
 
     navigate(page, server, "/settings/tools").await;
-    for label in ["启用联网检索", "启用只读脚本沙箱"] {
+    assert!(
+        !page
+            .eval_json::<bool>("Boolean(document.querySelector(\"[aria-label='脚本沙箱']\"))")
+            .await
+            .unwrap(),
+        "脚本沙箱不应再暴露在工具配置页"
+    );
+    for label in ["启用联网检索", "放行 TUN 代理网段"] {
         let group = format!("[aria-label='{label}']");
         let selected = format!("{group} button[aria-pressed=true]");
         page.wait_for_selector(&selected).await.unwrap();

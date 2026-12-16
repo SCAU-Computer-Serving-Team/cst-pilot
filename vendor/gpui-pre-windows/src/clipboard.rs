@@ -34,14 +34,23 @@ static CLIPBOARD_GIF_FORMAT: LazyLock<u32> =
     LazyLock::new(|| register_clipboard_format(windows::core::w!("GIF")));
 static CLIPBOARD_PNG_FORMAT: LazyLock<u32> =
     LazyLock::new(|| register_clipboard_format(windows::core::w!("PNG")));
+static CLIPBOARD_PNG_MIME_FORMAT: LazyLock<u32> =
+    LazyLock::new(|| register_clipboard_format(windows::core::w!("image/png")));
 static CLIPBOARD_JPG_FORMAT: LazyLock<u32> =
     LazyLock::new(|| register_clipboard_format(windows::core::w!("JFIF")));
+static CLIPBOARD_JPG_MIME_FORMAT: LazyLock<u32> =
+    LazyLock::new(|| register_clipboard_format(windows::core::w!("image/jpeg")));
+static CLIPBOARD_WEBP_MIME_FORMAT: LazyLock<u32> =
+    LazyLock::new(|| register_clipboard_format(windows::core::w!("image/webp")));
 
 static IMAGE_FORMATS_MAP: LazyLock<FxHashMap<u32, ImageFormat>> = LazyLock::new(|| {
     let mut map = FxHashMap::default();
     map.insert(*CLIPBOARD_PNG_FORMAT, ImageFormat::Png);
+    map.insert(*CLIPBOARD_PNG_MIME_FORMAT, ImageFormat::Png);
     map.insert(*CLIPBOARD_GIF_FORMAT, ImageFormat::Gif);
     map.insert(*CLIPBOARD_JPG_FORMAT, ImageFormat::Jpeg);
+    map.insert(*CLIPBOARD_JPG_MIME_FORMAT, ImageFormat::Jpeg);
+    map.insert(*CLIPBOARD_WEBP_MIME_FORMAT, ImageFormat::Webp);
     map.insert(*CLIPBOARD_SVG_FORMAT, ImageFormat::Svg);
     map
 });
@@ -94,23 +103,22 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
 
     let mut entries = Vec::new();
     let mut have_text = false;
-    let mut have_image = false;
     let mut have_files = false;
+    let mut enumerated_formats = Vec::new();
 
     let count = unsafe { CountClipboardFormats() };
     let mut format = 0;
     for _ in 0..count {
         format = unsafe { EnumClipboardFormats(format) };
+        if format == 0 {
+            break;
+        }
+        enumerated_formats.push(format);
 
         if !have_text && format == CF_UNICODETEXT.0 as u32 {
             if let Some(entry) = read_string() {
                 entries.push(entry);
                 have_text = true;
-            }
-        } else if !have_image && is_image_format(format) {
-            if let Some(entry) = read_image(format) {
-                entries.push(entry);
-                have_image = true;
             }
         } else if !have_files && format == CF_HDROP.0 as u32 {
             if let Some(entry) = read_files() {
@@ -120,11 +128,36 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
         }
     }
 
+    for img_format in prioritize_image_formats(&enumerated_formats) {
+        if let Some(entry) = read_image(img_format) {
+            entries.push(entry);
+            break;
+        }
+    }
+
     if entries.is_empty() {
         log_unsupported_clipboard_formats();
         return None;
     }
     Some(ClipboardItem { entries })
+}
+
+/// Prefer encoded bitmaps over `CF_DIB`, and use SVG only as a fallback to bitmaps.
+fn prioritize_image_formats(formats: &[u32]) -> Vec<u32> {
+    let mut ordered = Vec::new();
+    let cf_dib = CF_DIB.0 as u32;
+    let svg = *CLIPBOARD_SVG_FORMAT;
+    for &format in formats {
+        if format != svg && IMAGE_FORMATS_MAP.contains_key(&format) && !ordered.contains(&format) {
+            ordered.push(format);
+        }
+    }
+    ordered.extend(
+        [cf_dib, svg]
+            .into_iter()
+            .filter(|format| formats.contains(format)),
+    );
+    ordered
 }
 
 pub(crate) fn with_file_names<F>(hdrop: HDROP, mut f: F)
@@ -171,10 +204,6 @@ fn get_clipboard_string(format: u32) -> Option<String> {
     let slice = unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const u16, words_len) };
     let actual_len = slice.iter().position(|&c| c == 0).unwrap_or(words_len);
     Some(String::from_utf16_lossy(&slice[..actual_len]))
-}
-
-fn is_image_format(format: u32) -> bool {
-    IMAGE_FORMATS_MAP.contains_key(&format) || format == CF_DIB.0 as u32
 }
 
 fn write_string(item: &ClipboardString) -> Result<()> {
@@ -291,14 +320,17 @@ fn convert_dib_to_bmp(dib: &[u8]) -> Option<Vec<u8>> {
         } else {
             colors_used
         }) * 4
-    } else if compression == 3 {
-        12 // BI_BITFIELDS
+    } else if compression == 3 && header_size == 40 {
+        12 // BI_BITFIELDS masks follow BITMAPINFOHEADER only (V4/V5 embed them inside header_size)
     } else {
         0
     };
 
-    let pixel_offset = 14 + header_size + color_table_size;
-    let file_size = 14 + dib.len() as u32;
+    let pixel_offset = 14u32
+        .checked_add(header_size)?
+        .checked_add(color_table_size)?;
+    let dib_len = u32::try_from(dib.len()).ok()?;
+    let file_size = 14u32.checked_add(dib_len)?;
 
     let mut bmp = Vec::with_capacity(file_size as usize);
     bmp.extend_from_slice(b"BM");
@@ -390,5 +422,69 @@ impl LockedGlobal {
 impl Drop for LockedGlobal {
     fn drop(&mut self) {
         unsafe { GlobalUnlock(self.global).ok() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prioritize_image_formats_prefers_encoded_over_cf_dib() {
+        let cf_dib = CF_DIB.0 as u32;
+        let png = *CLIPBOARD_PNG_FORMAT;
+        let gif = *CLIPBOARD_GIF_FORMAT;
+
+        assert_eq!(prioritize_image_formats(&[cf_dib, png]), vec![png, cf_dib]);
+        assert_eq!(
+            prioritize_image_formats(&[cf_dib, gif, png]),
+            vec![gif, png, cf_dib]
+        );
+        assert_eq!(prioritize_image_formats(&[cf_dib]), vec![cf_dib]);
+    }
+
+    #[test]
+    fn prioritize_image_formats_prefers_any_bitmap_over_svg() {
+        let svg = *CLIPBOARD_SVG_FORMAT;
+        let dib = CF_DIB.0 as u32;
+        let bitmaps = [
+            *CLIPBOARD_PNG_FORMAT,
+            *CLIPBOARD_JPG_FORMAT,
+            *CLIPBOARD_GIF_FORMAT,
+            *CLIPBOARD_WEBP_MIME_FORMAT,
+        ];
+        assert_eq!(prioritize_image_formats(&[svg, dib, svg]), [dib, svg]);
+        assert_eq!(prioritize_image_formats(&[svg]), [svg]);
+        assert_eq!(
+            prioritize_image_formats(&[&[svg, dib], bitmaps.as_slice()].concat()),
+            [bitmaps.as_slice(), &[dib, svg]].concat()
+        );
+    }
+
+    #[test]
+    fn convert_dib_to_bmp_handles_bitfields_v1_and_v5_headers() {
+        // BITMAPINFOHEADER (40 bytes) with BI_BITFIELDS appends 12-byte masks after header.
+        let mut dib_v1 = vec![0u8; 40 + 12 + 4];
+        dib_v1[0..4].copy_from_slice(&40u32.to_le_bytes());
+        dib_v1[14..16].copy_from_slice(&32u16.to_le_bytes());
+        dib_v1[16..20].copy_from_slice(&3u32.to_le_bytes());
+        let bmp_v1 = convert_dib_to_bmp(&dib_v1).expect("valid v1 bitfields DIB");
+        assert_eq!(&bmp_v1[0..2], b"BM");
+        assert_eq!(
+            u32::from_le_bytes(bmp_v1[10..14].try_into().unwrap()),
+            14 + 40 + 12
+        );
+
+        // BITMAPV5HEADER (124 bytes) with BI_BITFIELDS embeds masks inside the 124-byte header.
+        let mut dib_v5 = vec![0u8; 124 + 4];
+        dib_v5[0..4].copy_from_slice(&124u32.to_le_bytes());
+        dib_v5[14..16].copy_from_slice(&32u16.to_le_bytes());
+        dib_v5[16..20].copy_from_slice(&3u32.to_le_bytes());
+        let bmp_v5 = convert_dib_to_bmp(&dib_v5).expect("valid v5 bitfields DIB");
+        assert_eq!(&bmp_v5[0..2], b"BM");
+        assert_eq!(
+            u32::from_le_bytes(bmp_v5[10..14].try_into().unwrap()),
+            14 + 124
+        );
     }
 }

@@ -3,10 +3,24 @@
 pub mod bitlocker_password;
 pub mod discovery;
 pub mod fs_safe;
+pub mod image_limits;
 pub mod json;
 pub mod layout;
 pub mod locks;
+pub mod overlay_control;
 pub mod process;
+
+/// Resolve opt-outs before the portable launcher sanitizes the environment or elevates.
+pub fn global_hotkey_opt_out() -> bool {
+    [
+        "CST_DISABLE_GLOBAL_HOTKEY",
+        "CST_DISABLE_GLOBAL_HOTKEYS",
+        "CST_DESKTOP_UX_PROBE",
+        "CST_E2E_ISOLATED",
+    ]
+    .into_iter()
+    .any(|k| std::env::var(k).is_ok_and(|s| is_truthy_env_value(&s)))
+}
 pub mod update_types;
 
 pub use discovery::{
@@ -20,6 +34,10 @@ pub use fs_safe::{
     open_exclusive_temp_file_in_pinned_dir, open_read_in_pinned_dir, pin_child_directory_handle,
     pin_directory_handle, try_open_read_in_pinned_dir, try_pin_child_directory_handle,
 };
+pub use image_limits::{
+    ComposerImageLimitViolation, MAX_IMAGE_DIMENSION_PX, MAX_SINGLE_DECODED_BYTES,
+    MAX_SUBMISSION_IMAGE_BYTES, check_composer_image_limits,
+};
 pub use json::{parse_local_json, parse_strict_json, strip_json_comments};
 pub use layout::{
     KitLayout, LEGACY_SYSTEM_PROMPT_REL_PATH, REQUIRED_SKILL_NAMES, SYSTEM_PROMPT_REL_PATH,
@@ -27,10 +45,12 @@ pub use layout::{
 };
 pub use locks::{RunbookDirectoryLock, ServerInstanceLock, SessionOwnerLock, UpdateLock};
 pub use process::{
-    ProcessIdentity, ProcessTokenInfo, PublicOsEnvironment, attach_parent_console_if_stdio_missing,
-    can_elevate_same_user, current_process_token_info, is_elevated, is_process_alive,
-    launch_detached, probe_public_os_environment, query_machine_app_path, query_process_image_path,
-    query_process_token_info, system_directory, windows_directory,
+    DeElevationOutcome, ElevationOutcome, ProcessIdentity, ProcessTokenInfo, PublicOsEnvironment,
+    attach_parent_console_if_stdio_missing, can_elevate_same_user, current_process_token_info,
+    ensure_process_elevated, is_elevated, is_process_alive, launch_detached,
+    probe_public_os_environment, query_machine_app_path, query_process_image_path,
+    query_process_token_info, relaunch_gui_unelevated_via_shell, system_directory,
+    system_prefers_dark_theme, windows_directory,
 };
 pub use update_types::{HandoffRequest, LaunchReceipt, RestartUi, RollbackReason, UpdateReport};
 

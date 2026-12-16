@@ -2,6 +2,7 @@
 
 //! Local multi-session HTTP/SSE server for CST Pilot (`cst-desktop`, built-in TUI, and Web).
 pub mod auth_guard;
+pub mod capture;
 pub mod discovery;
 pub mod error;
 pub mod exports;

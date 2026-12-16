@@ -6,7 +6,7 @@ import type { ModelChoice } from "../data/model-selection";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { usePanelDismiss } from "../shell/panel-dismiss";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
-import { querySettingsRouteStops } from "./settings-frame";
+import { focusSettingsStop, querySettingsRouteStops } from "./settings-frame";
 import { SettingsSearch } from "./settings-search";
 
 const fullId = (model: ModelChoice) => `${model.provider}/${model.id}`;
@@ -73,7 +73,7 @@ export function DefaultModelPicker({
 					const route = el?.closest<HTMLElement>(".settings-route");
 					const focusables = querySettingsRouteStops(route);
 					const idx = el ? focusables.indexOf(el) : -1;
-					if (idx >= 0) focusables[idx + 1]?.focus();
+					if (idx >= 0) focusSettingsStop(focusables[idx + 1]);
 				}
 			}
 		}
@@ -128,7 +128,31 @@ export function DefaultModelPicker({
 						data-kbd-active={kbdActive && focusedId ? "true" : undefined}
 					>
 						<Popover.Dialog aria-label="选择新会话默认模型">
-							<SettingsSearch label="搜索默认模型" value={query} onChange={setQuery} />
+							<SettingsSearch
+								label="搜索默认模型"
+								value={query}
+								onChange={setQuery}
+								onKeyDown={(event) => {
+									if (
+										event.key !== "ArrowDown" ||
+										event.nativeEvent.isComposing ||
+										event.keyCode === 229 ||
+										event.altKey ||
+										event.ctrlKey ||
+										event.metaKey ||
+										event.shiftKey
+									)
+										return;
+									const first = listRef.current?.querySelector<HTMLElement>('[role="option"]');
+									if (!first) return;
+									event.preventDefault();
+									event.stopPropagation();
+									setKbdActive(true);
+									const fid = first.dataset.key ?? first.getAttribute("data-option-id") ?? null;
+									if (fid) setFocusedId(fid);
+									first.focus({ preventScroll: true });
+								}}
+							/>
 							<fieldset
 								ref={listRef}
 								aria-label="默认模型候选列表"

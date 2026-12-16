@@ -1,5 +1,6 @@
-import { Brain } from "lucide-react";
+import { Brain, ChevronDown } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { AnimatedCollapse } from "../cards/animated-collapse";
 import { ToolGroup } from "../cards/tool-card";
 import type { ResolvedToolCall } from "../cards/tool-state";
 import type { ContentPart, Message } from "../data/web-state";
@@ -9,7 +10,7 @@ import { Markdown } from "./markdown";
 import { RunningLight } from "./running-light";
 import { StreamWords } from "./stream-words";
 import { TranscriptDisclosure, type TranscriptFormat } from "./transcript-disclosure";
-import { mergeConsecutiveToolParts } from "./turn-segments";
+import { hasExpandableProcessItems, mergeConsecutiveToolParts } from "./turn-segments";
 
 function Thinking({
 	part,
@@ -78,6 +79,7 @@ export function ProcessSegment({
 		[touched, setTouched] = useState(false),
 		[opened, setOpened] = useState(!!format || live || forceOpen);
 	const renderedItems = useMemo(() => mergeConsecutiveToolParts(parts, results), [parts, results]);
+	const expandable = hasExpandableProcessItems(renderedItems);
 	// 运行时或搜索命中定位时立即挂载；首次展开后保留节点和工具内部状态。
 	if ((live || forceOpen) && !opened) setOpened(true);
 	useEffect(() => {
@@ -90,43 +92,85 @@ export function ProcessSegment({
 	useEffect(() => {
 		if (!touched) setOpen(format === "png" || live);
 	}, [format, live, touched]);
-	return (
-		<TranscriptDisclosure
-			format={format}
-			className="turn-process"
-			triggerClassName="turn-process-head"
-			heading={<RunningLight active={live}>{label}</RunningLight>}
-			isExpanded={open}
-			onExpandedChange={(value) => {
-				setTouched(true);
-				if (value) setOpened(true);
-				setOpen(value);
-			}}
-		>
-			{opened && (
-				<div className="turn-process-body">
-					{renderedItems.map((item) => {
-						if (item.kind === "thinking")
-							return <Thinking key={item.key} part={item.part} live={live && item.final} format={format} />;
-						if (item.kind === "tools")
-							return (
-								<ToolGroup
-									key={item.key}
-									items={item.items as ResolvedToolCall[]}
-									live={live && item.final}
-									format={format}
-									locateToolCallId={locateToolCallId}
-								/>
-							);
-						return <Markdown key={item.key} text={item.text} />;
-					})}
-					{waiting && (
-						<span className="t-shimmer" data-text="......">
-							......
-						</span>
-					)}
-				</div>
+	const renderBody = () => (
+		<div className="turn-process-body">
+			{renderedItems.map((item) => {
+				if (item.kind === "thinking")
+					return <Thinking key={item.key} part={item.part} live={live && item.final} format={format} />;
+				if (item.kind === "tools")
+					return (
+						<ToolGroup
+							key={item.key}
+							items={item.items as ResolvedToolCall[]}
+							live={live && item.final}
+							format={format}
+							locateToolCallId={locateToolCallId}
+						/>
+					);
+				return <Markdown key={item.key} text={item.text} />;
+			})}
+			{waiting && (
+				<span className="t-shimmer" data-text="......">
+					......
+				</span>
 			)}
-		</TranscriptDisclosure>
+		</div>
+	);
+	if (format) {
+		if (!expandable) {
+			return (
+				<div className="turn-process">
+					<div className="turn-process-head turn-process-head--static">
+						<RunningLight active={false}>{label}</RunningLight>
+					</div>
+				</div>
+			);
+		}
+		return (
+			<TranscriptDisclosure
+				format={format}
+				className="turn-process"
+				triggerClassName="turn-process-head"
+				heading={<RunningLight active={false}>{label}</RunningLight>}
+				isExpanded={open}
+				onExpandedChange={(value) => {
+					setTouched(true);
+					if (value) setOpened(true);
+					setOpen(value);
+				}}
+			>
+				{opened && renderBody()}
+			</TranscriptDisclosure>
+		);
+	}
+	// 交互模式保持同一 `.turn-process` 根容器与 `<RunningLight>` 实例，避免首次到达思考/工具时卸载重挂并重放 part-in 闪烁。
+	const bodyOpen = expandable ? open : waiting;
+	return (
+		<div className="turn-process" data-expanded={expandable && open ? "true" : undefined}>
+			<button
+				type="button"
+				className={`turn-process-head${expandable ? "" : " turn-process-head--static"}`}
+				aria-expanded={expandable ? open : undefined}
+				aria-disabled={!expandable || undefined}
+				tabIndex={expandable ? 0 : -1}
+				onClick={() => {
+					if (!expandable) return;
+					const next = !open;
+					setTouched(true);
+					if (next) setOpened(true);
+					setOpen(next);
+				}}
+			>
+				<RunningLight active={live}>{label}</RunningLight>
+				{expandable && (
+					<span className="turn-process-chev" data-expanded={open ? "true" : undefined} aria-hidden="true">
+						<ChevronDown size={16} />
+					</span>
+				)}
+			</button>
+			<AnimatedCollapse open={bodyOpen} className="turn-process-collapse" keepMounted>
+				{(opened || waiting) && renderBody()}
+			</AnimatedCollapse>
+		</div>
 	);
 }

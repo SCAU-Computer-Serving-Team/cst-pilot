@@ -99,4 +99,16 @@ test("tokens.css 注册全部 calc() 时长 @property 并包含减少动态与�
 	}
 	assert.ok(css.includes("@media (prefers-reduced-transparency: reduce)"), "缺少减少透明度降级媒体查询");
 	assert.ok(css.includes(":root[data-theme] {\n    --motion-scale: 0;"), "缺少高特异性减少动态 --motion-scale 归零");
+
+	const darkVars = parseCssBlock(css, ':root[data-theme="dark"]');
+	assert.equal(darkVars.get("overlay"), "var(--bg-glass)", "深色 --overlay 应使用 --bg-glass 避免与悬停底色冲突");
+	assert.match(
+		darkVars.get("glass-blur-2") ?? "",
+		/brightness\(/,
+		"深色 --glass-blur-2 需抑制高亮度底层透出，保持浮层深于分隔线与悬停底色",
+	);
+	const reducedTransparencyStart = css.indexOf("@media (prefers-reduced-transparency: reduce)");
+	const reducedTransparencyVars = parseCssBlock(css.slice(reducedTransparencyStart), ":root,\n  :root[data-theme]");
+	assert.equal(reducedTransparencyVars.get("glass-bg-2"), "var(--bg-glass)", "减少透明度降级应回退至 --bg-glass");
+	assert.equal(reducedTransparencyVars.get("glass-bg-3"), "var(--bg-glass)", "减少透明度弹窗降级应回退至 --bg-glass");
 });

@@ -9,6 +9,75 @@ use crate::workspace::{ComposerDraft, DraftKey};
 
 use super::{ReconcileReport, SendSubmissionOutcome, SharedClientCore, bump_revision};
 
+pub(super) fn release_staged(core: &SharedClientCore, item: &OutboxItem) {
+    let ids: std::collections::HashSet<_> = item
+        .images
+        .iter()
+        .filter_map(|i| i.capture_id().map(str::to_owned))
+        .collect();
+    if ids.is_empty() {
+        return;
+    }
+    let http = core.http.clone();
+    core.rt_handle.spawn(async move {
+        for id in ids {
+            for attempt in 0..3 {
+                if http.delete_staged_capture(&id).await.is_ok() {
+                    break;
+                }
+                if attempt < 2 {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+            }
+        }
+    });
+}
+
+// A queue snapshot, SSE receipt and HTTP response may race. Only the one
+// removing the live item takes responsibility for the staged files.
+pub(super) fn receipt_may_start_turn(item: &Value) -> bool {
+    matches!(
+        item.get("status").and_then(Value::as_str),
+        Some("pending" | "delivering")
+    ) && item.get("uncertain").and_then(Value::as_bool) != Some(true)
+}
+
+pub(super) fn accept(core: &SharedClientCore, sid: &str, id: &str, may_start: bool) -> bool {
+    let running_or_paused = core
+        .snapshot
+        .lock()
+        .expect("snapshot lock")
+        .loaded_sessions
+        .get(sid)
+        .is_some_and(|snap| {
+            snap.running
+                || snap
+                    .queue
+                    .as_ref()
+                    .and_then(|queue| queue.get("paused"))
+                    .and_then(Value::as_bool)
+                    == Some(true)
+        });
+    let removed = {
+        let mut outbox = core.outbox.lock().expect("outbox lock");
+        let item = outbox.remove_item(sid, id);
+        if let Some(ref accepted) = item
+            && accepted.state.is_in_flight()
+            && may_start
+            && !running_or_paused
+        {
+            outbox.record_accepted_turn_start(sid, accepted.attempt_started_ms);
+        }
+        item
+    };
+    if let Some(item) = removed {
+        release_staged(core, &item);
+        true
+    } else {
+        false
+    }
+}
+
 fn build_message_post_body(item: &OutboxItem) -> Value {
     let mut msg_body = serde_json::Map::new();
     msg_body.insert("id".into(), Value::String(item.client_message_id.clone()));
@@ -197,11 +266,9 @@ pub(super) async fn execute_send_draft(
         .post_session_message(&session_id, &client_message_id, &msg_body)
         .await
     {
-        Ok(_) => {
-            core.outbox
-                .lock()
-                .expect("outbox lock")
-                .mark_accepted(&session_id, &client_message_id);
+        Ok(receipt) => {
+            let may_start = receipt.get("item").is_some_and(receipt_may_start_turn);
+            accept(core, &session_id, &client_message_id, may_start);
             if let Some(hub) = core.http.collection_hub() {
                 cst_collect::emit_collected!(
                     hub,
@@ -424,15 +491,17 @@ pub(super) async fn execute_retry_outbox(
     };
 
     if check_receipt_first
-        && let Ok(Some(_)) = core
+        && let Ok(Some(receipt)) = core
             .http
             .check_message_receipt(&target_sid, &item.client_message_id)
             .await
     {
-        core.outbox
-            .lock()
-            .expect("outbox lock")
-            .mark_accepted(&target_sid, &item.client_message_id);
+        accept(
+            core,
+            &target_sid,
+            &item.client_message_id,
+            receipt_may_start_turn(&receipt),
+        );
         bump_revision(core, revision_tx);
         return Ok(SendSubmissionOutcome {
             session_id: target_sid,
@@ -446,11 +515,9 @@ pub(super) async fn execute_retry_outbox(
         .post_session_message(&target_sid, &item.client_message_id, &msg_body)
         .await
     {
-        Ok(_) => {
-            core.outbox
-                .lock()
-                .expect("outbox lock")
-                .mark_accepted(&target_sid, &item.client_message_id);
+        Ok(receipt) => {
+            let may_start = receipt.get("item").is_some_and(receipt_may_start_turn);
+            accept(core, &target_sid, &item.client_message_id, may_start);
             bump_revision(core, revision_tx);
             Ok(SendSubmissionOutcome {
                 session_id: target_sid,
@@ -529,6 +596,9 @@ pub(super) async fn reconcile_uncertain_items(
                             .expect("outbox lock")
                             .reconcile_home_bound(&item, &sid, already_accepted, &not_delivered);
                         if applied {
+                            if already_accepted {
+                                release_staged(core, &item);
+                            }
                             // Background receipt checks update the outbox, never navigation.
                             report.recovered_home_session_id = Some(sid);
                             report.resolved_count += 1;
@@ -566,6 +636,7 @@ pub(super) async fn reconcile_uncertain_items(
                         .expect("outbox lock")
                         .reconcile_session_uncertain(&sid, &item, true, None)
                     {
+                        release_staged(core, &item);
                         report.resolved_count += 1;
                     }
                 }

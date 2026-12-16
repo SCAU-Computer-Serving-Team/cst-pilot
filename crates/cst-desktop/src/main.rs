@@ -36,134 +36,6 @@ fn show_error_dialog(message: &str) {
     }
 }
 
-/// Ensures administrator availability on normal startup:
-/// - Split-token administrators (`TokenElevationTypeLimited`) keep `cst-pilot.exe` at Medium Integrity Level
-///   so screenshot tools, global hotkeys, Explorer drag-and-drop, and zero-UAC single-instance wakeups
-///   are never blocked by Windows UIPI, while `cst-client` elevates headless `cst-server.exe` via UAC
-///   so all diagnostic tools (NTFS $MFT, BitLocker, SMART, EventLog) always run elevated.
-/// - Restricted standard accounts (`TokenElevationTypeDefault` + non-admin) fall back to elevating the whole process
-///   at entry so desktop and server share the same target administrator SID.
-///
-/// Skipped only for `--health-check` (handled before this call) or `CST_ALLOW_UNELEVATED=1`.
-fn ensure_elevated_at_entry(
-    kit_root: &std::path::Path,
-    has_explicit_kit_root: bool,
-    has_explicit_data_dir: bool,
-    has_explicit_log_filter: bool,
-) -> Result<bool, String> {
-    if std::env::var("CST_ALLOW_UNELEVATED").as_deref() == Ok("1") {
-        return Ok(true);
-    }
-    if cst_os::is_elevated()? {
-        return Ok(true);
-    }
-    if cst_os::can_elevate_same_user().unwrap_or(false) {
-        return Ok(true);
-    }
-
-    #[cfg(windows)]
-    {
-        use std::ffi::{OsStr, OsString};
-        use std::os::windows::ffi::{OsStrExt, OsStringExt};
-        use windows::Win32::UI::Shell::{SEE_MASK_DEFAULT, SHELLEXECUTEINFOW, ShellExecuteExW};
-        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-        use windows::core::PCWSTR;
-
-        fn quote_win32_arg(value: &OsStr) -> OsString {
-            let mut out = vec![b'"' as u16];
-            let mut slashes = 0usize;
-            for unit in value.encode_wide() {
-                if unit == b'\\' as u16 {
-                    slashes += 1;
-                    continue;
-                }
-                let repeat = if unit == b'"' as u16 {
-                    slashes * 2 + 1
-                } else {
-                    slashes
-                };
-                out.extend(std::iter::repeat_n(b'\\' as u16, repeat));
-                slashes = 0;
-                out.push(unit);
-            }
-            out.extend(std::iter::repeat_n(b'\\' as u16, slashes * 2));
-            out.push(b'"' as u16);
-            OsString::from_wide(&out)
-        }
-
-        let exe = std::env::current_exe().map_err(|e| format!("无法获取当前程序路径：{e}"))?;
-        let mut joined_params = OsString::new();
-        for (idx, arg) in std::env::args_os().skip(1).enumerate() {
-            if idx > 0 {
-                joined_params.push(" ");
-            }
-            joined_params.push(quote_win32_arg(&arg));
-        }
-        if !has_explicit_kit_root {
-            if !joined_params.is_empty() {
-                joined_params.push(" ");
-            }
-            joined_params.push(quote_win32_arg(OsStr::new("--kit-root")));
-            joined_params.push(" ");
-            joined_params.push(quote_win32_arg(kit_root.as_os_str()));
-        }
-        if !has_explicit_data_dir
-            && let Some(data_dir) = std::env::var_os("CST_PILOT_DATA_DIR")
-            && !data_dir.is_empty()
-        {
-            if !joined_params.is_empty() {
-                joined_params.push(" ");
-            }
-            joined_params.push(quote_win32_arg(OsStr::new("--data-dir")));
-            joined_params.push(" ");
-            joined_params.push(quote_win32_arg(&data_dir));
-        }
-        if !has_explicit_log_filter
-            && let Ok(log_spec) = std::env::var("CST_LOG")
-            && !log_spec.trim().is_empty()
-        {
-            if !joined_params.is_empty() {
-                joined_params.push(" ");
-            }
-            joined_params.push(quote_win32_arg(OsStr::new("--log-filter")));
-            joined_params.push(" ");
-            joined_params.push(quote_win32_arg(OsStr::new(&log_spec)));
-        }
-
-        let verb_w: Vec<u16> = OsStr::new("runas").encode_wide().chain([0]).collect();
-        let file_w: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
-        let params_w: Vec<u16> = joined_params.as_os_str().encode_wide().chain([0]).collect();
-        let dir_w: Vec<u16> = kit_root.as_os_str().encode_wide().chain([0]).collect();
-
-        let mut sei = SHELLEXECUTEINFOW {
-            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_DEFAULT,
-            lpVerb: PCWSTR(verb_w.as_ptr()),
-            lpFile: PCWSTR(file_w.as_ptr()),
-            lpParameters: PCWSTR(params_w.as_ptr()),
-            lpDirectory: PCWSTR(dir_w.as_ptr()),
-            nShow: SW_SHOWNORMAL.0,
-            ..Default::default()
-        };
-
-        // SAFETY: The initialized record has the matching size and all its strings remain live and NUL-terminated.
-        unsafe { ShellExecuteExW(&mut sei) }
-            .map_err(|_| "需要管理员权限以运行诊断工具，UAC 授权已取消。".to_owned())?;
-        Ok(false)
-    }
-
-    #[cfg(not(windows))]
-    {
-        let _ = (
-            kit_root,
-            has_explicit_kit_root,
-            has_explicit_data_dir,
-            has_explicit_log_filter,
-        );
-        Ok(true)
-    }
-}
-
 fn main() -> ExitCode {
     let cli = match parse_cli_args(std::env::args().skip(1)) {
         Ok(c) => c,
@@ -186,9 +58,17 @@ fn main() -> ExitCode {
         cst_os::attach_parent_console_if_stdio_missing();
     }
 
+    if cli.disable_global_hotkeys {
+        // SAFETY: Called strictly at single-threaded `fn main()` entry before GPUI/Tokio start.
+        unsafe {
+            std::env::set_var("CST_DISABLE_GLOBAL_HOTKEYS", "1");
+        }
+    }
+
     let has_explicit_kit_root = cli.kit_root.is_some();
     let has_explicit_data_dir = cli.data_dir.is_some();
     let has_explicit_log_filter = cli.log_filter.is_some();
+    let has_explicit_disable_hotkeys = cli.disable_global_hotkeys;
     let kit_root = match cli
         .kit_root
         .map(Ok)
@@ -236,22 +116,34 @@ fn main() -> ExitCode {
         };
     }
 
-    // 3. UAC administrator elevation at entry boundary
-    match ensure_elevated_at_entry(
-        &kit_root,
-        has_explicit_kit_root,
-        has_explicit_data_dir,
-        has_explicit_log_filter,
-    ) {
-        Ok(true) => {}
-        Ok(false) => return ExitCode::SUCCESS,
+    // 3. Desktop GUI host (including `--ui tui`, which still renders inside the GPUI window)
+    // stays at Medium Integrity Level (asInvoker) so Windows UIPI never blocks third-party
+    // screenshot tools (Snowshot / WeChat / QQ / Snipaste) or Explorer drag-and-drop while CST
+    // Pilot is active. If launched from an elevated parent (UAC split-token Full), automatically
+    // de-elevate via Explorer shell token or Windows SAFER normal-user token while `cst-server.exe`
+    // handles elevated diagnostics, global hotkeys, and privileged capture operations (P1-09).
+    match cst_os::relaunch_gui_unelevated_via_shell(&kit_root) {
+        Ok(cst_os::DeElevationOutcome::RelaunchedUnelevated) => return ExitCode::SUCCESS,
+        Ok(
+            cst_os::DeElevationOutcome::AlreadyUnelevated
+            | cst_os::DeElevationOutcome::KeptElevated,
+        ) => {}
         Err(msg) => {
             show_error_dialog(&msg);
             return ExitCode::FAILURE;
         }
     }
+    let _ = (
+        has_explicit_kit_root,
+        has_explicit_data_dir,
+        has_explicit_log_filter,
+        has_explicit_disable_hotkeys,
+    );
 
-    // 4. Desktop GUI lifecycle
+    // 4. Register per-user AUMID early so Windows native Toast notifications display CST Pilot identity.
+    cst_capture::ensure_notification_identity(None);
+
+    // 5. Desktop GUI lifecycle
     match run_desktop_app_with_options(kit_root, cli.ui, cli.data_dir, cli.log_filter) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {

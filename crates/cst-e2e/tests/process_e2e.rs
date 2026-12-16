@@ -117,6 +117,7 @@ fn scrub_isolated_env(cmd: &mut AsyncCommand) {
     cmd.env("CST_OFFLINE", "1")
         .env("PI_OFFLINE", "1")
         .env("CST_ALLOW_UNELEVATED", "1")
+        .env("CST_DISABLE_GLOBAL_HOTKEYS", "1")
         .env("WINAPP_CLI_TELEMETRY_OPTOUT", "1")
         .env("NO_PROXY", "127.0.0.1,localhost,::1");
 }

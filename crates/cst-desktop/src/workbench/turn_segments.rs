@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::time::Instant;
 
+use gpui::{HighlightStyle, StyledText};
 use gpui_kit::{Hsla, IntoElement, ParentElement, SharedString, Styled, Window, div};
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
@@ -35,6 +37,7 @@ pub struct ImageContentPart {
     pub mime_type: String,
     pub data_base64: Option<String>,
     pub attachment_id: Option<String>,
+    pub env_context: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -231,6 +234,7 @@ pub fn extract_user_images(msg: &Value) -> Vec<ImageContentPart> {
                         .or_else(|| item.get("id"))
                         .and_then(Value::as_str)
                         .map(str::to_owned),
+                    env_context: item.get("envContext").cloned(),
                 });
             }
         }
@@ -267,6 +271,7 @@ pub fn ordered_parts(msg: &Value) -> Vec<ConversationPart> {
                         .or_else(|| item.get("id"))
                         .and_then(Value::as_str)
                         .map(str::to_owned),
+                    env_context: item.get("envContext").cloned(),
                 }));
             }
             "thinking" => {
@@ -685,7 +690,14 @@ fn push_turn_segment_item(
             && matches!(item.part, ConversationPart::Tools(_))
             && matches!(
                 prev.parts.last(),
-                Some(last_part) if matches!(last_part.part, ConversationPart::Tools(_))
+                Some(last_part)
+                    if matches!(last_part.part, ConversationPart::Tools(_))
+                        && (last_part.entry_key == item.entry_key
+                            || !matches!(
+                                &item.part,
+                                ConversationPart::Tools(calls)
+                                    if calls.iter().any(|c| is_runbook_tool(&c.name))
+                            ))
             )
         {
             if let ConversationPart::Tools(new_calls) = item.part
@@ -986,15 +998,24 @@ pub fn format_duration_zh(ms: u64) -> String {
 }
 
 /// Formats live elapsed turn duration on a whole-second cadence (`1s`, `2s`, ...) so each
-/// tick pairs cleanly with the vertical cross-slide label transition without 10Hz jitter.
+/// elapsed second (`0..999ms -> 1s`, `1000..1999ms -> 2s`, ...) ticks immediately without
+/// stalling on `1s` for two seconds.
 pub fn format_live_duration_zh(ms: u64) -> String {
-    let secs = (ms / 1000).max(1);
+    let secs = (ms / 1000).saturating_add(1);
     format!("{secs}s")
 }
 
 /// Segments `text` into extended Unicode grapheme clusters (`RunningLight` `lightGlyphs` parity).
 pub fn light_glyphs(text: &str) -> Vec<&str> {
     text.graphemes(true).collect()
+}
+
+/// Returns UTF-8 byte ranges for every extended Unicode grapheme cluster in `text` so callers
+/// can apply per-grapheme `RunningLight` color highlights inside a single DirectWrite text run.
+pub fn light_glyph_ranges(text: &str) -> Vec<Range<usize>> {
+    text.grapheme_indices(true)
+        .map(|(start, g)| start..(start + g.len()))
+        .collect()
 }
 
 /// Computes the 5-glyph sweep highlight strength `[0.0, 0.48]` for grapheme `index` out of `count`
@@ -1068,8 +1089,10 @@ pub fn render_running_light_label_with_scale(
     let should_sweep =
         sweep_allowed && window.is_window_active() && window.is_visible() && !minimized;
 
+    let tabular = crate::theme::motion::tabular_nums_features();
     if !should_sweep {
         return apply_scale(div(), typography)
+            .font_features(tabular)
             .pb(crate::theme::space::MICRO)
             .relative()
             .flex()
@@ -1085,14 +1108,30 @@ pub fn render_running_light_label_with_scale(
         .saturating_duration_since(started_at)
         .as_millis();
     let phase = (elapsed_ms % cycle_ms) as f32 / cycle_ms as f32;
-    let glyphs = light_glyphs(text);
-    let count = glyphs.len();
+    let ranges = light_glyph_ranges(text);
+    let count = ranges.len();
+    let highlights: Vec<(Range<usize>, HighlightStyle)> = ranges
+        .into_iter()
+        .enumerate()
+        .map(|(idx, range)| {
+            let color = glyph_blend_color(base, hi, idx, count, phase);
+            (
+                range,
+                HighlightStyle {
+                    color: Some(color),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
 
-    let mut row = apply_scale(div(), typography)
+    apply_scale(div(), typography)
+        .font_features(tabular)
         .pb(crate::theme::space::MICRO)
         .relative()
         .flex()
         .items_center()
+        .text_color(base)
         .child(
             gpui_kit::canvas(
                 |bounds, window, _| {
@@ -1106,16 +1145,8 @@ pub fn render_running_light_label_with_scale(
             )
             .absolute()
             .size_full(),
-        );
-    for (idx, g) in glyphs.into_iter().enumerate() {
-        let color = glyph_blend_color(base, hi, idx, count, phase);
-        row = row.child(
-            div()
-                .text_color(color)
-                .child(SharedString::from(g.to_owned())),
-        );
-    }
-    row
+        )
+        .child(StyledText::new(SharedString::from(text.to_owned())).with_highlights(highlights))
 }
 
 #[cfg(test)]
@@ -1164,5 +1195,100 @@ mod tests {
             grouped[2],
             VisibleRenderPart::CodemodeGroup { .. }
         ));
+    }
+
+    #[test]
+    fn live_duration_advances_every_second_and_glyph_ranges_slice_utf8_cleanly() {
+        assert_eq!(format_live_duration_zh(0), "1s");
+        assert_eq!(format_live_duration_zh(999), "1s");
+        assert_eq!(format_live_duration_zh(1_000), "2s");
+        assert_eq!(format_live_duration_zh(1_999), "2s");
+        assert_eq!(format_live_duration_zh(2_000), "3s");
+        assert_eq!(format_live_duration_zh(10_500), "11s");
+
+        let label = "工作中 10s";
+        let ranges = light_glyph_ranges(label);
+        let reconstructed: Vec<&str> = ranges.iter().map(|r| &label[r.clone()]).collect();
+        assert_eq!(reconstructed, vec!["工", "作", "中", " ", "1", "0", "s"]);
+    }
+
+    #[test]
+    fn adjacent_normal_tool_and_runbook_management_call_keep_entry_keys() {
+        let raw_entries = vec![
+            json!({
+                "id": "u1",
+                "message": { "role": "user", "content": "整理清单", "timestamp": 100 }
+            }),
+            json!({
+                "id": "a1",
+                "message": {
+                    "role": "assistant",
+                    "timestamp": 101,
+                    "content": [
+                        { "type": "toolCall", "id": "call-ls", "name": "ls", "arguments": { "path": "." } }
+                    ]
+                }
+            }),
+            json!({
+                "id": "r1",
+                "message": {
+                    "role": "toolResult",
+                    "toolCallId": "call-ls",
+                    "toolName": "ls",
+                    "content": [{ "type": "text", "text": "ok" }],
+                    "isError": false
+                }
+            }),
+            json!({
+                "id": "a2",
+                "message": {
+                    "role": "assistant",
+                    "timestamp": 102,
+                    "content": [
+                        { "type": "toolCall", "id": "call-rb-list", "name": "runbook", "arguments": { "action": "list" } }
+                    ]
+                }
+            }),
+            json!({
+                "id": "r2",
+                "message": {
+                    "role": "toolResult",
+                    "toolCallId": "call-rb-list",
+                    "toolName": "runbook",
+                    "content": [{ "type": "text", "text": "{\"runbook\":{\"action\":\"listed\"}}" }],
+                    "details": { "runbook": { "action": "listed", "count": 0, "items": [] } },
+                    "isError": false
+                }
+            }),
+            json!({
+                "id": "a3",
+                "message": {
+                    "role": "assistant",
+                    "timestamp": 103,
+                    "content": [{ "type": "text", "text": "完成" }]
+                }
+            }),
+        ];
+        let (turns, results) = group_turns_and_results(&raw_entries);
+        assert_eq!(turns.len(), 1);
+        let split = split_turn(&turns[0].assistants);
+        let segments = build_turn_segments_with_results(split.process, results.by_call_id());
+        let process_seg = segments
+            .iter()
+            .find(|s| s.kind == TurnSegmentKind::Process)
+            .expect("process segment");
+        let mut matched_runbook = false;
+        for part in &process_seg.parts {
+            if let ConversationPart::Tools(calls) = &part.part {
+                for call in calls {
+                    if call.id == "call-rb-list" {
+                        assert_eq!(part.entry_key, "a2");
+                        assert!(results.for_normal(&part.entry_key, call).is_some());
+                        matched_runbook = true;
+                    }
+                }
+            }
+        }
+        assert!(matched_runbook);
     }
 }

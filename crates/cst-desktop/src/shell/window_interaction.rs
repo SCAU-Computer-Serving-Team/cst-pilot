@@ -193,12 +193,90 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.route == ShellRoute::Settings && self.settings_view.read(cx).is_recording_hotkey(cx)
+        {
+            return false;
+        }
         let mods = keystroke.modifiers;
         let ctrl_only =
             mods.control && !mods.alt && !mods.shift && !mods.platform && !mods.function;
         let alt_only = mods.alt && !mods.control && !mods.shift && !mods.platform && !mods.function;
         let no_mods = !mods.control && !mods.alt && !mods.shift && !mods.platform && !mods.function;
         let key = keystroke.key.as_str();
+
+        if no_mods && !self.blocks_transient_surfaces(cx) {
+            if self.account_menu_open {
+                match crate::theme::kbd_focus::resolve_menu_nav_key(
+                    key,
+                    mods,
+                    false,
+                    self.account_menu_idx,
+                    5,
+                    true,
+                ) {
+                    crate::theme::kbd_focus::KbdMenuStep::Move(next) => {
+                        self.account_menu_idx = next;
+                        self.account_menu_kbd_active = true;
+                        self.account_menu_last_pointer = Some(window.mouse_position());
+                        cx.notify();
+                        return true;
+                    }
+                    crate::theme::kbd_focus::KbdMenuStep::Activate(idx) => {
+                        self.account_menu_kbd_active = true;
+                        self.activate_account_menu_item(idx, window, cx);
+                        return true;
+                    }
+                    _ => {}
+                }
+            } else if self.topbar_session_more_open {
+                match crate::theme::kbd_focus::resolve_menu_nav_key(
+                    key,
+                    mods,
+                    false,
+                    self.topbar_session_more_idx,
+                    2,
+                    true,
+                ) {
+                    crate::theme::kbd_focus::KbdMenuStep::Move(next) => {
+                        self.topbar_session_more_idx = next;
+                        self.topbar_session_more_kbd_active = true;
+                        self.topbar_session_more_last_pointer = Some(window.mouse_position());
+                        cx.notify();
+                        return true;
+                    }
+                    crate::theme::kbd_focus::KbdMenuStep::Activate(idx) => {
+                        self.topbar_session_more_kbd_active = true;
+                        self.activate_topbar_session_more_item(idx, window, cx);
+                        return true;
+                    }
+                    _ => {}
+                }
+            } else if self.sidebar_context_menu.is_some() {
+                let count = if self.sidebar_batch_mode { 1 } else { 3 };
+                match crate::theme::kbd_focus::resolve_menu_nav_key(
+                    key,
+                    mods,
+                    false,
+                    self.sidebar_menu_idx,
+                    count,
+                    true,
+                ) {
+                    crate::theme::kbd_focus::KbdMenuStep::Move(next) => {
+                        self.sidebar_menu_idx = next;
+                        self.sidebar_menu_kbd_active = true;
+                        self.sidebar_menu_last_pointer = Some(window.mouse_position());
+                        cx.notify();
+                        return true;
+                    }
+                    crate::theme::kbd_focus::KbdMenuStep::Activate(idx) => {
+                        self.sidebar_menu_kbd_active = true;
+                        self.activate_sidebar_menu_item(idx, window, cx);
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+        }
 
         if key == "tab"
             && !mods.control
@@ -283,6 +361,7 @@ impl AppShell {
             || self.update_dialog.open
             || self.missing_key_modal.is_some()
             || self.web_switch_confirm.is_some()
+            || self.floating_lightbox_index.is_some()
         {
             return false;
         }
@@ -393,6 +472,10 @@ impl AppShell {
             return true;
         }
         if self.close_sidebar_rename(window, cx) {
+            return true;
+        }
+        if self.floating_lightbox_index.is_some() {
+            self.close_floating_lightbox(window, cx);
             return true;
         }
         if let Some(palette_ent) = self.command_palette.take() {

@@ -16,14 +16,16 @@ export function SettingsSegment({
 	items,
 	disabled = false,
 	busy = false,
+	recessed = false,
 	onChange,
 	onVerticalNav,
 }: {
 	label: string;
 	value: string;
-	items: readonly { id: string; label: string; icon?: LucideIcon }[];
+	items: readonly { id: string; label: string; icon?: LucideIcon; disabled?: boolean }[];
 	disabled?: boolean;
 	busy?: boolean;
+	recessed?: boolean;
 	onChange: (value: string) => void;
 	onVerticalNav?: (direction: -1 | 1) => boolean | undefined;
 }) {
@@ -73,10 +75,12 @@ export function SettingsSegment({
 			!event.shiftKey &&
 			(event.key === "ArrowUp" || event.key === "ArrowDown")
 		) {
-			event.preventDefault();
 			const moved = onVerticalNav(event.key === "ArrowUp" ? -1 : 1);
-			if (moved !== false) setKbdActive(false);
-			return;
+			if (moved !== false) {
+				event.preventDefault();
+				setKbdActive(false);
+				return;
+			}
 		}
 		if (disabled || busy) return;
 		const buttons = [...(groupRef.current?.querySelectorAll<HTMLElement>(".settings-chip") ?? [])];
@@ -117,7 +121,7 @@ export function SettingsSegment({
 			role="toolbar"
 			aria-label={label}
 			aria-busy={busy || undefined}
-			className="settings-chip-group"
+			className={recessed ? "settings-chip-group settings-chip-group--recessed" : "settings-chip-group"}
 			data-pill-ready={pill ? "true" : undefined}
 			data-kbd-active={kbdActive && focusedId !== null ? "true" : undefined}
 			onKeyDown={handleKeyDown}
@@ -141,6 +145,7 @@ export function SettingsSegment({
 			)}
 			{items.map((item) => {
 				const selected = item.id === value;
+				const itemDisabled = disabled || Boolean(item.disabled);
 				const IconComp = item.icon;
 				return (
 					<button
@@ -151,19 +156,25 @@ export function SettingsSegment({
 						}}
 						type="button"
 						aria-pressed={selected}
-						aria-disabled={disabled || busy || undefined}
+						aria-disabled={itemDisabled || busy || undefined}
 						tabIndex={selected ? 0 : -1}
-						disabled={disabled}
+						disabled={itemDisabled}
 						className="settings-chip"
 						data-selected={selected || undefined}
 						onFocus={(event) => {
+							const fromKbdEntry = event.currentTarget.dataset.kbdFocusEntry === "true";
+							delete event.currentTarget.dataset.kbdFocusEntry;
 							setFocusedId(item.id);
-							if (event.currentTarget.matches(":focus-visible")) setKbdActive(true);
+							if (fromKbdEntry || event.currentTarget.matches(":focus-visible")) {
+								setKbdActive(true);
+							}
 						}}
-						onClick={() => {
-							if (disabled || busy) return;
-							setKbdActive(false);
-							keyboardSelection.current = false;
+						onClick={(event) => {
+							if (itemDisabled || busy) return;
+							const fromPointer = event.detail > 0;
+							if (fromPointer) setKbdActive(false);
+							else setKbdActive(true);
+							keyboardSelection.current = !fromPointer;
 							if (!selected) onChange(item.id);
 						}}
 					>

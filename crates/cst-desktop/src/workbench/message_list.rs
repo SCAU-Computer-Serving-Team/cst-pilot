@@ -19,6 +19,8 @@ use gpui::{
     ListAlignment, ListOffset, ListState, ObjectFit, Pixels, StyledImage as _, StyledText, TextRun,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
+use gpui_kit::base::motion::{MotionStatus, Transition, transition_with_status};
 use gpui_kit::base::text::TextViewStyle;
 use gpui_kit::component::input::{Enter, Textarea, TextareaState};
 use gpui_kit::component::{Icon, Sizable as _};
@@ -48,7 +50,8 @@ use crate::tools::codemode_card::{CodemodeCardProps, render_codemode_card};
 use crate::tools::normal_card::{render_normal_tool_card_with_args, render_normal_tool_row_inert};
 use crate::tools::{SpecialToolDispatchProps, render_special_tool_component};
 use crate::workbench::image_viewer::{
-    LightboxImageTarget, gpui_image_from_bytes, gpui_image_from_handle,
+    LightboxImageTarget, LightboxQueueEntry, LightboxReadOnlyQueue, gpui_image_from_bytes,
+    gpui_image_from_handle, render_env_corner_badge,
 };
 use crate::workbench::markdown_view::{
     CopyFeedbackTracker, MarkdownStreamStore, build_markdown_style, render_copyable_text_block,
@@ -258,49 +261,239 @@ struct InlineBubbleEdit {
     original_text: String,
     user_images: Vec<ImageContentPart>,
     textarea: Entity<TextareaState>,
+    prior_focus: Option<gpui::FocusHandle>,
+    resume_auto_follow: bool,
+    edit_rev: u64,
     _subscription: Subscription,
 }
 
-/// Measures the live inline-editing user bubble width from GPUI's actual text shaping metrics so
-/// the bubble wraps edited text in real time without premature wrapping or clipping.
-fn measure_inline_bubble_width(text: &str, has_images: bool, window: &Window) -> f32 {
-    const MAX_BUBBLE_W: f32 = 560.0;
-    // Bubble horizontal padding (`12px` each side = `24px`) plus `Textarea::xsmall()` internal
-    // `input_px()` (`4px` each side = `8px`) matches the resting user bubble's `16px` text inset.
-    const BUBBLE_H_PAD: f32 = 24.0;
-    const TEXTAREA_INNER_H_PAD: f32 = 8.0;
-    // Caret and subpixel shaping headroom so single lines never soft-wrap prematurely.
-    const CARET_SAFETY_PX: f32 = 12.0;
+const USER_BUBBLE_MAX_W: f32 = 640.0;
+const USER_BUBBLE_MIN_CONTENT_W: f32 = 40.0;
+const USER_BUBBLE_H_CHROME: f32 = 34.0; // 16px * 2 padding + 1px * 2 border
+const USER_BUBBLE_V_CHROME: f32 = 26.0; // 12px * 2 padding + 1px * 2 border
+const USER_BUBBLE_GAP: f32 = 8.0;
+const USER_BUBBLE_IMG_W: f32 = 120.0;
+const USER_BUBBLE_IMG_H: f32 = 88.0;
+const USER_BUBBLE_TEXT_OPTICAL_PB: f32 = 2.0; // space::MICRO (`OHKyz` / `nFDt9`)
+const USER_BUBBLE_CARET_HEADROOM: f32 = 4.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct UserBubbleMetrics {
+    max_bubble_w: f32,
+    content_w: f32,
+    images_w: f32,
+    images_h: f32,
+    text_slot_h: f32,
+    target_w: f32,
+    target_h: f32,
+}
+
+fn ceil_to_device_px(logical_px: f32, scale_factor: f32) -> f32 {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.0 {
+        scale_factor
+    } else {
+        1.0
+    };
+    (logical_px * scale).ceil() / scale
+}
+
+/// Computes deterministic user-bubble box metrics from shaped text metrics and attached image count,
+/// matching `design/storybook.html` `@story:user-message` and `cst-pilot-desktop.pen` (`CpxAu` / `sZwTX`).
+#[allow(clippy::too_many_arguments)]
+fn compute_user_bubble_metrics(
+    raw_max_line_w: f32,
+    visual_lines: usize,
+    has_text: bool,
+    image_count: usize,
+    is_editing: bool,
+    available_row_w: f32,
+    line_height_px: f32,
+    scale_factor: f32,
+) -> UserBubbleMetrics {
+    let max_bubble_w = available_row_w.clamp(120.0, USER_BUBBLE_MAX_W);
+    let max_content_w = (max_bubble_w - USER_BUBBLE_H_CHROME).max(USER_BUBBLE_MIN_CONTENT_W);
+
+    let per_row = (((max_content_w + USER_BUBBLE_GAP) / (USER_BUBBLE_IMG_W + USER_BUBBLE_GAP))
+        .floor() as usize)
+        .max(1);
+    let img_cols = if image_count > 0 {
+        image_count.min(per_row)
+    } else {
+        0
+    };
+    let img_rows = if image_count > 0 {
+        image_count.div_ceil(per_row)
+    } else {
+        0
+    };
+    let images_w = if img_cols > 0 {
+        img_cols as f32 * USER_BUBBLE_IMG_W + (img_cols - 1) as f32 * USER_BUBBLE_GAP
+    } else {
+        0.0
+    };
+    let images_h = if img_rows > 0 {
+        img_rows as f32 * USER_BUBBLE_IMG_H + (img_rows - 1) as f32 * USER_BUBBLE_GAP
+    } else {
+        0.0
+    };
+
+    let show_text = is_editing || has_text;
+    let caret_headroom = if is_editing {
+        USER_BUBBLE_CARET_HEADROOM
+    } else {
+        0.0
+    };
+    let text_content_w = if show_text {
+        (raw_max_line_w + caret_headroom).clamp(USER_BUBBLE_MIN_CONTENT_W, max_content_w)
+    } else {
+        0.0
+    };
+    let min_content_w = if is_editing {
+        USER_BUBBLE_MIN_CONTENT_W
+    } else {
+        0.0
+    };
+    let content_w = text_content_w
+        .max(images_w)
+        .clamp(min_content_w, max_content_w);
+
+    let text_slot_h = if show_text {
+        let lines = visual_lines.max(1) as f32;
+        ceil_to_device_px(lines * line_height_px, scale_factor) + USER_BUBBLE_TEXT_OPTICAL_PB
+    } else {
+        0.0
+    };
+    let inner_h = if images_h > 0.0 && text_slot_h > 0.0 {
+        images_h + USER_BUBBLE_GAP + text_slot_h
+    } else {
+        images_h + text_slot_h
+    };
+    let target_w = (content_w + USER_BUBBLE_H_CHROME)
+        .max(USER_BUBBLE_MIN_CONTENT_W + USER_BUBBLE_H_CHROME)
+        .min(max_bubble_w)
+        .ceil();
+    let target_h = (inner_h + USER_BUBBLE_V_CHROME)
+        .max(line_height_px + USER_BUBBLE_TEXT_OPTICAL_PB + USER_BUBBLE_V_CHROME)
+        .ceil();
+
+    UserBubbleMetrics {
+        max_bubble_w,
+        content_w,
+        images_w,
+        images_h,
+        text_slot_h,
+        target_w,
+        target_h,
+    }
+}
+
+/// Synchronously measures user-bubble target width and wrapped height via GPUI's text shaper
+/// before layout so entering edit mode, typing, and line wraps animate from Frame 0 without jump.
+fn measure_user_bubble_layout(
+    text: &str,
+    image_count: usize,
+    is_editing: bool,
+    available_row_w: f32,
+    window: &Window,
+    cx: &App,
+) -> UserBubbleMetrics {
+    let scale_factor = window.scale_factor();
+    let line_height_px = f32::from(scale::BODY.line_height);
+    let has_text = !text.trim().is_empty();
+    let show_text = is_editing || has_text;
 
     let mut font = window.text_style().font();
+    font.family = DesktopThemeGlobal::current(cx).ui_font_family;
     font.weight = scale::BODY.weight;
 
-    let mut max_line_w: f32 = 0.0;
-    for raw_line in text.split('\n') {
-        let line = raw_line.trim_end_matches('\r');
-        if line.is_empty() {
-            continue;
+    let mut raw_max_line_w: f32 = 0.0;
+    if show_text {
+        for raw_line in text.split('\n') {
+            let line = raw_line.trim_end_matches('\r');
+            if line.is_empty() {
+                continue;
+            }
+            let run = TextRun {
+                len: line.len(),
+                font: font.clone(),
+                color: Hsla::default(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped_w = f32::from(
+                window
+                    .text_system()
+                    .shape_line(line.to_owned().into(), scale::BODY.font_size, &[run], None)
+                    .width,
+            )
+            .ceil();
+            raw_max_line_w = raw_max_line_w.max(shaped_w);
         }
-        let run = TextRun {
-            len: line.len(),
-            font: font.clone(),
-            color: Hsla::default(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let shaped_w = f32::from(
-            window
-                .text_system()
-                .shape_line(line.to_owned().into(), scale::BODY.font_size, &[run], None)
-                .width,
-        )
-        .ceil();
-        max_line_w = max_line_w.max(shaped_w);
     }
 
-    let min_w = if has_images { 168.0 } else { 72.0 };
-    (max_line_w + BUBBLE_H_PAD + TEXTAREA_INNER_H_PAD + CARET_SAFETY_PX).clamp(min_w, MAX_BUBBLE_W)
+    // Pass 1 resolves target `content_w` (considering both unwrapped text width and image grid width).
+    let provisional = compute_user_bubble_metrics(
+        raw_max_line_w,
+        1,
+        has_text,
+        image_count,
+        is_editing,
+        available_row_w,
+        line_height_px,
+        scale_factor,
+    );
+
+    let mut visual_lines: usize = 0;
+    if show_text {
+        let wrap_w = px(provisional.content_w.max(USER_BUBBLE_MIN_CONTENT_W));
+        for raw_line in text.split('\n') {
+            let line = raw_line.trim_end_matches('\r');
+            if line.is_empty() {
+                visual_lines += 1;
+                continue;
+            }
+            let run = TextRun {
+                len: line.len(),
+                font: font.clone(),
+                color: Hsla::default(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line_wraps = window
+                .text_system()
+                .shape_text(
+                    line.to_owned().into(),
+                    scale::BODY.font_size,
+                    &[run],
+                    Some(wrap_w),
+                    None,
+                )
+                .ok()
+                .map(|wrapped| {
+                    wrapped
+                        .iter()
+                        .map(|wl| wl.wrap_boundaries.len() + 1)
+                        .sum::<usize>()
+                        .max(1)
+                })
+                .unwrap_or(1);
+            visual_lines += line_wraps;
+        }
+        visual_lines = visual_lines.max(1);
+    }
+
+    compute_user_bubble_metrics(
+        raw_max_line_w,
+        visual_lines,
+        has_text,
+        image_count,
+        is_editing,
+        available_row_w,
+        line_height_px,
+        scale_factor,
+    )
 }
 
 pub(crate) fn is_real_entry_id(id: &str) -> bool {
@@ -363,7 +556,18 @@ struct PreparedTurn {
 
 impl PreparedTurn {
     fn from_turn(turn: Turn, tool_results: &BTreeMap<String, Value>) -> Self {
-        if turn.summary.is_some() || turn.compaction.is_some() || turn.assistants.is_empty() {
+        Self::from_turn_with_live(turn, tool_results, false)
+    }
+
+    fn from_turn_with_live(
+        turn: Turn,
+        tool_results: &BTreeMap<String, Value>,
+        allow_empty_assistant: bool,
+    ) -> Self {
+        if turn.summary.is_some()
+            || turn.compaction.is_some()
+            || (turn.assistants.is_empty() && !allow_empty_assistant)
+        {
             return Self {
                 turn,
                 split: None,
@@ -471,7 +675,19 @@ enum MessageListRowKind {
     Outbox {
         outbox_idx: usize,
     },
+    OutboxWorking {
+        started_ms: u64,
+    },
     Compacting,
+}
+
+fn next_live_second_delay_ms(started_ms: Option<u64>, now_ms: u64) -> u64 {
+    let Some(start) = started_ms else {
+        return 1000;
+    };
+    let elapsed = now_ms.saturating_sub(start);
+    let rem = 1000 - (elapsed % 1000);
+    rem.clamp(16, 1000) + 12
 }
 
 #[derive(Clone)]
@@ -499,6 +715,7 @@ struct VirtualRenderContext {
     running_light_allowed: bool,
     transparency_enabled: bool,
     scale_factor: f32,
+    viewport_w: f32,
     palette: DesktopPalette,
     reveal_dy: Pixels,
     reveal_op: f32,
@@ -715,6 +932,32 @@ fn prepare_session_turns(
                 )));
             }
         }
+    } else if session.running {
+        // 高延迟提供商首包到达前，服务端已写入用户消息并置 `running = true`，但尚未下发
+        // `streaming_assistant`。此处立刻为当前活跃轮次准备首段 `process-start` 占位，
+        // 确保桌面端同步显示「工作中 1s」与扫光状态，无需等到首 token 返回。
+        if let Some(live_idx) = active_prepared_turn_index(&prepared_turns, true) {
+            if prepared_turns[live_idx].split.is_none() {
+                let tail_turn = prepared_turns[live_idx].turn.clone();
+                prepared_turns[live_idx] = Arc::new(PreparedTurn::from_turn_with_live(
+                    tail_turn,
+                    base_tool_results.by_call_id(),
+                    true,
+                ));
+            }
+        } else {
+            let tail_turn = Turn {
+                user: None,
+                assistants: Vec::new(),
+                summary: None,
+                compaction: None,
+            };
+            prepared_turns.push(Arc::new(PreparedTurn::from_turn_with_live(
+                tail_turn,
+                base_tool_results.by_call_id(),
+                true,
+            )));
+        }
     }
 
     let data = Arc::new(PreparedSessionData {
@@ -793,6 +1036,8 @@ pub struct MessageListView {
     suppress_immediate_reveal: bool,
     content_reveal: motion::SurfaceReveal,
     inline_edit: Option<InlineBubbleEdit>,
+    bubble_morph_turn: Option<String>,
+    bubble_morph_tick: u64,
     locate_highlight: Option<LocateHighlightState>,
     locate_clear_task: Option<Task<()>>,
     live_elapsed_timer_task: Option<Task<()>>,
@@ -849,6 +1094,8 @@ impl MessageListView {
             suppress_immediate_reveal: false,
             content_reveal: motion::SurfaceReveal::default(),
             inline_edit: None,
+            bubble_morph_turn: None,
+            bubble_morph_tick: 0,
             locate_highlight: None,
             locate_clear_task: None,
             live_elapsed_timer_task: None,
@@ -864,7 +1111,7 @@ impl MessageListView {
         cx: &mut Context<Self>,
     ) {
         self.smooth_scroll.cancel();
-        self.auto_follow_bottom = false;
+        self.pause_auto_follow_for_scroll();
         self.locate_clear_task = None;
         self.locate_highlight = Some(LocateHighlightState {
             session_id,
@@ -880,12 +1127,32 @@ impl MessageListView {
         self.locate_highlight.as_ref().map(|h| h.entry_id.as_str())
     }
 
-    pub fn dismiss_inline_edit(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.inline_edit.take().is_some() {
+    pub fn dismiss_inline_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(edit) = self.finish_inline_edit_without_retry() {
+            if let Some(prior) = edit.prior_focus {
+                prior.focus(window, cx);
+            } else {
+                window.blur(cx);
+            }
             cx.notify();
             return true;
         }
         false
+    }
+
+    fn finish_inline_edit_without_retry(&mut self) -> Option<InlineBubbleEdit> {
+        let edit = self.inline_edit.take()?;
+        self.auto_follow_bottom |= edit.resume_auto_follow;
+        self.bubble_morph_turn = Some(edit.turn_key.clone());
+        self.bubble_morph_tick = self.bubble_morph_tick.wrapping_add(1);
+        Some(edit)
+    }
+
+    fn pause_auto_follow_for_scroll(&mut self) {
+        self.auto_follow_bottom = false;
+        if let Some(edit) = &mut self.inline_edit {
+            edit.resume_auto_follow = false;
+        }
     }
 
     pub fn dismiss_runbook_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -926,6 +1193,7 @@ impl MessageListView {
         self.session_id = next_id;
         self.revealed_session_id = None;
         self.inline_edit = None;
+        self.bubble_morph_turn = None;
         // Switching Session A -> Session B always plays the local message-surface reveal;
         // entering from Home/other routes lets the route transition lead if data is already cached,
         // while async loads still glide in once settled.
@@ -1000,9 +1268,13 @@ impl MessageListView {
     ) {
         self.secret_inputs.retain(|call_id, input| {
             let has_result = tool_results.by_call_id().contains_key(call_id);
-            let still_active =
-                find_pending_bitlocker_request(session.bitlocker.as_ref(), call_id, has_result)
-                    .is_some_and(|pending| pending.request_id == input.request_id);
+            let still_active = find_pending_bitlocker_request(
+                session.bitlocker.as_ref(),
+                call_id,
+                None,
+                has_result,
+            )
+            .is_some_and(|pending| pending.request_id == input.request_id);
             if still_active {
                 true
             } else {
@@ -1060,11 +1332,7 @@ impl MessageListView {
                         });
                         return;
                     }
-                    Some(input.update(cx, |secret, cx| {
-                        let payload = secret.snapshot_zeroizing_payload();
-                        secret.clear(cx);
-                        payload
-                    }))
+                    Some(input.update(cx, |secret, _cx| secret.snapshot_zeroizing_payload()))
                 }
                 SecretInputEvent::CancelRequested => {
                     input.update(cx, |secret, cx| secret.clear(cx));
@@ -1093,7 +1361,15 @@ impl MessageListView {
                     let Some(state) = this.secret_inputs.get_mut(&call_key) else {
                         return;
                     };
-                    if state.entity.entity_id() != input_id || prompt.is_expired() {
+                    if state.entity.entity_id() != input_id {
+                        return;
+                    }
+                    if prompt.is_expired() {
+                        state.busy = false;
+                        state.entity.update(cx, |secret, cx| {
+                            secret.clear(cx);
+                            secret.set_disabled(true, cx);
+                        });
                         return;
                     }
                     let invalid_message = match &res {
@@ -1167,7 +1443,7 @@ impl MessageListView {
 
     pub fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
         self.smooth_scroll.cancel();
-        self.auto_follow_bottom = false;
+        self.pause_auto_follow_for_scroll();
         self.list_state.scroll_to(ListOffset {
             item_ix: 0,
             offset_in_item: px(0.0),
@@ -1179,8 +1455,13 @@ impl MessageListView {
         #[cfg(feature = "test-support")]
         crate::ux_probe::mark_input("scroll_wheel");
         if event.delta_down_px < -1.0 {
-            if self.auto_follow_bottom {
+            let was_following = self.auto_follow_bottom;
+            if event.target_top_px < event.current_top_px || event.current_top_px > 0.0 {
+                self.pause_auto_follow_for_scroll();
+            } else {
                 self.auto_follow_bottom = false;
+            }
+            if was_following {
                 cx.notify();
             }
         } else if event.delta_down_px > 1.0
@@ -1286,25 +1567,46 @@ impl MessageListView {
         if self.action_in_flight || !is_real_entry_id(&user_entry_id) {
             return;
         }
+        let resume_auto_follow = self.auto_follow_bottom
+            || self
+                .inline_edit
+                .as_ref()
+                .is_some_and(|edit| edit.resume_auto_follow);
+        self.auto_follow_bottom = false;
+        let prior_focus = window.focused(cx);
         let initial = user_text.clone();
+        let end_pos = gpui_kit::base::input::Position::new(
+            initial.bytes().filter(|byte| *byte == b'\n').count() as u32,
+            initial.rsplit('\n').next().unwrap_or("").chars().count() as u32,
+        );
         let textarea = cx.new(|cx| {
             let mut st = TextareaState::new(window, cx)
                 .soft_wrap(true)
-                .auto_grow(1, 14);
+                .auto_grow(1, 512);
             st.set_value(initial, window, cx);
             st
         });
         textarea.update(cx, |st, cx| {
-            st.focus(window, cx);
+            st.set_cursor_position(end_pos, window, cx);
         });
         let mut last_live_text = user_text.clone();
-        let sub = cx.observe(&textarea, move |_, ta, cx| {
+        let sub_turn_key = turn_key.clone();
+        let sub = cx.observe(&textarea, move |this, ta, cx| {
             let current = ta.read(cx).value();
             if current.as_ref() != last_live_text.as_str() {
                 last_live_text = current.to_string();
+                if let Some(ed) = this.inline_edit.as_mut()
+                    && ed.turn_key == sub_turn_key
+                {
+                    ed.edit_rev = ed.edit_rev.wrapping_add(1);
+                }
+                this.bubble_morph_turn = Some(sub_turn_key.clone());
+                this.bubble_morph_tick = this.bubble_morph_tick.wrapping_add(1);
                 cx.notify();
             }
         });
+        self.bubble_morph_turn = Some(turn_key.clone());
+        self.bubble_morph_tick = self.bubble_morph_tick.wrapping_add(1);
         self.inline_edit = Some(InlineBubbleEdit {
             session_id,
             turn_key,
@@ -1312,6 +1614,9 @@ impl MessageListView {
             original_text: user_text,
             user_images,
             textarea,
+            prior_focus,
+            resume_auto_follow,
+            edit_rev: 0,
             _subscription: sub,
         });
         cx.notify();
@@ -1330,12 +1635,13 @@ impl MessageListView {
             return;
         }
         if edited_trimmed == edit.original_text.trim() {
-            self.inline_edit = None;
+            self.finish_inline_edit_without_retry();
             cx.notify();
             return;
         }
         let edited_payload = edited_trimmed.to_owned();
         let edit = self.inline_edit.take().expect("checked inline_edit");
+        self.bubble_morph_turn = None;
         self.retry_user_turn(
             edit.session_id,
             edit.user_entry_id,
@@ -1505,6 +1811,7 @@ impl MessageListView {
         turn_key: &str,
         user_entry: &TurnEntry,
         locate_inline: Option<(&str, f32)>,
+        viewport_w: f32,
         palette: &DesktopPalette,
         entity: &Entity<Self>,
         window: &mut Window,
@@ -1522,31 +1829,69 @@ impl MessageListView {
             })
             .flatten();
 
-        let img_row_opt = (!images.is_empty()).then(|| {
-            let mut img_row = div().flex().flex_wrap().gap(space::SM);
-            for (idx, part) in images.iter().enumerate() {
-                if let Some(img_arc) = self.resolve_image_part(session_id, part, cx) {
+        let img_row_with_count = (!images.is_empty())
+            .then(|| {
+                let resolved: Vec<(usize, LightboxQueueEntry)> = images
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, part)| {
+                        let img_arc = self.resolve_image_part(session_id, part, cx)?;
+                        Some((
+                            idx,
+                            LightboxQueueEntry {
+                                title: SharedString::from(format!("用户消息附图 {}", idx + 1)),
+                                dimensions: None,
+                                image: img_arc,
+                                env_context: part.env_context.clone(),
+                            },
+                        ))
+                    })
+                    .collect();
+                let resolved_count = resolved.len();
+                if resolved_count == 0 {
+                    return None;
+                }
+                let queue_entries: Arc<Vec<LightboxQueueEntry>> =
+                    Arc::new(resolved.iter().map(|(_, e)| e.clone()).collect());
+                let mut img_row = div().flex().flex_wrap().gap(space::SM);
+                for (q_idx, (idx, entry)) in resolved.into_iter().enumerate() {
                     let ent_open = entity.clone();
-                    let img_open = Arc::clone(&img_arc);
+                    let img_arc = Arc::clone(&entry.image);
+                    let img_open = Arc::clone(&entry.image);
+                    let env_ctx = entry.env_context.clone();
+                    let has_env = env_ctx.is_some();
+                    let title_open = entry.title.clone();
+                    let ro_queue = (queue_entries.len() > 1).then(|| LightboxReadOnlyQueue {
+                        entries: Arc::clone(&queue_entries),
+                        index: q_idx,
+                    });
                     let user_img_id = SharedString::from(format!("user-msg-img-{turn_key}-{idx}"));
                     img_row = img_row.child(
                         div()
                             .id(user_img_id.clone())
                             .test_support()
                             .a11y_button(user_img_id, "预览用户消息附图")
-                            .w(px(120.0))
-                            .h(px(88.0))
+                            .relative()
+                            .w(px(USER_BUBBLE_IMG_W))
+                            .h(px(USER_BUBBLE_IMG_H))
                             .rounded(radius::ROW)
                             .border_1()
-                            .border_color(palette.border_subtle)
+                            .border_color(if has_env {
+                                palette.accent_ink
+                            } else {
+                                palette.border_subtle
+                            })
                             .overflow_hidden()
                             .on_click(move |_, w, cx| {
                                 let prior = w.focused(cx);
                                 let target = LightboxImageTarget {
-                                    title: SharedString::from("用户消息附图"),
+                                    title: title_open.clone(),
                                     dimensions: None,
                                     image: Arc::clone(&img_open),
                                     prior_focus: prior,
+                                    env_context: env_ctx.clone(),
+                                    draft_image_handle: None,
+                                    readonly_queue: ro_queue.clone(),
                                 };
                                 ent_open.update(cx, |_, cx| {
                                     cx.emit(MessageListEvent::OpenLightbox(target));
@@ -1556,16 +1901,164 @@ impl MessageListView {
                                 img(ImageSource::Image(img_arc))
                                     .size_full()
                                     .object_fit(ObjectFit::Cover),
-                            ),
+                            )
+                            .children(has_env.then(|| render_env_corner_badge(palette))),
                     );
                 }
+                Some((img_row, resolved_count))
+            })
+            .flatten();
+        let rendered_image_count = img_row_with_count.as_ref().map_or(0, |(_, count)| *count);
+        let img_row_opt = img_row_with_count.map(|(row, _)| row);
+
+        #[derive(Clone, Copy, Default)]
+        struct UserBubbleLayoutCache {
+            was_editing: bool,
+            last_row_w: f32,
+            resting_w: f32,
+            resting_h: f32,
+            edit_text_hash: u64,
+            edit_content_w_bits: u32,
+            edit_text_h_override: Option<f32>,
+        }
+
+        let bubble_cache = window.use_keyed_state(
+            SharedString::from(format!("user-bubble-morph-{turn_key}")),
+            cx,
+            |_, _| UserBubbleLayoutCache::default(),
+        );
+        let scale_factor = window.scale_factor();
+        let is_editing = editing_textarea.is_some();
+        let edit_focus_t = motion::animated_state_progress(
+            SharedString::from(format!("user-bubble-edit-focus-{turn_key}")),
+            is_editing,
+            window,
+            cx,
+        );
+
+        let available_row_w = if viewport_w > 1.0 {
+            (viewport_w - f32::from(space::GROUP) * 2.0)
+                .clamp(120.0, f32::from(layout::CENTER_COLUMN_MAX_WIDTH))
+        } else {
+            f32::from(layout::CENTER_COLUMN_MAX_WIDTH)
+        };
+        let row_w_rounded = available_row_w.round();
+
+        let live_edit_text = editing_textarea
+            .as_ref()
+            .map(|ta| ta.read(cx).value().to_string());
+        let active_text = live_edit_text.as_deref().unwrap_or(text.as_str());
+        let metrics = measure_user_bubble_layout(
+            active_text,
+            rendered_image_count,
+            is_editing,
+            available_row_w,
+            window,
+            cx,
+        );
+        let live_text_hash = {
+            let mut h = DefaultHasher::new();
+            active_text.hash(&mut h);
+            h.finish()
+        };
+        let content_w_bits = metrics.content_w.to_bits();
+
+        let snap = *bubble_cache.read(cx);
+        let row_width_changed =
+            snap.last_row_w > 1.0 && (snap.last_row_w - row_w_rounded).abs() > 0.5;
+        if snap.last_row_w != row_w_rounded {
+            bubble_cache.update(cx, |s, _| {
+                s.last_row_w = row_w_rounded;
+                if row_width_changed {
+                    s.resting_w = 0.0;
+                    s.resting_h = 0.0;
+                    s.edit_text_h_override = None;
+                }
+            });
+        }
+
+        let effective_target_w = if !is_editing && !row_width_changed && snap.resting_w > 1.0 {
+            snap.resting_w
+        } else {
+            metrics.target_w
+        };
+        let effective_target_h = if is_editing {
+            if let Some(override_h) = snap.edit_text_h_override
+                && snap.edit_text_hash == live_text_hash
+                && snap.edit_content_w_bits == content_w_bits
+            {
+                let inner_h = if metrics.images_h > 0.0 {
+                    metrics.images_h + USER_BUBBLE_GAP + override_h
+                } else {
+                    override_h
+                };
+                (inner_h + USER_BUBBLE_V_CHROME)
+                    .max(
+                        f32::from(scale::BODY.line_height)
+                            + USER_BUBBLE_TEXT_OPTICAL_PB
+                            + USER_BUBBLE_V_CHROME,
+                    )
+                    .ceil()
+            } else {
+                metrics.target_h
             }
-            img_row
-        });
+        } else if !row_width_changed && snap.resting_h > 1.0 {
+            snap.resting_h
+        } else {
+            metrics.target_h
+        };
+
+        // Align with Model Picker `.t-resize`: `300ms ease_out` CSS-spec interruptible transitions
+        // for edit-mode enter/typing/exit; snap immediately on window resize or at idle rest.
+        let should_instant = row_width_changed || (!is_editing && !snap.was_editing);
+        let resize_policy = if should_instant {
+            Transition::new(Duration::ZERO)
+        } else {
+            Transition::new(motion::RESIZE).ease(motion::ease_out())
+        };
+        let w_mv = transition_with_status(
+            SharedString::from(format!("user-bubble-resize-w-{turn_key}")),
+            effective_target_w,
+            resize_policy.clone(),
+            window,
+            cx,
+        );
+        let h_mv = transition_with_status(
+            SharedString::from(format!("user-bubble-resize-h-{turn_key}")),
+            effective_target_h,
+            resize_policy,
+            window,
+            cx,
+        );
+        let morph_active = matches!(w_mv.status, MotionStatus::Running | MotionStatus::Delayed)
+            || matches!(h_mv.status, MotionStatus::Running | MotionStatus::Delayed);
+        let anim_w = motion::snap_device_px(w_mv.value, scale_factor);
+        let anim_h = motion::snap_device_px(h_mv.value, scale_factor);
+
+        if is_editing {
+            if !snap.was_editing {
+                bubble_cache.update(cx, |s, _| s.was_editing = true);
+            }
+        } else if snap.was_editing && !morph_active {
+            bubble_cache.update(cx, |s, _| {
+                s.was_editing = false;
+                s.edit_text_h_override = None;
+            });
+        }
+        if morph_active {
+            self.bubble_morph_turn = Some(turn_key.to_owned());
+            self.bubble_morph_tick = self.bubble_morph_tick.wrapping_add(1);
+        } else if self.bubble_morph_turn.as_deref() == Some(turn_key) {
+            self.bubble_morph_turn = None;
+        }
 
         if let Some(edit_textarea) = editing_textarea {
-            let live_text = edit_textarea.read(cx).value().to_string();
-            let target_w = measure_inline_bubble_width(&live_text, img_row_opt.is_some(), window);
+            let live_text = live_edit_text.unwrap_or_default();
+            let inner_box_w = (metrics.target_w - 2.0).max(1.0);
+            let min_bubble_w = USER_BUBBLE_MIN_CONTENT_W + USER_BUBBLE_H_CHROME;
+            let min_bubble_h = f32::from(scale::BODY.line_height)
+                + USER_BUBBLE_TEXT_OPTICAL_PB
+                + USER_BUBBLE_V_CHROME;
 
             let ent_submit_key = entity.clone();
             let ent_cancel_key = entity.clone();
@@ -1573,21 +2066,36 @@ impl MessageListView {
             let ta_for_esc = edit_textarea.clone();
             let ta_for_up = edit_textarea.clone();
             let ta_for_down = edit_textarea.clone();
+            let cache_edit_prepaint = bubble_cache.clone();
+            let predicted_text_slot_h = metrics.text_slot_h;
 
+            let edit_border = motion::lerp_hsla(
+                gpui::transparent_black(),
+                palette.border_focus,
+                edit_focus_t,
+            );
+            // Top-right anchored bubble (`items_end` + `justify_start`): right edge stays pinned
+            // while editing width changes, line 1 stays locked at top `12px` with zero vertical jump,
+            // and `overflow_hidden` cleanly clips height transitions without triggering Textarea scroll.
             let mut edit_bubble = div()
                 .id(SharedString::from(format!(
                     "user-inline-edit-bubble-{turn_key}"
                 )))
                 .test_support()
-                .w(px(target_w))
-                .max_w_full()
-                .px(px(12.0))
-                .py(space::MD)
+                .w(px(anim_w.max(min_bubble_w)))
+                .h(px(anim_h.max(min_bubble_h)))
+                .max_w(px(metrics.max_bubble_w))
                 .rounded(radius::ROW)
+                .border_1()
+                .border_color(edit_border)
+                .shadow(palette.inline_edit_shadows(edit_focus_t))
                 .bg(palette.bg_surface)
+                .overflow_hidden()
+                .py(space::MD)
                 .flex()
                 .flex_col()
-                .justify_center()
+                .items_end()
+                .justify_start()
                 .gap(space::SM)
                 .capture_action(move |_: &gpui_kit::component::input::MoveUp, window, cx| {
                     if crate::shell::input_nav::handle_textarea_vertical_boundary(
@@ -1631,30 +2139,70 @@ impl MessageListView {
                     {
                         cx.stop_propagation();
                         ent_cancel_key.update(cx, |this, cx| {
-                            let _ = this.dismiss_inline_edit(cx);
+                            let _ = this.dismiss_inline_edit(window, cx);
                         });
                     }
                 });
 
             if let Some(img_row) = img_row_opt {
-                edit_bubble = edit_bubble.child(img_row);
+                edit_bubble = edit_bubble.child(
+                    div()
+                        .self_start()
+                        .flex_shrink_0()
+                        .px(space::LG)
+                        .max_w(px(inner_box_w))
+                        .child(img_row),
+                );
             }
 
             edit_bubble = edit_bubble.child(
-                div().w_full().min_h(scale::BODY.line_height).child(
-                    Textarea::new(&edit_textarea)
-                        .accessibility_id(SharedString::from(format!(
-                            "user-inline-edit-input-{turn_key}"
-                        )))
-                        .aria_label("编辑用户消息")
-                        .xsmall()
-                        .appearance(false)
-                        .bordered(false)
-                        .p_0()
-                        .w_full()
-                        .text_size(scale::BODY.font_size)
-                        .line_height(scale::BODY.line_height),
-                ),
+                div()
+                    .flex_shrink_0()
+                    .w(px(inner_box_w))
+                    .px(px(12.0))
+                    .pb(space::MICRO)
+                    .min_h(scale::BODY.line_height + space::MICRO)
+                    .on_prepaint(move |bounds, window, cx| {
+                        let actual_h = f32::from(bounds.size.height);
+                        if actual_h <= 1.0 {
+                            return;
+                        }
+                        let cur = *cache_edit_prepaint.read(cx);
+                        let baseline = if cur.edit_text_hash == live_text_hash
+                            && cur.edit_content_w_bits == content_w_bits
+                        {
+                            cur.edit_text_h_override.unwrap_or(predicted_text_slot_h)
+                        } else {
+                            predicted_text_slot_h
+                        };
+                        if (actual_h - baseline).abs() > 2.0 {
+                            let next_override = if (actual_h - predicted_text_slot_h).abs() <= 2.0 {
+                                None
+                            } else {
+                                Some(actual_h)
+                            };
+                            cache_edit_prepaint.update(cx, |s, _| {
+                                s.edit_text_hash = live_text_hash;
+                                s.edit_content_w_bits = content_w_bits;
+                                s.edit_text_h_override = next_override;
+                            });
+                            window.request_animation_frame();
+                        }
+                    })
+                    .child(
+                        Textarea::new(&edit_textarea)
+                            .accessibility_id(SharedString::from(format!(
+                                "user-inline-edit-input-{turn_key}"
+                            )))
+                            .aria_label("编辑用户消息")
+                            .xsmall()
+                            .appearance(false)
+                            .bordered(false)
+                            .p_0()
+                            .w_full()
+                            .text_size(scale::BODY.font_size)
+                            .line_height(scale::BODY.line_height),
+                    ),
             );
 
             let ent_cancel_btn = entity.clone();
@@ -1681,17 +2229,18 @@ impl MessageListView {
                     palette,
                     window,
                     cx,
-                    move |_, cx| {
+                    move |w, cx| {
                         ent_cancel_btn.update(cx, |this, cx| {
-                            let _ = this.dismiss_inline_edit(cx);
+                            let _ = this.dismiss_inline_edit(w, cx);
                         });
                     },
                 ))
-                .child(icon_action_24(
+                .child(icon_action_24_tinted(
                     format!("user-inline-edit-submit-{turn_key}"),
-                    "保存并重新生成",
+                    "确认修改并重新生成",
                     IconName::Check,
                     palette.accent_ink,
+                    palette.accent_subtle,
                     submit_disabled,
                     palette,
                     window,
@@ -1703,8 +2252,6 @@ impl MessageListView {
                     },
                 ));
 
-            // Right-middle anchored wrapper: right edge stays pinned via `items_end`/`justify_end`,
-            // vertical resize expands smoothly around the bubble midpoint via `items_center`.
             return div()
                 .id(SharedString::from(format!("turn-user-{turn_key}")))
                 .test_support()
@@ -1713,45 +2260,117 @@ impl MessageListView {
                 .flex_col()
                 .items_end()
                 .gap(space::XS)
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .child(edit_bubble),
-                )
+                .child(edit_bubble)
                 .child(edit_actions)
                 .into_any_element();
         }
 
-        let mut bubble = div()
-            .max_w(px(560.0))
-            .px(space::LG)
-            .py(space::MD)
-            .rounded(radius::ROW)
-            .bg(palette.bg_surface)
-            .flex()
-            .flex_col()
-            .gap(space::SM);
+        let cache_view_prepaint = bubble_cache.clone();
+        let view_border = motion::lerp_hsla(
+            gpui::transparent_black(),
+            palette.border_focus,
+            edit_focus_t,
+        );
+        let bubble = if morph_active {
+            let inner_box_w = (effective_target_w - 2.0).max(1.0);
+            let mut animating_bubble = div()
+                .w(px(anim_w.max(48.0)))
+                .h(px(anim_h.max(24.0)))
+                .max_w(px(metrics.max_bubble_w))
+                .rounded(radius::ROW)
+                .border_1()
+                .border_color(view_border)
+                .shadow(palette.inline_edit_shadows(edit_focus_t))
+                .bg(palette.bg_surface)
+                .overflow_hidden()
+                .py(space::MD)
+                .flex()
+                .flex_col()
+                .items_end()
+                .justify_start()
+                .gap(space::SM);
+            if let Some(img_row) = img_row_opt {
+                animating_bubble = animating_bubble.child(
+                    div()
+                        .self_start()
+                        .flex_shrink_0()
+                        .px(space::LG)
+                        .max_w(px(inner_box_w))
+                        .child(img_row),
+                );
+            }
+            if !text.trim().is_empty() {
+                let text_el = if let Some((q, alpha)) = locate_inline {
+                    render_located_text(&text, q, alpha, palette.text_primary, palette)
+                } else {
+                    SharedString::from(text.clone()).into_any_element()
+                };
+                animating_bubble = animating_bubble.child(
+                    apply_scale(div(), scale::BODY)
+                        .flex_shrink_0()
+                        .w(px(inner_box_w))
+                        .px(space::LG)
+                        .pb(space::MICRO)
+                        .text_color(palette.text_primary)
+                        .child(text_el),
+                );
+            }
+            animating_bubble
+        } else {
+            let mut bubble_inner = div()
+                .max_w(px(metrics.max_bubble_w))
+                .px(space::LG)
+                .py(space::MD)
+                .flex()
+                .flex_col()
+                .gap(space::SM);
 
-        if let Some(img_row) = img_row_opt {
-            bubble = bubble.child(img_row);
-        }
+            if let Some(img_row) = img_row_opt {
+                bubble_inner = bubble_inner.child(img_row);
+            }
 
-        if !text.trim().is_empty() {
-            let text_el = if let Some((q, alpha)) = locate_inline {
-                render_located_text(&text, q, alpha, palette.text_primary, palette)
-            } else {
-                SharedString::from(text.clone()).into_any_element()
-            };
-            bubble = bubble.child(
-                apply_scale(div(), scale::BODY)
-                    .pb(space::MICRO)
-                    .text_color(palette.text_primary)
-                    .child(text_el),
-            );
-        }
+            if !text.trim().is_empty() {
+                let text_el = if let Some((q, alpha)) = locate_inline {
+                    render_located_text(&text, q, alpha, palette.text_primary, palette)
+                } else {
+                    SharedString::from(text.clone()).into_any_element()
+                };
+                bubble_inner = bubble_inner.child(
+                    apply_scale(div(), scale::BODY)
+                        .pb(space::MICRO)
+                        .text_color(palette.text_primary)
+                        .child(text_el),
+                );
+            }
+
+            div()
+                .max_w(px(metrics.max_bubble_w))
+                .rounded(radius::ROW)
+                .border_1()
+                .border_color(view_border)
+                .shadow(palette.inline_edit_shadows(edit_focus_t))
+                .bg(palette.bg_surface)
+                .flex()
+                .flex_col()
+                .on_prepaint(move |bounds, _window, cx| {
+                    let w = f32::from(bounds.size.width).ceil();
+                    let h = f32::from(bounds.size.height).ceil();
+                    let snap = *cache_view_prepaint.read(cx);
+                    if (w > 1.0 && (snap.resting_w - w).abs() > 0.5)
+                        || (h > 1.0 && (snap.resting_h - h).abs() > 0.5)
+                    {
+                        cache_view_prepaint.update(cx, |s, _| {
+                            if w > 1.0 {
+                                s.resting_w = w;
+                            }
+                            if h > 1.0 {
+                                s.resting_h = h;
+                            }
+                        });
+                    }
+                })
+                .child(bubble_inner)
+        };
 
         let copy_id = SharedString::from(format!("user-copy-{turn_key}"));
         let is_copied = self.copy_tracker.is_copied(copy_id.as_ref());
@@ -1882,7 +2501,7 @@ impl MessageListView {
         let in_flight = item.state.is_in_flight();
 
         let mut bubble = div()
-            .max_w(px(560.0))
+            .max_w(px(USER_BUBBLE_MAX_W))
             .px(space::LG)
             .py(space::MD)
             .rounded(radius::ROW)
@@ -1893,32 +2512,59 @@ impl MessageListView {
             .gap(space::SM);
 
         if !item.images.is_empty() {
+            let queue_entries: Arc<Vec<LightboxQueueEntry>> = Arc::new(
+                item.images
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, handle)| LightboxQueueEntry {
+                        title: SharedString::from(format!("待发消息附图 {}", idx + 1)),
+                        dimensions: Some(handle.dimensions()),
+                        image: gpui_image_from_handle(handle),
+                        env_context: handle.env_context(),
+                    })
+                    .collect(),
+            );
             let mut row = div().flex().flex_wrap().gap(space::SM);
-            for (idx, handle) in item.images.iter().enumerate() {
-                let gpui_img = gpui_image_from_handle(handle);
+            for (idx, entry) in queue_entries.iter().enumerate() {
+                let gpui_img = Arc::clone(&entry.image);
                 let ent_open = entity.clone();
-                let img_open = Arc::clone(&gpui_img);
-                let dims = Some(handle.dimensions());
+                let img_open = Arc::clone(&entry.image);
+                let dims = entry.dimensions;
+                let env_ctx = entry.env_context.clone();
+                let has_env = env_ctx.is_some();
+                let title_open = entry.title.clone();
+                let ro_queue = (queue_entries.len() > 1).then(|| LightboxReadOnlyQueue {
+                    entries: Arc::clone(&queue_entries),
+                    index: idx,
+                });
                 let ob_img_id = SharedString::from(format!("outbox-img-{mid}-{idx}"));
                 row = row.child(
                     div()
                         .id(ob_img_id.clone())
                         .test_support()
                         .a11y_button(ob_img_id, "预览待发消息附图")
+                        .relative()
                         .w(px(80.0))
                         .h(px(64.0))
                         .rounded(radius::ROW)
                         .border_1()
-                        .border_color(palette.border_subtle)
+                        .border_color(if has_env {
+                            palette.accent_ink
+                        } else {
+                            palette.border_subtle
+                        })
                         .overflow_hidden()
                         .on_click(move |_, w, cx| {
                             let prior = w.focused(cx);
                             ent_open.update(cx, |_, cx| {
                                 cx.emit(MessageListEvent::OpenLightbox(LightboxImageTarget {
-                                    title: SharedString::from("待发消息附图"),
+                                    title: title_open.clone(),
                                     dimensions: dims,
                                     image: Arc::clone(&img_open),
                                     prior_focus: prior,
+                                    env_context: env_ctx.clone(),
+                                    draft_image_handle: None,
+                                    readonly_queue: ro_queue.clone(),
                                 }));
                             });
                         })
@@ -1926,7 +2572,8 @@ impl MessageListView {
                             img(ImageSource::Image(gpui_img))
                                 .size_full()
                                 .object_fit(ObjectFit::Cover),
-                        ),
+                        )
+                        .children(has_env.then(|| render_env_corner_badge(palette))),
                 );
             }
             bubble = bubble.child(row);
@@ -1941,9 +2588,50 @@ impl MessageListView {
             );
         }
 
-        let can_retry = matches!(item.state, OutboxItemState::PausedStorageFull { .. });
-        let recovered = item.state == OutboxItemState::Recovered;
-        let needs_local_intervention = can_retry || recovered;
+        let (can_retry, can_reconcile, can_edit, is_warning, status_note): (
+            bool,
+            bool,
+            bool,
+            bool,
+            Option<String>,
+        ) = match &item.state {
+            OutboxItemState::PausedStorageFull { message } => (
+                true,
+                false,
+                true,
+                false,
+                (!message.trim().is_empty()).then(|| message.clone()),
+            ),
+            OutboxItemState::Failed { message, .. } => (
+                true,
+                false,
+                true,
+                false,
+                Some(if message.trim().is_empty() {
+                    "发送失败，可重试或修改后重发。".to_owned()
+                } else {
+                    message.clone()
+                }),
+            ),
+            OutboxItemState::Uncertain { message } => (
+                false,
+                true,
+                false,
+                true,
+                Some(if message.trim().is_empty() {
+                    "发送结果待确认，请核对会话后再操作。".to_owned()
+                } else {
+                    message.clone()
+                }),
+            ),
+            OutboxItemState::Recovered => {
+                (false, false, true, false, Some("已取回，待恢复".to_owned()))
+            }
+            OutboxItemState::CreatingSession { .. } | OutboxItemState::Sending => {
+                (false, false, false, false, None)
+            }
+        };
+        let needs_local_intervention = can_retry || can_reconcile || can_edit;
 
         let bubble_row = if needs_local_intervention {
             div()
@@ -1952,9 +2640,17 @@ impl MessageListView {
                 .justify_end()
                 .gap(space::SM)
                 .child(
-                    Icon::new(IconName::CircleAlert)
-                        .size(px(16.0))
-                        .text_color(palette.status_danger),
+                    Icon::new(if is_warning {
+                        IconName::TriangleAlert
+                    } else {
+                        IconName::CircleAlert
+                    })
+                    .size(px(16.0))
+                    .text_color(if is_warning {
+                        palette.status_warning
+                    } else {
+                        palette.status_danger
+                    }),
                 )
                 .child(bubble)
         } else {
@@ -1971,17 +2667,26 @@ impl MessageListView {
             .gap(space::XS)
             .child(bubble_row);
 
-        if recovered {
+        if let Some(note) = status_note {
             outer = outer.child(
                 apply_scale(div(), scale::CAPTION)
-                    .text_color(palette.text_secondary)
-                    .child("已取回，待恢复"),
+                    .max_w(px(USER_BUBBLE_MAX_W))
+                    .text_color(if is_warning {
+                        palette.status_warning
+                    } else if matches!(item.state, OutboxItemState::Recovered) {
+                        palette.text_secondary
+                    } else {
+                        palette.status_danger
+                    })
+                    .child(SharedString::from(note)),
             );
         }
         if needs_local_intervention {
             let sid_retry = session_id.to_owned();
             let mid_retry = mid.clone();
             let ent_retry = entity.clone();
+
+            let ent_reconcile = entity.clone();
 
             let sid_edit = session_id.to_owned();
             let mid_edit = mid.clone();
@@ -1991,7 +2696,7 @@ impl MessageListView {
             let mid_rm = mid.clone();
             let ent_rm = entity.clone();
 
-            let actions = div()
+            let mut actions = div()
                 .id(SharedString::from(format!("outbox-actions-{mid}")))
                 .test_support()
                 .h(height::INLINE)
@@ -1999,8 +2704,8 @@ impl MessageListView {
                 .items_center()
                 .justify_end()
                 .gap(space::XS);
-            let actions = if can_retry {
-                actions.child(icon_action_24(
+            if can_retry {
+                actions = actions.child(icon_action_24(
                     format!("outbox-retry-{mid}"),
                     "重试发送",
                     IconName::RotateCcw,
@@ -2024,53 +2729,73 @@ impl MessageListView {
                             .detach();
                         });
                     },
-                ))
-            } else {
-                actions
-            };
-            outer = outer.child(
-                actions
-                    .child(icon_action_24(
-                        format!("outbox-edit-{mid}"),
-                        "修改消息",
-                        IconName::Pencil,
-                        palette.text_secondary,
-                        false,
-                        palette,
-                        window,
-                        cx,
-                        move |_, cx| {
-                            let s = sid_edit.clone();
-                            let m = mid_edit.clone();
-                            ent_edit.update(cx, |_, cx| {
-                                cx.emit(MessageListEvent::RequestEditOutboxItem {
-                                    session_id: s,
-                                    client_message_id: m,
-                                });
-                            });
-                        },
-                    ))
-                    .child(icon_action_24(
-                        format!("outbox-remove-{mid}"),
-                        "移除",
-                        IconName::Trash,
-                        palette.status_danger,
-                        false,
-                        palette,
-                        window,
-                        cx,
-                        move |_, cx| {
-                            ent_rm.update(cx, |this, cx| {
-                                if let Err(err) =
-                                    this.client.remove_outbox_item(Some(&sid_rm), &mid_rm)
-                                {
-                                    cx.emit(MessageListEvent::ErrorMessage(err.to_string()));
+                ));
+            }
+            if can_reconcile {
+                actions = actions.child(icon_action_24(
+                    format!("outbox-reconcile-{mid}"),
+                    "核对发送结果",
+                    IconName::RefreshCw,
+                    palette.text_secondary,
+                    false,
+                    palette,
+                    window,
+                    cx,
+                    move |_, cx| {
+                        ent_reconcile.update(cx, |this, cx| {
+                            let c = this.client.clone();
+                            cx.spawn(async move |weak, cx| {
+                                if let Err(err) = c.reconcile_uncertain_outbox().await {
+                                    let _ = weak.update(cx, |_, cx| {
+                                        cx.emit(MessageListEvent::ErrorMessage(err.to_string()));
+                                    });
                                 }
-                                cx.notify();
+                            })
+                            .detach();
+                        });
+                    },
+                ));
+            }
+            if can_edit {
+                actions = actions.child(icon_action_24(
+                    format!("outbox-edit-{mid}"),
+                    "修改消息",
+                    IconName::Pencil,
+                    palette.text_secondary,
+                    false,
+                    palette,
+                    window,
+                    cx,
+                    move |_, cx| {
+                        let s = sid_edit.clone();
+                        let m = mid_edit.clone();
+                        ent_edit.update(cx, |_, cx| {
+                            cx.emit(MessageListEvent::RequestEditOutboxItem {
+                                session_id: s,
+                                client_message_id: m,
                             });
-                        },
-                    )),
-            );
+                        });
+                    },
+                ));
+            }
+            outer = outer.child(actions.child(icon_action_24(
+                format!("outbox-remove-{mid}"),
+                "移除",
+                IconName::Trash,
+                palette.status_danger,
+                false,
+                palette,
+                window,
+                cx,
+                move |_, cx| {
+                    ent_rm.update(cx, |this, cx| {
+                        if let Err(err) = this.client.remove_outbox_item(Some(&sid_rm), &mid_rm) {
+                            cx.emit(MessageListEvent::ErrorMessage(err.to_string()));
+                        }
+                        cx.notify();
+                    });
+                },
+            )));
         }
 
         outer.into_any_element()
@@ -2246,6 +2971,7 @@ impl MessageListView {
                 find_pending_bitlocker_request(
                     session.bitlocker.as_ref(),
                     &call.id,
+                    Some(entry_id),
                     tool_result_val.is_some(),
                 )
             })
@@ -2389,6 +3115,7 @@ impl MessageListView {
                 pending_bitlocker,
                 secret_input,
                 runbook_steps: &runbook_steps,
+                codemode_images: &[],
                 details_expanded,
                 warning_hovered,
                 transparency_enabled,
@@ -2427,16 +3154,9 @@ impl MessageListView {
                 let s_id = sid_runbook.clone();
                 ent_runbook.update(cx, |this, cx| {
                     let c = this.client.clone();
-                    let was_ui_exported = this
-                        .exported_runbooks
-                        .contains_key(&(e_id.clone(), c_id.clone()));
                     let expected_sid = s_id.clone();
                     cx.spawn(async move |weak, cx| {
-                        let res = if was_ui_exported {
-                            c.export_session_runbook(s_id, e_id, c_id, true).await
-                        } else {
-                            c.open_session_runbook(s_id, e_id, c_id).await
-                        };
+                        let res = c.open_session_runbook(s_id, e_id, c_id).await;
                         match res {
                             Ok(val) => {
                                 if val.get("launched") == Some(&Value::Bool(false))
@@ -2770,6 +3490,7 @@ impl MessageListView {
                             .or_else(|| block.get("id"))
                             .and_then(Value::as_str)
                             .map(str::to_owned),
+                        env_context: block.get("envContext").cloned(),
                     };
                     resolved_images.push(self.resolve_image_part(&session.id, &part, cx));
                 }
@@ -2868,6 +3589,9 @@ impl MessageListView {
                         dimensions: None,
                         image: img_arc,
                         prior_focus: prior,
+                        env_context: None,
+                        draft_image_handle: None,
+                        readonly_queue: None,
                     }));
                 });
             }),
@@ -2963,6 +3687,7 @@ impl MessageListView {
         live_turn_idx: Option<usize>,
         active_locate: Option<&(usize, String, String, f32)>,
         outbox_items: &[OutboxItem],
+        optimistic_working_started_ms: Option<u64>,
     ) -> Vec<MessageListRow> {
         let tool_results = all_tool_results.by_call_id();
         let mut rows = Vec::with_capacity(turns.len().saturating_sub(window_start) * 4 + 4);
@@ -3027,13 +3752,20 @@ impl MessageListView {
 
             let mut pushed_user = false;
             if turn.user.is_some() {
-                let is_editing = self
+                let active_edit = self
                     .inline_edit
                     .as_ref()
-                    .is_some_and(|e| e.session_id == session.id && e.turn_key == turn_key);
+                    .filter(|e| e.session_id == session.id && e.turn_key == turn_key);
+                let is_editing = active_edit.is_some();
                 let mut h = DefaultHasher::new();
                 messages_generation.hash(&mut h);
                 is_editing.hash(&mut h);
+                if let Some(ed) = active_edit {
+                    ed.edit_rev.hash(&mut h);
+                }
+                if self.bubble_morph_turn.as_deref() == Some(turn_key.as_str()) {
+                    self.bubble_morph_tick.hash(&mut h);
+                }
                 self.attachment_generation.hash(&mut h);
                 rows.push(MessageListRow {
                     key: format!("u:{turn_key}"),
@@ -3326,12 +4058,32 @@ impl MessageListView {
             let mut h = DefaultHasher::new();
             ob_item.text.len().hash(&mut h);
             ob_item.images.len().hash(&mut h);
-            matches!(ob_item.state, OutboxItemState::Failed { .. }).hash(&mut h);
+            std::mem::discriminant(&ob_item.state).hash(&mut h);
+            match &ob_item.state {
+                OutboxItemState::PausedStorageFull { message }
+                | OutboxItemState::Uncertain { message }
+                | OutboxItemState::Failed { message, .. } => message.len().hash(&mut h),
+                _ => {}
+            }
             rows.push(MessageListRow {
                 key: format!("ob:{}", ob_item.client_message_id),
                 height_sig: h.finish(),
                 kind: MessageListRowKind::Outbox { outbox_idx },
                 top_gap: space::GROUP,
+                bottom_pad: px(0.0),
+                turn_idx: None,
+                locate_bar: None,
+            });
+        }
+
+        if !session.running
+            && let Some(started_ms) = optimistic_working_started_ms
+        {
+            rows.push(MessageListRow {
+                key: format!("ob-work:{}", session.id),
+                height_sig: 1,
+                kind: MessageListRowKind::OutboxWorking { started_ms },
+                top_gap: space::LG,
                 bottom_pad: px(0.0),
                 turn_idx: None,
                 locate_bar: None,
@@ -3466,6 +4218,7 @@ impl MessageListView {
                     &turn_key,
                     user_entry,
                     user_locate,
+                    rctx.viewport_w,
                     palette,
                     entity,
                     window,
@@ -3593,6 +4346,14 @@ impl MessageListView {
                 };
                 self.render_outbox_bubble(&session.id, ob_item, palette, entity, window, cx)
             }
+            MessageListRowKind::OutboxWorking { started_ms } => self.render_optimistic_working_row(
+                &session.id,
+                started_ms,
+                rctx.running_light_allowed,
+                palette,
+                window,
+                cx,
+            ),
             MessageListRowKind::Compacting => {
                 let now = cx.background_executor().now();
                 let started_instant = *self
@@ -3987,6 +4748,134 @@ impl MessageListView {
             .into_any_element()
     }
 
+    fn render_optimistic_working_row(
+        &mut self,
+        session_id: &str,
+        started_ms: u64,
+        running_light_allowed: bool,
+        palette: &DesktopPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let now = cx.background_executor().now();
+        let started_instant = *self
+            .turn_started_instants
+            .entry(format!("optimistic:{session_id}:{started_ms}"))
+            .or_insert(now);
+        let live_elapsed_ms = now_epoch_ms().saturating_sub(started_ms);
+        let label = format!("工作中 {}", format_live_duration_zh(live_elapsed_ms));
+        div()
+            .id(SharedString::from(format!(
+                "process-hdr-optimistic-{session_id}"
+            )))
+            .test_support()
+            .w_full()
+            .h(height::CONTROL)
+            .border_b_1()
+            .border_color(palette.bg_surface)
+            .flex()
+            .items_center()
+            .gap(space::SM)
+            .text_color(palette.text_secondary)
+            .child(motion::animated_status_label(
+                format!("process-hdr-optimistic-base-{session_id}"),
+                SharedString::from(label),
+                running_light_allowed,
+                started_instant,
+                palette.text_secondary,
+                palette.text_primary,
+                scale::BODY,
+                window,
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    fn ensure_live_elapsed_timer(
+        &mut self,
+        active: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !active {
+            self.live_elapsed_timer_task = None;
+            return;
+        }
+        if self.live_elapsed_timer_task.is_some() {
+            return;
+        }
+        let win_handle = window.window_handle();
+        self.live_elapsed_timer_task = Some(cx.spawn(async move |weak, cx| {
+            loop {
+                let sleep_ms = weak
+                    .update(cx, |this, _| {
+                        let sid = this.session_id.as_deref()?;
+                        let started_ms = this
+                            .client
+                            .snapshot()
+                            .loaded_sessions
+                            .get(sid)
+                            .filter(|s| s.running)
+                            .and_then(|s| s.active_turn_started_ms)
+                            .or_else(|| {
+                                this.client
+                                    .with_outbox(|ob| ob.optimistic_turn_started_ms(sid))
+                            });
+                        Some(next_live_second_delay_ms(started_ms, now_epoch_ms()))
+                    })
+                    .ok()
+                    .flatten()
+                    .unwrap_or(1000);
+                cx.background_executor()
+                    .timer(Duration::from_millis(sleep_ms))
+                    .await;
+                let keep_going = weak
+                    .update(cx, |this, cx| {
+                        let Some(ref sid) = this.session_id else {
+                            this.live_elapsed_timer_task = None;
+                            return false;
+                        };
+                        let has_optimistic = this
+                            .client
+                            .with_outbox(|ob| ob.optimistic_turn_started_ms(sid).is_some());
+                        let still_running =
+                            has_optimistic
+                                || this.client.snapshot().loaded_sessions.get(sid).is_some_and(
+                                    |s| {
+                                        s.running
+                                            || s.runbook_executions
+                                                .iter()
+                                                .any(|e| e.status == "running")
+                                    },
+                                );
+                        if !still_running {
+                            this.live_elapsed_timer_task = None;
+                            cx.notify();
+                            return false;
+                        }
+                        let Ok(active) = win_handle.update(cx, |_, window, _| {
+                            let vp = window.viewport_size();
+                            window.is_window_active()
+                                && window.is_visible()
+                                && f32::from(vp.width) > 1.0
+                                && f32::from(vp.height) > 1.0
+                        }) else {
+                            this.live_elapsed_timer_task = None;
+                            return false;
+                        };
+                        if active {
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        }));
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn render_turn_process_segment_row(
         &mut self,
@@ -4376,8 +5265,34 @@ impl MessageListView {
                     ),
                     ConversationPart::Image(img_part) => {
                         if let Some(img_arc) = self.resolve_image_part(&session.id, img_part, cx) {
+                            let mut seg_entries = Vec::new();
+                            let mut my_q_idx = 0usize;
+                            for (p_idx, candidate) in segment.parts.iter().enumerate() {
+                                if let ConversationPart::Image(part) = &candidate.part
+                                    && let Some(arc) =
+                                        self.resolve_image_part(&session.id, part, cx)
+                                {
+                                    if p_idx == v_idx {
+                                        my_q_idx = seg_entries.len();
+                                    }
+                                    seg_entries.push(LightboxQueueEntry {
+                                        title: SharedString::from(format!(
+                                            "诊断结果截图 {}",
+                                            seg_entries.len() + 1
+                                        )),
+                                        dimensions: None,
+                                        image: arc,
+                                        env_context: part.env_context.clone(),
+                                    });
+                                }
+                            }
+                            let ro_queue = (seg_entries.len() > 1).then(|| LightboxReadOnlyQueue {
+                                entries: Arc::new(seg_entries),
+                                index: my_q_idx,
+                            });
                             let ent_open = entity.clone();
                             let img_open = Arc::clone(&img_arc);
+                            let env_ctx = img_part.env_context.clone();
                             let asst_img_id =
                                 SharedString::from(format!("assistant-img-{turn_key}-{v_idx}"));
                             div()
@@ -4394,10 +5309,16 @@ impl MessageListView {
                                     ent_open.update(cx, |_, cx| {
                                         cx.emit(MessageListEvent::OpenLightbox(
                                             LightboxImageTarget {
-                                                title: SharedString::from("诊断结果截图"),
+                                                title: SharedString::from(format!(
+                                                    "诊断结果截图 {}",
+                                                    my_q_idx + 1
+                                                )),
                                                 dimensions: None,
                                                 image: Arc::clone(&img_open),
                                                 prior_focus: prior,
+                                                env_context: env_ctx.clone(),
+                                                draft_image_handle: None,
+                                                readonly_queue: ro_queue.clone(),
                                             },
                                         ));
                                     });
@@ -5328,20 +6249,66 @@ impl Render for MessageListView {
             return div().size_full().into_any_element();
         };
 
+        let (outbox_items, optimistic_working_started_ms) = self.client.with_outbox(|ob| {
+            (
+                ob.session_items(sid).to_vec(),
+                ob.optimistic_turn_started_ms(sid),
+            )
+        });
+        let running_light_allowed = !reduce_motion
+            && snap.channel_mode != cst_client::ChannelModeDto::WebActive
+            && !crate::background::has_active_hardware_diagnostic(&snap);
+
         let Some(session) = snap.loaded_sessions.get(sid).cloned() else {
-            self.live_elapsed_timer_task = None;
             self.grouped_turn_cache = None;
             self.prepared_session_cache = None;
             // Session data was not ready immediately; animate once it finishes loading.
             self.suppress_immediate_reveal = false;
             self.retain_seen_secret_inputs(false, cx);
+            if outbox_items.is_empty() && optimistic_working_started_ms.is_none() {
+                self.live_elapsed_timer_task = None;
+                return div()
+                    .id("message-list-loading")
+                    .size_full()
+                    .into_any_element();
+            }
+            self.ensure_live_elapsed_timer(optimistic_working_started_ms.is_some(), window, cx);
+            let entity = cx.entity();
+            let mut col = div()
+                .w_full()
+                .max_w(layout::CENTER_COLUMN_MAX_WIDTH)
+                .mx_auto()
+                .flex()
+                .flex_col();
+            for item in &outbox_items {
+                col =
+                    col.child(div().w_full().pt(space::GROUP).child(
+                        self.render_outbox_bubble(sid, item, &palette, &entity, window, cx),
+                    ));
+            }
+            if let Some(started_ms) = optimistic_working_started_ms {
+                col = col.child(div().w_full().pt(space::LG).child(
+                    self.render_optimistic_working_row(
+                        sid,
+                        started_ms,
+                        running_light_allowed,
+                        &palette,
+                        window,
+                        cx,
+                    ),
+                ));
+            }
             return div()
-                .id("message-list-loading")
+                .id("message-list-optimistic-loading")
                 .size_full()
+                .px(space::GROUP)
+                .pb(space::GROUP)
+                .child(col)
                 .into_any_element();
         };
         if session.running && self.inline_edit.is_some() {
             self.inline_edit = None;
+            self.bubble_morph_turn = None;
         }
 
         if self.revealed_session_id.as_deref() != Some(sid.as_str()) {
@@ -5504,59 +6471,12 @@ impl Render for MessageListView {
             .runbook_executions
             .iter()
             .any(|e| e.status == "running");
-        if live_turn_idx.is_some() || has_running_runbook {
-            if self.live_elapsed_timer_task.is_none() {
-                let win_handle = window.window_handle();
-                self.live_elapsed_timer_task = Some(cx.spawn(async move |weak, cx| {
-                    loop {
-                        cx.background_executor().timer(Duration::from_secs(1)).await;
-                        let keep_going = weak
-                            .update(cx, |this, cx| {
-                                let Some(ref sid) = this.session_id else {
-                                    this.live_elapsed_timer_task = None;
-                                    return false;
-                                };
-                                let still_running =
-                                    this.client.snapshot().loaded_sessions.get(sid).is_some_and(
-                                        |s| {
-                                            s.running
-                                                || s.runbook_executions
-                                                    .iter()
-                                                    .any(|e| e.status == "running")
-                                        },
-                                    );
-                                if !still_running {
-                                    this.live_elapsed_timer_task = None;
-                                    return false;
-                                }
-                                let Ok(active) = win_handle.update(cx, |_, window, _| {
-                                    let vp = window.viewport_size();
-                                    window.is_window_active()
-                                        && window.is_visible()
-                                        && f32::from(vp.width) > 1.0
-                                        && f32::from(vp.height) > 1.0
-                                }) else {
-                                    this.live_elapsed_timer_task = None;
-                                    return false;
-                                };
-                                if active {
-                                    cx.notify();
-                                }
-                                true
-                            })
-                            .unwrap_or(false);
-                        if !keep_going {
-                            break;
-                        }
-                    }
-                }));
-            }
-        } else {
-            self.live_elapsed_timer_task = None;
-        }
-        let running_light_allowed = !reduce_motion
-            && snap.channel_mode != cst_client::ChannelModeDto::WebActive
-            && !crate::background::has_active_hardware_diagnostic(&snap);
+        let show_optimistic_working = !session.running && optimistic_working_started_ms.is_some();
+        self.ensure_live_elapsed_timer(
+            live_turn_idx.is_some() || show_optimistic_working || has_running_runbook,
+            window,
+            cx,
+        );
 
         let markdown_style = build_markdown_style(&palette);
 
@@ -5565,7 +6485,6 @@ impl Render for MessageListView {
         let window_start = total_turns.saturating_sub(self.visible_turn_limit);
         let hidden_earlier_count = window_start;
 
-        let outbox_items = self.client.with_outbox(|ob| ob.session_items(sid).to_vec());
         self.retain_active_secret_inputs(&session, tool_results, cx);
 
         let rows = self.build_virtual_rows(
@@ -5578,6 +6497,7 @@ impl Render for MessageListView {
             live_turn_idx,
             active_locate.as_ref(),
             &outbox_items,
+            optimistic_working_started_ms,
         );
         let list_session_changed = sync_virtual_list_state(
             &self.list_state,
@@ -5588,7 +6508,11 @@ impl Render for MessageListView {
         );
 
         if self.auto_follow_bottom
-            && (list_session_changed || revision_changed || live_turn_idx.is_some())
+            && (list_session_changed
+                || revision_changed
+                || live_turn_idx.is_some()
+                || show_optimistic_working
+                || !outbox_items.is_empty())
         {
             self.list_state.scroll_to_end();
         }
@@ -5625,7 +6549,9 @@ impl Render for MessageListView {
 
         let entity = cx.entity();
         let remaining_below_px = list_remaining_below_px(&self.list_state);
-        let viewport_ready = f32::from(self.list_state.viewport_bounds().size.height) > 1.0;
+        let viewport_bounds = self.list_state.viewport_bounds();
+        let viewport_ready = f32::from(viewport_bounds.size.height) > 1.0;
+        let viewport_w = f32::from(viewport_bounds.size.width);
         let show_scroll_bottom_btn = !self.auto_follow_bottom
             && match remaining_below_px {
                 Some(rem) => rem > 36.0,
@@ -5655,6 +6581,7 @@ impl Render for MessageListView {
             running_light_allowed,
             transparency_enabled,
             scale_factor,
+            viewport_w,
             palette,
             reveal_dy,
             reveal_op,
@@ -6018,10 +6945,11 @@ fn format_timestamp_hhmm(ts_ms: u64) -> Option<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn icon_action_24_element(
+fn icon_action_24_element_with_hover(
     id: impl Into<SharedString>,
     label: &'static str,
     icon: Icon,
+    hover_bg: gpui_kit::Hsla,
     disabled: bool,
     palette: &DesktopPalette,
     window: &mut Window,
@@ -6054,11 +6982,7 @@ fn icon_action_24_element(
     let hover_t = motion::animated_state_progress(id_shared.clone(), hovered, window, cx);
     let press_t = motion::animated_press_progress(id_shared.clone(), pressed, window, cx);
     let bg = motion::lerp_hsla(
-        motion::lerp_hsla(
-            gpui_kit::transparent_black(),
-            palette.bg_item_hover,
-            hover_t,
-        ),
+        motion::lerp_hsla(gpui_kit::transparent_black(), hover_bg, hover_t),
         palette.bg_active_press,
         press_t,
     );
@@ -6088,6 +7012,56 @@ fn icon_action_24_element(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn icon_action_24_element(
+    id: impl Into<SharedString>,
+    label: &'static str,
+    icon: Icon,
+    disabled: bool,
+    palette: &DesktopPalette,
+    window: &mut Window,
+    cx: &mut App,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    icon_action_24_element_with_hover(
+        id,
+        label,
+        icon,
+        palette.bg_item_hover,
+        disabled,
+        palette,
+        window,
+        cx,
+        on_click,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn icon_action_24_tinted(
+    id: impl Into<SharedString>,
+    label: &'static str,
+    icon: IconName,
+    icon_color: gpui_kit::Hsla,
+    hover_bg: gpui_kit::Hsla,
+    disabled: bool,
+    palette: &DesktopPalette,
+    window: &mut Window,
+    cx: &mut App,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    icon_action_24_element_with_hover(
+        id,
+        label,
+        Icon::new(icon).size(px(14.0)).text_color(icon_color),
+        hover_bg,
+        disabled,
+        palette,
+        window,
+        cx,
+        on_click,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn icon_action_24(
     id: impl Into<SharedString>,
     label: &'static str,
@@ -6099,10 +7073,12 @@ fn icon_action_24(
     cx: &mut App,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    icon_action_24_element(
+    icon_action_24_tinted(
         id,
         label,
-        Icon::new(icon).size(px(14.0)).text_color(icon_color),
+        icon,
+        icon_color,
+        palette.bg_item_hover,
         disabled,
         palette,
         window,
@@ -6196,7 +7172,11 @@ async fn load_turn_images_into_pool(
         } else {
             return Err(invalid_image());
         };
-        draft.attach_image(pool.admit_image(bytes, None)?)?;
+        draft.attach_image(pool.admit_image_with_context(
+            bytes,
+            None,
+            part.env_context.clone(),
+        )?)?;
     }
     Ok(draft.images)
 }
@@ -6473,5 +7453,347 @@ mod tests {
             &r4,
         ));
         assert_eq!(list_state.item_count(), 1);
+    }
+
+    #[test]
+    fn prepare_session_turns_emits_live_working_segment_before_first_streaming_chunk() {
+        let messages = Arc::new(vec![
+            serde_json::json!({"id": "u1", "message": {"role": "user", "content": "高延迟提供商测试"}}),
+        ]);
+        let mut snap = SessionViewSnapshot {
+            id: "sess-high-latency".into(),
+            cwd: None,
+            revision: 1,
+            event_cursor: None,
+            leaf_id: Some("u1".into()),
+            running: true,
+            compacting: false,
+            auto_retry: None,
+            messages: Arc::clone(&messages),
+            entries: Arc::new(Vec::new()),
+            context_usage: None,
+            usage: None,
+            queue: None,
+            ui: None,
+            bitlocker: None,
+            streaming_assistant: None,
+            active_tools: Arc::new(BTreeMap::new()),
+            active_turn_started_ms: Some(1_000),
+            runbook_executions: Arc::new(Vec::new()),
+            runbook_exec_available: true,
+            estimated_bytes: 128,
+        };
+
+        let mut grouped_cache = None;
+        let mut next_gen = 0u64;
+        let mut prepared_cache = None;
+
+        // 1. 首 token 尚未返回（running=true 且 streaming_assistant=None）：
+        //    活跃轮次必须立即具备 `split` 与 `process-start` 首段，确保「工作中 Xs」即时渲染。
+        let waiting = prepare_session_turns(
+            &mut grouped_cache,
+            &mut next_gen,
+            &mut prepared_cache,
+            &snap,
+        );
+        assert_eq!(waiting.turns.len(), 1);
+        let live_idx = active_prepared_turn_index(&waiting.turns, snap.running);
+        assert_eq!(live_idx, Some(0));
+        let split = waiting.turns[0]
+            .split
+            .as_ref()
+            .expect("live turn without streaming chunk must still initialize split");
+        assert_eq!(waiting.turns[0].segments.len(), 1);
+        assert_eq!(waiting.turns[0].segments[0].key, "process-start");
+        assert_eq!(waiting.turns[0].segments[0].kind, TurnSegmentKind::Process);
+        assert!(
+            MessageListView::resolve_process_segment_sub_label(
+                &snap,
+                split,
+                &waiting.turns[0].segments[0],
+                0,
+                waiting.tool_results.by_call_id(),
+                true,
+            )
+            .is_some(),
+            "live process-start segment must not be hidden before first token arrives"
+        );
+
+        // 2. 运行结束且仍无任何 assistant 回复时恢复为无过程段，不残留空「工作中」行。
+        snap.running = false;
+        snap.revision = 2;
+        snap.active_turn_started_ms = None;
+        let settled = prepare_session_turns(
+            &mut grouped_cache,
+            &mut next_gen,
+            &mut prepared_cache,
+            &snap,
+        );
+        assert!(settled.turns[0].split.is_none());
+        assert!(settled.turns[0].segments.is_empty());
+
+        // 3. 即使尚无用户条目（仅收到 agent_start），running=true 也应提供活跃占位轮次。
+        let empty_snap = SessionViewSnapshot {
+            id: "sess-empty-running".into(),
+            messages: Arc::new(Vec::new()),
+            entries: Arc::new(Vec::new()),
+            leaf_id: None,
+            running: true,
+            revision: 3,
+            active_turn_started_ms: Some(2_000),
+            ..snap
+        };
+        let empty_waiting = prepare_session_turns(
+            &mut grouped_cache,
+            &mut next_gen,
+            &mut prepared_cache,
+            &empty_snap,
+        );
+        assert_eq!(empty_waiting.turns.len(), 1);
+        assert_eq!(
+            active_prepared_turn_index(&empty_waiting.turns, true),
+            Some(0)
+        );
+        assert_eq!(empty_waiting.turns[0].segments[0].key, "process-start");
+    }
+
+    #[test]
+    fn live_second_delay_aligns_to_next_whole_second_boundary() {
+        // At 0ms elapsed -> wakes at ~1012ms (just past 1000ms -> ticks 1s -> 2s)
+        assert_eq!(next_live_second_delay_ms(Some(10_000), 10_000), 1012);
+        // At 350ms elapsed -> wakes in 662ms (at 1012ms elapsed)
+        assert_eq!(next_live_second_delay_ms(Some(10_000), 10_350), 662);
+        // At 995ms elapsed -> clamps minimum wait safely above 0
+        assert_eq!(next_live_second_delay_ms(Some(10_000), 10_995), 28);
+        assert_eq!(next_live_second_delay_ms(None, 10_000), 1000);
+    }
+
+    #[test]
+    fn user_bubble_metrics_handle_single_multiline_and_attached_images() {
+        // 1. Short single-line text in edit mode keeps 40px min content + 34px chrome = 74px,
+        //    and exact 24px body + 2px optical pb + 26px chrome = 52px height.
+        let tiny = compute_user_bubble_metrics(16.0, 1, true, 0, true, 816.0, 24.0, 1.0);
+        assert_eq!(tiny.target_w, 74.0);
+        assert_eq!(tiny.target_h, 52.0);
+
+        // 2. Long multi-line text clamps width to 640px and grows height without scrollbar cap.
+        let long = compute_user_bubble_metrics(1200.0, 3, true, 0, true, 816.0, 24.0, 1.0);
+        assert_eq!(long.max_bubble_w, 640.0);
+        assert_eq!(long.content_w, 606.0);
+        assert_eq!(long.target_w, 640.0);
+        assert_eq!(long.target_h, 3.0 * 24.0 + 2.0 + 26.0);
+
+        // 3. Two attached images + short text expand width to 2*120 + 8 + 34 = 282px,
+        //    and height to 88 + 8 + (24 + 2) + 26 = 148px.
+        let two_img_edit = compute_user_bubble_metrics(32.0, 1, true, 2, true, 816.0, 24.0, 1.0);
+        assert_eq!(two_img_edit.images_w, 248.0);
+        assert_eq!(two_img_edit.images_h, 88.0);
+        assert_eq!(two_img_edit.target_w, 282.0);
+        assert_eq!(two_img_edit.target_h, 148.0);
+
+        // 4. Pure-image resting bubble (no text, not editing) omits text row & 8px gap:
+        //    height = 88 + 26 = 114px; entering edit mode smoothly expands 114 -> 148px.
+        let pure_img_view = compute_user_bubble_metrics(0.0, 0, false, 2, false, 816.0, 24.0, 1.0);
+        assert_eq!(pure_img_view.target_w, 282.0);
+        assert_eq!(pure_img_view.target_h, 114.0);
+        let pure_img_edit = compute_user_bubble_metrics(0.0, 1, false, 2, true, 816.0, 24.0, 1.0);
+        assert_eq!(pure_img_edit.target_w, 282.0);
+        assert_eq!(pure_img_edit.target_h, 148.0);
+
+        // 5. Five images wrap across 2 rows (4 + 1 inside 606px content width):
+        //    images_w = 4*120 + 3*8 = 504px, images_h = 2*88 + 8 = 184px.
+        let five_img = compute_user_bubble_metrics(32.0, 1, true, 5, true, 816.0, 24.0, 1.0);
+        assert_eq!(five_img.images_w, 504.0);
+        assert_eq!(five_img.images_h, 184.0);
+        assert_eq!(five_img.target_w, 538.0);
+        assert_eq!(five_img.target_h, 184.0 + 8.0 + 26.0 + 26.0);
+
+        // 6. Narrow viewport clamps bubble width to available row width and wraps 3 images to 2 per row.
+        let narrow = compute_user_bubble_metrics(400.0, 2, true, 3, true, 360.0, 24.0, 1.0);
+        assert_eq!(narrow.max_bubble_w, 360.0);
+        assert_eq!(narrow.target_w, 360.0);
+        assert_eq!(narrow.images_w, 248.0);
+        assert_eq!(narrow.images_h, 184.0);
+    }
+
+    #[gpui::test]
+    fn inline_edit_without_changes_restores_follow_unless_scrolled_away(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use cst_client::state::ClientSnapshot;
+
+        cx.update(gpui_kit::init);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let client = ClientHandle::for_snapshot_test(rt.handle(), ClientSnapshot::default());
+        let window = cx.add_window(|_, _| MessageListView::new(client));
+        window
+            .update(cx, |view, window, cx| {
+                for prior in [true, false] {
+                    for submit in [true, false] {
+                        for scroll_away in [false, true] {
+                            if prior {
+                                view.scroll_to_bottom_and_follow(cx);
+                            } else {
+                                view.scroll_to_top(cx);
+                            }
+                            view.start_inline_edit(
+                                "session".to_owned(),
+                                "turn".to_owned(),
+                                "u1".to_owned(),
+                                "message".to_owned(),
+                                Vec::new(),
+                                window,
+                                cx,
+                            );
+                            assert!(!view.is_auto_following());
+                            if scroll_away {
+                                view.handle_smooth_wheel_event(
+                                    SmoothWheelEvent {
+                                        delta_down_px: -40.0,
+                                        current_top_px: 500.0,
+                                        target_top_px: 460.0,
+                                        max_scroll_px: 500.0,
+                                        animating: true,
+                                    },
+                                    cx,
+                                );
+                            }
+                            if submit {
+                                view.submit_inline_edit(cx);
+                            } else {
+                                assert!(view.dismiss_inline_edit(window, cx));
+                            }
+                            assert!(view.inline_edit_textarea().is_none());
+                            assert_eq!(view.is_auto_following(), prior && !scroll_away);
+                        }
+                    }
+                }
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn message_list_renders_user_bubble_and_inline_edit_inside_virtual_list(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use cst_client::state::ClientSnapshot;
+        use gpui_kit::test::TestWindowExt as _;
+
+        cx.update(gpui_kit::init);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let session_id = "sess-user-bubble-list-render".to_owned();
+        let entry = serde_json::json!({
+            "id": "u1",
+            "message": {
+                "role": "user",
+                "content": "这张图片的大小是多大的"
+            }
+        });
+        let session = Arc::new(SessionViewSnapshot {
+            id: session_id.clone(),
+            cwd: None,
+            revision: 1,
+            event_cursor: None,
+            leaf_id: Some("u1".into()),
+            running: false,
+            compacting: false,
+            auto_retry: None,
+            messages: Arc::new(vec![entry.clone()]),
+            entries: Arc::new(vec![entry]),
+            context_usage: None,
+            usage: None,
+            queue: None,
+            ui: None,
+            bitlocker: None,
+            streaming_assistant: None,
+            active_tools: Arc::new(BTreeMap::new()),
+            active_turn_started_ms: None,
+            runbook_executions: Arc::new(Vec::new()),
+            runbook_exec_available: true,
+            estimated_bytes: 128,
+        });
+        let mut loaded_sessions = BTreeMap::new();
+        loaded_sessions.insert(session_id.clone(), session);
+        let mut snapshot = ClientSnapshot::default();
+        snapshot.revision = 1;
+        snapshot.loaded_sessions = Arc::new(loaded_sessions);
+        let client = ClientHandle::for_snapshot_test(rt.handle(), snapshot);
+        let sid_init = session_id.clone();
+
+        let window = cx.add_window(|_window, cx| {
+            let mut view = MessageListView::new(client);
+            view.set_session_id(Some(sid_init), cx);
+            view
+        });
+
+        // Frame 1: initial render of TurnUser inside `gpui::list` must never re-entrantly borrow `ListState`.
+        cx.update_window(*window, |_view, window, cx| {
+            window.refresh();
+            window.render_frame(cx);
+        })
+        .unwrap();
+
+        // Enter inline edit mode and step animation frames + multi-line text update + dismiss.
+        window
+            .update(cx, |view, window, cx| {
+                view.start_inline_edit(
+                    session_id.clone(),
+                    "u1".to_owned(),
+                    "u1".to_owned(),
+                    "这张图片的大小是多大的".to_owned(),
+                    Vec::new(),
+                    window,
+                    cx,
+                );
+            })
+            .unwrap();
+
+        for _ in 0..3 {
+            cx.executor().advance_clock(Duration::from_millis(60));
+            cx.update_window(*window, |_view, window, cx| {
+                window.refresh();
+                window.render_frame(cx);
+            })
+            .unwrap();
+        }
+
+        window
+            .update(cx, |view, window, cx| {
+                if let Some(ed) = view.inline_edit.as_ref() {
+                    ed.textarea.update(cx, |ta, cx| {
+                        ta.set_value("第一行内容\n第二行追加内容", window, cx);
+                    });
+                }
+                cx.notify();
+            })
+            .unwrap();
+
+        cx.executor().advance_clock(Duration::from_millis(120));
+        cx.update_window(*window, |_view, window, cx| {
+            window.refresh();
+            window.render_frame(cx);
+        })
+        .unwrap();
+
+        window
+            .update(cx, |view, window, cx| {
+                assert!(view.dismiss_inline_edit(window, cx));
+            })
+            .unwrap();
+
+        cx.executor().advance_clock(Duration::from_millis(350));
+        cx.update_window(*window, |_view, window, cx| {
+            window.refresh();
+            window.render_frame(cx);
+        })
+        .unwrap();
     }
 }

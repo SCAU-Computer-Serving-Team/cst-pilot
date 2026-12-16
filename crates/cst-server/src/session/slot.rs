@@ -168,6 +168,21 @@ impl InboxExecutor for SlotInboxExecutor {
                 let _ = session.set_model(latest).await;
             }
             let image_blocks = exec.load_images(&images).await?;
+            let image_bindings: Vec<cst_kit::image_context::ImageEnvContextBinding> = images
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, r)| {
+                    r.env_context.as_ref().map(|ctx| {
+                        cst_kit::image_context::ImageEnvContextBinding {
+                            image_index: Some(idx),
+                            image_sha256: r.id.clone(),
+                            env_context: ctx.clone(),
+                        }
+                    })
+                })
+                .collect();
+            exec.decorators
+                .register_pending_image_contexts(&message_id, image_bindings);
             let formatted = Self::format_skill_message(&text, skill.as_deref());
             let has_skill = skill.is_some();
             let session_clone = session.clone();
@@ -199,6 +214,13 @@ impl InboxExecutor for SlotInboxExecutor {
                 })
                 .await;
 
+            if res.is_err() && !exec.decorators.has_input_message(&message_id) {
+                exec.decorators.forget_pending_image_contexts(&message_id);
+            }
+
+            if res.is_ok() && !exec.decorators.has_input_message(&message_id) {
+                return Err("输入尚未持久化，请重试。".into());
+            }
             drop(listener);
             let attempt_error = attempt_error.lock().expect("attempt error lock");
             exec.check_and_mark_auth_error(
@@ -220,13 +242,42 @@ impl InboxExecutor for SlotInboxExecutor {
     ) -> BoxFuture<'static, Result<(), String>> {
         let exec = self.clone();
         Box::pin(async move {
-            let images = exec.load_images(&images).await?;
+            let loaded_images = exec.load_images(&images).await?;
+            let image_bindings: Vec<cst_kit::image_context::ImageEnvContextBinding> = images
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, r)| {
+                    r.env_context.as_ref().map(|ctx| {
+                        cst_kit::image_context::ImageEnvContextBinding {
+                            image_index: Some(idx),
+                            image_sha256: r.id.clone(),
+                            env_context: ctx.clone(),
+                        }
+                    })
+                })
+                .collect();
+            exec.decorators
+                .register_pending_image_contexts(&message_id, image_bindings);
             let formatted = Self::format_skill_message(&text, skill.as_deref());
-            exec.hosted
+            let res = exec
+                .hosted
                 .session()
-                .steer_from_inbox(message_id, formatted, images, skill.is_some())
-                .await
+                .steer_from_inbox(
+                    message_id.clone(),
+                    formatted,
+                    loaded_images,
+                    skill.is_some(),
+                )
+                .await;
+            if res.is_err() && !exec.decorators.has_input_message(&message_id) {
+                exec.decorators.forget_pending_image_contexts(&message_id);
+            }
+            res
         })
+    }
+
+    fn release_input(&self, id: &str) {
+        self.decorators.forget_pending_image_contexts(id);
     }
 
     fn was_accepted(&self, id: &str) -> bool {
@@ -354,7 +405,7 @@ impl SessionSlot {
             session_id: id.clone(),
             hosted: hosted.clone(),
             decorators: decorators.clone(),
-            images,
+            images: images.clone(),
             global_events: global_events.clone(),
             invalid_auth,
         });
@@ -371,6 +422,7 @@ impl SessionSlot {
             })),
         )
         .map_err(|e| e.to_string())?
+        .with_image_store(images)
         .with_collection_hub(collection_hub);
 
         let events_for_session = events.clone();
@@ -669,6 +721,9 @@ impl SessionSlot {
             session.with_context_branch(|leaf, branch, context| {
                 (branch, leaf.map(str::to_owned), context)
             });
+        // P1-18: Keep decorated image env contexts strictly scoped to the active branch.
+        self.decorators
+            .refresh_image_env_contexts_from_branch(&branch_entries);
         let deprecated_runbooks =
             cst_kit::runbook::collect_branch_deprecated_runbooks(&branch_entries);
         let messages: Vec<Value> = state

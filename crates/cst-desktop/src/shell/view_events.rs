@@ -56,6 +56,9 @@ impl AppShell {
                 self.set_route(ShellRoute::Account, cx);
                 cx.notify();
             }
+            WorkbenchEvent::LightboxChanged => {
+                cx.notify();
+            }
             WorkbenchEvent::WorkspaceError(msg) => {
                 self.show_workspace_error(msg.clone(), cx);
             }

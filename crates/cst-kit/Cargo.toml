@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 cst-collect = { path = "../cst-collect" }
+cst-image = { path = "../cst-image" }
 cst-os = { path = "../cst-os" }
 cst-updater = { path = "../cst-updater" }
 pi-ai = { path = "../pi-ai" }

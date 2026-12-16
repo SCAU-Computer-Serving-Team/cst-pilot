@@ -26,3 +26,9 @@ export function requestForCall(
 		(request) => request.toolCallId === callId && (!request.entryId || request.entryId === entryId),
 	);
 }
+
+/** 将粘贴的 48 位纯数字 BitLocker 恢复密码自动按 8 组 6 位补齐连字符。 */
+export function normalizeRecoveryPassword(raw: string): string {
+	const trimmed = raw.trim();
+	return /^\d{48}$/.test(trimmed) ? trimmed.replace(/(\d{6})(?=\d)/g, "$1-") : trimmed;
+}

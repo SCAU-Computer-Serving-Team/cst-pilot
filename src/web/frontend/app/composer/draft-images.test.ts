@@ -2,8 +2,20 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { IDBFactory } from "fake-indexeddb";
 import { OUTBOX_KEY } from "../data/message-outbox.ts";
+import { sendOutboxMessage } from "../data/message-outbox-send.ts";
 import { parseImageHashes, REFERENCE_PREFIX, RELOAD_GRACE_MS, readDraftImageHashes } from "./draft-image-references.ts";
-import { addImage, collectDraftImages, loadImages, releaseImageHolds } from "./draft-images.ts";
+import {
+	addImage,
+	addStagedCaptureImage,
+	collectDraftImages,
+	deleteOutboxImageMeta,
+	encodeImages,
+	getOutboxImageMeta,
+	loadImages,
+	releaseImageHolds,
+	setOutboxImageMeta,
+	stripCaptureEnv,
+} from "./draft-images.ts";
 
 class MemoryStorage implements Storage {
 	private values = new Map<string, string>();
@@ -196,4 +208,142 @@ test("a live tab that has not published references yet blocks deletion", async (
 test("格式和预算错误不写入图片", async () => {
 	await assert.rejects(addImage(new File(["bad"], "test.svg", { type: "image/svg+xml" }), 0), /仅支持/);
 	await assert.rejects(addImage(file("too-large"), 12 * 1024 * 1024), /12 MiB/);
+});
+
+test("截图不写入浏览器 IndexedDB，通过服务端暂存引用跨刷新恢复 envContext；普通图不继承环境信息（P0-07 / B05）", async () => {
+	resetReferences();
+	const env = { summaryText: "win-captured", foregroundWindow: { title: "错误窗口" } };
+	const captured = addStagedCaptureImage({ id: "cap-1", file: file("same-pixels"), envContext: env }, 0);
+	const plain = await addImage(file("same-pixels"), 0);
+	assert.equal(captured.hash, "staged:cap-1");
+	assert.notEqual(captured.hash, plain.hash);
+	assert.notEqual(captured.instanceId, plain.instanceId);
+	assert.deepEqual(captured.envContext, env);
+	assert.equal(plain.envContext, undefined);
+
+	// 截图引用不进入 IndexedDB 回收列表
+	session.setItem("cst-draft:s1:images", JSON.stringify([captured.hash, plain.hash]));
+	assert.deepEqual(readDraftImageHashes(session), [plain.hash]);
+
+	// 模拟页面刷新（无内存 meta），通过 GET /api/capture/:id/staged?claimant=... 完整恢复图片与 envContext
+	const prevFetch = globalThis.fetch;
+	let stagedAvailable = true;
+	globalThis.fetch = (async (input: RequestInfo | URL) => {
+		const url = String(input);
+		if (url.startsWith("/api/capture/cap-1/staged?claimant=")) {
+			if (!stagedAvailable) {
+				return new Response(JSON.stringify({ error: { code: "not_found", message: "已清理" } }), { status: 404 });
+			}
+			return Response.json({
+				id: "cap-1",
+				mimeType: "image/png",
+				dataBase64: btoa("same-pixels"),
+				trigger: "quick",
+				envContext: env,
+			});
+		}
+		throw new Error(`unexpected fetch: ${url}`);
+	}) as typeof fetch;
+
+	try {
+		const reloadedPlain = await loadImages([plain.hash]);
+		assert.equal(reloadedPlain.length, 1);
+		assert.equal(reloadedPlain[0]?.envContext, undefined);
+
+		// 无内存 meta 时刷新恢复仍保留截图的 envContext，同图普通副本仍为空
+		const loadedPair = await loadImages([captured.hash, plain.hash]);
+		const encoded = await encodeImages(loadedPair);
+		assert.equal(encoded.length, 2);
+		assert.deepEqual(encoded[0]?.envContext, env);
+		assert.equal("envContext" in encoded[1]!, false);
+
+		// 移出环境文本后改为 staged-plain:cap-1，刷新恢复不复活环境信息
+		const stripped = await loadImages(["staged-plain:cap-1"]);
+		assert.equal(stripped.length, 1);
+		assert.equal(stripped[0]?.envContext, undefined);
+		assert.equal(stripped[0]?.captureId, "cap-1");
+
+		// 服务端重启/清理返回 404 时显式丢弃而非静默降为普通图
+		stagedAvailable = false;
+		const expired = await loadImages(["staged:cap-1"]);
+		assert.equal(expired.length, 0);
+
+		// 内存 outbox meta API 仍能隔离同哈希普通附件的独立元数据
+		setOutboxImageMeta("msg-1", [{ envContext: env }, undefined]);
+		const withMeta = await loadImages([plain.hash, plain.hash], getOutboxImageMeta("msg-1"));
+		assert.deepEqual(withMeta[0]?.envContext, env);
+		assert.equal(withMeta[1]?.envContext, undefined);
+		deleteOutboxImageMeta("msg-1");
+
+		for (const img of [...reloadedPlain, ...loadedPair, ...stripped, ...withMeta, captured, plain]) {
+			URL.revokeObjectURL(img.url);
+		}
+	} finally {
+		globalThis.fetch = prevFetch;
+		await releaseImageHolds([captured, plain]);
+	}
+});
+
+test("浮窗移除环境文本后，插入草稿、刷新和发件箱发送始终保留移除意图", async (t) => {
+	resetReferences();
+	const envContext = { summaryText: "仅本地保留的环境文本" };
+	const stripped = stripCaptureEnv({ id: "stripped", file: file("a"), envContext });
+	const untouched = { id: "untouched", file: file("b"), envContext };
+	const attached = [addStagedCaptureImage(stripped, 0), addStagedCaptureImage(untouched, 1)];
+	const key = "cst-draft:s1:images";
+	session.setItem(key, JSON.stringify(attached.map(({ hash }) => hash)));
+	const hashes = parseImageHashes(session.getItem(key));
+
+	let posted: unknown;
+	const stagedReads: string[] = [];
+	t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+		const path = String(input);
+		if (path === "/api/sessions/s1/messages" && init?.method === "POST") {
+			posted = JSON.parse(String(init.body));
+			return Response.json({ item: { id: "stripped-message", status: "pending", delivery: "queue" } });
+		}
+		const captureId = /^\/api\/capture\/(stripped|untouched)\/staged\?claimant=/.exec(path)?.[1];
+		assert.ok(captureId, path);
+		stagedReads.push(captureId);
+		return Response.json({
+			id: captureId,
+			mimeType: "image/png",
+			dataBase64: btoa(captureId === "stripped" ? "a" : "b"),
+			envContext,
+		});
+	});
+
+	try {
+		assert.deepEqual(hashes, ["staged-plain:stripped", "staged:untouched"]);
+		const reloaded = await loadImages(hashes);
+		try {
+			assert.equal(reloaded[0]?.envContext, undefined);
+			assert.deepEqual(reloaded[1]?.envContext, envContext);
+		} finally {
+			for (const image of reloaded) URL.revokeObjectURL(image.url);
+		}
+		await sendOutboxMessage({
+			id: "stripped-message",
+			sessionId: "s1",
+			text: "保留两张截图",
+			serialized: "保留两张截图",
+			fromHome: false,
+			createdAt: 0,
+			images: hashes,
+			state: "sending",
+			attempted: true,
+		});
+		assert.deepEqual(stagedReads, ["stripped", "untouched", "stripped", "untouched"]);
+		assert.deepEqual(posted, {
+			id: "stripped-message",
+			text: "保留两张截图",
+			delivery: "queue",
+			images: [
+				{ mimeType: "image/png", data: btoa("a") },
+				{ mimeType: "image/png", data: btoa("b"), envContext },
+			],
+		});
+	} finally {
+		for (const image of attached) URL.revokeObjectURL(image.url);
+	}
 });

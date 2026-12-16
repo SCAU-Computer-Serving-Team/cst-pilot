@@ -77,8 +77,21 @@ function useAccountState(enabled: boolean) {
 			request.current = null;
 		};
 	}, [refresh]);
+	const sawStreamError = useRef(false);
 	useGlobalEvents((name, event) => {
-		if (name === "open" || name === "reset") {
+		if (name === "error") {
+			sawStreamError.current = true;
+			return;
+		}
+		if (name === "open") {
+			if (!sawStreamError.current) return;
+			sawStreamError.current = false;
+			loadedAt.current = 0;
+			void refresh();
+			return;
+		}
+		if (name === "reset") {
+			sawStreamError.current = false;
 			loadedAt.current = 0;
 			void refresh();
 			return;

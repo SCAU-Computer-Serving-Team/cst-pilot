@@ -62,7 +62,7 @@
 
   /* --- B. 字体栈与动效时长/曲线/微缩放（严格对齐 design/storybook.html） --- */
   --font-sans: "Source Han Sans CN", -apple-system, BlinkMacSystemFont, "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
-  --font-mono: "JetBrainsMonoNL Nerd Font Mono", "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  --font-mono: "JetBrainsMonoNL Nerd Font Mono", "JetBrains Mono", "Cascadia Mono", Consolas, "Source Han Sans CN", "Noto Sans SC", "Microsoft YaHei", monospace;
 
   --motion-scale: 1;
   --instant: 0ms;
@@ -274,13 +274,13 @@
   --craft-thumb-shadow: 0 1px 2px rgba(17, 17, 17, 0.08), inset 0 0 0 1px rgba(17, 17, 17, 0.06);
 
   /* 玻璃与遮罩衍生变量：统一由 @supports 与 prefers-reduced-transparency 降级，避免后续选择器覆盖 */
-  --glass-bg-2: rgba(var(--craft-glass-rgb), 0.90);
+  --glass-bg-2: rgba(var(--craft-glass-rgb), 0.92);
   --glass-bg-3: rgba(var(--craft-glass-rgb), 0.95);
   --glass-blur-2: blur(14px) saturate(1.10);
   --glass-blur-3: blur(14px) saturate(1.05);
   --glass-shadow: inset 0 1px 0 0 var(--highlight-top), inset 0 0 0 1px var(--border-hairline), var(--craft-stack);
   --scrim-bg: var(--craft-scrim);
-  --scrim-blur: blur(14px) saturate(1.05);
+  --scrim-blur: blur(18px) saturate(1.08);
 
   --focus-shadow: 0 0 0 1px rgba(17, 17, 20, 0.03), 0 2px 8px 1px rgba(17, 17, 20, 0.055);
   --running-glyph-target: #FFFFFF;
@@ -346,6 +346,8 @@
   --status-danger-border: rgba(229, 72, 77, 0.44);
 
   --craft-glass-rgb: 24, 24, 28;
+  --glass-blur-2: blur(14px) saturate(1.10) brightness(0.25);
+  --glass-blur-3: blur(14px) saturate(1.05) brightness(0.35);
   --craft-bg-recess: rgba(0, 0, 0, 0.46);
   --craft-bg-thumb: #2A2A32;
   --craft-scrim: rgba(4, 4, 6, 0.38);
@@ -360,8 +362,8 @@
   --home-fallback: linear-gradient(180deg, #13192B 0%, #0D0D11 100%);
   --sky-fallback: linear-gradient(180deg, #4A5AA0 0%, #2D3664 55%, #1C1C1C 100%);
 
-  /* 兜底同步 HeroUI 暗色浮层变量，避免默认 Tooltip/Popover 落回浅色底 */
-  --overlay: var(--bg-elevated);
+  /* 兜底同步 HeroUI 暗色浮层变量，避免默认 Tooltip/Popover 落回浅色底或与 hover 同色 */
+  --overlay: var(--bg-glass);
   --overlay-foreground: var(--text-primary);
 }
 
@@ -419,6 +421,8 @@
     --status-danger-border: rgba(229, 72, 77, 0.44);
 
     --craft-glass-rgb: 24, 24, 28;
+    --glass-blur-2: blur(14px) saturate(1.10) brightness(0.25);
+    --glass-blur-3: blur(14px) saturate(1.05) brightness(0.35);
     --craft-bg-recess: rgba(0, 0, 0, 0.46);
     --craft-bg-thumb: #2A2A32;
     --craft-scrim: rgba(4, 4, 6, 0.38);
@@ -433,8 +437,8 @@
     --home-fallback: linear-gradient(180deg, #13192B 0%, #0D0D11 100%);
     --sky-fallback: linear-gradient(180deg, #4A5AA0 0%, #2D3664 55%, #1C1C1C 100%);
 
-    /* 兜底同步 HeroUI 在 system 暗色下的浮层变量，避免默认 Tooltip/Popover 落回浅色底 */
-    --overlay: var(--bg-elevated);
+    /* 兜底同步 HeroUI 在 system 暗色下的浮层变量，避免默认 Tooltip/Popover 落回浅色底或与 hover 同色 */
+    --overlay: var(--bg-glass);
     --overlay-foreground: var(--text-primary);
   }
 }
@@ -480,8 +484,8 @@
 @media (prefers-reduced-transparency: reduce) {
   :root,
   :root[data-theme] {
-    --glass-bg-2: var(--bg-elevated);
-    --glass-bg-3: var(--bg-elevated);
+    --glass-bg-2: var(--bg-glass);
+    --glass-bg-3: var(--bg-glass);
     --glass-blur-2: none;
     --glass-blur-3: none;
     --glass-shadow: inset 0 0 0 1px var(--border-strong), var(--craft-stack);

@@ -86,12 +86,12 @@ test("只读能力协商：失败后退避重试，先建 SSE 待 stream_ready �
 			const method = init?.method ?? "GET";
 			const body = init?.body ? JSON.parse(String(init.body)) : undefined;
 			requests.push({ url, method, body });
-			if (url === "/api/state") return stateResponse();
+			if (url === "/api/events/capabilities") return stateResponse();
 			return new Response(JSON.stringify({ subscribedSessions: body?.sessions ?? [] }), { status: 200 });
 		},
 	});
 
-	const { port } = createFakePort();
+	const { port, messages } = createFakePort();
 	muxCoordinator.updatePort(port, true, ["s1"]);
 	await new Promise((r) => setTimeout(r, 5));
 	assert.equal(muxCoordinator.currentMode, "unprobed", "503 后等待重试");
@@ -100,12 +100,23 @@ test("只读能力协商：失败后退避重试，先建 SSE 待 stream_ready �
 	assert.equal(muxCoordinator.currentMode, "multiplex");
 	assert.equal(sources.length, 1);
 	assert.equal(requests.filter((r) => r.method === "PUT").length, 0, "收到 stream_ready 前不发送首次 PUT");
+	sources[0]!.onopen?.(new Event("open"));
+	assert.equal(
+		messages.some((message) => message.type === "session" && message.name === "open"),
+		false,
+	);
 
 	sources[0]!.emit("state", { type: "stream_ready", subscribedSessions: [] }, "global:e0:1");
 	await new Promise((r) => setTimeout(r, 10));
 	const puts = requests.filter((r) => r.method === "PUT");
 	assert.equal(puts.length, 1);
 	assert.deepEqual(puts[0]!.body, { sessions: ["s1"], lastEventIds: {} });
+	assert.equal(messages.filter((message) => message.type === "session" && message.name === "open").length, 1);
+	const late = createFakePort();
+	muxCoordinator.updatePort(late.port, false, ["s1"]);
+	assert.ok(late.messages.some((message) => message.type === "session" && message.name === "open"));
+	muxCoordinator.removePort(port);
+	muxCoordinator.removePort(late.port);
 });
 
 test("已关闭的 SSE 退避重建并恢复所有端口，原生重连中的连接不重复创建", async () => {
@@ -122,7 +133,7 @@ test("已关闭的 SSE 退避重建并恢复所有端口，原生重连中的连
 			return source;
 		},
 		fetchImpl: async (input, init) => {
-			if (String(input) === "/api/state") {
+			if (String(input) === "/api/events/capabilities") {
 				stateCalls++;
 				return Response.json({ stage: appActive ? "app_active" : "ready", multiplexStream: true });
 			}
@@ -218,7 +229,7 @@ test("单在途订阅合并、握手恢复、业务 404 按会话剔除、失败
 		},
 		fetchImpl: async (input, init) => {
 			const url = String(input);
-			if (url === "/api/state") {
+			if (url === "/api/events/capabilities") {
 				return new Response(JSON.stringify({ stage: "ready", channelMode: "web_active", multiplexStream: true }), {
 					status: 200,
 				});
@@ -323,4 +334,289 @@ test("单在途订阅合并、握手恢复、业务 404 按会话剔除、失败
 	await new Promise((r) => setTimeout(r, 15));
 	assert.equal(coordinator.currentMode, "app_active");
 	assert.equal(coordinator.activeShardCount, 0);
+});
+
+test("截图完成事件仅单播到唯一最近活跃标签页，避免多标签页重复粘贴", async () => {
+	const sources: FakeEventSource[] = [];
+	const coordinator = new EventStreamCoordinator({
+		debounceMs: 0,
+		createEventSource: (url) => {
+			const s = new FakeEventSource(url);
+			sources.push(s);
+			return s;
+		},
+		fetchImpl: async (input) => {
+			if (String(input) === "/api/events/capabilities") {
+				return Response.json({ stage: "ready", channelMode: "web_active", multiplexStream: true, sessions: [] });
+			}
+			return Response.json({ subscribedSessions: [] });
+		},
+	});
+
+	const tabA = createFakePort();
+	const tabB = createFakePort();
+	coordinator.updatePort(tabA.port, true, []);
+	coordinator.updatePort(tabB.port, true, []);
+	await new Promise((r) => setTimeout(r, 10));
+
+	coordinator.updatePortActivity(tabA.port, true, 1000);
+	coordinator.updatePortActivity(tabB.port, true, 2000);
+
+	sources[0]!.emit("state", { type: "capture_ready", captureId: "c1", target: "web" });
+	const capA1 = tabA.messages.filter((m) => m.type === "global" && m.name === "state");
+	const capB1 = tabB.messages.filter((m) => m.type === "global" && m.name === "state");
+	assert.equal(capA1.length, 0, "旧标签页不应收到 capture_ready");
+	assert.equal(capB1.length, 1, "最近活跃可见标签页唯一收到 capture_ready");
+
+	// tabB 切到后台，tabA 仍可见 -> 投递给 tabA
+	coordinator.updatePortActivity(tabB.port, false, 3000);
+	sources[0]!.emit("state", { type: "capture_ready", captureId: "c2", target: "web" });
+	const capA2 = tabA.messages.filter((m) => m.type === "global" && m.name === "state");
+	const capB2 = tabB.messages.filter((m) => m.type === "global" && m.name === "state");
+	assert.equal(capA2.length, 1, "可见标签页优先于隐藏标签页收到 capture_ready");
+	assert.equal(capB2.length, 1);
+
+	// 全部标签页隐藏时不投递给任何隐藏页，待任一标签页恢复可见时唯一投递（B01）
+	coordinator.updatePortActivity(tabA.port, false, 3500);
+	sources[0]!.emit("state", { type: "capture_ready", captureId: "c3", target: "web" });
+	assert.equal(tabA.messages.filter((m) => m.type === "global" && m.name === "state").length, 1);
+	assert.equal(tabB.messages.filter((m) => m.type === "global" && m.name === "state").length, 1);
+
+	coordinator.updatePortActivity(tabA.port, true, 4000);
+	const capA3 = tabA.messages.filter((m) => m.type === "global" && m.name === "state");
+	const capB3 = tabB.messages.filter((m) => m.type === "global" && m.name === "state");
+	assert.equal(capA3.length, 2, "恢复可见后立即唯一收到缓冲的 capture_ready");
+	assert.equal(capB3.length, 1, "仍隐藏的标签页不得收到缓冲的 capture_ready");
+
+	// 普通 sessions_changed 仍然广播到全部标签页
+	sources[0]!.emit("state", { type: "sessions_changed" });
+	assert.equal(tabA.messages.filter((m) => m.type === "global" && m.name === "state").length, 3);
+	assert.equal(tabB.messages.filter((m) => m.type === "global" && m.name === "state").length, 2);
+});
+
+test("手动剪刀 originTabId 与快截 capture_started 严格绑定发起标签页，避免切页串投（P1-03）", async () => {
+	const sources: FakeEventSource[] = [];
+	const coordinator = new EventStreamCoordinator({
+		debounceMs: 0,
+		createEventSource: (url) => {
+			const s = new FakeEventSource(url);
+			sources.push(s);
+			return s;
+		},
+		fetchImpl: async (input) => {
+			if (String(input) === "/api/events/capabilities") {
+				return Response.json({ stage: "ready", channelMode: "web_active", multiplexStream: true, sessions: [] });
+			}
+			return Response.json({ subscribedSessions: [] });
+		},
+	});
+
+	const tabA = createFakePort();
+	const tabB = createFakePort();
+	coordinator.updatePort(tabA.port, true, [], true, "web-tab-a");
+	coordinator.updatePort(tabB.port, true, [], true, "web-tab-b");
+	await new Promise((r) => setTimeout(r, 10));
+
+	// 即使 tabB 最近活跃，显式带 originTabId=web-tab-a 的结果仍优先投递给可见的 tabA
+	coordinator.updatePortActivity(tabA.port, true, 1000);
+	coordinator.updatePortActivity(tabB.port, true, 2000);
+	sources[0]!.emit("state", {
+		type: "capture_ready",
+		captureId: "manual-1",
+		target: "web",
+		originTabId: "web-tab-a",
+		originDraftKey: "cst-draft:s1",
+	});
+	const aManual = tabA.messages.filter((m) => m.type === "global" && m.name === "state");
+	const bManual = tabB.messages.filter((m) => m.type === "global" && m.name === "state");
+	assert.equal(aManual.length, 1, "发起页 tabA 可见时直接收回手动框选结果");
+	assert.equal(bManual.length, 0, "tabB 不应截胡 tabA 发起的框选结果");
+
+	// 快截在 t=0 触发时 tabA 为活跃页，编码期间切换到 tabB 且 tabA 隐藏：
+	// 协调器把 originTabId=web-tab-a 写进 capture_ready 后交给 tabB，让 tabB 识别跨页并安全落入浮窗
+	coordinator.updatePortActivity(tabA.port, true, 3000);
+	coordinator.updatePortActivity(tabB.port, false, 2500);
+	sources[0]!.emit("state", { type: "capture_started", captureId: "quick-1", target: "web", trigger: "quick" });
+	coordinator.updatePortActivity(tabA.port, false, 3100);
+	coordinator.updatePortActivity(tabB.port, true, 3200);
+	sources[0]!.emit("state", { type: "capture_ready", captureId: "quick-1", target: "web", trigger: "quick" });
+
+	const bQuick = tabB.messages.filter((m) => m.type === "global" && m.name === "state");
+	assert.equal(bQuick.length, 1);
+	const delivered = JSON.parse(bQuick[0]!.type === "global" ? (bQuick[0]!.data ?? "{}") : "{}") as {
+		captureId?: string;
+		originTabId?: string;
+	};
+	assert.equal(delivered.captureId, "quick-1");
+	assert.equal(delivered.originTabId, "web-tab-a", "保留触发时的来源标签页，阻止 tabB 直插输入框");
+
+	// capture_oversized 同样单播给活跃可见页，禁止多标签页重复弹超限提示
+	sources[0]!.emit("state", {
+		type: "capture_oversized",
+		captureId: "over-1",
+		target: "web",
+		downloadUrl: "/api/capture/saved/over-1/download",
+		fileName: "screenshot-test.png",
+		message: "超出 12 MiB 上限",
+	});
+	const aOver = tabA.messages.filter(
+		(m) => m.type === "global" && m.name === "state" && m.data?.includes('"capture_oversized"'),
+	);
+	const bOver = tabB.messages.filter(
+		(m) => m.type === "global" && m.name === "state" && m.data?.includes('"capture_oversized"'),
+	);
+	assert.equal(aOver.length, 0, "隐藏页不应收到 capture_oversized");
+	assert.equal(bOver.length, 1, "唯一活跃可见页收到 capture_oversized");
+});
+
+test("forceReconnect 先通知同分片的所有标签页，再重建 SSE 并确认订阅", async () => {
+	const sources: FakeEventSource[] = [];
+	const tabs = [createFakePort(), createFakePort()];
+	const coordinator = new EventStreamCoordinator({
+		debounceMs: 0,
+		createEventSource: (url) => {
+			if (sources.length === 1) {
+				for (const tab of tabs) {
+					assert.ok(tab.messages.some((message) => message.type === "session" && message.name === "error"));
+				}
+			}
+			const source = new FakeEventSource(url);
+			sources.push(source);
+			return source;
+		},
+		fetchImpl: async (input) => {
+			if (String(input) === "/api/events/capabilities") {
+				return Response.json({ stage: "ready", channelMode: "web_active", multiplexStream: true });
+			}
+			return Response.json({ subscribedSessions: ["s1"] });
+		},
+	});
+	for (const tab of tabs) coordinator.updatePort(tab.port, true, ["s1"]);
+	try {
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		const first = sources[0]!;
+		first.emit("state", { type: "stream_ready", subscribedSessions: ["s1"] });
+
+		for (const tab of tabs) tab.messages.length = 0;
+		coordinator.forceReconnect("s1");
+		assert.equal(first.closed, true);
+		assert.equal(sources.length, 2);
+		const second = sources[1]!;
+		assert.equal(second.url, first.url);
+		second.onopen?.(new Event("open"));
+		first.emit("state", { type: "stream_ready", subscribedSessions: ["s1"] });
+		for (const tab of tabs) {
+			assert.deepEqual(
+				tab.messages.filter((message) => message.type === "session").map((message) => message.name),
+				["error"],
+			);
+		}
+
+		second.emit("state", { type: "stream_ready", subscribedSessions: ["s1"] });
+		for (const tab of tabs) {
+			assert.deepEqual(
+				tab.messages.filter((message) => message.type === "session").map((message) => message.name),
+				["error", "open"],
+			);
+		}
+	} finally {
+		for (const tab of tabs) coordinator.removePort(tab.port);
+	}
+});
+
+test("订阅 PUT 超时后退避重试，不依赖新的 SSE 握手", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const sources: FakeEventSource[] = [];
+	const signals: AbortSignal[] = [];
+	const coordinator = new EventStreamCoordinator({
+		debounceMs: 0,
+		initialBackoffMs: 10,
+		subscriptionTimeoutMs: 20,
+		createEventSource: (url) => {
+			const source = new FakeEventSource(url);
+			sources.push(source);
+			return source;
+		},
+		fetchImpl: async (_input, init) => {
+			if (init?.method === "GET") return Response.json({ multiplexStream: true });
+			const signal = init?.signal;
+			assert.ok(signal);
+			signals.push(signal);
+			if (signals.length > 1) return Response.json({ subscribedSessions: ["s1"] });
+			return new Promise((_, reject) =>
+				signal.addEventListener("abort", () => reject(signal.reason), { once: true }),
+			);
+		},
+	});
+	const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+	const tab = createFakePort();
+	coordinator.updatePort(tab.port, false, ["s1"]);
+	try {
+		await turn();
+		sources[0]!.emit("state", { type: "stream_ready", subscribedSessions: [] });
+		assert.equal(signals.length, 1);
+		t.mock.timers.tick(20);
+		assert.equal(signals[0]?.aborted, true);
+		await turn();
+
+		t.mock.timers.tick(9);
+		assert.equal(signals.length, 1);
+		t.mock.timers.tick(1);
+		await turn();
+		assert.equal(signals.length, 2);
+		assert.equal(sources.length, 1);
+		assert.ok(tab.messages.some((message) => message.type === "session" && message.name === "open"));
+	} finally {
+		coordinator.removePort(tab.port);
+	}
+});
+
+test("断流或关闭分片将取消 PUT；旧代次的迟到响应不能确认订阅或清除新请求", async () => {
+	const sources: FakeEventSource[] = [];
+	const requests: { signal: AbortSignal; finish: (response: Response) => void }[] = [];
+	const coordinator = new EventStreamCoordinator({
+		debounceMs: 0,
+		createEventSource: (url) => {
+			const source = new FakeEventSource(url);
+			sources.push(source);
+			return source;
+		},
+		fetchImpl: async (_input, init) => {
+			if (init?.method === "GET") return Response.json({ multiplexStream: true });
+			const signal = init?.signal;
+			assert.ok(signal);
+			// 模拟旧 PUT 的响应跨过连接切换，直到测试显式释放才结束。
+			return new Promise<Response>((finish) => requests.push({ signal, finish }));
+		},
+	});
+	const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+	const tab = createFakePort();
+	coordinator.updatePort(tab.port, true, ["s1"]);
+	try {
+		await turn();
+		sources[0]!.emit("state", { type: "stream_ready", subscribedSessions: [] });
+		assert.equal(requests.length, 1);
+
+		coordinator.forceReconnect("s1");
+		assert.equal(requests[0]?.signal.aborted, true);
+		sources[1]!.emit("state", { type: "stream_ready", subscribedSessions: [] });
+		assert.equal(requests.length, 2);
+
+		requests[0]!.finish(Response.json({ subscribedSessions: ["s1"] }));
+		await turn();
+		assert.ok(!tab.messages.some((message) => message.type === "session" && message.name === "open"));
+		coordinator.updatePort(tab.port, true, ["s1", "s2"]);
+		assert.equal(requests.length, 2, "旧请求结束不释放新连接的请求槽");
+
+		requests[1]!.finish(Response.json({ subscribedSessions: ["s1"] }));
+		await turn();
+		assert.equal(requests.length, 3);
+		assert.ok(tab.messages.some((message) => message.type === "session" && message.name === "open"));
+	} finally {
+		coordinator.removePort(tab.port);
+	}
+	assert.equal(requests[2]?.signal.aborted, true);
+	requests[2]!.finish(Response.json({ subscribedSessions: ["s1", "s2"] }));
+	await turn();
+	assert.ok(!tab.messages.some((message) => message.type === "session" && message.sessionId === "s2"));
 });

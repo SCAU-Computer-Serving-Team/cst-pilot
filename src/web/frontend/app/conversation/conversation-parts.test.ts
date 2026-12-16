@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { ContentPart, Message } from "../data/web-state.ts";
+import type { OutgoingMessage } from "../data/message-outbox.ts";
+import type { ContentPart, Message, QueueItem } from "../data/web-state.ts";
 import {
+	activeShownTurnIndex,
 	activeTurnIndex,
 	assistantErrors,
+	conversationDelivery,
 	formatDuration,
 	groupTurns,
 	isConversationMessage,
+	liveElapsedDurationMs,
 	orderedParts,
 	splitTurn,
 	type TurnEntry,
@@ -54,6 +58,43 @@ test("助手附图保留顺序，并分隔相邻的工具分组", () => {
 		["tools", "image", "tools", "text"],
 	);
 	assert.deepEqual(parts[1], { kind: "image", part: image });
+});
+
+test("发送、排队、投递交接时始终只有一处呈现消息", () => {
+	const item: OutgoingMessage = {
+		id: "m",
+		createdAt: 1,
+		fromHome: false,
+		text: "截图",
+		serialized: "截图",
+		attempted: true,
+		images: ["image"],
+		state: "accepted",
+	};
+	const frame = (status: QueueItem["status"], running: boolean, committed = false) =>
+		conversationDelivery(
+			[item],
+			[
+				{
+					id: "m",
+					text: "截图",
+					images: [],
+					delivery: "queue",
+					sequence: 1,
+					status,
+				},
+			],
+			running,
+			false,
+			new Set(committed ? ["m"] : []),
+		);
+	assert.deepEqual(frame("pending", false).outgoing, [item]);
+	assert.equal(frame("pending", false).queueItems.length, 0);
+	assert.deepEqual(frame("pending", true).outgoing, []);
+	assert.equal(frame("pending", true).queueItems.length, 1);
+	assert.deepEqual(frame("delivering", true).outgoing, [item]);
+	assert.equal(frame("delivering", true).queueItems.length, 0);
+	assert.equal(frame("pending", true, true).queueItems.length, 0);
 });
 
 test("a direct submission is never rendered as a queued follow-up", () => {
@@ -216,6 +257,42 @@ test("formatDuration rounds to seconds and switches to minutes past sixty", () =
 	assert.equal(formatDuration(59_000), "59 秒");
 	assert.equal(formatDuration(65_000), "1 分 5 秒");
 	assert.equal(formatDuration(120_000), "2 分钟");
+});
+
+test("liveElapsedDurationMs ticks on whole-second boundaries starting at 1s", () => {
+	assert.equal(liveElapsedDurationMs(-50), 1000);
+	assert.equal(liveElapsedDurationMs(0), 1000);
+	assert.equal(liveElapsedDurationMs(999), 1000);
+	assert.equal(liveElapsedDurationMs(1000), 2000);
+	assert.equal(liveElapsedDurationMs(2999), 3000);
+	assert.equal(formatDuration(liveElapsedDurationMs(0)), "1 秒");
+	assert.equal(formatDuration(liveElapsedDurationMs(1000)), "2 秒");
+});
+
+test("activeShownTurnIndex keeps new turn active across agent_start race without hijacking settled or in-progress turns", () => {
+	const settled = groupTurns([entry("user", 1, "旧问题"), entry("assistant", 2, "旧回答", "stop")]);
+	const inProgressNoReply = groupTurns([entry("user", 1, "进行中问题")]);
+	const inProgressToolUse = groupTurns([entry("user", 1, "工具中问题"), entry("assistant", 2, "调用中", "toolUse")]);
+
+	assert.equal(activeShownTurnIndex(settled, [], false), -1);
+	assert.equal(activeShownTurnIndex(settled, ["sending"], false), 1);
+	assert.equal(activeShownTurnIndex(settled, ["waiting"], false), 1);
+	assert.equal(activeShownTurnIndex(settled, ["accepted"], false), 1);
+	assert.equal(activeShownTurnIndex(settled, ["failed"], false), -1);
+	assert.equal(activeShownTurnIndex(settled, ["unknown"], false), -1);
+
+	// 服务端先发出 agent_start、新用户消息尚未进入 entries 时：保持新乐观轮次激活，不卸载或误标已完成旧轮次
+	assert.equal(activeShownTurnIndex([], ["sending"], true), 0);
+	assert.equal(activeShownTurnIndex(settled, ["sending"], true), 1);
+	assert.equal(activeShownTurnIndex(settled, ["waiting"], true), 1);
+	assert.equal(activeShownTurnIndex(settled, ["accepted"], true), 1);
+
+	// 服务端正在执行未完成旧轮次时：排队中的乐观消息不会抢占当前工作轮次
+	assert.equal(activeShownTurnIndex(inProgressNoReply, ["waiting"], true), 0);
+	assert.equal(activeShownTurnIndex(inProgressToolUse, ["waiting"], true), 0);
+
+	// 无待发乐观消息且服务端在运行（如重试/自动重试）：继续激活末尾正式轮次
+	assert.equal(activeShownTurnIndex(settled, [], true), 0);
 });
 
 test("isConversationMessage and groupTurns omit system metadata while preserving orphan assistant turns", () => {

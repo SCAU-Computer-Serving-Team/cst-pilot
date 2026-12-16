@@ -56,16 +56,25 @@ export function applyRetryLifecycleEvent(
 
 /** message_end 按角色和时间承接完整消息，避免等待 HTTP 快照期间清空或错配轮次。 */
 export function commitMessage(state: SessionDetail, message: Message): SessionDetail {
-	const same = (candidate: Message) =>
-		candidate.role === message.role &&
-		candidate.timestamp === message.timestamp &&
-		candidate.toolCallId === message.toolCallId;
+	const same = (candidate: Message) => {
+		if (candidate.role !== message.role) return false;
+		if (candidate.clientMessageId && message.clientMessageId)
+			return candidate.clientMessageId === message.clientMessageId;
+		return candidate.timestamp === message.timestamp && candidate.toolCallId === message.toolCallId;
+	};
+	const merge = (previous: Message) => (message.contentPending && !previous.contentPending ? previous : message);
 	const messages = state.messages.some(same)
-		? state.messages.map((item) => (same(item) ? message : item))
+		? state.messages.map((item) => (same(item) ? merge(item) : item))
 		: [...state.messages, message];
 	const entries = state.entries.some((item) => same(item.message))
-		? state.entries.map((item) => (same(item.message) ? { ...item, message } : item))
-		: [...state.entries, { id: `stream-${message.role}-${message.timestamp}-${message.toolCallId ?? ""}`, message }];
+		? state.entries.map((item) => (same(item.message) ? { ...item, message: merge(item.message) } : item))
+		: [
+				...state.entries,
+				{
+					id: `stream-${message.role}-${message.clientMessageId ?? message.timestamp}-${message.toolCallId ?? ""}`,
+					message,
+				},
+			];
 	return { ...state, messages, entries };
 }
 

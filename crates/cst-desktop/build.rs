@@ -82,9 +82,209 @@ VsOut vs_main(uint vid : SV_VertexID) {
 "#;
     let vs_dxbc = d3d_compile_hlsl(vs_hlsl, "vs_main", "vs_5_0", "cst_surface_vs.hlsl");
 
+    // Separable 3-pass downsampled Gaussian frosted-glass shaders (`PS_FROSTED_BLUR_H_DXBC`,
+    // `PS_FROSTED_BLUR_V_DXBC`, `PS_FROSTED_COMPOSITE_DXBC`): mathematically equivalent to the
+    // 13x13 single-pass kernel in `frosted-glass.glsl` (`exp(-0.11 * (ix^2 + iy^2))`) when
+    // `u_refract == 0`, reducing 4K texture fetches from 1.40B/frame to ~21.8M/frame (~64x).
+    let frosted_blur_h_hlsl = r#"
+cbuffer CstBlurPassUniforms : register(b0) {
+    float4 u_slot0; // [0, 0, blur_w, blur_h]
+    float4 u_slot1; // [blur_w, blur_h, step_u, step_v]
+    float4 u_slot2; // [lod, cap_offset_x, cap_offset_y, surf_w]
+    float4 u_slot3; // [tint_r, tint_g, tint_b, surf_h]
+    float4 u_slot4; // [cap_w, cap_h, alloc_w, alloc_h]
+    float4 u_slot5; // [blur_w, blur_h, alloc_bw, alloc_bh]
+};
+
+Texture2D<float4> t_bg : register(t0);
+SamplerState s_linear : register(s0);
+
+float4 ps_main(float4 sv_pos : SV_Position) : SV_Target0 {
+    float2 blurSize = max(u_slot5.xy, float2(1.0, 1.0));
+    float2 td = sv_pos.xy / blurSize;
+    float stepU = u_slot1.z;
+    float lod = u_slot2.x;
+    float2 capOffset = u_slot2.yz;
+    float2 surfSize = max(float2(u_slot2.w, u_slot3.w), float2(1.0, 1.0));
+    float3 tintRgb = u_slot3.xyz;
+    float2 capSize = max(u_slot4.xy, float2(1.0, 1.0));
+    float2 allocSize = max(u_slot4.zw, float2(1.0, 1.0));
+    float2 maxInset = max((capSize - float2(1.0, 1.0)) * 0.5, float2(0.0, 0.0));
+    float2 inset = min(float2(exp2(lod) + 0.5, exp2(lod) + 0.5), maxInset);
+    float2 maxPx = max(capSize - inset, inset);
+
+    float3 acc = float3(0.0, 0.0, 0.0);
+    float wSum = 0.0;
+    [unroll]
+    for (int ix = -6; ix <= 6; ix++) {
+        float fx = (float)ix;
+        float w = exp(-0.11 * fx * fx);
+        float2 std = clamp(td + float2(fx * stepU, 0.0), float2(0.001, 0.001), float2(0.999, 0.999));
+        float2 pxInCap = capOffset + std * surfSize;
+        float2 clampedPx = clamp(pxInCap, inset, maxPx);
+        float4 s = t_bg.SampleLevel(s_linear, clampedPx / allocSize, lod);
+        float3 sRgb = (s.a > 1e-4) ? (s.rgb / s.a) : tintRgb;
+        acc += sRgb * w;
+        wSum += w;
+    }
+    return float4(acc / max(wSum, 1e-4), 1.0);
+}
+"#;
+    let frosted_blur_v_hlsl = r#"
+cbuffer CstBlurPassUniforms : register(b0) {
+    float4 u_slot0; // [0, 0, blur_w, blur_h]
+    float4 u_slot1; // [blur_w, blur_h, step_u, step_v]
+    float4 u_slot2; // [lod, cap_offset_x, cap_offset_y, surf_w]
+    float4 u_slot3; // [tint_r, tint_g, tint_b, surf_h]
+    float4 u_slot4; // [cap_w, cap_h, alloc_w, alloc_h]
+    float4 u_slot5; // [blur_w, blur_h, alloc_bw, alloc_bh]
+};
+
+Texture2D<float4> t_blur_h : register(t0);
+SamplerState s_linear : register(s0);
+
+float4 ps_main(float4 sv_pos : SV_Position) : SV_Target0 {
+    float2 blurSize = max(u_slot5.xy, float2(1.0, 1.0));
+    float2 allocBlur = max(u_slot5.zw, float2(1.0, 1.0));
+    float2 uvScale = blurSize / allocBlur;
+    float2 halfPx = 0.5 / blurSize;
+    float2 td = sv_pos.xy / blurSize;
+    float stepV = u_slot1.w;
+
+    float3 acc = float3(0.0, 0.0, 0.0);
+    float wSum = 0.0;
+    [unroll]
+    for (int iy = -6; iy <= 6; iy++) {
+        float fy = (float)iy;
+        float w = exp(-0.11 * fy * fy);
+        float2 std = clamp(td + float2(0.0, fy * stepV), halfPx, float2(1.0, 1.0) - halfPx);
+        float3 sRgb = t_blur_h.SampleLevel(s_linear, std * uvScale, 0.0).rgb;
+        acc += sRgb * w;
+        wSum += w;
+    }
+    return float4(acc / max(wSum, 1e-4), 1.0);
+}
+"#;
+    let frosted_composite_hlsl = r#"
+cbuffer CstCompositeUniforms : register(b0) {
+    float4 u_slot0; // [origin_x, origin_y, res_w, res_h]
+    float4 u_slot1; // [viewport_w, viewport_h, opacity, 0]
+    float4 u_slot2; // [u_blur, u_refract, u_vibrancy, u_grain]
+    float4 u_slot3; // [u_tint.r, u_tint.g, u_tint.b, u_tintOpacity]
+    float4 u_slot4; // [u_specular, 0, 0, corner_radius_px]
+    float4 u_slot5; // [blur_w, blur_h, alloc_bw, alloc_bh]
+};
+
+Texture2D<float4> t_blur_v : register(t0);
+SamplerState s_linear : register(s0);
+
+float hash21(float2 p) {
+    float3 p3 = frac(p.xyx * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.x + p3.y) * p3.z);
+}
+
+float4 sample_sdf(float2 uv, float2 res, float cornerRadius) {
+    float2 halfSize = res * 0.5;
+    float r = clamp(cornerRadius, 0.0, min(halfSize.x, halfSize.y));
+    float2 b = max(halfSize - float2(r, r), float2(0.0, 0.0));
+    float2 w = (uv - float2(0.5, 0.5)) * res;
+    float2 q = abs(w) - b;
+    float2 o = max(q, float2(0.0, 0.0));
+    float outLen = length(o);
+    float signedOutside = outLen + min(max(q.x, q.y), 0.0) - r;
+    float innerDist = -signedOutside;
+    float sx = (w.x >= 0.0) ? 1.0 : -1.0;
+    float sy = (w.y >= 0.0) ? 1.0 : -1.0;
+    float2 outN = (outLen > 1e-4)
+        ? ((o / outLen) * float2(sx, sy))
+        : ((q.x > q.y) ? float2(sx, 0.0) : float2(0.0, sy));
+    float2 inN = -outN;
+    float coverage = clamp(0.5 + innerDist, 0.0, 1.0);
+    return float4(max(innerDist, 0.0), inN.x, inN.y, coverage);
+}
+
+float4 ps_main(float4 sv_pos : SV_Position) : SV_Target0 {
+    float2 res = max(u_slot0.zw, float2(1.0, 1.0));
+    float2 localTopDown = sv_pos.xy - u_slot0.xy;
+    float2 topDown = localTopDown / res;
+    float2 uv = float2(topDown.x, 1.0 - topDown.y);
+
+    float4 sdf = sample_sdf(uv, res, u_slot4.w);
+    float dist = max(sdf.r, 0.0);
+    float2 grad = sdf.gb;
+    float glen = length(grad);
+    float2 normalIn = (glen > 1e-4) ? (grad / glen) : float2(0.0, -1.0);
+
+    float2 blurSize = max(u_slot5.xy, float2(1.0, 1.0));
+    float2 allocBlur = max(u_slot5.zw, float2(1.0, 1.0));
+    float2 halfPx = 0.5 / blurSize;
+    float2 sampleUv = clamp(topDown, halfPx, float2(1.0, 1.0) - halfPx) * (blurSize / allocBlur);
+    float3 blurred = t_blur_v.SampleLevel(s_linear, sampleUv, 0.0).rgb;
+
+    float luma = dot(blurred, float3(0.2126, 0.7152, 0.0722));
+    float3 vibrant = clamp(lerp(float3(luma, luma, luma), blurred, u_slot2.z), 0.0, 1.0);
+
+    float3 tint = u_slot3.xyz;
+    float3 glass = lerp(vibrant, tint, clamp(u_slot3.w, 0.0, 1.0));
+
+    float specular = u_slot4.x;
+    if (specular > 1e-4) {
+        float tintLuma = dot(tint, float3(0.2126, 0.7152, 0.0722));
+        float bodySheenScale = smoothstep(0.25, 0.85, tintLuma);
+        float rimScale = lerp(0.22, 1.0, smoothstep(0.08, 0.85, tintLuma));
+        glass += (specular * bodySheenScale * 0.04 * smoothstep(0.35, 1.0, uv.y)).xxx;
+        float rim = 1.0 - smoothstep(0.25, 1.75, dist);
+        float topBias = clamp(0.5 + 0.5 * (-normalIn.y * 0.85 - normalIn.x * 0.25), 0.15, 1.0);
+        glass = lerp(glass, float3(1.0, 1.0, 1.0), rim * topBias * specular * rimScale * 0.45);
+    }
+
+    if (u_slot2.w > 0.0001) {
+        float2 pxCoord = floor(float2(localTopDown.x, res.y - localTopDown.y));
+        float n = (hash21(pxCoord) + hash21(pxCoord + float2(37.0, 17.0))) - 1.0;
+        glass = clamp(glass + (n * u_slot2.w).xxx, 0.0, 1.0);
+    }
+
+    return float4(glass, clamp(u_slot1.z * sdf.a, 0.0, 1.0));
+}
+"#;
+    let frosted_blur_h_dxbc = d3d_compile_hlsl(
+        frosted_blur_h_hlsl,
+        "ps_main",
+        "ps_5_0",
+        "cst_frosted_blur_h.hlsl",
+    );
+    let frosted_blur_v_dxbc = d3d_compile_hlsl(
+        frosted_blur_v_hlsl,
+        "ps_main",
+        "ps_5_0",
+        "cst_frosted_blur_v.hlsl",
+    );
+    let frosted_composite_dxbc = d3d_compile_hlsl(
+        frosted_composite_hlsl,
+        "ps_main",
+        "ps_5_0",
+        "cst_frosted_composite.hlsl",
+    );
+
     let mut rust_out = String::new();
     rust_out.push_str("// @generated by crates/cst-desktop/build.rs — DO NOT EDIT.\n");
     append_byte_const(&mut rust_out, "VS_SURFACE_DXBC", &vs_dxbc);
+    append_byte_const(
+        &mut rust_out,
+        "PS_FROSTED_BLUR_H_DXBC",
+        &frosted_blur_h_dxbc,
+    );
+    append_byte_const(
+        &mut rust_out,
+        "PS_FROSTED_BLUR_V_DXBC",
+        &frosted_blur_v_dxbc,
+    );
+    append_byte_const(
+        &mut rust_out,
+        "PS_FROSTED_COMPOSITE_DXBC",
+        &frosted_composite_dxbc,
+    );
 
     for &(file_name, const_name) in WHITELISTED_SHADERS {
         let src_path = design_asset_dir.join(file_name);
@@ -252,10 +452,14 @@ vec4 _cst_sample_sdf(vec2 uv) {
 }
 vec4 _cst_sample_bg(vec2 uv) {
     vec2 topDown = vec2(uv.x, 1.0 - uv.y);
+    float lod = (_u_slot1.w > 0.5) ? clamp(log2(max(u_blur * 0.22, 1.0)), 0.0, 3.5) : 0.0;
+    vec2 capSize = max(_u_slot5.xy, vec2(1.0));
+    vec2 maxInset = max((capSize - vec2(1.0)) * 0.5, vec2(0.0));
+    vec2 inset = min(vec2(exp2(lod) + 0.5), maxInset);
     vec2 pxInCap = _u_slot4.yz + topDown * max(_u_slot0.zw, vec2(1.0));
-    vec2 clampedPx = clamp(pxInCap, vec2(0.5), max(_u_slot5.xy - vec2(0.5), vec2(0.5)));
+    vec2 clampedPx = clamp(pxInCap, inset, max(capSize - inset, inset));
     vec2 texUv = clampedPx / max(_u_slot5.zw, vec2(1.0));
-    return texture(sampler2D(_u_bg_tex, _u_bg_smp), texUv);
+    return textureLod(sampler2D(_u_bg_tex, _u_bg_smp), texUv, lod);
 }
 "#,
             "_u_slot1.z * _cst_sample_sdf(_cst_fragCoord.xy / max(u_resolution, vec2(1.0))).a",

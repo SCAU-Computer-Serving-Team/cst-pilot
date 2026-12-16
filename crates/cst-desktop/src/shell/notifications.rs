@@ -29,7 +29,8 @@ impl AppShell {
                     *message = None;
                     *task = None;
                     if !is_error {
-                        this.top_notice_action = None;
+                        this.top_notice_warning = false;
+                        this.top_notice_actions.clear();
                     }
                     cx.notify();
                 }
@@ -84,7 +85,8 @@ impl AppShell {
 
     pub fn show_top_notice(&mut self, message: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.top_notice = Some(message.into());
-        self.top_notice_action = None;
+        self.top_notice_warning = false;
+        self.top_notice_actions.clear();
         let deadline = self
             .notice_banner_timer
             .start(cx.background_executor().now());
@@ -99,10 +101,28 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) {
         self.top_notice = Some(message.into());
-        self.top_notice_action = Some(action);
+        self.top_notice_warning = false;
+        self.top_notice_actions = vec![action];
         let deadline = self
             .notice_banner_timer
             .start(cx.background_executor().now());
+        self.schedule_banner_dismiss(false, deadline, cx);
+        cx.notify();
+    }
+
+    pub(super) fn show_top_warning_with_actions(
+        &mut self,
+        message: impl Into<SharedString>,
+        actions: Vec<TopNoticeAction>,
+        duration: std::time::Duration,
+        cx: &mut Context<Self>,
+    ) {
+        self.top_notice = Some(message.into());
+        self.top_notice_warning = true;
+        self.top_notice_actions = actions;
+        let deadline = self
+            .notice_banner_timer
+            .start_with_duration(cx.background_executor().now(), duration);
         self.schedule_banner_dismiss(false, deadline, cx);
         cx.notify();
     }
@@ -117,20 +137,33 @@ impl AppShell {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let active = if let Some(ref err_msg) = self.workspace_error {
-            Some((true, err_msg.clone(), self.error_banner_timer.generation()))
+            Some((
+                true,
+                false,
+                err_msg.clone(),
+                self.error_banner_timer.generation(),
+            ))
         } else if let Some(ref notice) = self.top_notice {
-            Some((false, notice.clone(), self.notice_banner_timer.generation()))
+            Some((
+                false,
+                self.top_notice_warning,
+                notice.clone(),
+                self.notice_banner_timer.generation(),
+            ))
         } else {
             None
         };
         let is_open = active.is_some();
-        if let Some((is_error, ref msg, _)) = active {
-            let act_label = if is_error {
-                None
+        if let Some((is_error, is_warning, ref msg, _)) = active {
+            let act_labels = if is_error {
+                Vec::new()
             } else {
-                self.top_notice_action.as_ref().map(|a| a.label.clone())
+                self.top_notice_actions
+                    .iter()
+                    .map(|a| a.label.clone())
+                    .collect()
             };
-            self.last_banner = Some((is_error, msg.clone(), act_label));
+            self.last_banner = Some((is_error, is_warning, msg.clone(), act_labels));
         }
         let progress = self
             .banner_presence
@@ -151,11 +184,11 @@ impl AppShell {
             self.last_banner = None;
             return None;
         }
-        let (is_error, msg, generation, cached_action_label) = match active {
-            Some((is_err, msg, banner_gen)) => (is_err, msg, banner_gen, None),
+        let (is_error, is_warning, msg, generation, cached_action_labels) = match active {
+            Some((is_err, is_warn, msg, banner_gen)) => (is_err, is_warn, msg, banner_gen, None),
             None => {
-                let (is_err, msg, act_label) = self.last_banner.clone()?;
-                (is_err, msg, 0, act_label)
+                let (is_err, is_warn, msg, act_labels) = self.last_banner.clone()?;
+                (is_err, is_warn, msg, 0, Some(act_labels))
             }
         };
         let ent_hover = entity.clone();
@@ -177,48 +210,116 @@ impl AppShell {
                 .into_any_element(),
             )
         } else {
-            let (action_label, on_action) = match self.top_notice_action.clone() {
-                Some(act) if is_open => {
-                    let ent_act = entity.clone();
-                    let sid_back = act.session_id.clone();
-                    let leaf_back = act.previous_leaf_id.clone();
-                    let selected_leaf = act.selected_leaf_id.clone();
-                    let cb: overlays::NoticeActionFn = Rc::new(move |_, cx| {
-                        let s = sid_back.clone();
-                        let leaf = leaf_back.clone();
-                        let expected = selected_leaf.clone();
-                        ent_act.update(cx, |this, cx| {
-                            this.top_notice = None;
-                            this.top_notice_action = None;
-                            this.notice_dismiss_task = None;
-                            let client = this.client.clone();
-                            cx.spawn(async move |weak, cx| {
-                                let res = client
-                                    .navigate_session_tree_to_leaf(s.clone(), leaf, Some(expected))
-                                    .await;
-                                let _ = weak.update(cx, |this, cx| match res {
-                                    Ok(_) => {
-                                        this.activate_session_by_id(s, cx);
-                                        this.show_top_notice("已返回原分支", cx);
-                                    }
-                                    Err(err) => this.show_workspace_error(err.to_string(), cx),
+            let actions: Vec<(SharedString, Option<overlays::NoticeActionFn>)> = if is_open {
+                self.top_notice_actions
+                    .iter()
+                    .cloned()
+                    .map(|act| {
+                        let ent_act = entity.clone();
+                        let cb: overlays::NoticeActionFn = match act.kind {
+                            TopNoticeActionKind::UndoBranchSwitch {
+                                session_id,
+                                previous_leaf_id,
+                                selected_leaf_id,
+                            } => Rc::new(move |_, cx| {
+                                let s = session_id.clone();
+                                let leaf = previous_leaf_id.clone();
+                                let expected = selected_leaf_id.clone();
+                                ent_act.update(cx, |this, cx| {
+                                    this.top_notice = None;
+                                    this.top_notice_warning = false;
+                                    this.top_notice_actions.clear();
+                                    this.notice_dismiss_task = None;
+                                    let client = this.client.clone();
+                                    cx.spawn(async move |weak, cx| {
+                                        let res = client
+                                            .navigate_session_tree_to_leaf(
+                                                s.clone(),
+                                                leaf,
+                                                Some(expected),
+                                            )
+                                            .await;
+                                        let _ = weak.update(cx, |this, cx| match res {
+                                            Ok(_) => {
+                                                this.activate_session_by_id(s, cx);
+                                                this.show_top_notice("已返回原分支", cx);
+                                            }
+                                            Err(err) => {
+                                                this.show_workspace_error(err.to_string(), cx)
+                                            }
+                                        });
+                                    })
+                                    .detach();
+                                    cx.notify();
                                 });
-                            })
-                            .detach();
-                            cx.notify();
-                        });
-                    });
-                    (Some(act.label), Some(cb))
-                }
-                _ => (cached_action_label, None),
+                            }),
+                            TopNoticeActionKind::OpenSavedCapture { capture_id } => {
+                                Rc::new(move |_, cx| {
+                                    let cid = capture_id.clone();
+                                    ent_act.update(cx, |this, cx| {
+                                        let client = this.client.clone();
+                                        cx.spawn(async move |weak, cx| {
+                                            if let Err(err) =
+                                                client.open_saved_capture_directory(cid).await
+                                            {
+                                                let _ = weak.update(cx, |this, cx| {
+                                                    this.show_workspace_error(err.to_string(), cx);
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    });
+                                })
+                            }
+                            TopNoticeActionKind::SwitchCapturePresetHigh => {
+                                Rc::new(move |_, cx| {
+                                    ent_act.update(cx, |this, cx| {
+                                        this.top_notice = None;
+                                        this.top_notice_warning = false;
+                                        this.top_notice_actions.clear();
+                                        this.notice_dismiss_task = None;
+                                        let client = this.client.clone();
+                                        cx.spawn(async move |weak, cx| {
+                                            let res = client
+                                                .patch_capture_settings(serde_json::json!({
+                                                    "compression": { "preset": "high" }
+                                                }))
+                                                .await;
+                                            let _ = weak.update(cx, |this, cx| match res {
+                                                Ok(_) => {
+                                                    this.show_top_notice(
+                                                        "已切换图像质量为「高」，可重新截图",
+                                                        cx,
+                                                    );
+                                                }
+                                                Err(err) => {
+                                                    this.show_workspace_error(err.to_string(), cx)
+                                                }
+                                            });
+                                        })
+                                        .detach();
+                                        cx.notify();
+                                    });
+                                })
+                            }
+                        };
+                        (act.label, Some(cb))
+                    })
+                    .collect()
+            } else {
+                cached_action_labels
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|label| (label, None))
+                    .collect()
             };
             Some(
                 render_top_notice_banner(
                     is_open,
+                    is_warning,
                     progress,
                     msg,
-                    action_label,
-                    on_action,
+                    actions,
                     palette,
                     transparency_enabled,
                     scale_factor,

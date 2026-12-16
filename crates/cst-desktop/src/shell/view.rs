@@ -24,8 +24,15 @@ impl Render for AppShell {
         let web_locked = self.snapshot.channel_mode == ChannelModeDto::WebActive;
         let active_chat =
             self.route == ShellRoute::Session && self.session_subview == SessionSubView::Chat;
-        let transient_blocked = self.blocks_transient_surfaces(cx)
-            || (active_chat && self.workbench.read(cx).has_modal());
+        let workbench_has_modal = matches!(self.route, ShellRoute::Home | ShellRoute::Session)
+            && self.workbench.read(cx).has_modal();
+        let workbench_visual_modal = matches!(self.route, ShellRoute::Home | ShellRoute::Session)
+            && self.workbench.read(cx).has_visual_modal();
+        let floating_lightbox_open = self.floating_lightbox_index.is_some();
+        let floating_lightbox_visual =
+            floating_lightbox_open || self.last_floating_lightbox.is_some();
+        let transient_blocked =
+            self.blocks_transient_surfaces(cx) || workbench_has_modal || floating_lightbox_open;
         if transient_blocked {
             self.reset_account_menu();
         }
@@ -43,7 +50,8 @@ impl Render for AppShell {
             || self.update_dialog.open
             || self.update_dialog.handoff_locked
             || self.command_palette.is_some()
-            || (active_chat && self.workbench.read(cx).has_modal());
+            || workbench_visual_modal
+            || floating_lightbox_visual;
         let sky_time = self.shader_scheduler.sample_for_window(
             self.route.uses_sky_shader() && !self.shows_tui(),
             web_locked,
@@ -120,6 +128,51 @@ impl Render for AppShell {
         };
 
         let entity = cx.entity();
+        let overlay_drag_or_lightbox = floating_lightbox_visual
+            || workbench_visual_modal
+            || self.floating_dock_drag.is_dragging();
+        let route_animating =
+            route_sample.home_enter.is_some() || route_sample.chat_enter.is_some();
+        let composer_drop_hovered = cx
+            .try_global::<floating_capture::FloatingCaptureDropTargets>()
+            .is_some_and(|g| {
+                matches!(
+                    g.hovered,
+                    Some(floating_capture::FloatingDropTarget::Composer)
+                )
+            });
+        let branch_summarizing = active_session_id
+            .as_ref()
+            .is_some_and(|sid| self.branch_summarizing_sessions.contains(sid));
+        let body_cache_key = WorkspaceBodyCacheKey {
+            snapshot_revision: self.snapshot.revision,
+            route: self.route,
+            session_subview: self.session_subview,
+            active_view,
+            active_session_id: active_session_id.clone(),
+            sidebar_collapsed: self.sidebar_collapsed,
+            sky_time_bits: sky_time.to_bits(),
+            dark_mode: palette.mode.is_dark(),
+            transparency_enabled,
+            scale_factor_bits: scale_factor.to_bits(),
+            window_active: window.is_window_active(),
+            reduce_motion: cx.reduce_motion(),
+            dock_dragging: self.floating_dock_drag.is_dragging(),
+            composer_drop_hovered,
+            branch_summarizing,
+        };
+        let body_state_changed = self.last_body_cache_key.as_ref() != Some(&body_cache_key);
+        self.last_body_cache_key = Some(body_cache_key);
+        let composer_bounds_ready = !self.is_on_composer_route()
+            || cx
+                .try_global::<floating_capture::FloatingCaptureDropTargets>()
+                .is_some_and(|g| g.composer_bounds.is_some());
+        let allow_body_cache = overlay_drag_or_lightbox
+            && !route_animating
+            && !body_state_changed
+            && (!self.floating_dock_drag.is_dragging() || composer_bounds_ready);
+
+        self.prepare_floating_drop_targets(!allow_body_cache, cx);
 
         let chrome = ShellChrome {
             palette,
@@ -136,6 +189,7 @@ impl Render for AppShell {
                     route_sample,
                     active_chat,
                     active_view,
+                    allow_body_cache,
                     sidebar: SidebarFrame {
                         active_session_id: active_session_id.as_deref(),
                         sessions: sidebar_sessions,
@@ -197,6 +251,34 @@ impl Render for AppShell {
             .on_action(cx.listener(|this, _: &RequestAppExit, window, cx| {
                 this.request_close_flow(window, cx);
             }))
+            .when(self.floating_dock_drag.is_pointer_active(), |el| {
+                el.on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
+                    this.handle_floating_dock_mouse_move(ev, window, cx);
+                }))
+                .capture_any_mouse_up(cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| {
+                    if ev.button == gpui::MouseButton::Left {
+                        this.handle_floating_dock_mouse_up(ev, window, cx);
+                    }
+                }))
+                .on_mouse_up_out(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, ev: &gpui::MouseUpEvent, window, cx| {
+                        this.handle_floating_dock_mouse_up_out(ev, window, cx);
+                    }),
+                )
+            })
+            .when(self.floating_dock_drag.is_dragging(), |el| {
+                el.cursor(gpui::CursorStyle::ClosedHand).child(
+                    gpui::canvas(
+                        |_, _, _| {},
+                        |_, (), window, _| {
+                            window.set_window_cursor_style(gpui::CursorStyle::ClosedHand);
+                        },
+                    )
+                    .absolute()
+                    .size(px(0.0)),
+                )
+            })
             .child(
                 // The empty hitbox sees every window click in capture, even if a control
                 // later stops bubbling or an occluding overlay covers the shell.
@@ -252,6 +334,21 @@ impl Render for AppShell {
             window,
             cx,
         );
+        if !web_locked {
+            if let Some(dock) = self.render_floating_capture_dock(&palette, &entity, window, cx) {
+                root = root.child(dock);
+            }
+            if let Some(lb) = self
+                .workbench
+                .update(cx, |wb, cx| wb.render_lightbox_overlay(window, cx))
+            {
+                root = root.child(lb);
+            }
+            if let Some(lb) = self.render_floating_capture_lightbox(chrome, &entity, window, cx) {
+                root = root.child(lb);
+            }
+        }
+        // Shell dialogs paint and hit-test above the dock and both image previews.
         let kbd_style = self.snapshot.desktop_settings.keyboard_focus_style;
         root = self.render_rename_modal(root, chrome, kbd_style, &entity, window, cx);
         root = self.render_modal_stack(

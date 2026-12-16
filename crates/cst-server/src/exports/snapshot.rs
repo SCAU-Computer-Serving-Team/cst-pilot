@@ -22,6 +22,8 @@ pub struct ExportOptions {
     pub theme: String,
     pub include_thinking: bool,
     pub include_tools: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compression_preset: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,7 +124,7 @@ pub fn parse_export_options(input: &Value) -> Result<ExportOptions, ServiceError
     if obj.keys().any(|k| {
         !matches!(
             k.as_str(),
-            "format" | "theme" | "includeThinking" | "includeTools"
+            "format" | "theme" | "includeThinking" | "includeTools" | "compressionPreset"
         )
     }) {
         return Err(ServiceError::new(
@@ -134,7 +136,9 @@ pub fn parse_export_options(input: &Value) -> Result<ExportOptions, ServiceError
 
     let format = match obj.get("format") {
         None => "png".to_owned(),
-        Some(Value::String(s)) if s == "png" || s == "html" => s.clone(),
+        Some(Value::String(s)) if matches!(s.as_str(), "png" | "webp" | "jpeg" | "html") => {
+            s.clone()
+        }
         _ => {
             return Err(ServiceError::new(
                 ServiceErrorKind::InvalidInput,
@@ -177,11 +181,33 @@ pub fn parse_export_options(input: &Value) -> Result<ExportOptions, ServiceError
         }
     };
 
+    let compression_preset = match obj.get("compressionPreset") {
+        None => None,
+        Some(Value::String(s)) if matches!(s.as_str(), "low" | "medium" | "high" | "lossless") => {
+            Some(s.clone())
+        }
+        _ => {
+            return Err(ServiceError::new(
+                ServiceErrorKind::InvalidInput,
+                "invalid_export",
+                "请求的导出选项无效",
+            ));
+        }
+    };
+    if format == "jpeg" && compression_preset.as_deref() == Some("lossless") {
+        return Err(ServiceError::new(
+            ServiceErrorKind::InvalidInput,
+            "invalid_export",
+            "JPEG 不支持无损图像质量，请改用 PNG/WebP 或切换图像质量",
+        ));
+    }
+
     Ok(ExportOptions {
         format,
         theme,
         include_thinking,
         include_tools,
+        compression_preset,
     })
 }
 
@@ -234,6 +260,17 @@ pub fn build_export_snapshot_from_entries(
                                 "arguments": part.get("arguments"),
                             }));
                         }
+                    } else if ptype == "image" {
+                        // P1-22: Strict allowlist for image blocks so `envContext` never leaks into exports.
+                        let mut img_obj = serde_json::Map::new();
+                        img_obj.insert("type".to_owned(), json!("image"));
+                        if let Some(mime) = part.get("mimeType") {
+                            img_obj.insert("mimeType".to_owned(), mime.clone());
+                        }
+                        if let Some(data) = part.get("data") {
+                            img_obj.insert("data".to_owned(), data.clone());
+                        }
+                        out.push(Value::Object(img_obj));
                     } else {
                         out.push(part);
                     }
@@ -309,17 +346,23 @@ pub fn build_export_snapshot_from_entries(
 
     let date_str = artifact_date(None, now)?;
     let captured_at = now.to_utc().to_rfc3339_opts(SecondsFormat::Millis, true);
+    let mut opts_map = serde_json::Map::new();
+    opts_map.insert("format".to_owned(), json!(options.format));
+    opts_map.insert("theme".to_owned(), json!(options.theme));
+    opts_map.insert(
+        "includeThinking".to_owned(),
+        json!(options.include_thinking),
+    );
+    opts_map.insert("includeTools".to_owned(), json!(options.include_tools));
+    opts_map.insert("date".to_owned(), json!(date_str));
+    if let Some(ref preset) = options.compression_preset {
+        opts_map.insert("compressionPreset".to_owned(), json!(preset));
+    }
     let raw_snapshot = json!({
         "sessionId": session_id,
         "title": title,
         "capturedAt": captured_at,
-        "options": {
-            "format": options.format,
-            "theme": options.theme,
-            "includeThinking": options.include_thinking,
-            "includeTools": options.include_tools,
-            "date": date_str,
-        },
+        "options": Value::Object(opts_map),
         "entries": chosen,
     });
     let sanitized = browser_json_value(&raw_snapshot);

@@ -119,6 +119,28 @@ test("分层隔离：cst-os / cst-updater / cst-client / cst-desktop 不越界�
   for (const banned of ["pi-ai", "pi-agent", "pi-session", "pi-runtime", "cst-kit", "cst-server"]) {
     assert.equal(normalDepsOf("cst-desktop").has(banned), false, `cst-desktop 不得直接依赖 ${banned}`);
   }
+  const imageDeps = normalDepsOf("cst-image");
+  for (const dep of imageDeps.keys()) {
+    assert.ok(
+      !dep.startsWith("pi-") &&
+        !dep.startsWith("cst-") &&
+        !dep.startsWith("gpui") &&
+        !dep.startsWith("windows") &&
+        dep !== "tokio" &&
+        dep !== "reqwest",
+      `cst-image 保持纯图像边界，不得依赖 ${dep}`,
+    );
+  }
+  const captureDeps = normalDepsOf("cst-capture");
+  const allowedCaptureWorkspaceDeps = new Set(["cst-os", "cst-image"]);
+  for (const dep of captureDeps.keys()) {
+    assert.ok(
+      !dep.startsWith("pi-") &&
+        !dep.startsWith("gpui") &&
+        (!dep.startsWith("cst-") || allowedCaptureWorkspaceDeps.has(dep)),
+      `cst-capture 仅允许依赖 cst-os 与 cst-image，不得越界依赖 ${dep}`,
+    );
+  }
 });
 
 test("根 Cargo.toml：xtask 与 cst-e2e 不在 default-members，dev profile 优化配置与 float_roundtrip 锁定 (ADR-009)", () => {

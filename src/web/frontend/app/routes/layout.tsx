@@ -2,6 +2,7 @@ import { CheckCircle2, CircleAlert, Globe, PanelLeft, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate, useSearchParams, useViewTransitionState } from "react-router";
 import { AccountProvider } from "../account/use-account";
+import { type CaptureNoticeAction, FloatingCaptureProvider } from "../capture/floating-capture-context";
 import { apiJson, sessionPath } from "../data/api";
 import { MessageOutboxRecovery } from "../data/use-message-outbox";
 import type { SessionDetail } from "../data/web-state";
@@ -272,6 +273,7 @@ type ShellToast = {
 	duration: number;
 	key: number;
 	action?: { label: string; to: string };
+	actions?: CaptureNoticeAction[];
 };
 
 function WorkspaceShell({
@@ -488,7 +490,7 @@ function WorkspaceShell({
 			}
 			if (action === "open_settings") {
 				if (state.overlay) state.closeSidebar(false);
-				state.navigate("/settings", { viewTransition: true });
+				state.navigate("/settings", { viewTransition: true, state: { enterSettingsFromKbd: true } });
 				return;
 			}
 			if (action === "new_session") {
@@ -517,7 +519,7 @@ function WorkspaceShell({
 					else changeCollapsed(!collapsed);
 					return;
 				case "open_settings":
-					navigate("/settings", { viewTransition: true });
+					navigate("/settings", { viewTransition: true, state: { enterSettingsFromKbd: true } });
 					return;
 				case "open_session":
 					navigate(`/s/${encodeURIComponent(target.sessionId)}`, { viewTransition: true });
@@ -719,128 +721,154 @@ function WorkspaceShell({
 	return (
 		<AccountProvider enabled={activeChannel}>
 			<WorkspaceShellProvider value={shellContext}>
-				<NotificationRegion
-					contentInset={collapsed || overlayLayout ? 0 : 248}
-					inert={overlay || appActive || paletteMode !== null}
+				<FloatingCaptureProvider
+					onNotice={(message, kind, actions) =>
+						setShellToast({
+							kind,
+							message,
+							duration: actions?.length ? 8000 : kind === "success" ? 2600 : 3800,
+							key: Date.now(),
+							actions,
+						})
+					}
 				>
-					{shellToast && (
-						<Notification
-							className="palette-toast"
-							label={shellToast.message}
-							kind={shellToast.kind}
-							duration={shellToast.duration}
-							lifetimeKey={shellToast.key}
-							onDismiss={() => setShellToast(null)}
-						>
-							{shellToast.kind === "success" ? (
-								<CheckCircle2 size={16} aria-hidden="true" />
-							) : (
-								<CircleAlert size={16} aria-hidden="true" />
-							)}
-							<span className="notification-message">{shellToast.message}</span>
-							{shellToast.action && (
-								<button
-									type="button"
-									className="notice-action"
-									onClick={() => {
-										const dest = shellToast.action!.to;
-										setShellToast(null);
-										if (overlay) closeSidebar(false);
-										navigate(dest, { viewTransition: true });
-									}}
-								>
-									{shellToast.action.label}
-								</button>
-							)}
-							{shellToast.kind !== "success" && (
-								<button
-									type="button"
-									className="btn-icon xs-24 notification-close"
-									aria-label="关闭通知"
-									onClick={() => setShellToast(null)}
-								>
-									<X size={14} aria-hidden="true" />
-								</button>
-							)}
-						</Notification>
-					)}
-					<div
-						ref={motionRoot}
-						inert={appActive || paletteMode !== null}
-						aria-hidden={appActive || paletteMode !== null || undefined}
-						data-startup={(startup && initialPage && !homeTransition && !collapsed) || undefined}
-						data-home-startup={(startup && initialPage && home && !homeTransition) || undefined}
-						data-startup-origin={(initialPage && home) || undefined}
-						data-export-transition={exportTransition || undefined}
-						data-home-transition={homeTransition || undefined}
-						data-settings-boundary={settingsBoundary || undefined}
-						data-session-transition={sessionTransition || undefined}
-						data-content-transition={(routeTransition && !homeTransition && !settingsBoundary) || undefined}
-						data-route-entry={routeEntry || undefined}
-						data-home-exit={homeExit || undefined}
-						data-view-transitions={typeof document.startViewTransition === "function"}
-						className={`app-layout ${home ? "home-layout" : "chat-layout"} ${settings ? "settings-layout" : ""} ${collapsed ? "sidebar-collapsed" : ""}`}
+					<NotificationRegion
+						contentInset={collapsed || overlayLayout ? 0 : 248}
+						inert={overlay || appActive || paletteMode !== null}
 					>
-						<div
-							ref={backdropRef}
-							className="sidebar-backdrop tier-3-scrim"
-							data-open={overlay ? "true" : "false"}
-							aria-hidden="true"
-							onClick={() => closeSidebar(true)}
-						/>
-						<Sidebar
-							preview={preview}
-							startup={initialPage && !homeTransition && !collapsed}
-							collapsed={collapsed}
-							sidebarRef={sidebarRef}
-							collapseButtonRef={collapseButtonRef}
-							onCollapse={() => closeSidebar(overlay)}
-							onNavigate={overlay ? () => closeSidebar(false) : undefined}
-						/>
-						{/* 仅主页无 44px 顶栏时保留左上角浮置展开钮（Q1Ljc / E5nOOw）；非主页统一内联至 44px 页头（MKlBE）。 */}
-						{home && collapsed && (
-							<button
-								ref={expandButtonRef}
-								type="button"
-								className="sidebar-restore"
-								aria-label="展开侧栏"
-								title="展开侧栏"
-								onClick={expandSidebar}
+						{shellToast && (
+							<Notification
+								className="palette-toast"
+								label={shellToast.message}
+								kind={shellToast.kind}
+								duration={shellToast.duration}
+								lifetimeKey={shellToast.key}
+								onDismiss={() => setShellToast(null)}
 							>
-								<PanelLeft size={18} aria-hidden="true" />
-							</button>
+								{shellToast.kind === "success" ? (
+									<CheckCircle2 size={16} aria-hidden="true" />
+								) : (
+									<CircleAlert size={16} aria-hidden="true" />
+								)}
+								<span className="notification-message">{shellToast.message}</span>
+								{shellToast.action && (
+									<button
+										type="button"
+										className="notice-action"
+										onClick={() => {
+											const dest = shellToast.action!.to;
+											setShellToast(null);
+											if (overlay) closeSidebar(false);
+											navigate(dest, { viewTransition: true });
+										}}
+									>
+										{shellToast.action.label}
+									</button>
+								)}
+								{shellToast.actions?.map((act) => (
+									<button
+										key={act.label}
+										type="button"
+										className="notice-action"
+										onClick={() => {
+											if (act.dismissOnClick) setShellToast(null);
+											act.onClick();
+										}}
+									>
+										{act.label}
+									</button>
+								))}
+								{shellToast.kind !== "success" && (
+									<button
+										type="button"
+										className="btn-icon xs-24 notification-close"
+										aria-label="关闭通知"
+										onClick={() => setShellToast(null)}
+									>
+										<X size={14} aria-hidden="true" />
+									</button>
+								)}
+							</Notification>
 						)}
-						<div className="workspace-content" inert={overlay || undefined} aria-hidden={overlay || undefined}>
-							{home && (
-								<div className="home-backdrop" aria-hidden="true">
-									<BlueHour kind="home" paused={appActive} />
-								</div>
+						<div
+							ref={motionRoot}
+							inert={appActive || paletteMode !== null}
+							aria-hidden={appActive || paletteMode !== null || undefined}
+							data-startup={(startup && initialPage && !homeTransition && !collapsed) || undefined}
+							data-home-startup={(startup && initialPage && home && !homeTransition) || undefined}
+							data-startup-origin={(initialPage && home) || undefined}
+							data-export-transition={exportTransition || undefined}
+							data-home-transition={homeTransition || undefined}
+							data-settings-boundary={settingsBoundary || undefined}
+							data-session-transition={sessionTransition || undefined}
+							data-content-transition={(routeTransition && !homeTransition && !settingsBoundary) || undefined}
+							data-route-entry={routeEntry || undefined}
+							data-home-exit={homeExit || undefined}
+							data-view-transitions={typeof document.startViewTransition === "function"}
+							className={`app-layout ${home ? "home-layout" : "chat-layout"} ${settings ? "settings-layout" : ""} ${collapsed ? "sidebar-collapsed" : ""}`}
+						>
+							<div
+								ref={backdropRef}
+								className="sidebar-backdrop tier-3-scrim"
+								data-open={overlay ? "true" : "false"}
+								aria-hidden="true"
+								onClick={() => closeSidebar(true)}
+							/>
+							<Sidebar
+								preview={preview}
+								startup={initialPage && !homeTransition && !collapsed}
+								collapsed={collapsed}
+								overlay={overlay}
+								sidebarRef={sidebarRef}
+								collapseButtonRef={collapseButtonRef}
+								onCollapse={() => closeSidebar(overlay)}
+								onNavigate={overlay ? () => closeSidebar(false) : undefined}
+							/>
+							{/* 仅主页无 44px 顶栏时保留左上角浮置展开钮（Q1Ljc / E5nOOw）；非主页统一内联至 44px 页头（MKlBE）。 */}
+							{home && collapsed && (
+								<button
+									ref={expandButtonRef}
+									type="button"
+									className="sidebar-restore"
+									aria-label="展开侧栏"
+									title="展开侧栏"
+									onClick={expandSidebar}
+								>
+									<PanelLeft size={18} aria-hidden="true" />
+								</button>
 							)}
-							<ConnectionStatus enabled={activeChannel} />
-							{activeChannel && <MessageOutboxRecovery />}
-							{memoizedOutlet}
+							<div className="workspace-content" inert={overlay || undefined} aria-hidden={overlay || undefined}>
+								{home && (
+									<div className="home-backdrop" aria-hidden="true">
+										<BlueHour kind="home" paused={appActive} />
+									</div>
+								)}
+								<ConnectionStatus enabled={activeChannel} />
+								{activeChannel && <MessageOutboxRecovery />}
+								{memoizedOutlet}
+							</div>
 						</div>
-					</div>
-					{paletteMode !== null && !appActive && (
-						<CommandPalette
-							mode={paletteMode}
-							sessions={sessionsState.sessions}
-							activeSessionId={activeSessionId}
-							hasActiveSession={hasActiveSession}
-							recentExports={recentExports}
-							onExecute={executePaletteTarget}
-							onDismiss={() => setPaletteMode(null)}
-						/>
-					)}
-					{standbyPresence.mounted && (
-						<ChannelStandbyOverlay
-							exiting={standbyPresence.exiting}
-							state={standbyPresence.state}
-							surfaceRef={standbyPresence.surfaceRef}
-							onRefresh={() => sessionsState.refresh()}
-						/>
-					)}
-				</NotificationRegion>
+						{paletteMode !== null && !appActive && (
+							<CommandPalette
+								mode={paletteMode}
+								sessions={sessionsState.sessions}
+								activeSessionId={activeSessionId}
+								hasActiveSession={hasActiveSession}
+								recentExports={recentExports}
+								onExecute={executePaletteTarget}
+								onDismiss={() => setPaletteMode(null)}
+							/>
+						)}
+						{standbyPresence.mounted && (
+							<ChannelStandbyOverlay
+								exiting={standbyPresence.exiting}
+								state={standbyPresence.state}
+								surfaceRef={standbyPresence.surfaceRef}
+								onRefresh={() => sessionsState.refresh()}
+							/>
+						)}
+					</NotificationRegion>
+				</FloatingCaptureProvider>
 			</WorkspaceShellProvider>
 		</AccountProvider>
 	);

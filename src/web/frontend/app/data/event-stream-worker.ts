@@ -2,9 +2,12 @@ export const MAX_SESSIONS_PER_SHARD = 32;
 const EVENT_SOURCE_CLOSED = 2;
 
 export type WorkerIncomingMessage =
-	| { type: "subscribe"; global: boolean; sessions: string[] }
+	| { type: "subscribe"; global: boolean; sessions: string[]; visible?: boolean; tabId?: string }
+	| { type: "activity"; visible: boolean; activeAt: number }
 	| { type: "disconnect" }
-	| { type: "resume" };
+	| { type: "standby" }
+	| { type: "resume" }
+	| { type: "reconnect"; sessionId?: string };
 
 export type WorkerOutgoingMessage =
 	| { type: "mode"; mode: "multiplex" | "app_active" }
@@ -35,6 +38,7 @@ export interface CoordinatorOptions {
 	debounceMs?: number;
 	initialBackoffMs?: number;
 	maxBackoffMs?: number;
+	subscriptionTimeoutMs?: number;
 	createId?: () => string;
 }
 
@@ -68,7 +72,7 @@ class MultiplexShard {
 	readonly lastEventIds = new Map<string, string>();
 	source: EventSourceLike | null = null;
 	streamReady = false;
-	inFlight = false;
+	private subscriptionRequest?: AbortController;
 	stopped = false;
 	retryAttempt = 0;
 	reconnectAttempt = 0;
@@ -84,6 +88,35 @@ class MultiplexShard {
 		this.isPrimary = isPrimary;
 	}
 
+	forceReconnect(): void {
+		if (this.stopped) return;
+		if (this.reconnectTimer !== undefined) {
+			clearTimeout(this.reconnectTimer);
+			this.reconnectTimer = undefined;
+		}
+		this.disconnectStream();
+		if (this.source) {
+			this.source.close();
+			this.source = null;
+		}
+		this.ensureConnected();
+	}
+
+	private invalidateStream(): void {
+		this.streamReady = false;
+		const request = this.subscriptionRequest;
+		this.subscriptionRequest = undefined;
+		request?.abort();
+		this.clearDebounceTimer();
+		this.clearRetryTimer();
+	}
+
+	private disconnectStream(): void {
+		this.invalidateStream();
+		if (this.isPrimary) this.coordinator.broadcastGlobal("error");
+		for (const sid of this.assignedSessions) this.coordinator.broadcastSession(sid, "error");
+	}
+
 	ensureConnected(): void {
 		if (this.stopped || this.source || this.reconnectTimer !== undefined) return;
 		const source = this.coordinator.createEventSource(
@@ -93,17 +126,13 @@ class MultiplexShard {
 		source.onopen = () => {
 			if (this.stopped || this.source !== source) return;
 			if (this.isPrimary) this.coordinator.broadcastGlobal("open");
-			for (const sid of this.assignedSessions) this.coordinator.broadcastSession(sid, "open");
 		};
 		source.onerror = () => {
 			if (this.stopped || this.source !== source) return;
-			this.streamReady = false;
-			if (this.isPrimary) this.coordinator.broadcastGlobal("error");
-			for (const sid of this.assignedSessions) this.coordinator.broadcastSession(sid, "error");
+			this.disconnectStream();
 			if (source.readyState === EVENT_SOURCE_CLOSED) {
 				source.close();
 				this.source = null;
-				this.clearRetryTimer();
 				this.scheduleReconnect();
 			}
 		};
@@ -131,6 +160,9 @@ class MultiplexShard {
 						);
 						this.clearRetryTimer();
 						this.retryAttempt = 0;
+						for (const sid of this.confirmedSessions) {
+							this.coordinator.broadcastSession(sid, "open");
+						}
 						this.scheduleSync(0);
 						return;
 					}
@@ -139,6 +171,19 @@ class MultiplexShard {
 							this.coordinator.enterAppActive();
 							return;
 						}
+					}
+					if (parsed?.type === "capture_started") {
+						if (this.isPrimary) this.coordinator.handleCaptureStarted("state", data);
+						return;
+					}
+					if (
+						parsed?.type === "capture_ready" ||
+						parsed?.type === "capture_oversized" ||
+						parsed?.type === "capture_blocked" ||
+						parsed?.type === "capture_failed"
+					) {
+						if (this.isPrimary) this.coordinator.deliverGlobalToActivePort("state", data);
+						return;
 					}
 				} catch {
 					/* 非结构化状态帧按普通全局事件分发。 */
@@ -245,10 +290,14 @@ class MultiplexShard {
 	}
 
 	async syncSubscriptions(): Promise<void> {
-		if (this.stopped || !this.streamReady || this.inFlight) return;
+		if (this.stopped || !this.streamReady || this.subscriptionRequest) return;
 		if (setsEqual(this.desiredSessions, this.confirmedSessions)) return;
 
-		this.inFlight = true;
+		// 请求归属发起时的连接；断开时先释放请求槽，再取消旧请求。
+		const request = new AbortController();
+		this.subscriptionRequest = request;
+		const timeout = setTimeout(() => request.abort(), this.coordinator.subscriptionTimeoutMs);
+		request.signal.addEventListener("abort", () => clearTimeout(timeout), { once: true });
 		this.clearRetryTimer();
 		const target = [...this.desiredSessions];
 		const lastEventIds: Record<string, string> = {};
@@ -271,6 +320,7 @@ class MultiplexShard {
 				`/api/events/stream/${encodeURIComponent(this.clientId)}/subscriptions`,
 				{
 					method: "PUT",
+					signal: request.signal,
 					cache: "no-store",
 					credentials: "same-origin",
 					headers: {
@@ -286,6 +336,7 @@ class MultiplexShard {
 				error?: { code?: string; message?: string; sessionId?: string };
 			} | null;
 
+			request.signal.throwIfAborted();
 			if (response.ok) {
 				outcome = {
 					kind: "ok",
@@ -305,10 +356,11 @@ class MultiplexShard {
 		} catch {
 			outcome = { kind: "transient" };
 		} finally {
-			this.inFlight = false;
+			clearTimeout(timeout);
 		}
 
-		if (this.stopped) return;
+		if (this.subscriptionRequest !== request) return;
+		this.subscriptionRequest = undefined;
 
 		if (outcome.kind === "ok") {
 			const previousConfirmed = this.confirmedSessions;
@@ -353,9 +405,7 @@ class MultiplexShard {
 
 	stop(): void {
 		this.stopped = true;
-		this.streamReady = false;
-		this.clearDebounceTimer();
-		this.clearRetryTimer();
+		this.invalidateStream();
 		if (this.reconnectTimer !== undefined) {
 			clearTimeout(this.reconnectTimer);
 			this.reconnectTimer = undefined;
@@ -370,6 +420,9 @@ class MultiplexShard {
 type PortSubscription = {
 	global: boolean;
 	sessions: Set<string>;
+	visible: boolean;
+	activeAt: number;
+	tabId?: string;
 };
 
 export class EventStreamCoordinator {
@@ -378,6 +431,7 @@ export class EventStreamCoordinator {
 	readonly debounceMs: number;
 	readonly initialBackoffMs: number;
 	readonly maxBackoffMs: number;
+	readonly subscriptionTimeoutMs: number;
 	readonly createId: () => string;
 
 	private mode: "unprobed" | "probing" | "multiplex" | "app_active" = "unprobed";
@@ -386,6 +440,14 @@ export class EventStreamCoordinator {
 	private readonly ports = new Map<PortLike, PortSubscription>();
 	private readonly shards: MultiplexShard[] = [];
 	private readonly rejectedSessions = new Set<string>();
+	private readonly captureOriginTabs = new Map<string, string>();
+	private readonly pendingCaptureEvents: Array<{
+		name: "open" | "state" | "reset" | "error";
+		data?: string;
+		captureId?: string;
+		originTabId?: string;
+		receivedAt: number;
+	}> = [];
 
 	constructor(options: CoordinatorOptions = {}) {
 		this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
@@ -393,6 +455,7 @@ export class EventStreamCoordinator {
 		this.debounceMs = options.debounceMs ?? 40;
 		this.initialBackoffMs = options.initialBackoffMs ?? 250;
 		this.maxBackoffMs = options.maxBackoffMs ?? 5000;
+		this.subscriptionTimeoutMs = options.subscriptionTimeoutMs ?? 15_000;
 		this.createId = options.createId ?? (() => crypto.randomUUID());
 	}
 
@@ -404,10 +467,18 @@ export class EventStreamCoordinator {
 		return this.shards.length;
 	}
 
-	updatePort(port: PortLike, global: boolean, sessions: readonly string[]): void {
-		const previousSessions = this.ports.get(port)?.sessions;
+	updatePort(port: PortLike, global: boolean, sessions: readonly string[], visible?: boolean, tabId?: string): void {
+		const prev = this.ports.get(port);
+		const previousSessions = prev?.sessions;
 		const validSessions = new Set(sessions.filter((s) => typeof s === "string" && s.length > 0));
-		this.ports.set(port, { global, sessions: validSessions });
+		const nextVisible = visible ?? prev?.visible ?? true;
+		this.ports.set(port, {
+			global,
+			sessions: validSessions,
+			visible: nextVisible,
+			activeAt: prev?.activeAt ?? Date.now(),
+			tabId: tabId ?? prev?.tabId,
+		});
 
 		// Clear rejected status for any session that is no longer subscribed by any port
 		for (const rejected of [...this.rejectedSessions]) {
@@ -436,10 +507,25 @@ export class EventStreamCoordinator {
 			this.reconcileShards();
 			for (const sid of validSessions) {
 				const wasSubscribed = previousSessions?.has(sid) ?? false;
-				if (!wasSubscribed && this.shards.some((s) => s.confirmedSessions.has(sid))) {
+				if (!wasSubscribed && this.shards.some((s) => s.streamReady && s.confirmedSessions.has(sid))) {
 					port.postMessage({ type: "session", sessionId: sid, name: "open" });
 				}
 			}
+			if (global && nextVisible) {
+				this.flushPendingCaptureEvents();
+			}
+		}
+	}
+
+	updatePortActivity(port: PortLike, visible: boolean, activeAt: number): void {
+		const sub = this.ports.get(port);
+		if (!sub) return;
+		sub.visible = visible;
+		if (Number.isFinite(activeAt) && activeAt >= sub.activeAt) {
+			sub.activeAt = activeAt;
+		}
+		if (visible && sub.global) {
+			this.flushPendingCaptureEvents();
 		}
 	}
 
@@ -465,6 +551,21 @@ export class EventStreamCoordinator {
 			if (this.hasAnySubscriptions()) {
 				void this.probeCapabilities();
 			}
+		}
+	}
+
+	forceReconnect(sessionId?: string): void {
+		if (this.mode === "app_active") return;
+		if (this.mode === "unprobed") {
+			if (this.hasAnySubscriptions()) void this.probeCapabilities();
+			return;
+		}
+		const targets = sessionId
+			? this.shards.filter((s) => s.assignedSessions.has(sessionId) || s.desiredSessions.has(sessionId))
+			: this.shards;
+		const effective = targets.length > 0 ? targets : this.shards.slice(0, 1);
+		for (const shard of effective) {
+			shard.forceReconnect();
 		}
 	}
 
@@ -498,7 +599,7 @@ export class EventStreamCoordinator {
 		}
 
 		try {
-			const response = await this.fetchImpl("/api/state", {
+			const response = await this.fetchImpl("/api/events/capabilities", {
 				method: "GET",
 				cache: "no-store",
 				credentials: "same-origin",
@@ -535,7 +636,7 @@ export class EventStreamCoordinator {
 		}
 
 		if (this.mode !== "probing") return;
-		// Transient failure on GET /api/state: notify error & schedule retry backoff
+		// Transient failure on the capability probe: notify error & schedule retry backoff
 		this.mode = "unprobed";
 		this.broadcastGlobal("error");
 		for (const sub of this.ports.values()) {
@@ -640,6 +741,8 @@ export class EventStreamCoordinator {
 			shard.stop();
 		}
 		this.shards.length = 0;
+		this.pendingCaptureEvents.length = 0;
+		this.captureOriginTabs.clear();
 	}
 
 	private broadcastMode(mode: "multiplex" | "app_active"): void {
@@ -654,6 +757,120 @@ export class EventStreamCoordinator {
 				port.postMessage({ type: "global", name, data });
 			}
 		}
+	}
+
+	private findVisiblePortByTabId(tabId?: string): PortLike | null {
+		if (!tabId || tabId === "__hidden__") return null;
+		for (const [port, sub] of this.ports) {
+			if (sub.global && sub.visible && sub.tabId === tabId) return port;
+		}
+		return null;
+	}
+
+	private findBestVisibleGlobalPort(originTabId?: string): PortLike | null {
+		const exact = this.findVisiblePortByTabId(originTabId);
+		if (exact) return exact;
+		let bestPort: PortLike | null = null;
+		let bestActiveAt = -1;
+		for (const [port, sub] of this.ports) {
+			if (!sub.global || !sub.visible) continue;
+			if (bestPort === null || sub.activeAt >= bestActiveAt) {
+				bestPort = port;
+				bestActiveAt = sub.activeAt;
+			}
+		}
+		return bestPort;
+	}
+
+	handleCaptureStarted(name: "open" | "state" | "reset" | "error", data?: string): void {
+		let captureId: string | undefined;
+		if (data) {
+			try {
+				const parsed = JSON.parse(data) as { captureId?: unknown };
+				if (typeof parsed?.captureId === "string" && parsed.captureId.length > 0) {
+					captureId = parsed.captureId;
+				}
+			} catch {
+				/* 忽略异常帧 */
+			}
+		}
+		const bestPort = this.findBestVisibleGlobalPort();
+		if (captureId) {
+			const originTabId = (bestPort ? this.ports.get(bestPort)?.tabId : undefined) ?? "__hidden__";
+			if (this.captureOriginTabs.size >= 64) {
+				const oldest = this.captureOriginTabs.keys().next().value;
+				if (oldest !== undefined) this.captureOriginTabs.delete(oldest);
+			}
+			this.captureOriginTabs.set(captureId, originTabId);
+		}
+		if (bestPort) {
+			bestPort.postMessage({ type: "global", name, data });
+		}
+	}
+
+	private flushPendingCaptureEvents(): void {
+		if (this.pendingCaptureEvents.length === 0) return;
+		const now = Date.now();
+		const queued = this.pendingCaptureEvents.splice(0, this.pendingCaptureEvents.length);
+		for (const item of queued) {
+			if (now - item.receivedAt > 5 * 60_000) continue;
+			const targetPort = this.findBestVisibleGlobalPort(item.originTabId);
+			if (!targetPort) {
+				this.pendingCaptureEvents.push(item);
+				continue;
+			}
+			targetPort.postMessage({ type: "global", name: item.name, data: item.data });
+		}
+	}
+
+	deliverGlobalToActivePort(name: "open" | "state" | "reset" | "error", data?: string): void {
+		let captureId: string | undefined;
+		let originTabId: string | undefined;
+		let enrichedData = data;
+		if (data) {
+			try {
+				const parsed = JSON.parse(data) as Record<string, unknown>;
+				if (typeof parsed?.captureId === "string" && parsed.captureId.length > 0) {
+					captureId = parsed.captureId;
+				}
+				if (typeof parsed?.originTabId === "string" && parsed.originTabId.length > 0) {
+					originTabId = parsed.originTabId;
+				} else if (captureId) {
+					const recorded = this.captureOriginTabs.get(captureId);
+					if (recorded) {
+						originTabId = recorded;
+						parsed.originTabId = recorded;
+						enrichedData = JSON.stringify(parsed);
+					}
+				}
+				if (captureId) {
+					this.captureOriginTabs.delete(captureId);
+				}
+			} catch {
+				/* 非 JSON 负载按普通事件排队 */
+			}
+		}
+
+		const bestPort = this.findBestVisibleGlobalPort(originTabId);
+		if (bestPort) {
+			bestPort.postMessage({ type: "global", name, data: enrichedData });
+			return;
+		}
+		// 全部标签页处于后台隐藏态时不抢先投递；缓存在协调器中，待首个可见标签页恢复后唯一投递。
+		if (captureId && this.pendingCaptureEvents.some((item) => item.captureId === captureId)) {
+			return;
+		}
+		const now = Date.now();
+		while (this.pendingCaptureEvents.length >= 16) {
+			this.pendingCaptureEvents.shift();
+		}
+		this.pendingCaptureEvents.push({
+			name,
+			data: enrichedData,
+			captureId,
+			originTabId,
+			receivedAt: now,
+		});
 	}
 
 	broadcastSession(
@@ -688,11 +905,23 @@ if (
 			const msg = msgEvent.data;
 			if (!msg || typeof msg !== "object") return;
 			if (msg.type === "subscribe") {
-				coordinator.updatePort(portAdapter, !!msg.global, Array.isArray(msg.sessions) ? msg.sessions : []);
+				coordinator.updatePort(
+					portAdapter,
+					!!msg.global,
+					Array.isArray(msg.sessions) ? msg.sessions : [],
+					typeof msg.visible === "boolean" ? msg.visible : undefined,
+					typeof msg.tabId === "string" ? msg.tabId : undefined,
+				);
+			} else if (msg.type === "activity") {
+				coordinator.updatePortActivity(portAdapter, !!msg.visible, Number(msg.activeAt));
 			} else if (msg.type === "disconnect") {
 				coordinator.removePort(portAdapter);
+			} else if (msg.type === "standby") {
+				coordinator.enterAppActive();
 			} else if (msg.type === "resume") {
 				coordinator.resumeFromStandby();
+			} else if (msg.type === "reconnect") {
+				coordinator.forceReconnect(typeof msg.sessionId === "string" ? msg.sessionId : undefined);
 			}
 		};
 		port.start();

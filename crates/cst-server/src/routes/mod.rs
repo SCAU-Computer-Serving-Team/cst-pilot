@@ -1,5 +1,6 @@
 pub mod app;
 pub mod auth;
+pub mod capture;
 pub mod events;
 pub mod exports;
 pub mod lifecycle;
@@ -573,9 +574,15 @@ pub async fn handle_http_request(
     let is_messages_post = method == Method::POST
         && pathname.starts_with("/api/sessions/")
         && pathname.ends_with("/messages");
+    let is_capture_submit = method == Method::POST && pathname == "/api/capture/submit";
+    let is_capture_submit_raw = method == Method::POST
+        && pathname == "/api/capture/submit-raw"
+        && matches!(caller, crate::mode::CallerIdentity::App);
     let max_body_limit = if pathname == "/api/logs/web" {
         8 * 1024
-    } else if is_messages_post {
+    } else if is_capture_submit_raw {
+        cst_capture::MAX_LOSSLESS_CAPTURE_BYTES
+    } else if is_messages_post || is_capture_submit {
         17 * 1024 * 1024
     } else {
         128 * 1024
@@ -824,6 +831,14 @@ async fn dispatch_api_route(
         headers,
         raw_body,
         conn_cancel.clone(),
+    ))
+    .await?
+    {
+        return Ok(Some(resp));
+    }
+
+    if let Some(resp) = Box::pin(capture::handle_capture_route(
+        state, caller, method, pathname, query, headers, raw_body,
     ))
     .await?
     {

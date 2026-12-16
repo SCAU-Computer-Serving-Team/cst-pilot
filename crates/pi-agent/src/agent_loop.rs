@@ -718,6 +718,25 @@ async fn stream_assistant_response(
         tools: None,
     });
 
+    // normalize_context folds the system prompt and tool schemas into the
+    // transcript. Reject before credentials, provider code or transport run.
+    if let Some(limit) = config
+        .model
+        .input_limits
+        .as_ref()
+        .and_then(|limits| limits.max_request_bytes)
+    {
+        let bytes = serde_json::to_vec(&llm_context)
+            .map_err(|e| e.to_string())?
+            .len();
+        let estimated = bytes.saturating_add((16 * 1024).min(limit / 20));
+        if estimated > limit {
+            return Err(format!(
+                "请求体积约 {estimated} 字节，超过模型单次上限 {limit} 字节。请压缩历史或减少附图。"
+            ));
+        }
+    }
+
     let resolved_api_key = match &config.get_api_key {
         Some(get_key) => get_key(config.model.provider.clone())
             .await

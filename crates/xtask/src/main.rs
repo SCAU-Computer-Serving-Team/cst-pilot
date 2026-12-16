@@ -560,7 +560,7 @@ fn run_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
         .map_err(|e| format!("无法写入 BUILD-INFO.json：{e}"))?;
 
     // Copy prompts, skills, telemetry assets, defaults, licenses.
-    // Transitional updater bridge (ADR-053): pre-rename installed updaters reject any
+    // Transitional updater bridge (ADR-055): pre-rename installed updaters reject any
     // package entry named `agents.md` and require `app/prompts/APPEND_SYSTEM.md`.
     // Stage `app/prompts/AGENTS.md` under the legacy filename in this bridge release so
     // existing kits can upgrade in-place; switch the target to `SYSTEM_PROMPT_REL_PATH`

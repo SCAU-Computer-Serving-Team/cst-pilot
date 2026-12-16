@@ -28,6 +28,7 @@ pub(crate) const WM_GPUI_FORCE_UPDATE_WINDOW: u32 = WM_USER + 5;
 pub(crate) const WM_GPUI_KEYBOARD_LAYOUT_CHANGED: u32 = WM_USER + 6;
 pub(crate) const WM_GPUI_GPU_DEVICE_LOST: u32 = WM_USER + 7;
 pub(crate) const WM_GPUI_DISPLAYS_CHANGED: u32 = WM_USER + 10;
+pub(crate) const WM_GPUI_VSYNC: u32 = WM_USER + 11;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 
@@ -162,7 +163,8 @@ impl WindowsWindowInner {
             WM_GETOBJECT => self.handle_wm_getobject(wparam, lparam),
             WM_GPUI_CURSOR_STYLE_CHANGED
             | WM_GPUI_FORCE_UPDATE_WINDOW
-            | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(handle, msg, wparam, lparam),
+            | WM_GPUI_GPU_DEVICE_LOST
+            | WM_GPUI_VSYNC => self.handle_gpui_events(handle, msg, wparam, lparam),
             _ => None,
         };
         if let Some(n) = handled {
@@ -1277,16 +1279,22 @@ impl WindowsWindowInner {
     }
 
     fn handle_cursor_changed(&self, lparam: LPARAM) -> Option<isize> {
-        let had_cursor = self.state.current_cursor.get().is_some();
-
-        self.state.current_cursor.set(if lparam.0 == 0 {
+        let prev_cursor = self.state.current_cursor.get();
+        let next_cursor = if lparam.0 == 0 {
             None
         } else {
             Some(HCURSOR(lparam.0 as _))
-        });
+        };
+        self.state.current_cursor.set(next_cursor);
 
-        if had_cursor != self.state.current_cursor.get().is_some() {
-            unsafe { SetCursor(self.state.current_cursor.get()) };
+        if should_apply_cursor_change(
+            prev_cursor,
+            next_cursor,
+            self.state.hovered.get(),
+            self.state.cursor_visible.load(Ordering::Relaxed),
+        ) {
+            // SAFETY: `next_cursor` is either `None` (hide) or a live cached `HCURSOR` handle.
+            unsafe { SetCursor(next_cursor) };
         }
 
         Some(0)
@@ -1427,8 +1435,47 @@ impl WindowsWindowInner {
             WM_GPUI_CURSOR_STYLE_CHANGED => self.handle_cursor_changed(lparam),
             WM_GPUI_FORCE_UPDATE_WINDOW => self.draw_window(handle, true),
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
+            WM_GPUI_VSYNC => self.handle_vsync_msg(handle),
             _ => unreachable!(),
         }
+    }
+
+    fn handle_vsync_msg(&self, handle: HWND) -> Option<isize> {
+        // Clear before drawing so any VSync tick arriving during this frame is never lost.
+        self.state.vsync_pending.store(false, Ordering::Release);
+        if self.state.in_size_move_loop.get()
+            && !self.state.resizing_in_loop.get()
+            && self.state.pending_move_notify.get()
+        {
+            return Some(0);
+        }
+        // Fold in a pending coalesced `WM_MOUSEMOVE` when it is at the head of the mouse
+        // queue (never reordering ahead of button/wheel events) so the VSync frame renders
+        // the freshest pointer position with minimal input-to-photon latency.
+        let mut mouse_msg = MSG::default();
+        unsafe {
+            if PeekMessageW(
+                &mut mouse_msg,
+                Some(handle),
+                WM_MOUSEFIRST,
+                WM_MOUSELAST,
+                PM_NOREMOVE,
+            )
+            .as_bool()
+                && mouse_msg.message == WM_MOUSEMOVE
+                && PeekMessageW(
+                    &mut mouse_msg,
+                    Some(handle),
+                    WM_MOUSEMOVE,
+                    WM_MOUSEMOVE,
+                    PM_REMOVE,
+                )
+                .as_bool()
+            {
+                self.handle_mouse_move_msg(handle, mouse_msg.lParam, mouse_msg.wParam);
+            }
+        }
+        self.draw_window(handle, false)
     }
 
     fn handle_device_lost(&self, lparam: LPARAM) -> Option<isize> {
@@ -1498,6 +1545,9 @@ impl WindowsWindowInner {
             (None, FrameRequestSource::NativeCallback),
             |(at, source)| (Some(at), source),
         );
+        // Validate the update region BEFORE running `request_frame` (like Win32 `BeginPaint`),
+        // so any OS invalidation arriving mid-frame survives instead of being wiped out on return.
+        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
         request_frame(RequestFrameOptions {
             require_presentation: false,
             force_render,
@@ -1507,7 +1557,6 @@ impl WindowsWindowInner {
 
         self.state.callbacks.request_frame.set(Some(request_frame));
         self.update_ime_enabled(handle);
-        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
         Some(0)
     }
@@ -1923,6 +1972,17 @@ fn get_frame_thicknessy(dpi: u32) -> i32 {
     resize_frame_thickness + padding_thickness
 }
 
+fn should_apply_cursor_change(
+    prev_cursor: Option<HCURSOR>,
+    next_cursor: Option<HCURSOR>,
+    hovered: bool,
+    cursor_visible: bool,
+) -> bool {
+    let visibility_toggled = prev_cursor.is_some() != next_cursor.is_some();
+    let handle_changed = prev_cursor.map(|c| c.0) != next_cursor.map(|c| c.0);
+    visibility_toggled || (handle_changed && hovered && cursor_visible)
+}
+
 fn notify_frame_changed(handle: HWND) {
     unsafe {
         SetWindowPos(
@@ -1943,5 +2003,24 @@ fn notify_frame_changed(handle: HWND) {
                 | SWP_NOZORDER,
         )
         .log_err();
+    }
+}
+
+#[cfg(test)]
+mod cursor_change_tests {
+    use super::should_apply_cursor_change;
+    use windows::Win32::UI::WindowsAndMessaging::HCURSOR;
+
+    #[test]
+    fn cursor_style_change_applies_immediately_when_hovered_and_visible() {
+        let arrow = Some(HCURSOR(1usize as *mut _));
+        let open_hand = Some(HCURSOR(2usize as *mut _));
+
+        assert!(should_apply_cursor_change(arrow, open_hand, true, true));
+        assert!(!should_apply_cursor_change(arrow, arrow, true, true));
+        assert!(!should_apply_cursor_change(arrow, open_hand, false, true));
+        assert!(!should_apply_cursor_change(arrow, open_hand, true, false));
+        assert!(should_apply_cursor_change(arrow, None, false, false));
+        assert!(should_apply_cursor_change(None, open_hand, false, false));
     }
 }

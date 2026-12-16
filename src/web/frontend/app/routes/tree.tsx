@@ -22,7 +22,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { draftKey } from "../composer/drafts";
 import { apiJson, sessionPath } from "../data/api";
-import { useSessionTitle, useSessionTree } from "../data/web-state";
+import { invalidateCachedSessionDetail, useSessionTitle, useSessionTree } from "../data/web-state";
 import { focusableElements, resolveDialogTabTarget } from "../shell/dialog-focus";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { isNavigationKeyEvent, scrollRowIntoView } from "../shell/keyboard-navigation";
@@ -159,6 +159,7 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 					body: { entryId },
 				});
 				if (result.editorText) sessionStorage.setItem(draftKey(sessionId), result.editorText);
+				invalidateCachedSessionDetail(sessionId);
 				if (mounted.current) navigate(`/s/${sessionId}`, { viewTransition: true });
 			} catch (cause) {
 				if (!mounted.current) return;

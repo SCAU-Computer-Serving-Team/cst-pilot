@@ -57,6 +57,11 @@ export type RenderedProcessItem =
 	| { kind: "text"; key: string; text: string }
 	| { kind: "tools"; key: string; items: { call: ToolCall; result: Message | undefined }[]; final: boolean };
 
+/** 过程段存在实际可展示的思考、正文或工具条目时才可折叠展开，空过程段与桌面端保持静态头部。 */
+export function hasExpandableProcessItems(items: readonly RenderedProcessItem[]): boolean {
+	return items.length > 0;
+}
+
 /** 合并相邻助手消息中的连续普通工具调用，同时保留每条调用各自对应消息的结果配对，避免重复 callId 串用。 */
 export function mergeConsecutiveToolParts(
 	parts: TurnPart[],

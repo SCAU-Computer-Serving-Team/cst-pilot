@@ -26,8 +26,24 @@ export function useComposerModel({
 	const [thinking, setThinking] = useState("off");
 	const [thinkingLevels, setThinkingLevels] = useState<string[]>([]);
 	const [modelRevision, setModelRevision] = useState(0);
+	const sawStreamError = useRef(false);
 	useGlobalEvents((name, event) => {
-		if (name === "open" || name === "reset") setModelRevision((value) => value + 1);
+		if (name === "error") {
+			sawStreamError.current = true;
+			return;
+		}
+		if (name === "open") {
+			if (sawStreamError.current) {
+				sawStreamError.current = false;
+				setModelRevision((value) => value + 1);
+			}
+			return;
+		}
+		if (name === "reset") {
+			sawStreamError.current = false;
+			setModelRevision((value) => value + 1);
+			return;
+		}
 		if (name !== "state") return;
 		try {
 			const data = JSON.parse(event?.data ?? "null");

@@ -327,9 +327,11 @@ impl AppShell {
                                 "已切换至历史分支",
                                 TopNoticeAction {
                                     label: SharedString::from("返回原分支"),
-                                    session_id: sid,
-                                    previous_leaf_id: prev_leaf,
-                                    selected_leaf_id: target_leaf,
+                                    kind: TopNoticeActionKind::UndoBranchSwitch {
+                                        session_id: sid,
+                                        previous_leaf_id: prev_leaf,
+                                        selected_leaf_id: target_leaf,
+                                    },
                                 },
                                 cx,
                             );

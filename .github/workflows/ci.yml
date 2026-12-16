@@ -98,8 +98,9 @@ jobs:
         shell: bash
         run: |
           pkgs=(
-            -p cst-client -p cst-collect -p cst-kit -p cst-log -p cst-os
-            -p cst-search -p cst-server -p cst-tui -p cst-updater -p xtask
+            -p cst-capture -p cst-client -p cst-collect -p cst-image -p cst-kit
+            -p cst-log -p cst-os -p cst-search -p cst-server -p cst-tui
+            -p cst-updater -p xtask
           )
           if [[ "${{ steps.pi.outputs.run }}" == "true" ]]; then
             pkgs+=(-p 'pi-*')
@@ -109,8 +110,9 @@ jobs:
       - name: CST 核心与 E2E 底座回归测试
         run: |
           cargo nextest run --profile ci \
-            -p cst-client -p cst-collect -p cst-kit -p cst-log -p cst-os \
-            -p cst-search -p cst-server -p cst-tui -p cst-updater -p xtask \
+            -p cst-capture -p cst-client -p cst-collect -p cst-image -p cst-kit \
+            -p cst-log -p cst-os -p cst-search -p cst-server -p cst-tui \
+            -p cst-updater -p xtask \
             --locked
           cargo nextest run --profile ci -p cst-e2e --lib --locked
       - name: Pi 默认特性回归测试
@@ -180,11 +182,24 @@ jobs:
           key: rust-v3-${{ runner.os }}-wincore-1.99.1-${{ hashFiles('Cargo.lock', 'vendor/**') }}
           restore-keys: |
             rust-v3-${{ runner.os }}-wincore-1.99.1-
-      - name: Windows 存储诊断与更新 Clippy 检查
-        run: cargo clippy -p cst-kit -p cst-updater --tests --locked -- -D warnings
-      - name: Windows 存储诊断与更新回归测试
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            design/fonts
+            assets/fonts
+          key: fonts-${{ hashFiles('src/web/frontend/scripts/prepare-fonts.mjs') }}
+      - name: 准备共享字体资产
+        run: node src/web/frontend/scripts/prepare-fonts.mjs
+      - name: Windows 截图、诊断、服务端与更新 Clippy 检查
+        run: cargo clippy -p cst-image -p cst-capture -p cst-kit -p cst-server -p cst-updater --all-targets --locked -- -D warnings
+      - name: Windows 截图、诊断、服务端与更新回归测试
         shell: pwsh
         run: |
+          cargo test -p cst-image -p cst-capture --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p cst-kit --locked --lib diagnostics::walk
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p cst-kit --locked --test diagnostics storage_scan::
@@ -193,8 +208,64 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p cst-kit --locked --test tool_contracts pwsh_e2e:: -- --test-threads=2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p cst-server --locked --lib --test http_contracts --test service --test sessions
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p cst-updater --locked --test update_applier
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Windows 无头服务端 PE 静态导入门禁
+        shell: pwsh
+        run: |
+          cargo build -p cst-server --bin cst-server --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bytes = [System.IO.File]::ReadAllBytes('target/debug/cst-server.exe')
+          $peOff = [BitConverter]::ToUInt32($bytes, 0x3C)
+          $numSec = [BitConverter]::ToUInt16($bytes, $peOff + 6)
+          $optSize = [BitConverter]::ToUInt16($bytes, $peOff + 20)
+          $optOff = $peOff + 24
+          $magic = [BitConverter]::ToUInt16($bytes, $optOff)
+          $ddOff = $optOff + $(if ($magic -eq 0x20B) { 112 } else { 96 })
+          $impRva = [BitConverter]::ToUInt32($bytes, $ddOff + 8)
+          $secOff = $optOff + $optSize
+          $secs = for ($i = 0; $i -lt $numSec; $i++) {
+            $o = $secOff + ($i * 40)
+            [pscustomobject]@{
+              VA  = [BitConverter]::ToUInt32($bytes, $o + 12)
+              VS  = [BitConverter]::ToUInt32($bytes, $o + 8)
+              Raw = [BitConverter]::ToUInt32($bytes, $o + 20)
+              RS  = [BitConverter]::ToUInt32($bytes, $o + 16)
+            }
+          }
+          function Resolve-Rva([uint32]$rva) {
+            foreach ($s in $secs) {
+              $span = [Math]::Max($s.VS, $s.RS)
+              if ($rva -ge $s.VA -and $rva -lt ($s.VA + $span)) {
+                return [int]($s.Raw + ($rva - $s.VA))
+              }
+            }
+            return -1
+          }
+          $dlls = [System.Collections.Generic.List[string]]::new()
+          if ($impRva -ne 0) {
+            $off = Resolve-Rva $impRva
+            while ($off -ge 0 -and ($off + 20) -le $bytes.Length) {
+              $oft = [BitConverter]::ToUInt32($bytes, $off)
+              $nameRva = [BitConverter]::ToUInt32($bytes, $off + 12)
+              $ft = [BitConverter]::ToUInt32($bytes, $off + 16)
+              if ($oft -eq 0 -and $nameRva -eq 0 -and $ft -eq 0) { break }
+              $noff = Resolve-Rva $nameRva
+              $end = $noff
+              while ($end -lt $bytes.Length -and $bytes[$end] -ne 0) { $end++ }
+              $dlls.Add([System.Text.Encoding]::ASCII.GetString($bytes, $noff, $end - $noff).ToLowerInvariant())
+              $off += 20
+            }
+          }
+          $banned = @('dxgi.dll', 'dwmapi.dll', 'd2d1.dll', 'uiautomationcore.dll')
+          $bad = @($dlls | Where-Object { $banned -contains $_ })
+          if ($bad.Count -gt 0) {
+            Write-Error ("cst-server.exe contains forbidden static DLL imports: " + ($bad -join ', '))
+            exit 1
+          }
+          Write-Host ("cst-server.exe PE import gate PASS (" + $dlls.Count + " DLLs)")
       - name: 精简工作区产物后再写入依赖缓存
         if: steps.cargo-cache.outputs.cache-hit != 'true'
         shell: pwsh

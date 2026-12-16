@@ -36,6 +36,15 @@ pub async fn handle_events_route(
         return Ok(Some(sse_response(sse_body)));
     }
 
+    if pathname == "/api/events/capabilities" && *method == Method::GET {
+        let mode = state.mode.mode_snapshot().await.mode;
+        return Ok(Some(json_response(
+            StatusCode::OK,
+            &json!({ "channelMode": mode.as_str(), "multiplexStream": true }),
+            method,
+        )));
+    }
+
     if pathname == "/api/events/stream" && *method == Method::GET {
         let params = parse_query_params(query);
         let Some(client_id) = params

@@ -320,7 +320,7 @@ export default function ModelPreferences() {
 				event.preventDefault();
 				setFocusedRowId(null);
 				setKbdActive(false);
-				prev.focus();
+				focusSettingsStop(prev);
 				return;
 			}
 		}
@@ -343,7 +343,7 @@ export default function ModelPreferences() {
 				event.preventDefault();
 				setFocusedRowId(null);
 				setKbdActive(false);
-				nextStop.focus();
+				focusSettingsStop(nextStop);
 			}
 			return;
 		}

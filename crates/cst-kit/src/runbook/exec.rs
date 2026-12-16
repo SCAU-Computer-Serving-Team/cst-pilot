@@ -472,7 +472,7 @@ $Error.Clear()
 "#;
 
 /// Executes a validated Windows PowerShell 5.1 command in an isolated temp directory,
-/// sanitized environment, `NUL` stdin, and dedicated `KILL_ON_JOB_CLOSE` Job Object.
+/// sanitized environment, closed stdin pipe, and dedicated `KILL_ON_JOB_CLOSE` Job Object.
 pub async fn execute_powershell_step(
     req: RunbookExecRequest,
     on_output: Option<StreamOutputCallback>,
@@ -720,21 +720,19 @@ fn run_windows_ps51_blocking(
     use std::fs::File;
     use std::io::Read;
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::FromRawHandle;
-    use std::sync::{Arc, Mutex};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
     use windows::Win32::Foundation::{
-        CloseHandle, GENERIC_READ, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
+        CloseHandle, ERROR_OPERATION_ABORTED, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
         WAIT_OBJECT_0, WAIT_TIMEOUT,
-    };
-    use windows::Win32::Security::SECURITY_ATTRIBUTES;
-    use windows::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
     use windows::Win32::System::Diagnostics::Debug::{
         GetThreadErrorMode, SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
     };
+    use windows::Win32::System::IO::CancelSynchronousIo;
     use windows::Win32::System::JobObjects::*;
-    use windows::Win32::System::Pipes::CreatePipe;
+    use windows::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
     use windows::Win32::System::Threading::*;
     use windows::core::{PCWSTR, PWSTR};
 
@@ -860,13 +858,8 @@ fn run_windows_ps51_blocking(
         )
         .map_err(|e| format!("无法配置作业对象限制：{e}"))?;
 
-        let security = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            bInheritHandle: true.into(),
-            ..Default::default()
-        };
         let wrapper_event = Handle(
-            CreateEventW(Some(&security), true, false, PCWSTR::null())
+            CreateEventW(None, true, false, PCWSTR::null())
                 .map_err(|e| format!("无法创建 PowerShell 退出状态事件：{e}"))?,
         );
         let (encoded, capture_remove_item) =
@@ -898,26 +891,17 @@ fn run_windows_ps51_blocking(
 
         let mut read_h = HANDLE::default();
         let mut write_h = HANDLE::default();
-        CreatePipe(&mut read_h, &mut write_h, Some(&security), 0)
+        CreatePipe(&mut read_h, &mut write_h, None, 0)
             .map_err(|e| format!("无法创建输出管道：{e}"))?;
         let reader = Handle(read_h);
         let writer = Handle(write_h);
-        SetHandleInformation(reader.0, HANDLE_FLAG_INHERIT.0, Default::default())
-            .map_err(|e| format!("无法设置管道读取端属性：{e}"))?;
 
-        let nul_name: Vec<u16> = OsStr::new("NUL").encode_wide().chain([0]).collect();
-        let nul_stdin = Handle(
-            CreateFileW(
-                PCWSTR(nul_name.as_ptr()),
-                GENERIC_READ.0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                Some(&security),
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                None,
-            )
-            .map_err(|e| format!("无法打开 NUL 输入设备：{e}"))?,
-        );
+        let mut stdin_read_h = HANDLE::default();
+        let mut stdin_write_h = HANDLE::default();
+        CreatePipe(&mut stdin_read_h, &mut stdin_write_h, None, 0)
+            .map_err(|e| format!("无法创建空输入管道：{e}"))?;
+        let stdin_reader = Handle(stdin_read_h);
+        drop(Handle(stdin_write_h));
 
         let mut attr_size = 0usize;
         let _ = InitializeProcThreadAttributeList(None, 1, None, &mut attr_size);
@@ -925,11 +909,11 @@ fn run_windows_ps51_blocking(
         let attr_ptr = LPPROC_THREAD_ATTRIBUTE_LIST(attr_mem.as_mut_ptr().cast());
         InitializeProcThreadAttributeList(Some(attr_ptr), 1, None, &mut attr_size)
             .map_err(|e| format!("无法初始化进程属性列表：{e}"))?;
-        let inherit_handles = [nul_stdin.0, writer.0, wrapper_event.0];
         let attributes = Attributes {
             ptr: attr_ptr,
             _memory: attr_mem,
         };
+        let inherit_handles = [stdin_reader.0, writer.0, wrapper_event.0];
         UpdateProcThreadAttribute(
             attributes.ptr,
             0,
@@ -947,28 +931,57 @@ fn run_windows_ps51_blocking(
         };
         startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        startup.StartupInfo.hStdInput = nul_stdin.0;
+        startup.StartupInfo.hStdInput = stdin_reader.0;
         startup.StartupInfo.hStdOutput = writer.0;
         startup.StartupInfo.hStdError = writer.0;
 
         let mut info = PROCESS_INFORMATION::default();
-        CreateProcessW(
-            PCWSTR(application.as_ptr()),
-            Some(PWSTR(cmd_wide.as_mut_ptr())),
-            None,
-            None,
-            true,
-            CREATE_SUSPENDED
-                | CREATE_NO_WINDOW
-                | CREATE_NEW_PROCESS_GROUP
-                | CREATE_UNICODE_ENVIRONMENT
-                | EXTENDED_STARTUPINFO_PRESENT,
-            Some(env_block.as_ptr().cast()),
-            PCWSTR(cwd_wide.as_ptr()),
-            &startup.StartupInfo,
-            &mut info,
-        )
-        .map_err(|e| format!("无法启动 PowerShell 5.1 子进程：{e}"))?;
+        // Minimize the inheritable-handle window to the `CreateProcessW` call itself and close
+        // parent copies before job assignment / resume so concurrent spawns do not inherit them.
+        let create_res = {
+            static SPAWN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+            let _spawn_guard = SPAWN_LOCK
+                .get_or_init(|| Mutex::new(()))
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mark_res =
+                SetHandleInformation(stdin_reader.0, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
+                    .and_then(|()| {
+                        SetHandleInformation(writer.0, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
+                    })
+                    .and_then(|()| {
+                        SetHandleInformation(
+                            wrapper_event.0,
+                            HANDLE_FLAG_INHERIT.0,
+                            HANDLE_FLAG_INHERIT,
+                        )
+                    });
+            let res = match mark_res {
+                Ok(()) => CreateProcessW(
+                    PCWSTR(application.as_ptr()),
+                    Some(PWSTR(cmd_wide.as_mut_ptr())),
+                    None,
+                    None,
+                    true,
+                    CREATE_SUSPENDED
+                        | CREATE_NO_WINDOW
+                        | CREATE_NEW_PROCESS_GROUP
+                        | CREATE_UNICODE_ENVIRONMENT
+                        | EXTENDED_STARTUPINFO_PRESENT,
+                    Some(env_block.as_ptr().cast()),
+                    PCWSTR(cwd_wide.as_ptr()),
+                    &startup.StartupInfo,
+                    &mut info,
+                ),
+                Err(err) => Err(err),
+            };
+            let _ =
+                SetHandleInformation(wrapper_event.0, HANDLE_FLAG_INHERIT.0, Default::default());
+            drop(writer);
+            drop(stdin_reader);
+            res
+        };
+        create_res.map_err(|e| format!("无法启动 PowerShell 5.1 子进程：{e}"))?;
 
         let process = Handle(info.hProcess);
         let thread = Handle(info.hThread);
@@ -989,12 +1002,12 @@ fn run_windows_ps51_blocking(
             return Err("无法恢复 PowerShell 5.1 子进程运行。".into());
         }
 
-        drop(writer);
-        drop(nul_stdin);
-
         let raw_read = reader.0;
         std::mem::forget(reader);
-        let mut pipe_file = File::from_raw_handle(raw_read.0);
+        let pipe_file = Arc::new(File::from_raw_handle(raw_read.0));
+        let pipe_for_reader = Arc::clone(&pipe_file);
+        let abort_read = Arc::new(AtomicBool::new(false));
+        let abort_for_reader = Arc::clone(&abort_read);
 
         struct CaptureBuffer {
             bytes: Vec<u8>,
@@ -1013,8 +1026,21 @@ fn run_windows_ps51_blocking(
         let reader_thread = std::thread::Builder::new()
             .spawn(move || {
                 let mut buf = [0u8; 8192];
+                let mut pipe_ref = &*pipe_for_reader;
                 loop {
-                    let n = pipe_file.read(&mut buf)?;
+                    if abort_for_reader.load(Ordering::Acquire) {
+                        return Ok::<_, std::io::Error>(());
+                    }
+                    let n = match pipe_ref.read(&mut buf) {
+                        Ok(n) => n,
+                        Err(e)
+                            if abort_for_reader.load(Ordering::Acquire)
+                                && e.raw_os_error() == Some(ERROR_OPERATION_ABORTED.0 as i32) =>
+                        {
+                            return Ok(());
+                        }
+                        Err(e) => return Err(e),
+                    };
                     if n == 0 {
                         return Ok::<_, std::io::Error>(());
                     }
@@ -1098,7 +1124,40 @@ fn run_windows_ps51_blocking(
         let _ = TerminateJobObject(job.0, 1);
         drop(job); // KILL_ON_JOB_CLOSE applies even if explicit termination failed.
         let _ = WaitForSingleObject(process.0, 500);
+        // Drain any remaining buffered output; if an external process outside this job still
+        // holds an inherited copy of the write end after the pipe has been idle & empty, cancel
+        // the blocking ReadFile so execution cannot stall indefinitely.
+        let reader_handle = HANDLE(reader_thread.as_raw_handle());
+        let mut idle_empty_since: Option<Instant> = None;
+        let drain_started = Instant::now();
+        loop {
+            if WaitForSingleObject(reader_handle, 10) == WAIT_OBJECT_0 {
+                break;
+            }
+            let mut avail = 0u32;
+            let peek_ok = PeekNamedPipe(
+                HANDLE(pipe_file.as_raw_handle()),
+                None,
+                0,
+                None,
+                Some(&mut avail),
+                None,
+            )
+            .is_ok();
+            if peek_ok && avail > 0 {
+                idle_empty_since = None;
+                continue;
+            }
+            let since = *idle_empty_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= Duration::from_millis(250)
+                || drain_started.elapsed() >= Duration::from_secs(2)
+            {
+                abort_read.store(true, Ordering::Release);
+                let _ = CancelSynchronousIo(reader_handle);
+            }
+        }
         let read_result = reader_thread.join();
+        drop(pipe_file);
         let outcome = outcome?;
         read_result
             .map_err(|_| "输出读取线程异常退出。".to_owned())?
@@ -1479,6 +1538,10 @@ mod tests {
                 OsString::from(r"D:\Portable\cst-pilot\bin;X:\TestWindows\System32"),
             ),
             (
+                "PSModuleAnalysisCachePath".into(),
+                OsString::from(r"C:\PSModuleAnalysisCachePath\ModuleAnalysisCache"),
+            ),
+            (
                 "CST_PILOT_ROOT".into(),
                 OsString::from(r"D:\Portable\cst-pilot"),
             ),
@@ -1597,6 +1660,10 @@ mod tests {
         assert_eq!(find("HOMEPATH").as_deref(), Some(r"\Users\Demo"));
         assert_eq!(find("CARGO_HOME").as_deref(), Some(r"C:\Cargo\%literal%"));
         assert_eq!(find("LITERAL").as_deref(), Some(r"%USERPROFILE%"));
+        assert_eq!(
+            find("PSModuleAnalysisCachePath").as_deref(),
+            Some(r"C:\PSModuleAnalysisCachePath\ModuleAnalysisCache")
+        );
         for blocked in [
             "KEY=INVALID",
             "GIT_CONFIG_PARAMETERS",

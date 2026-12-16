@@ -147,7 +147,13 @@ fn spawn_detached(future: impl std::future::Future<Output = ()> + Send + 'static
     }
 }
 
+struct InboxBinding {
+    client_id: String,
+    metadata: Option<(String, JsonValue)>,
+}
+
 struct AgentSessionInner {
+    inbox_bindings: Mutex<BTreeMap<u64, InboxBinding>>,
     cwd: String,
     models: Arc<Models>,
     agent: Agent,
@@ -540,6 +546,13 @@ impl AgentSession {
         });
 
         let projection = options.session_manager.build_session_projection();
+        let last_input = projection
+            .messages
+            .iter()
+            .filter(|m| m.role() == "user")
+            .map(AgentMessage::timestamp)
+            .max()
+            .unwrap_or(0);
         // Model selection (including authenticated history fallback) belongs to the SDK policy.
         // None must remain unconfigured and must not revive an unauthenticated historical identity.
         let selected_model = options.model.filter(|m| !is_unconfigured_model(m));
@@ -662,7 +675,8 @@ impl AgentSession {
             turn_index: AtomicU64::new(0),
             turn_started_at_ms: AtomicU64::new(0),
             next_run_seq: AtomicU64::new(1),
-            next_input_timestamp: AtomicU64::new(0),
+            next_input_timestamp: AtomicU64::new(last_input),
+            inbox_bindings: Default::default(),
             pending_input_correlations: Mutex::new(BTreeMap::new()),
             inbox_steers: Mutex::new(BTreeMap::new()),
             pending_admission_callbacks: Mutex::new(BTreeMap::new()),
@@ -797,16 +811,40 @@ impl AgentSession {
             .clone()
     }
 
+    /// Attach host correlation and a custom record during MessageStart, before finalization.
+    pub fn bind_inbox_input(
+        &self,
+        timestamp: u64,
+        client_id: String,
+        metadata: Option<(String, JsonValue)>,
+    ) {
+        self.inner.inbox_bindings.lock().unwrap().insert(
+            timestamp,
+            InboxBinding {
+                client_id,
+                metadata,
+            },
+        );
+    }
+
+    pub fn release_inbox_input(&self, id: &str) {
+        self.inner
+            .inbox_bindings
+            .lock()
+            .unwrap()
+            .retain(|_, b| b.client_id != id);
+    }
+
     fn input_timestamp(&self) -> u64 {
         let now = now_ms();
         let prev = self
             .inner
             .next_input_timestamp
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |prev| {
-                Some(now.max(prev + 1))
+                Some(now.max(prev.saturating_add(1)))
             })
             .expect("timestamp update");
-        now.max(prev + 1)
+        now.max(prev.saturating_add(1))
     }
 
     fn downgrade(&self) -> WeakAgentSession {

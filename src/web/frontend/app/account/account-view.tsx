@@ -63,7 +63,15 @@ export function AccountView({
 							>
 								<span title={quotaText}>{quotaText}</span>
 								{usable && quota && balance === null && !quota.requiresLogin && (
-									<button type="button" className="context-more" disabled={quotaLoading} onClick={retryQuota}>
+									<button
+										type="button"
+										className="context-more"
+										aria-disabled={quotaLoading || undefined}
+										onClick={() => {
+											if (quotaLoading) return;
+											retryQuota();
+										}}
+									>
 										重试
 									</button>
 								)}
@@ -77,7 +85,15 @@ export function AccountView({
 									<p className="message-error" role="alert">
 										{notice}
 									</p>
-									<button type="button" className="tier-1-btn-outline" disabled={working} onClick={onRetry}>
+									<button
+										type="button"
+										className="tier-1-btn-outline"
+										aria-disabled={working || undefined}
+										onClick={() => {
+											if (working) return;
+											onRetry();
+										}}
+									>
 										重试
 									</button>
 								</>
@@ -98,7 +114,15 @@ export function AccountView({
 					APIKEY 登录
 				</Link>
 				{account?.signedIn ? (
-					<button type="button" className="tier-1-btn-danger" disabled={working} onClick={onLogout}>
+					<button
+						type="button"
+						className="tier-1-btn-danger"
+						aria-disabled={working || undefined}
+						onClick={() => {
+							if (working) return;
+							onLogout();
+						}}
+					>
 						<LogOut size={16} aria-hidden="true" />
 						{working ? "正在退出…" : "退出 CSTOA"}
 					</button>

@@ -1,5 +1,6 @@
 export const OUTBOX_KEY = "cst-message-outbox:v1";
 type OutgoingState = "waiting" | "sending" | "unknown" | "failed" | "accepted";
+export type OutboxTerminalReason = "accepted" | "removed" | "edited";
 export type OutgoingMessage = {
 	id: string;
 	sessionId?: string;
@@ -15,6 +16,7 @@ export type OutgoingMessage = {
 	state: OutgoingState;
 	attempted: boolean;
 	uncertain?: boolean;
+	storageFull?: boolean;
 	error?: string;
 };
 export type MessageReceipt = {
@@ -56,7 +58,18 @@ export type OutboxTransport = {
 	send(message: OutgoingMessage): Promise<MessageReceipt>;
 	lookup(message: OutgoingMessage): Promise<OutboxLookup>;
 	isRejection(error: unknown): boolean;
+	isStorageFull?: (error: unknown) => boolean;
 };
+
+export function isWaitingItemBlocked(item: OutgoingMessage, records: readonly OutgoingMessage[]): boolean {
+	if (item.state !== "waiting") return false;
+	const index = records.findIndex((entry) => entry.id === item.id);
+	if (index <= 0) return false;
+	const lane = item.sessionId ?? `home:${item.id}`;
+	return records
+		.slice(0, index)
+		.some((older) => (older.sessionId ?? `home:${older.id}`) === lane && older.state !== "accepted");
+}
 
 export function parseOutbox(value: string | null): OutgoingMessage[] {
 	if (value === null) return [];
@@ -85,6 +98,7 @@ export function parseOutbox(value: string | null): OutgoingMessage[] {
 				"attempted" in item &&
 				typeof item.attempted === "boolean" &&
 				(!("uncertain" in item) || typeof item.uncertain === "boolean") &&
+				(!("storageFull" in item) || typeof item.storageFull === "boolean") &&
 				"state" in item &&
 				["waiting", "sending", "unknown", "failed", "accepted"].includes(String(item.state)) &&
 				["sessionId", "provider", "modelId", "thinkingLevel", "skill", "error"].every(
@@ -105,14 +119,25 @@ export class MessageOutbox {
 	private readonly fresh = new Set<string>();
 	private readonly checks = new Map<string, Promise<void>>();
 	private readonly editing = new Set<string>();
+	private readonly finalized = new Set<string>();
 	private readonly storage: Pick<Storage, "getItem" | "setItem">;
 	private readonly transport: OutboxTransport;
 	private readonly changed?: () => void;
+	private readonly onTerminal?: (item: OutgoingMessage, reason: OutboxTerminalReason) => void;
+	private readonly onRetired?: (id: string) => void;
 	readonly recoveryError: string | undefined;
-	constructor(storage: Pick<Storage, "getItem" | "setItem">, transport: OutboxTransport, changed?: () => void) {
+	constructor(
+		storage: Pick<Storage, "getItem" | "setItem">,
+		transport: OutboxTransport,
+		changed?: () => void,
+		onTerminal?: (item: OutgoingMessage, reason: OutboxTerminalReason) => void,
+		onRetired?: (id: string) => void,
+	) {
 		this.storage = storage;
 		this.transport = transport;
 		this.changed = changed;
+		this.onTerminal = onTerminal;
+		this.onRetired = onRetired;
 		let saved: OutgoingMessage[] = [];
 		try {
 			saved = parseOutbox(storage.getItem(OUTBOX_KEY));
@@ -231,7 +256,7 @@ export class MessageOutbox {
 		let item = this.find(id);
 		if (!item || item.state === "accepted") return;
 		try {
-			this.update(id, { state: "sending", attempted: true, error: undefined });
+			this.update(id, { state: "sending", attempted: true, storageFull: undefined, error: undefined });
 			if (!item.sessionId) {
 				const sessionId = await this.transport.create(item);
 				if (!this.find(id)) return;
@@ -244,19 +269,29 @@ export class MessageOutbox {
 		} catch (error) {
 			const current = this.find(id);
 			if (!current || current.state === "accepted") return;
-			const rejected = !current.uncertain && this.transport.isRejection(error);
+			const storageFull = Boolean(this.transport.isStorageFull?.(error));
+			const rejected = !current.uncertain && (storageFull || this.transport.isRejection(error));
 			this.update(id, {
 				state: rejected ? "failed" : "unknown",
 				uncertain: current.uncertain || !rejected,
+				storageFull: storageFull || undefined,
 				error: error instanceof Error ? error.message : "发送结果待确认，请核对后重试。",
 			});
 			if (!rejected) await this.check(id);
 		}
 	}
+	private emitTerminal(item: OutgoingMessage, reason: OutboxTerminalReason) {
+		if (this.finalized.has(item.id)) return;
+		this.finalized.add(item.id);
+		this.onTerminal?.(item, reason);
+	}
 	private accept(id: string, receipt: MessageReceipt) {
 		if (receipt.id !== id) throw new Error("发送回执与消息不一致，请核对发送结果。");
 		const item = this.find(id);
-		if (item && item.state !== "accepted") this.update(id, { state: "accepted", error: undefined });
+		if (item && item.state !== "accepted") {
+			this.update(id, { state: "accepted", error: undefined });
+			this.emitTerminal(item, "accepted");
+		}
 	}
 	check(id: string): Promise<void> {
 		const running = this.checks.get(id);
@@ -296,42 +331,51 @@ export class MessageOutbox {
 	}
 	async checkAll() {
 		await Promise.allSettled(
-			this.records
-				.filter((item) => item.state === "unknown" || item.state === "accepted")
-				.map((item) => this.check(item.id)),
+			this.records.filter((item) => item.state === "unknown").map((item) => this.check(item.id)),
 		);
 	}
 	/** 正式气泡或可见队列已经承接该条记录后才移除本地占位。 */
-	observe(sessionId: string, receipts: readonly MessageReceipt[], messageIds: readonly string[]) {
+	observe(
+		sessionId: string,
+		receipts: readonly MessageReceipt[],
+		messageIds: readonly string[],
+		options?: { confirmedSnapshot?: boolean },
+	) {
 		const known = new Set(messageIds);
 		const byId = new Map(receipts.map((item) => [item.id, item]));
 		let changed = false;
+		const acceptedItems: OutgoingMessage[] = [];
+		const retiredIds: string[] = [];
 		const next = this.records.flatMap((item) => {
 			if (item.sessionId !== sessionId) return [item];
 			const receipt = byId.get(item.id);
-			if (known.has(item.id)) {
+			if (
+				known.has(item.id) ||
+				receipt?.status === "cancelled" ||
+				(options?.confirmedSnapshot && item.state === "accepted" && !receipt)
+			) {
 				changed = true;
+				acceptedItems.push(item);
+				retiredIds.push(item.id);
 				return [];
 			}
 			if (receipt?.uncertain) {
 				if (item.state !== "unknown" || !item.uncertain) changed = true;
 				return [{ ...item, state: "unknown" as const, uncertain: true }];
 			}
-			if (
-				receipt &&
-				(receipt.delivery !== "direct" || ["failed", "cancelled", "delivered"].includes(receipt.status))
-			) {
-				changed = true;
-				return [];
-			}
+			// A queue receipt is not the user message. Retain the placeholder through
+			// delivery, even when the queue panel temporarily owns its presentation.
 			if (receipt && item.state !== "accepted") {
 				changed = true;
+				acceptedItems.push(item);
 				return [{ ...item, state: "accepted" as const, error: undefined }];
 			}
 			return [item];
 		});
 		if (changed) {
 			this.save(next);
+			for (const item of acceptedItems) this.emitTerminal(item, "accepted");
+			for (const id of retiredIds) this.onRetired?.(id);
 			this.pump();
 		}
 	}
@@ -354,8 +398,14 @@ export class MessageOutbox {
 	}
 	completeEdit(id: string) {
 		if (!this.editing.has(id)) throw new Error("编辑状态已变化，请重新核对。");
+		const item = this.find(id);
 		this.editing.delete(id);
-		this.remove(id);
+		if (!item) return;
+		if (this.active.has(id) || item.state === "accepted") throw new Error("消息已在提交或处理，请先核对状态。");
+		this.save(this.records.filter((entry) => entry.id !== id));
+		this.fresh.delete(id);
+		this.emitTerminal(item, "edited");
+		this.pump();
 	}
 	remove(id: string) {
 		const item = this.find(id);
@@ -364,6 +414,7 @@ export class MessageOutbox {
 			throw new Error("消息已在提交或处理，请先核对状态。");
 		this.save(this.records.filter((entry) => entry.id !== id));
 		this.fresh.delete(id);
+		this.emitTerminal(item, "removed");
 		this.pump();
 	}
 }

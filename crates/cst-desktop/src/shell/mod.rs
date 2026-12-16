@@ -1,4 +1,5 @@
 pub mod exit_dialog;
+pub(crate) mod floating_capture;
 pub(crate) mod input_nav;
 mod layout_view;
 mod lifecycle;
@@ -149,11 +150,22 @@ struct RenameSessionModalState {
 }
 
 #[derive(Clone)]
+enum TopNoticeActionKind {
+    UndoBranchSwitch {
+        session_id: String,
+        previous_leaf_id: String,
+        selected_leaf_id: String,
+    },
+    OpenSavedCapture {
+        capture_id: String,
+    },
+    SwitchCapturePresetHigh,
+}
+
+#[derive(Clone)]
 struct TopNoticeAction {
     label: SharedString,
-    session_id: String,
-    previous_leaf_id: String,
-    selected_leaf_id: String,
+    kind: TopNoticeActionKind,
 }
 
 #[derive(Default)]
@@ -227,6 +239,10 @@ pub struct AppShell {
     sidebar_context_menu: Option<(String, Point<Pixels>)>,
     sidebar_menu_prior_focus: Option<FocusHandle>,
     sidebar_menu_focus: FocusHandle,
+    sidebar_menu_idx: usize,
+    sidebar_menu_kbd_active: bool,
+    sidebar_menu_last_pointer: Option<Point<Pixels>>,
+    sidebar_menu_tracker: crate::theme::kbd_focus::KbdDynamicBoundsTracker,
     rename_modal: Option<RenameSessionModalState>,
     rename_trap_focus: FocusHandle,
     recent_drawer_open: bool,
@@ -235,8 +251,16 @@ pub struct AppShell {
     topbar_session_more_open: bool,
     topbar_session_more_prior_focus: Option<FocusHandle>,
     topbar_session_more_anchor_x: Rc<std::cell::Cell<f32>>,
+    topbar_session_more_idx: usize,
+    topbar_session_more_kbd_active: bool,
+    topbar_session_more_last_pointer: Option<Point<Pixels>>,
+    topbar_session_more_tracker: crate::theme::kbd_focus::KbdDynamicBoundsTracker,
     account_menu_open: bool,
     account_menu_prior_focus: Option<FocusHandle>,
+    account_menu_idx: usize,
+    account_menu_kbd_active: bool,
+    account_menu_last_pointer: Option<Point<Pixels>>,
+    account_menu_tracker: crate::theme::kbd_focus::KbdDynamicBoundsTracker,
     web_switch_confirm: Option<WebSwitchConfirmState>,
     web_switch_trap_focus: FocusHandle,
     web_switch_cancel_focus: FocusHandle,
@@ -252,7 +276,21 @@ pub struct AppShell {
     update_dismiss_focus: FocusHandle,
     workspace_error: Option<SharedString>,
     top_notice: Option<SharedString>,
-    top_notice_action: Option<TopNoticeAction>,
+    top_notice_warning: bool,
+    top_notice_actions: Vec<TopNoticeAction>,
+    observed_capture_rev: u64,
+    active_overlay_requests: BTreeSet<String>,
+    in_flight_capture_ids: BTreeSet<String>,
+    locked_quick_targets: std::collections::VecDeque<(String, Option<cst_client::DraftKey>)>,
+    floating_captures: Vec<floating_capture::FloatingCaptureEntry>,
+    floating_demotion_in_flight: bool,
+    last_floating_dock_snapshot: Option<floating_capture::FloatingDockExitSnapshot>,
+    floating_dock_drag: floating_capture::FloatingDockDragState,
+    floating_lightbox_index: Option<usize>,
+    last_floating_lightbox: Option<crate::workbench::image_viewer::LightboxImageTarget>,
+    floating_lightbox_prior_focus: Option<FocusHandle>,
+    floating_lightbox_trap_focus: FocusHandle,
+    floating_lightbox_close_focus: FocusHandle,
     error_banner_timer: BannerCountdownState,
     notice_banner_timer: BannerCountdownState,
     shader_scheduler: ShaderFrameScheduler,
@@ -266,6 +304,9 @@ pub struct AppShell {
     allow_immediate_close: bool,
     root_focus: FocusHandle,
     sidebar_collapse_focus: FocusHandle,
+    sidebar_new_focus: FocusHandle,
+    sidebar_dashboard_focus: FocusHandle,
+    sidebar_all_sessions_focus: FocusHandle,
     topbar_expand_focus: FocusHandle,
     topbar_recent_focus: FocusHandle,
     topbar_session_more_focus: FocusHandle,
@@ -282,6 +323,7 @@ pub struct AppShell {
     route_transition: motion::RouteTransition,
     view_mode_reveal: motion::SurfaceReveal,
     last_sky_time: f32,
+    last_body_cache_key: Option<WorkspaceBodyCacheKey>,
     login_return_route: ShellRoute,
     sidebar_presence: TransitionState<f32>,
     account_presence: TransitionState<f32>,
@@ -293,7 +335,7 @@ pub struct AppShell {
     last_update_dialog: Option<UpdateDialogInertSnapshot>,
     last_exit_dialog: Option<(ExitCheckReport, bool)>,
     banner_presence: TransitionState<f32>,
-    last_banner: Option<(bool, SharedString, Option<SharedString>)>,
+    last_banner: Option<(bool, bool, SharedString, Vec<SharedString>)>,
     tooltip_session: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -377,11 +419,31 @@ struct ShellChrome {
     scale_factor: f32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorkspaceBodyCacheKey {
+    snapshot_revision: u64,
+    route: ShellRoute,
+    session_subview: SessionSubView,
+    active_view: WorkspaceView,
+    active_session_id: Option<String>,
+    sidebar_collapsed: bool,
+    sky_time_bits: u32,
+    dark_mode: bool,
+    transparency_enabled: bool,
+    scale_factor_bits: u32,
+    window_active: bool,
+    reduce_motion: bool,
+    dock_dragging: bool,
+    composer_drop_hovered: bool,
+    branch_summarizing: bool,
+}
+
 struct WorkspaceFrame<'a> {
     shows_tui: bool,
     route_sample: motion::RouteTransitionSample,
     active_chat: bool,
     active_view: WorkspaceView,
+    allow_body_cache: bool,
     sidebar: SidebarFrame<'a>,
 }
 

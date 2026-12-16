@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { patchSetting } from "../data/settings-resource-cache.ts";
 import {
 	cachedSetting,
 	cacheSetting,
@@ -74,4 +75,31 @@ test("共享配置变化后失效旧请求，迟到响应不能盖掉新目录",
 	} finally {
 		globalThis.fetch = previous;
 	}
+});
+
+test("收到跨标签页 settings_changed 并加载新截图设置后，迟到的 PATCH 保留 GET 结果", async (t) => {
+	const path = "/api/settings/capture";
+	const initial = { settings: { compression: { preset: "medium" } } };
+	const older = { settings: { compression: { preset: "low" } } };
+	const newer = { settings: { compression: { preset: "high" } } };
+	const methods: (string | undefined)[] = [];
+	let finishPatch!: (response: Response) => void;
+	const patchResponse = new Promise<Response>((resolve) => {
+		finishPatch = resolve;
+	});
+	t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+		assert.equal(String(input), path);
+		methods.push(init?.method);
+		return init?.method === "PATCH" ? patchResponse : json(newer);
+	});
+
+	cacheSetting(path, initial);
+	const saving = patchSetting(path, { compression: { preset: "low" } });
+	// 设置页收到 settings_changed 时使共享资源失效并重新读取。
+	invalidateSetting(path);
+	assert.deepEqual(await loadSetting(path), newer);
+	finishPatch(json(older));
+	await saving;
+	assert.deepEqual(cachedSetting(path), newer);
+	assert.deepEqual(methods, ["PATCH", "GET"]);
 });

@@ -24,17 +24,27 @@ use gpui::relative;
 
 pub use super::secret_input::{MAX_RECOVERY_PASSWORD_BYTES, SecretInput, SecretInputEvent};
 
-/// Finds a pending interaction for exactly this tool call.
+/// Finds a pending interaction for exactly this tool call (verifying `entry_id` when available).
 pub fn find_pending_bitlocker_request(
     bitlocker_snapshot: Option<&Value>,
     tool_call_id: &str,
+    entry_id: Option<&str>,
     has_result: bool,
 ) -> Option<PendingBitLockerPrompt> {
     if has_result {
         return None;
     }
-    pending_bitlocker_requests(bitlocker_snapshot)
-        .find(|request| request.tool_call_id == tool_call_id)
+    pending_bitlocker_requests(bitlocker_snapshot).find(|request| {
+        request.tool_call_id == tool_call_id
+            && match (request.entry_id.as_deref(), entry_id) {
+                (Some(req_entry), Some(cur_entry))
+                    if !req_entry.trim().is_empty() && !cur_entry.trim().is_empty() =>
+                {
+                    req_entry == cur_entry
+                }
+                _ => true,
+            }
+    })
 }
 
 pub struct BitLockerCardProps<'a> {
@@ -556,6 +566,21 @@ pub fn render_bitlocker_card<V: 'static>(
             // `parameter` (AI-prefilled local confirmation) or `decrypt` (turn off encryption confirmation)
             let is_decrypt =
                 pending.kind == BitLockerRequestKind::Decrypt || props.scope == "decrypt";
+            let target_volumes: Vec<SpecialVolumeView> = if props.volumes.is_empty() {
+                pending
+                    .targets
+                    .iter()
+                    .map(|target| target.to_volume_view())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let effective_volumes = if !props.volumes.is_empty() {
+                props.volumes
+            } else {
+                target_volumes.as_slice()
+            };
+
             if is_decrypt {
                 card = card.child(
                     div()
@@ -576,16 +601,41 @@ pub fn render_bitlocker_card<V: 'static>(
                                 .child("关闭 BitLocker 将对目标卷执行全盘解密，耗时较长期间请勿断电或拔出磁盘。"),
                         ),
                 );
+            } else if pending.prompt.trim().is_empty() {
+                card = card.child(
+                    apply_scale(div(), scale::UI)
+                        .text_color(palette.text_secondary)
+                        .child("将使用工具参数中的恢复密码，并在本地执行解锁而不落盘。凭据可能已进入模型上下文并发送给提供商，原用户消息也可能留在本地草稿或收件箱。确认后只解锁，不关闭加密。"),
+                );
             }
-            if !props.volumes.is_empty() {
+            if !effective_volumes.is_empty() {
                 card = card.child(render_volume_rows(
                     props.call_id,
-                    props.volumes,
+                    effective_volumes,
                     mono_family.clone(),
                     palette,
                     window,
                     cx,
                 ));
+            }
+            if is_decrypt {
+                card = card.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(space::MD)
+                        .child(
+                            apply_scale(div(), scale::CAPTION)
+                                .text_color(palette.text_secondary)
+                                .child("仅处理清单内目标。"),
+                        )
+                        .child(
+                            apply_scale(div(), scale::CAPTION)
+                                .text_color(palette.text_secondary)
+                                .child("部分失败不自动回滚。"),
+                        ),
+                );
             }
 
             let sid_cancel = props.session_id.to_owned();
@@ -631,7 +681,7 @@ pub fn render_bitlocker_card<V: 'static>(
                                         if is_decrypt {
                                             "确认关闭加密"
                                         } else {
-                                            "确认执行"
+                                            "确认解锁"
                                         },
                                     )
                                     .h(height::CONTROL)
@@ -689,7 +739,7 @@ pub fn render_bitlocker_card<V: 'static>(
                                     .child(cjk_inline_label(if is_decrypt {
                                         "确认关闭加密"
                                     } else {
-                                        "确认执行"
+                                        "确认解锁"
                                     })),
                             )
                             .child(

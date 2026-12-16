@@ -7,74 +7,31 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { apiJson } from "../data/api";
-import { subscribeGlobalEvents } from "../data/event-stream";
+import {
+	type KeyboardFocusStyle,
+	normalizeKeyboardFocusStyle,
+	updateCachedWebSettings,
+	useWebSettings,
+} from "../data/web-settings-store";
 import { type PointerPosition, pointerMoved, resolveDialogActionKey } from "./keyboard-navigation";
 
-export type KeyboardFocusStyle = "brackets" | "rail";
+export { type KeyboardFocusStyle, normalizeKeyboardFocusStyle };
 
-const STYLE_EVENT = "cst:kbd-focus-style";
-
-export function normalizeKeyboardFocusStyle(raw: unknown): KeyboardFocusStyle {
-	return raw === "rail" ? "rail" : "brackets";
-}
-
-function currentKeyboardFocusStyle(): KeyboardFocusStyle {
-	if (typeof document === "undefined") return "brackets";
-	return normalizeKeyboardFocusStyle(document.documentElement.dataset.kbdFocus);
+function isPreviewLocation(): boolean {
+	if (typeof window === "undefined") return false;
+	return new URLSearchParams(window.location.search).get("preview") === "1";
 }
 
 export function applyKeyboardFocusStyle(style: KeyboardFocusStyle): void {
-	document.documentElement.dataset.kbdFocus = style;
-	window.dispatchEvent(new CustomEvent<KeyboardFocusStyle>(STYLE_EVENT, { detail: style }));
+	if (typeof document !== "undefined") {
+		document.documentElement.dataset.kbdFocus = style;
+	}
+	updateCachedWebSettings({ keyboardFocusStyle: style });
 }
 
-/** 读取并订阅 Web 方向键选中样式。 */
+/** 读取并订阅 Web 方向键选中样式（全页共享单份 `/api/settings` 缓存与订阅）。 */
 export function useKeyboardFocusStyle(): KeyboardFocusStyle {
-	const [style, setStyle] = useState<KeyboardFocusStyle>(currentKeyboardFocusStyle);
-	useEffect(() => {
-		let controller: AbortController | undefined;
-		const refresh = () => {
-			controller?.abort();
-			const request = new AbortController();
-			controller = request;
-			void apiJson<{ keyboardFocusStyle?: string }>("/api/settings", { signal: request.signal })
-				.then((data) => {
-					if (request.signal.aborted) return;
-					const next = normalizeKeyboardFocusStyle(data.keyboardFocusStyle);
-					document.documentElement.dataset.kbdFocus = next;
-					setStyle(next);
-				})
-				.catch(() => {
-					/* 保留上次确认的样式。 */
-				});
-		};
-		const onLocal = () => {
-			controller?.abort();
-			setStyle(currentKeyboardFocusStyle());
-		};
-		window.addEventListener(STYLE_EVENT, onLocal);
-		refresh();
-		const unsubscribe = subscribeGlobalEvents((name, event) => {
-			if (name === "open" || name === "reset") {
-				refresh();
-				return;
-			}
-			if (name !== "state") return;
-			try {
-				const change = JSON.parse(event?.data ?? "null");
-				if (change?.type === "settings_changed" && change.scope === "web") refresh();
-			} catch {
-				/* 忽略格式异常事件。 */
-			}
-		});
-		return () => {
-			window.removeEventListener(STYLE_EVENT, onLocal);
-			unsubscribe();
-			controller?.abort();
-		};
-	}, []);
-	return style;
+	return useWebSettings(!isPreviewLocation()).keyboardFocusStyle;
 }
 
 type PointerListener = (point: PointerPosition) => void;

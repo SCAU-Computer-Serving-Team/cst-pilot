@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 /// Canonical relative path of the bundled system prompt under `app/prompts/`.
 pub const SYSTEM_PROMPT_REL_PATH: &str = "app/prompts/AGENTS.md";
 
-/// Legacy relative path kept temporarily for two-stage in-place updater migration (ADR-053).
+/// Legacy relative path kept temporarily for two-stage in-place updater migration (ADR-055).
 pub const LEGACY_SYSTEM_PROMPT_REL_PATH: &str = "app/prompts/APPEND_SYSTEM.md";
 
 /// Single source of truth for all bundled CST Pilot skills under `app/skills/<name>/SKILL.md`.

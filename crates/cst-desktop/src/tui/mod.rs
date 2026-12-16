@@ -356,6 +356,7 @@ impl TuiView {
             return false;
         };
         let editor = &cache.engine.editor;
+        let mut dropped_cids: Vec<String> = Vec::new();
         let new_rev = self.client.with_workspace_mut(|ws| {
             let rev = ws.draft_edit_revision(&key);
             if ws.active_draft_key() != key || rev != editor.last_synced_edit_rev {
@@ -363,6 +364,20 @@ impl TuiView {
             }
             let mut draft = ws.draft(&key).cloned().unwrap_or_default();
             editor.write_to_draft(&mut draft);
+            // Sync-remove any dual-Ctrl TUI image if user deleted its staged path from the editor text.
+            // Checks explicit `is_tui_path_bound()` so plain or env-stripped GUI images are never removed.
+            draft.images.retain(|img| {
+                if img.is_tui_path_bound()
+                    && let Some(sp) = img.staged_path()
+                    && !draft.text.contains(sp)
+                {
+                    if let Some(cid) = img.capture_id() {
+                        dropped_cids.push(cid.to_owned());
+                    }
+                    return false;
+                }
+                true
+            });
             if ws.draft(&key).is_some_and(|prev| *prev == draft)
                 || (ws.draft(&key).is_none() && draft == cst_client::ComposerDraft::default())
             {
@@ -371,6 +386,9 @@ impl TuiView {
             *ws.draft_mut(key.clone()) = draft;
             Some(ws.draft_edit_revision(&key))
         });
+        for cid in dropped_cids {
+            self.client.delete_staged_capture_bg(cid);
+        }
         if let Some(rev) = new_rev {
             cache.engine.editor.last_synced_edit_rev = rev;
             true
@@ -895,8 +913,8 @@ impl TuiView {
         for entry in item.entries() {
             match entry {
                 ClipboardEntry::Image(img) => {
-                    image_payloads
-                        .push((img.bytes.clone(), Some("clipboard-image.png".to_owned())));
+                    let name = crate::clipboard_image_default_name(img.format());
+                    image_payloads.push((img.bytes.clone(), Some(name)));
                 }
                 ClipboardEntry::ExternalPaths(paths) => {
                     for p in paths.paths() {
@@ -943,6 +961,8 @@ impl TuiView {
                     let pool = client.with_workspace(|ws| std::sync::Arc::clone(ws.image_pool()));
                     let mut handles = Vec::new();
                     for (bytes, name) in raw_images {
+                        let bytes = crate::normalize_pasted_image_bytes(bytes)
+                            .map_err(|e| e.to_string())?;
                         let h = pool.admit_image(bytes, name).map_err(|e| e.to_string())?;
                         handles.push(h);
                     }
@@ -1118,10 +1138,13 @@ impl TuiView {
                                 raw,
                             });
                         }
-                        for id in item.attachment_ids {
+                        for (idx, id) in item.attachment_ids.into_iter().enumerate() {
                             let bytes =
                                 client.get_session_attachment_bytes(sid.clone(), id).await?;
-                            draft.attach_image(pool.admit_image(bytes, None)?)?;
+                            let env_ctx = item.attachment_env_contexts.get(idx).cloned().flatten();
+                            draft.attach_image(
+                                pool.admit_image_with_context(bytes, None, env_ctx)?,
+                            )?;
                         }
                         client.delete_queue_item(sid.clone(), id, version).await?;
                         Ok(Some(draft))
