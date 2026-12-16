@@ -362,3 +362,141 @@ fn persisted(server: &E2eServerHarness, text: &str) -> bool {
         .iter()
         .any(|file| std::fs::read_to_string(file).is_ok_and(|data| data.contains(text)))
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn web_pwsh_readonly_diagnostics_and_guard_rejection() {
+    if cst_kit::ps_common::resolve_powershell_51().is_none() {
+        return;
+    }
+    WebBrowser::run(
+        "web_pwsh",
+        ServerHarnessOptions::default(),
+        async |browser, server| {
+            let (_app, _context, page) = active_page(browser, server).await;
+
+            browser.step("verify /skill:pwsh autocomplete in Web composer");
+            page.fill(COMPOSER, "/skill:pw").await.unwrap();
+            page.wait_for_text("只读 PowerShell 诊断与网络排障")
+                .await
+                .unwrap();
+
+            browser.step("run real pwsh diagnostics, truncation, and guard rejection");
+            let auth_path = server.fixture.config_dir().join("auth.json");
+            let auth_escaped = auth_path.to_string_lossy().replace('\'', "''");
+            server.mock_llm().enqueue_many([
+                MockTurn::tool_calls(
+                    None,
+                    vec![
+                        MockToolCall::new(
+                            "web-pwsh-net",
+                            "pwsh",
+                            json!({
+                                "code": "@(Get-NetIPAddress | Select-Object -First 2 IPAddress) | ConvertTo-Json -Compress"
+                            }),
+                        ),
+                        MockToolCall::new(
+                            "web-pwsh-trunc",
+                            "pwsh",
+                            json!({
+                                "code": "1..1200 | ForEach-Object { Write-Output ('WEBROW-' + $_ + '-' + ('Q' * 45)) }"
+                            }),
+                        ),
+                        MockToolCall::new(
+                            "web-pwsh-blocked",
+                            "pwsh",
+                            json!({
+                                "code": format!("Get-Content '{auth_escaped}'")
+                            }),
+                        ),
+                    ],
+                ),
+                MockTurn::text("网页端 PowerShell 诊断已完成"),
+            ]);
+            send(&page, "在浏览器执行 pwsh 诊断并测试只读守卫").await;
+            page.wait_for_text("网页端 PowerShell 诊断已完成")
+                .await
+                .unwrap();
+            page.wait_for(
+                "pwsh turn settled",
+                "!document.querySelector('.assistant-turn[data-live]')",
+            )
+            .await
+            .unwrap();
+
+            if page
+                .eval_json::<bool>(
+                    "Boolean(document.querySelector('.turn-process-head[aria-expanded=false]'))",
+                )
+                .await
+                .unwrap()
+            {
+                page.click(".turn-process-head[aria-expanded='false']")
+                    .await
+                    .unwrap();
+            }
+            page.click(".tool-group-heading[aria-expanded='false']")
+                .await
+                .unwrap();
+            page.wait_for(
+                "two succeeded and one failed pwsh cards",
+                "document.querySelectorAll('.tool-group .tool-card .tool-status-icon--success').length === 2 && document.querySelectorAll('.tool-group .tool-card .tool-status-icon--error').length === 1",
+            )
+            .await
+            .unwrap();
+
+            // Expand all 3 pwsh cards and verify headings, NetTCPIP module, truncation notice, and zero secret leak
+            page.eval_json::<bool>(
+                r#"(() => {
+                    document.querySelectorAll('.tool-group .tool-card-heading[aria-expanded="false"]').forEach(el => el.click());
+                    return true;
+                })()"#,
+            )
+            .await
+            .unwrap();
+            page.wait_for_text("pwsh · 已完成").await.unwrap();
+            page.wait_for_text("pwsh · 执行失败").await.unwrap();
+            page.wait_for_text("NetTCPIP").await.unwrap();
+            page.wait_for_text("结果已截断").await.unwrap();
+
+            let dom: String = page.eval_json("document.body.innerText").await.unwrap();
+            assert!(dom.contains("加载模块"), "expected 加载模块 label in DOM");
+            assert!(
+                !dom.contains(DEFAULT_MOCK_API_KEY),
+                "Web DOM leaked auth.json secret"
+            );
+            assert!(
+                !persisted(server, DEFAULT_MOCK_API_KEY),
+                "session jsonl leaked auth.json secret"
+            );
+            for call in ["web-pwsh-net", "web-pwsh-trunc", "web-pwsh-blocked"] {
+                assert!(persisted(server, call), "missing {call} in session jsonl");
+            }
+
+            browser.step("run codemode calling tools.pwsh inside browser session");
+            server.mock_llm().enqueue_many([
+                MockTurn::tool_calls(
+                    None,
+                    vec![MockToolCall::new(
+                        "web-cm-pwsh",
+                        "codemode",
+                        json!({
+                            "code": r#"// 浏览器验证 codemode 联动 pwsh
+const r = await tools.pwsh({ code: "@{ ok = $true; val = 42 } | ConvertTo-Json -Compress" });
+return { ok: r.data?.ok, val: r.data?.val };"#
+                        }),
+                    )],
+                ),
+                MockTurn::text("联动脚本执行成功"),
+            ]);
+            send(&page, "通过 codemode 调用 pwsh").await;
+            page.wait_for_text("联动脚本执行成功").await.unwrap();
+            page.wait_for_selector(".special-tool--codemode[data-state='success']")
+                .await
+                .unwrap();
+            assert!(persisted(server, "web-cm-pwsh"));
+            assert_no_js_errors(&page);
+        },
+    )
+    .await;
+}

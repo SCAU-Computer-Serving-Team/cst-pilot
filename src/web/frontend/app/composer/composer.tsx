@@ -61,6 +61,7 @@ const commandLabels: Record<string, string> = {
 	"/skill:eventlog": "崩溃、蓝屏与服务历史",
 	"/skill:files": "查找文件和检索正文",
 	"/skill:ls": "目录索引与文件列表",
+	"/skill:pwsh": "只读 PowerShell 诊断与网络排障",
 	"/skill:runbook": "手动修复命令清单",
 	"/skill:startup": "开机启动项",
 	"/skill:sys": "系统概览",

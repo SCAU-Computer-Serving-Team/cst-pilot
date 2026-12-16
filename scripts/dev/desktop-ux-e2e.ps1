@@ -239,8 +239,9 @@ function Expand-IsolatedKit {
     $promptsDir = Join-Path $KitRoot 'app\prompts'
     $skillsDir = Join-Path $KitRoot 'app\skills'
     $fontsDir = Join-Path $KitRoot 'app\fonts'
+    $toolsDir = Join-Path $KitRoot 'app\tools'
     $appDir = Join-Path $KitRoot 'app'
-    New-Item -ItemType Directory -Force -Path $configDir, $sessionsDir, $promptsDir, $skillsDir, $fontsDir, (Join-Path $KitRoot '.state') | Out-Null
+    New-Item -ItemType Directory -Force -Path $configDir, $sessionsDir, $promptsDir, $skillsDir, $fontsDir, $toolsDir, (Join-Path $KitRoot '.state') | Out-Null
 
     foreach ($exe in @('cst-pilot.exe', 'cst-server.exe', 'cst-updater.exe')) {
         $src = Join-Path $SourceBinDir $exe
@@ -259,8 +260,9 @@ function Expand-IsolatedKit {
         Set-Content -LiteralPath $verDst -Value 'cst-pilot 0.1.0' -Encoding utf8NoBOM
     }
     Copy-Item -Path (Join-Path $repoRoot 'assets\fonts\*') -Destination $fontsDir -Force
-    Copy-Item -LiteralPath (Join-Path $repoRoot 'app\prompts\APPEND_SYSTEM.md') -Destination (Join-Path $promptsDir 'APPEND_SYSTEM.md') -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'app\prompts\AGENTS.md') -Destination (Join-Path $promptsDir 'AGENTS.md') -Force
     Copy-Item -Path (Join-Path $repoRoot 'app\skills\*') -Destination $skillsDir -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'app\tools\pwsh-bootstrap.ps1') -Destination $toolsDir -Force
 
     # 1. Generate F-AuthAndModels + F-IconWall + F-LargeModels (400 enabled models catalog)
     $modelItems = for ($i = 1; $i -le $fixtureModelCount; $i++) {

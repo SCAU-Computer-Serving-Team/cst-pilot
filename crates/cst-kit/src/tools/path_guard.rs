@@ -106,9 +106,15 @@ impl VerifiedSearchEntry {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SearchGuardError {
-    /// Protected secret, `.state/`, `.git`, or reparse/symlink escape.
+    /// Protected secret, `.state/`, or `.git`.
     /// Callers must never count this in `skipped` or `truncated`.
     PolicyDenied,
+    /// Symlink, junction, App Execution Alias, or other non-cloud reparse point.
+    /// Callers must never count this in `skipped` or `truncated`.
+    ReparsePoint,
+    /// Unhydrated cloud placeholder file or directory (OneDrive/iCloud/etc.).
+    /// Callers must never count this in `skipped` or `truncated`.
+    CloudPlaceholder,
     /// Non-policy I/O, access denied, or stale/missing entry failure.
     IoOrAccess,
 }
@@ -367,6 +373,8 @@ impl PathGuardSession {
             })?;
             let (resolved, meta) = inspect_search_handle(&file, true).map_err(|err| match err {
                 SearchGuardError::PolicyDenied => denied(),
+                SearchGuardError::ReparsePoint => reparse_search_target_unsupported(),
+                SearchGuardError::CloudPlaceholder => cloud_search_target_unsupported(),
                 SearchGuardError::IoOrAccess => "目标路径无法读取。".to_owned(),
             })?;
             if is_unc_or_network_path(&resolved) {
@@ -385,6 +393,8 @@ impl PathGuardSession {
                 let (dir_resolved, dir_meta) =
                     inspect_search_handle(&dir_handle, true).map_err(|err| match err {
                         SearchGuardError::PolicyDenied => denied(),
+                        SearchGuardError::ReparsePoint => reparse_search_target_unsupported(),
+                        SearchGuardError::CloudPlaceholder => cloud_search_target_unsupported(),
                         SearchGuardError::IoOrAccess => "目标目录无权枚举。".to_owned(),
                     })?;
                 if !dir_meta.is_dir
@@ -418,7 +428,7 @@ impl PathGuardSession {
                 }
             })?;
             if is_link(&link_meta) {
-                return Err(denied());
+                return Err(reparse_search_target_unsupported());
             }
             let (resolved, meta) = inspect_path(path).map_err(|_| "目标路径无法读取。")?;
             if has_git_component(&resolved) {
@@ -508,7 +518,7 @@ impl PathGuardSession {
             let link_meta =
                 std::fs::symlink_metadata(path).map_err(|_| SearchGuardError::IoOrAccess)?;
             if is_link(&link_meta) {
-                return Err(SearchGuardError::PolicyDenied);
+                return Err(SearchGuardError::ReparsePoint);
             }
             let (resolved, meta) = inspect_path(path).map_err(|_| SearchGuardError::IoOrAccess)?;
             if meta.is_dir && !allow_dir {
@@ -591,46 +601,25 @@ impl PathGuardSession {
             return Err(SearchGuardError::PolicyDenied);
         }
         let file = open_grep_handle_no_follow(path).map_err(|err| {
+            if is_link_open_error(&err) {
+                return SearchGuardError::ReparsePoint;
+            }
             if err.kind() == io::ErrorKind::InvalidData {
                 SearchGuardError::PolicyDenied
             } else {
                 SearchGuardError::IoOrAccess
             }
         })?;
+        #[cfg(windows)]
+        let (resolved, meta) = inspect_search_handle(&file, false)?;
+        #[cfg(not(windows))]
         let (resolved, meta) =
-            inspect_opened_file(&file, path).map_err(|_| SearchGuardError::PolicyDenied)?;
+            inspect_opened_file(&file, path).map_err(|_| SearchGuardError::IoOrAccess)?;
         if meta.unhydrated {
-            return Err(SearchGuardError::PolicyDenied);
+            return Err(SearchGuardError::CloudPlaceholder);
         }
         if !meta.is_file {
             return Err(SearchGuardError::IoOrAccess);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::io::AsRawHandle;
-            use windows::Win32::Foundation::HANDLE;
-            use windows::Win32::Storage::FileSystem::{
-                FILE_ATTRIBUTE_TAG_INFO, FileAttributeTagInfo, GetFileInformationByHandleEx,
-            };
-            if meta.attrs & FILE_ATTRIBUTE_REPARSE_POINT_BITS != 0 {
-                let mut tag_info = FILE_ATTRIBUTE_TAG_INFO::default();
-                // SAFETY: The opened file owns the live handle, and the writable tag record matches the info class.
-                unsafe {
-                    GetFileInformationByHandleEx(
-                        HANDLE(file.as_raw_handle()),
-                        FileAttributeTagInfo,
-                        (&raw mut tag_info).cast(),
-                        std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
-                    )
-                }
-                .map_err(|_| SearchGuardError::PolicyDenied)?;
-                if should_reject_windows_open_attrs(
-                    tag_info.FileAttributes,
-                    Some(tag_info.ReparseTag),
-                ) {
-                    return Err(SearchGuardError::PolicyDenied);
-                }
-            }
         }
         if is_unc_or_network_path(&resolved) || has_git_component(&resolved) {
             return Err(SearchGuardError::PolicyDenied);
@@ -647,6 +636,11 @@ impl PathGuardSession {
             && (vol_serial == 0 || vol_serial != expected_root.vol_serial)
         {
             return Err(SearchGuardError::PolicyDenied);
+        }
+        #[cfg(windows)]
+        if !expected_root.is_dir && (expected_root.index64 == 0 || index64 != expected_root.index64)
+        {
+            return Err(SearchGuardError::IoOrAccess);
         }
         self.verify_resolved_strict(&resolved, meta)
             .map_err(|_| SearchGuardError::PolicyDenied)?;
@@ -712,7 +706,7 @@ impl PathGuardSession {
             err
         })?;
         if meta.unhydrated {
-            return Err("目标文件无法打开。".into());
+            return Err("目标文件为未本地驻留的云占位文件，已拒绝读取以避免触发在线下载。".into());
         }
         if !meta.is_file {
             return Err("目标路径不是普通文件。".into());
@@ -995,6 +989,24 @@ fn is_link(meta: &Metadata) -> bool {
 }
 
 #[cfg(windows)]
+#[derive(Debug)]
+enum GuardedOpenError {
+    Directory,
+    CloudPlaceholder,
+    ReparsePoint,
+}
+
+#[cfg(windows)]
+impl std::fmt::Display for GuardedOpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+#[cfg(windows)]
+impl std::error::Error for GuardedOpenError {}
+
+#[cfg(windows)]
 fn open_read_handle(path: &Path) -> io::Result<File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
@@ -1008,8 +1020,11 @@ fn open_read_handle(path: &Path) -> io::Result<File> {
     // preventing cloud-placeholder hydration, outbound SMB symlink traversal, and pipe blocking.
     let pre = std::fs::symlink_metadata(path)?;
     let attrs = pre.file_attributes();
-    if attrs & (FILE_ATTRIBUTE_DIRECTORY_BITS | FILE_ATTRIBUTE_UNHYDRATED_MASK) != 0 {
-        return Err(io::Error::other("non-regular or unhydrated cloud file"));
+    if attrs & FILE_ATTRIBUTE_DIRECTORY_BITS != 0 {
+        return Err(io::Error::other(GuardedOpenError::Directory));
+    }
+    if attrs & FILE_ATTRIBUTE_UNHYDRATED_MASK != 0 {
+        return Err(io::Error::other(GuardedOpenError::CloudPlaceholder));
     }
     if attrs & FILE_ATTRIBUTE_REPARSE_POINT_BITS != 0 {
         let raw_reparse = std::fs::OpenOptions::new()
@@ -1034,10 +1049,7 @@ fn open_read_handle(path: &Path) -> io::Result<File> {
         }
         .map_err(io::Error::other)?;
         if should_reject_windows_open_attrs(tag_info.FileAttributes, Some(tag_info.ReparseTag)) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "reparse point rejected",
-            ));
+            return Err(io::Error::other(GuardedOpenError::ReparsePoint));
         }
     }
     File::open(path)
@@ -1228,14 +1240,7 @@ fn inspect_search_handle(
     };
 
     let meta = handle_meta(file).map_err(|_| SearchGuardError::IoOrAccess)?;
-    if meta.is_dir {
-        if !allow_dir {
-            return Err(SearchGuardError::IoOrAccess);
-        }
-        if meta.attrs & (FILE_ATTRIBUTE_REPARSE_POINT_BITS | FILE_ATTRIBUTE_UNHYDRATED_MASK) != 0 {
-            return Err(SearchGuardError::PolicyDenied);
-        }
-    } else if meta.attrs & FILE_ATTRIBUTE_REPARSE_POINT_BITS != 0 {
+    let tag = if meta.attrs & FILE_ATTRIBUTE_REPARSE_POINT_BITS != 0 {
         let mut tag_info = FILE_ATTRIBUTE_TAG_INFO::default();
         let handle = HANDLE(file.as_raw_handle());
         // SAFETY: The borrowed file handle stays live and the writable tag record matches the info class.
@@ -1247,13 +1252,37 @@ fn inspect_search_handle(
                 std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
             )
         }
-        .map_err(|_| SearchGuardError::PolicyDenied)?;
-        if !crate::diagnostics::walk::is_cloud_reparse_tag(tag_info.ReparseTag) {
-            return Err(SearchGuardError::PolicyDenied);
-        }
-    }
+        .map_err(|_| SearchGuardError::IoOrAccess)?;
+        Some(tag_info.ReparseTag)
+    } else {
+        None
+    };
+    classify_search_attrs(meta.attrs, tag, allow_dir)?;
     let resolved = handle_final_path(file).map_err(|_| SearchGuardError::IoOrAccess)?;
     Ok((resolved, meta))
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn classify_search_attrs(
+    attrs: u32,
+    tag: Option<u32>,
+    allow_dir: bool,
+) -> Result<(), SearchGuardError> {
+    let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY_BITS != 0;
+    let reparse = attrs & FILE_ATTRIBUTE_REPARSE_POINT_BITS != 0;
+    if reparse && !tag.is_some_and(crate::diagnostics::walk::is_cloud_reparse_tag) {
+        return Err(SearchGuardError::ReparsePoint);
+    }
+    if attrs & FILE_ATTRIBUTE_UNHYDRATED_MASK != 0 {
+        return Err(SearchGuardError::CloudPlaceholder);
+    }
+    if is_dir && reparse {
+        return Err(SearchGuardError::ReparsePoint);
+    }
+    if is_dir && !allow_dir {
+        return Err(SearchGuardError::IoOrAccess);
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -1401,10 +1430,29 @@ fn reject_symlink_ancestors(path: &Path) -> Result<(), String> {
             // Stop at volume root (`C:\` or `/`).
             break;
         }
-        if let Ok(meta) = std::fs::symlink_metadata(ancestor)
-            && is_link(&meta)
+        let Ok(meta) = std::fs::symlink_metadata(ancestor) else {
+            continue;
+        };
+        #[cfg(windows)]
         {
-            return Err(denied());
+            use std::os::windows::fs::MetadataExt;
+            if is_link(&meta) || meta.file_attributes() & FILE_ATTRIBUTE_UNHYDRATED_MASK != 0 {
+                let handle = open_search_handle_no_follow(ancestor, false)
+                    .map_err(|_| "无法检查检索路径的上级目录。".to_owned())?;
+                match inspect_search_handle(&handle, true) {
+                    Err(SearchGuardError::CloudPlaceholder) => {
+                        return Err(cloud_search_target_unsupported());
+                    }
+                    Err(SearchGuardError::ReparsePoint) => {
+                        return Err("检索路径包含符号链接或重解析点目录，不支持跨链接检索。".into());
+                    }
+                    _ => return Err("无法检查检索路径的上级目录。".into()),
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        if is_link(&meta) {
+            return Err("检索路径包含符号链接或重解析点目录，不支持跨链接检索。".into());
         }
     }
     Ok(())
@@ -1436,11 +1484,56 @@ fn denied() -> String {
     "权限拒绝：禁止读取或枚举凭据文件与运行态目录。".into()
 }
 
+fn reparse_search_target_unsupported() -> String {
+    "目标路径为符号链接、目录联接或应用执行别名（重解析点），不支持直接检索。".into()
+}
+
+#[cfg(windows)]
+fn cloud_search_target_unsupported() -> String {
+    "目标路径未在本地驻留（云占位或离线项），已跳过以避免触发下载。".into()
+}
+
 fn git_search_excluded() -> String {
     "目标路径位于 .git 目录内，不在文件检索范围内。".into()
 }
 
+pub(crate) fn is_windows_file_lock_error(err: &io::Error) -> bool {
+    cfg!(windows) && matches!(err.raw_os_error(), Some(32 | 33))
+}
+
+fn is_link_open_error(err: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        err.raw_os_error() == Some(libc::ELOOP)
+    }
+    #[cfg(windows)]
+    {
+        matches!(
+            err.get_ref()
+                .and_then(|e| e.downcast_ref::<GuardedOpenError>()),
+            Some(GuardedOpenError::ReparsePoint)
+        )
+    }
+}
+
 fn classify_open_file_error(path: &Path, err: &io::Error) -> String {
+    if is_link_open_error(err) {
+        return "目标文件为受限重解析点或符号链接，不支持读取。".into();
+    }
+    #[cfg(windows)]
+    if let Some(reason) = err
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<GuardedOpenError>())
+    {
+        return match reason {
+            GuardedOpenError::Directory => "目标路径不是普通文件。",
+            GuardedOpenError::CloudPlaceholder => {
+                "目标文件为未本地驻留的云占位文件，已拒绝读取以避免触发在线下载。"
+            }
+            GuardedOpenError::ReparsePoint => "目标文件为受限重解析点或符号链接，不支持读取。",
+        }
+        .into();
+    }
     if err.kind() == io::ErrorKind::NotFound {
         return "目标文件不存在。".into();
     }
@@ -1450,10 +1543,13 @@ fn classify_open_file_error(path: &Path, err: &io::Error) -> String {
     {
         return "目标路径不是普通文件。".into();
     }
+    if is_windows_file_lock_error(err) {
+        return "目标文件无法打开（正被其他进程独占锁定），请确认文件未被占用后重试。".into();
+    }
     if err.kind() == io::ErrorKind::PermissionDenied {
         return "目标文件无权限访问。".into();
     }
-    "目标文件无法打开。".into()
+    "目标文件无法打开（可能被其他进程锁定、路径失效或发生 I/O 异常）。".into()
 }
 
 pub(crate) fn path_key(path: &Path) -> String {
@@ -1553,6 +1649,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn open_errors_keep_stable_contracts_and_use_platform_specific_lock_codes() {
+        let path = Path::new("file-not-looked-up");
+        let not_found = io::Error::from(io::ErrorKind::NotFound);
+        assert_eq!(
+            classify_open_file_error(path, &not_found),
+            "目标文件不存在。"
+        );
+        for code in [32, 33] {
+            assert_eq!(
+                classify_open_file_error(path, &io::Error::from_raw_os_error(code))
+                    .contains("独占锁定"),
+                cfg!(windows)
+            );
+        }
+        #[cfg(windows)]
+        for (reason, message) in [
+            (GuardedOpenError::Directory, "目标路径不是普通文件。"),
+            (
+                GuardedOpenError::CloudPlaceholder,
+                "目标文件为未本地驻留的云占位文件，已拒绝读取以避免触发在线下载。",
+            ),
+            (
+                GuardedOpenError::ReparsePoint,
+                "目标文件为受限重解析点或符号链接，不支持读取。",
+            ),
+        ] {
+            assert_eq!(
+                classify_open_file_error(path, &io::Error::other(reason)),
+                message
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_nofollow_reports_link_separately_from_io_error() {
+        let root = std::env::temp_dir().join(format!("cst-guard-link-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let file = root.join("file");
+        let link = root.join("link");
+        std::fs::write(&file, "file").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let guard = PathGuard::new(&root).unwrap();
+        let session = guard.session();
+        let search_root = session.verify_search_root(&root).unwrap();
+        assert!(session.open_file(&link).unwrap_err().contains("符号链接"));
+        assert!(matches!(
+            session.open_grep_file(&link, &search_root),
+            Err(SearchGuardError::ReparsePoint)
+        ));
+        assert!(
+            classify_open_file_error(&link, &io::Error::from_raw_os_error(libc::EIO))
+                .contains("I/O 异常")
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn windows_128bit_file_identity_distinguishes_high_bits_and_rejects_sentinels() {
         let mut id_a = [0u8; 16];
         id_a[0] = 7;
@@ -1597,6 +1752,35 @@ mod tests {
                 proptest::prop_assert!(should_reject_windows_open_attrs(reparse, tag));
             }
         }
+    }
+
+    #[test]
+    fn search_attrs_distinguish_links_from_offline_cloud_files_and_directories() {
+        let reparse = FILE_ATTRIBUTE_REPARSE_POINT_BITS;
+        let dir = FILE_ATTRIBUTE_DIRECTORY_BITS;
+        let cloud = Some(0x9000_001A);
+        let junction = Some(0xA000_0003);
+        for offline in [
+            FILE_ATTRIBUTE_OFFLINE_BITS,
+            FILE_ATTRIBUTE_RECALL_ON_OPEN_BITS,
+            FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS_BITS,
+        ] {
+            for kind in [0, dir] {
+                assert_eq!(
+                    classify_search_attrs(reparse | offline | kind, cloud, true),
+                    Err(SearchGuardError::CloudPlaceholder)
+                );
+                assert_eq!(
+                    classify_search_attrs(reparse | offline | kind, junction, true),
+                    Err(SearchGuardError::ReparsePoint)
+                );
+            }
+        }
+        assert_eq!(classify_search_attrs(reparse, cloud, false), Ok(()));
+        assert_eq!(
+            classify_search_attrs(reparse | dir, cloud, true),
+            Err(SearchGuardError::ReparsePoint)
+        );
     }
 
     #[test]
@@ -1659,6 +1843,27 @@ mod tests {
         assert!(reject_unsafe_windows_path(Path::new(r"\\?\UNC\fileserver\share\a.log")).is_ok());
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn grep_rechecks_identity_when_the_requested_file_is_replaced() {
+        let root = std::env::temp_dir().join(format!("cst-grep-identity-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("log.txt");
+        std::fs::write(&target, "original").unwrap();
+        let guard = PathGuard::new(&root).unwrap();
+        let session = guard.session();
+        let verified = session.verify_search_root(&target).unwrap();
+        assert!(session.open_grep_file(&target, &verified).is_ok());
+
+        std::fs::rename(&target, root.join("old.log")).unwrap();
+        std::fs::write(&target, "replacement").unwrap();
+        assert!(matches!(
+            session.open_grep_file(&target, &verified),
+            Err(SearchGuardError::IoOrAccess)
+        ));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn open_file_distinguishes_missing_and_directory_and_git_search_uses_specific_message() {
         let root = std::env::temp_dir().join(format!("cst-guard-msg-{}", uuid::Uuid::new_v4()));
@@ -1686,6 +1891,31 @@ mod tests {
 
         let state_err = session.verify_search_root(&state_dir).unwrap_err();
         assert_eq!(state_err, "权限拒绝：禁止读取或枚举凭据文件与运行态目录。");
+
+        // Directory junction (reparse point, requires no admin on Windows) must report
+        // a reparse-point message rather than credential/state policy denial.
+        #[cfg(windows)]
+        {
+            let junction = root.join("sub-junction");
+            let mklink_ok = std::process::Command::new("cmd.exe")
+                .args([
+                    "/c",
+                    "mklink",
+                    "/J",
+                    &junction.to_string_lossy(),
+                    &sub_dir.to_string_lossy(),
+                ])
+                .status()
+                .is_ok_and(|s| s.success());
+            if mklink_ok {
+                let reparse_err = session.verify_search_root(&junction).unwrap_err();
+                assert!(
+                    reparse_err.contains("重解析点") && !reparse_err.contains("凭据文件"),
+                    "unexpected reparse error: {reparse_err}"
+                );
+                let _ = std::fs::remove_dir(&junction);
+            }
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

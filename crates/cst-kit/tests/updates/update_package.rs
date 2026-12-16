@@ -103,7 +103,7 @@ fn defaults() -> BTreeMap<String, Vec<u8>> {
             b"SIL OFL 1.1".to_vec(),
         ),
         (
-            "app/prompts/APPEND_SYSTEM.md".into(),
+            "app/prompts/AGENTS.md".into(),
             b"mock system instructions".to_vec(),
         ),
         (
@@ -124,6 +124,10 @@ fn defaults() -> BTreeMap<String, Vec<u8>> {
     files.insert(
         "app/telemetry/timserver_1.crt".into(),
         b"mock public certificate".to_vec(),
+    );
+    files.insert(
+        "app/tools/pwsh-bootstrap.ps1".into(),
+        b"# mock pwsh bootstrap".to_vec(),
     );
     files
 }
@@ -921,5 +925,47 @@ mod windows_tests {
                 .is_err()
         );
         assert_eq!(f.stages(), 0);
+    }
+
+    #[tokio::test]
+    async fn staging_accepts_legacy_append_system_bridge_and_rejects_missing_prompt() {
+        // Bridge release package containing only `app/prompts/APPEND_SYSTEM.md` must pass
+        let f = Fixture::new();
+        let mut bridge = defaults();
+        let content = bridge.remove("app/prompts/AGENTS.md").unwrap();
+        bridge.insert("app/prompts/APPEND_SYSTEM.md".into(), content);
+        let (info, zip) = bundle(&bridge, &[]);
+        let mock = Mock::new(&info, zip);
+        let client = mock.client();
+        let release = client
+            .check("v0.6.2", CancellationToken::new())
+            .await
+            .unwrap()
+            .unwrap();
+        let prepared = client
+            .prepare(&f.0, &release, CancellationToken::new())
+            .await
+            .unwrap();
+        drop(prepared);
+
+        // Missing both `AGENTS.md` and `APPEND_SYSTEM.md` must be rejected
+        let f2 = Fixture::new();
+        let mut no_prompt = defaults();
+        no_prompt.remove("app/prompts/AGENTS.md");
+        let (info2, zip2) = bundle(&no_prompt, &[]);
+        let mock2 = Mock::new(&info2, zip2);
+        let client2 = mock2.client();
+        let release2 = client2
+            .check("v0.6.2", CancellationToken::new())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            client2
+                .prepare(&f2.0, &release2, CancellationToken::new())
+                .await
+                .is_err()
+        );
+        assert_eq!(f2.stages(), 0);
     }
 }

@@ -301,6 +301,26 @@ impl Storage {
         Ok(Some(bytes))
     }
 
+    /// Reads the bundled prompt, falling back only when the canonical file is absent.
+    pub fn read_system_prompt(&self) -> Result<(PathBuf, String), String> {
+        let _prompts = self.pin_directory(Path::new("app/prompts"), false)?;
+        for relative in [
+            crate::layout::SYSTEM_PROMPT_REL_PATH,
+            crate::layout::LEGACY_SYSTEM_PROMPT_REL_PATH,
+        ] {
+            let path = self.root.join(relative);
+            if let Some(bytes) = self.read_limited(&path, 4 * 1024 * 1024)? {
+                let mut text = String::from_utf8(bytes)
+                    .map_err(|_| "工具包系统提示词不是有效的 UTF-8 文件。")?;
+                if text.starts_with('\u{FEFF}') {
+                    text.drain(..'\u{FEFF}'.len_utf8());
+                }
+                return Ok((path, text));
+            }
+        }
+        Err("工具包缺少资源：app/prompts/AGENTS.md。".into())
+    }
+
     pub fn atomic_checked(
         &self,
         file: &Path,

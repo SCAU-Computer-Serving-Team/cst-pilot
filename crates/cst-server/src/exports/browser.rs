@@ -144,11 +144,17 @@ async fn kill_process_tree(pid: Option<u32>) {
         let taskkill = cst_os::system_directory()
             .map(|d| d.join("taskkill.exe"))
             .unwrap_or_else(|_| PathBuf::from("taskkill.exe"));
-        let _ = tokio::process::Command::new(taskkill)
-            .args(["/pid", &pid.to_string(), "/t", "/f"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .await;
+        let child = cst_os::process::with_spawn_inheritance_lock(|| {
+            tokio::process::Command::new(taskkill)
+                .args(["/pid", &pid.to_string(), "/t", "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        });
+        if let Ok(mut child) = child {
+            let _ = child.wait().await;
+        }
     }
     #[cfg(not(windows))]
     {

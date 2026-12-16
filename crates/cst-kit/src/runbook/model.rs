@@ -53,6 +53,7 @@ pub struct RunbookItem {
     pub summary: String,
     #[schemars(length(min = 1, max = 2000))]
     pub command: String,
+    /// 新建清单仅接受 "powershell"（传 "cmd" 将被建单审查拒绝）；保留 "cmd" 仅用于历史记录回放、复制与导出兼容。
     pub shell: Shell,
     #[serde(default)]
     pub admin: bool,

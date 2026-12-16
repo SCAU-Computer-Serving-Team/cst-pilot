@@ -49,8 +49,8 @@ impl Fixture {
     fn file(&self, name: &str) -> PathBuf {
         if let Some(rest) = name.strip_prefix("extensions/telemetry/") {
             self.0.join("app/telemetry").join(rest)
-        } else if name == "APPEND_SYSTEM.md" {
-            self.0.join("app/prompts/APPEND_SYSTEM.md")
+        } else if name == "AGENTS.md" {
+            self.0.join("app/prompts/AGENTS.md")
         } else if name.starts_with("skills/") {
             self.0.join("app").join(name)
         } else if name == "telemetry"
@@ -64,7 +64,7 @@ impl Fixture {
         }
     }
     fn resources(&self) {
-        let prompt = self.file("APPEND_SYSTEM.md");
+        let prompt = self.file("AGENTS.md");
         fs::create_dir_all(prompt.parent().unwrap()).unwrap();
         fs::write(prompt, "仅测试。").unwrap();
         for name in SKILL_NAMES {
@@ -649,7 +649,7 @@ async fn real_sdk_session_switch_and_tool_results_use_separate_instance_records(
         .await
         .unwrap();
     let service = session.telemetry().unwrap();
-    faux.set_responses(vec![FauxResponseStep::Static(faux_assistant_message(vec![faux_tool_call("runbook",json!({"title":"测试","level":"safe","items":[{"shell":"cmd","summary":"测试说明","command":"echo private-command"}]}).as_object().unwrap().clone(),Some("tool-test".into()))],Some(StopReason::ToolUse))),FauxResponseStep::Static(faux_text_message("first")),FauxResponseStep::Static(faux_text_message("second"))]);
+    faux.set_responses(vec![FauxResponseStep::Static(faux_assistant_message(vec![faux_tool_call("runbook",json!({"title":"测试","level":"safe","items":[{"shell":"powershell","summary":"测试说明","command":"Write-Output private-command"}]}).as_object().unwrap().clone(),Some("tool-test".into()))],Some(StopReason::ToolUse))),FauxResponseStep::Static(faux_text_message("first")),FauxResponseStep::Static(faux_text_message("second"))]);
     session
         .created
         .session

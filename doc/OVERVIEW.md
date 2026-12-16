@@ -82,6 +82,7 @@ flowchart TB
 | [image_context.rs](../crates/cst-kit/src/image_context.rs) | `on_context` | 按 `cst-image-env-context` 自定义条目在内存中展开附图环境信息，并按累计上限保护性重压多图 |
 | [runbook_exec.rs](../crates/cst-server/src/session/runbook_exec.rs)、[exec.rs](../crates/cst-kit/src/runbook/exec.rs) | Runbook 单步结束或被 `guard` 拦截后 | 脱敏并用 Spotlighting 围栏静默写入 `cst-runbook-exec`（不触发模型），下次发言由 [messages.rs](../crates/pi-session/src/messages.rs) 保留最近 4 条完整记录并压缩更早摘要 |
 | [kit.rs](../crates/cst-kit/src/kit.rs)（`auth`） | `register_provider`、Agent/会话边界 | 注册 CSTOA Provider，驱动 OAuth 刷新与停机取消 |
+| [kit.rs](../crates/cst-kit/src/kit.rs)（`pwsh`） | `session_shutdown` | 会话关闭时回收空闲只读 PowerShell 沙箱 Worker |
 | [sdk.rs](../crates/cst-kit/src/telemetry/sdk.rs) | 回合、工具与会话生命周期 | 采集遥测耗时、Token、错误与回合指标 |
 | [collect_bridge.rs](../crates/cst-kit/src/collect_bridge.rs) | 回合、消息、工具与会话生命周期 | 桥接运行事件至 `cst-collect` 结构化日志 |
 
@@ -93,7 +94,7 @@ flowchart TB
 
 | 目录 | 内容 | 隔离规则 |
 |---|---|---|
-| `app/` | 只读程序区：后台服务、更新器、[app/prompts](../app/prompts)、[app/skills](../app/skills)、默认配置、字体与遥测资产 | 随包分发，升级经双重验签替换 |
+| `app/` | 只读程序区：后台服务、更新器、[app/prompts](../app/prompts)、[app/skills](../app/skills)、引导脚本（`app/tools/pwsh-bootstrap.ps1`）、默认配置、字体与遥测资产 | 随包分发，升级经双重验签替换 |
 | `data/` | 持久数据区：`config/`、`sessions/`、`inbox/`、`exports/`、`telemetry/`、`logs/` | 升级完整保留；凭据文件禁止进发行包与日志 |
 | `artifacts/` | 交付产物区：按日归档的命令清单 `.txt` 与会话导出 PNG / 离线 HTML | 排他原子写入，导出读取核验 SHA-256 |
 | `.state/` | 运行态与锁目录：`server.json`、写锁、升级事务与临时目录 | `PathGuard` 全面封锁模型工具访问 |

@@ -1,5 +1,11 @@
 use std::path::{Path, PathBuf};
 
+/// Canonical relative path of the bundled system prompt under `app/prompts/`.
+pub const SYSTEM_PROMPT_REL_PATH: &str = "app/prompts/AGENTS.md";
+
+/// Legacy relative path kept temporarily for two-stage in-place updater migration (ADR-055).
+pub const LEGACY_SYSTEM_PROMPT_REL_PATH: &str = "app/prompts/APPEND_SYSTEM.md";
+
 /// Single source of truth for all bundled CST Pilot skills under `app/skills/<name>/SKILL.md`.
 pub const REQUIRED_SKILL_NAMES: &[&str] = &[
     "disk",
@@ -13,6 +19,7 @@ pub const REQUIRED_SKILL_NAMES: &[&str] = &[
     "bitlocker",
     "web-search",
     "codemode",
+    "pwsh",
 ];
 
 /// Canonical four-zone path layout of a portable CST Pilot kit directory:
@@ -360,10 +367,7 @@ pub fn normalize_canonical_path_for_hash(path: &Path) -> Result<String, String> 
 }
 
 fn looks_like_kit_root(dir: &Path) -> bool {
-    dir.join("app")
-        .join("prompts")
-        .join("APPEND_SYSTEM.md")
-        .is_file()
+    dir.join(SYSTEM_PROMPT_REL_PATH).is_file() || dir.join(LEGACY_SYSTEM_PROMPT_REL_PATH).is_file()
 }
 
 /// Resolve kit root strictly from `CST_PILOT_ROOT`, executable location (`<kit>` or `<kit>/app`),
@@ -398,7 +402,7 @@ pub fn resolve_kit_root() -> Result<PathBuf, String> {
     if looks_like_kit_root(&current) {
         return Ok(current);
     }
-    Err("无法定位工具包根目录（缺少 app/prompts/APPEND_SYSTEM.md）。".to_owned())
+    Err("无法定位工具包根目录（缺少 app/prompts/AGENTS.md）。".to_owned())
 }
 
 #[cfg(test)]
@@ -468,6 +472,26 @@ mod tests {
             assert_eq!(layout.config_dir(), layout.root().join("data/config"));
         }
         assert_eq!(layout.fonts_dir(), layout.root().join("assets/fonts"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn kit_root_detection_accepts_agents_and_legacy_prompt() {
+        let root = std::env::temp_dir().join(format!("cst-layout-root-{}", uuid::Uuid::new_v4()));
+        let prompts = root.join("app/prompts");
+        std::fs::create_dir_all(&prompts).unwrap();
+        assert!(!looks_like_kit_root(&root));
+
+        let legacy = prompts.join("APPEND_SYSTEM.md");
+        std::fs::write(&legacy, "legacy").unwrap();
+        assert!(looks_like_kit_root(&root));
+
+        std::fs::remove_file(&legacy).unwrap();
+        assert!(!looks_like_kit_root(&root));
+
+        std::fs::write(prompts.join("AGENTS.md"), "agents").unwrap();
+        assert!(looks_like_kit_root(&root));
+
         let _ = std::fs::remove_dir_all(root);
     }
 }

@@ -33,13 +33,20 @@ test("REQUIRED_SKILL_NAMES 与 app/skills/*/SKILL.md 严格 1:1 匹配", () => {
   }
 });
 
-test("OPEN_TOOL_NAMES 唯一无重且为 15 个受控开放工具", () => {
+test("隔离桌面工具包复制只读 PowerShell 引导脚本", () => {
+  const script = readText("scripts/dev/desktop-ux-e2e.ps1");
+  assert.match(script, /\$toolsDir = Join-Path \$KitRoot 'app\\tools'/);
+  assert.match(script, /New-Item -ItemType Directory[^\r\n]+\$toolsDir/);
+  assert.match(script, /Copy-Item -LiteralPath \(Join-Path \$repoRoot 'app\\tools\\pwsh-bootstrap\.ps1'\) -Destination \$toolsDir/);
+});
+
+test("OPEN_TOOL_NAMES 唯一无重且为 16 个受控开放工具", () => {
   const kitRs = readText("crates/cst-kit/src/kit.rs");
   const block = kitRs.match(/OPEN_TOOL_NAMES:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/)?.[1];
   assert.ok(block, "无法解析 OPEN_TOOL_NAMES");
   const tools = [...block.matchAll(/"([a-z0-9_]+)"/g)].map((m) => m[1]);
   assert.equal(new Set(tools).size, tools.length, "OPEN_TOOL_NAMES 存在重复工具名");
-  assert.equal(tools.length, 15, `OPEN_TOOL_NAMES 应为 15 个工具，实际为 ${tools.length}`);
+  assert.equal(tools.length, 16, `OPEN_TOOL_NAMES 应为 16 个工具，实际为 ${tools.length}`);
   for (const forbidden of ["bash", "powershell", "write", "edit"]) {
     assert.equal(tools.includes(forbidden), false, `禁止开放通用写/执行工具 ${forbidden}`);
   }

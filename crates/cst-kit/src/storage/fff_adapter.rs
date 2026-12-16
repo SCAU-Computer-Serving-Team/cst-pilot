@@ -176,7 +176,11 @@ pub(crate) fn query_full_snapshot_with_overlay(
             is_dir,
         ) {
             Ok(v) => v,
-            Err(SearchGuardError::PolicyDenied) => {
+            Err(
+                SearchGuardError::PolicyDenied
+                | SearchGuardError::ReparsePoint
+                | SearchGuardError::CloudPlaceholder,
+            ) => {
                 if cancel.is_cancelled() {
                     return Err(MftQueryErr::Cancelled);
                 }

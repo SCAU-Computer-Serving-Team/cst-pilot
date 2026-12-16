@@ -305,8 +305,12 @@ impl FindWorker {
             is_dir,
         ) {
             Ok(v) => v,
-            Err(SearchGuardError::PolicyDenied) => {
-                // Policy denials never increment `skipped` or `truncated`.
+            Err(
+                SearchGuardError::PolicyDenied
+                | SearchGuardError::ReparsePoint
+                | SearchGuardError::CloudPlaceholder,
+            ) => {
+                // Policy/reparse/cloud denials never increment `skipped` or `truncated`.
                 return;
             }
             Err(SearchGuardError::IoOrAccess) => {
@@ -391,7 +395,8 @@ impl Drop for FindWorker {
 #[cfg(windows)]
 mod win_walk_find {
     use super::*;
-    use crate::diagnostics::walk::{is_cloud_reparse_tag, parse_file_id_both_dir_buffer};
+    use crate::diagnostics::walk::parse_file_id_both_dir_buffer;
+    use crate::tools::path_guard::classify_search_attrs;
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Foundation::{
         CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_HANDLE_EOF, ERROR_NO_MORE_FILES,
@@ -399,16 +404,14 @@ mod win_walk_find {
     };
     use windows::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, FileIdBothDirectoryInfo, GetFileInformationByHandle,
-        GetFileInformationByHandleEx, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FileIdBothDirectoryInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+        OPEN_EXISTING,
     };
     use windows::Win32::System::IO::CancelSynchronousIo;
     use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread};
     use windows::core::PCWSTR;
-
-    const FILE_ATTRIBUTE_CLOUD_RECALL_DIR: u32 = 0x0004_0000 | 0x0040_0000;
 
     struct OwnedHandle(HANDLE);
     // SAFETY: An owned Win32 handle may be transferred to another thread without changing its lifetime.
@@ -960,7 +963,7 @@ mod win_walk_find {
         )
     }
 
-    fn open_dir_checked(task: &FindDirTask) -> Result<(OwnedHandle, u32), ()> {
+    fn open_dir_checked(task: &FindDirTask) -> Result<(OwnedHandle, u32), SearchGuardError> {
         let w = to_wide_path(&task.path);
         // SAFETY: The prepared UTF-16 path is terminated and lives through the directory open.
         let h = unsafe {
@@ -974,32 +977,31 @@ mod win_walk_find {
                 None,
             )
         }
-        .map_err(|_| ())?;
+        .map_err(|_| SearchGuardError::IoOrAccess)?;
         if h == INVALID_HANDLE_VALUE {
-            return Err(());
+            return Err(SearchGuardError::IoOrAccess);
         }
         let handle = OwnedHandle(h);
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
         // SAFETY: The opened directory is held by the guard and the info record is a writable output.
         if unsafe { GetFileInformationByHandle(handle.0, &mut info) }.is_err() {
-            return Err(());
+            return Err(SearchGuardError::IoOrAccess);
         }
         let attrs = info.dwFileAttributes;
-        if attrs & FILE_ATTRIBUTE_DIRECTORY.0 == 0
-            || attrs & (FILE_ATTRIBUTE_REPARSE_POINT.0 | FILE_ATTRIBUTE_CLOUD_RECALL_DIR) != 0
-        {
-            return Err(());
+        classify_search_attrs(attrs, None, true)?;
+        if attrs & FILE_ATTRIBUTE_DIRECTORY.0 == 0 {
+            return Err(SearchGuardError::IoOrAccess);
         }
         if let Some(ev) = task.expected_vol
             && ev != 0
             && (info.dwVolumeSerialNumber == 0 || info.dwVolumeSerialNumber != ev)
         {
-            return Err(());
+            return Err(SearchGuardError::IoOrAccess);
         }
         if let Some(eid) = task.expected_file_id.filter(|&id| id != 0) {
             let opened_id = ((info.nFileIndexHigh as u64) << 32) | (info.nFileIndexLow as u64);
             if opened_id == 0 || opened_id != eid {
-                return Err(());
+                return Err(SearchGuardError::IoOrAccess);
             }
         }
         Ok((handle, info.dwVolumeSerialNumber))
@@ -1036,6 +1038,9 @@ mod win_walk_find {
         if shared.is_root_stopped(task.root_idx) {
             return false;
         }
+        if classify_search_attrs(attrs, Some(reparse_tag), true).is_err() {
+            return true;
+        }
         let lossless = decode_utf16_into(name_u16, &mut scratch.name_buf);
         if !lossless {
             // Surface unpaired UTF-16 surrogates via `skipped` rather than silent drop or mangling.
@@ -1044,14 +1049,10 @@ mod win_walk_find {
         }
         let name = scratch.name_buf.as_str();
         let is_dir = attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
-        let is_reparse = attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
         let child_depth = task.depth + 1;
 
         if is_dir {
-            if is_reparse
-                || (attrs & FILE_ATTRIBUTE_CLOUD_RECALL_DIR) != 0
-                || name.eq_ignore_ascii_case(".git")
-            {
+            if name.eq_ignore_ascii_case(".git") {
                 return true;
             }
             let child_path = task.path.join(name);
@@ -1150,9 +1151,6 @@ mod win_walk_find {
         if matches!(shared.spec.kind, FffindKind::Dir) {
             return true;
         }
-        if is_reparse && !is_cloud_reparse_tag(reparse_tag) {
-            return true;
-        }
         if !shared.spec.exts.is_empty() && !ext_matches(name, &shared.spec.exts) {
             return true;
         }
@@ -1211,15 +1209,23 @@ mod win_walk_find {
         low_batch: &mut Vec<FindDirTask>,
         scratch: &mut WorkerScratch,
     ) {
-        let Ok((handle, dir_vol)) = open_dir_checked(task) else {
-            worker.local_skipped += 1;
-            if task.depth == 0 {
-                shared
-                    .had_non_policy_failure
-                    .store(true, AtomicOrdering::Relaxed);
-                shared.mark_root_partial(task.root_idx);
+        let (handle, dir_vol) = match open_dir_checked(task) {
+            Ok(opened) => opened,
+            Err(
+                SearchGuardError::ReparsePoint
+                | SearchGuardError::CloudPlaceholder
+                | SearchGuardError::PolicyDenied,
+            ) => return,
+            Err(SearchGuardError::IoOrAccess) => {
+                worker.local_skipped += 1;
+                if task.depth == 0 {
+                    shared
+                        .had_non_policy_failure
+                        .store(true, AtomicOrdering::Relaxed);
+                    shared.mark_root_partial(task.root_idx);
+                }
+                return;
             }
-            return;
         };
         let target = &shared.targets[task.root_idx];
         let display_prefix = dir_prefix(&task.path);

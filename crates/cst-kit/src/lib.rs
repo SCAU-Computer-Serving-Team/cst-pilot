@@ -9,6 +9,8 @@ pub mod diagnostics;
 pub mod env_hook;
 pub mod image_context;
 pub(crate) mod kit;
+pub mod ps_common;
+pub mod pwsh;
 pub mod runbook;
 pub mod storage;
 pub mod telemetry;

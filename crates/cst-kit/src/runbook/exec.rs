@@ -6,25 +6,29 @@ use std::time::{Duration, Instant};
 use base64::Engine;
 use chrono::{Local, NaiveDate, SecondsFormat, Utc};
 use pi_session::SessionEntry;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::storage::{Storage, StorageAtomicExt};
+pub use crate::ps_common::{
+    MAX_OUTPUT_BYTES, MAX_OUTPUT_LINES, TailTruncation, decode_console_bytes,
+    normalize_console_output, redact_output, resolve_powershell_51, strip_clixml,
+    truncate_tail_output,
+};
+#[cfg(test)]
+use crate::ps_common::{REDACTED_SECRET, RunbookEnvSources, build_runbook_env_entries};
+#[cfg(windows)]
+use crate::ps_common::{encode_windows_env_block, read_runbook_env};
 
 pub const RUNBOOK_EXEC_CUSTOM_TYPE: &str = "cst-runbook-exec";
 pub const DEFAULT_TIMEOUT_SECS: u64 = 300;
 pub const HEAVY_TIMEOUT_SECS: u64 = 1800;
-pub const MAX_OUTPUT_LINES: usize = 2000;
-pub const MAX_OUTPUT_BYTES: usize = 50 * 1024;
 pub const MAX_RAW_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 pub const STREAM_THROTTLE_MS: u64 = 250;
 pub const STREAM_PREVIEW_BYTES: usize = 16 * 1024;
 const SPILL_RETENTION_DAYS: i64 = 7;
-
-const REDACTED_SECRET: &str = "[敏感凭据已隐藏]";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,23 +80,6 @@ pub struct RunbookExecRequest {
 }
 
 pub type StreamOutputCallback = Arc<dyn Fn(&str) + Send + Sync>;
-
-/// Resolves the fixed Windows PowerShell 5.1 binary under trusted System32.
-pub fn resolve_powershell_51() -> Option<PathBuf> {
-    #[cfg(windows)]
-    {
-        let candidate = cst_os::system_directory()
-            .ok()?
-            .join("WindowsPowerShell")
-            .join("v1.0")
-            .join("powershell.exe");
-        candidate.is_file().then_some(candidate)
-    }
-    #[cfg(not(windows))]
-    {
-        None
-    }
-}
 
 /// Returns whether local interactive Runbook execution (Windows PowerShell 5.1) is available.
 pub fn runbook_exec_available() -> bool {
@@ -393,22 +380,81 @@ fn neutralize_spotlighting_markers(output: &str) -> String {
         .replace(">>>", "> > >")
 }
 
-/// Builds the UTF-16LE Base64 encoded PowerShell 5.1 wrapper script.
-/// Propagates non-zero native `$LASTEXITCODE`, and when native exit is `0` or unset,
-/// reflects PowerShell cmdlet success `$?` so compound commands do not mask cmdlet errors.
-pub fn encode_powershell_script(user_command: &str) -> String {
-    let script = format!(
-        "$ErrorActionPreference = 'Continue'\n\
-         $ProgressPreference = 'SilentlyContinue'\n\
-         [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)\n\
-         [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n\
-         $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n\
-         $global:LASTEXITCODE = $null\n\
-         {user_command}\n\
-         $__cst_ok = $?\n\
-         if ($null -ne $global:LASTEXITCODE -and ([int]$global:LASTEXITCODE) -ne 0) {{ exit ([int]$global:LASTEXITCODE) }}\n\
-         if ($__cst_ok) {{ exit 0 }} else {{ exit 1 }}\n"
+/// Keep top-level output formatting and native stdout streaming intact via SetShouldExit.
+#[cfg(windows)]
+fn encode_status_tracking_script(user_command: &str, event_handle: usize) -> (String, bool) {
+    let captured = super::guard::capture_remove_item_errors(user_command);
+    // An inherited event separates wrapper evidence from user stdout and process exit codes.
+    let signal = format!(
+        r#"$__cst_event = [System.Threading.EventWaitHandle]::new($false, [System.Threading.EventResetMode]::ManualReset)
+$__cst_event.SafeWaitHandle = [Microsoft.Win32.SafeHandles.SafeWaitHandle]::new([IntPtr]{event_handle}, $false)
+[void]$__cst_event.Set()
+"#
     );
+    let script = if let Some(command) = &captured {
+        // Ignore drops ErrorRecords altogether. SilentlyContinue keeps them out of stderr
+        // while ErrorVariable retains every record, including errors evicted from $Error.
+        format!(
+            r#"{PS51_PROLOGUE}
+try {{
+    {command}
+    $__cst_ok = $?
+}} catch {{
+    throw
+}}
+$__cst_failed = $false
+foreach ($__cst_err in $__cst_remove_errors) {{
+    if ($__cst_err.FullyQualifiedErrorId -eq 'PathNotFound,Microsoft.PowerShell.Commands.RemoveItemCommand') {{
+        continue
+    }}
+    if ($__cst_err.FullyQualifiedErrorId -eq 'RemoveFileSystemItemIOError,Microsoft.PowerShell.Commands.RemoveItemCommand' -and
+        $__cst_err.Exception.HResult -in @(-2147024864, -2147024863)) {{
+        continue
+    }}
+    $__cst_failed = $true
+    Microsoft.PowerShell.Utility\Write-Error -ErrorRecord $__cst_err -ErrorAction Continue
+}}
+if ($__cst_failed) {{ $host.SetShouldExit(1) }}
+elseif ($__cst_remove_errors.Count -gt 0) {{
+    {signal}
+    $host.SetShouldExit(1)
+}}
+elseif ($__cst_ok) {{ $host.SetShouldExit(0) }}
+else {{ $host.SetShouldExit(1) }}
+"#
+        )
+    } else {
+        let condition = match super::guard::single_native_success_stem(user_command) {
+            Some("robocopy") => Some("$__cst_code -ge 1 -and $__cst_code -le 7"),
+            Some("reboot") => Some("$__cst_code -eq 3010"),
+            _ => None,
+        };
+        let native_status = condition.map(|condition| format!(
+            "if ($null -ne $global:LASTEXITCODE -and $Error.Count -eq 0 -and ({condition})) {{\n{signal}}}"
+        )).unwrap_or_default();
+        ordinary_powershell_script(user_command, &native_status)
+    };
+    (encode_ps51_utf16le(&script), captured.is_some())
+}
+
+/// Encodes a PowerShell 5.1 command for a caller that does not track Runbook status.
+pub fn encode_powershell_script(user_command: &str) -> String {
+    encode_ps51_utf16le(&ordinary_powershell_script(user_command, ""))
+}
+
+fn ordinary_powershell_script(user_command: &str, native_status: &str) -> String {
+    format!(
+        r#"{PS51_PROLOGUE}
+{user_command}
+$__cst_ok = $?
+$__cst_code = if ($null -ne $global:LASTEXITCODE -and ([int]$global:LASTEXITCODE) -ne 0) {{ [int]$global:LASTEXITCODE }} elseif ($__cst_ok -and $Error.Count -eq 0) {{ 0 }} else {{ 1 }}
+{native_status}
+$host.SetShouldExit($__cst_code)
+"#
+    )
+}
+
+fn encode_ps51_utf16le(script: &str) -> String {
     let mut utf16le = Vec::with_capacity(script.len() * 2);
     for unit in script.encode_utf16() {
         utf16le.extend_from_slice(&unit.to_le_bytes());
@@ -416,11 +462,28 @@ pub fn encode_powershell_script(user_command: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(utf16le)
 }
 
+const PS51_PROLOGUE: &str = r#"$ErrorActionPreference = 'Continue'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$global:LASTEXITCODE = $null
+$Error.Clear()
+"#;
+
 /// Executes a validated Windows PowerShell 5.1 command in an isolated temp directory,
 /// sanitized environment, closed stdin pipe, and dedicated `KILL_ON_JOB_CLOSE` Job Object.
 pub async fn execute_powershell_step(
     req: RunbookExecRequest,
     on_output: Option<StreamOutputCallback>,
+) -> Result<RunbookExecutionDetails, String> {
+    execute_powershell_step_inner(req, on_output, true).await
+}
+
+async fn execute_powershell_step_inner(
+    req: RunbookExecRequest,
+    on_output: Option<StreamOutputCallback>,
+    verify_paths: bool,
 ) -> Result<RunbookExecutionDetails, String> {
     let exe = resolve_powershell_51()
         .ok_or_else(|| "当前系统未检测到 Windows PowerShell 5.1，仅支持复制命令。".to_owned())?;
@@ -435,9 +498,18 @@ pub async fn execute_powershell_step(
     let timeout = req.timeout;
     let cancel = req.cancel.clone();
 
+    let exec_kit_root = kit_root.clone();
     let exec_result = tokio::task::spawn_blocking(move || {
         let _activity = activity;
-        run_windows_ps51_blocking(&exe, &command_text, timeout, &cancel, on_output.as_ref())
+        run_windows_ps51_blocking(
+            &exe,
+            &command_text,
+            &exec_kit_root,
+            timeout,
+            &cancel,
+            on_output.as_ref(),
+            verify_paths,
+        )
     })
     .await
     .map_err(|_| "命令执行工作线程异常退出。".to_owned())??;
@@ -493,9 +565,12 @@ pub async fn execute_powershell_step(
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ProcessOutcome {
     Exited(i32),
+    NativeSuccess(i32),
+    RemoveItemSkipped,
+    Blocked(String),
     TimedOut,
     Cancelled,
 }
@@ -512,15 +587,11 @@ fn classify_outcome(
     outcome: ProcessOutcome,
     output: &str,
 ) -> (String, Option<i32>, Option<String>, Option<String>) {
-    // Classify using parsed command-head stems instead of substring search,
-    // so `Remove-Item robocopy.log` is never misclassified as `robocopy`.
+    // Only servicing commands need a warning after cancellation or timeout.
     let stems = super::guard::primary_command_stems(command);
     let is_servicing = stems
         .iter()
         .any(|s| matches!(s.as_str(), "dism" | "sfc" | "msiexec" | "chkdsk"));
-    let last_stem = stems.last().map(String::as_str);
-    let is_dism_or_msi = matches!(last_stem, Some("dism" | "msiexec"));
-    let is_robocopy = matches!(last_stem, Some("robocopy"));
 
     match outcome {
         ProcessOutcome::Cancelled => {
@@ -552,26 +623,23 @@ fn classify_outcome(
                 note,
             )
         }
+        ProcessOutcome::Blocked(reason) => ("blocked".to_owned(), None, Some(reason), None),
+        ProcessOutcome::RemoveItemSkipped => (
+            "succeeded".to_owned(),
+            Some(0),
+            None,
+            Some("清理已完成，部分被占用或不存在的项目已按 -ErrorAction 跳过".to_owned()),
+        ),
+        ProcessOutcome::NativeSuccess(code) => {
+            let note = if code == 3010 {
+                "命令已完成，需要重启系统生效（退出码 3010）".to_owned()
+            } else {
+                format!("文件同步完成（robocopy 退出码 {code}）")
+            };
+            ("succeeded".to_owned(), Some(code), None, Some(note))
+        }
+        ProcessOutcome::Exited(0) => ("succeeded".to_owned(), Some(0), None, None),
         ProcessOutcome::Exited(code) => {
-            if code == 0 {
-                return ("succeeded".to_owned(), Some(0), None, None);
-            }
-            if is_dism_or_msi && code == 3010 {
-                return (
-                    "succeeded".to_owned(),
-                    Some(3010),
-                    None,
-                    Some("命令已完成，需要重启系统生效（退出码 3010）".to_owned()),
-                );
-            }
-            if is_robocopy && (1..=7).contains(&code) {
-                return (
-                    "succeeded".to_owned(),
-                    Some(code),
-                    None,
-                    Some(format!("文件同步完成（robocopy 退出码 {code}）")),
-                );
-            }
             let summary = summarize_failure(code, output);
             ("failed".to_owned(), Some(code), Some(summary), None)
         }
@@ -639,30 +707,115 @@ fn discard_partial_capture_line(raw: &[u8]) -> &[u8] {
 }
 
 #[cfg(windows)]
+#[derive(Default)]
+struct CaptureBuffer {
+    bytes: Vec<u8>,
+    overflow: bool,
+    dirty: bool,
+}
+
+#[cfg(windows)]
+fn spawn_output_reader(
+    mut pipe: std::fs::File,
+    captured: std::sync::Arc<std::sync::Mutex<CaptureBuffer>>,
+    progress: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    abort: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::io::Result<std::thread::JoinHandle<std::io::Result<()>>> {
+    use std::io::Read;
+    use std::sync::atomic::Ordering;
+    use windows::Win32::Foundation::ERROR_OPERATION_ABORTED;
+
+    std::thread::Builder::new().spawn(move || {
+        let mut buf = [0u8; 8192];
+        while !abort.load(Ordering::Acquire) {
+            let n = match pipe.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e)
+                    if abort.load(Ordering::Acquire)
+                        && e.raw_os_error() == Some(ERROR_OPERATION_ABORTED.0 as i32) =>
+                {
+                    break;
+                }
+                Err(e) => return Err(e),
+            };
+            progress.fetch_add(n as u64, Ordering::Relaxed);
+            let mut guard = captured.lock().unwrap_or_else(|e| e.into_inner());
+            let state = &mut *guard;
+            append_tail_bounded(
+                &mut state.bytes,
+                &buf[..n],
+                MAX_RAW_CAPTURE_BYTES,
+                &mut state.overflow,
+            );
+            state.dirty = true;
+        }
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn drain_output_reader(
+    reader: &std::thread::JoinHandle<std::io::Result<()>>,
+    progress: &std::sync::atomic::AtomicU64,
+    abort: &std::sync::atomic::AtomicBool,
+) {
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::atomic::Ordering;
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::System::{IO::CancelSynchronousIo, Threading::WaitForSingleObject};
+
+    let handle = HANDLE(reader.as_raw_handle());
+    let started = Instant::now();
+    let mut last_activity = started;
+    let mut previous = progress.load(Ordering::Relaxed);
+    loop {
+        // SAFETY: The join handle keeps the thread handle live.
+        if unsafe { WaitForSingleObject(handle, 20) } == WAIT_OBJECT_0 {
+            break;
+        }
+        let now = Instant::now();
+        let current = progress.load(Ordering::Relaxed);
+        if current != previous {
+            last_activity = now;
+            previous = current;
+        }
+        if now.duration_since(started) >= Duration::from_secs(2)
+            || now.duration_since(last_activity) >= Duration::from_millis(250)
+            || abort.load(Ordering::Relaxed)
+        {
+            abort.store(true, Ordering::Release);
+            // Retry until exit: the first call may race with entry into ReadFile.
+            // SAFETY: The reader thread handle is valid until joined.
+            let _ = unsafe { CancelSynchronousIo(handle) };
+        }
+    }
+}
+
+#[cfg(windows)]
 fn run_windows_ps51_blocking(
     exe: &Path,
     user_command: &str,
+    kit_root: &Path,
     timeout: Duration,
     cancel: &CancellationToken,
     on_output: Option<&StreamOutputCallback>,
+    verify_paths: bool,
 ) -> Result<BlockingExecResult, String> {
     use std::ffi::{OsStr, OsString};
     use std::fs::File;
-    use std::io::Read;
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::os::windows::io::FromRawHandle;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
     use windows::Win32::Foundation::{
-        CloseHandle, ERROR_OPERATION_ABORTED, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
-        WAIT_OBJECT_0, WAIT_TIMEOUT,
+        CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows::Win32::System::Diagnostics::Debug::{
         GetThreadErrorMode, SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
     };
-    use windows::Win32::System::IO::CancelSynchronousIo;
     use windows::Win32::System::JobObjects::*;
-    use windows::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
+    use windows::Win32::System::Pipes::CreatePipe;
     use windows::Win32::System::Threading::*;
     use windows::core::{PCWSTR, PWSTR};
 
@@ -694,18 +847,6 @@ fn run_windows_ps51_blocking(
             let _ = unsafe { SetThreadErrorMode(self.0, None) };
         }
     }
-    struct TempDirGuard(PathBuf);
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            for attempt in 0..5 {
-                if std::fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(25 * (attempt + 1)));
-            }
-        }
-    }
-
     fn wide(value: &OsStr) -> Result<Vec<u16>, String> {
         let mut text: Vec<u16> = value.encode_wide().collect();
         if text.contains(&0) {
@@ -758,44 +899,27 @@ fn run_windows_ps51_blocking(
         return Ok(cancelled());
     }
 
-    // Create an exclusively owned isolated empty temp working directory with an independent random nonce
-    // (never embeds `run_id`, never reuses an existing directory or symlink in `%TEMP%`).
-    let cwd_nonce = Uuid::new_v4().simple();
-    let temp_cwd = std::env::temp_dir().join(format!("cst-rb-{cwd_nonce}"));
-    std::fs::create_dir(&temp_cwd).map_err(|e| format!("无法创建隔离临时工作目录：{e}"))?;
-    let _cwd_guard = TempDirGuard(temp_cwd.clone());
-    let cwd_wide = wide(temp_cwd.as_os_str())?;
-
-    let encoded = encode_powershell_script(user_command);
-    let args: [OsString; 9] = [
-        OsString::from("-NoProfile"),
-        OsString::from("-NonInteractive"),
-        OsString::from("-NoLogo"),
-        OsString::from("-InputFormat"),
-        OsString::from("None"),
-        OsString::from("-OutputFormat"),
-        OsString::from("Text"),
-        OsString::from("-EncodedCommand"),
-        OsString::from(encoded),
-    ];
-
-    let application = wide(exe.as_os_str())?;
-    let mut cmd_line = OsString::new();
-    for part in std::iter::once(exe.as_os_str()).chain(args.iter().map(OsString::as_os_str)) {
-        if !cmd_line.is_empty() {
-            cmd_line.push(" ");
-        }
-        cmd_line.push(quote_arg(part));
-    }
-    let mut cmd_wide = wide(&cmd_line)?;
-    if cmd_wide.len() > 32767 {
-        return Err("PowerShell 编码命令行超过 Windows 32767 字符上限。".into());
-    }
-
     let system_dir = cst_os::system_directory()?;
-    let env_block = build_sanitized_env_block(&system_dir);
+    let env = read_runbook_env(&system_dir, kit_root)?;
+    if verify_paths
+        && let super::guard::GuardDecision::Block { reason } =
+            super::guard::inspect_with_runbook_environment(user_command, kit_root, &env)
+    {
+        return Ok(BlockingExecResult {
+            outcome: ProcessOutcome::Blocked(reason),
+            raw_output: Vec::new(),
+            raw_overflow: false,
+            total_raw_bytes: 0,
+        });
+    }
+    let env_block = encode_windows_env_block(env);
 
-    // SAFETY: The job and pipe handles are owned, and the initialized Win32 records, UTF-16 strings,
+    // This directory stays pinned through process teardown and is never placed inside user Temp.
+    let cwd_nonce = Uuid::new_v4().simple();
+    let cwd = create_isolated_runbook_cwd(kit_root, &format!("cst-rb-{cwd_nonce}"))?;
+    let cwd_wide = wide(cwd.process_path().as_os_str())?;
+
+    // SAFETY: The job, event and pipe handles are owned, and the initialized Win32 records, UTF-16 strings,
     // environment and attribute buffers stay live for their synchronous calls.
     unsafe {
         let old_err_mode = THREAD_ERROR_MODE(GetThreadErrorMode());
@@ -816,6 +940,37 @@ fn run_windows_ps51_blocking(
             std::mem::size_of_val(&limits) as u32,
         )
         .map_err(|e| format!("无法配置作业对象限制：{e}"))?;
+
+        let wrapper_event = Handle(
+            CreateEventW(None, true, false, PCWSTR::null())
+                .map_err(|e| format!("无法创建 PowerShell 退出状态事件：{e}"))?,
+        );
+        let (encoded, capture_remove_item) =
+            encode_status_tracking_script(user_command, wrapper_event.0.0 as usize);
+        let args: [OsString; 9] = [
+            OsString::from("-NoProfile"),
+            OsString::from("-NonInteractive"),
+            OsString::from("-NoLogo"),
+            OsString::from("-InputFormat"),
+            OsString::from("None"),
+            OsString::from("-OutputFormat"),
+            OsString::from("Text"),
+            OsString::from("-EncodedCommand"),
+            OsString::from(encoded),
+        ];
+
+        let application = wide(exe.as_os_str())?;
+        let mut cmd_line = OsString::new();
+        for part in std::iter::once(exe.as_os_str()).chain(args.iter().map(OsString::as_os_str)) {
+            if !cmd_line.is_empty() {
+                cmd_line.push(" ");
+            }
+            cmd_line.push(quote_arg(part));
+        }
+        let mut cmd_wide = wide(&cmd_line)?;
+        if cmd_wide.len() > 32767 {
+            return Err("PowerShell 编码命令行超过 Windows 32767 字符上限。".into());
+        }
 
         let mut read_h = HANDLE::default();
         let mut write_h = HANDLE::default();
@@ -841,7 +996,7 @@ fn run_windows_ps51_blocking(
             ptr: attr_ptr,
             _memory: attr_mem,
         };
-        let inherit_handles = [stdin_reader.0, writer.0];
+        let inherit_handles = [stdin_reader.0, writer.0, wrapper_event.0];
         UpdateProcThreadAttribute(
             attributes.ptr,
             0,
@@ -865,17 +1020,19 @@ fn run_windows_ps51_blocking(
 
         let mut info = PROCESS_INFORMATION::default();
         // Minimize the inheritable-handle window to the `CreateProcessW` call itself and close
-        // parent copies before job assignment / resume so concurrent spawns do not inherit `writer`.
-        let create_res = {
-            static SPAWN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-            let _spawn_guard = SPAWN_LOCK
-                .get_or_init(|| Mutex::new(()))
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+        // parent copies before job assignment / resume so concurrent spawns do not inherit them.
+        let create_res = cst_os::process::with_spawn_inheritance_lock(|| {
             let mark_res =
                 SetHandleInformation(stdin_reader.0, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
                     .and_then(|()| {
                         SetHandleInformation(writer.0, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
+                    })
+                    .and_then(|()| {
+                        SetHandleInformation(
+                            wrapper_event.0,
+                            HANDLE_FLAG_INHERIT.0,
+                            HANDLE_FLAG_INHERIT,
+                        )
                     });
             let res = match mark_res {
                 Ok(()) => CreateProcessW(
@@ -896,10 +1053,12 @@ fn run_windows_ps51_blocking(
                 ),
                 Err(err) => Err(err),
             };
+            let _ =
+                SetHandleInformation(wrapper_event.0, HANDLE_FLAG_INHERIT.0, Default::default());
             drop(writer);
             drop(stdin_reader);
             res
-        };
+        });
         create_res.map_err(|e| format!("无法启动 PowerShell 5.1 子进程：{e}"))?;
 
         let process = Handle(info.hProcess);
@@ -907,72 +1066,33 @@ fn run_windows_ps51_blocking(
 
         if let Err(e) = AssignProcessToJobObject(job.0, process.0) {
             let _ = TerminateProcess(process.0, 1);
+            let _ = WaitForSingleObject(process.0, 500);
             return Err(format!("无法将子进程绑定至作业对象：{e}"));
         }
-        if cancel.is_cancelled() {
+        if cancel.is_cancelled() || ResumeThread(thread.0) == u32::MAX {
+            let was_cancelled = cancel.is_cancelled();
             let _ = TerminateJobObject(job.0, 1);
-            return Ok(cancelled());
-        }
-        if ResumeThread(thread.0) == u32::MAX {
-            let _ = TerminateJobObject(job.0, 1);
+            drop(job);
+            let _ = WaitForSingleObject(process.0, 500);
+            if was_cancelled {
+                return Ok(cancelled());
+            }
             return Err("无法恢复 PowerShell 5.1 子进程运行。".into());
         }
 
         let raw_read = reader.0;
         std::mem::forget(reader);
-        let pipe_file = Arc::new(File::from_raw_handle(raw_read.0));
-        let pipe_for_reader = Arc::clone(&pipe_file);
+        let pipe = File::from_raw_handle(raw_read.0);
         let abort_read = Arc::new(AtomicBool::new(false));
-        let abort_for_reader = Arc::clone(&abort_read);
-
-        struct CaptureBuffer {
-            bytes: Vec<u8>,
-            overflow: bool,
-            total_raw_bytes: u64,
-            dirty: bool,
-        }
-
-        let captured = Arc::new(Mutex::new(CaptureBuffer {
-            bytes: Vec::new(),
-            overflow: false,
-            total_raw_bytes: 0,
-            dirty: false,
-        }));
-        let captured_bg = Arc::clone(&captured);
-        let reader_thread = std::thread::Builder::new()
-            .spawn(move || {
-                let mut buf = [0u8; 8192];
-                let mut pipe_ref = &*pipe_for_reader;
-                loop {
-                    if abort_for_reader.load(Ordering::Acquire) {
-                        return Ok::<_, std::io::Error>(());
-                    }
-                    let n = match pipe_ref.read(&mut buf) {
-                        Ok(n) => n,
-                        Err(e)
-                            if abort_for_reader.load(Ordering::Acquire)
-                                && e.raw_os_error() == Some(ERROR_OPERATION_ABORTED.0 as i32) =>
-                        {
-                            return Ok(());
-                        }
-                        Err(e) => return Err(e),
-                    };
-                    if n == 0 {
-                        return Ok::<_, std::io::Error>(());
-                    }
-                    let mut guard = captured_bg.lock().unwrap_or_else(|e| e.into_inner());
-                    let state = &mut *guard;
-                    state.total_raw_bytes = state.total_raw_bytes.saturating_add(n as u64);
-                    append_tail_bounded(
-                        &mut state.bytes,
-                        &buf[..n],
-                        MAX_RAW_CAPTURE_BYTES,
-                        &mut state.overflow,
-                    );
-                    state.dirty = true;
-                }
-            })
-            .map_err(|e| format!("无法启动输出读取线程：{e}"))?;
+        let read_progress = Arc::new(AtomicU64::new(0));
+        let captured = Arc::new(Mutex::new(CaptureBuffer::default()));
+        let reader_thread = spawn_output_reader(
+            pipe,
+            Arc::clone(&captured),
+            Arc::clone(&read_progress),
+            Arc::clone(&abort_read),
+        )
+        .map_err(|e| format!("无法启动输出读取线程：{e}"))?;
 
         let start_time = Instant::now();
         let throttle = Duration::from_millis(STREAM_THROTTLE_MS);
@@ -1014,7 +1134,18 @@ fn run_windows_ps51_blocking(
                 WAIT_OBJECT_0 => {
                     let mut code = 0u32;
                     break GetExitCodeProcess(process.0, &mut code)
-                        .map(|()| ProcessOutcome::Exited(code as i32))
+                        .map(|()| {
+                            let code = code as i32;
+                            if WaitForSingleObject(wrapper_event.0, 0) == WAIT_OBJECT_0 {
+                                if capture_remove_item && code == 1 {
+                                    return ProcessOutcome::RemoveItemSkipped;
+                                }
+                                if !capture_remove_item && matches!(code, 1..=7 | 3010) {
+                                    return ProcessOutcome::NativeSuccess(code);
+                                }
+                            }
+                            ProcessOutcome::Exited(code)
+                        })
                         .map_err(|e| format!("无法读取子进程退出码：{e}"));
                 }
                 WAIT_TIMEOUT => continue,
@@ -1029,40 +1160,9 @@ fn run_windows_ps51_blocking(
         let _ = TerminateJobObject(job.0, 1);
         drop(job); // KILL_ON_JOB_CLOSE applies even if explicit termination failed.
         let _ = WaitForSingleObject(process.0, 500);
-        // Drain any remaining buffered output; if an external process outside this job still
-        // holds an inherited copy of the write end after the pipe has been idle & empty, cancel
-        // the blocking ReadFile so execution cannot stall indefinitely.
-        let reader_handle = HANDLE(reader_thread.as_raw_handle());
-        let mut idle_empty_since: Option<Instant> = None;
-        let drain_started = Instant::now();
-        loop {
-            if WaitForSingleObject(reader_handle, 10) == WAIT_OBJECT_0 {
-                break;
-            }
-            let mut avail = 0u32;
-            let peek_ok = PeekNamedPipe(
-                HANDLE(pipe_file.as_raw_handle()),
-                None,
-                0,
-                None,
-                Some(&mut avail),
-                None,
-            )
-            .is_ok();
-            if peek_ok && avail > 0 {
-                idle_empty_since = None;
-                continue;
-            }
-            let since = *idle_empty_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= Duration::from_millis(250)
-                || drain_started.elapsed() >= Duration::from_secs(2)
-            {
-                abort_read.store(true, Ordering::Release);
-                let _ = CancelSynchronousIo(reader_handle);
-            }
-        }
+        // Only the reader touches the pipe. Bound teardown even if another process keeps writing.
+        drain_output_reader(&reader_thread, &read_progress, &abort_read);
         let read_result = reader_thread.join();
-        drop(pipe_file);
         let outcome = outcome?;
         read_result
             .map_err(|_| "输出读取线程异常退出。".to_owned())?
@@ -1073,7 +1173,7 @@ fn run_windows_ps51_blocking(
             (
                 std::mem::take(&mut guard.bytes),
                 guard.overflow,
-                guard.total_raw_bytes,
+                read_progress.load(Ordering::Relaxed),
             )
         };
         Ok(BlockingExecResult {
@@ -1110,432 +1210,80 @@ fn append_tail_bounded(buf: &mut Vec<u8>, chunk: &[u8], cap: usize, overflow: &m
     buf.extend_from_slice(chunk);
 }
 
+#[cfg(windows)]
+struct IsolatedRunbookCwd {
+    path: PathBuf,
+    leaf: Option<super::storage::DirectoryLease>,
+    parent: super::storage::DirectoryLease,
+}
+
+#[cfg(windows)]
+impl IsolatedRunbookCwd {
+    fn process_path(&self) -> PathBuf {
+        use std::path::{Component, Prefix};
+
+        if matches!(
+            self.path.components().next(),
+            Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(..))
+        ) {
+            let clean = cst_os::strip_windows_verbatim_prefix(&self.path);
+            if self
+                .leaf
+                .as_ref()
+                .is_some_and(|lease| lease.leaf_same_handle(&clean).unwrap_or(false))
+            {
+                return clean;
+            }
+        }
+        self.path.clone()
+    }
+}
+
+#[cfg(windows)]
+impl Drop for IsolatedRunbookCwd {
+    fn drop(&mut self) {
+        drop(self.leaf.take());
+        for attempt in 0..5 {
+            match std::fs::remove_dir_all(&self.path) {
+                Ok(()) => return,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+                Err(_) if attempt < 4 => {
+                    std::thread::sleep(Duration::from_millis(25 * (attempt + 1)));
+                }
+                Err(e) => eprintln!("Runbook working directory cleanup failed: {e}"),
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn create_isolated_runbook_cwd(kit_root: &Path, leaf: &str) -> Result<IsolatedRunbookCwd, String> {
+    let storage = Storage::new(kit_root)?;
+    let rel = Path::new(".state").join("tmp");
+    let parent = storage.pin_directory(&rel, true)?;
+    let path = storage.root.join(rel).join(leaf);
+    std::fs::create_dir(&path).map_err(|e| format!("无法创建隔离临时工作目录：{e}"))?;
+    let mut cwd = IsolatedRunbookCwd {
+        path,
+        leaf: None,
+        parent,
+    };
+    cwd.leaf = Some(storage.pin_directory_from_lease(&cwd.parent, Path::new(leaf), false)?);
+    Ok(cwd)
+}
+
 #[cfg(not(windows))]
 fn run_windows_ps51_blocking(
     _: &Path,
     _: &str,
+    _: &Path,
     _: Duration,
     _: &CancellationToken,
     _: Option<&StreamOutputCallback>,
+    _: bool,
 ) -> Result<BlockingExecResult, String> {
     Err("交互式 Runbook 仅支持 Windows PowerShell 5.1。".into())
-}
-
-/// Builds a double-NUL-terminated UTF-16LE environment block containing only safe Windows system
-/// variables (strips `CST_*`, `PI_*`, proxy settings, and AI/cloud credentials).
-#[cfg(windows)]
-fn build_sanitized_env_block(system_dir: &Path) -> Vec<u16> {
-    build_sanitized_env_block_from(system_dir, std::env::vars_os())
-}
-
-#[cfg(windows)]
-fn build_sanitized_env_block_from<I>(system_dir: &Path, vars: I) -> Vec<u16>
-where
-    I: IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
-{
-    use std::os::windows::ffi::OsStrExt;
-    // `PSMODULEANALYSISCACHEPATH` is preserved alongside `LOCALAPPDATA` so Windows Server /
-    // VDI / CI hosts that pre-warm a machine module analysis cache avoid a 20-30s inbox
-    // module rescan on every short-lived PowerShell 5.1 run while `PSModulePath` stays locked
-    // to System32.
-    const ALLOWED_KEYS: &[&str] = &[
-        "ALLUSERSPROFILE",
-        "APPDATA",
-        "COMMONPROGRAMFILES",
-        "COMMONPROGRAMFILES(X86)",
-        "COMMONPROGRAMW6432",
-        "COMPUTERNAME",
-        "DRIVERDATA",
-        "HOMEDRIVE",
-        "HOMEPATH",
-        "LOCALAPPDATA",
-        "LOGONSERVER",
-        "NUMBER_OF_PROCESSORS",
-        "ONEDRIVE",
-        "OS",
-        "PROCESSOR_ARCHITECTURE",
-        "PROCESSOR_IDENTIFIER",
-        "PROCESSOR_LEVEL",
-        "PROCESSOR_REVISION",
-        "PROGRAMDATA",
-        "PROGRAMFILES",
-        "PROGRAMFILES(X86)",
-        "PROGRAMW6432",
-        "PSMODULEANALYSISCACHEPATH",
-        "PUBLIC",
-        "SYSTEMDRIVE",
-        "SYSTEMROOT",
-        "TEMP",
-        "TMP",
-        "USERDOMAIN",
-        "USERDOMAIN_ROAMINGPROFILE",
-        "USERNAME",
-        "USERPROFILE",
-        "WINDIR",
-    ];
-
-    let mut entries: Vec<(String, std::ffi::OsString)> = vars
-        .into_iter()
-        .filter_map(|(k, v)| {
-            let key_str = k.to_str()?;
-            let upper = key_str.to_ascii_uppercase();
-            if ALLOWED_KEYS.contains(&upper.as_str()) {
-                Some((key_str.to_owned(), v))
-            } else {
-                None
-            }
-        })
-        .collect();
-    // An elevated shell must not resolve tools or auto-load modules from the
-    // caller's search paths, which can include user-writable directories.
-    let ps_dir = system_dir.join("WindowsPowerShell").join("v1.0");
-    let mut path = system_dir.as_os_str().to_os_string();
-    path.push(";");
-    path.push(system_dir.join("Wbem"));
-    path.push(";");
-    path.push(&ps_dir);
-    entries.extend([
-        ("PATH".into(), path),
-        ("PATHEXT".into(), ".COM;.EXE".into()),
-        (
-            "PSModulePath".into(),
-            ps_dir.join("Modules").into_os_string(),
-        ),
-        (
-            "ComSpec".into(),
-            system_dir.join("cmd.exe").into_os_string(),
-        ),
-    ]);
-    entries.sort_by_key(|a| a.0.to_ascii_uppercase());
-
-    let mut block = Vec::new();
-    for (k, v) in entries {
-        block.extend(k.encode_utf16());
-        block.push(b'=' as u16);
-        block.extend(v.encode_wide());
-        block.push(0);
-    }
-    if block.is_empty() {
-        block.push(0);
-    }
-    block.push(0);
-    block
-}
-
-/// Three-stage console byte decoder:
-/// 1. Whole-buffer UTF-16LE (BOM or both head & tail pass UTF-16LE heuristic)
-/// 2. Strict UTF-8
-/// 3. Line-by-line UTF-16LE (consuming `0x0A 0x00` pairs cleanly) -> UTF-8 -> GB18030 fallback
-pub fn decode_console_bytes(raw: &[u8]) -> String {
-    if raw.is_empty() {
-        return String::new();
-    }
-
-    if let Some(wide) = raw.strip_prefix(&[0xFF, 0xFE]) {
-        let (decoded, _, _) = encoding_rs::UTF_16LE.decode(wide);
-        return decoded.replace('\0', "");
-    }
-    if looks_like_utf16le_whole(raw) {
-        let even_len = raw.len() & !1;
-        let (decoded, _, _) = encoding_rs::UTF_16LE.decode(&raw[..even_len]);
-        return decoded.replace('\0', "");
-    }
-
-    let body = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
-
-    if let Ok(text) = std::str::from_utf8(body) {
-        return text.replace('\0', "");
-    }
-
-    // Mixed-encoding fallback: split lines while keeping UTF-16LE `0x0A 0x00` pairs together
-    // so subsequent UTF-16LE lines never lose 2-byte alignment.
-    let mut out = String::with_capacity(body.len());
-    let mut start = 0usize;
-    while start < body.len() {
-        let mut end = match body[start..].iter().position(|&b| b == b'\n') {
-            Some(rel) => start + rel + 1,
-            None => body.len(),
-        };
-        if end < body.len() && body[end] == 0 {
-            end += 1;
-        }
-        let chunk = &body[start..end];
-        start = end;
-
-        if looks_like_utf16le_slice(chunk) {
-            let trimmed = chunk.strip_prefix(&[0xFF, 0xFE]).unwrap_or(chunk);
-            let even_len = trimmed.len() & !1;
-            let (decoded, _, _) = encoding_rs::UTF_16LE.decode(&trimmed[..even_len]);
-            out.push_str(&decoded.replace('\0', ""));
-        } else if let Ok(valid) = std::str::from_utf8(chunk) {
-            out.push_str(&valid.replace('\0', ""));
-        } else {
-            let (decoded, _, _) = encoding_rs::GB18030.decode(chunk);
-            out.push_str(&decoded.replace('\0', ""));
-        }
-    }
-    out
-}
-
-fn looks_like_utf16le_whole(bytes: &[u8]) -> bool {
-    if !looks_like_utf16le_slice(bytes) {
-        return false;
-    }
-    if bytes.len() <= 1024 {
-        return true;
-    }
-    looks_like_utf16le_tail(bytes)
-}
-
-fn looks_like_utf16le_tail(bytes: &[u8]) -> bool {
-    let mut tail_start = bytes.len().saturating_sub(1024);
-    tail_start &= !1;
-    looks_like_utf16le_slice(&bytes[tail_start..])
-}
-
-fn looks_like_utf16le_slice(bytes: &[u8]) -> bool {
-    if bytes.len() < 4 {
-        return false;
-    }
-    let sample = &bytes[..bytes.len().min(1024)];
-    let mut odd_nuls = 0usize;
-    let mut even_nuls = 0usize;
-    let mut ascii_nul_pairs = 0usize;
-    for (idx, &b) in sample.iter().enumerate() {
-        if b == 0 {
-            if idx % 2 == 1 {
-                odd_nuls += 1;
-                let prev = sample[idx - 1];
-                if prev == b'\r' || prev == b'\n' || prev == b'\t' || (0x20..=0x7E).contains(&prev)
-                {
-                    ascii_nul_pairs += 1;
-                }
-            } else {
-                even_nuls += 1;
-            }
-        }
-    }
-    // CJK characters like `一` (U+4E00) have an even NUL byte in UTF-16LE, so requiring
-    // `odd_nuls > even_nuls` (with >= 2 `<ascii> 0x00` pairs) cleanly distinguishes UTF-16LE
-    // from UTF-8/GB18030 (zero NULs) and UTF-16BE (`even_nuls > odd_nuls`).
-    ascii_nul_pairs >= 2 && odd_nuls > even_nuls
-}
-
-/// Strips PowerShell 5.1 `#< CLIXML` progress/stderr XML noise and normalizes CR/LF.
-pub fn normalize_console_output(text: &str, streaming: bool) -> String {
-    let stripped = strip_clixml(text, streaming);
-    let normalized = stripped.replace("\r\n", "\n");
-    let mut lines = Vec::new();
-    for raw_line in normalized.split('\n') {
-        if raw_line.contains('\r') {
-            let final_frame = raw_line
-                .split('\r')
-                .rev()
-                .find(|seg| !seg.trim().is_empty())
-                .unwrap_or("");
-            lines.push(final_frame);
-        } else {
-            lines.push(raw_line);
-        }
-    }
-    lines.join("\n").trim_end_matches('\n').to_owned()
-}
-
-pub fn strip_clixml(text: &str, streaming: bool) -> String {
-    if !text.contains("#< CLIXML") && !text.contains("<Objs Version=\"1.1.0.1\"") {
-        return text.to_owned();
-    }
-    static CLIXML_RE: OnceLock<Regex> = OnceLock::new();
-    static STREAM_TAG_RE: OnceLock<Regex> = OnceLock::new();
-
-    let clixml_re = CLIXML_RE.get_or_init(|| {
-        Regex::new(r"(?s)(?:#< CLIXML\r?\n?)?<Objs\s+Version=[^>]*>.*?</Objs>\r?\n?")
-            .expect("clixml regex")
-    });
-    let stream_tag_re = STREAM_TAG_RE.get_or_init(|| {
-        Regex::new(r#"(?s)<S\s+S="(?:Error|Warning|Verbose|Information)">(.*?)</S>"#)
-            .expect("clixml stream regex")
-    });
-
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0usize;
-    for m in clixml_re.find_iter(text) {
-        out.push_str(&text[last..m.start()]);
-        let block = m.as_str();
-        let mut extracted = Vec::new();
-        for cap in stream_tag_re.captures_iter(block) {
-            if let Some(inner) = cap.get(1) {
-                // Decode specific entities BEFORE `&amp;` to prevent double-unescaping.
-                let decoded = inner
-                    .as_str()
-                    .replace("_x000D__x000A_", "\n")
-                    .replace("_x000D_", "\r")
-                    .replace("_x000A_", "\n")
-                    .replace("_x0009_", "\t")
-                    .replace("&lt;", "<")
-                    .replace("&gt;", ">")
-                    .replace("&quot;", "\"")
-                    .replace("&apos;", "'")
-                    .replace("&amp;", "&");
-                if !decoded.trim().is_empty() {
-                    extracted.push(decoded);
-                }
-            }
-        }
-        if !extracted.is_empty() {
-            out.push_str(&extracted.join(""));
-        }
-        last = m.end();
-    }
-    let tail = &text[last..];
-    // During streaming, suppress incomplete trailing `#< CLIXML` / `<Objs ...` until closing `</Objs>` arrives.
-    if streaming
-        && let Some(pos) = tail
-            .find("#< CLIXML")
-            .or_else(|| tail.find("<Objs Version="))
-    {
-        out.push_str(&tail[..pos]);
-    } else {
-        out.push_str(tail);
-    }
-    out.replace("#< CLIXML\r\n", "").replace("#< CLIXML\n", "")
-}
-
-/// Redacts sensitive credentials from both streaming previews and final persisted outputs:
-/// - 48-digit BitLocker recovery passwords (reusing `bitlocker::credentials::redact`)
-/// - Bearer tokens & common API key prefixes
-/// - `password=` / `token=` / `secret=` / `api_key=` (including JSON `"key": "value"` syntax)
-/// - `netsh wlan show profile ... key=clear` plaintext Wi-Fi passwords (`Key Content` / `关键内容`)
-pub fn redact_output(text: &str, streaming: bool) -> String {
-    let mut safe = crate::bitlocker::credentials::redact(text);
-
-    static BEARER_RE: OnceLock<Regex> = OnceLock::new();
-    static API_KEY_RE: OnceLock<Regex> = OnceLock::new();
-    static KV_SECRET_RE: OnceLock<Regex> = OnceLock::new();
-    static WIFI_KEY_RE: OnceLock<Regex> = OnceLock::new();
-    static STREAM_TAIL_RE: OnceLock<Regex> = OnceLock::new();
-
-    let bearer_re = BEARER_RE
-        .get_or_init(|| Regex::new(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+").expect("bearer regex"));
-    safe = bearer_re
-        .replace_all(&safe, format!("${{1}}{REDACTED_SECRET}"))
-        .into_owned();
-
-    let api_key_re = API_KEY_RE.get_or_init(|| {
-        Regex::new(r"\b(?:sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[po]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b")
-            .expect("api key regex")
-    });
-    safe = api_key_re.replace_all(&safe, REDACTED_SECRET).into_owned();
-
-    let kv_re = KV_SECRET_RE.get_or_init(|| {
-        Regex::new(
-            r#"(?i)("(?:password|passwd|pwd|token|app[_-]?token|ticket|api[_-]?key|secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret)"\s*:\s*|\b(?:password|passwd|pwd|token|app[_-]?token|ticket|api[_-]?key|secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret)\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;\}\r\n]+)"#,
-        )
-        .expect("kv secret regex")
-    });
-    safe = kv_re
-        .replace_all(&safe, format!("${{1}}{REDACTED_SECRET}"))
-        .into_owned();
-
-    let wifi_re = WIFI_KEY_RE.get_or_init(|| {
-        Regex::new(r"(?im)^(\s*(?:Key Content|关键内容)\s*[:：]\s*).+$").expect("wifi key regex")
-    });
-    safe = wifi_re
-        .replace_all(&safe, format!("${{1}}{REDACTED_SECRET}"))
-        .into_owned();
-
-    if streaming {
-        // Mask incomplete trailing credentials on the final streaming line before newline arrives.
-        let tail_re = STREAM_TAIL_RE.get_or_init(|| {
-            Regex::new(
-                r#"(?i)((?:Bearer\s+|(?:password|passwd|pwd|token|app[_-]?token|ticket|api[_-]?key|secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret)"?\s*[:=]\s*["']?|(?:Key Content|关键内容)\s*[:：]\s*|sk-|AIza|gh[po]_|AKIA)[^\r\n]*)$"#,
-            )
-            .expect("stream tail secret regex")
-        });
-        safe = tail_re.replace(&safe, REDACTED_SECRET).into_owned();
-
-        // Guard against a BitLocker 48-digit recovery password split across a streaming chunk boundary
-        // (matching `bitlocker::credentials` >= 1 digit tail threshold).
-        let suffix = safe
-            .trim_end_matches(|c: char| c.is_ascii_digit() || c == '-')
-            .len();
-        if safe[suffix..].bytes().any(|b| b.is_ascii_digit()) {
-            safe.truncate(suffix);
-            safe.push_str(crate::bitlocker::credentials::HIDDEN);
-        }
-    }
-
-    safe
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TailTruncation {
-    pub content: String,
-    pub truncated: bool,
-    pub hit_bytes: bool,
-    pub total_lines: usize,
-    pub output_lines: usize,
-}
-
-/// Tail truncation matching `pi-runtime::tools::truncate::truncate_tail` semantics:
-/// keeps the last `max_lines` / `max_bytes` (whichever hits first) along UTF-8 boundaries.
-pub fn truncate_tail_output(content: &str, max_lines: usize, max_bytes: usize) -> TailTruncation {
-    if content.is_empty() {
-        return TailTruncation {
-            content: String::new(),
-            truncated: false,
-            hit_bytes: false,
-            total_lines: 0,
-            output_lines: 0,
-        };
-    }
-    let mut lines: Vec<&str> = content.split('\n').collect();
-    if content.ends_with('\n') {
-        lines.pop();
-    }
-    let total_lines = lines.len();
-    if total_lines <= max_lines && content.len() <= max_bytes {
-        return TailTruncation {
-            content: content.to_owned(),
-            truncated: false,
-            hit_bytes: false,
-            total_lines,
-            output_lines: total_lines,
-        };
-    }
-
-    let mut kept: Vec<String> = Vec::new();
-    let mut kept_bytes = 0usize;
-    let mut hit_bytes = false;
-    for &line in lines.iter().rev() {
-        if kept.len() >= max_lines {
-            break;
-        }
-        let add = line.len() + usize::from(!kept.is_empty());
-        if kept_bytes + add > max_bytes {
-            hit_bytes = true;
-            if kept.is_empty() {
-                let bytes = line.as_bytes();
-                let mut start = bytes.len().saturating_sub(max_bytes);
-                while start < bytes.len() && (bytes[start] & 0xC0) == 0x80 {
-                    start += 1;
-                }
-                kept.push(String::from_utf8_lossy(&bytes[start..]).into_owned());
-            }
-            break;
-        }
-        kept.push(line.to_owned());
-        kept_bytes += add;
-    }
-    kept.reverse();
-    let output_lines = kept.len();
-    TailTruncation {
-        content: kept.join("\n"),
-        truncated: true,
-        hit_bytes,
-        total_lines,
-        output_lines,
-    }
 }
 
 struct SpillOutput {
@@ -1769,39 +1517,432 @@ mod tests {
         }
     }
 
+    #[test]
+    fn runbook_environment_restores_host_paths_real_temp_and_strips_secrets() {
+        use std::ffi::OsString;
+
+        let system_dir = Path::new(r"X:\TestWindows\System32");
+        let windows_dir = Path::new(r"X:\TestWindows");
+        let kit_root = Path::new(r"D:\Portable\cst-pilot");
+        let process_env = vec![
+            ("USERPROFILE".into(), OsString::from(r"C:\Users\Demo")),
+            (
+                "LOCALAPPDATA".into(),
+                OsString::from(r"C:\Users\Demo\AppData\Local"),
+            ),
+            (
+                "TEMP".into(),
+                OsString::from(r"D:\Portable\cst-pilot\.state\tmp"),
+            ),
+            (
+                "TMP".into(),
+                OsString::from(r"D:\Portable\cst-pilot\.state\tmp"),
+            ),
+            (
+                "PATH".into(),
+                OsString::from(r"D:\Portable\cst-pilot\bin;X:\TestWindows\System32"),
+            ),
+            (
+                "PSModuleAnalysisCachePath".into(),
+                OsString::from(r"C:\PSModuleAnalysisCachePath\ModuleAnalysisCache"),
+            ),
+            (
+                "CST_PILOT_ROOT".into(),
+                OsString::from(r"D:\Portable\cst-pilot"),
+            ),
+            ("PI_OFFLINE".into(), OsString::from("1")),
+            ("OPENAI_API_KEY".into(), OsString::from("sk-secret-value")),
+            (
+                "HTTPS_PROXY".into(),
+                OsString::from("http://127.0.0.1:7890"),
+            ),
+        ];
+        let machine_env = vec![
+            (
+                "Path".into(),
+                r"C:\Program Files\nodejs;%JAVA_HOME%\bin;X:\TestWindows\System32".into(),
+                true,
+            ),
+            ("USERNAME".into(), "SYSTEM".into(), false),
+            ("JAVA_HOME".into(), r"C:\JDK21".into(), false),
+            ("NPM_TOKEN".into(), "npm-secret".into(), false),
+        ];
+        let volatile_user_env = vec![
+            ("USERNAME".into(), "Demo".into(), false),
+            ("HOMEDRIVE".into(), "C:".into(), false),
+            ("HOMEPATH".into(), r"\Users\Demo".into(), false),
+        ];
+        let user_env = vec![
+            ("PNPM_HOME".into(), r"%LOCALAPPDATA%\pnpm".into(), true),
+            (
+                "Path".into(),
+                r"%PNPM_HOME%;%LOCALAPPDATA%\Microsoft\WindowsApps;.\rel;\\host\share;D:\Portable\cst-pilot\bin;D:\Portable\elsewhere\..\CST-PILOT\bin;D:\Portable\cst-pilot.\bin;D:\Portable\cst-pilot2\bin"
+                    .into(),
+                true,
+            ),
+            ("TEMP".into(), r"%USERPROFILE%\AppData\Local\Temp".into(), true),
+            ("TMP".into(), r"D:\Portable\other\..\cst-pilot\.state\tmp".into(), false),
+            ("GITHUB_TOKEN".into(), "dummy".into(), false),
+            ("DATABASE_URL".into(), "dummy".into(), false),
+            ("WS_PROXY".into(), "dummy".into(), false),
+            ("GIT_CONFIG_PARAMETERS".into(), "dummy".into(), false),
+            ("KEY=INVALID".into(), "dummy".into(), false),
+            ("CARGO_HOME".into(), r"C:\Cargo\%literal%".into(), false),
+            ("LITERAL".into(), r"%USERPROFILE%".into(), false),
+        ];
+
+        let entries = build_runbook_env_entries(
+            system_dir,
+            windows_dir,
+            kit_root,
+            RunbookEnvSources {
+                process: &process_env,
+                machine: &machine_env,
+                volatile_user: &volatile_user_env,
+                user: &user_env,
+            },
+            |path| path == Path::new(r"C:\Users\Demo\AppData\Local\Temp"),
+        )
+        .unwrap();
+        let find = |key: &str| {
+            entries
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| v.to_string_lossy().into_owned())
+        };
+
+        let path = find("PATH").expect("PATH present").replace('/', "\\");
+        let segments: Vec<&str> = path.split(';').collect();
+        assert_eq!(
+            &segments[..4],
+            &[
+                r"X:\TestWindows\System32",
+                r"X:\TestWindows",
+                r"X:\TestWindows\System32\Wbem",
+                r"X:\TestWindows\System32\WindowsPowerShell\v1.0",
+            ]
+        );
+        assert!(segments.contains(&r"C:\Program Files\nodejs"));
+        assert!(segments.contains(&r"C:\JDK21\bin"));
+        assert!(segments.contains(&r"C:\Users\Demo\AppData\Local\pnpm"));
+        assert!(segments.contains(&r"C:\Users\Demo\AppData\Local\Microsoft\WindowsApps"));
+        assert!(segments.contains(&r"D:\Portable\cst-pilot2\bin"));
+        assert!(
+            !segments
+                .iter()
+                .any(|s| s.to_ascii_lowercase().contains("cst-pilot\\"))
+        );
+        assert!(!segments.iter().any(|s| s.contains("cst-pilot.")));
+        assert!(!segments.iter().any(|s| s.starts_with('.')));
+        assert!(!segments.iter().any(|s| s.starts_with(r"\\")));
+
+        assert_eq!(find("PATHEXT").as_deref(), Some(".COM;.EXE;.BAT;.CMD"));
+        assert_eq!(
+            find("PSModulePath")
+                .map(|p| p.replace('/', "\\"))
+                .as_deref(),
+            Some(r"X:\TestWindows\System32\WindowsPowerShell\v1.0\Modules")
+        );
+        assert_eq!(
+            find("PSExecutionPolicyPreference").as_deref(),
+            Some("RemoteSigned")
+        );
+        assert_eq!(
+            find("TEMP").as_deref(),
+            Some(r"C:\Users\Demo\AppData\Local\Temp")
+        );
+        assert_eq!(
+            find("TMP").as_deref(),
+            Some(r"C:\Users\Demo\AppData\Local\Temp")
+        );
+        assert_eq!(
+            find("PNPM_HOME").as_deref(),
+            Some(r"C:\Users\Demo\AppData\Local\pnpm")
+        );
+        assert_eq!(find("JAVA_HOME").as_deref(), Some(r"C:\JDK21"));
+        assert_eq!(find("USERNAME").as_deref(), Some("Demo"));
+        assert_eq!(find("HOMEDRIVE").as_deref(), Some("C:"));
+        assert_eq!(find("HOMEPATH").as_deref(), Some(r"\Users\Demo"));
+        assert_eq!(find("CARGO_HOME").as_deref(), Some(r"C:\Cargo\%literal%"));
+        assert_eq!(find("LITERAL").as_deref(), Some(r"%USERPROFILE%"));
+        assert_eq!(
+            find("PSModuleAnalysisCachePath").as_deref(),
+            Some(r"C:\PSModuleAnalysisCachePath\ModuleAnalysisCache")
+        );
+        for blocked in [
+            "KEY=INVALID",
+            "GIT_CONFIG_PARAMETERS",
+            "WS_PROXY",
+            "DATABASE_URL",
+            "CST_PILOT_ROOT",
+            "PI_OFFLINE",
+            "OPENAI_API_KEY",
+            "HTTPS_PROXY",
+            "NPM_TOKEN",
+            "GITHUB_TOKEN",
+        ] {
+            assert!(find(blocked).is_none(), "{blocked} should be stripped");
+        }
+    }
+
     #[cfg(windows)]
     #[test]
-    fn elevated_environment_uses_system_search_paths() {
-        let system_dir = Path::new(r"X:\TestWindows\System32");
-        let block = build_sanitized_env_block_from(
-            system_dir,
-            [
-                (
-                    "PSModuleAnalysisCachePath".into(),
-                    r"C:\PSModuleAnalysisCachePath\ModuleAnalysisCache".into(),
+    fn live_ps51_distinguishes_binding_and_pipeline_errors_from_missing_items() {
+        let root = std::env::temp_dir().join(format!("cst-rb-status-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let exe = resolve_powershell_51().unwrap();
+        let cancel = CancellationToken::new();
+        let absent = root.join("absent.txt");
+        let readonly = root.join("readonly.txt");
+        std::fs::write(&readonly, "test").unwrap();
+        let original_perms = std::fs::metadata(&readonly).unwrap().permissions();
+        let mut perms = original_perms.clone();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&readonly, perms).unwrap();
+        let source = root.join("source");
+        let dest = root.join("destination");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("example.txt"), "copy").unwrap();
+
+        for (command, expected) in [
+            (
+                format!(
+                    r#"robocopy "{}" "{}" /R:0 /W:0"#,
+                    source.display(),
+                    dest.display()
                 ),
-                ("PSModulePath".into(), r"C:\Untrusted\Modules".into()),
-                ("CST_SECRET_TOKEN".into(), "must-strip".into()),
-                ("SystemRoot".into(), r"X:\TestWindows".into()),
-            ],
-        );
-        let vars: Vec<String> = block
-            .split(|&unit| unit == 0)
-            .map(String::from_utf16_lossy)
-            .collect();
-        assert!(vars.iter().any(|v| v == r"PATH=X:\TestWindows\System32;X:\TestWindows\System32\Wbem;X:\TestWindows\System32\WindowsPowerShell\v1.0"));
-        assert!(
-            vars.iter().any(
-                |v| v == r"PSModulePath=X:\TestWindows\System32\WindowsPowerShell\v1.0\Modules"
+                ProcessOutcome::NativeSuccess(1),
+            ),
+            (
+                format!(
+                    r#"{} "{}" "{}""#,
+                    root.join("missing/robocopy.exe").display(),
+                    source.display(),
+                    dest.display()
+                ),
+                ProcessOutcome::Exited(1),
+            ),
+            (
+                format!(
+                    r#"Remove-Item -LiteralPath "{}" -ea Ignore"#,
+                    absent.display()
+                ),
+                ProcessOutcome::RemoveItemSkipped,
+            ),
+            (
+                format!(
+                    r#"Remove-Item -LiteralPath "{}", "{}" -ea Ignore"#,
+                    absent.display(),
+                    readonly.display()
+                ),
+                ProcessOutcome::Exited(1),
+            ),
+            (
+                "Remove-Item -NoSuchParameter x -ea Ignore".to_owned(),
+                ProcessOutcome::Exited(1),
+            ),
+            (
+                "Write-Error 'example' | Select-Object -First 1 -ErrorAction Ignore".to_owned(),
+                ProcessOutcome::Exited(1),
+            ),
+            (
+                "cmd.exe /d /c exit 1; Write-Output after".to_owned(),
+                ProcessOutcome::Exited(1),
+            ),
+            ("exit 7".to_owned(), ProcessOutcome::Exited(7)),
+        ] {
+            let run = run_windows_ps51_blocking(
+                &exe,
+                &command,
+                &root,
+                Duration::from_secs(10),
+                &cancel,
+                None,
+                false,
             )
+            .unwrap();
+            assert_eq!(
+                run.outcome,
+                expected,
+                "{command}: {}",
+                decode_console_bytes(&run.raw_output)
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(dest.join("example.txt")).unwrap(),
+            "copy"
         );
-        assert!(vars.iter().any(|v| v == "PATHEXT=.COM;.EXE"));
-        assert!(
-            vars.iter().any(|v| v
-                == r"PSModuleAnalysisCachePath=C:\PSModuleAnalysisCachePath\ModuleAnalysisCache")
+        let timed_out = run_windows_ps51_blocking(
+            &exe,
+            "Start-Sleep -Seconds 3",
+            &root,
+            Duration::from_millis(5),
+            &cancel,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(timed_out.outcome, ProcessOutcome::TimedOut);
+        std::fs::set_permissions(&readonly, original_perms).unwrap();
+        assert_eq!(
+            std::fs::read_dir(root.join(".state/tmp")).unwrap().count(),
+            0
         );
-        assert!(!vars.iter().any(|v| v.contains("CST_SECRET_TOKEN")));
-        assert!(!vars.iter().any(|v| v.contains(r"C:\Untrusted\Modules")));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn output_drain_bounds_eof_idle_and_continuous_external_writes() {
+        use std::fs::File;
+        use std::io::{Write, stdout};
+        use std::os::windows::io::FromRawHandle;
+        use std::process::{Command, Stdio};
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::sync::{Arc, Mutex};
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Pipes::CreatePipe;
+
+        const CHILD_MODE: &str = "CST_RUNBOOK_TEST_PIPE_MODE";
+        if let Ok(mode) = std::env::var(CHILD_MODE) {
+            if mode == "idle" {
+                std::thread::sleep(Duration::from_secs(6));
+            } else {
+                let line = format!("outside-job {}\n", "x".repeat(1024));
+                let until = Instant::now() + Duration::from_secs(6);
+                let mut out = stdout().lock();
+                while Instant::now() < until {
+                    if out
+                        .write_all(line.as_bytes())
+                        .and_then(|()| out.flush())
+                        .is_err()
+                    {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            return;
+        }
+
+        for mode in ["eof", "idle", "active"] {
+            let mut read = HANDLE::default();
+            let mut write = HANDLE::default();
+            // SAFETY: Both outputs are live and writable; CreatePipe returns owned handles.
+            let (pipe, mut writer) = unsafe {
+                CreatePipe(&mut read, &mut write, None, 0).unwrap();
+                (
+                    File::from_raw_handle(read.0),
+                    File::from_raw_handle(write.0),
+                )
+            };
+            writer.write_all(b"runbook-receipt\n").unwrap();
+            let mut child = (mode != "eof").then(|| {
+                let mut cmd = Command::new(std::env::current_exe().unwrap());
+                cmd.args([
+                    "--exact",
+                    "runbook::exec::tests::output_drain_bounds_eof_idle_and_continuous_external_writes",
+                    "--nocapture",
+                ])
+                .env(CHILD_MODE, mode)
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(writer.try_clone().unwrap()))
+                .stderr(Stdio::null());
+                cst_os::process::with_spawn_inheritance_lock(|| cmd.spawn()).unwrap()
+            });
+            drop(writer);
+
+            let state = Arc::new(Mutex::new(CaptureBuffer::default()));
+            let progress = Arc::new(AtomicU64::new(0));
+            let abort = Arc::new(AtomicBool::new(false));
+            let reader =
+                spawn_output_reader(pipe, state.clone(), progress.clone(), abort.clone()).unwrap();
+            if mode == "active" {
+                let until = Instant::now() + Duration::from_secs(3);
+                while progress.load(Ordering::Relaxed) < 1024 && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+
+            let start = Instant::now();
+            drain_output_reader(&reader, &progress, &abort);
+            let elapsed = start.elapsed();
+            reader.join().unwrap().unwrap();
+            if let Some(child) = child.as_mut() {
+                let _ = child.kill();
+                child.wait().unwrap();
+            }
+            let guard = state.lock().unwrap();
+            let output = decode_console_bytes(&guard.bytes);
+            assert!(
+                output.starts_with("runbook-receipt\n"),
+                "{mode}: {output:?}"
+            );
+            assert_eq!(abort.load(Ordering::Relaxed), mode != "eof");
+            match mode {
+                "eof" => assert!(elapsed < Duration::from_secs(1), "{elapsed:?}"),
+                "idle" => assert!(
+                    (Duration::from_millis(250)..Duration::from_secs(2)).contains(&elapsed),
+                    "{elapsed:?}"
+                ),
+                _ => {
+                    assert!(
+                        (Duration::from_secs(2)..Duration::from_secs(3)).contains(&elapsed),
+                        "{elapsed:?}"
+                    );
+                    let root =
+                        std::env::temp_dir().join(format!("cst-rb-drain-{}", Uuid::new_v4()));
+                    std::fs::create_dir_all(&root).unwrap();
+                    let spill =
+                        finalize_and_spill_output(&root, "drain-receipt", &output, guard.overflow);
+                    let log = std::fs::read_to_string(spill.full_output_path.unwrap()).unwrap();
+                    let _ = std::fs::remove_dir_all(&root);
+                    assert!(log.starts_with("runbook-receipt\n") && log.contains("outside-job"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_structured_remove_item_skip_overrides_an_exit_failure() {
+        let command = r#"Remove-Item "$env:TEMP\*" -Recurse -Force -ErrorAction Ignore"#;
+        let (status, code, error, note) =
+            classify_outcome(command, ProcessOutcome::RemoveItemSkipped, "");
+        assert_eq!(status, "succeeded");
+        assert_eq!(code, Some(0));
+        assert!(error.is_none());
+        assert!(note.unwrap().contains("跳过"));
+
+        for output in ["", "拒绝访问", "parameter binding failed"] {
+            let (status, code, error, note) =
+                classify_outcome(command, ProcessOutcome::Exited(1), output);
+            assert_eq!(status, "failed");
+            assert_eq!(code, Some(1));
+            assert!(error.is_some());
+            assert!(note.is_none());
+        }
+    }
+
+    #[test]
+    fn remove_item_capture_preserves_arguments_and_excludes_compound_commands() {
+        use crate::runbook::guard::capture_remove_item_errors;
+        let command = r#"Remove-Item 'a', 'b' -ea:'Ignore' -Force"#;
+        assert_eq!(
+            capture_remove_item_errors(command).as_deref(),
+            Some(
+                "Remove-Item 'a', 'b' -ea:SilentlyContinue -Force -ErrorVariable __cst_remove_errors"
+            ),
+        );
+        for command in [
+            "Stop-Process missing -ErrorAction Ignore",
+            "Remove-Item a -ea Ignore; Write-Output after",
+            "Remove-Item a -ea Ignore | Out-Null",
+            "Remove-Item a -ea Ignore -ErrorVariable existing",
+            "Remove-Item a -ea Ignore -ErrorAction Stop",
+            "Remove-Item a '-ea' Ignore",
+        ] {
+            assert!(capture_remove_item_errors(command).is_none(), "{command}");
+        }
     }
 
     #[test]
@@ -1871,7 +2012,7 @@ mod tests {
     fn classifies_dism_3010_and_robocopy_exit_codes_without_substring_false_positives() {
         let (st, code, err, note) = classify_outcome(
             "DISM /Online /Cleanup-Image /StartComponentCleanup",
-            ProcessOutcome::Exited(3010),
+            ProcessOutcome::NativeSuccess(3010),
             "The operation completed successfully.",
         );
         assert_eq!(st, "succeeded");
@@ -1880,7 +2021,7 @@ mod tests {
         assert!(note.unwrap().contains("3010"));
 
         let (st2, code2, _, note2) =
-            classify_outcome("robocopy C:\\a D:\\b", ProcessOutcome::Exited(3), "");
+            classify_outcome("robocopy C:\\a D:\\b", ProcessOutcome::NativeSuccess(3), "");
         assert_eq!(st2, "succeeded");
         assert_eq!(code2, Some(3));
         assert!(note2.unwrap().contains("3"));
@@ -2046,7 +2187,9 @@ mod tests {
             timeout: Duration::from_secs(30),
             cancel: CancellationToken::new(),
         };
-        let res = execute_powershell_step(req, None).await.unwrap();
+        let res = execute_powershell_step_inner(req, None, false)
+            .await
+            .unwrap();
         assert_eq!(res.status, "succeeded");
         assert_eq!(res.exit_code, Some(0));
         assert!(res.output.contains("中文路径 '单引号' 测试"));
@@ -2067,7 +2210,9 @@ mod tests {
             timeout: Duration::from_secs(30),
             cancel: CancellationToken::new(),
         };
-        let res_compound = execute_powershell_step(req_compound, None).await.unwrap();
+        let res_compound = execute_powershell_step_inner(req_compound, None, false)
+            .await
+            .unwrap();
         assert_eq!(res_compound.status, "failed");
         assert_eq!(res_compound.exit_code, Some(1));
 
@@ -2107,7 +2252,9 @@ mod tests {
             timeout: Duration::from_secs(30),
             cancel: CancellationToken::new(),
         };
-        let res_big = execute_powershell_step(req_big, None).await.unwrap();
+        let res_big = execute_powershell_step_inner(req_big, None, false)
+            .await
+            .unwrap();
         assert_eq!(res_big.status, "succeeded");
         assert!(res_big.truncated);
         assert!(!res_big.output.contains("TopSecretValue999"));
@@ -2139,6 +2286,114 @@ mod tests {
         assert_eq!(res_cancel.status, "cancelled");
         assert!(res_cancel.duration_ms < 5000);
 
+        // 6. Delayed Format-Table output (`Select-Object`) is flushed cleanly before exit,
+        //    CWD lives under `<kit_root>\.state\tmp\`, and `PATHEXT` / `RemoteSigned` are active.
+        let req_table = RunbookExecRequest {
+            run_id: "live-table-1".into(),
+            runbook_id: "rb-live".into(),
+            version: 1,
+            step_index: 4,
+            entry_id: Some("e1".into()),
+            tool_call_id: Some("tc1".into()),
+            command: "Get-PSDrive -Name C | Select-Object Name, Used, Free".into(),
+            kit_root: kit_root.clone(),
+            timeout: Duration::from_secs(30),
+            cancel: CancellationToken::new(),
+        };
+        let res_table = execute_powershell_step(req_table, None).await.unwrap();
+        assert_eq!(res_table.status, "succeeded");
+        assert_eq!(res_table.exit_code, Some(0));
+        assert!(
+            res_table.output.contains("Name") && res_table.output.contains("Free"),
+            "expected formatted table output, got: {:?}",
+            res_table.output
+        );
+
+        let req_env = RunbookExecRequest {
+            run_id: "live-env-1".into(),
+            runbook_id: "rb-live".into(),
+            version: 1,
+            step_index: 5,
+            entry_id: Some("e1".into()),
+            tool_call_id: Some("tc1".into()),
+            command: r#"Write-Output "CWD=$((Get-Location).Path)"; Write-Output "TEMP=$($env:TEMP)"; Write-Output "PATHEXT=$($env:PATHEXT)"; Write-Output "POLICY=$(Get-ExecutionPolicy -Scope Process)""#.into(),
+            kit_root: kit_root.clone(),
+            timeout: Duration::from_secs(30),
+            cancel: CancellationToken::new(),
+        };
+        let res_env = execute_powershell_step_inner(req_env, None, false)
+            .await
+            .unwrap();
+        assert_eq!(res_env.status, "succeeded");
+        assert!(res_env.output.contains(".state\\tmp\\cst-rb-"));
+        assert!(res_env.output.contains("PATHEXT=.COM;.EXE;.BAT;.CMD"));
+        assert!(res_env.output.contains("POLICY=RemoteSigned"));
+        let temp_line = res_env
+            .output
+            .lines()
+            .find_map(|l| l.strip_prefix("TEMP="))
+            .expect("TEMP line");
+        assert!(
+            !temp_line
+                .to_ascii_lowercase()
+                .contains(&kit_root.to_string_lossy().to_ascii_lowercase()),
+            "Runbook $env:TEMP must resolve to real host temp, not kit_root: {temp_line}"
+        );
+
+        // 7. Best-effort `Remove-Item -ErrorAction Ignore` with a locked file deletes unlocked items
+        //    and finishes as `succeeded` with a clear `status_note` instead of red failure.
+        let lock_dir = std::env::temp_dir().join(format!("cst-rb-locktest-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&lock_dir).unwrap();
+        let deletable = lock_dir.join("deletable.txt");
+        let locked = lock_dir.join("locked.txt");
+        std::fs::write(&deletable, b"bye").unwrap();
+        std::fs::write(&locked, b"hold").unwrap();
+        let locked_handle = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .share_mode(0)
+                .open(&locked)
+                .unwrap()
+        };
+        let req_lock = RunbookExecRequest {
+            run_id: "live-lock-1".into(),
+            runbook_id: "rb-live".into(),
+            version: 1,
+            step_index: 6,
+            entry_id: Some("e1".into()),
+            tool_call_id: Some("tc1".into()),
+            command: format!(
+                r#"Remove-Item "{}\*" -Recurse -Force -ErrorAction Ignore"#,
+                lock_dir.display()
+            ),
+            kit_root: kit_root.clone(),
+            timeout: Duration::from_secs(30),
+            cancel: CancellationToken::new(),
+        };
+        let res_lock = execute_powershell_step(req_lock, None).await.unwrap();
+        drop(locked_handle);
+        assert!(!deletable.exists(), "unlocked temp file should be deleted");
+        assert!(locked.exists(), "locked file should remain");
+        assert_eq!(res_lock.status, "succeeded");
+        assert_eq!(res_lock.exit_code, Some(0));
+        assert!(
+            res_lock
+                .status_note
+                .as_deref()
+                .is_some_and(|n| n.contains("跳过")),
+            "expected skip status_note, got: {:?}",
+            res_lock.status_note
+        );
+        let _ = std::fs::remove_dir_all(&lock_dir);
+
+        assert_eq!(
+            std::fs::read_dir(kit_root.join(".state/tmp"))
+                .unwrap()
+                .count(),
+            0
+        );
         let _ = std::fs::remove_dir_all(&kit_root);
     }
 }

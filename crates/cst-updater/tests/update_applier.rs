@@ -189,9 +189,10 @@ fn files() -> BTreeMap<String, Vec<u8>> {
             "app/fonts/JetBrainsMono-OFL.txt".into(),
             b"SIL OFL 1.1".to_vec(),
         ),
+        ("app/prompts/AGENTS.md".into(), b"synthetic prompt".to_vec()),
         (
-            "app/prompts/APPEND_SYSTEM.md".into(),
-            b"synthetic prompt".to_vec(),
+            "app/tools/pwsh-bootstrap.ps1".into(),
+            b"# synthetic pwsh bootstrap".to_vec(),
         ),
         (
             "app/telemetry/timserver_1.crt".into(),
@@ -343,6 +344,44 @@ fn replaces_program_merges_defaults_preserves_users_and_removes_obsolete_resourc
     assert!(!f.root.join(".state/update/transaction.json").exists());
     assert!(!stage.exists());
     assert_eq!(applier.recover().unwrap(), Recovery::None);
+}
+
+#[test]
+fn prompt_bridge_replaces_a_coexisting_canonical_prompt_and_rolls_back_both_names() {
+    let canonical = cst_os::SYSTEM_PROMPT_REL_PATH;
+    let legacy = cst_os::LEGACY_SYSTEM_PROMPT_REL_PATH;
+    for fail in [false, true] {
+        let f = Fixture::new();
+        for (rel, content) in [(canonical, "old canonical"), (legacy, "old legacy")] {
+            let file = f.root.join(rel);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, content).unwrap();
+        }
+        let mut bridge = files();
+        bridge.remove(canonical).unwrap();
+        bridge.insert(legacy.into(), b"bridge prompt".to_vec());
+        let package = f.package_with(bridge);
+        let result = Applier::new(&f.root, key())
+            .unwrap()
+            .apply(
+                package,
+                &Host {
+                    fail,
+                    ..Default::default()
+                },
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        if fail {
+            assert_eq!(result, ApplyOutcome::RolledBack);
+            assert_eq!(f.read(canonical), b"old canonical");
+            assert_eq!(f.read(legacy), b"old legacy");
+        } else {
+            assert_eq!(result, ApplyOutcome::Updated { restarted: true });
+            assert!(!f.root.join(canonical).exists());
+            assert_eq!(f.read(legacy), b"bridge prompt");
+        }
+    }
 }
 
 #[test]
@@ -780,6 +819,22 @@ fn real_native_health_process_and_ui_restart_succeed_inside_the_isolated_kit() {
 
 #[test]
 fn real_health_failure_version_mismatch_and_shared_fifteen_second_budget_all_roll_back() {
+    struct TimedHost {
+        inner: process::NativeHost,
+        health_elapsed: std::sync::Mutex<Option<Duration>>,
+    }
+    impl UpdateHost for TimedHost {
+        fn health_check(&self, root: &Path, cancel: &CancellationToken) -> Result<(), String> {
+            let start = std::time::Instant::now();
+            let res = self.inner.health_check(root, cancel);
+            *self.health_elapsed.lock().unwrap() = Some(start.elapsed());
+            res
+        }
+        fn restart(&self, root: &Path) -> Result<(), String> {
+            self.inner.restart(root)
+        }
+    }
+
     for mode in ["fail", "mismatch", "slow_then_hang"] {
         let f = Fixture::new();
         let old = f.old_program();
@@ -790,22 +845,32 @@ fn real_health_failure_version_mismatch_and_shared_fifteen_second_budget_all_rol
         next.insert("app/cst-server.exe".into(), host_bytes.clone());
         next.insert("cst-pilot.exe".into(), host_bytes);
         let package = f.package_with(next);
-        let start = std::time::Instant::now();
+        let host = TimedHost {
+            inner: process::NativeHost { ui: RestartUi::Tui },
+            health_elapsed: std::sync::Mutex::new(None),
+        };
         assert_eq!(
             Applier::new(&f.root, key())
                 .unwrap()
-                .apply(
-                    package,
-                    &process::NativeHost { ui: RestartUi::Tui },
-                    &CancellationToken::new()
-                )
+                .apply(package, &host, &CancellationToken::new())
                 .unwrap(),
             ApplyOutcome::RolledBack
         );
         if mode == "slow_then_hang" {
-            // cst-server took 6s, then cst-pilot hung; shared 15s total budget must cap total wait ~15s (not 21s/30s).
-            assert!(start.elapsed() >= Duration::from_secs(15));
-            assert!(start.elapsed() < Duration::from_secs(20));
+            // cst-server took 6s, then cst-pilot hung; shared 15s total budget must cap health_check wait ~15s (not 21s/30s).
+            let health_elapsed = host
+                .health_elapsed
+                .lock()
+                .unwrap()
+                .expect("health_check should run");
+            assert!(
+                health_elapsed >= Duration::from_secs(15),
+                "health_elapsed={health_elapsed:?}"
+            );
+            assert!(
+                health_elapsed < Duration::from_secs(20),
+                "health_elapsed={health_elapsed:?}"
+            );
         }
         assert_eq!(old, f.old_program());
         assert_eq!(users, f.users());

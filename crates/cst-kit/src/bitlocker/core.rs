@@ -163,7 +163,7 @@ impl Executor {
             ));
         }
         if drive.is_some() && result.volumes.len() != 1 {
-            return Err("指定盘符未找到唯一的可查询 BitLocker 卷。".into());
+            return Err("未在 BitLocker 卷列表中找到唯一匹配的盘符（可能输入有误、磁盘未连接或该卷不支持 BitLocker），请省略 drive 调用 status 核对。".into());
         }
         if input.scope == Scope::Status {
             return finish(result, input.scope);

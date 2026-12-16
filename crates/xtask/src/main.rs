@@ -10,8 +10,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{SecondsFormat, Utc};
 use cst_updater::layout::{
-    BUILD_INFO_PATH, DEFAULT_CONFIG_FILES, REQUIRED_FONT_FILES, REQUIRED_SKILL_NAMES,
-    SERVER_EXE_PATH, SHA256SUMS_PATH, UPDATER_EXE_PATH,
+    BUILD_INFO_PATH, DEFAULT_CONFIG_FILES, LEGACY_SYSTEM_PROMPT_REL_PATH, PWSH_BOOTSTRAP_PATH,
+    REQUIRED_FONT_FILES, REQUIRED_SKILL_NAMES, SERVER_EXE_PATH, SHA256SUMS_PATH,
+    SYSTEM_PROMPT_REL_PATH, UPDATER_EXE_PATH,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -147,6 +148,7 @@ fn run_verify_tree(raw_args: impl Iterator<Item = String>) -> Result<(), String>
     };
     let count = cst_updater::verify::verify_clean_dist_tree(&parsed.dir, &target_version)?;
     release::verify_canonical_release_defaults(&parsed.dir)?;
+    release::verify_pwsh_bootstrap_pair(&parsed.dir)?;
     println!("[xtask] verify-tree PASS: {count} files validated for {target_version}");
     Ok(())
 }
@@ -558,10 +560,19 @@ fn run_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
     fs::write(kit_dir.join(BUILD_INFO_PATH), build_info_bytes)
         .map_err(|e| format!("无法写入 BUILD-INFO.json：{e}"))?;
 
-    // Copy prompts, skills, telemetry assets, defaults, licenses
+    // Copy prompts, skills, telemetry assets, defaults, licenses.
+    // Transitional updater bridge (ADR-055): pre-rename installed updaters reject any
+    // package entry named `agents.md` and require `app/prompts/APPEND_SYSTEM.md`.
+    // Stage `app/prompts/AGENTS.md` under the legacy filename in this bridge release so
+    // existing kits can upgrade in-place; switch the target to `SYSTEM_PROMPT_REL_PATH`
+    // in the following release once the updated `cst-updater` is deployed.
     copy_required_file(
-        &root.join("app/prompts/APPEND_SYSTEM.md"),
-        &kit_dir.join("app/prompts/APPEND_SYSTEM.md"),
+        &root.join(SYSTEM_PROMPT_REL_PATH),
+        &kit_dir.join(LEGACY_SYSTEM_PROMPT_REL_PATH),
+    )?;
+    copy_required_file(
+        &root.join(PWSH_BOOTSTRAP_PATH),
+        &kit_dir.join(PWSH_BOOTSTRAP_PATH),
     )?;
     for skill in REQUIRED_SKILL_NAMES {
         copy_required_file(
@@ -600,6 +611,7 @@ fn run_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
     println!("[xtask] Validating clean release tree...");
     let sums = cst_updater::verify::scan_clean_dist_tree(&kit_dir, &args.version)?;
     release::verify_canonical_release_defaults(&kit_dir)?;
+    release::verify_pwsh_bootstrap_pair(&kit_dir)?;
     let sums_text = format_sums(&sums);
     fs::write(kit_dir.join(SHA256SUMS_PATH), sums_text.as_bytes())
         .map_err(|e| format!("无法写入 {SHA256SUMS_PATH}：{e}"))?;

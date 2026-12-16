@@ -18,6 +18,7 @@
 | `web` / `desktop` | 实现 `/dashboard` 用量概览、趋势与逐请求记录展示 |
 | `web` / `desktop` | 确定会话分享的承载渠道、敏感信息核对与过期销毁规则后落地实现 |
 | `web` / `desktop` | 实现当前会话内逐条查找（`Ctrl+F`） |
+| `desktop` / `web` | 命令清单支持多选或一键顺序运行步骤 |
 | `web` | P2 视觉微调：`.composer-chip .chip-remove` 热区放大至 `≥ 20×20px`、校准 `/sessions` 行高至 `40px`、对齐 `/login` 缩放标签与图标最小尺寸；对齐 [cst-pilot-web.pen](../design/cst-pilot-web.pen) 剩余交互页 |
 | `telemetry` / `release` | 生产服务部署：上线 OA 请求级扣点接口 `/api/agent/llm/billing` 与版本升级签名清单接口 `/api/agent/releases/latest`（见 [OPERATIONS.md](telemetry/OPERATIONS.md#发布与回退)） |
 
@@ -39,5 +40,6 @@
 - [ ] **存储多环境实盘验收**：覆盖 SATA/USB-SAT/RST 控制器、真实断连 SMB/UNC、4Kn 盘、BitLocker 加密与锁定两态、热拔插换盘与只读介质。
 - [ ] **桌面端、内置 TUI 与交互式工具真窗验收**：覆盖 Windows 前台输入、UAC 提权下 Runbook 执行与杀软拦截、内置 TUI 分支树与半行滚动、`codemode` 真窗交互、异构 DPI 跨屏拖动、中文输入法候选框、远程桌面与硬件诊断停帧。
 - [ ] **全局截图、环境采集与提权降级真机验收**：覆盖多显示器异构 DPI 下的 `F1` 框选标注与 `左 Ctrl + 右 Ctrl` 静默快截、高权窗口（任务管理器/设备管理器）捕获、双端灯箱 340px 抽屉与「移出文本」降级，以及 `CST_ALLOW_UNELEVATED=1` 与 UAC 取消降级启动。
+- [ ] **只读 PowerShell 5.1 沙箱杀软与 WDAC 矩阵验收**：覆盖 Defender / 火绒 / 360 / WDAC 真机矩阵下的 `pwsh` 三层隔离与 `codemode` 联动（见 [14.readonly-pwsh.md](rust/plan/14.readonly-pwsh.md) · [ADR-054](ADR.md#adr-054新增三层隔离的只读-powershell-51-诊断工具-pwsh)）。
 - [ ] **静态产物与 Windows 兼容矩阵抽样**：完成 `xtask dist` PE 导入表核验（确认无外置 DLL）及 Win10（含 1809 / LTSC）、Win11、家庭中文版、神州网信政府版、WinPE 与国产杀软环境 `C01–C10` 抽样验收。
 - [ ] **发行包签名与原位升级实测**：使用生产公钥完成干净 `xtask dist` 签名、U 盘原位升级与 15 秒健康检查回滚实测。

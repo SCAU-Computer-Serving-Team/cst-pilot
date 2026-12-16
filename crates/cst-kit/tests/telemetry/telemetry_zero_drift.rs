@@ -186,7 +186,7 @@ impl DriftFixture {
         )
         .unwrap();
         fs::create_dir_all(dir.join("app/prompts")).unwrap();
-        fs::write(dir.join("app/prompts/APPEND_SYSTEM.md"), "测试提示词。").unwrap();
+        fs::write(dir.join("app/prompts/AGENTS.md"), "测试提示词。").unwrap();
         for name in SKILL_NAMES {
             let p = dir.join(format!("app/skills/{name}/SKILL.md"));
             fs::create_dir_all(p.parent().unwrap()).unwrap();

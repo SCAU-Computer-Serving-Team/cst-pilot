@@ -126,21 +126,21 @@
 ## ADR-046：启用 `pi-runtime/codemode` 并复用既有工具护栏的只读沙箱
 
 - **日期 / 状态**：`2026-12-07` · 生效
-- **结论**：`cst-kit` 按可选特性启用 `pi-runtime/codemode` 只读 QuickJS 沙箱，放行 12 项只读与联网子工具，复用既有路径与网络护栏，读图零落盘透传。
+- **结论**：`cst-kit` 按可选特性启用 `pi-runtime/codemode` 只读 QuickJS 沙箱，放行 12 项只读与联网子工具（增补 `pwsh` 见 [ADR-054](#adr-054新增三层隔离的只读-powershell-51-诊断工具-pwsh)），复用既有路径与网络护栏，读图零落盘透传。
 - **依据**：单次脚本完成计算、并发聚合与大日志筛选，降低工具往返并控制上下文体积。
 - **放弃**：放行写盘或交互工具；沙箱层重写路径黑名单；临时文件传图。
 
 ## ADR-047：纯中文主提示词接管 `pi-session` 主通道并增补防呆护栏
 
 - **日期 / 状态**：`2026-12-08` · 生效
-- **结论**：`cst-kit` 直接载入纯中文 [APPEND_SYSTEM.md](../app/prompts/APPEND_SYSTEM.md) 并移除上游英文前置语；`web_fetch` 拦搜索结果页，`codemode` 透传截断提醒。
+- **结论**：`cst-kit` 直接载入纯中文 [AGENTS.md](../app/prompts/AGENTS.md)（更名见 [ADR-055](#adr-055运行时主提示词更名为-apppromptsagentsmd)）并移除上游英文前置语；`web_fetch` 拦搜索结果页，`codemode` 透传截断提醒。
 - **依据**：60 轮 A/B 实测降耗时 43%，清零盲爬与跑偏。
 - **放弃**：追加于英文提示词后；纯文本无工具护栏。
 
 ## ADR-048：交互式 Runbook 采用用户主动触发 Hook 与 PowerShell 5.1 边界
 
 - **日期 / 状态**：`2026-12-08` · 生效
-- **结论**：`runbook` 仅允许队员点击执行 PowerShell 5.1（`cmd` 仅复制），高危步须确认；用高危黑名单，终态经 `cst-runbook-exec` 静默回流。
+- **结论**：`runbook` 仅允许队员点击执行 PowerShell 5.1（新清单收口与宿主环境见 [ADR-056](#adr-056runbook-还原宿主环境收口纯-powershell-51-引导并修正跳过与输出)），高危步须确认；用高危黑名单，终态经 `cst-runbook-exec` 静默回流。
 - **依据**：分离生成与触发权，防白名单误伤与切分支重跑。
 - **放弃**：模型自跑 Shell；命令白名单；WinPE 与 `cmd` 执行。
 
@@ -178,3 +178,24 @@
 - **结论**：事件流单独探测通道能力。会话订阅确认后读取快照，再开放分支相关操作；设置与详情预载共用串行队列。
 - **依据**：避免订阅前漏掉分支变更，减少重复列表读取和连接占用。
 - **放弃**：仅凭列表更新时间信任预载详情。
+
+## ADR-054：新增三层隔离的只读 PowerShell 5.1 诊断工具 `pwsh`
+
+- **日期 / 状态**：`2026-12-13` · 生效
+- **结论**：在 `cst-kit` 新增只读 `pwsh`（共 16 工具，接入 `codemode`），经 L1 AST、L2 受限 Runspace 与 L3 降权 Medium IL 单进程作业隔离，复用单 Worker。
+- **依据**：补齐网络与系统查询，零体积增量，复用卡片与开关。
+- **放弃**：独立沙箱 crate；打包 PS 7；`-EncodedCommand`。
+
+## ADR-055：运行时主提示词更名为 `app/prompts/AGENTS.md`
+
+- **日期 / 状态**：`2026-12-14` · 生效
+- **结论**：源码主提示词更名为 [AGENTS.md](../app/prompts/AGENTS.md)；运行时与健康检查优先读新名、缺失回退 `APPEND_SYSTEM.md`，新更新器双放行；本版 `xtask` 暂映射为旧名打包，下版切换新名并后续清退。
+- **依据**：已与上游分叉采用业界命名，同时规避旧版更新器拦截 `agents.md` 导致无法原地升级。
+- **放弃**：破坏旧版原地升级直接单文件发版；双文件并存同一升级包。
+
+## ADR-056：Runbook 还原宿主环境、收口纯 PowerShell 5.1 引导并修正跳过与输出
+
+- **日期 / 状态**：`2026-12-14` · 生效
+- **结论**：Runbook 沿用宿主权限，从注册表还原 `PATH`（`System32` 优先）、宿主 `%TEMP%`、`.BAT/.CMD` 与 `RemoteSigned` 并剥离凭据；工作目录定在 `.state/tmp`，用 `$host.SetShouldExit` 保输出；单条 `Remove-Item` 抑错仅缺失或占用记跳过；新建清单拒 `cmd`（留旧记录回放）。
+- **依据**：修复 `--sanitize-env` 找不到 `pnpm`、`%TEMP%` 自锁、`Format-Table` 吞输出与误降级 `cmd`。
+- **放弃**：Runbook 降权或裁剪 `PATH`；`-ExecutionPolicy Bypass`。

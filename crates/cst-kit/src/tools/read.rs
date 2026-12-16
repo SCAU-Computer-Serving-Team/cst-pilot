@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::diagnostics::result::diagnostic_result;
 use crate::tools::MAX_OUTPUT_BYTES;
-use crate::tools::path_guard::{PathGuard, VerifiedReadFile};
+use crate::tools::path_guard::{PathGuard, VerifiedReadFile, is_windows_file_lock_error};
 
 const JSON_META_RESERVE_BYTES: usize = 1024;
 const MAX_IMAGE_FILE_BYTES: usize = 20 * 1024 * 1024;
@@ -49,7 +49,7 @@ fn is_utf16_ascii_text_byte(b: u8) -> bool {
 
 fn detect_text_encoding(head: &[u8]) -> Result<(TextEncoding, u64), String> {
     if head.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) || head.starts_with(&[0x00, 0x00, 0xFE, 0xFF]) {
-        return Err("目标文件包含二进制空字节，不支持按文本读取。".into());
+        return Err("检测到 UTF-32 BOM，read 仅支持 UTF-8 与 UTF-16，不支持按文本读取。".into());
     }
     if head.starts_with(&[0xFF, 0xFE]) {
         return Ok((TextEncoding::Utf16Le, 2));
@@ -101,9 +101,22 @@ fn detect_text_encoding(head: &[u8]) -> Result<(TextEncoding, u64), String> {
     }
 
     if memchr::memchr(0, head).is_some() {
-        return Err("目标文件包含二进制空字节，不支持按文本读取。".into());
+        return Err(
+            "目标文件包含二进制空字节，不支持按文本读取；若为二进制文件请改用 ls 或 fffind 核查体积与元数据。"
+                .into(),
+        );
     }
     Ok((TextEncoding::Utf8OrLossy, 0))
+}
+
+fn describe_read_io_error(action: &str, err: &std::io::Error) -> String {
+    let reason = match err.kind() {
+        _ if is_windows_file_lock_error(err) => "文件正被其他进程独占锁定",
+        std::io::ErrorKind::PermissionDenied => "无读取权限",
+        std::io::ErrorKind::Interrupted => "读取被中断",
+        _ => "文件可能被占用或发生 I/O 异常",
+    };
+    format!("{action}失败（{reason}），请确认文件可访问后重试。")
 }
 
 struct Utf16ToUtf8Reader<R> {
@@ -376,12 +389,17 @@ fn scan_text_bounded(
         if cancel.is_cancelled() {
             return Err("文件读取已取消。".into());
         }
-        let buf = reader.fill_buf().map_err(|_| "文件读取失败。")?;
+        let buf = reader
+            .fill_buf()
+            .map_err(|e| describe_read_io_error("文件内容读取", &e))?;
         if buf.is_empty() {
             break;
         }
         if memchr::memchr(0, buf).is_some() {
-            return Err("目标文件包含二进制空字节，不支持按文本读取。".into());
+            return Err(
+                "目标文件包含二进制空字节，不支持按文本读取；若为二进制文件请改用 ls 或 fffind 核查体积与元数据。"
+                    .into(),
+            );
         }
         saw_any_byte = true;
         let len = buf.len();
@@ -476,7 +494,7 @@ fn read_image_bounded(
         }
         let n = file
             .read(&mut chunk)
-            .map_err(|_| "图片文件读取失败。".to_owned())?;
+            .map_err(|e| describe_read_io_error("图片文件读取", &e))?;
         if n == 0 {
             break;
         }
@@ -537,9 +555,9 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                     let mut head = [0u8; ENCODING_PROBE_BYTES];
                     let head_len = file
                         .read(&mut head)
-                        .map_err(|_| "文件类型无法读取。".to_owned())?;
+                        .map_err(|e| describe_read_io_error("文件头读取", &e))?;
                     file.seek(SeekFrom::Start(0))
-                        .map_err(|_| "文件无法重置读取位置。".to_owned())?;
+                        .map_err(|e| describe_read_io_error("文件读取位置重置", &e))?;
 
                     if let Some(mime_type) = detect_image_mime(&head[..head_len], &abs_path) {
                         let raw_bytes = read_image_bounded(&mut file, &cancel)?;
@@ -557,13 +575,18 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                                         resize_options: None,
                                     },
                                 );
+                                let bmp_reason = if processed.ok {
+                                    None
+                                } else {
+                                    Some("BMP 图片损坏或无法转换为 PNG，未附带图片。".to_owned())
+                                };
                                 (
                                     processed.ok,
                                     processed.data,
                                     processed.mime_type,
                                     processed.dimension_note.is_some(),
                                     processed.hints,
-                                    processed.message,
+                                    bmp_reason,
                                 )
                             } else {
                                 let encoded = BASE64_STANDARD.encode(&raw_bytes);
@@ -662,7 +685,7 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                     let (text_encoding, bom_skip) = detect_text_encoding(&head[..head_len])?;
                     if bom_skip > 0 {
                         file.seek(SeekFrom::Start(bom_skip))
-                            .map_err(|_| "文件无法跳过编码标识。".to_owned())?;
+                            .map_err(|e| describe_read_io_error("文件跳过编码标识", &e))?;
                     }
 
                     let start_line_0 = input.offset.map_or(0, |o| o.saturating_sub(1));
@@ -672,8 +695,9 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                         || (start_line_0 as u64) > content_bytes
                     {
                         return Err(format!(
-                            "起始行 offset={} 超出文件总行数范围。",
-                            input.offset.unwrap_or(1)
+                            "起始行 offset={} 超出文件有效范围（文件共 {} 字节）。",
+                            input.offset.unwrap_or(1),
+                            content_bytes
                         ));
                     }
                     let max_lines = if nested_call {
@@ -809,7 +833,7 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                     let value = Value::Object(obj);
                     if nested_call {
                         let text = serde_json::to_string(&value)
-                            .map_err(|_| "文件内容无法编码。".to_owned())?;
+                            .map_err(|_| "文件内容无法序列化为 JSON，请缩小 limit 后重试。".to_owned())?;
                         Ok(AgentToolResult {
                             content: vec![UserContentBlock::Text(TextContent::new(text))],
                             details: value,

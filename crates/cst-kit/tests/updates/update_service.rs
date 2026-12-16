@@ -49,11 +49,7 @@ impl Fixture {
             r#"{"enabled":false}"#,
         )
         .unwrap();
-        fs::write(
-            path.join("app/prompts/APPEND_SYSTEM.md"),
-            "Synthetic instructions",
-        )
-        .unwrap();
+        fs::write(path.join("app/prompts/AGENTS.md"), "Synthetic instructions").unwrap();
         for name in SKILL_NAMES {
             let dir = path.join(format!("app/skills/{name}"));
             fs::create_dir_all(&dir).unwrap();
@@ -232,8 +228,12 @@ impl Network {
                 b"SIL OFL 1.1".to_vec(),
             ),
             (
-                "app/prompts/APPEND_SYSTEM.md".into(),
+                "app/prompts/AGENTS.md".into(),
                 b"Synthetic instructions".to_vec(),
+            ),
+            (
+                "app/tools/pwsh-bootstrap.ps1".into(),
+                b"# synthetic pwsh bootstrap".to_vec(),
             ),
             (
                 "app/telemetry/timserver_1.crt".into(),
@@ -543,7 +543,7 @@ async fn launched_handoff_rejects_future_prompts_tools_configuration_and_new_ses
             .is_err()
     );
     let store = cst_kit::runbook::RunbookStore::new(&f.0).unwrap();
-    let input=serde_json::from_value(json!({"title":"test","level":"safe","items":[{"shell":"cmd","summary":"test","command":"echo test"}]})).unwrap();
+    let input=serde_json::from_value(json!({"title":"test","level":"safe","items":[{"shell":"powershell","summary":"test","command":"Write-Output test"}]})).unwrap();
     assert!(store.plan(input, CancellationToken::new()).await.is_err());
     assert!(sdk.auth.logout("deepseek").await.is_err());
     assert_eq!(fs::read(f.0.join("cst-pilot.exe")).unwrap(), b"old main");
@@ -1016,8 +1016,8 @@ async fn same_root_activity_gate_is_shared_isolated_across_roots_and_blocks_writ
                     level: cst_kit::runbook::model::Level::Safe,
                     items: vec![cst_kit::runbook::model::RunbookItem {
                         summary: "step".into(),
-                        command: "echo hi".into(),
-                        shell: cst_kit::runbook::model::Shell::Cmd,
+                        command: "Write-Output hi".into(),
+                        shell: cst_kit::runbook::model::Shell::Powershell,
                         admin: false,
                     }],
                     export: true,

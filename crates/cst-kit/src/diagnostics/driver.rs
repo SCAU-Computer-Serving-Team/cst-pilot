@@ -47,7 +47,10 @@ pub fn run(
             }
             for value in [&input.name, &input.class, &input.id].into_iter().flatten() {
                 if value.len() > 512 {
-                    return Err("查找条件过长。".into());
+                    return Err(
+                        "查找条件过长：name、class、id 每项最多 512 字节，请缩短过滤词后重试。"
+                            .into(),
+                    );
                 }
             }
             let wql = if find {
@@ -206,7 +209,14 @@ pub fn run(
             };
             control.check()?;
             if succeeded == 0 && !errors.is_empty() {
-                return Err("设备与驱动信息采集全部失败，请检查 WMI 服务状态。".into());
+                let summary = errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("；");
+                return Err(format!(
+                    "设备与驱动信息采集全部失败（{summary}），请检查 WMI 服务及设备管理权限。"
+                ));
             }
             let group = |class: &str| {
                 pnp.iter()
@@ -260,7 +270,14 @@ pub fn run(
         _ => 1,
     };
     if errors.len() == sources {
-        return Err("设备与驱动信息采集全部失败，请检查 WMI 服务状态。".into());
+        let summary = errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("；");
+        return Err(format!(
+            "设备与驱动信息采集全部失败（{summary}），请检查 WMI 服务及设备管理权限。"
+        ));
     }
     add_errors(&mut result, errors);
     Ok(json!({scope:result}))

@@ -21,11 +21,11 @@ pub(crate) fn default_runbook_opener() -> RunbookOpenerFn {
             #[cfg(windows)]
             {
                 let notepad = cst_os::system_directory()?.join("notepad.exe");
-                tokio::process::Command::new(notepad)
-                    .arg(&file)
-                    .spawn()
-                    .map(|_| ())
-                    .map_err(|_| "无法启动记事本".to_owned())
+                cst_os::process::with_spawn_inheritance_lock(|| {
+                    tokio::process::Command::new(notepad).arg(&file).spawn()
+                })
+                .map(|_| ())
+                .map_err(|_| "无法启动记事本".to_owned())
             }
             #[cfg(not(windows))]
             {
