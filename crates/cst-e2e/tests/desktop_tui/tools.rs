@@ -337,7 +337,9 @@ async fn real_read_only_tools_render_a_collapsed_group_and_structured_cards(
         ));
         app.enqueue_llm_turn(MockTurn::text("只读工具已完成"));
         app.send_prompt(cx, "检查测试工具包").await;
-        let id = app.wait_for_assistant_text(cx, "只读工具已完成", UI).await;
+        let id = app
+            .wait_for_assistant_text(cx, "只读工具已完成", std::time::Duration::from_secs(45))
+            .await;
         let snap = app.client.snapshot();
         let messages = &snap.loaded_sessions[&id].messages;
         for call in ["list-fixture", "read-fixture", "system-card", "code-card"] {

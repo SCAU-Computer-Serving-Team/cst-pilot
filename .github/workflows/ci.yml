@@ -210,7 +210,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p cst-server --locked --lib --test http_contracts --test service --test sessions
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p cst-updater --locked --test update_applier
+          cargo test -p cst-updater --locked --test update_applier -- --test-threads=2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Windows Runbook 进程回归测试
         shell: pwsh

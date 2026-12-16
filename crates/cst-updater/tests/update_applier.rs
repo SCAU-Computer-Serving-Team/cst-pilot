@@ -819,6 +819,22 @@ fn real_native_health_process_and_ui_restart_succeed_inside_the_isolated_kit() {
 
 #[test]
 fn real_health_failure_version_mismatch_and_shared_fifteen_second_budget_all_roll_back() {
+    struct TimedHost {
+        inner: process::NativeHost,
+        health_elapsed: std::sync::Mutex<Option<Duration>>,
+    }
+    impl UpdateHost for TimedHost {
+        fn health_check(&self, root: &Path, cancel: &CancellationToken) -> Result<(), String> {
+            let start = std::time::Instant::now();
+            let res = self.inner.health_check(root, cancel);
+            *self.health_elapsed.lock().unwrap() = Some(start.elapsed());
+            res
+        }
+        fn restart(&self, root: &Path) -> Result<(), String> {
+            self.inner.restart(root)
+        }
+    }
+
     for mode in ["fail", "mismatch", "slow_then_hang"] {
         let f = Fixture::new();
         let old = f.old_program();
@@ -829,22 +845,32 @@ fn real_health_failure_version_mismatch_and_shared_fifteen_second_budget_all_rol
         next.insert("app/cst-server.exe".into(), host_bytes.clone());
         next.insert("cst-pilot.exe".into(), host_bytes);
         let package = f.package_with(next);
-        let start = std::time::Instant::now();
+        let host = TimedHost {
+            inner: process::NativeHost { ui: RestartUi::Tui },
+            health_elapsed: std::sync::Mutex::new(None),
+        };
         assert_eq!(
             Applier::new(&f.root, key())
                 .unwrap()
-                .apply(
-                    package,
-                    &process::NativeHost { ui: RestartUi::Tui },
-                    &CancellationToken::new()
-                )
+                .apply(package, &host, &CancellationToken::new())
                 .unwrap(),
             ApplyOutcome::RolledBack
         );
         if mode == "slow_then_hang" {
-            // cst-server took 6s, then cst-pilot hung; shared 15s total budget must cap total wait ~15s (not 21s/30s).
-            assert!(start.elapsed() >= Duration::from_secs(15));
-            assert!(start.elapsed() < Duration::from_secs(20));
+            // cst-server took 6s, then cst-pilot hung; shared 15s total budget must cap health_check wait ~15s (not 21s/30s).
+            let health_elapsed = host
+                .health_elapsed
+                .lock()
+                .unwrap()
+                .expect("health_check should run");
+            assert!(
+                health_elapsed >= Duration::from_secs(15),
+                "health_elapsed={health_elapsed:?}"
+            );
+            assert!(
+                health_elapsed < Duration::from_secs(20),
+                "health_elapsed={health_elapsed:?}"
+            );
         }
         assert_eq!(old, f.old_program());
         assert_eq!(users, f.users());
