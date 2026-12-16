@@ -24,7 +24,7 @@ use crate::locks::KeyedLocks;
 use crate::mode::{CallerIdentity, ModeController, ModeControllerConfig};
 use crate::oauth::OAuthFlowManager;
 use crate::project_files::ProjectFileCache;
-use crate::runbook::{RunbookOpenerFn, default_runbook_opener};
+use crate::runbook::{RunbookExecutorFn, RunbookOpenerFn, default_runbook_opener};
 use crate::session::receipts::{ReceiptError, compute_request_signature};
 use crate::session::{DEFAULT_MAX_IDLE_SESSIONS, SessionPool};
 use crate::settings::{
@@ -46,6 +46,7 @@ pub struct ServerConfig {
     pub acquire_instance_lock: bool,
     pub disable_global_hotkeys: bool,
     pub open_runbook: Option<RunbookOpenerFn>,
+    pub runbook_executor: Option<RunbookExecutorFn>,
     pub export_renderer: Option<Arc<dyn ExportRenderer>>,
     pub open_export_directory: Option<ExportDirectoryOpenerFn>,
     pub logger: Option<cst_log::LoggerHandle>,
@@ -65,6 +66,7 @@ impl ServerConfig {
             acquire_instance_lock: true,
             disable_global_hotkeys: false,
             open_runbook: None,
+            runbook_executor: None,
             export_renderer: None,
             open_export_directory: None,
             logger: None,
@@ -97,6 +99,7 @@ pub struct ServerState {
     pub file_cache: ProjectFileCache,
     pub exports: SessionExportStore,
     pub open_runbook: RunbookOpenerFn,
+    pub runbook_executor: Option<RunbookExecutorFn>,
     pub open_export_directory: ExportDirectoryOpenerFn,
     pub logger: Option<cst_log::LoggerHandle>,
     pub web_log_rate: std::sync::Mutex<std::collections::HashMap<u64, (std::time::Instant, u32)>>,
@@ -272,6 +275,7 @@ impl ServerState {
                 .open_runbook
                 .clone()
                 .unwrap_or_else(default_runbook_opener),
+            runbook_executor: config.runbook_executor.clone(),
             open_export_directory: config
                 .open_export_directory
                 .clone()

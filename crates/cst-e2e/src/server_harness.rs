@@ -21,9 +21,9 @@ use cst_kit::tools::ssrf::{HttpRequest, HttpResponse, HttpTransport};
 use cst_kit::update::service::UpdateOptions;
 use cst_kit::{Kit, KitHost};
 use cst_os::ProcessIdentity;
-use cst_server::exports::ExportRenderer;
+use cst_server::exports::{ExportDirectoryOpenerFn, ExportRenderer};
 use cst_server::mode::ModeControllerConfig;
-use cst_server::{RunningServer, ServerConfig};
+use cst_server::{RunbookExecutorFn, RunningServer, ServerConfig};
 use pi_ai::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
@@ -144,7 +144,9 @@ pub struct ServerHarnessOptions {
     pub custom_static_dir: Option<PathBuf>,
     pub bitlocker_executor: Option<Executor>,
     pub open_runbook: Option<RunbookOpener>,
+    pub runbook_executor: Option<RunbookExecutorFn>,
     pub export_renderer: Option<Arc<dyn ExportRenderer>>,
+    pub open_export_directory: Option<ExportDirectoryOpenerFn>,
 }
 
 impl Default for ServerHarnessOptions {
@@ -163,7 +165,9 @@ impl Default for ServerHarnessOptions {
             custom_static_dir: None,
             bitlocker_executor: None,
             open_runbook: None,
+            runbook_executor: None,
             export_renderer: None,
+            open_export_directory: None,
         }
     }
 }
@@ -236,7 +240,9 @@ impl E2eServerHarness {
         };
         let mut cfg = ServerConfig::new(fixture.root());
         cfg.open_runbook = options.open_runbook;
+        cfg.runbook_executor = options.runbook_executor;
         cfg.export_renderer = options.export_renderer;
+        cfg.open_export_directory = options.open_export_directory;
         cfg.port = Some(0);
         cfg.cwd = Some(fixture.root().to_owned());
         cfg.acquire_instance_lock = false;

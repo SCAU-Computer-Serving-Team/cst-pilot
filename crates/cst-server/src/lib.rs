@@ -17,5 +17,6 @@ pub mod session;
 pub(crate) mod settings;
 pub(crate) mod state;
 
+pub use runbook::RunbookExecutorFn;
 pub use server::RunningServer;
 pub use state::{DEFAULT_SERVER_PORT, ServerConfig, ServerState};

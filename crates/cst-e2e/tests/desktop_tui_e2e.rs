@@ -8,6 +8,8 @@ const UI: Duration = Duration::from_secs(15);
 
 #[path = "desktop_tui/export.rs"]
 mod export;
+#[path = "desktop_tui/monkey_property.rs"]
+mod monkey_property;
 #[path = "desktop_tui/registry.rs"]
 mod registry;
 #[path = "desktop_tui/settings.rs"]

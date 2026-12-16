@@ -15,6 +15,16 @@ use crate::session::slot::SessionSlot;
 pub(crate) type RunbookOpenerFn =
     Arc<dyn Fn(PathBuf) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 
+pub type RunbookExecutorFn = Arc<
+    dyn Fn(
+            cst_kit::runbook::exec::RunbookExecRequest,
+            Option<cst_kit::runbook::exec::StreamOutputCallback>,
+        )
+            -> BoxFuture<'static, Result<cst_kit::runbook::exec::RunbookExecutionDetails, String>>
+        + Send
+        + Sync,
+>;
+
 pub(crate) fn default_runbook_opener() -> RunbookOpenerFn {
     Arc::new(|file: PathBuf| {
         Box::pin(async move {

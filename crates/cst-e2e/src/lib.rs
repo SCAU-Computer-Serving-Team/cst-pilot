@@ -17,6 +17,7 @@ pub mod fixture;
 pub mod invariants;
 pub mod live_ds_gate;
 pub mod mock_llm;
+pub mod monkey;
 pub mod ui_tree;
 
 #[cfg(feature = "inprocess-server")]

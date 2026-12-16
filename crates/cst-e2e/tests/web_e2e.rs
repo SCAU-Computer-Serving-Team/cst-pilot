@@ -1,5 +1,7 @@
 //! Real browser journeys against the built SPA and in-process server; no Desktop/GPUI dependency.
 
+#[path = "web/monkey_property.rs"]
+mod monkey_property;
 #[path = "web/responsive_and_cross_surface.rs"]
 mod responsive_and_cross_surface;
 #[path = "web/routes_and_auth.rs"]

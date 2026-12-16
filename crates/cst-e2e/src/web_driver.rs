@@ -429,6 +429,26 @@ impl WebPage {
         self.click_matching(selector, None).await
     }
 
+    /// Dispatches a direct CDP pointer click at `(x, y)` for fuzzing without selector wait retries.
+    pub async fn click_point(&self, x: f64, y: f64) -> Result<()> {
+        self.page
+            .click(chromiumoxide::layout::Point::new(x, y))
+            .await?;
+        Ok(())
+    }
+
+    /// Inserts arbitrary Unicode text at the currently focused element via CDP.
+    pub async fn insert_text(&self, text: &str) -> Result<()> {
+        if text.is_empty() {
+            self.press_key("Backspace").await?;
+        } else {
+            self.page
+                .execute(input::InsertTextParams::new(text))
+                .await?;
+        }
+        Ok(())
+    }
+
     pub async fn click_text(&self, selector: &str, text: &str) -> Result<()> {
         self.click_matching(selector, Some(text)).await
     }

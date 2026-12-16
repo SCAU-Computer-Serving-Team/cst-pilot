@@ -367,7 +367,7 @@ pub fn open_url_in_trusted_browser(url: &str) {
     if !is_trusted_browser_url(url) {
         return;
     }
-    #[cfg(windows)]
+    #[cfg(all(windows, not(any(test, feature = "test-support"))))]
     {
         let owned_url = url.to_owned();
         // Run ShellExecuteW off the GPUI UI thread so Win32 COM/Shell message pumping
@@ -417,7 +417,7 @@ pub fn open_url_in_trusted_browser(url: &str) {
                 }
             });
     }
-    #[cfg(not(windows))]
+    #[cfg(any(not(windows), test, feature = "test-support"))]
     {
         let _ = url;
     }

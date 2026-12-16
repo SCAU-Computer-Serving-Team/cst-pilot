@@ -563,7 +563,8 @@ pub async fn handle_sessions_route(
                     "请求的命令步骤索引超出范围",
                 ));
             };
-            if !cst_kit::runbook::exec::runbook_exec_available() {
+            if state.runbook_executor.is_none() && !cst_kit::runbook::exec::runbook_exec_available()
+            {
                 return Err(ApiError::new(
                     StatusCode::BAD_REQUEST,
                     "runbook_exec_unavailable",
@@ -702,6 +703,7 @@ pub async fn handle_sessions_route(
                     });
 
                     let locks = state.locks.clone();
+                    let custom_executor = state.runbook_executor.clone();
                     tokio::spawn(async move {
                         let _activity = activity;
                         let cancel = run_lease.cancellation_token();
@@ -730,22 +732,27 @@ pub async fn handle_sessions_route(
                                 );
                             });
 
-                        let exec_outcome = cst_kit::runbook::exec::execute_powershell_step(
-                            cst_kit::runbook::exec::RunbookExecRequest {
-                                run_id: run_id.clone(),
-                                runbook_id: runbook_id.clone(),
-                                version,
-                                step_index,
-                                entry_id: Some(entry_id.clone()),
-                                tool_call_id: Some(tool_call_id.clone()),
-                                command: step.command.clone(),
-                                kit_root,
-                                timeout,
-                                cancel,
-                            },
-                            Some(on_output),
-                        )
-                        .await;
+                        let exec_req = cst_kit::runbook::exec::RunbookExecRequest {
+                            run_id: run_id.clone(),
+                            runbook_id: runbook_id.clone(),
+                            version,
+                            step_index,
+                            entry_id: Some(entry_id.clone()),
+                            tool_call_id: Some(tool_call_id.clone()),
+                            command: step.command.clone(),
+                            kit_root,
+                            timeout,
+                            cancel,
+                        };
+                        let exec_outcome = if let Some(executor) = custom_executor {
+                            executor(exec_req, Some(on_output)).await
+                        } else {
+                            cst_kit::runbook::exec::execute_powershell_step(
+                                exec_req,
+                                Some(on_output),
+                            )
+                            .await
+                        };
 
                         let details = match exec_outcome {
                             Ok(d) => d,
