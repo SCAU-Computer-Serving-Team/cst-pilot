@@ -18,6 +18,9 @@
   font-size: var(--font-ui);
   line-height: var(--line-ui);
 }
+.special-tool[data-state="error"] {
+  border-color: color-mix(in srgb, var(--status-danger) 45%, transparent);
+}
 .special-tool[data-fresh="true"] {
   animation: special-card-enter var(--normal) var(--ease-out) both;
 }
@@ -1054,12 +1057,12 @@ a.special-tool-link[target="_blank"] { cursor: pointer; }
     border-color: var(--text-primary);
   }
   .special-tool-command-line {
-    transition: border-color var(--fast) var(--ease-out);
+    transition: none;
   }
   .rb-slot-wrap,
   .rb-slot-wrap[data-open="true"] {
     transform: none;
-    transition: opacity var(--fast) var(--ease-out);
+    transition: none;
   }
   .btn-icon.rb-action-btn:active:not(:disabled) {
     transform: none;

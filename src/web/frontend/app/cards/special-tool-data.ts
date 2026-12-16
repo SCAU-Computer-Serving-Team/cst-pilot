@@ -211,7 +211,7 @@ export function mapSpecialTool(call: SpecialToolCall, result?: Message, live = f
 	const details = record(result?.details);
 	const raw = rawOf(result);
 	const initial = toolState(result, "success", live, call.execution?.startedAt !== undefined);
-	const commonErrors = errorsOf(details?.error, result?.isError ? raw : undefined);
+	const commonErrors = errorsOf(details?.error, result?.isError && details?.error == null ? raw : undefined);
 	const base: Base = {
 		status: initial,
 		title: "",
@@ -302,10 +302,12 @@ export function mapSpecialTool(call: SpecialToolCall, result?: Message, live = f
 		}
 		const errors = [...commonErrors, ...errorsOf(source?.error)];
 		const status = !result ? initial : result.isError || errors.length ? "error" : !source ? "degraded" : "success";
+		const stripVerbatimPrefix = (p: string) =>
+			p.startsWith("\\\\?\\UNC\\") ? `\\\\${p.slice(8)}` : p.startsWith("\\\\?\\") ? p.slice(4) : p;
 		const delivery =
 			result && status === "success" && typeof source?.file === "string"
 				? {
-						file: source.file,
+						file: stripVerbatimPrefix(source.file),
 						name: string(source.name, "命令清单.txt"),
 						level: string(source.levelLabel, "风险档未知"),
 						count: number(source.items),

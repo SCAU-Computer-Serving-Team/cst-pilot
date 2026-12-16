@@ -617,11 +617,14 @@ pub(crate) fn build_with_cache(
                         }
                     }
 
-                    // 3A-level server/gateway error stored on assistant message
-                    if let Some(err_msg) = msg
-                        .get("errorMessage")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
+                    // 3A-level server/gateway error stored on assistant message (never on user abort)
+                    let is_user_aborted =
+                        msg.get("stopReason").and_then(Value::as_str) == Some("aborted");
+                    if !is_user_aborted
+                        && let Some(err_msg) = msg
+                            .get("errorMessage")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
                     {
                         let is_tail_retry =
                             msg_idx + 1 == all_msgs.len() && snap.auto_retry.is_some();
@@ -1930,7 +1933,7 @@ fn render_user_message(
     if !img_paths.is_empty() {
         text_parts.push(img_paths.join(" "));
     }
-    let body = text_parts.join("\n");
+    let body = cst_client::conversation::format_skill_user_message(&text_parts.join("\n"));
 
     let bg = palette.user_msg_bg.to_ratatui();
     let fg = palette.user_msg_fg.to_ratatui();

@@ -544,7 +544,7 @@ fn base_field_title(key: &str) -> Option<&'static str> {
     Some(match key {
         "count" => "数量",
         "total" => "总数",
-        "top" => "返回条数",
+        "top" => "返回上限",
         "hours" => "时间范围",
         "method" => "统计方式",
         "path" => "路径",
@@ -760,6 +760,23 @@ fn base_field_title(key: &str) -> Option<&'static str> {
         "errorKind" => "错误类型",
         "rule" => "拦截规则",
         "error" => "错误",
+        "windowsBuiltinTasksSkipped" => "跳过系统内置任务",
+        "countsTruncated" => "统计已截断",
+        "scanTruncated" => "扫描已截断",
+        "coverageTruncated" => "覆盖已截断",
+        "firstTime" => "最早时间",
+        "lastTime" => "最晚时间",
+        "oldestTime" => "日志最早记录",
+        "retentionHours" => "保留时长",
+        "coversWindow" => "覆盖查询窗口",
+        "channelCoverage" => "日志覆盖范围",
+        "noMatch" => "无匹配结果",
+        "admin" => "管理员权限",
+        "outputBytes" => "输出字节",
+        "limit" => "行数上限",
+        "encodingDegraded" => "编码降级",
+        "firstLineExceedsLimit" => "首行超预算",
+        "firstLineBytes" => "首行字节",
         _ => return None,
     })
 }
@@ -2119,11 +2136,11 @@ pub fn map_special_tool(
         live,
         started,
     ));
+    let detail_err = details.and_then(|d| d.get("error"));
     let raw_err_val = result
-        .filter(|r| r.is_error && !raw.is_empty())
+        .filter(|r| r.is_error && !raw.is_empty() && detail_err.is_none())
         .map(|_| Value::String(raw.clone()));
-    let common_errors =
-        collect_special_errors(&[details.and_then(|d| d.get("error")), raw_err_val.as_ref()]);
+    let common_errors = collect_special_errors(&[detail_err, raw_err_val.as_ref()]);
     let base_summary = match initial {
         SpecialStatus::Pending => "等待执行",
         SpecialStatus::Running => "执行中",
@@ -2360,8 +2377,13 @@ pub fn map_special_tool(
             let delivery = if status == SpecialStatus::Success
                 && let Some(file) = file
             {
+                let clean_file = if let Some(unc) = file.strip_prefix(r"\\?\UNC\") {
+                    format!(r"\\{unc}")
+                } else {
+                    file.strip_prefix(r"\\?\").unwrap_or(file).to_owned()
+                };
                 Some(RunbookDeliveryView {
-                    file: file.to_owned(),
+                    file: clean_file,
                     name: source
                         .and_then(|s| s.get("name"))
                         .and_then(Value::as_str)

@@ -131,9 +131,54 @@ pub fn format_assistant_error_with_retry(
     }
 }
 
+/// Formats expanded `<skill name="..." location="...">...</skill>` user messages
+/// back into a concise `/skill:<name> <tail>` form for conversation display.
+pub fn format_skill_user_message(raw: &str) -> String {
+    let trimmed = raw.trim_start();
+    let Some(rest) = trimmed.strip_prefix("<skill") else {
+        return raw.to_owned();
+    };
+    let Some(open_end) = rest.find('>') else {
+        return raw.to_owned();
+    };
+    let header = &rest[..open_end];
+    let after_open = &rest[open_end + 1..];
+    let Some(close_idx) = after_open.find("</skill>") else {
+        return raw.to_owned();
+    };
+    let skill_name = header
+        .split("name=\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let tail = after_open[close_idx + "</skill>".len()..].trim();
+    match (skill_name, tail.is_empty()) {
+        (Some(name), false) => format!("/skill:{name} {tail}"),
+        (Some(name), true) => format!("/skill:{name}"),
+        (None, false) => tail.to_owned(),
+        (None, true) => raw.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{AutoRetryState, format_assistant_error, format_assistant_error_with_retry};
+    use super::{
+        AutoRetryState, format_assistant_error, format_assistant_error_with_retry,
+        format_skill_user_message,
+    };
+
+    #[test]
+    fn skill_user_message_collapses_xml_envelope_to_slash_command() {
+        let expanded = "<skill name=\"disk\" location=\"E:/kit/app/skills/disk/SKILL.md\">\nReferences are relative to dir.\n\n# Disk Skill\n</skill>\n\n列出本机磁盘占用";
+        assert_eq!(
+            format_skill_user_message(expanded),
+            "/skill:disk 列出本机磁盘占用"
+        );
+        let no_tail = "<skill name=\"runbook\" location=\"x\">\nbody\n</skill>";
+        assert_eq!(format_skill_user_message(no_tail), "/skill:runbook");
+        assert_eq!(format_skill_user_message("普通问题"), "普通问题");
+    }
 
     #[test]
     fn rate_limit_handles_vertex_status_and_ignores_embedded_http_digits() {

@@ -5,6 +5,22 @@ import type { ContentPart, Message, QueueItem } from "../data/web-state";
 type Thinking = Extract<ContentPart, { type: "thinking" }>;
 type Call = Extract<ContentPart, { type: "toolCall" }>;
 
+/** 将展开后的 `<skill name="...">...</skill>` 用户消息还原为简洁的 `/skill:<name>` 展示形态。 */
+export function formatSkillUserText(raw: string): string {
+	const trimmed = raw.trimStart();
+	if (!trimmed.startsWith("<skill")) return raw;
+	const openEnd = trimmed.indexOf(">");
+	if (openEnd < 0) return raw;
+	const closeIdx = trimmed.indexOf("</skill>", openEnd + 1);
+	if (closeIdx < 0) return raw;
+	const header = trimmed.slice(0, openEnd);
+	const nameMatch = /\bname="([^"]+)"/.exec(header);
+	const skillName = nameMatch?.[1]?.trim();
+	const tail = trimmed.slice(closeIdx + "</skill>".length).trim();
+	if (skillName) return tail ? `/skill:${skillName} ${tail}` : `/skill:${skillName}`;
+	return tail || raw;
+}
+
 /** 消息的纯文本：字符串原样，数组取全部文本段拼接。 */
 export const textOf = (message: Message) =>
 	typeof message.content === "string"
@@ -149,7 +165,10 @@ export function liveElapsedDurationMs(elapsedMs: number): number {
 /** Live chat shows the final state of a turn; exports retain errors from earlier attempts. */
 export function assistantErrors(turn: Turn, exportTranscript: boolean): TurnEntry[] {
 	const candidates = exportTranscript ? turn.assistants : turn.assistants.slice(-1);
-	return candidates.filter(({ message }) => message.stopReason === "error" || Boolean(message.errorMessage));
+	return candidates.filter(
+		({ message }) =>
+			message.stopReason !== "aborted" && (message.stopReason === "error" || Boolean(message.errorMessage)),
+	);
 }
 
 export type TurnPart = { entry: TurnEntry; final: boolean; part: ConversationPart };

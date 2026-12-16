@@ -11,7 +11,7 @@ import { matchQuery } from "../shell/search-matcher";
 import { ActionTooltip } from "../shell/tooltip-group";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
-import { textOf } from "./conversation-parts";
+import { formatSkillUserText, textOf } from "./conversation-parts";
 import { MessageImage, SUPPORTED_MESSAGE_IMAGE_MIME } from "./message-image";
 import { OutgoingStatus, UserBubbleImages, useOutgoingStatusVisible } from "./outgoing-message";
 import type { TranscriptFormat } from "./transcript-disclosure";
@@ -92,7 +92,7 @@ export function UserMessage({
 	const mounted = useRef(true);
 	const shell = useWorkspaceShell();
 	const tooltipsDisabled = Boolean(shell?.appActive);
-	const originalText = textOf(message);
+	const originalText = formatSkillUserText(textOf(message));
 	const clearSettleTimer = useCallback(() => {
 		if (settleTimerRef.current !== null) {
 			window.clearTimeout(settleTimerRef.current);

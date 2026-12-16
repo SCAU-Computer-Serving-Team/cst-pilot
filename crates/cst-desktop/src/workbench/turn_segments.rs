@@ -595,8 +595,7 @@ pub fn split_turn(assistants: &[TurnEntry]) -> SplitTurnOutput {
             final_entry_id = entry.id.clone();
             if entry.stop_reason.as_deref() == Some("aborted") {
                 was_aborted = true;
-            }
-            if let Some(ref err_msg) = entry.error_message
+            } else if let Some(ref err_msg) = entry.error_message
                 && !err_msg.trim().is_empty()
             {
                 assistant_error = Some(format_assistant_error(entry.provider.as_deref(), err_msg));
@@ -1290,5 +1289,30 @@ mod tests {
             }
         }
         assert!(matched_runbook);
+    }
+
+    #[test]
+    fn aborted_assistant_turn_is_never_classified_as_error() {
+        let raw_entries = vec![
+            json!({
+                "id": "u1",
+                "message": { "role": "user", "content": "测试中断", "timestamp": 100 }
+            }),
+            json!({
+                "id": "a1",
+                "message": {
+                    "role": "assistant",
+                    "timestamp": 101,
+                    "stopReason": "aborted",
+                    "errorMessage": "Request was aborted",
+                    "content": [{ "type": "text", "text": "半截输出" }]
+                }
+            }),
+        ];
+        let (turns, _) = group_turns_and_results(&raw_entries);
+        assert_eq!(turns.len(), 1);
+        let split = split_turn(&turns[0].assistants);
+        assert!(split.was_aborted);
+        assert!(split.assistant_error.is_none());
     }
 }

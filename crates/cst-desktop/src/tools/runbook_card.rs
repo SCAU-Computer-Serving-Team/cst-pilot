@@ -711,9 +711,9 @@ pub fn render_runbook_card<V: 'static>(
         (IconName::Archive, palette.text_muted, "已废弃".to_owned())
     } else if props.status == SpecialStatus::Error {
         (
-            IconName::CircleAlert,
+            IconName::ShieldAlert,
             palette.status_danger,
-            "生成失败".to_owned(),
+            "已安全拦截".to_owned(),
         )
     } else if matches!(
         props.status,
@@ -836,6 +836,12 @@ pub fn render_runbook_card<V: 'static>(
     } else {
         palette.bg_special
     };
+    let card_border = if !deprecated && (props.status == SpecialStatus::Error || blocked_count > 0)
+    {
+        palette.status_danger.opacity(0.45)
+    } else {
+        palette.border_subtle
+    };
     let mut card = div()
         .id(SharedString::from(format!(
             "special-runbook-card-{}",
@@ -851,7 +857,7 @@ pub fn render_runbook_card<V: 'static>(
         .p(space::LG)
         .rounded(radius::SPECIAL)
         .border_1()
-        .border_color(palette.border_subtle)
+        .border_color(card_border)
         .bg(card_bg)
         .shadow(palette.craft_stack_shadows())
         .flex()
@@ -1622,11 +1628,16 @@ pub fn render_runbook_card<V: 'static>(
         card = card.child(cmd_col);
     }
 
+    let (err_icon, err_color) = if props.status == SpecialStatus::Error {
+        (IconName::ShieldAlert, palette.status_danger)
+    } else {
+        (IconName::TriangleAlert, palette.status_warning)
+    };
     for (err_idx, err) in props.errors.iter().enumerate() {
         card = card.child(render_selectable_tool_notice_line(
             format!("runbook-err-{}-{err_idx}", props.call_id),
-            IconName::TriangleAlert,
-            palette.status_warning,
+            err_icon,
+            err_color,
             err.clone(),
             palette,
         ));

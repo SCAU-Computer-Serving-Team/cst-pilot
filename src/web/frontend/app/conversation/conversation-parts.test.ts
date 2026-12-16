@@ -8,6 +8,7 @@ import {
 	assistantErrors,
 	conversationDelivery,
 	formatDuration,
+	formatSkillUserText,
 	groupTurns,
 	isConversationMessage,
 	liveElapsedDurationMs,
@@ -17,11 +18,21 @@ import {
 	visibleQueueItems,
 } from "./conversation-parts.ts";
 
-test("导出保留后续回复覆盖的错误并识别无详情错误", () => {
+test("导出保留后续回复覆盖的错误并识别无详情错误，且不把主动中止当作异常", () => {
 	const turn = {
 		assistants: [
 			{ id: "timeout", message: { role: "assistant", content: [], timestamp: 1, errorMessage: "timeout" } },
 			{ id: "failed", message: { role: "assistant", content: [], timestamp: 2, stopReason: "error" } },
+			{
+				id: "aborted",
+				message: {
+					role: "assistant",
+					content: [],
+					timestamp: 2.5,
+					stopReason: "aborted",
+					errorMessage: "Request was aborted",
+				},
+			},
 			{ id: "ok", message: { role: "assistant", content: "恢复成功", timestamp: 3 } },
 		] satisfies TurnEntry[],
 	};
@@ -30,6 +41,31 @@ test("导出保留后续回复覆盖的错误并识别无详情错误", () => {
 		assistantErrors(turn, true).map(({ id }) => id),
 		["timeout", "failed"],
 	);
+	const abortedOnly = {
+		assistants: [
+			{
+				id: "aborted-only",
+				message: {
+					role: "assistant",
+					content: "半截内容",
+					timestamp: 4,
+					stopReason: "aborted",
+					errorMessage: "Request was aborted",
+				},
+			},
+		] satisfies TurnEntry[],
+	};
+	assert.deepEqual(assistantErrors(abortedOnly, false), []);
+	assert.deepEqual(assistantErrors(abortedOnly, true), []);
+});
+
+test("formatSkillUserText 折叠展开后的 skill XML 块", () => {
+	assert.equal(
+		formatSkillUserText('<skill name="disk" location="/a/SKILL.md">\n# Skill\n</skill>\n\n查看 C 盘'),
+		"/skill:disk 查看 C 盘",
+	);
+	assert.equal(formatSkillUserText('<skill name="runbook" location="/b">\nbody\n</skill>'), "/skill:runbook");
+	assert.equal(formatSkillUserText("普通提问"), "普通提问");
 });
 
 const call = (id: string, name = "disk"): ContentPart => ({ type: "toolCall", id, name, arguments: {} });
