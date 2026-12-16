@@ -3,6 +3,7 @@ import { Links, Meta, Outlet, Scripts, ScrollRestoration } from "react-router";
 import { collectDraftImages } from "./composer/draft-images";
 import { attachWebLogReporter } from "./data/web-log.ts";
 import { installFocusInputShortcut } from "./shell/input-shortcuts";
+import { installSafeViewTransition } from "./shell/safe-view-transition";
 import stylesheet from "./styles.css?url";
 
 export function meta() {
@@ -47,11 +48,13 @@ export default function App() {
 		syncVisibility();
 		document.addEventListener("visibilitychange", syncVisibility);
 		const detachFocus = installFocusInputShortcut();
+		const detachSafeViewTransition = installSafeViewTransition(document);
 		const detachWebLogs = attachWebLogReporter(window);
 		return () => {
 			document.removeEventListener("visibilitychange", syncVisibility);
 			delete document.documentElement.dataset.pageHidden;
 			detachFocus();
+			detachSafeViewTransition();
 			detachWebLogs();
 		};
 	}, []);
