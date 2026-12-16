@@ -1,4 +1,4 @@
-import { CheckCircle2, CircleAlert, Globe, PanelLeft, X } from "lucide-react";
+import { CheckCircle2, CircleAlert, Globe, PanelLeft } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Outlet, useLocation, useNavigate, useSearchParams, useViewTransitionState } from "react-router";
 import { AccountProvider } from "../account/use-account";
@@ -47,11 +47,13 @@ function useMediaQuery(query: string) {
 function ChannelStandbyOverlay({
 	exiting,
 	state,
+	standaloneWeb,
 	surfaceRef,
 	onRefresh,
 }: {
 	exiting: boolean;
 	state: PresenceState;
+	standaloneWeb: boolean;
 	surfaceRef: (node: HTMLElement | null) => void;
 	onRefresh: () => Promise<void> | void;
 }) {
@@ -162,9 +164,13 @@ function ChannelStandbyOverlay({
 			>
 				<div className="dialog-title-row dialog-title-row--info">
 					<Globe size={16} aria-hidden="true" />
-					<h2 id="channel-standby-title">软件端正在使用中</h2>
+					<h2 id="channel-standby-title">{standaloneWeb ? "需要本机访问凭证" : "软件端正在使用中"}</h2>
 				</div>
-				<p id="channel-standby-desc">Web 界面处于待机状态，草稿已保留。从软件端打开 Web 后可继续操作。</p>
+				<p id="channel-standby-desc">
+					{standaloneWeb
+						? "当前页面缺少有效访问会话，草稿已保留。请使用启动命令行输出的带票据地址重新打开 Web 界面。"
+						: "Web 界面处于待机状态，草稿已保留。从软件端打开 Web 后可继续操作。"}
+				</p>
 				<div className="standby-actions">
 					<button
 						ref={actionRef}
@@ -778,16 +784,6 @@ function WorkspaceShell({
 										{act.label}
 									</button>
 								))}
-								{shellToast.kind !== "success" && (
-									<button
-										type="button"
-										className="btn-icon xs-24 notification-close"
-										aria-label="关闭通知"
-										onClick={() => setShellToast(null)}
-									>
-										<X size={14} aria-hidden="true" />
-									</button>
-								)}
 							</Notification>
 						)}
 						<div
@@ -863,6 +859,7 @@ function WorkspaceShell({
 							<ChannelStandbyOverlay
 								exiting={standbyPresence.exiting}
 								state={standbyPresence.state}
+								standaloneWeb={sessionsState.standaloneWeb}
 								surfaceRef={standbyPresence.surfaceRef}
 								onRefresh={() => sessionsState.refresh()}
 							/>

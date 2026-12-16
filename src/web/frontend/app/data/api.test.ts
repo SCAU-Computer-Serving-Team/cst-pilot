@@ -45,7 +45,7 @@ test("network errors give an actionable local-service message", async () => {
 		throw new TypeError("Failed to fetch");
 	};
 	try {
-		await assert.rejects(apiJson("/api/auth"), /请确认 pi 仍在运行/);
+		await assert.rejects(apiJson("/api/auth"), /请确认程序仍在运行/);
 	} finally {
 		globalThis.fetch = original;
 	}

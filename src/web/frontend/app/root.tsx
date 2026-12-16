@@ -11,7 +11,10 @@ export function meta() {
 }
 
 export function links() {
-	return [{ rel: "stylesheet", href: stylesheet }];
+	return [
+		{ rel: "icon", type: "image/svg+xml", href: "/favicon.svg" },
+		{ rel: "stylesheet", href: stylesheet },
+	];
 }
 
 export function Layout({ children }: { children: React.ReactNode }) {

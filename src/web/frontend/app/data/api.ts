@@ -154,7 +154,7 @@ export async function apiJson<T>(
 					errorMessage: error instanceof Error ? error.message : String(error),
 				},
 			});
-			throw new Error("无法连接 CST Pilot。请确认 pi 仍在运行，再重试。", { cause: error });
+			throw new Error("无法连接 CST Pilot 服务，请确认程序仍在运行后重试。", { cause: error });
 		}
 		const data: unknown = await response.json().catch(() => null);
 		options.signal?.throwIfAborted();

@@ -60,7 +60,13 @@
 @media (prefers-reduced-motion: reduce) { .export-preview-reveal { animation: none; } }
 .export-result { display: grid; gap: var(--space-component); padding-top: var(--space-section); border-top: 1px solid var(--border-subtle); }
 .export-result h2 { margin: 0; color: var(--text-primary); font-size: var(--font-body); font-weight: 500; line-height: var(--line-body); }
-.export-open-directory { justify-self: start; cursor: pointer; }
+.export-result-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-inline); }
+.export-open-directory, .export-download-link { justify-self: start; cursor: pointer; text-decoration: none; }
+.export-download-list { display: grid; gap: var(--space-tight); margin: 0; padding: 0; list-style: none; }
+.export-download-item { display: inline-flex; align-items: center; gap: var(--space-inline); max-width: 100%; padding: var(--space-tight) var(--space-inline); border-radius: var(--radius-control); color: var(--text-primary); font-size: var(--font-ui); line-height: var(--line-ui); text-decoration: none; transition: background-color var(--fast) var(--ease-out); }
+.export-download-item:hover { background: var(--bg-hover); }
+.export-download-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.export-download-size { flex: none; color: var(--text-secondary); font-size: var(--font-caption); font-variant-numeric: tabular-nums; }
 .export-result-path { margin: 0; color: var(--text-secondary); font-family: var(--font-mono); font-size: var(--font-caption); line-height: var(--line-caption); overflow-wrap: anywhere; }
 .export-page { height: auto; min-height: 100vh; margin: 0; overflow: visible; color: var(--text-primary); background: var(--bg-workspace); }
 @supports (min-height: 100dvh) { .export-page { min-height: 100dvh; } }

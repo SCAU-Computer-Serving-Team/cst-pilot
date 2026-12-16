@@ -1,4 +1,4 @@
-import { ChevronRight, CircleAlert, Info, KeyRound, WifiOff, X } from "lucide-react";
+import { ChevronRight, CircleAlert, Info, KeyRound, WifiOff } from "lucide-react";
 import { Link } from "react-router";
 import type { TranscriptFormat } from "../conversation/transcript-disclosure";
 import { type AutoRetryState, presentError } from "../data/error-presenter";
@@ -63,14 +63,6 @@ export function ErrorNotice({
 						模型设置
 					</Link>
 				) : null}
-				<button
-					type="button"
-					className="btn-icon xs-24 notification-close"
-					aria-label="关闭操作提示"
-					onClick={onDismiss}
-				>
-					<X size={14} aria-hidden="true" />
-				</button>
 			</Notification>
 		);
 	return (

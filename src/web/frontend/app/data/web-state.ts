@@ -278,6 +278,7 @@ export function useSessions() {
 	const [sessions, setSessions] = useState<SessionRow[]>([]);
 	const [stage, setStage] = useState("");
 	const [desktopAttached, setDesktopAttached] = useState(false);
+	const [desktopAttachedKnown, setDesktopAttachedKnown] = useState(false);
 	const [error, setError] = useState("");
 	const currentRows = useRef<SessionRow[]>([]);
 	const deletions = useRef(new OptimisticSessionDeletion());
@@ -315,6 +316,7 @@ export function useSessions() {
 				}
 				if (typeof state.desktopAttached === "boolean") {
 					setDesktopAttached(state.desktopAttached);
+					setDesktopAttachedKnown(true);
 				}
 				setStage(nextStage);
 				setError("");
@@ -344,7 +346,7 @@ export function useSessions() {
 		(name, event) => {
 			if (name === "error") {
 				sawStreamError.current = true;
-				setError("连接已断开。请确认 pi 仍在运行。");
+				setError("连接已断开，请确认 CST Pilot 服务仍在运行。");
 				return;
 			}
 			if (name === "open") {
@@ -396,7 +398,16 @@ export function useSessions() {
 		},
 		[updateRows],
 	);
-	return { sessions, stage, desktopAttached, error, refresh, beginDeletion, settleDeletion };
+	return {
+		sessions,
+		stage,
+		desktopAttached,
+		standaloneWeb: desktopAttachedKnown && !desktopAttached,
+		error,
+		refresh,
+		beginDeletion,
+		settleDeletion,
+	};
 }
 
 export function useSessionTree(id: string | undefined) {
@@ -468,7 +479,7 @@ export function useSessionTree(id: string | undefined) {
 			}
 			if (name === "error") {
 				sawStreamError = true;
-				setError("事件流已断开。请确认 pi 仍在运行；恢复后页面会自动同步。");
+				setError("事件流已断开，请确认 CST Pilot 服务仍在运行；恢复后页面会自动同步。");
 			}
 		});
 		return () => {
@@ -758,7 +769,7 @@ export function useSessionDetail(id: string | undefined) {
 			}
 			if (name === "error") {
 				disconnect();
-				setStreamError("事件流已断开。请确认 pi 仍在运行；恢复后页面会自动同步。");
+				setStreamError("事件流已断开，请确认 CST Pilot 服务仍在运行；恢复后页面会自动同步。");
 			}
 		});
 		const onPageShow = (event: PageTransitionEvent) => {

@@ -294,8 +294,9 @@ function NotificationSurface({ notice, registry }: { notice: Notice; registry: R
 			ref={element}
 			style={notice.exitStyle}
 			className={`tier-2-glass notification ${className}`}
+			role={kind === "danger" ? "alert" : undefined}
 			aria-label={label}
-			aria-live={exiting ? "off" : "polite"}
+			aria-live={exiting ? "off" : kind === "danger" ? "assertive" : "polite"}
 			aria-atomic="true"
 			aria-hidden={exiting || undefined}
 			inert={exiting}

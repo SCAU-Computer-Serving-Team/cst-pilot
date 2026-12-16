@@ -9,7 +9,7 @@ import { useWorkspaceSessions } from "./sessions-context";
 import { usePresenceExit } from "./use-presence-exit";
 import { useWorkspaceShell } from "./workspace-shell-context";
 
-export type SessionItem = { id: string; title: string; updatedAt?: string };
+export type SessionItem = { id: string; title: string; updatedAt?: string; running?: boolean };
 export type SessionMenuState = { id: string; title: string; x: number; y: number; managing: boolean } | null;
 
 /** 会话列表共用操作与删除恢复，列表外观由调用方决定。 */

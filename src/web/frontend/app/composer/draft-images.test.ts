@@ -64,7 +64,8 @@ Object.defineProperties(globalThis, {
 	navigator: { configurable: true, value: { locks } },
 	window: { configurable: true, value: new EventTarget() },
 });
-const file = (text: string) => new File([text], "test.png", { type: "image/png" });
+const PNG_MAGIC = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const file = (text: string) => new File([PNG_MAGIC, text], "test.png", { type: "image/png" });
 async function has(hash: string) {
 	const images = await loadImages([hash]);
 	for (const image of images) URL.revokeObjectURL(image.url);
@@ -205,8 +206,9 @@ test("a live tab that has not published references yet blocks deletion", async (
 	URL.revokeObjectURL(image.url);
 });
 
-test("格式和预算错误不写入图片", async () => {
+test("格式、损坏字节和预算错误不写入图片", async () => {
 	await assert.rejects(addImage(new File(["bad"], "test.svg", { type: "image/svg+xml" }), 0), /仅支持/);
+	await assert.rejects(addImage(new File(["not a valid png"], "corrupt.png", { type: "image/png" }), 0), /图片不完整/);
 	await assert.rejects(addImage(file("too-large"), 12 * 1024 * 1024), /12 MiB/);
 });
 

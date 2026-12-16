@@ -459,31 +459,33 @@ function ImagePreview({
 		pendingSlideDirRef.current = 0;
 
 		const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-		setOutgoingSlide({ key: `${prev.id}-${Date.now()}`, src: prev.src, alt: prev.alt, dir });
-		if (outgoingTimer.current !== null) window.clearTimeout(outgoingTimer.current);
-		outgoingTimer.current = window.setTimeout(
-			() => {
-				setOutgoingSlide(null);
-				outgoingTimer.current = null;
-			},
-			reduced ? 120 : 185,
-		);
-
-		const layer = slideLayerRef.current;
-		if (!layer) return;
-		for (const anim of layer.getAnimations()) anim.cancel();
-		const easing = dialog.current ? readEasing(dialog.current) : "cubic-bezier(0.22, 1, 0.36, 1)";
-		if (reduced) {
-			layer.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120, easing });
-		} else {
-			layer.animate(
-				[
-					{ opacity: 0, transform: `translate3d(${dir * 28}px, 0, 0) scale(0.985)` },
-					{ opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
-				],
-				{ duration: 180, easing },
-			);
+		if (outgoingTimer.current !== null) {
+			window.clearTimeout(outgoingTimer.current);
+			outgoingTimer.current = null;
 		}
+		const layer = slideLayerRef.current;
+		if (layer) {
+			for (const anim of layer.getAnimations()) anim.cancel();
+		}
+		if (reduced) {
+			setOutgoingSlide(null);
+			return;
+		}
+		setOutgoingSlide({ key: `${prev.id}-${Date.now()}`, src: prev.src, alt: prev.alt, dir });
+		outgoingTimer.current = window.setTimeout(() => {
+			setOutgoingSlide(null);
+			outgoingTimer.current = null;
+		}, 185);
+
+		if (!layer) return;
+		const easing = dialog.current ? readEasing(dialog.current) : "cubic-bezier(0.22, 1, 0.36, 1)";
+		layer.animate(
+			[
+				{ opacity: 0, transform: `translate3d(${dir * 28}px, 0, 0) scale(0.985)` },
+				{ opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" },
+			],
+			{ duration: 180, easing },
+		);
 	}, [currentSlideId, currentSrc, currentAlt, clampedIndex]);
 
 	const stepQueue = useCallback(

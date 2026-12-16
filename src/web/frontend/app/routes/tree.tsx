@@ -725,14 +725,6 @@ function SessionTreeView({ sessionId }: { sessionId?: string }) {
 				>
 					<Info size={16} aria-hidden="true" />
 					<span className="notification-message">{toast}</span>
-					<button
-						type="button"
-						className="btn-icon xs-24 notification-close"
-						aria-label="关闭消息提示"
-						onClick={() => setToast("")}
-					>
-						<X size={14} aria-hidden="true" />
-					</button>
 				</Notification>
 			)}
 		</main>

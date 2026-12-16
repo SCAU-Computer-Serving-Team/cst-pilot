@@ -1,5 +1,5 @@
 import { Button, Popover } from "@heroui/react";
-import { CheckCircle2, CircleAlert, Download, EllipsisVertical, HardDrive, ListTree, Share2, X } from "lucide-react";
+import { CheckCircle2, CircleAlert, Download, EllipsisVertical, HardDrive, ListTree, Share2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams, useViewTransitionState } from "react-router";
 import { Composer, type ComposerConfig } from "../composer/composer";
@@ -438,16 +438,6 @@ function SessionChat({ sessionId }: { sessionId: string | undefined }) {
 					{toast.actionLabel && toast.onAction && (
 						<button type="button" className="notification-action-btn" onClick={toast.onAction}>
 							{toast.actionLabel}
-						</button>
-					)}
-					{toast.kind !== "success" && (
-						<button
-							type="button"
-							className="btn-icon xs-24 notification-close"
-							aria-label="关闭通知"
-							onClick={() => setToast(null)}
-						>
-							<X size={14} aria-hidden="true" />
 						</button>
 					)}
 				</Notification>

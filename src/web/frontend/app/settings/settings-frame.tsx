@@ -1,4 +1,4 @@
-import { ArrowLeft, CircleCheck, TriangleAlert, X } from "lucide-react";
+import { ArrowLeft, CircleCheck, TriangleAlert } from "lucide-react";
 import { type ComponentProps, createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useGlobalEvents } from "../data/web-state";
@@ -146,14 +146,6 @@ export function SettingsFeedback({ children }: { children: ReactNode }) {
 						<CircleCheck size={16} aria-hidden="true" />
 					)}
 					<span className="notification-message">{notice.message}</span>
-					<button
-						type="button"
-						className="btn-icon xs-24 notification-close"
-						aria-label="关闭通知"
-						onClick={() => setNotice(null)}
-					>
-						<X size={14} aria-hidden="true" />
-					</button>
 				</Notification>
 			)}
 		</Feedback>

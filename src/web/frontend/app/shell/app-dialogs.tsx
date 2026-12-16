@@ -27,6 +27,8 @@ export function useStandbyDialogClose(dialogRef: RefObject<HTMLDialogElement | n
 
 /** 构造脱离原生顶层的纯视觉退场副本，使原生 `<dialog>` 可在关闭首帧立即 `close()` 解锁并归焦。 */
 function spawnInertDialogExitGhost(modal: HTMLDialogElement): void {
+	const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+	if (motion.matches) return;
 	const rect = modal.getBoundingClientRect();
 	if (rect.width <= 0 || rect.height <= 0) return;
 
@@ -87,7 +89,6 @@ function spawnInertDialogExitGhost(modal: HTMLDialogElement): void {
 	layer.appendChild(ghostCard);
 	document.body.appendChild(layer);
 
-	const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
 	const cardAnim = ghostCard.animate(
 		[
 			{ opacity: startOpacity, transform: startTransform },

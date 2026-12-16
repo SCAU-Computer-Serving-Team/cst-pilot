@@ -68,3 +68,48 @@ test("非 AbortError 异常仍会正常抛出，且重复安装幂等", async ()
 	assert.equal(fakeDoc.startViewTransition, wrappedFn);
 	restore1();
 });
+
+test("后台隐藏标签页触发 InvalidStateError 时跳过动画并执行回调且无未处理拒绝", async () => {
+	const unhandled: unknown[] = [];
+	const onUnhandled = (reason: unknown) => {
+		unhandled.push(reason);
+	};
+	process.on("unhandledRejection", onUnhandled);
+	try {
+		const invalidErr = new DOMException("Skipped ViewTransition due to document being hidden", "InvalidStateError");
+		let originalCalls = 0;
+		const hiddenDoc: Pick<Document, "startViewTransition"> & { hidden: boolean } = {
+			hidden: true,
+			startViewTransition: (() => {
+				originalCalls++;
+				return {
+					ready: Promise.reject(invalidErr),
+					updateCallbackDone: Promise.resolve(undefined),
+					finished: Promise.reject(invalidErr),
+					skipTransition() {},
+					types: new Set<string>(),
+				} as unknown as ViewTransition;
+			}) as Document["startViewTransition"],
+		};
+
+		const restore = installSafeViewTransition(hiddenDoc);
+		let callbackRan = false;
+		const vtHidden = hiddenDoc.startViewTransition(() => {
+			callbackRan = true;
+		});
+		await vtHidden.finished;
+		assert.equal(callbackRan, true);
+		assert.equal(originalCalls, 0);
+
+		hiddenDoc.hidden = false;
+		const vtInvalid = hiddenDoc.startViewTransition(() => {});
+		await vtInvalid.finished;
+		assert.equal(originalCalls, 1);
+
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		assert.deepEqual(unhandled, []);
+		restore();
+	} finally {
+		process.off("unhandledRejection", onUnhandled);
+	}
+});

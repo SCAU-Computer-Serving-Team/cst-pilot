@@ -359,6 +359,64 @@ export function stripCaptureEnv<T extends StagedCaptureImage>(
 	return { ...capture, envContext: undefined, stripEnv: true };
 }
 
+function hasValidImageSignature(bytes: Uint8Array, mimeType: string): boolean {
+	if (bytes.length === 0) return false;
+	switch (mimeType) {
+		case "image/png":
+			return (
+				bytes.length >= 8 &&
+				bytes[0] === 0x89 &&
+				bytes[1] === 0x50 &&
+				bytes[2] === 0x4e &&
+				bytes[3] === 0x47 &&
+				bytes[4] === 0x0d &&
+				bytes[5] === 0x0a &&
+				bytes[6] === 0x1a &&
+				bytes[7] === 0x0a
+			);
+		case "image/jpeg":
+			return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+		case "image/gif":
+			return (
+				bytes.length >= 6 &&
+				bytes[0] === 0x47 &&
+				bytes[1] === 0x49 &&
+				bytes[2] === 0x46 &&
+				bytes[3] === 0x38 &&
+				(bytes[4] === 0x37 || bytes[4] === 0x39) &&
+				bytes[5] === 0x61
+			);
+		case "image/webp":
+			return (
+				bytes.length >= 12 &&
+				bytes[0] === 0x52 &&
+				bytes[1] === 0x49 &&
+				bytes[2] === 0x46 &&
+				bytes[3] === 0x46 &&
+				bytes[8] === 0x57 &&
+				bytes[9] === 0x45 &&
+				bytes[10] === 0x42 &&
+				bytes[11] === 0x50
+			);
+		default:
+			return false;
+	}
+}
+
+async function verifyImageBytes(bytes: ArrayBuffer, mimeType: string): Promise<void> {
+	if (!hasValidImageSignature(new Uint8Array(bytes), mimeType)) {
+		throw new Error("图片不完整或格式已损坏，无法添加");
+	}
+	if (typeof createImageBitmap === "function") {
+		try {
+			const bitmap = await createImageBitmap(new Blob([bytes], { type: mimeType }));
+			bitmap.close();
+		} catch {
+			throw new Error("图片不完整或格式已损坏，无法添加");
+		}
+	}
+}
+
 function checkImageBudget(file: File, currentBytes: number): void {
 	if (!supported.has(file.type)) throw new Error("仅支持 PNG、JPEG、GIF、WebP 图片");
 	if (file.size + currentBytes > budget) throw new Error("图片总大小不能超过 12 MiB");
@@ -382,6 +440,7 @@ export function addStagedCaptureImage(capture: StagedCaptureImage, currentBytes:
 export async function addImage(file: File, currentBytes: number, envContext?: CapturedEnvContext): Promise<DraftImage> {
 	checkImageBudget(file, currentBytes);
 	const bytes = await file.arrayBuffer();
+	await verifyImageBytes(bytes, file.type);
 	const hash = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (value) =>
 		value.toString(16).padStart(2, "0"),
 	).join("");

@@ -171,6 +171,7 @@ export function SessionEntry({
 				<span className="session-check-control">
 					<Check size={12} />
 				</span>
+				{!managing && session.running && <span className="sidebar-session-running-dot" aria-hidden="true" />}
 				<span className="sidebar-selection-text">{title}</span>
 				{captureDropActive && <span className="sidebar-capture-drop-hint">松开插入</span>}
 			</div>
@@ -252,7 +253,7 @@ export function SessionEntry({
 							onNavigate?.(event);
 						}}
 					>
-						<span className="sidebar-session-sr">{title}</span>
+						<span className="sidebar-session-sr">{session.running ? `${title}（运行中）` : title}</span>
 					</Link>
 					{showMoreButton && !preview && (
 						<button

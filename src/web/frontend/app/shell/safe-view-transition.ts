@@ -5,8 +5,30 @@ type WrappedStartViewTransition = Document["startViewTransition"] & {
 };
 
 function isAbortError(error: unknown): boolean {
-	if (error instanceof Error && error.name === "AbortError") return true;
-	return typeof error === "object" && error !== null && (error as { name?: unknown }).name === "AbortError";
+	const name =
+		error instanceof Error
+			? error.name
+			: typeof error === "object" && error !== null
+				? (error as { name?: unknown }).name
+				: undefined;
+	return name === "AbortError" || name === "InvalidStateError";
+}
+
+function createSkippedViewTransition(
+	callbackOptions?: ViewTransitionUpdateCallback | StartViewTransitionOptions,
+): ViewTransition {
+	const update = typeof callbackOptions === "function" ? callbackOptions : callbackOptions?.update;
+	const updateCallbackDone = Promise.resolve()
+		.then(() => update?.())
+		.then(() => undefined);
+	const settled = updateCallbackDone.catch(swallowViewTransitionAbort) as Promise<undefined>;
+	return {
+		ready: Promise.resolve(undefined),
+		updateCallbackDone: settled,
+		finished: settled,
+		skipTransition() {},
+		types: new Set<string>(),
+	} as unknown as ViewTransition;
 }
 
 function swallowViewTransitionAbort(error: unknown): void {
@@ -30,10 +52,12 @@ function wrapViewTransition(vt: ViewTransition): ViewTransition {
 }
 
 /**
- * Wraps `document.startViewTransition` so interrupted route transitions (`AbortError`)
- * settle cleanly without leaking unhandled promise rejections into `window`.
+ * Wraps `document.startViewTransition` so interrupted or hidden-tab route transitions
+ * (`AbortError` / `InvalidStateError`) settle cleanly without leaking unhandled rejections.
  */
-export function installSafeViewTransition(doc: Pick<Document, "startViewTransition">): () => void {
+export function installSafeViewTransition(
+	doc: Pick<Document, "startViewTransition"> & { hidden?: boolean },
+): () => void {
 	const current = doc.startViewTransition as WrappedStartViewTransition | undefined;
 	if (typeof current !== "function" || current[WRAPPED_MARKER]) {
 		return () => {};
@@ -43,8 +67,18 @@ export function installSafeViewTransition(doc: Pick<Document, "startViewTransiti
 		this: Document,
 		callbackOptions?: ViewTransitionUpdateCallback | StartViewTransitionOptions,
 	): ViewTransition {
-		const raw = original.call(this, callbackOptions as ViewTransitionUpdateCallback);
-		return wrapViewTransition(raw);
+		if (this.hidden) {
+			return createSkippedViewTransition(callbackOptions);
+		}
+		try {
+			const raw = original.call(this, callbackOptions as ViewTransitionUpdateCallback);
+			return wrapViewTransition(raw);
+		} catch (error) {
+			if (isAbortError(error)) {
+				return createSkippedViewTransition(callbackOptions);
+			}
+			throw error;
+		}
 	};
 	wrapped[WRAPPED_MARKER] = true;
 	doc.startViewTransition = wrapped;
