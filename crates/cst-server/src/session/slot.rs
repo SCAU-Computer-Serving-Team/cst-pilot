@@ -657,8 +657,8 @@ impl SessionSlot {
                         .collect::<Vec<_>>()
                         .join(" "),
                 };
-                (!raw.is_empty() && !raw.trim().is_empty())
-                    .then(|| raw.chars().take(160).collect::<String>())
+                let cleaned = super::normalize_session_title_source(&raw);
+                (!cleaned.is_empty()).then(|| cleaned.chars().take(160).collect::<String>())
             })
         });
         first_text.unwrap_or_else(|| "新对话".to_owned())

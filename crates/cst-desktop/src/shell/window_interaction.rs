@@ -604,7 +604,10 @@ impl AppShell {
             cx.notify();
             return true;
         }
-        if self.route == ShellRoute::Settings {
+        if matches!(
+            self.route,
+            ShellRoute::Settings | ShellRoute::AllSessions | ShellRoute::Account
+        ) {
             self.navigate_back(window, cx);
             return true;
         }
