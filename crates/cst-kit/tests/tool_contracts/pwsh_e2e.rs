@@ -143,6 +143,61 @@ async fn run_pwsh_turn(
         .unwrap_or_else(|| panic!("missing tool result for {call_id}"))
 }
 
+#[test]
+fn pwsh_e2e_network_targets_bind_to_checked_addresses() {
+    let Some(ps) = cst_kit::ps_common::resolve_powershell_51() else {
+        return;
+    };
+    let fixture = PwshFixture::new("probe-binding");
+    let test = fixture.path("probe-binding.ps1");
+    std::fs::write(&test, include_str!("pwsh_probe_binding.ps1")).unwrap();
+    let output = std::process::Command::new(ps)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(cst_os::strip_windows_verbatim_prefix(&test))
+        .arg(cst_os::strip_windows_verbatim_prefix(
+            &fixture.path("app/tools/pwsh-bootstrap.ps1"),
+        ))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[tokio::test]
+async fn pwsh_e2e_smart_quoted_assignment_is_consistent_on_cold_and_warm_workers() {
+    if cst_kit::ps_common::resolve_powershell_51().is_none() {
+        return;
+    }
+    let fixture = PwshFixture::new("smart-quotes");
+    let (faux, created) = make_session(&fixture).await;
+    let code = "$r = @{}; $r.“ips” = @(Get-NetIPAddress | Where-Object IPAddress -eq '127.0.0.1' | Select-Object IPAddress); $r.‘ips’ | ConvertTo-Json -Compress";
+    let mut outputs = Vec::new();
+    for id in ["smart-cold", "smart-warm"] {
+        let result = run_pwsh_turn(&faux, &created.session, id, json!({ "code": code })).await;
+        let text = tool_result_text(&result);
+        assert!(!result.is_error, "{id}: {text}");
+        let payload: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(payload["data"]["IPAddress"], "127.0.0.1", "{id}: {text}");
+        let loaded = payload["loadedModules"]
+            .as_array()
+            .is_some_and(|modules| modules.iter().any(|name| name == "NetTCPIP"));
+        assert_eq!(loaded, id == "smart-cold", "{id}: {text}");
+        outputs.push(payload["data"].clone());
+    }
+    assert_eq!(outputs[0], outputs[1]);
+    created.session.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn pwsh_e2e_long_tail_windows_diagnostics_matrix() {
     if cst_kit::ps_common::resolve_powershell_51().is_none() {

@@ -1029,8 +1029,7 @@ impl CaptureService {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        let mut child = cmd
-            .spawn()
+        let mut child = cst_os::process::with_spawn_inheritance_lock(|| cmd.spawn())
             .map_err(|e| CaptureError::ScreenCapture(format!("无法拉起叠加层进程：{e}")))?;
 
         let mut stdin = child.stdin.take().unwrap();

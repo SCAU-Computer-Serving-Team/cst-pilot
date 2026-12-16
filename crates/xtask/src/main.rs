@@ -148,6 +148,7 @@ fn run_verify_tree(raw_args: impl Iterator<Item = String>) -> Result<(), String>
     };
     let count = cst_updater::verify::verify_clean_dist_tree(&parsed.dir, &target_version)?;
     release::verify_canonical_release_defaults(&parsed.dir)?;
+    release::verify_pwsh_bootstrap_pair(&parsed.dir)?;
     println!("[xtask] verify-tree PASS: {count} files validated for {target_version}");
     Ok(())
 }
@@ -610,6 +611,7 @@ fn run_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
     println!("[xtask] Validating clean release tree...");
     let sums = cst_updater::verify::scan_clean_dist_tree(&kit_dir, &args.version)?;
     release::verify_canonical_release_defaults(&kit_dir)?;
+    release::verify_pwsh_bootstrap_pair(&kit_dir)?;
     let sums_text = format_sums(&sums);
     fs::write(kit_dir.join(SHA256SUMS_PATH), sums_text.as_bytes())
         .map_err(|e| format!("无法写入 {SHA256SUMS_PATH}：{e}"))?;

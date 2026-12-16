@@ -707,6 +707,92 @@ fn discard_partial_capture_line(raw: &[u8]) -> &[u8] {
 }
 
 #[cfg(windows)]
+#[derive(Default)]
+struct CaptureBuffer {
+    bytes: Vec<u8>,
+    overflow: bool,
+    dirty: bool,
+}
+
+#[cfg(windows)]
+fn spawn_output_reader(
+    mut pipe: std::fs::File,
+    captured: std::sync::Arc<std::sync::Mutex<CaptureBuffer>>,
+    progress: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    abort: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> std::io::Result<std::thread::JoinHandle<std::io::Result<()>>> {
+    use std::io::Read;
+    use std::sync::atomic::Ordering;
+    use windows::Win32::Foundation::ERROR_OPERATION_ABORTED;
+
+    std::thread::Builder::new().spawn(move || {
+        let mut buf = [0u8; 8192];
+        while !abort.load(Ordering::Acquire) {
+            let n = match pipe.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e)
+                    if abort.load(Ordering::Acquire)
+                        && e.raw_os_error() == Some(ERROR_OPERATION_ABORTED.0 as i32) =>
+                {
+                    break;
+                }
+                Err(e) => return Err(e),
+            };
+            progress.fetch_add(n as u64, Ordering::Relaxed);
+            let mut guard = captured.lock().unwrap_or_else(|e| e.into_inner());
+            let state = &mut *guard;
+            append_tail_bounded(
+                &mut state.bytes,
+                &buf[..n],
+                MAX_RAW_CAPTURE_BYTES,
+                &mut state.overflow,
+            );
+            state.dirty = true;
+        }
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn drain_output_reader(
+    reader: &std::thread::JoinHandle<std::io::Result<()>>,
+    progress: &std::sync::atomic::AtomicU64,
+    abort: &std::sync::atomic::AtomicBool,
+) {
+    use std::os::windows::io::AsRawHandle;
+    use std::sync::atomic::Ordering;
+    use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+    use windows::Win32::System::{IO::CancelSynchronousIo, Threading::WaitForSingleObject};
+
+    let handle = HANDLE(reader.as_raw_handle());
+    let started = Instant::now();
+    let mut last_activity = started;
+    let mut previous = progress.load(Ordering::Relaxed);
+    loop {
+        // SAFETY: The join handle keeps the thread handle live.
+        if unsafe { WaitForSingleObject(handle, 20) } == WAIT_OBJECT_0 {
+            break;
+        }
+        let now = Instant::now();
+        let current = progress.load(Ordering::Relaxed);
+        if current != previous {
+            last_activity = now;
+            previous = current;
+        }
+        if now.duration_since(started) >= Duration::from_secs(2)
+            || now.duration_since(last_activity) >= Duration::from_millis(250)
+            || abort.load(Ordering::Relaxed)
+        {
+            abort.store(true, Ordering::Release);
+            // Retry until exit: the first call may race with entry into ReadFile.
+            // SAFETY: The reader thread handle is valid until joined.
+            let _ = unsafe { CancelSynchronousIo(handle) };
+        }
+    }
+}
+
+#[cfg(windows)]
 fn run_windows_ps51_blocking(
     exe: &Path,
     user_command: &str,
@@ -718,21 +804,18 @@ fn run_windows_ps51_blocking(
 ) -> Result<BlockingExecResult, String> {
     use std::ffi::{OsStr, OsString};
     use std::fs::File;
-    use std::io::Read;
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex, OnceLock};
+    use std::os::windows::io::FromRawHandle;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
     use windows::Win32::Foundation::{
-        CloseHandle, ERROR_OPERATION_ABORTED, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
-        WAIT_OBJECT_0, WAIT_TIMEOUT,
+        CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows::Win32::System::Diagnostics::Debug::{
         GetThreadErrorMode, SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
     };
-    use windows::Win32::System::IO::CancelSynchronousIo;
     use windows::Win32::System::JobObjects::*;
-    use windows::Win32::System::Pipes::{CreatePipe, PeekNamedPipe};
+    use windows::Win32::System::Pipes::CreatePipe;
     use windows::Win32::System::Threading::*;
     use windows::core::{PCWSTR, PWSTR};
 
@@ -938,12 +1021,7 @@ fn run_windows_ps51_blocking(
         let mut info = PROCESS_INFORMATION::default();
         // Minimize the inheritable-handle window to the `CreateProcessW` call itself and close
         // parent copies before job assignment / resume so concurrent spawns do not inherit them.
-        let create_res = {
-            static SPAWN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-            let _spawn_guard = SPAWN_LOCK
-                .get_or_init(|| Mutex::new(()))
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+        let create_res = cst_os::process::with_spawn_inheritance_lock(|| {
             let mark_res =
                 SetHandleInformation(stdin_reader.0, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
                     .and_then(|()| {
@@ -980,7 +1058,7 @@ fn run_windows_ps51_blocking(
             drop(writer);
             drop(stdin_reader);
             res
-        };
+        });
         create_res.map_err(|e| format!("无法启动 PowerShell 5.1 子进程：{e}"))?;
 
         let process = Handle(info.hProcess);
@@ -1004,59 +1082,17 @@ fn run_windows_ps51_blocking(
 
         let raw_read = reader.0;
         std::mem::forget(reader);
-        let pipe_file = Arc::new(File::from_raw_handle(raw_read.0));
-        let pipe_for_reader = Arc::clone(&pipe_file);
+        let pipe = File::from_raw_handle(raw_read.0);
         let abort_read = Arc::new(AtomicBool::new(false));
-        let abort_for_reader = Arc::clone(&abort_read);
-
-        struct CaptureBuffer {
-            bytes: Vec<u8>,
-            overflow: bool,
-            total_raw_bytes: u64,
-            dirty: bool,
-        }
-
-        let captured = Arc::new(Mutex::new(CaptureBuffer {
-            bytes: Vec::new(),
-            overflow: false,
-            total_raw_bytes: 0,
-            dirty: false,
-        }));
-        let captured_bg = Arc::clone(&captured);
-        let reader_thread = std::thread::Builder::new()
-            .spawn(move || {
-                let mut buf = [0u8; 8192];
-                let mut pipe_ref = &*pipe_for_reader;
-                loop {
-                    if abort_for_reader.load(Ordering::Acquire) {
-                        return Ok::<_, std::io::Error>(());
-                    }
-                    let n = match pipe_ref.read(&mut buf) {
-                        Ok(n) => n,
-                        Err(e)
-                            if abort_for_reader.load(Ordering::Acquire)
-                                && e.raw_os_error() == Some(ERROR_OPERATION_ABORTED.0 as i32) =>
-                        {
-                            return Ok(());
-                        }
-                        Err(e) => return Err(e),
-                    };
-                    if n == 0 {
-                        return Ok::<_, std::io::Error>(());
-                    }
-                    let mut guard = captured_bg.lock().unwrap_or_else(|e| e.into_inner());
-                    let state = &mut *guard;
-                    state.total_raw_bytes = state.total_raw_bytes.saturating_add(n as u64);
-                    append_tail_bounded(
-                        &mut state.bytes,
-                        &buf[..n],
-                        MAX_RAW_CAPTURE_BYTES,
-                        &mut state.overflow,
-                    );
-                    state.dirty = true;
-                }
-            })
-            .map_err(|e| format!("无法启动输出读取线程：{e}"))?;
+        let read_progress = Arc::new(AtomicU64::new(0));
+        let captured = Arc::new(Mutex::new(CaptureBuffer::default()));
+        let reader_thread = spawn_output_reader(
+            pipe,
+            Arc::clone(&captured),
+            Arc::clone(&read_progress),
+            Arc::clone(&abort_read),
+        )
+        .map_err(|e| format!("无法启动输出读取线程：{e}"))?;
 
         let start_time = Instant::now();
         let throttle = Duration::from_millis(STREAM_THROTTLE_MS);
@@ -1124,40 +1160,9 @@ fn run_windows_ps51_blocking(
         let _ = TerminateJobObject(job.0, 1);
         drop(job); // KILL_ON_JOB_CLOSE applies even if explicit termination failed.
         let _ = WaitForSingleObject(process.0, 500);
-        // Drain any remaining buffered output; if an external process outside this job still
-        // holds an inherited copy of the write end after the pipe has been idle & empty, cancel
-        // the blocking ReadFile so execution cannot stall indefinitely.
-        let reader_handle = HANDLE(reader_thread.as_raw_handle());
-        let mut idle_empty_since: Option<Instant> = None;
-        let drain_started = Instant::now();
-        loop {
-            if WaitForSingleObject(reader_handle, 10) == WAIT_OBJECT_0 {
-                break;
-            }
-            let mut avail = 0u32;
-            let peek_ok = PeekNamedPipe(
-                HANDLE(pipe_file.as_raw_handle()),
-                None,
-                0,
-                None,
-                Some(&mut avail),
-                None,
-            )
-            .is_ok();
-            if peek_ok && avail > 0 {
-                idle_empty_since = None;
-                continue;
-            }
-            let since = *idle_empty_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= Duration::from_millis(250)
-                || drain_started.elapsed() >= Duration::from_secs(2)
-            {
-                abort_read.store(true, Ordering::Release);
-                let _ = CancelSynchronousIo(reader_handle);
-            }
-        }
+        // Only the reader touches the pipe. Bound teardown even if another process keeps writing.
+        drain_output_reader(&reader_thread, &read_progress, &abort_read);
         let read_result = reader_thread.join();
-        drop(pipe_file);
         let outcome = outcome?;
         read_result
             .map_err(|_| "输出读取线程异常退出。".to_owned())?
@@ -1168,7 +1173,7 @@ fn run_windows_ps51_blocking(
             (
                 std::mem::take(&mut guard.bytes),
                 guard.overflow,
-                guard.total_raw_bytes,
+                read_progress.load(Ordering::Relaxed),
             )
         };
         Ok(BlockingExecResult {
@@ -1784,6 +1789,118 @@ mod tests {
             0
         );
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn output_drain_bounds_eof_idle_and_continuous_external_writes() {
+        use std::fs::File;
+        use std::io::{Write, stdout};
+        use std::os::windows::io::FromRawHandle;
+        use std::process::{Command, Stdio};
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use std::sync::{Arc, Mutex};
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Pipes::CreatePipe;
+
+        const CHILD_MODE: &str = "CST_RUNBOOK_TEST_PIPE_MODE";
+        if let Ok(mode) = std::env::var(CHILD_MODE) {
+            if mode == "idle" {
+                std::thread::sleep(Duration::from_secs(6));
+            } else {
+                let line = format!("outside-job {}\n", "x".repeat(1024));
+                let until = Instant::now() + Duration::from_secs(6);
+                let mut out = stdout().lock();
+                while Instant::now() < until {
+                    if out
+                        .write_all(line.as_bytes())
+                        .and_then(|()| out.flush())
+                        .is_err()
+                    {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            return;
+        }
+
+        for mode in ["eof", "idle", "active"] {
+            let mut read = HANDLE::default();
+            let mut write = HANDLE::default();
+            // SAFETY: Both outputs are live and writable; CreatePipe returns owned handles.
+            let (pipe, mut writer) = unsafe {
+                CreatePipe(&mut read, &mut write, None, 0).unwrap();
+                (
+                    File::from_raw_handle(read.0),
+                    File::from_raw_handle(write.0),
+                )
+            };
+            writer.write_all(b"runbook-receipt\n").unwrap();
+            let mut child = (mode != "eof").then(|| {
+                let mut cmd = Command::new(std::env::current_exe().unwrap());
+                cmd.args([
+                    "--exact",
+                    "runbook::exec::tests::output_drain_bounds_eof_idle_and_continuous_external_writes",
+                    "--nocapture",
+                ])
+                .env(CHILD_MODE, mode)
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(writer.try_clone().unwrap()))
+                .stderr(Stdio::null());
+                cst_os::process::with_spawn_inheritance_lock(|| cmd.spawn()).unwrap()
+            });
+            drop(writer);
+
+            let state = Arc::new(Mutex::new(CaptureBuffer::default()));
+            let progress = Arc::new(AtomicU64::new(0));
+            let abort = Arc::new(AtomicBool::new(false));
+            let reader =
+                spawn_output_reader(pipe, state.clone(), progress.clone(), abort.clone()).unwrap();
+            if mode == "active" {
+                let until = Instant::now() + Duration::from_secs(3);
+                while progress.load(Ordering::Relaxed) < 1024 && Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+
+            let start = Instant::now();
+            drain_output_reader(&reader, &progress, &abort);
+            let elapsed = start.elapsed();
+            reader.join().unwrap().unwrap();
+            if let Some(child) = child.as_mut() {
+                let _ = child.kill();
+                child.wait().unwrap();
+            }
+            let guard = state.lock().unwrap();
+            let output = decode_console_bytes(&guard.bytes);
+            assert!(
+                output.starts_with("runbook-receipt\n"),
+                "{mode}: {output:?}"
+            );
+            assert_eq!(abort.load(Ordering::Relaxed), mode != "eof");
+            match mode {
+                "eof" => assert!(elapsed < Duration::from_secs(1), "{elapsed:?}"),
+                "idle" => assert!(
+                    (Duration::from_millis(250)..Duration::from_secs(2)).contains(&elapsed),
+                    "{elapsed:?}"
+                ),
+                _ => {
+                    assert!(
+                        (Duration::from_secs(2)..Duration::from_secs(3)).contains(&elapsed),
+                        "{elapsed:?}"
+                    );
+                    let root =
+                        std::env::temp_dir().join(format!("cst-rb-drain-{}", Uuid::new_v4()));
+                    std::fs::create_dir_all(&root).unwrap();
+                    let spill =
+                        finalize_and_spill_output(&root, "drain-receipt", &output, guard.overflow);
+                    let log = std::fs::read_to_string(spill.full_output_path.unwrap()).unwrap();
+                    let _ = std::fs::remove_dir_all(&root);
+                    assert!(log.starts_with("runbook-receipt\n") && log.contains("outside-job"));
+                }
+            }
+        }
     }
 
     #[test]

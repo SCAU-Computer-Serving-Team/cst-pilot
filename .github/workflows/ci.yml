@@ -212,6 +212,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p cst-updater --locked --test update_applier
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Windows Runbook 进程回归测试
+        shell: pwsh
+        run: |
+          cargo test -p cst-kit --locked --lib runbook::
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Windows 无头服务端 PE 静态导入门禁
         shell: pwsh
         run: |

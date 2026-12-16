@@ -925,6 +925,17 @@ pub fn is_process_alive(pid: u32) -> bool {
     }
 }
 
+/// Serialize Windows process creation with code that briefly marks handles inheritable.
+/// Hold this only through process creation and removal of inheritable parent handles.
+pub fn with_spawn_inheritance_lock<T>(spawn: impl FnOnce() -> T) -> T {
+    #[cfg(windows)]
+    let _guard = {
+        static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    };
+    spawn()
+}
+
 /// Spawns a detached helper process in its own process group with null stdio handles and no console window.
 pub fn launch_detached(exe: &Path, args: &[OsString], cwd: &Path) -> Result<u32, String> {
     let mut command = std::process::Command::new(exe);
@@ -960,8 +971,7 @@ pub fn launch_detached(exe: &Path, args: &[OsString], cwd: &Path) -> Result<u32,
             .map_err(|_| "无法设置升级辅助进程的启动错误模式。".to_owned())?;
         RestoreErrorMode(old)
     };
-    command
-        .spawn()
+    with_spawn_inheritance_lock(|| command.spawn())
         .map(|child| child.id())
         .map_err(|_| "升级辅助进程无法启动。".into())
 }

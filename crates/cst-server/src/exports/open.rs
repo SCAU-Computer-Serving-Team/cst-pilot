@@ -30,7 +30,7 @@ pub fn default_export_directory_opener() -> ExportDirectoryOpenerFn {
                 } else {
                     cmd.arg(&target);
                 }
-                cmd.spawn()
+                cst_os::process::with_spawn_inheritance_lock(|| cmd.spawn())
                     .map(|_| ())
                     .map_err(|_| "无法启动文件管理器".to_owned())
             }

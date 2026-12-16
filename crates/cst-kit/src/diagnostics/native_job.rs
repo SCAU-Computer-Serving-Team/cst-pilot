@@ -18,7 +18,6 @@ pub fn run(
     use windows::Win32::Foundation::{
         CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
-    use windows::Win32::Security::SECURITY_ATTRIBUTES;
     use windows::Win32::System::JobObjects::*;
     use windows::Win32::System::Pipes::CreatePipe;
     use windows::Win32::System::Threading::*;
@@ -84,17 +83,11 @@ pub fn run(
             std::mem::size_of_val(&limits) as u32,
         )
         .map_err(err)?;
-        let security = SECURITY_ATTRIBUTES {
-            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-            bInheritHandle: true.into(),
-            ..Default::default()
-        };
         let mut read = HANDLE::default();
         let mut write = HANDLE::default();
-        CreatePipe(&mut read, &mut write, Some(&security), 0).map_err(err)?;
+        CreatePipe(&mut read, &mut write, None, 0).map_err(err)?;
         let reader = Handle(read);
         let writer = Handle(write);
-        SetHandleInformation(reader.0, HANDLE_FLAG_INHERIT.0, Default::default()).map_err(err)?;
         let mut size = 0usize;
         let _ = InitializeProcThreadAttributeList(None, 1, None, &mut size);
         let mut memory = vec![0usize; size.div_ceil(std::mem::size_of::<usize>())];
@@ -124,19 +117,24 @@ pub fn run(
         startup.StartupInfo.hStdOutput = writer.0;
         startup.StartupInfo.hStdError = writer.0;
         let mut info = PROCESS_INFORMATION::default();
-        CreateProcessW(
-            PCWSTR(application.as_ptr()),
-            Some(PWSTR(command.as_mut_ptr())),
-            None,
-            None,
-            true,
-            CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
-            None,
-            PCWSTR::null(),
-            &startup.StartupInfo,
-            &mut info,
-        )
-        .map_err(err)?;
+        cst_os::process::with_spawn_inheritance_lock(|| {
+            let writer = writer;
+            SetHandleInformation(writer.0, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
+                .map_err(err)?;
+            CreateProcessW(
+                PCWSTR(application.as_ptr()),
+                Some(PWSTR(command.as_mut_ptr())),
+                None,
+                None,
+                true,
+                CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+                None,
+                PCWSTR::null(),
+                &startup.StartupInfo,
+                &mut info,
+            )
+            .map_err(err)
+        })?;
         let process = Handle(info.hProcess);
         let thread = Handle(info.hThread);
         if AssignProcessToJobObject(job.0, process.0).is_err() {
@@ -147,7 +145,6 @@ pub fn run(
             let _ = TerminateJobObject(job.0, 1);
             return Err("采集子进程无法恢复运行。".into());
         }
-        drop(writer);
         let raw = reader.0;
         std::mem::forget(reader);
         let mut file = File::from_raw_handle(raw.0);

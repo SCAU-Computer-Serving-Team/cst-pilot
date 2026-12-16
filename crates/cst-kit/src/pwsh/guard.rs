@@ -206,7 +206,7 @@ fn scan_segment<'a>(src: &'a str, out: &mut Vec<&'a str>, pending: &mut Vec<&'a 
                 out.push(name);
             }
         }
-        if b == b'\'' {
+        if single_quote_width(bytes, pos) != 0 {
             let was_expect_cmd = expect_cmd;
             pos = skip_single_quoted_string(bytes, pos);
             expect_cmd = false;
@@ -215,7 +215,7 @@ fn scan_segment<'a>(src: &'a str, out: &mut Vec<&'a str>, pending: &mut Vec<&'a 
         }
 
         // Double-quoted string (scan `$(...)` subexpressions inside)
-        if b == b'"' {
+        if double_quote_width(bytes, pos) != 0 {
             let was_expect_cmd = expect_cmd;
             pos = skip_double_quoted_string(src, pos, pending);
             expect_cmd = false;
@@ -302,11 +302,11 @@ fn scan_segment<'a>(src: &'a str, out: &mut Vec<&'a str>, pending: &mut Vec<&'a 
         // Member access on assignment LHS (`$r.adapters = Get-NetAdapter`, `$r.'k' = ...`)
         if b == b'.' && pending_assign_lhs {
             pos += 1;
-            if pos < bytes.len() && bytes[pos] == b'\'' {
+            if single_quote_width(bytes, pos) != 0 {
                 pos = skip_single_quoted_string(bytes, pos);
                 continue;
             }
-            if pos < bytes.len() && bytes[pos] == b'"' {
+            if double_quote_width(bytes, pos) != 0 {
                 pos = skip_double_quoted_string(src, pos, pending);
                 continue;
             }
@@ -401,13 +401,31 @@ fn next_non_ws_is_single_eq(bytes: &[u8], mut pos: usize) -> bool {
     pos < bytes.len() && bytes[pos] == b'=' && bytes.get(pos + 1) != Some(&b'=')
 }
 
+fn single_quote_width(bytes: &[u8], pos: usize) -> usize {
+    match bytes.get(pos..) {
+        Some([b'\'', ..]) => 1,
+        Some([0xe2, 0x80, 0x98..=0x9b, ..]) => 3, // ‘ ’ ‚ ‛
+        _ => 0,
+    }
+}
+
+fn double_quote_width(bytes: &[u8], pos: usize) -> usize {
+    match bytes.get(pos..) {
+        Some([b'"', ..]) => 1,
+        Some([0xe2, 0x80, 0x9c..=0x9e, ..]) => 3, // “ ” „
+        _ => 0,
+    }
+}
+
 fn skip_single_quoted_string(bytes: &[u8], mut pos: usize) -> usize {
-    pos += 1;
+    pos += single_quote_width(bytes, pos);
     while pos < bytes.len() {
-        if bytes[pos] == b'\'' {
-            pos += 1;
-            if pos < bytes.len() && bytes[pos] == b'\'' {
-                pos += 1;
+        let width = single_quote_width(bytes, pos);
+        if width != 0 {
+            pos += width;
+            let escaped = single_quote_width(bytes, pos);
+            if escaped != 0 {
+                pos += escaped;
                 continue;
             }
             break;
@@ -433,8 +451,10 @@ fn skip_bracket_expr<'a>(src: &'a str, mut pos: usize, pending: &mut Vec<&'a str
                     return pos;
                 }
             }
-            b'\'' => pos = skip_single_quoted_string(bytes, pos),
-            b'"' => pos = skip_double_quoted_string(src, pos, pending),
+            _ if single_quote_width(bytes, pos) != 0 => pos = skip_single_quoted_string(bytes, pos),
+            _ if double_quote_width(bytes, pos) != 0 => {
+                pos = skip_double_quoted_string(src, pos, pending)
+            }
             b'(' => {
                 let start = pos + 1;
                 let end = find_matching_paren(bytes, start);
@@ -525,7 +545,7 @@ fn skip_here_string_body<'a>(
 
 fn skip_double_quoted_string<'a>(src: &'a str, start: usize, pending: &mut Vec<&'a str>) -> usize {
     let bytes = src.as_bytes();
-    let mut pos = start + 1;
+    let mut pos = start + double_quote_width(bytes, start);
     while pos < bytes.len() {
         let b = bytes[pos];
         if b == b'`' && pos + 1 < bytes.len() {
@@ -539,10 +559,12 @@ fn skip_double_quoted_string<'a>(src: &'a str, start: usize, pending: &mut Vec<&
             pos = (sub_end + 1).min(bytes.len());
             continue;
         }
-        if b == b'"' {
-            pos += 1;
-            if pos < bytes.len() && bytes[pos] == b'"' {
-                pos += 1;
+        let width = double_quote_width(bytes, pos);
+        if width != 0 {
+            pos += width;
+            let escaped = double_quote_width(bytes, pos);
+            if escaped != 0 {
+                pos += escaped;
                 continue;
             }
             return pos;
@@ -780,6 +802,21 @@ $f = Get-WinEvent -LogName System -MaxEvents 1
             ok.need_modules,
             vec!["NetTCPIP".to_owned(), "DnsClient".to_owned()]
         );
+    }
+
+    #[test]
+    fn extracts_rhs_commands_after_smart_quoted_properties() {
+        for prop in [
+            "‘key’",
+            "‚key‛",
+            "“key”",
+            "„key”",
+            "'key’’word’",
+            "\"key`\"word”",
+        ] {
+            let script = format!("$r.{prop} = Get-NetIPAddress");
+            assert_eq!(extract_candidate_commands(&script), ["Get-NetIPAddress"]);
+        }
     }
 
     #[test]

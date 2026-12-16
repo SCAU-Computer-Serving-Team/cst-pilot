@@ -187,11 +187,10 @@ mod windows_impl {
         ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AddAccessAllowedAce, CreateRestrictedToken,
         CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, GetLengthSid, GetSidSubAuthority,
         GetSidSubAuthorityCount, GetTokenInformation, InitializeAcl, IsValidSid, LUA_TOKEN, PSID,
-        SECURITY_ATTRIBUTES, SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
-        TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_GROUPS,
-        TOKEN_MANDATORY_LABEL, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl,
-        TokenIntegrityLevel, TokenLogonSid, TokenOwner, TokenUser, WinBuiltinAdministratorsSid,
-        WinLocalSystemSid, WinMediumLabelSid,
+        SID_AND_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
+        TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_MANDATORY_LABEL, TOKEN_OWNER,
+        TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl, TokenIntegrityLevel, TokenLogonSid, TokenOwner,
+        TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid, WinMediumLabelSid,
     };
     use windows::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
@@ -805,27 +804,16 @@ mod windows_impl {
         Ok(crate::ps_common::encode_windows_env_block(entries))
     }
 
-    fn create_pipe_pair(
-        sa: &SECURITY_ATTRIBUTES,
-        parent_is_read: bool,
-    ) -> Result<(OwnedHandle, OwnedHandle), String> {
+    fn create_pipe_pair() -> Result<(OwnedHandle, OwnedHandle), String> {
         let mut r = HANDLE::default();
         let mut w = HANDLE::default();
-        // SAFETY: `sa` is initialized and `r`/`w` are writable output handles.
-        unsafe { CreatePipe(&mut r, &mut w, Some(sa), 0) }
+        // SAFETY: `r` and `w` are writable; null security attributes keep both ends non-inheritable.
+        unsafe { CreatePipe(&mut r, &mut w, None, 0) }
             .map_err(|e| format!("无法创建沙箱通信管道：{e}"))?;
         // SAFETY: `CreatePipe` returned a newly owned read pipe handle.
         let read_h = unsafe { OwnedHandle::from_raw_handle(r.0) };
         // SAFETY: `CreatePipe` returned a newly owned write pipe handle.
         let write_h = unsafe { OwnedHandle::from_raw_handle(w.0) };
-        let parent_end = if parent_is_read {
-            HANDLE(read_h.as_raw_handle())
-        } else {
-            HANDLE(write_h.as_raw_handle())
-        };
-        // SAFETY: Clears inheritability on the parent-owned end of the pipe.
-        unsafe { SetHandleInformation(parent_end, HANDLE_FLAG_INHERIT.0, Default::default()) }
-            .map_err(|e| format!("无法限制管道父端句柄继承：{e}"))?;
         Ok((read_h, write_h))
     }
 
@@ -879,14 +867,9 @@ mod windows_impl {
             .map_err(|_| "无法设置沙箱启动线程错误模式。".to_owned())?;
             let _restore_err = RestoreErrorMode(old_err_mode);
 
-            let security = SECURITY_ATTRIBUTES {
-                nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-                bInheritHandle: true.into(),
-                ..Default::default()
-            };
-            let (stdin_r, stdin_w) = create_pipe_pair(&security, false)?;
-            let (stdout_r, stdout_w) = create_pipe_pair(&security, true)?;
-            let (stderr_r, stderr_w) = create_pipe_pair(&security, true)?;
+            let (stdin_r, stdin_w) = create_pipe_pair()?;
+            let (stdout_r, stdout_w) = create_pipe_pair()?;
+            let (stderr_r, stderr_w) = create_pipe_pair()?;
 
             let mut attr_size = 0usize;
             // SAFETY: Size probe for a 1-entry attribute list.
@@ -931,33 +914,36 @@ mod windows_impl {
             startup.StartupInfo.hStdError = inherit_handles[2];
 
             let mut info = PROCESS_INFORMATION::default();
-            // SAFETY: Token, UTF-16 strings, env block, attribute list, and handles are all live.
-            unsafe {
-                CreateProcessAsUserW(
-                    Some(HANDLE(token.as_raw_handle())),
-                    PCWSTR(application.as_ptr()),
-                    Some(PWSTR(cmd_wide.as_mut_ptr())),
-                    None,
-                    None,
-                    true,
-                    CREATE_SUSPENDED
-                        | CREATE_NO_WINDOW
-                        | CREATE_NEW_PROCESS_GROUP
-                        | CREATE_UNICODE_ENVIRONMENT
-                        | EXTENDED_STARTUPINFO_PRESENT,
-                    Some(env_block.as_ptr().cast()),
-                    PCWSTR(cwd_wide.as_ptr()),
-                    &startup.StartupInfo,
-                    &mut info,
-                )
-            }
-            .map_err(|e| format!("无法以受限令牌启动沙箱子进程：{e}"))?;
-
-            // Close child-side pipe ends in the parent immediately.
-            drop(attributes);
-            drop(stdin_r);
-            drop(stdout_w);
-            drop(stderr_w);
+            let info = cst_os::process::with_spawn_inheritance_lock(move || {
+                // Move the child ends into this scope so every return closes them under the lock.
+                let _child_ends = (stdin_r, stdout_w, stderr_w);
+                // SAFETY: The token, strings, env, list and handles stay live through process creation.
+                unsafe {
+                    for handle in inherit_handles {
+                        SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT)
+                            .map_err(|e| format!("无法设置沙箱子进程管道句柄继承：{e}"))?;
+                    }
+                    CreateProcessAsUserW(
+                        Some(HANDLE(token.as_raw_handle())),
+                        PCWSTR(application.as_ptr()),
+                        Some(PWSTR(cmd_wide.as_mut_ptr())),
+                        None,
+                        None,
+                        true,
+                        CREATE_SUSPENDED
+                            | CREATE_NO_WINDOW
+                            | CREATE_NEW_PROCESS_GROUP
+                            | CREATE_UNICODE_ENVIRONMENT
+                            | EXTENDED_STARTUPINFO_PRESENT,
+                        Some(env_block.as_ptr().cast()),
+                        PCWSTR(cwd_wide.as_ptr()),
+                        &startup.StartupInfo,
+                        &mut info,
+                    )
+                    .map_err(|e| format!("无法以受限令牌启动沙箱子进程：{e}"))?;
+                }
+                Ok::<_, String>(info)
+            })?;
 
             // SAFETY: `CreateProcessAsUserW` transferred ownership of the process handle.
             let process = unsafe { OwnedHandle::from_raw_handle(info.hProcess.0) };

@@ -5,6 +5,8 @@ pub(crate) mod module_index;
 pub(crate) mod sandbox;
 pub(crate) mod worker;
 
+pub use worker::verify_bootstrap_asset;
+
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -987,7 +989,7 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
             .unwrap();
         assert_eq!(next.stdout, baseline.stdout);
 
-        // Never dispatch probes. The official AST guard visits even inactive branches.
+        // The guard visits inactive branches. Use numeric endpoints to avoid DNS or probe traffic.
         for (statement, rule) in [
             (
                 "$PSDefaultParameterValues['Test-Connection:Count'] = 1",
@@ -1007,9 +1009,9 @@ $arr = @('fe80::1', "mins=$($span.TotalMinutes)")
         }
         for allowed_probe in [
             "Test-Connection -CN 192.0.2.1 -Count 1",
-            "Test-Connection example.invalid -Count 1",
-            "Test-NetConnection example.invalid -Port 443",
-            "Resolve-DnsName example.invalid",
+            "Test-Connection '192.0.2.1','2001:db8::1' -Count 1",
+            "Test-NetConnection '2001:db8::1' -Port 443",
+            "Resolve-DnsName example.invalid -Server 192.0.2.53",
         ] {
             let script = format!("if ($false) {{ {allowed_probe} }}; 42");
             let ok = run_live(&rt, &script, false, 10)

@@ -138,7 +138,9 @@ fn open_default_browser(url: &str) {
     {
         if let Ok(win_dir) = cst_os::windows_directory() {
             let explorer = win_dir.join("explorer.exe");
-            let _ = std::process::Command::new(explorer).arg(url).spawn();
+            let _ = cst_os::process::with_spawn_inheritance_lock(|| {
+                std::process::Command::new(explorer).arg(url).spawn()
+            });
         }
     }
     #[cfg(not(windows))]
@@ -213,6 +215,7 @@ fn sanitize_current_process_env(
         "OS",
         "NUMBER_OF_PROCESSORS",
         "PROCESSOR_ARCHITECTURE",
+        "PSMODULEANALYSISCACHEPATH",
         "CST_PILOT_DATA_DIR",
         "CST_LOG",
         "CST_ALLOW_UNELEVATED",
@@ -226,14 +229,16 @@ fn sanitize_current_process_env(
     let cur_pi = std::env::var("PI_OFFLINE").ok();
     let caller_offline =
         resolve_effective_offline_state(offline_mode, cur_cst.as_deref(), cur_pi.as_deref());
-    let existing_keys: Vec<std::ffi::OsString> = std::env::vars_os().map(|(k, _)| k).collect();
+    let existing_vars: Vec<_> = std::env::vars_os().collect();
     // SAFETY: Called strictly at single-threaded `fn main()` entry before building the Tokio runtime.
     unsafe {
-        for key in existing_keys {
+        for (key, value) in existing_vars {
             let keep = key.to_str().is_some_and(|s| {
                 PASSTHROUGH_KEYS
                     .iter()
                     .any(|allowed| s.eq_ignore_ascii_case(allowed))
+                    && (!s.eq_ignore_ascii_case("PSMODULEANALYSISCACHEPATH")
+                        || value.to_str().is_some_and(|v| !v.trim().is_empty()))
             });
             if !keep {
                 std::env::remove_var(&key);
@@ -397,10 +402,12 @@ fn main() -> ExitCode {
     };
 
     if args.health_check {
-        return match cst_kit::update::handoff::run_cli_health_check_with_version(
-            &kit_root,
-            option_env!("CST_BUILD_VERSION"),
-        ) {
+        return match cst_kit::pwsh::verify_bootstrap_asset(&kit_root).and_then(|()| {
+            cst_kit::update::handoff::run_cli_health_check_with_version(
+                &kit_root,
+                option_env!("CST_BUILD_VERSION"),
+            )
+        }) {
             Ok(version) => {
                 let _ = writeln!(std::io::stdout(), "cst-pilot {version}");
                 let _ = std::io::stdout().flush();
@@ -775,6 +782,10 @@ mod tests {
             super::sanitize_current_process_env(&dir, mode).unwrap();
             let _ = std::env::set_current_dir(std::env::temp_dir());
             assert!(std::env::var_os("PI_OFFLINE").is_none());
+            assert_eq!(
+                std::env::var("PSModuleAnalysisCachePath").ok().as_deref(),
+                (mode_str == "online").then_some(r"C:\cache\analysis")
+            );
             match mode_str.as_str() {
                 "online" => {
                     assert!(std::env::var_os("CST_OFFLINE").is_none());
@@ -811,6 +822,14 @@ mod tests {
                 .env(CHILD_DIR_ENV, &probe_dir)
                 .env("CST_OFFLINE", cst_off)
                 .env("PI_OFFLINE", pi_off)
+                .env(
+                    "PSModuleAnalysisCachePath",
+                    match mode {
+                        "online" => r"C:\cache\analysis",
+                        "offline" => "",
+                        _ => "  ",
+                    },
+                )
                 .status()
                 .expect("spawn child probe");
             let _ = std::fs::remove_dir_all(&probe_dir);

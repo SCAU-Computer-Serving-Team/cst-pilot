@@ -601,8 +601,7 @@ impl PathGuardSession {
             return Err(SearchGuardError::PolicyDenied);
         }
         let file = open_grep_handle_no_follow(path).map_err(|err| {
-            #[cfg(unix)]
-            if err.raw_os_error() == Some(libc::ELOOP) {
+            if is_link_open_error(&err) {
                 return SearchGuardError::ReparsePoint;
             }
             if err.kind() == io::ErrorKind::InvalidData {
@@ -1502,7 +1501,25 @@ pub(crate) fn is_windows_file_lock_error(err: &io::Error) -> bool {
     cfg!(windows) && matches!(err.raw_os_error(), Some(32 | 33))
 }
 
+fn is_link_open_error(err: &io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        err.raw_os_error() == Some(libc::ELOOP)
+    }
+    #[cfg(windows)]
+    {
+        matches!(
+            err.get_ref()
+                .and_then(|e| e.downcast_ref::<GuardedOpenError>()),
+            Some(GuardedOpenError::ReparsePoint)
+        )
+    }
+}
+
 fn classify_open_file_error(path: &Path, err: &io::Error) -> String {
+    if is_link_open_error(err) {
+        return "目标文件为受限重解析点或符号链接，不支持读取。".into();
+    }
     #[cfg(windows)]
     if let Some(reason) = err
         .get_ref()
@@ -1663,6 +1680,31 @@ mod tests {
                 message
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_nofollow_reports_link_separately_from_io_error() {
+        let root = std::env::temp_dir().join(format!("cst-guard-link-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let file = root.join("file");
+        let link = root.join("link");
+        std::fs::write(&file, "file").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let guard = PathGuard::new(&root).unwrap();
+        let session = guard.session();
+        let search_root = session.verify_search_root(&root).unwrap();
+        assert!(session.open_file(&link).unwrap_err().contains("符号链接"));
+        assert!(matches!(
+            session.open_grep_file(&link, &search_root),
+            Err(SearchGuardError::ReparsePoint)
+        ));
+        assert!(
+            classify_open_file_error(&link, &io::Error::from_raw_os_error(libc::EIO))
+                .contains("I/O 异常")
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

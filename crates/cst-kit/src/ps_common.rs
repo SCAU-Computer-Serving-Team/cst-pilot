@@ -323,23 +323,33 @@ pub(crate) fn build_runbook_env_entries(
         .filter_map(|(upper, (_, v))| Some((upper.clone(), v.to_str()?.to_owned())))
         .collect();
 
+    let expand_candidate = |(value, expand): (&str, bool), lookup: &_| {
+        if expand {
+            expand_percent_vars(value, lookup, None)
+        } else {
+            value.to_owned()
+        }
+    };
+
     // Use the session's real temp directories if available. Do not inherit a kit
     // temp path or start a command with a nonexistent or unwritable directory.
     let resolve_temp = |key| {
+        let local_temp = lookup
+            .get("LOCALAPPDATA")
+            .map(|s| format!(r"{}\Temp", s.trim_end_matches(['\\', '/'])));
+        let windows_temp = clean_windows.join("Temp");
         [
             find_env_value_ci(user_env, key),
             find_env_value_ci(volatile_user_env, key),
             find_os_env_value_ci(process_env, key),
-            lookup
-                .get("LOCALAPPDATA")
-                .map(|s| format!(r"{}\Temp", s.trim_end_matches(['\\', '/']))),
+            local_temp.as_deref().map(|s| (s, false)),
             find_env_value_ci(machine_env, key),
-            Some(clean_windows.join("Temp").to_string_lossy().into_owned()),
+            windows_temp.to_str().map(|s| (s, false)),
         ]
         .into_iter()
         .flatten()
         .find_map(|value| {
-            let expanded = expand_percent_vars(&value, &lookup, None);
+            let expanded = expand_candidate(value, &lookup);
             let path = expanded.trim().trim_matches('"').trim();
             (path_outside_kit(path).is_some() && temp_usable(Path::new(path)))
                 .then(|| path.to_owned())
@@ -383,7 +393,7 @@ pub(crate) fn build_runbook_env_entries(
     .into_iter()
     .flatten()
     {
-        let expanded = expand_percent_vars(&raw_path, &lookup, None);
+        let expanded = expand_candidate(raw_path, &lookup);
         for segment in expanded.split(';') {
             push_path_dir(segment);
         }
@@ -527,21 +537,27 @@ fn env_key(key: &str) -> String {
 }
 
 #[cfg(any(windows, test))]
-fn find_env_value_ci(entries: &[(String, String, bool)], target: &str) -> Option<String> {
+fn find_env_value_ci<'a>(
+    entries: &'a [(String, String, bool)],
+    target: &str,
+) -> Option<(&'a str, bool)> {
     entries
         .iter()
         .rev()
         .find(|(k, _, _)| k.eq_ignore_ascii_case(target))
-        .map(|(_, v, _)| v.clone())
+        .map(|(_, v, expand)| (v.as_str(), *expand))
 }
 
 #[cfg(any(windows, test))]
-fn find_os_env_value_ci(entries: &[(String, OsString)], target: &str) -> Option<String> {
+fn find_os_env_value_ci<'a>(
+    entries: &'a [(String, OsString)],
+    target: &str,
+) -> Option<(&'a str, bool)> {
     entries
         .iter()
         .rev()
         .find(|(k, _)| k.eq_ignore_ascii_case(target))
-        .and_then(|(_, v)| v.to_str().map(str::to_owned))
+        .and_then(|(_, v)| Some((v.to_str()?, false)))
 }
 
 #[cfg(any(windows, test))]
@@ -799,6 +815,99 @@ fn read_windows_registry_env(
 #[cfg(test)]
 mod runbook_environment_tests {
     use super::*;
+
+    fn build_env(sources: RunbookEnvSources<'_>) -> BTreeMap<String, OsString> {
+        build_runbook_env_entries(
+            Path::new(r"C:\Windows\System32"),
+            Path::new(r"C:\Windows"),
+            Path::new(r"C:\kit"),
+            sources,
+            |_| true,
+        )
+        .unwrap()
+        .into_iter()
+        .map(|(k, v)| (k.to_ascii_uppercase(), v))
+        .collect()
+    }
+
+    #[test]
+    fn module_analysis_cache_prefers_user_then_volatile_user_then_process_then_machine() {
+        const KEY: &str = "PSMODULEANALYSISCACHEPATH";
+        let machine = [(KEY.into(), r"C:\machine".into(), false)];
+        let process = [("PSModuleAnalysisCachePath".into(), r"C:\process".into())];
+        let volatile = [(KEY.into(), r"C:\volatile".into(), false)];
+        let user = [(KEY.into(), r"C:\user".into(), false)];
+        for (i, expected) in [r"C:\machine", r"C:\process", r"C:\volatile", r"C:\user"]
+            .into_iter()
+            .enumerate()
+        {
+            let env = build_env(RunbookEnvSources {
+                machine: &machine,
+                process: &process[..usize::from(i >= 1)],
+                volatile_user: &volatile[..usize::from(i >= 2)],
+                user: &user[..usize::from(i >= 3)],
+            });
+            assert_eq!(env[KEY], expected);
+        }
+    }
+
+    #[test]
+    fn path_temp_and_tmp_expand_only_registry_expand_strings() {
+        for (registry, expand) in [(true, false), (true, true), (false, false)] {
+            let values = [
+                ("PATH", r"%BASE%\bin"),
+                ("TEMP", r"%BASE%\temp"),
+                ("TMP", r"%BASE%\tmp"),
+            ];
+            let mut machine = vec![
+                ("BASE".into(), r"C:\env-typed".into(), false),
+                ("TEMP".into(), r"C:\fallback-temp".into(), false),
+                ("TMP".into(), r"C:\fallback-tmp".into(), false),
+            ];
+            let mut process = Vec::new();
+            if registry {
+                machine.extend(values.map(|(k, v)| (k.into(), v.into(), expand)));
+            } else {
+                process.extend(values.map(|(k, v)| (k.into(), v.into())));
+            }
+            // Use HKCU for the candidates so invalid literal values can fall back to HKLM.
+            let user = if registry {
+                machine.split_off(3)
+            } else {
+                Vec::new()
+            };
+            let env = build_env(RunbookEnvSources {
+                machine: &machine,
+                process: &process,
+                volatile_user: &[],
+                user: &user,
+            });
+            assert_eq!(
+                env["PATH"]
+                    .to_str()
+                    .unwrap()
+                    .split(';')
+                    .any(|p| p == r"C:\env-typed\bin"),
+                expand
+            );
+            assert_eq!(
+                env["TEMP"],
+                if expand {
+                    r"C:\env-typed\temp"
+                } else {
+                    r"C:\fallback-temp"
+                }
+            );
+            assert_eq!(
+                env["TMP"],
+                if expand {
+                    r"C:\env-typed\tmp"
+                } else {
+                    r"C:\fallback-tmp"
+                }
+            );
+        }
+    }
 
     #[test]
     fn registry_value_decoding_checks_utf16_and_terminators() {

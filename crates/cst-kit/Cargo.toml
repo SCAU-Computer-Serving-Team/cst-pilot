@@ -41,6 +41,9 @@ url.workspace = true
 uuid.workspace = true
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "serde"] }
 
+[build-dependencies]
+sha2.workspace = true
+
 [dev-dependencies]
 cst-log = { path = "../cst-log" }
 insta = { version = "=1.46.3", default-features = false }

@@ -669,6 +669,55 @@ try {
         return $true
     }
 
+    function Resolve-ProbeEndpoint {
+        param(
+            [string]$Target,
+            $LocalNetwork,
+            [scriptblock]$Resolver = { param($Name) [System.Net.Dns]::GetHostAddresses($Name) }
+        )
+        # Accept literals in canonical numeric form, retaining the IPv6 zone for execution.
+        $clean = $Target.Trim()
+        if ($clean.StartsWith('[') -and $clean.EndsWith(']')) {
+            $clean = $clean.Substring(1, $clean.Length - 2)
+        }
+        $literal = $null
+        if ([System.Net.IPAddress]::TryParse($clean.TrimEnd('.'), [ref]$literal)) {
+            $addresses = @($literal)
+        } else {
+            try { $addresses = @(& $Resolver $clean) } catch {
+                throw "无法解析探测目标「$Target」：$($_.Exception.Message)"
+            }
+            if ($addresses.Count -eq 0) { throw "无法解析探测目标「$Target」：未获得地址。" }
+        }
+        foreach ($address in $addresses) {
+            if (-not (Test-ExternalProbeTarget -Target $address.ToString() -LocalNetwork $LocalNetwork)) {
+                return $null
+            }
+        }
+        # One numeric destination per requested target. Never pass a checked hostname back to a cmdlet.
+        return $addresses[0].ToString()
+    }
+
+    function Resolve-ProbeEndpointCode {
+        param([string]$Code, $Targets, $LocalNetwork, [scriptblock]$Resolver)
+        $boundCode = $Code
+        $resolveParams = @{ LocalNetwork = $LocalNetwork }
+        if ($null -ne $Resolver) { $resolveParams['Resolver'] = $Resolver }
+        foreach ($entry in @($Targets | Sort-Object { $_.ast.Extent.StartOffset } -Descending)) {
+            $addresses = foreach ($value in $entry.values) {
+                $bound = Resolve-ProbeEndpoint -Target $value @resolveParams
+                if ($null -eq $bound) {
+                    return @{ ok = $false; rule = 'A7'; reason = $entry.reason }
+                }
+                "'$bound'"
+            }
+            $extent = $entry.ast.Extent
+            $boundCode = $boundCode.Remove($extent.StartOffset, $extent.EndOffset - $extent.StartOffset)
+            $boundCode = $boundCode.Insert($extent.StartOffset, ($addresses -join ','))
+        }
+        return @{ ok = $true; code = $boundCode }
+    }
+
     function Get-StaticString {
         param([System.Management.Automation.Language.Ast]$Expr)
         if ($Expr -is [System.Management.Automation.Language.StringConstantExpressionAst]) {
@@ -697,8 +746,10 @@ try {
         param(
             [string]$Code,
             [bool]$Offline,
-            [switch]$FinalPass
+            [switch]$FinalPass,
+            [scriptblock]$ProbeResolver
         )
+        $probeTargets = [System.Collections.Generic.List[hashtable]]::new()
         $tokens = $null
         $parseErrors = $null
         $ast = [System.Management.Automation.Language.Parser]::ParseInput($Code, [ref]$tokens, [ref]$parseErrors)
@@ -1116,11 +1167,13 @@ try {
                         if ($null -eq $vals -or $vals.Count -eq 0) {
                             return @{ ok = $false; rule = 'A7'; reason = 'Test-Connection 目标主机须为静态字面量（可先查出网关地址，再以字面量传入或经 codemode 组合调用）。' }
                         }
+                        $reason = '禁止探测本机、回环或未指定地址，仅允许探测网关与外部目标。'
                         foreach ($v in $vals) {
                             if (-not (Test-ExternalProbeTarget -Target $v -LocalNetwork $localNetwork)) {
-                                return @{ ok = $false; rule = 'A7'; reason = '禁止探测本机、回环或未指定地址，仅允许探测网关与外部目标。' }
+                                return @{ ok = $false; rule = 'A7'; reason = $reason }
                             }
                         }
+                        $probeTargets.Add(@{ ast = $tAst; values = $vals; reason = $reason })
                     }
                 } elseif ($normName -ieq 'Test-NetConnection') {
                     $targetAsts = @()
@@ -1139,14 +1192,15 @@ try {
                     }
                     foreach ($tAst in $targetAsts) {
                         $vals = Get-StaticString -Expr $tAst
-                        if ($null -eq $vals -or $vals.Count -eq 0) {
-                            return @{ ok = $false; rule = 'A7'; reason = 'Test-NetConnection 目标主机须为静态字面量（可先查出地址，再以字面量传入或经 codemode 组合调用）。' }
+                        if ($null -eq $vals -or $vals.Count -ne 1 -or
+                            $tAst -is [System.Management.Automation.Language.ArrayLiteralAst]) {
+                            return @{ ok = $false; rule = 'A7'; reason = 'Test-NetConnection 目标主机须为单个静态字面量（可先查出地址，再以字面量传入或经 codemode 组合调用）。' }
                         }
-                        foreach ($v in $vals) {
-                            if (-not (Test-ExternalProbeTarget -Target $v -LocalNetwork $localNetwork)) {
-                                return @{ ok = $false; rule = 'A7'; reason = '禁止探测本机、回环或未指定地址，仅允许探测网关与外部目标。' }
-                            }
+                        $reason = '禁止探测本机、回环或未指定地址，仅允许探测网关与外部目标。'
+                        if (-not (Test-ExternalProbeTarget -Target $vals[0] -LocalNetwork $localNetwork)) {
+                            return @{ ok = $false; rule = 'A7'; reason = $reason }
                         }
+                        $probeTargets.Add(@{ ast = $tAst; values = $vals; reason = $reason })
                     }
                 } elseif ($normName -ieq 'Resolve-DnsName') {
                     $checkAsts = @()
@@ -1157,6 +1211,8 @@ try {
                             $checkAsts += @{ param = 'Name'; ast = $np.arg }
                         } elseif ($np.name -eq 'Server') {
                             $checkAsts += @{ param = 'Server'; ast = $np.arg }
+                        } elseif ($np.name -in @('DohServer', 'DotServer')) {
+                            return @{ ok = $false; rule = 'A7'; reason = '仅支持通过 -Server 指定自定义 DNS 服务器。' }
                         }
                     }
                     if (-not $hasNamedName -and $positionals.Count -gt 0) {
@@ -1170,20 +1226,26 @@ try {
                         if ($null -eq $vals -or $vals.Count -eq 0) {
                             return @{ ok = $false; rule = 'A7'; reason = "Resolve-DnsName -$($item.param) 必须使用静态字面量。" }
                         }
+                        $reason = if ($item.param -eq 'Server') {
+                            '禁止将本机、回环或未指定地址指定为 DNS 服务器。'
+                        } else { '禁止查询本机或回环名称与地址。' }
                         foreach ($v in $vals) {
                             if (-not (Test-ExternalProbeTarget -Target $v -LocalNetwork $localNetwork)) {
-                                if ($item.param -eq 'Server') {
-                                    return @{ ok = $false; rule = 'A7'; reason = '禁止将本机或回环地址指定为 DNS 服务器。' }
-                                }
-                                return @{ ok = $false; rule = 'A7'; reason = '禁止查询本机或回环名称与地址。' }
+                                return @{ ok = $false; rule = 'A7'; reason = $reason }
                             }
+                        }
+                        if ($item.param -eq 'Server') {
+                            $probeTargets.Add(@{ ast = $item.ast; values = $vals; reason = $reason })
                         }
                     }
                 }
             }
         }
 
-        return @{ ok = $true; rule = ''; reason = '' }
+        if ($FinalPass -and $probeTargets.Count -gt 0) {
+            return Resolve-ProbeEndpointCode -Code $Code -Targets $probeTargets -LocalNetwork $localNetwork -Resolver $ProbeResolver
+        }
+        return @{ ok = $true; code = $Code }
     }
 
     $script:RemoteParamDeny = @('ComputerName', 'CimSession', 'PSSession')
@@ -1264,7 +1326,7 @@ try {
                     $ps.Runspace = $rs
                     try {
                         # Format objects in the constrained runspace. Only strings cross into the protocol host.
-                        [void]$ps.AddScript($code, $true).AddCommand($script:hOutString).AddParameter('Width', 240).AddParameter('Stream')
+                        [void]$ps.AddScript($postCheck.code, $true).AddCommand($script:hOutString).AddParameter('Width', 240).AddParameter('Stream')
                         $results = $ps.Invoke()
                         $errors = @($ps.Streams.Error | ForEach-Object { $_.ToString() })
                         $warnings = @($ps.Streams.Warning | ForEach-Object { "WARNING: $($_.Message)" })

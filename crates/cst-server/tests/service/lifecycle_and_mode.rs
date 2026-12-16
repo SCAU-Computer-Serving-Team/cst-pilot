@@ -480,6 +480,11 @@ fn cst_server_health_check_cli_validates_kit_fonts_and_version_without_taking_lo
         fs::copy(repo_root.join("assets/fonts").join(font_name), dst).unwrap();
     }
 
+    let bootstrap = dir.join("app/tools/pwsh-bootstrap.ps1");
+    fs::create_dir_all(bootstrap.parent().unwrap()).unwrap();
+    let bootstrap_bytes = fs::read(repo_root.join("app/tools/pwsh-bootstrap.ps1")).unwrap();
+    fs::write(&bootstrap, &bootstrap_bytes).unwrap();
+
     // Hold the server single-instance lock to prove `--health-check` runs lock-free!
     let _held_lock = ServerInstanceLock::acquire(&dir).expect("hold instance lock");
 
@@ -517,6 +522,16 @@ fn cst_server_health_check_cli_validates_kit_fonts_and_version_without_taking_lo
         String::from_utf8_lossy(&ok_out.stdout).trim(),
         "cst-pilot v0.9.4"
     );
+
+    fs::write(&bootstrap, b"# bootstrap from a different build").unwrap();
+    let mismatch = Command::new(exe)
+        .arg("--health-check")
+        .env("CST_PILOT_ROOT", &dir)
+        .output()
+        .expect("spawn cst-server --health-check on mismatched bootstrap");
+    assert!(!mismatch.status.success());
+    assert!(String::from_utf8_lossy(&mismatch.stderr).contains("SHA-256"));
+    fs::write(&bootstrap, &bootstrap_bytes).unwrap();
 
     // Corrupt a bundled font file -> `--health-check` must reject
     fs::write(

@@ -12,8 +12,8 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,8 @@ use super::module_index::{DEFAULT_RUNSPACE_MODULES, PRELOADED_FAST_MODULES};
 use super::sandbox::{self, LockedReadFile, SandboxConfig, SandboxProcess};
 
 pub(crate) const BOOTSTRAP_REL_PATH: &str = "app/tools/pwsh-bootstrap.ps1";
-const EXPECTED_BOOTSTRAP_BYTES: &[u8] = include_bytes!("../../../../app/tools/pwsh-bootstrap.ps1");
+// Read-only PE marker consumed by xtask; its trailing 32 bytes are the runtime digest.
+static BOOTSTRAP_MARKER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pwsh-bootstrap.sha256"));
 
 const MAX_BOOTSTRAP_FILE_BYTES: usize = 512 * 1024;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(45);
@@ -108,14 +109,46 @@ struct QueryResponseFrame {
     stderr: String,
 }
 
-fn expected_bootstrap_sha256() -> &'static [u8; 32] {
-    static DIGEST: OnceLock<[u8; 32]> = OnceLock::new();
-    DIGEST.get_or_init(|| {
-        let hash = Sha256::digest(EXPECTED_BOOTSTRAP_BYTES);
-        let mut arr = [0u8; 32];
-        arr.copy_from_slice(&hash);
-        arr
-    })
+fn check_bootstrap_digest(bytes: &[u8]) -> Result<(), String> {
+    let marker = std::hint::black_box(BOOTSTRAP_MARKER);
+    let expected = &marker[BOOTSTRAP_MARKER.len() - 32..];
+    if Sha256::digest(bytes).as_slice() != expected {
+        return Err("PowerShell 引导脚本完整性校验失败（SHA-256 与构建摘要不一致）。".into());
+    }
+    Ok(())
+}
+
+/// Verify the on-disk PowerShell bootstrap against this build, without starting PowerShell.
+pub fn verify_bootstrap_asset(kit_root: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let _tools =
+            cst_os::Storage::new(kit_root)?.pin_directory(Path::new("app/tools"), false)?;
+        open_verified_bootstrap(kit_root).map(|_| ())
+    }
+    #[cfg(not(windows))]
+    {
+        let storage = cst_os::Storage::new(kit_root)?;
+        let _tools = storage.pin_directory(Path::new("app/tools"), false)?;
+        let bytes = storage
+            .read_limited(
+                &storage.root.join(BOOTSTRAP_REL_PATH),
+                MAX_BOOTSTRAP_FILE_BYTES,
+            )?
+            .ok_or("工具包缺少 PowerShell 引导脚本。")?;
+        check_bootstrap_digest(&bytes)
+    }
+}
+
+fn open_verified_bootstrap(kit_root: &Path) -> Result<(LockedReadFile, PathBuf), String> {
+    let (locked_file, canonical_script, bytes) = sandbox::open_locked_readonly_file(
+        &kit_root.join(BOOTSTRAP_REL_PATH),
+        Some(&kit_root.join("app/tools")),
+        MAX_BOOTSTRAP_FILE_BYTES,
+    )
+    .map_err(|e| format!("无法加载受信任 PowerShell 引导脚本（{BOOTSTRAP_REL_PATH}）：{e}"))?;
+    check_bootstrap_digest(&bytes)?;
+    Ok((locked_file, canonical_script))
 }
 
 struct LiveWorker {
@@ -569,7 +602,7 @@ async fn spawn_live_worker(kit_root: &Path, generation: u64) -> Result<LiveWorke
         message: e,
     })?;
 
-    // Locate, lock (`FILE_SHARE_READ` only, no reparse points), and verify SHA-256 of bootstrap script
+    // Pin the parent directory and the script through startup, until the Worker reports ready.
     let _tools_lease = cst_os::Storage::new(kit_root)
         .and_then(|storage| storage.pin_directory(Path::new("app/tools"), false))
         .map_err(|message| PwshExecError {
@@ -577,33 +610,12 @@ async fn spawn_live_worker(kit_root: &Path, generation: u64) -> Result<LiveWorke
             rule: None,
             message,
         })?;
-    let script_path = kit_root.join(BOOTSTRAP_REL_PATH);
-    let tools_dir = kit_root.join("app").join("tools");
-    let (locked_file, canonical_script, disk_bytes) = sandbox::open_locked_readonly_file(
-        &script_path,
-        Some(&tools_dir),
-        MAX_BOOTSTRAP_FILE_BYTES,
-    )
-    .map_err(|e| PwshExecError {
-        kind: PwshErrorKind::Unavailable,
-        rule: None,
-        message: format!("无法加载受信任 PowerShell 引导脚本（{BOOTSTRAP_REL_PATH}）：{e}"),
-    })?;
-
-    let actual_digest = Sha256::digest(&disk_bytes);
-    if actual_digest.as_slice() != expected_bootstrap_sha256().as_slice() {
-        drop(locked_file);
-        return Err(PwshExecError {
+    let (script_lock, canonical_script) =
+        open_verified_bootstrap(kit_root).map_err(|message| PwshExecError {
             kind: PwshErrorKind::Unavailable,
             rule: None,
-            message:
-                "PowerShell 引导脚本完整性校验失败（SHA-256 与构建摘要不一致），已拒绝启动沙箱。"
-                    .to_owned(),
-        });
-    }
-
-    // Keep `locked_file` alive across spawn and until Worker reports `ready` to close TOCTOU window
-    let script_lock: LockedReadFile = locked_file;
+            message,
+        })?;
     let mut cfg = SandboxConfig::new(
         ps_exe,
         vec![
