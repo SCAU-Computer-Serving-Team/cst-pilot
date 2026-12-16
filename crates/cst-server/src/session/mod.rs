@@ -46,6 +46,10 @@ use crate::session::runbook_exec::PlanStepCoordinator;
 use crate::session::search_index::{SearchQueryParams, SessionSearchIndex};
 use crate::session::slot::{SessionLease, SessionSlot};
 
+pub(crate) fn normalize_session_title_source(raw: &str) -> String {
+    pi_session::session_manager::normalize_session_first_message(raw)
+}
+
 pub const DEFAULT_MAX_IDLE_SESSIONS: usize = 10;
 pub const RELEASE_DEFAULT_PROVIDER: &str = "deepseek";
 pub const RELEASE_DEFAULT_MODEL_ID: &str = "deepseek-flash";
@@ -1247,10 +1251,14 @@ impl SessionPool {
             let title = entry
                 .name
                 .clone()
+                .map(|n| n.trim().to_owned())
+                .filter(|n| !n.is_empty())
                 .or_else(|| {
-                    (entry.first_message != "(no messages)"
-                        && !entry.first_message.trim().is_empty())
-                    .then(|| entry.first_message.chars().take(160).collect())
+                    if entry.first_message == "(no messages)" {
+                        return None;
+                    }
+                    let cleaned = normalize_session_title_source(&entry.first_message);
+                    (!cleaned.is_empty()).then(|| cleaned.chars().take(160).collect())
                 })
                 .unwrap_or_else(|| "新对话".to_owned());
             let mtime_iso = fs::metadata(&entry.path)
@@ -1299,8 +1307,8 @@ impl SessionPool {
                     let state = s.state();
                     let first_text = state.messages.iter().find_map(|m| match m {
                         AgentMessage::User(u) => {
-                            let t = match &u.content {
-                                pi_ai::UserContent::Text(s) => s.trim().to_owned(),
+                            let raw = match &u.content {
+                                pi_ai::UserContent::Text(s) => s.as_str().to_owned(),
                                 pi_ai::UserContent::Blocks(blocks) => blocks
                                     .iter()
                                     .filter_map(|b| match b {
@@ -1308,10 +1316,9 @@ impl SessionPool {
                                         _ => None,
                                     })
                                     .collect::<Vec<_>>()
-                                    .join(" ")
-                                    .trim()
-                                    .to_owned(),
+                                    .join(" "),
                             };
+                            let t = normalize_session_title_source(&raw);
                             (!t.is_empty()).then(|| t.chars().take(160).collect::<String>())
                         }
                         _ => None,
@@ -1339,9 +1346,10 @@ impl SessionPool {
                 .or_else(|| unflushed.as_ref().map(|u| u.created_at.clone()))
                 .or(header_ts);
 
-            let computed_title = live_name
+            let explicit_name = live_name
                 .or_else(|| unflushed.as_ref().and_then(|u| u.name.clone()))
-                .or(first_user_text);
+                .map(|n| n.trim().to_owned())
+                .filter(|n| !n.is_empty());
 
             if let Some(existing_row) = rows.iter_mut().find(|r| r.id == id) {
                 existing_row.running = running;
@@ -1351,10 +1359,18 @@ impl SessionPool {
                 {
                     existing_row.updated_at = Some(ts.clone());
                 }
-                if let Some(t) = computed_title {
+                // Preserve full-history first-user title across `/compact`; only overwrite an
+                // existing saved row when the session has an explicit name or still uses the
+                // placeholder title.
+                if let Some(name) = explicit_name {
+                    existing_row.title = name;
+                } else if existing_row.title == "新对话"
+                    && let Some(t) = first_user_text
+                {
                     existing_row.title = t;
                 }
             } else {
+                let computed_title = explicit_name.or(first_user_text);
                 rows.push(SessionListRow {
                     id,
                     title: computed_title.unwrap_or_else(|| "新对话".to_owned()),
@@ -1601,6 +1617,16 @@ fn refresh_cannot_claim_a_configuration_changed_during_async_work() {
     fs::remove_file(path).unwrap();
     assert_eq!(before.confirm_after_refresh(&after), None);
     assert_eq!(after.clone().confirm_after_refresh(&after), Some(after));
+}
+
+#[cfg(test)]
+#[test]
+fn normalize_session_title_source_strips_skill_xml_and_trims() {
+    let raw = "<skill name=\"disk\" location=\"E:/kit/app/skills/disk/SKILL.md\">\n# Disk Skill\n</skill>\n\n  列出 C 盘空间  ";
+    assert_eq!(normalize_session_title_source(raw), "列出 C 盘空间");
+    let no_tail = "<skill name=\"runbook\" location=\"x\">\nbody\n</skill>";
+    assert_eq!(normalize_session_title_source(no_tail), "/skill:runbook");
+    assert_eq!(normalize_session_title_source("  普通问题\n"), "普通问题");
 }
 
 fn config_file_stamp(path: &Path) -> Option<(u128, u64)> {

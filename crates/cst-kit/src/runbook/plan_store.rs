@@ -192,9 +192,15 @@ impl RunbookStore {
         }
         let mut value = plan_value(&plan)?;
         value["action"] = json!("planned");
-        value["notice"] = json!(
-            "命令清单已生成，尚未导出文本（默认仅随会话保存）。队员可在卡片内核对并点击运行 PowerShell 步骤、点击导出 .txt，或通过 runbook(action=\"export\") 导出。"
-        );
+        value["notice"] = if super::exec::runbook_exec_available() {
+            json!(
+                "命令清单已生成，尚未导出文本（默认仅随会话保存）。队员可在卡片内核对并点击运行 PowerShell 步骤、点击导出 .txt，或通过 runbook(action=\"export\") 导出。"
+            )
+        } else {
+            json!(
+                "命令清单已生成，尚未导出文本（默认仅随会话保存）。当前已通过配置禁用本机运行，队员可在卡片内复制命令、点击导出 .txt，或通过 runbook(action=\"export\") 导出。"
+            )
+        };
         Ok(json!({ "runbook": value }))
     }
 

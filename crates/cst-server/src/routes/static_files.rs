@@ -171,6 +171,12 @@ pub async fn serve_static_or_spa(
                 }
                 if clean.is_file() { Some(clean) } else { None }
             }
+            Err(_) if pathname == "/favicon.ico" => {
+                fs::canonicalize(canonical_root.join("favicon.svg"))
+                    .ok()
+                    .map(|p| strip_windows_verbatim_prefix(&p))
+                    .filter(|p| p.starts_with(&canonical_root) && p.is_file())
+            }
             Err(_) => None,
         };
         let target_file = match resolved_file {
@@ -211,6 +217,10 @@ pub async fn serve_static_or_spa(
             .and_then(|s| s.to_str())
             .unwrap_or("");
         (ext, bytes)
+    } else if pathname == "/favicon.ico"
+        && let Some(bytes) = lookup_embedded("favicon.svg")
+    {
+        ("svg", bytes)
     } else if pathname != "/" && !reserved_asset && !has_ext && accepts_html {
         let Some(bytes) = lookup_embedded("index.html") else {
             return static_missing_response();

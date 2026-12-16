@@ -259,6 +259,14 @@ pub(crate) async fn export_from_slot_and_maybe_open(
             Err(err) => launch_error = Some(err.message),
         }
     }
+    if let Some(rb) = exported.get_mut("runbook").and_then(Value::as_object_mut) {
+        for key in ["file", "dir"] {
+            if let Some(raw) = rb.get(key).and_then(Value::as_str).map(str::to_owned) {
+                let clean = crate::discovery::strip_windows_verbatim_prefix(Path::new(&raw));
+                rb.insert(key.into(), json!(clean.to_string_lossy()));
+            }
+        }
+    }
     if let Some(obj) = exported.as_object_mut() {
         obj.insert("launched".into(), json!(launched));
         if let Some(msg) = launch_error {

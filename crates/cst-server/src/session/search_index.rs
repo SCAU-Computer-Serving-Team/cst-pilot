@@ -910,7 +910,8 @@ fn build_indexed_session(
             SessionEntry::Message(m) => match &m.message {
                 AgentMessage::User(u) => {
                     let raw = extract_user_text(&u.content);
-                    let clean = collapse_whitespace(&raw);
+                    let normalized = super::normalize_session_title_source(&raw);
+                    let clean = collapse_whitespace(&normalized);
                     if !clean.is_empty() {
                         if first_user_title.is_none() {
                             first_user_title = Some(clean.chars().take(160).collect());

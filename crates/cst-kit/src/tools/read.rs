@@ -813,7 +813,7 @@ pub fn definition(default_root: &Path, guard: PathGuard) -> ToolDefinition {
                         let reason_label = match scanned.truncated_by {
                             Some(TruncReason::Lines) => "行数上限",
                             Some(TruncReason::Bytes) => "字节预算",
-                            Some(TruncReason::Limit) => "limit 上限",
+                            Some(TruncReason::Limit) => "请求行数上限",
                             None => "上限",
                         };
                         notice_parts.push(format!(

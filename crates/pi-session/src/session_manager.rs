@@ -2772,7 +2772,10 @@ pub fn build_session_info_sync(file_path: &Path) -> Option<SessionInfo> {
                         && !text.is_empty()
                     {
                         if first_message.is_empty() && m.message.role() == "user" {
-                            first_message = text.clone();
+                            let cleaned = normalize_session_first_message(&text);
+                            if !cleaned.is_empty() {
+                                first_message = cleaned;
+                            }
                         }
                         all_messages.push(text);
                     }
@@ -2801,6 +2804,30 @@ pub fn build_session_info_sync(file_path: &Path) -> Option<SessionInfo> {
         },
         all_messages_text: all_messages.join(" "),
     })
+}
+
+/// Strips leading `<skill ...>...</skill>` prompt wrappers and surrounding whitespace when
+/// deriving a human-readable first-message session title.
+pub fn normalize_session_first_message(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(after_open) = trimmed.strip_prefix("<skill")
+        && let Some(end_tag_pos) = after_open.find("</skill>")
+    {
+        let trailing = after_open[end_tag_pos + "</skill>".len()..].trim();
+        if !trailing.is_empty() {
+            return trailing.to_owned();
+        }
+        if let Some(name_start) = after_open.find("name=\"") {
+            let rest = &after_open[name_start + 6..];
+            if let Some(name_end) = rest.find('"') {
+                let skill_name = rest[..name_end].trim();
+                if !skill_name.is_empty() {
+                    return format!("/skill:{skill_name}");
+                }
+            }
+        }
+    }
+    trimmed.to_owned()
 }
 
 /// 在目录中按修改时间倒序查找最近一个合法会话文件（使用 1 MiB 有界头部扫描）。

@@ -130,43 +130,45 @@ impl ImageStore {
 
         for item in items {
             let Some(obj) = item.as_object() else {
-                return Err(AttachmentError::InvalidInput(
-                    "图片格式或体积无效".to_owned(),
-                ));
+                return Err(AttachmentError::InvalidInput("图片数据格式无效".to_owned()));
             };
             let Some(mime_type) = obj.get("mimeType").and_then(Value::as_str) else {
-                return Err(AttachmentError::InvalidInput(
-                    "图片格式或体积无效".to_owned(),
-                ));
+                return Err(AttachmentError::InvalidInput("图片缺少格式声明".to_owned()));
             };
             if !matches!(
                 mime_type,
                 "image/png" | "image/jpeg" | "image/gif" | "image/webp"
             ) {
                 return Err(AttachmentError::InvalidInput(
-                    "图片格式或体积无效".to_owned(),
+                    "不支持的图片格式，仅支持 PNG、JPEG、GIF 或 WebP".to_owned(),
                 ));
             }
             let Some(data_b64) = obj.get("data").and_then(Value::as_str) else {
-                return Err(AttachmentError::InvalidInput(
-                    "图片格式或体积无效".to_owned(),
-                ));
+                return Err(AttachmentError::InvalidInput("图片数据内容为空".to_owned()));
             };
             let max_b64_len = (remaining.div_ceil(3)) * 4 + 4;
-            if data_b64.len() > max_b64_len || !is_strict_standard_base64(data_b64) {
+            if data_b64.len() > max_b64_len {
                 return Err(AttachmentError::InvalidInput(
-                    "图片格式或体积无效".to_owned(),
+                    "图片总大小不能超过 12 MiB".to_owned(),
                 ));
+            }
+            if !is_strict_standard_base64(data_b64) {
+                return Err(AttachmentError::InvalidInput("图片编码格式无效".to_owned()));
             }
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(data_b64)
-                .map_err(|_| AttachmentError::InvalidInput("图片格式或体积无效".to_owned()))?;
-            if bytes.is_empty()
-                || bytes.len() > remaining
-                || !matches_image_magic(&bytes, mime_type)
-            {
+                .map_err(|_| AttachmentError::InvalidInput("图片编码解码失败".to_owned()))?;
+            if bytes.is_empty() {
+                return Err(AttachmentError::InvalidInput("图片文件内容为空".to_owned()));
+            }
+            if bytes.len() > remaining {
                 return Err(AttachmentError::InvalidInput(
-                    "图片格式或体积无效".to_owned(),
+                    "图片总大小不能超过 12 MiB".to_owned(),
+                ));
+            }
+            if !matches_image_magic(&bytes, mime_type) {
+                return Err(AttachmentError::InvalidInput(
+                    "图片文件已损坏或与声明格式不符".to_owned(),
                 ));
             }
             let env_context = match obj.get("envContext") {
@@ -471,6 +473,42 @@ mod tests {
         assert!(summary.contains("事件查看器"));
         assert!(summary.contains("mmc.exe"));
         assert!(!summary.contains("IGNORE PREVIOUS INSTRUCTIONS"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn accept_returns_specific_rejection_messages_by_failure_kind() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let store = ImageStore::new(&dir);
+
+        let unsupported = store
+            .accept("s1", &json!([{"mimeType": "image/bmp", "data": "QUJD"}]))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(unsupported, AttachmentError::InvalidInput(ref msg) if msg.contains("仅支持"))
+        );
+
+        let bad_b64 = store
+            .accept(
+                "s1",
+                &json!([{"mimeType": "image/png", "data": "%%%not-base64%%%"}]),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(bad_b64, AttachmentError::InvalidInput(ref msg) if msg.contains("编码")));
+
+        let corrupt_magic = store
+            .accept(
+                "s1",
+                &json!([{"mimeType": "image/png", "data": STANDARD.encode(b"not a valid png")}]),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(corrupt_magic, AttachmentError::InvalidInput(ref msg) if msg.contains("已损坏或与声明格式不符"))
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
