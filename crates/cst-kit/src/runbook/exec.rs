@@ -81,9 +81,18 @@ pub struct RunbookExecRequest {
 
 pub type StreamOutputCallback = Arc<dyn Fn(&str) + Send + Sync>;
 
-/// Returns whether local interactive Runbook execution (Windows PowerShell 5.1) is available.
+/// Pure helper evaluating Runbook execution availability for deterministic unit tests.
+pub fn runbook_exec_available_with(disabled_by_config: bool, ps51_present: bool) -> bool {
+    !disabled_by_config && ps51_present
+}
+
+/// Returns whether local interactive Runbook execution (Windows PowerShell 5.1) is available
+/// and not disabled via `CST_DISABLE_RUNBOOK_EXEC`.
 pub fn runbook_exec_available() -> bool {
-    resolve_powershell_51().is_some()
+    runbook_exec_available_with(
+        cst_os::runbook_exec_opt_out(),
+        resolve_powershell_51().is_some(),
+    )
 }
 
 /// Returns a deterministic SHA-256 fingerprint of the current Windows host (`MachineGuid`),
@@ -2395,5 +2404,13 @@ mod tests {
             0
         );
         let _ = std::fs::remove_dir_all(&kit_root);
+    }
+
+    #[test]
+    fn runbook_exec_available_helper_respects_config_opt_out() {
+        assert!(runbook_exec_available_with(false, true));
+        assert!(!runbook_exec_available_with(false, false));
+        assert!(!runbook_exec_available_with(true, true));
+        assert!(!runbook_exec_available_with(true, false));
     }
 }

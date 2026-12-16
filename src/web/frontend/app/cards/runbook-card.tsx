@@ -426,11 +426,13 @@ export function RunbookCard({
 	const modeText =
 		format || isDeprecated
 			? null
-			: !view.execAvailable
-				? "当前环境无 PowerShell 5.1 · 仅支持复制"
-				: !view.machineMatched
-					? "历史设备清单 · 仅支持复制"
-					: "点击右侧图标在管理员终端运行";
+			: view.execDisabled
+				? "已禁用本机运行 · 仅支持复制"
+				: !view.execAvailable
+					? "当前环境无 PowerShell 5.1 · 仅支持复制"
+					: !view.machineMatched
+						? "历史设备清单 · 仅支持复制"
+						: "点击右侧图标在管理员终端运行";
 
 	const footerFileLabel = delivery
 		? delivery.name?.trim() || delivery.file.split(/[/\\]/).pop() || "命令清单.txt"
@@ -525,6 +527,7 @@ export function RunbookCard({
 						!isDeprecated &&
 						isPs &&
 						view.status === "success" &&
+						!view.execDisabled &&
 						view.execAvailable &&
 						view.machineMatched &&
 						visualState !== "blocked" &&
@@ -583,13 +586,15 @@ export function RunbookCard({
 					const playTitle =
 						isBlocked || staticBlockedReason
 							? "未通过安全审查，已禁止运行"
-							: !view.machineMatched
-								? "历史设备清单，不支持在本机直接运行"
-								: !view.execAvailable
-									? "当前环境未检测到 Windows PowerShell 5.1"
-									: requiresConfirm
-										? "点击确认后运行"
-										: "在管理员 PowerShell 5.1 中运行";
+							: view.execDisabled
+								? "已通过配置禁用命令清单运行"
+								: !view.machineMatched
+									? "历史设备清单，不支持在本机直接运行"
+									: !view.execAvailable
+										? "当前环境未检测到 Windows PowerShell 5.1"
+										: requiresConfirm
+											? "点击确认后运行"
+											: "在管理员 PowerShell 5.1 中运行";
 
 					const timeDisplay = exec ? formatRunbookLocalTime(exec.finishedAt || exec.startedAt) : "—";
 					const reasonText = (exec ? exec.errorSummary : staticBlockedReason) ?? "";

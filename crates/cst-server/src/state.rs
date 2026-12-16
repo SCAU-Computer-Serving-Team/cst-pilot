@@ -45,6 +45,7 @@ pub struct ServerConfig {
     pub max_idle_sessions: usize,
     pub acquire_instance_lock: bool,
     pub disable_global_hotkeys: bool,
+    pub disable_runbook_exec: bool,
     pub open_runbook: Option<RunbookOpenerFn>,
     pub runbook_executor: Option<RunbookExecutorFn>,
     pub export_renderer: Option<Arc<dyn ExportRenderer>>,
@@ -65,6 +66,7 @@ impl ServerConfig {
             max_idle_sessions: DEFAULT_MAX_IDLE_SESSIONS,
             acquire_instance_lock: true,
             disable_global_hotkeys: false,
+            disable_runbook_exec: false,
             open_runbook: None,
             runbook_executor: None,
             export_renderer: None,
@@ -84,6 +86,7 @@ pub struct ServerState {
     kit_version: String,
     process_created: u64,
     elevated: bool,
+    disable_runbook_exec: bool,
     port: AtomicU16,
     app_token: String,
     pub mode: ModeController,
@@ -131,6 +134,7 @@ impl ServerState {
             .map(|id| id.created)
             .unwrap_or(0);
         let elevated = cst_os::is_elevated().unwrap_or(false);
+        let disable_runbook_exec = config.disable_runbook_exec || cst_os::runbook_exec_opt_out();
         let initial_port = config.port.unwrap_or(DEFAULT_SERVER_PORT);
         let app_token = config
             .app_token
@@ -139,7 +143,8 @@ impl ServerState {
 
         let mode = ModeController::new(config.mode_config.clone());
         let locks = KeyedLocks::new();
-        let pool = SessionPool::with_max_idle(host.clone(), cwd, config.max_idle_sessions);
+        let pool = SessionPool::with_max_idle(host.clone(), cwd, config.max_idle_sessions)
+            .with_disable_runbook_exec(disable_runbook_exec);
         let web_settings = WebSettingsStore::new(&config_dir);
         let web_search_settings = WebSearchSettingsStore::new(&config_dir, host.auth().clone());
         let desktop_settings = DesktopSettingsStore::new(&config_dir);
@@ -257,6 +262,7 @@ impl ServerState {
             kit_version,
             process_created,
             elevated,
+            disable_runbook_exec,
             port: AtomicU16::new(initial_port),
             app_token,
             mode,
@@ -297,6 +303,14 @@ impl ServerState {
 
     pub fn fonts_dir(&self) -> &Path {
         &self.fonts_dir
+    }
+
+    pub fn is_runbook_exec_disabled(&self) -> bool {
+        self.disable_runbook_exec || cst_os::runbook_exec_opt_out()
+    }
+
+    pub fn is_runbook_exec_available(&self) -> bool {
+        !self.is_runbook_exec_disabled() && cst_kit::runbook::exec::runbook_exec_available()
     }
 
     pub fn static_dir(&self) -> Option<&Path> {

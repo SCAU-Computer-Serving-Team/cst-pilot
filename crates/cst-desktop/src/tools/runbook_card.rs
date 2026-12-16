@@ -68,6 +68,7 @@ pub struct RunbookCardProps<'a> {
     pub level: &'a str,
     pub machine_matched: bool,
     pub exec_available: bool,
+    pub exec_disabled: bool,
     pub delivery: Option<&'a RunbookDeliveryView>,
     pub errors: &'a [String],
     pub details_expanded: bool,
@@ -789,6 +790,8 @@ pub fn render_runbook_card<V: 'static>(
 
     let mode_text = if props.export_mode || deprecated {
         None
+    } else if props.exec_disabled {
+        Some("已禁用本机运行 · 仅支持复制")
     } else if !props.exec_available {
         Some("当前环境无 PowerShell 5.1 · 仅支持复制")
     } else if !props.machine_matched {
@@ -1050,6 +1053,7 @@ pub fn render_runbook_card<V: 'static>(
                     });
             let can_execute = is_ps
                 && props.status == SpecialStatus::Success
+                && !props.exec_disabled
                 && props.exec_available
                 && props.machine_matched
                 && visual_state != StepVisualState::Blocked
@@ -1269,6 +1273,8 @@ pub fn render_runbook_card<V: 'static>(
                         "中止运行中的命令"
                     } else if is_blocked {
                         "未通过安全审查，已禁止运行"
+                    } else if props.exec_disabled {
+                        "已通过配置禁用命令清单运行"
                     } else if !can_execute {
                         "当前不可在本机运行"
                     } else {

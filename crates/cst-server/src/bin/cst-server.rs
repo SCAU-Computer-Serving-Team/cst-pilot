@@ -26,6 +26,7 @@ struct CliArgs {
     open_browser: bool,
     sanitize_env: bool,
     disable_global_hotkeys: bool,
+    disable_runbook_exec: bool,
     overlay: bool,
     offline_mode: OfflineCliMode,
     port: Option<u16>,
@@ -51,6 +52,7 @@ where
     let mut open_browser = false;
     let mut sanitize_env = false;
     let mut disable_global_hotkeys = false;
+    let mut disable_runbook_exec = false;
     let mut overlay = false;
     let mut force_offline = false;
     let mut force_online = false;
@@ -71,6 +73,7 @@ where
             "--open-browser" => open_browser = true,
             "--sanitize-env" => sanitize_env = true,
             "--disable-global-hotkeys" => disable_global_hotkeys = true,
+            "--disable-runbook-exec" => disable_runbook_exec = true,
             "--overlay" => overlay = true,
             "--offline" => force_offline = true,
             "--online" => force_online = true,
@@ -122,6 +125,7 @@ where
         open_browser,
         sanitize_env,
         disable_global_hotkeys,
+        disable_runbook_exec,
         overlay,
         offline_mode,
         port,
@@ -221,6 +225,7 @@ fn sanitize_current_process_env(
         "CST_ALLOW_UNELEVATED",
         "CST_DISABLE_GLOBAL_HOTKEY",
         "CST_DISABLE_GLOBAL_HOTKEYS",
+        "CST_DISABLE_RUNBOOK_EXEC",
         "CST_DESKTOP_UX_PROBE",
         "CST_E2E_ISOLATED",
     ];
@@ -277,7 +282,7 @@ fn main() -> ExitCode {
         cst_os::attach_parent_console_if_stdio_missing();
         let _ = writeln!(
             std::io::stdout(),
-            "用法：cst-server [--kit-root <dir>] [--data-dir <dir>] [--log-filter <spec>] [--standalone-web [--open-browser]] [--port <port>] [--health-check] [--key-fingerprint]"
+            "用法：cst-server [--kit-root <dir>] [--data-dir <dir>] [--log-filter <spec>] [--standalone-web [--open-browser]] [--port <port>] [--disable-runbook-exec] [--health-check] [--key-fingerprint]"
         );
         let _ = std::io::stdout().flush();
         return ExitCode::SUCCESS;
@@ -426,6 +431,9 @@ fn main() -> ExitCode {
         if cst_os::global_hotkey_opt_out() && !args.disable_global_hotkeys {
             extra_args.push(std::ffi::OsString::from("--disable-global-hotkeys"));
         }
+        if cst_os::runbook_exec_opt_out() && !args.disable_runbook_exec {
+            extra_args.push(std::ffi::OsString::from("--disable-runbook-exec"));
+        }
         if args.kit_root.is_none() {
             extra_args.push(std::ffi::OsString::from("--kit-root"));
             extra_args.push(kit_root.as_os_str().to_os_string());
@@ -502,6 +510,9 @@ fn main() -> ExitCode {
         }
         if let Some(ref log_filter) = args.log_filter {
             std::env::set_var("CST_LOG", log_filter);
+        }
+        if args.disable_runbook_exec {
+            std::env::set_var("CST_DISABLE_RUNBOOK_EXEC", "1");
         }
     }
 
@@ -615,6 +626,7 @@ async fn async_main(args: CliArgs, kit_root: PathBuf) -> ExitCode {
     let mut config = ServerConfig::new(&kit_root);
     config.mode_config.standalone_web = args.standalone_web;
     config.disable_global_hotkeys = args.disable_global_hotkeys || cfg!(test);
+    config.disable_runbook_exec = args.disable_runbook_exec || cst_os::runbook_exec_opt_out();
     config.port = args.port;
     config.cwd = args.cwd.or_else(|| std::env::current_dir().ok());
     config.static_dir = args.static_dir;
@@ -731,6 +743,15 @@ mod tests {
         let parsed =
             parse_args_from(["--key-fingerprint"].into_iter().map(str::to_owned)).expect("valid");
         assert!(parsed.key_fingerprint);
+    }
+
+    #[test]
+    fn parse_disable_runbook_exec_flag() {
+        let parsed = parse_args_from(["--disable-runbook-exec"].into_iter().map(str::to_owned))
+            .expect("valid");
+        assert!(parsed.disable_runbook_exec);
+        let default_args = parse_args_from(std::iter::empty()).expect("default");
+        assert!(!default_args.disable_runbook_exec);
     }
 
     #[test]

@@ -10,6 +10,18 @@ pub mod locks;
 pub mod overlay_control;
 pub mod process;
 
+/// Pure helper evaluating `CST_DISABLE_RUNBOOK_EXEC` for deterministic unit tests.
+pub fn is_runbook_exec_disabled_value(raw: Option<&str>) -> bool {
+    raw.is_some_and(is_truthy_env_value)
+}
+
+/// Returns `true` when interactive Runbook execution is explicitly disabled via
+/// `CST_DISABLE_RUNBOOK_EXEC`.
+pub fn runbook_exec_opt_out() -> bool {
+    let val = std::env::var("CST_DISABLE_RUNBOOK_EXEC").ok();
+    is_runbook_exec_disabled_value(val.as_deref())
+}
+
 /// Resolve opt-outs before the portable launcher sanitizes the environment or elevates.
 pub fn global_hotkey_opt_out() -> bool {
     [
@@ -87,5 +99,18 @@ mod tests {
         assert!(is_offline_env_values(None, Some("1")));
         assert!(is_offline_env_values(Some(" TRUE "), None));
         assert!(is_offline_env_values(None, Some("yes")));
+    }
+
+    #[test]
+    fn runbook_exec_opt_out_helper_parses_truthy_and_falsy_values() {
+        assert!(!is_runbook_exec_disabled_value(None));
+        assert!(!is_runbook_exec_disabled_value(Some("")));
+        assert!(!is_runbook_exec_disabled_value(Some("0")));
+        assert!(!is_runbook_exec_disabled_value(Some("false")));
+        assert!(!is_runbook_exec_disabled_value(Some("off")));
+        assert!(is_runbook_exec_disabled_value(Some("1")));
+        assert!(is_runbook_exec_disabled_value(Some(" true ")));
+        assert!(is_runbook_exec_disabled_value(Some("YES")));
+        assert!(is_runbook_exec_disabled_value(Some("on")));
     }
 }

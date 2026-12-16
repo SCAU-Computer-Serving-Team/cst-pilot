@@ -563,8 +563,14 @@ pub async fn handle_sessions_route(
                     "请求的命令步骤索引超出范围",
                 ));
             };
-            if state.runbook_executor.is_none() && !cst_kit::runbook::exec::runbook_exec_available()
-            {
+            if state.is_runbook_exec_disabled() {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "runbook_exec_disabled",
+                    "已通过配置禁用命令清单运行，仅支持复制命令",
+                ));
+            }
+            if state.runbook_executor.is_none() && !state.is_runbook_exec_available() {
                 return Err(ApiError::new(
                     StatusCode::BAD_REQUEST,
                     "runbook_exec_unavailable",

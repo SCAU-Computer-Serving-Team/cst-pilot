@@ -267,7 +267,27 @@ test("清单映射执行策略、本机校验与环境可用标记", () => {
 	assert.ok(fallback && fallback.kind === "runbook");
 	assert.equal(fallback.machineMatched, false);
 	assert.equal(fallback.execAvailable, false);
+	assert.equal(fallback.execDisabled, undefined);
 	assert.equal(fallback.stepPolicies[0]?.executable, false);
+
+	const disabled = mapSpecialTool(
+		call("runbook"),
+		result({
+			runbook: {
+				title: "禁用执行",
+				level: "safe",
+				machineMatched: true,
+				execAvailable: false,
+				execDisabled: true,
+				commands: [{ shell: "powershell", admin: false, summary: "输出", command: "Write-Output hi" }],
+				stepPolicies: [{ executable: false, requiresConfirm: false }],
+			},
+		}),
+	);
+	assert.ok(disabled && disabled.kind === "runbook");
+	assert.equal(disabled.execAvailable, false);
+	assert.equal(disabled.execDisabled, true);
+	assert.equal(disabled.stepPolicies[0]?.executable, false);
 
 	assert.equal(specialToolKind(call("runbook")), "runbook");
 	assert.equal(specialToolKind(call("runbook", { action: "plan" })), "runbook");

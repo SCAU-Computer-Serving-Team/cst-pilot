@@ -46,13 +46,14 @@ pub struct DesktopCliArgs {
     pub help: bool,
     pub health_check: bool,
     pub disable_global_hotkeys: bool,
+    pub disable_runbook_exec: bool,
     pub ui: Option<RestartUi>,
     pub kit_root: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
     pub log_filter: Option<String>,
 }
 
-pub const DESKTOP_CLI_USAGE: &str = "用法：cst-pilot [--ui desktop|tui|web] [--kit-root <工具包目录>] [--data-dir <数据目录>] [--log-filter <过滤表达式>] [--health-check]";
+pub const DESKTOP_CLI_USAGE: &str = "用法：cst-pilot [--ui desktop|tui|web] [--kit-root <工具包目录>] [--data-dir <数据目录>] [--log-filter <过滤表达式>] [--disable-runbook-exec] [--health-check]";
 
 pub fn parse_cli_args<I>(args: I) -> Result<DesktopCliArgs, String>
 where
@@ -61,6 +62,7 @@ where
     let mut help = false;
     let mut health_check = false;
     let mut disable_global_hotkeys = false;
+    let mut disable_runbook_exec = false;
     let mut ui = None;
     let mut kit_root = None;
     let mut data_dir = None;
@@ -72,6 +74,7 @@ where
             "--help" | "-h" => help = true,
             "--health-check" => health_check = true,
             "--disable-global-hotkeys" => disable_global_hotkeys = true,
+            "--disable-runbook-exec" => disable_runbook_exec = true,
             "--ui" => {
                 let raw = iter
                     .next()
@@ -103,6 +106,7 @@ where
         help,
         health_check,
         disable_global_hotkeys,
+        disable_runbook_exec,
         ui,
         kit_root,
         data_dir,
@@ -325,6 +329,10 @@ pub fn forward_standalone_web_with_overrides(
         cmd.env("CST_DISABLE_GLOBAL_HOTKEYS", "1")
             .arg("--disable-global-hotkeys");
     }
+    if cst_os::runbook_exec_opt_out() {
+        cmd.env("CST_DISABLE_RUNBOOK_EXEC", "1")
+            .arg("--disable-runbook-exec");
+    }
     let effective_data_dir = data_dir
         .map(Path::to_path_buf)
         .or_else(|| std::env::var_os("CST_PILOT_DATA_DIR").map(PathBuf::from));
@@ -534,6 +542,9 @@ pub fn run_desktop_app_with_options(
     let updater_recovery_args = server_extra_args.clone();
     if cst_os::global_hotkey_opt_out() {
         server_extra_args.push(std::ffi::OsString::from("--disable-global-hotkeys"));
+    }
+    if cst_os::runbook_exec_opt_out() {
+        server_extra_args.push(std::ffi::OsString::from("--disable-runbook-exec"));
     }
     let mut boot_opts = BootstrapOptions {
         allow_uac_server_spawn: cfg!(windows),
@@ -854,5 +865,13 @@ mod clipboard_paste_tests {
         let ws = cst_client::WorkspaceState::default();
         let bad = normalize_pasted_image_bytes(b"not-an-image".to_vec()).unwrap();
         assert!(ws.image_pool().admit_image(bad, None).is_err());
+    }
+
+    #[test]
+    fn parse_cli_args_accepts_disable_runbook_exec() {
+        let parsed = parse_cli_args(["--disable-runbook-exec".to_owned()]).expect("valid flag");
+        assert!(parsed.disable_runbook_exec);
+        let default_args = parse_cli_args(std::iter::empty()).expect("default args");
+        assert!(!default_args.disable_runbook_exec);
     }
 }

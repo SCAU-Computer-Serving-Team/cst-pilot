@@ -25,7 +25,7 @@ pub async fn handle_lifecycle_route(
     raw_body: &[u8],
 ) -> Result<Option<Response<SseOrBytesBody>>, ApiError> {
     if pathname == "/api/health" && (*method == Method::GET || *method == Method::HEAD) {
-        let runbook_exec_available = cst_kit::runbook::exec::runbook_exec_available();
+        let runbook_exec_available = state.is_runbook_exec_available();
         let machine_fingerprint = cst_kit::runbook::exec::current_machine_fingerprint();
         let payload = match caller {
             CallerIdentity::App => json!({

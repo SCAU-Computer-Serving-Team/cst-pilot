@@ -82,12 +82,21 @@ type UnsubscribeBox = Box<dyn FnOnce() + Send + Sync>;
 pub struct MessageDecorators {
     session: AgentSession,
     kit_root: std::path::PathBuf,
+    disable_runbook_exec: bool,
     inner: Arc<Mutex<DecoratorsInner>>,
     _unsubscribe: Arc<Mutex<Option<UnsubscribeBox>>>,
 }
 
 impl MessageDecorators {
     pub fn attach(session: AgentSession, kit_root: std::path::PathBuf) -> Self {
+        Self::attach_with_options(session, kit_root, cst_os::runbook_exec_opt_out())
+    }
+
+    pub fn attach_with_options(
+        session: AgentSession,
+        kit_root: std::path::PathBuf,
+        disable_runbook_exec: bool,
+    ) -> Self {
         let mut inner = DecoratorsInner {
             input_ids: HashMap::new(),
             pending_inputs: VecDeque::new(),
@@ -223,6 +232,7 @@ impl MessageDecorators {
         let decorator = Self {
             session: session.clone(),
             kit_root,
+            disable_runbook_exec,
             inner: shared_inner.clone(),
             _unsubscribe: Arc::new(Mutex::new(None)),
         };
@@ -625,7 +635,7 @@ impl MessageDecorators {
         if let Some(results) = value.get_mut("toolResults").and_then(Value::as_array_mut) {
             for result in results {
                 strip_inline_images(result);
-                enrich_runbook_tool_result_value(result, &self.kit_root);
+                enrich_runbook_tool_result_value(result, &self.kit_root, self.disable_runbook_exec);
             }
         }
         if matches!(event, AgentSessionEvent::AutoRetryStart { .. })
@@ -649,7 +659,7 @@ impl MessageDecorators {
             .is_some_and(cst_kit::runbook::is_runbook_tool)
             && let Some(result) = value.get_mut("result")
         {
-            enrich_runbook_details_in_object(result, &self.kit_root);
+            enrich_runbook_details_in_object(result, &self.kit_root, self.disable_runbook_exec);
         }
         value
     }
@@ -659,7 +669,7 @@ impl MessageDecorators {
             return;
         };
         if role == "toolResult" {
-            enrich_runbook_tool_result_value(msg, &self.kit_root);
+            enrich_runbook_tool_result_value(msg, &self.kit_root, self.disable_runbook_exec);
             return;
         }
         let Some(ts) = msg.get("timestamp").and_then(Value::as_u64) else {
@@ -729,7 +739,11 @@ impl MessageDecorators {
                             && let Ok(mut res_val) =
                                 serde_json::to_value(AgentMessage::ToolResult(result.clone()))
                         {
-                            enrich_runbook_tool_result_value(&mut res_val, &self.kit_root);
+                            enrich_runbook_tool_result_value(
+                                &mut res_val,
+                                &self.kit_root,
+                                self.disable_runbook_exec,
+                            );
                             exec.insert("result".to_owned(), res_val);
                         }
                         part_obj.insert("execution".to_owned(), Value::Object(exec));
@@ -770,20 +784,28 @@ fn omit_image_blocks(result: &mut Value) {
     }
 }
 
-fn enrich_runbook_tool_result_value(msg: &mut Value, kit_root: &std::path::Path) {
+fn enrich_runbook_tool_result_value(
+    msg: &mut Value,
+    kit_root: &std::path::Path,
+    disable_runbook_exec: bool,
+) {
     if msg
         .get("toolName")
         .and_then(Value::as_str)
         .is_some_and(cst_kit::runbook::is_runbook_tool)
     {
-        enrich_runbook_details_in_object(msg, kit_root);
+        enrich_runbook_details_in_object(msg, kit_root, disable_runbook_exec);
     }
 }
 
 /// Attaches server-authoritative `machineMatched`, `execAvailable`, and per-step `stepPolicies`
 /// (`executable`, `requiresConfirm`, optional `blockedReason`) onto outgoing runbook projections
 /// without mutating stored JSONL or `data/plans/` files.
-fn enrich_runbook_details_in_object(container: &mut Value, kit_root: &std::path::Path) {
+fn enrich_runbook_details_in_object(
+    container: &mut Value,
+    kit_root: &std::path::Path,
+    disable_runbook_exec: bool,
+) {
     let Some(rb) = container
         .get_mut("details")
         .and_then(|d| d.get_mut("runbook"))
@@ -802,7 +824,8 @@ fn enrich_runbook_details_in_object(container: &mut Value, kit_root: &std::path:
         Some("low") => cst_kit::runbook::model::Level::Low,
         _ => cst_kit::runbook::model::Level::Confirm,
     };
-    let exec_available = cst_kit::runbook::exec::runbook_exec_available();
+    let exec_disabled = disable_runbook_exec || cst_os::runbook_exec_opt_out();
+    let exec_available = !exec_disabled && cst_kit::runbook::exec::runbook_exec_available();
     let machine_matched = cst_kit::runbook::exec::plan_matches_current_machine(
         rb.get("machineFingerprint").and_then(Value::as_str),
     );
@@ -864,6 +887,9 @@ fn enrich_runbook_details_in_object(container: &mut Value, kit_root: &std::path:
         .unwrap_or_default();
 
     rb.insert("execAvailable".to_owned(), json!(exec_available));
+    if exec_disabled {
+        rb.insert("execDisabled".to_owned(), json!(true));
+    }
     rb.insert("machineMatched".to_owned(), json!(machine_matched));
     rb.insert("stepPolicies".to_owned(), Value::Array(policies));
 }

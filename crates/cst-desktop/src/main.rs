@@ -64,6 +64,12 @@ fn main() -> ExitCode {
             std::env::set_var("CST_DISABLE_GLOBAL_HOTKEYS", "1");
         }
     }
+    if cli.disable_runbook_exec {
+        // SAFETY: Called strictly at single-threaded `fn main()` entry before GPUI/Tokio start.
+        unsafe {
+            std::env::set_var("CST_DISABLE_RUNBOOK_EXEC", "1");
+        }
+    }
 
     let has_explicit_kit_root = cli.kit_root.is_some();
     let has_explicit_data_dir = cli.data_dir.is_some();

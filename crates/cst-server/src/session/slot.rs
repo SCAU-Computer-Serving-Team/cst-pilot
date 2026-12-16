@@ -351,6 +351,7 @@ pub struct SessionSlot {
     pub bitlocker: BitLockerSessionBridge,
     pub runbook_execs: RunbookExecRegistry,
     kit_root: std::path::PathBuf,
+    disable_runbook_exec: bool,
     auto_retry: Arc<Mutex<Option<AutoRetrySnapshot>>>,
     last_touched: AtomicU64,
     active_leases: AtomicUsize,
@@ -375,10 +376,15 @@ impl SessionSlot {
         collection_hub: Arc<cst_collect::CollectionHub>,
         kit_root: std::path::PathBuf,
         runbook_steps: PlanStepCoordinator,
+        disable_runbook_exec: bool,
     ) -> Result<Arc<Self>, String> {
         let session = hosted.session().clone();
         bitlocker.bind_session(session.clone());
-        let decorators = MessageDecorators::attach(session.clone(), kit_root.clone());
+        let decorators = MessageDecorators::attach_with_options(
+            session.clone(),
+            kit_root.clone(),
+            disable_runbook_exec,
+        );
         let events = SessionEvents::new();
         let hosted = Arc::new(hosted);
 
@@ -586,6 +592,7 @@ impl SessionSlot {
             bitlocker,
             runbook_execs: RunbookExecRegistry::with_coordinator(runbook_steps),
             kit_root,
+            disable_runbook_exec,
             auto_retry,
             last_touched: AtomicU64::new(initial_touch),
             active_leases: AtomicUsize::new(0),
@@ -801,7 +808,8 @@ impl SessionSlot {
             "bitlocker": self.bitlocker.snapshot(),
             "runbookExecutions": runbook_executions,
             "deprecatedRunbooks": deprecated_runbooks,
-            "runbookExecAvailable": cst_kit::runbook::exec::runbook_exec_available(),
+            "runbookExecAvailable": !self.disable_runbook_exec
+                && cst_kit::runbook::exec::runbook_exec_available(),
             "machineFingerprint": cst_kit::runbook::exec::current_machine_fingerprint(),
             "messages": messages,
             "entries": entries_json,

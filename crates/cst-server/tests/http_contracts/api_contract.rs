@@ -108,6 +108,14 @@ impl ContractFixture {
     }
 
     async fn start_server(&self, standalone_web: bool) -> RunningServer {
+        self.start_server_with(standalone_web, |_| {}).await
+    }
+
+    async fn start_server_with(
+        &self,
+        standalone_web: bool,
+        customize: impl FnOnce(&mut ServerConfig),
+    ) -> RunningServer {
         let kit = Kit::new(&self.root.0).unwrap();
         let oa = OaClient::new("https://oa.example").unwrap();
         let auth = AuthRuntime::create(&self.root.0, Channel::Gui, oa)
@@ -156,6 +164,7 @@ impl ContractFixture {
             })
         }));
 
+        customize(&mut cfg);
         RunningServer::start(host, cfg).await.unwrap()
     }
 }
@@ -3826,5 +3835,142 @@ async fn p1_07_raw_overlay_submit_handles_oversized_lossless_and_12_mib_boundary
     assert_eq!(auth_dl.bytes().await.unwrap().as_ref(), web_big.as_slice());
 
     drop(app_sse);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn disable_runbook_exec_config_hides_availability_and_blocks_run_route() {
+    let fixture = ContractFixture::new();
+    let server = fixture
+        .start_server_with(true, |cfg| {
+            cfg.disable_runbook_exec = true;
+        })
+        .await;
+    let client = reqwest::Client::new();
+    let host_header = format!("127.0.0.1:{}", server.addr.port());
+    let origin_header = format!("http://{host_header}");
+
+    let health: Value = client
+        .get(format!("{}/api/health", server.base_url()))
+        .header("Host", &host_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(health["runbookExecAvailable"], false);
+
+    let created: Value = client
+        .post(format!("{}/api/sessions", server.base_url()))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "rb-disabled-create")
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let session_id = created["id"].as_str().unwrap().to_owned();
+
+    let store = cst_kit::runbook::RunbookStore::new(&fixture.root.0).unwrap();
+    let planned = store
+        .plan(
+            cst_kit::runbook::model::PlanInput {
+                title: "禁用执行校验清单".into(),
+                level: cst_kit::runbook::model::Level::Safe,
+                items: vec![cst_kit::runbook::model::RunbookItem {
+                    summary: "安全输出命令".into(),
+                    command: r#"Write-Output "should-never-run""#.into(),
+                    shell: cst_kit::runbook::model::Shell::Powershell,
+                    admin: false,
+                }],
+                export: false,
+            },
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+
+    let slot = server.state.pool.open_saved(&session_id).await.unwrap();
+    let entry_id = slot
+        .session()
+        .with_session_manager_mut(|sm| {
+            sm.append_message(AgentMessage::User(pi_ai::UserMessage {
+                content: pi_ai::UserContent::Text("生成命令清单".into()),
+                timestamp: now_ms(),
+            }))?;
+            let msg = faux_assistant_message(
+                vec![faux_tool_call(
+                    "runbook",
+                    json!({"title": "禁用执行校验清单"})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    Some("tc-rb-disabled".to_owned()),
+                )],
+                Some(StopReason::ToolUse),
+            );
+            let eid = sm.append_message(AgentMessage::Assistant(msg)).unwrap();
+            sm.append_message(AgentMessage::ToolResult(ToolResultMessage {
+                tool_call_id: "tc-rb-disabled".to_owned(),
+                tool_name: "runbook".to_owned(),
+                content: vec![UserContentBlock::Text(TextContent::new("{}"))],
+                details: Some(planned.clone()),
+                is_error: false,
+                timestamp: now_ms(),
+                usage: None,
+                nested_calls: None,
+                duration_ms: Some(2),
+            }))
+            .unwrap();
+            Ok(eid)
+        })
+        .unwrap();
+
+    let snap: Value = client
+        .get(format!("{}/api/sessions/{session_id}", server.base_url()))
+        .header("Host", &host_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(snap["runbookExecAvailable"], false);
+    let rb = snap["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|e| {
+            let m = &e["message"];
+            (m["role"] == "toolResult" && m["toolCallId"] == "tc-rb-disabled")
+                .then(|| &m["details"]["runbook"])
+        })
+        .expect("runbook tool result");
+    assert_eq!(rb["execAvailable"], false);
+    assert_eq!(rb["execDisabled"], true);
+    assert_eq!(rb["stepPolicies"][0]["executable"], false);
+
+    let run_res = client
+        .post(format!(
+            "{}/api/sessions/{session_id}/runbook/run",
+            server.base_url()
+        ))
+        .header("Host", &host_header)
+        .header("Origin", &origin_header)
+        .header("X-CST-Web-Request", "1")
+        .header("Idempotency-Key", "rb-disabled-run")
+        .json(&json!({ "entryId": entry_id, "toolCallId": "tc-rb-disabled", "stepIndex": 0 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(run_res.status().as_u16(), 403);
+    let err_body: Value = run_res.json().await.unwrap();
+    assert_eq!(err_body["error"]["code"], "runbook_exec_disabled");
+
     server.shutdown().await;
 }

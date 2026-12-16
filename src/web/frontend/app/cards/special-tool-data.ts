@@ -98,6 +98,7 @@ export type SpecialToolView =
 			planned: boolean;
 			machineMatched: boolean;
 			execAvailable: boolean;
+			execDisabled?: boolean;
 			deprecated?: boolean;
 			deprecatedReason?: string;
 			delivery?: {
@@ -350,6 +351,7 @@ export function mapSpecialTool(call: SpecialToolCall, result?: Message, live = f
 			planned: source?.action === "planned",
 			machineMatched: source?.machineMatched === true,
 			execAvailable: source?.execAvailable === true,
+			execDisabled: source?.execDisabled === true || undefined,
 			deprecated: source?.deprecated === true || undefined,
 			deprecatedReason: string(source?.deprecatedReason).trim() || string(source?.reason).trim() || undefined,
 			summary: !result

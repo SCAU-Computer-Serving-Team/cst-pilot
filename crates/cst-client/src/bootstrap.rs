@@ -663,6 +663,9 @@ fn spawn_direct_server_process(
     if cfg!(test) || cst_os::global_hotkey_opt_out() {
         cmd.env("CST_DISABLE_GLOBAL_HOTKEYS", "1");
     }
+    if cst_os::runbook_exec_opt_out() {
+        cmd.env("CST_DISABLE_RUNBOOK_EXEC", "1");
+    }
     cmd.args(&options.server_extra_args)
         .current_dir(canonical_root)
         .stdin(Stdio::null())
@@ -828,6 +831,11 @@ fn spawn_elevated_server_via_uac(
             && !extra_args.iter().any(|a| a == "--disable-global-hotkeys")
         {
             params.push(" --disable-global-hotkeys");
+        }
+        if cst_os::runbook_exec_opt_out()
+            && !extra_args.iter().any(|a| a == "--disable-runbook-exec")
+        {
+            params.push(" --disable-runbook-exec");
         }
         params.push(" ");
         if cst_os::is_offline_env_enabled() {
@@ -1153,6 +1161,7 @@ pub fn apply_portable_sanitized_env(
         "CST_ALLOW_UNELEVATED",
         "CST_DISABLE_GLOBAL_HOTKEY",
         "CST_DISABLE_GLOBAL_HOTKEYS",
+        "CST_DISABLE_RUNBOOK_EXEC",
         "CST_DESKTOP_UX_PROBE",
         "CST_E2E_ISOLATED",
     ] {

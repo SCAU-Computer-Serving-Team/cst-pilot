@@ -428,6 +428,8 @@ pub enum SpecialToolView {
         #[serde(default)]
         exec_available: bool,
         #[serde(default)]
+        exec_disabled: bool,
+        #[serde(default)]
         step_policies: Vec<RunbookStepPolicyView>,
         #[serde(default)]
         deprecated: bool,
@@ -2467,6 +2469,10 @@ pub fn map_special_tool(
                 .and_then(|s| s.get("execAvailable"))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let exec_disabled = source
+                .and_then(|s| s.get("execDisabled"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let step_policies: Vec<RunbookStepPolicyView> = source
                 .and_then(|s| s.get("stepPolicies"))
                 .and_then(Value::as_array)
@@ -2509,6 +2515,7 @@ pub fn map_special_tool(
                 runbook_id,
                 machine_matched,
                 exec_available,
+                exec_disabled,
                 step_policies,
                 deprecated,
                 deprecated_reason,

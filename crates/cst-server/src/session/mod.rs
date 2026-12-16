@@ -228,6 +228,7 @@ pub struct SessionPool {
     default_session_dir: PathBuf,
     inbox_root: PathBuf,
     max_idle_sessions: usize,
+    disable_runbook_exec: bool,
     touch_seq: Arc<AtomicU64>,
     closed: Arc<AtomicBool>,
     slots: Arc<AsyncMutex<BTreeMap<String, Arc<SessionSlot>>>>,
@@ -285,6 +286,7 @@ impl SessionPool {
             default_session_dir,
             inbox_root,
             max_idle_sessions: max_idle_sessions.max(1),
+            disable_runbook_exec: cst_os::runbook_exec_opt_out(),
             touch_seq: Arc::new(AtomicU64::new(1)),
             closed: Arc::new(AtomicBool::new(false)),
             slots: Arc::new(AsyncMutex::new(BTreeMap::new())),
@@ -309,6 +311,11 @@ impl SessionPool {
             });
         }
         pool
+    }
+
+    pub fn with_disable_runbook_exec(mut self, disable_runbook_exec: bool) -> Self {
+        self.disable_runbook_exec = disable_runbook_exec;
+        self
     }
 
     pub fn host(&self) -> &KitHost {
@@ -586,6 +593,7 @@ impl SessionPool {
             self.host.collection_hub().clone(),
             self.host.kit().layout().root().to_path_buf(),
             self.runbook_steps.clone(),
+            self.disable_runbook_exec,
         )
         .map_err(SessionPoolError::Conflict)?;
 
