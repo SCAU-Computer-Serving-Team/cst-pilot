@@ -222,7 +222,8 @@ a:focus-visible, button:focus-visible, summary:focus-visible, .markdown-table:fo
 .context-meter-wrap { position: relative; display: inline-flex; align-items: center; min-inline-size: 0; margin: 0; padding: 0; border: 0; }
 .context-meter { padding: 0; }
 .btn-icon.sm-28.context-meter > .context-ring { display: block; width: 14px; height: 14px; flex-shrink: 0; margin: 0; }
-.context-ring-value { transition: stroke-dashoffset var(--normal) var(--ease-out), opacity var(--fast) var(--ease-out); }
+.context-ring-value { transition: stroke-dashoffset 320ms var(--ease-out), stroke 200ms var(--ease-out), opacity var(--fast) var(--ease-out); }
+.context-ring-value[data-warn="true"] { stroke: var(--status-warning); }
 /* 上下文容量与剩余额度浮层（对齐 Av2qG / h5jG6d：Tier 2 玻璃、宽 336px、内边距 16px、间距 12px） */
 .context-panel { display: flex; flex-direction: column; gap: var(--space-component); position: absolute; z-index: 30; bottom: calc(100% + 8px); right: calc(-8px - var(--context-shift, 0px)); width: 336px; max-width: calc(100vw - 32px); padding: var(--space-section); border: 0; border-radius: var(--radius-row); color: var(--text-primary); font-size: var(--font-ui); line-height: var(--line-ui); text-align: left; cursor: default; transform-origin: bottom right; opacity: 0; visibility: hidden; pointer-events: none; transform: translateY(6px) scale(var(--scale-press)); transition: opacity var(--fast) var(--ease-out), transform var(--fast) var(--ease-out), visibility 0s linear var(--fast); }
 .context-panel::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 10px; }
@@ -230,7 +231,7 @@ a:focus-visible, button:focus-visible, summary:focus-visible, .markdown-table:fo
 @media (prefers-reduced-motion: reduce) { .context-panel, .context-ring-value { transition: none; } }
 .context-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-component); }
 .context-row .context-label { color: var(--text-primary); font-size: var(--font-body); font-weight: 500; line-height: var(--line-body); }
-.context-row .context-value { color: var(--text-secondary); font-size: var(--font-caption); line-height: var(--line-caption); font-variant-numeric: tabular-nums; }
+.context-row .context-value { color: var(--text-secondary); font-size: var(--font-caption); line-height: var(--line-caption); font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
 .context-row--sub .context-label { color: var(--text-secondary); font-size: var(--font-ui); font-weight: 400; line-height: var(--line-ui); }
 .context-row--sub .context-value--strong { color: var(--text-primary); font-size: var(--font-ui); font-weight: 500; line-height: var(--line-ui); }
 .context-divider { height: 1px; background: var(--border-subtle); }
@@ -248,7 +249,8 @@ a.context-more[target="_blank"] { cursor: pointer; }
 .context-balance { color: var(--text-primary); font-size: var(--font-body); font-weight: 600; line-height: 1.4; font-variant-numeric: tabular-nums; }
 .context-quota-notice { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-inline); color: var(--text-secondary); font-size: var(--font-caption); line-height: var(--line-caption); }
 .context-progress { height: 6px; border-radius: var(--radius-full); overflow: hidden; background: var(--bg-surface); }
-.context-progress > span { border-radius: inherit; display: block; width: 100%; height: 100%; background: var(--accent-solid); transform-origin: left center; transition: transform var(--normal) var(--ease-out); }
+.context-progress > span { border-radius: inherit; display: block; width: 100%; height: 100%; background: var(--accent-solid); transform-origin: left center; transition: background-color 200ms var(--ease-out); will-change: transform; }
+.context-progress > span[data-warn="true"] { background: var(--status-warning); }
 @media (prefers-reduced-motion: reduce) { .context-progress > span { transition: none; } }
 .model-chevron { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 12px; height: 12px; color: var(--text-secondary); }
 .model-chevron > svg { width: 12px; height: 12px; margin: 0; }

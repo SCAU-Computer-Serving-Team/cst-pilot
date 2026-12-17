@@ -3282,9 +3282,10 @@ async fn run_state_reducer_loop(
                         if let Ok(payload) = result
                             && payload["sessionId"].as_str() == Some(session_id.as_str())
                             && let (Some(context), Some(usage)) = (payload.get("contextUsage"), payload.get("usage"))
-                            && session_store.apply_session_usage(
+                            && session_store.apply_session_usage_with_revision(
                                 &session_id,
                                 generation,
+                                payload.get("revision").and_then(Value::as_u64).unwrap_or(0),
                                 (!context.is_null()).then(|| context.clone()),
                                 (!usage.is_null()).then(|| usage.clone()),
                             )

@@ -193,6 +193,7 @@ enum SlotState {
         generation: u64,
         snapshot: Arc<SessionViewSnapshot>,
         last_touched: u64,
+        usage_revision: u64,
     },
 }
 
@@ -398,6 +399,7 @@ impl SessionStore {
                         generation,
                         snapshot,
                         last_touched,
+                        usage_revision: 0,
                     },
                 );
             }
@@ -438,6 +440,10 @@ impl SessionStore {
 
         let rev = self.alloc_revision();
         let touch = self.alloc_touch();
+        let mut usage_revision = http_payload
+            .get("usageRevision")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         let Some(mut snap) = SessionViewSnapshot::from_http_payload(http_payload, rev)
             .filter(|snapshot| snapshot.id == session_id)
         else {
@@ -475,11 +481,11 @@ impl SessionStore {
                     return FinishLoadingOutcome::BufferOverflowNeedsReload;
                 }
                 CursorDisposition::ApplyAndAdvance => {
-                    apply_frame_to_snapshot(&mut snap, frame);
+                    apply_frame_to_snapshot(&mut snap, &mut usage_revision, frame);
                     snap.event_cursor = frame_cursor;
                 }
                 CursorDisposition::ApplyWithoutCursor => {
-                    apply_frame_to_snapshot(&mut snap, frame);
+                    apply_frame_to_snapshot(&mut snap, &mut usage_revision, frame);
                 }
             }
         }
@@ -491,6 +497,7 @@ impl SessionStore {
                 generation,
                 snapshot: Arc::clone(&arc),
                 last_touched: touch,
+                usage_revision,
             },
         );
         FinishLoadingOutcome::Installed(arc)
@@ -598,7 +605,8 @@ impl SessionStore {
         frame: BufferedSessionFrame,
         approx_bytes: usize,
     ) -> bool {
-        let (snapshot, last_touched) = match self.slots.get_mut(session_id) {
+        let mut fallback_usage_rev = 0u64;
+        let (snapshot, last_touched, usage_revision) = match self.slots.get_mut(session_id) {
             Some(SlotState::Loading {
                 buffered,
                 buffered_bytes,
@@ -620,13 +628,14 @@ impl SessionStore {
                 let Some((snapshot, last_touched)) = previous else {
                     return false;
                 };
-                (snapshot, last_touched)
+                (snapshot, last_touched, &mut fallback_usage_rev)
             }
             Some(SlotState::Ready {
                 snapshot,
                 last_touched,
+                usage_revision,
                 ..
-            }) => (snapshot, last_touched),
+            }) => (snapshot, last_touched, usage_revision),
             None => return false,
         };
         let cursor = match &frame {
@@ -638,7 +647,7 @@ impl SessionStore {
             return false;
         }
         let mut updated = (**snapshot).clone();
-        apply_frame_to_snapshot(&mut updated, frame);
+        apply_frame_to_snapshot(&mut updated, usage_revision, frame);
         if matches!(
             disposition,
             CursorDisposition::ApplyAndAdvance | CursorDisposition::EpochMismatch
@@ -695,6 +704,7 @@ impl SessionStore {
         evicted_any
     }
 
+    #[cfg(test)]
     pub(crate) fn apply_session_usage(
         &mut self,
         session_id: &str,
@@ -702,9 +712,21 @@ impl SessionStore {
         context_usage: Option<Value>,
         usage: Option<Value>,
     ) -> bool {
+        self.apply_session_usage_with_revision(session_id, generation, 0, context_usage, usage)
+    }
+
+    pub(crate) fn apply_session_usage_with_revision(
+        &mut self,
+        session_id: &str,
+        generation: u64,
+        incoming_revision: u64,
+        context_usage: Option<Value>,
+        usage: Option<Value>,
+    ) -> bool {
         let Some(SlotState::Ready {
             generation: current,
             snapshot,
+            usage_revision,
             ..
         }) = self.slots.get_mut(session_id)
         else {
@@ -712,6 +734,12 @@ impl SessionStore {
         };
         if *current != generation {
             return false;
+        }
+        if incoming_revision > 0 && incoming_revision < *usage_revision {
+            return false;
+        }
+        if incoming_revision > *usage_revision {
+            *usage_revision = incoming_revision;
         }
         if snapshot.context_usage == context_usage && snapshot.usage == usage {
             return false;
@@ -750,7 +778,11 @@ impl SessionStore {
     }
 }
 
-fn apply_frame_to_snapshot(snap: &mut SessionViewSnapshot, frame: BufferedSessionFrame) {
+fn apply_frame_to_snapshot(
+    snap: &mut SessionViewSnapshot,
+    usage_revision: &mut u64,
+    frame: BufferedSessionFrame,
+) {
     match frame {
         BufferedSessionFrame::QueueSnapshot { queue, .. } => {
             let new_ver = queue.get("version").and_then(Value::as_u64);
@@ -846,6 +878,27 @@ fn apply_frame_to_snapshot(snap: &mut SessionViewSnapshot, frame: BufferedSessio
                 }
                 "compaction_end" => {
                     snap.compacting = false;
+                }
+                "context_usage_updated" => {
+                    let incoming_rev = ev.get("revision").and_then(Value::as_u64).unwrap_or(0);
+                    if incoming_rev == 0 || incoming_rev >= *usage_revision {
+                        if incoming_rev > *usage_revision {
+                            *usage_revision = incoming_rev;
+                        }
+                        if let Some(leaf) = ev
+                            .get("leafId")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
+                            snap.leaf_id = Some(leaf.to_owned());
+                        }
+                        if let Some(ctx) = ev.get("contextUsage") {
+                            snap.context_usage = (!ctx.is_null()).then(|| ctx.clone());
+                        }
+                        if let Some(u) = ev.get("usage") {
+                            snap.usage = (!u.is_null()).then(|| u.clone());
+                        }
+                    }
                 }
                 "message_end" => {
                     if let Some(msg) = ev.get("message") {
@@ -1807,5 +1860,60 @@ mod tests {
         assert_eq!(bl["epoch"], "epoch-2");
         assert_eq!(bl["revision"], 1);
         assert_eq!(bl["requests"][0]["requestId"], "req-new");
+    }
+
+    #[test]
+    fn context_usage_updated_sse_updates_in_place_and_blocks_stale_http_revision() {
+        let mut store = SessionStore::default();
+        let generation = store.begin_loading_if_absent("s-live").unwrap();
+        store.finish_loading_snapshot(
+            "s-live",
+            generation,
+            json!({
+                "id": "s-live",
+                "eventCursor": "ep:1",
+                "usageRevision": 2,
+                "contextUsage": { "tokens": 1000, "contextWindow": 100000, "percent": 1.0, "source": "exact" },
+                "usage": { "cacheHitRate": 0.5 },
+                "messages": [],
+                "entries": [],
+                "running": true,
+            }),
+        );
+
+        assert!(store.apply_session_event(
+            "s-live",
+            Some(("ep".into(), 2)),
+            json!({
+                "type": "context_usage_updated",
+                "revision": 5,
+                "sessionId": "s-live",
+                "leafId": "leaf-5",
+                "contextUsage": { "tokens": 2450, "contextWindow": 100000, "percent": 2.45, "source": "hybrid" },
+                "usage": { "cacheHitRate": 0.75 },
+            }),
+            128,
+        ));
+        let snap = store.export_ready_map()["s-live"].clone();
+        assert_eq!(snap.leaf_id.as_deref(), Some("leaf-5"));
+        assert_eq!(snap.context_usage.as_ref().unwrap()["tokens"], 2450);
+        assert_eq!(snap.context_usage.as_ref().unwrap()["source"], "hybrid");
+        assert_eq!(snap.usage.as_ref().unwrap()["cacheHitRate"], 0.75);
+
+        // Stale HTTP response (revision 3 < 5) must NOT overwrite the newer SSE push.
+        assert!(!store.apply_session_usage_with_revision(
+            "s-live",
+            generation,
+            3,
+            Some(json!({ "tokens": 1200, "contextWindow": 100000, "percent": 1.2 })),
+            Some(json!({ "cacheHitRate": 0.5 })),
+        ));
+        assert_eq!(
+            store.export_ready_map()["s-live"]
+                .context_usage
+                .as_ref()
+                .unwrap()["tokens"],
+            2450
+        );
     }
 }

@@ -31,6 +31,7 @@ pub struct StatusBarData {
     pub status_elapsed_label: Option<String>,
     pub context_used_tokens: Option<u64>,
     pub context_window_tokens: Option<u64>,
+    pub context_estimated: bool,
     pub model_provider: String,
     pub model_id: String,
     pub thinking_level: String,
@@ -115,8 +116,9 @@ pub fn render_status_bar(
                 } else {
                     palette.text_secondary
                 };
+                let prefix = if data.context_estimated { "~" } else { "" };
                 let metrics = format!(
-                    " {pct_int}% · {}/{}",
+                    " {prefix}{pct_int}% · {prefix}{}/{}",
                     format_compact_tokens(used),
                     format_compact_tokens(win)
                 );

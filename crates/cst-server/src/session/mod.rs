@@ -1,4 +1,5 @@
 pub mod attachments;
+pub mod context_monitor;
 pub mod decorators;
 pub mod events;
 pub mod inbox;
@@ -923,6 +924,8 @@ impl SessionPool {
             let _ = slot.session().set_thinking_level(target_thinking);
         }
         self.sync_unflushed_metadata(&slot)?;
+        slot.context_monitor
+            .refresh_and_publish(slot.session(), &slot.events);
         self.global_events.publish(
             "state",
             &json!({"type": "usage_changed", "sessionId": session_id}),

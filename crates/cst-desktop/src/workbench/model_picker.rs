@@ -130,6 +130,7 @@ pub fn format_quota_balance(quota: &Value) -> Option<String> {
 
 /// Renders the `14×14px` context capacity ring icon (`cst-pilot-desktop.pen` 「01 · 工作台」 `r7fqB`).
 pub fn render_context_ring_button(
+    session_scope: &str,
     percent_opt: Option<f64>,
     trigger_focus: &FocusHandle,
     palette: &DesktopPalette,
@@ -137,20 +138,24 @@ pub fn render_context_ring_button(
     cx: &mut App,
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let raw_pct = percent_opt.unwrap_or(0.0).clamp(0.0, 100.0);
-    let anim_ratio = motion::animated_progress_ratio(
+    let clamped_pct = percent_opt.map(|p| p.clamp(0.0, 100.0));
+    let raw_pct = clamped_pct.unwrap_or(0.0);
+    let pct = motion::animated_spring_f64(
         "composer-context-ring",
-        (raw_pct / 100.0) as f32,
+        session_scope,
+        clamped_pct,
+        motion::CONTEXT_SPRING_OMEGA,
+        0.02,
+        0.5,
         window,
         cx,
-    );
-    let pct = f64::from(anim_ratio) * 100.0;
+    )
+    .unwrap_or(0.0)
+    .clamp(0.0, 100.0);
     let track_color = palette.border_strong;
-    let arc_color = if raw_pct >= 85.0 {
-        palette.status_warning
-    } else {
-        palette.accent_solid
-    };
+    let warn_t =
+        motion::animated_state_progress("composer-context-ring-warn", pct >= 85.0, window, cx);
+    let arc_color = motion::lerp_hsla(palette.accent_solid, palette.status_warning, warn_t);
 
     div()
         .id("composer-context-ring-btn")
@@ -234,6 +239,7 @@ pub type SimpleUiFn = Rc<dyn Fn(&mut Window, &mut App)>;
 #[allow(clippy::too_many_arguments)]
 pub fn render_context_quota_popover(
     interactive: bool,
+    metric_scope: &str,
     progress: f32,
     provider: &str,
     context_usage: Option<&Value>,
@@ -258,34 +264,75 @@ pub fn render_context_quota_popover(
         .unwrap_or(0);
     let percent_opt = context_usage
         .and_then(|u| u.get("percent"))
-        .and_then(Value::as_f64);
+        .and_then(Value::as_f64)
+        .map(|p| p.clamp(0.0, 100.0));
+    let estimated = context_usage
+        .and_then(|u| u.get("source"))
+        .and_then(Value::as_str)
+        == Some("estimated");
     let cache_hit_opt = usage_stats
         .and_then(|u| u.get("cacheHitRate"))
-        .and_then(Value::as_f64);
+        .and_then(Value::as_f64)
+        .map(|r| (r * 100.0).clamp(0.0, 100.0));
 
-    let capacity_str = match tokens_opt {
+    let anim_tokens = motion::animated_spring_f64(
+        "h5jg6d-tokens",
+        metric_scope,
+        tokens_opt.map(|v| v as f64),
+        motion::CONTEXT_SPRING_OMEGA,
+        0.45,
+        10.0,
+        window,
+        cx,
+    );
+    let anim_percent = motion::animated_spring_f64(
+        "h5jg6d-percent",
+        metric_scope,
+        percent_opt,
+        motion::CONTEXT_SPRING_OMEGA,
+        0.02,
+        0.5,
+        window,
+        cx,
+    );
+    let anim_cache_pct = motion::animated_spring_f64(
+        "h5jg6d-cache-hit",
+        metric_scope,
+        cache_hit_opt,
+        motion::CONTEXT_SPRING_OMEGA,
+        0.02,
+        0.5,
+        window,
+        cx,
+    );
+
+    let prefix = if estimated { "~" } else { "" };
+    let capacity_str = match anim_tokens {
         None => "用量未知".to_owned(),
         Some(toks) => {
-            let pct_part = match percent_opt {
-                Some(p) => format!("{p:.1}%"),
+            let shown_tokens = toks.max(0.0).round() as u64;
+            let pct_part = match anim_percent {
+                Some(p) => format!("{prefix}{:.1}%", p.clamp(0.0, 100.0)),
                 None => "占比未知".to_owned(),
             };
             format!(
-                "{} / {}（{pct_part}）",
-                format_thousands_u64(toks),
+                "{prefix}{} / {}（{pct_part}）",
+                format_thousands_u64(shown_tokens),
                 format_thousands_u64(window_tokens)
             )
         }
     };
 
-    let cache_str = match cache_hit_opt {
-        Some(rate) => format!("{:.1}%", rate * 100.0),
+    let cache_str = match anim_cache_pct {
+        Some(pct) => format!("{:.1}%", pct.clamp(0.0, 100.0)),
         None => "暂无缓存数据".to_owned(),
     };
 
-    let raw_bar_ratio = (percent_opt.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0) as f32;
-    let bar_ratio =
-        motion::animated_progress_ratio("composer-context-bar", raw_bar_ratio, window, cx);
+    let bar_ratio = (anim_percent.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0) as f32;
+    let bar_warn_t =
+        motion::animated_state_progress("h5jg6d-bar-warn", bar_ratio >= 0.85, window, cx);
+    let bar_color = motion::lerp_hsla(palette.accent_solid, palette.status_warning, bar_warn_t);
+    let tabular = motion::tabular_nums_features();
 
     let mut card = div()
         .id(if interactive {
@@ -326,6 +373,8 @@ pub fn render_context_quota_popover(
                 )
                 .child(
                     apply_scale(div(), scale::CAPTION)
+                        .font_features(tabular.clone())
+                        .whitespace_nowrap()
                         .text_color(palette.text_primary)
                         .child(SharedString::from(capacity_str)),
                 ),
@@ -343,11 +392,7 @@ pub fn render_context_quota_popover(
                         .w(relative(bar_ratio))
                         .h_full()
                         .rounded(radius::FULL)
-                        .bg(if bar_ratio >= 0.85 {
-                            palette.status_warning
-                        } else {
-                            palette.accent_solid
-                        }),
+                        .bg(bar_color),
                 ),
         )
         .child(
@@ -363,6 +408,8 @@ pub fn render_context_quota_popover(
                 )
                 .child(
                     apply_scale(div(), scale::CAPTION)
+                        .font_features(tabular.clone())
+                        .whitespace_nowrap()
                         .text_color(palette.text_primary)
                         .child(SharedString::from(cache_str)),
                 ),
@@ -461,6 +508,7 @@ pub fn render_context_quota_popover(
             if let Some(bal) = format_quota_balance(q) {
                 card = card.child(
                     apply_scale(div(), scale::BODY_SEMIBOLD)
+                        .font_features(tabular.clone())
                         .relative()
                         .text_color(palette.text_primary)
                         .child(SharedString::from(bal)),
@@ -496,6 +544,7 @@ pub fn render_context_quota_popover(
                                 )
                                 .child(
                                     apply_scale(div(), scale::CAPTION)
+                                        .font_features(tabular.clone())
                                         .text_color(palette.text_primary)
                                         .child(SharedString::from(format!("剩余 {rem}%"))),
                                 ),

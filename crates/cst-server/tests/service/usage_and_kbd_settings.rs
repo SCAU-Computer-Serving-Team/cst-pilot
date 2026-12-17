@@ -236,7 +236,7 @@ async fn session_usage_endpoint_tracks_active_branch_and_compaction_boundaries()
     original.pop();
     fs::write(&session_file, original).unwrap();
 
-    // 2. Navigate tree to `c1` (compaction boundary with no post-compaction assistant reply) -> null cacheHitRate & null tokens
+    // 2. Navigate tree to `c1` (compaction boundary with no post-compaction assistant reply) -> null cacheHitRate & heuristic estimated tokens
     let nav_c1 = client
         .post(format!(
             "{}/api/sessions/{session_id}/tree/navigate",
@@ -266,7 +266,14 @@ async fn session_usage_endpoint_tracks_active_branch_and_compaction_boundaries()
         .unwrap();
     assert_eq!(after_c1["leafId"], "c1");
     assert!(after_c1["usage"]["cacheHitRate"].is_null());
-    assert!(after_c1["contextUsage"]["tokens"].is_null());
+    assert!(after_c1["contextUsage"]["tokens"].as_u64().unwrap() > 0);
+    assert_eq!(after_c1["contextUsage"]["source"], "estimated");
+    assert!(
+        after_c1["contextUsage"]["breakdown"]["compactionSummary"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
 
     // 3. Navigate tree to side branch `a1b`: must reflect branch B (80%), never mixing branch A!
     let nav_a1b = client

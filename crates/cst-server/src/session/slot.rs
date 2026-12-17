@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 
 use crate::discovery::SessionOwnerLock;
 use crate::session::attachments::{ImageRef, ImageStore};
+use crate::session::context_monitor::ContextMonitor;
 use crate::session::decorators::{MessageDecorators, is_browser_visible_message};
 use crate::session::events::{SessionEvents, sanitize_browser_json_in_place};
 use crate::session::inbox::{InboxError, InboxExecutor, SessionInbox};
@@ -347,6 +348,7 @@ pub struct SessionSlot {
     pub decorators: MessageDecorators,
     pub inbox: SessionInbox,
     pub events: SessionEvents,
+    pub context_monitor: Arc<ContextMonitor>,
     pub ui: ServerUiBridge,
     pub bitlocker: BitLockerSessionBridge,
     pub runbook_execs: RunbookExecRegistry,
@@ -440,6 +442,8 @@ impl SessionSlot {
         let search_for_session = search_index;
         let auto_retry: Arc<Mutex<Option<AutoRetrySnapshot>>> = Arc::new(Mutex::new(None));
         let auto_retry_for_session = auto_retry.clone();
+        let context_monitor = ContextMonitor::new(id.clone(), &session);
+        let context_monitor_for_session = context_monitor.clone();
 
         let unsub = session.subscribe(Arc::new(move |event| {
             {
@@ -485,6 +489,11 @@ impl SessionSlot {
             if let Some(projected) = decorators_for_session.project_browser_event(&event) {
                 events_for_session.publish("session", &projected);
             }
+            context_monitor_for_session.on_session_event(
+                &event,
+                hosted_for_session.session(),
+                &events_for_session,
+            );
             let is_non_visible_message_lifecycle = matches!(
                 &event,
                 AgentSessionEvent::MessageStart { message }
@@ -588,6 +597,7 @@ impl SessionSlot {
             decorators,
             inbox,
             events,
+            context_monitor,
             ui,
             bitlocker,
             runbook_execs: RunbookExecRegistry::with_coordinator(runbook_steps),
@@ -724,10 +734,8 @@ impl SessionSlot {
         let session = self.session();
         let state = session.state();
 
-        let (branch_entries, leaf_id, context_usage) =
-            session.with_context_branch(|leaf, branch, context| {
-                (branch, leaf.map(str::to_owned), context)
-            });
+        let (leaf_id, branch_entries, context_usage, usage, usage_revision) =
+            self.context_monitor.snapshot_fields(session);
         // P1-18: Keep decorated image env contexts strictly scoped to the active branch.
         self.decorators
             .refresh_image_env_contexts_from_branch(&branch_entries);
@@ -743,7 +751,6 @@ impl SessionSlot {
                 val
             })
             .collect();
-        let usage = crate::session::usage::compute_branch_usage(&branch_entries);
         let runbook_executions =
             build_runbook_executions_snapshot(&branch_entries, &self.runbook_execs);
         let mut entries_json = Vec::new();
@@ -818,6 +825,7 @@ impl SessionSlot {
             "autoRetry": auto_retry,
             "contextUsage": context_usage,
             "usage": usage,
+            "usageRevision": usage_revision,
             "queue": queue,
             "ui": self.ui.snapshot(),
         });
@@ -834,6 +842,7 @@ impl SessionSlot {
         for unsub in unsubs {
             unsub();
         }
+        self.context_monitor.close();
         self.decorators.close();
         self.ui.close();
         self.bitlocker.close();

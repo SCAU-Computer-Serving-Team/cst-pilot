@@ -37,7 +37,7 @@ import {
 import { draftKey as makeDraftKey, readSavedDrafts } from "./drafts";
 import { ModelPicker } from "./model-picker";
 import { useComposerModel } from "./use-composer-model";
-import { useSessionUsage } from "./use-session-usage";
+import { type SessionContextUsage, useSessionUsage } from "./use-session-usage";
 export type ComposerConfig = {
 	provider?: string;
 	modelId?: string;
@@ -89,7 +89,7 @@ export function Composer({
 	running?: boolean;
 	busy?: boolean;
 	queueActive?: boolean;
-	contextUsage?: { tokens: number | null; contextWindow: number; percent: number | null } | null;
+	contextUsage?: SessionContextUsage | null;
 	/** 待填的自定义总结提示词：标记块在输入框内，回车走总结而不是发消息。 */
 	summaryTag?: { label: string; onCancel: () => void };
 	onSend?: (text: string, config: ComposerConfig) => Promise<void>;
@@ -910,6 +910,7 @@ export function Composer({
 				>
 					<div className="composer-model-controls">
 						<ContextMeter
+							sessionId={sessionId}
 							usage={usage}
 							cacheHitRate={cacheHitRate}
 							provider={selected?.provider ?? ""}

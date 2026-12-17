@@ -3,10 +3,13 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { usePanelDismiss } from "../shell/panel-dismiss";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
+import { formatContextCapacityText } from "./context-spring";
 import { formatQuotaBalance, quotaProviders } from "./quota-format";
+import { useAnimatedContextMetrics } from "./use-animated-context";
 import { useProviderQuota } from "./use-quota";
+import type { SessionContextUsage } from "./use-session-usage";
 
-type ContextUsage = { tokens: number | null; contextWindow: number; percent: number | null } | null;
+type ContextUsage = SessionContextUsage | null;
 const windowNames = { rolling: "5 小时", weekly: "本周", monthly: "本月" } as const;
 const RING_CIRCUMFERENCE = 2 * Math.PI * 5.5;
 
@@ -18,18 +21,20 @@ function quotaSourceLabel(provider: string) {
 }
 
 export function ContextMeter({
+	sessionId,
 	usage,
 	cacheHitRate,
 	provider,
 	onOpen,
 }: {
+	sessionId?: string;
 	usage: ContextUsage;
 	cacheHitRate: number | null;
 	provider: string;
 	onOpen?: () => void;
 }) {
-	const percent = Math.max(0, Math.min(100, usage?.percent ?? 0));
-	const ringOffset = RING_CIRCUMFERENCE * (1 - percent / 100);
+	const rawPercent = Math.max(0, Math.min(100, usage?.percent ?? 0));
+	const ringOffset = RING_CIRCUMFERENCE * (1 - rawPercent / 100);
 	const panelId = useId();
 	const wrap = useRef<HTMLFieldSetElement>(null);
 	const panel = useRef<HTMLElement>(null);
@@ -41,6 +46,17 @@ export function ContextMeter({
 	const [pinned, setPinned] = useState(false);
 	const [dismissed, setDismissed] = useState(false);
 	const open = (pinned || hovered || focused) && !dismissed && !shell?.appActive;
+	const sessionKey = sessionId ?? "empty";
+	const animated = useAnimatedContextMetrics({
+		sessionKey,
+		active: open,
+		tokens: usage?.tokens ?? null,
+		percent: usage?.percent ?? null,
+		cacheHitRate,
+	});
+	const estimated = usage?.source === "estimated";
+	const barWarn = (animated.percent ?? 0) >= 85;
+	const ringWarn = rawPercent >= 85;
 	useEffect(() => {
 		if (open) onOpen?.();
 	}, [open, onOpen]);
@@ -126,7 +142,7 @@ export function ContextMeter({
 				data-open={open || undefined}
 				aria-expanded={open}
 				aria-controls={panelId}
-				aria-label={usage?.percent == null ? "上下文用量未知" : `上下文用量 ${Math.round(percent)}%`}
+				aria-label={usage?.percent == null ? "上下文用量未知" : `上下文用量 ${Math.round(rawPercent)}%`}
 				onPointerDown={() => {
 					pointerActivating.current = true;
 					queueMicrotask(() => {
@@ -147,10 +163,18 @@ export function ContextMeter({
 					}
 				}}
 			>
-				<svg className="context-ring" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+				<svg
+					key={sessionKey}
+					className="context-ring"
+					width="14"
+					height="14"
+					viewBox="0 0 14 14"
+					aria-hidden="true"
+				>
 					<circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--border-strong)" strokeWidth="2" />
 					<circle
 						className="context-ring-value"
+						data-warn={ringWarn || undefined}
 						cx="7"
 						cy="7"
 						r="5.5"
@@ -161,7 +185,7 @@ export function ContextMeter({
 						strokeDashoffset={ringOffset}
 						strokeLinecap="round"
 						transform="rotate(-90 7 7)"
-						style={{ opacity: percent > 0 ? 1 : 0 }}
+						style={{ opacity: rawPercent > 0 ? 1 : 0 }}
 					/>
 				</svg>
 			</button>
@@ -176,18 +200,16 @@ export function ContextMeter({
 				<span className="context-row">
 					<span className="context-label">上下文容量</span>
 					<span className="context-value">
-						{usage?.tokens == null
-							? "用量未知"
-							: `${usage.tokens.toLocaleString("zh-CN")} / ${usage.contextWindow.toLocaleString("zh-CN")} (${usage.percent == null ? "占比未知" : `${usage.percent.toFixed(1)}%`})`}
+						{formatContextCapacityText(animated.tokens, usage?.contextWindow ?? 0, animated.percent, estimated)}
 					</span>
 				</span>
 				<span className="context-progress" aria-hidden="true">
-					<span style={{ transform: `scaleX(${percent / 100})` }} />
+					<span data-warn={barWarn || undefined} style={{ transform: `scaleX(${animated.barRatio})` }} />
 				</span>
 				<span className="context-row context-row--sub">
 					<span className="context-label">平均缓存命中率</span>
 					<span className="context-value context-value--strong">
-						{cacheHitRate == null ? "暂无缓存数据" : `${(cacheHitRate * 100).toFixed(1)}%`}
+						{animated.cacheHitRate == null ? "暂无缓存数据" : `${(animated.cacheHitRate * 100).toFixed(1)}%`}
 					</span>
 				</span>
 				{showQuota && (

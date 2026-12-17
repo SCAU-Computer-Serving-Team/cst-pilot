@@ -1226,6 +1226,8 @@ pub async fn handle_sessions_route(
 
                     slot.events
                         .publish("session", &json!({ "type": "session_tree" }));
+                    slot.context_monitor
+                        .refresh_and_publish(slot.session(), &slot.events);
                     state.pool.global_events.publish(
                         "state",
                         &json!({

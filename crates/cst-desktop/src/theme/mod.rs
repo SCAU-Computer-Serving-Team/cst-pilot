@@ -576,6 +576,116 @@ pub mod motion {
         .clamp(0.0, 1.0)
     }
 
+    /// Angular frequency (`rad/s`) for synchronized critically-damped context capacity & metric springs.
+    pub const CONTEXT_SPRING_OMEGA: f64 = 14.0;
+
+    /// Exact closed-form step for a critically-damped scalar spring (zero overshoot, C1 continuous).
+    pub fn step_critically_damped_spring_f64(
+        pos: f64,
+        vel: f64,
+        target: f64,
+        dt_sec: f64,
+        omega: f64,
+        pos_eps: f64,
+        vel_eps: f64,
+    ) -> (f64, f64, bool) {
+        if !target.is_finite() {
+            return (0.0, 0.0, true);
+        }
+        if !pos.is_finite() || !vel.is_finite() {
+            return (target, 0.0, true);
+        }
+        let dt = dt_sec.clamp(0.0, 0.05);
+        let x0 = pos - target;
+        if x0.abs() <= pos_eps && vel.abs() <= vel_eps {
+            return (target, 0.0, true);
+        }
+        if dt == 0.0 {
+            return (pos, vel, false);
+        }
+        let c1 = x0;
+        let c2 = vel + omega * x0;
+        let decay = (-omega * dt).exp();
+        let next_pos = target + (c1 + c2 * dt) * decay;
+        let next_vel = (c2 - omega * (c1 + c2 * dt)) * decay;
+        if (next_pos - target).abs() <= pos_eps && next_vel.abs() <= vel_eps {
+            (target, 0.0, true)
+        } else {
+            (next_pos, next_vel, false)
+        }
+    }
+
+    /// Scoped, interruptible critically-damped scalar spring for live metrics (tokens, percent, cache rate).
+    ///
+    /// Snaps immediately when `scope_key` changes (session switch / popover reopen), on first non-null
+    /// reading, or when `reduce_motion` is active; smoothly retargets with preserved velocity during live updates.
+    #[allow(clippy::too_many_arguments)]
+    pub fn animated_spring_f64(
+        id: impl Into<SharedString>,
+        scope_key: &str,
+        target: Option<f64>,
+        omega: f64,
+        pos_eps: f64,
+        vel_eps: f64,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<f64> {
+        #[derive(Clone)]
+        struct SpringScalarState {
+            scope_key: String,
+            pos: f64,
+            vel: f64,
+            last_tick: Instant,
+            initialized: bool,
+        }
+
+        let state_id = SharedString::from(format!("spring-f64-{}", id.into()));
+        let now = cx.background_executor().now();
+        let initial_scope = scope_key.to_owned();
+        let state = window.use_keyed_state(state_id, cx, |_, _| SpringScalarState {
+            scope_key: initial_scope,
+            pos: 0.0,
+            vel: 0.0,
+            last_tick: now,
+            initialized: false,
+        });
+        let reduce_motion = cx.reduce_motion();
+        let vp = window.viewport_size();
+        let minimized = f32::from(vp.width) <= 1.0 || f32::from(vp.height) <= 1.0;
+        let window_live = window.is_visible() && !minimized;
+
+        let (result, keep_running) = state.update(cx, |st, _| {
+            let Some(t) = target.filter(|v| v.is_finite()) else {
+                st.initialized = false;
+                st.vel = 0.0;
+                st.last_tick = now;
+                return (None, false);
+            };
+            let scope_changed = st.scope_key != scope_key;
+            if reduce_motion || !st.initialized || scope_changed {
+                st.scope_key.clear();
+                st.scope_key.push_str(scope_key);
+                st.pos = t;
+                st.vel = 0.0;
+                st.last_tick = now;
+                st.initialized = true;
+                return (Some(t), false);
+            }
+            let dt = now.saturating_duration_since(st.last_tick).as_secs_f64();
+            st.last_tick = now;
+            let (next_pos, next_vel, settled) =
+                step_critically_damped_spring_f64(st.pos, st.vel, t, dt, omega, pos_eps, vel_eps);
+            st.pos = next_pos;
+            st.vel = next_vel;
+            (Some(next_pos), !settled)
+        });
+
+        if keep_running && window_live {
+            window.request_animation_frame();
+        }
+        result
+    }
+
     /// Interruptible `150ms ease_out` checkbox container fill & border interpolation (`bg_workspace <-> accent_solid`).
     pub fn animated_checkbox_colors(
         id: impl Into<SharedString>,
@@ -2947,5 +3057,52 @@ mod tests {
             assert_ne!(palette.bg_glass, palette.bg_item_active);
             assert_ne!(palette.bg_glass, palette.status_danger_subtle);
         }
+    }
+
+    #[test]
+    fn context_spring_converges_without_overshoot_on_rise_and_compaction_drop() {
+        let mut pos = 12_000.0;
+        let mut vel = 0.0;
+        let target = 30_000.0;
+        for _ in 0..60 {
+            let (np, nv, settled) = super::motion::step_critically_damped_spring_f64(
+                pos,
+                vel,
+                target,
+                1.0 / 60.0,
+                super::motion::CONTEXT_SPRING_OMEGA,
+                0.45,
+                10.0,
+            );
+            assert!(np >= pos - 1e-6);
+            assert!(np <= target + 1e-6);
+            pos = np;
+            vel = nv;
+            if settled {
+                break;
+            }
+        }
+        assert_eq!(pos, target);
+
+        let compacted = 1_800.0;
+        for _ in 0..60 {
+            let (np, nv, settled) = super::motion::step_critically_damped_spring_f64(
+                pos,
+                vel,
+                compacted,
+                1.0 / 60.0,
+                super::motion::CONTEXT_SPRING_OMEGA,
+                0.45,
+                10.0,
+            );
+            assert!(np <= pos + 1e-6);
+            assert!(np >= compacted - 1e-6);
+            pos = np;
+            vel = nv;
+            if settled {
+                break;
+            }
+        }
+        assert_eq!(pos, compacted);
     }
 }

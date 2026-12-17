@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use crate::extensions::ContextUsage;
+use crate::extensions::{ContextBreakdown, ContextUsage, ContextUsageSource, LiveContextUsage};
 use crate::messages::{
     BashExecutionMessage, BranchSummaryMessage, CompactionSummaryMessage, CustomMessage,
     CustomMessageContent, convert_to_llm_with_options,
@@ -338,6 +338,71 @@ pub fn context_usage_for_branch(
         tokens: Some(estimate.tokens),
         context_window,
         percent: Some((estimate.tokens as f64 / context_window as f64) * 100.0),
+    })
+}
+
+/// Live context monitor snapshot for the active branch, including post-compaction
+/// estimation, in-flight streaming token delta, and category breakdown.
+pub fn live_context_usage_for_branch(
+    projection: &SessionProjection,
+    branch: &[SessionEntry],
+    context_window: u64,
+    streaming_delta_tokens: u64,
+) -> Option<LiveContextUsage> {
+    if context_window == 0 {
+        return None;
+    }
+    let estimate = estimate_projected_context_tokens(projection, branch);
+    let tokens = estimate.tokens.saturating_add(streaming_delta_tokens);
+    let source = if estimate.last_usage_index.is_some() {
+        if estimate.trailing_tokens > 0 || streaming_delta_tokens > 0 {
+            ContextUsageSource::Hybrid
+        } else {
+            ContextUsageSource::Exact
+        }
+    } else if tokens == 0 && branch.is_empty() {
+        ContextUsageSource::Exact
+    } else {
+        ContextUsageSource::Estimated
+    };
+
+    let mut breakdown = ContextBreakdown {
+        system: get_agent_current_system_message(&projection.messages)
+            .as_ref()
+            .map_or(0, estimate_system_message_tokens),
+        streaming_delta: streaming_delta_tokens,
+        ..ContextBreakdown::default()
+    };
+    for msg in &projection.messages {
+        match msg {
+            AgentMessage::System(_) => {}
+            AgentMessage::ToolResult(_) => {
+                breakdown.tool_results =
+                    breakdown.tool_results.saturating_add(estimate_tokens(msg));
+            }
+            AgentMessage::Custom(c) if c.role == "compactionSummary" => {
+                breakdown.compaction_summary = breakdown
+                    .compaction_summary
+                    .saturating_add(estimate_tokens(msg));
+            }
+            AgentMessage::Custom(c) if c.role == "branchSummary" => {
+                breakdown.branch_summary = breakdown
+                    .branch_summary
+                    .saturating_add(estimate_tokens(msg));
+            }
+            _ => {
+                breakdown.messages = breakdown.messages.saturating_add(estimate_tokens(msg));
+            }
+        }
+    }
+
+    Some(LiveContextUsage {
+        tokens,
+        context_window,
+        percent: (tokens as f64 / context_window as f64) * 100.0,
+        source,
+        streaming_delta_tokens,
+        breakdown,
     })
 }
 
@@ -1259,4 +1324,46 @@ pub async fn compact(
         usage: Some(summary_usage),
         details,
     })
+}
+
+#[cfg(test)]
+mod live_context_tests {
+    use super::*;
+    use crate::session_manager::SessionManager;
+
+    #[test]
+    fn live_context_usage_estimates_immediately_after_compaction_and_adds_streaming_delta() {
+        let mut manager = SessionManager::in_memory("/tmp".to_owned(), None, None).unwrap();
+        let u1 = manager
+            .append_message(AgentMessage::User(UserMessage {
+                content: UserContent::Text("a".repeat(400)),
+                timestamp: 1,
+            }))
+            .unwrap();
+        let _c1 = manager
+            .append_compaction(
+                "Summary of previous conversation context for live estimation.".repeat(4),
+                Some(u1),
+                5_000,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let branch = manager.get_branch(None);
+        let projection = manager.build_session_projection();
+
+        // Upstream contract remains None right after compaction.
+        let strict = context_usage_for_branch(&projection, &branch, 100_000).unwrap();
+        assert!(strict.tokens.is_none());
+
+        // Live monitor reports immediate heuristic estimate + compactionSummary breakdown + streaming delta.
+        let live = live_context_usage_for_branch(&projection, &branch, 100_000, 125).unwrap();
+        assert_eq!(live.source, ContextUsageSource::Estimated);
+        assert!(live.tokens > 125);
+        assert!(live.breakdown.compaction_summary > 0);
+        assert_eq!(live.streaming_delta_tokens, 125);
+        assert_eq!(live.breakdown.streaming_delta, 125);
+        assert!((live.percent - (live.tokens as f64 / 100_000.0) * 100.0).abs() < 1e-9);
+    }
 }

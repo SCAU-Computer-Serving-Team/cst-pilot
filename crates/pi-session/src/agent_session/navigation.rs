@@ -715,6 +715,40 @@ impl AgentSession {
         read(leaf.as_deref(), branch, context_usage)
     }
 
+    /// Read the leaf, branch and live context monitor snapshot (including post-compaction
+    /// heuristic estimate and in-flight streaming token delta) from one session-manager snapshot.
+    pub fn with_live_context_branch<R>(
+        &self,
+        streaming_delta_tokens: u64,
+        read: impl FnOnce(
+            Option<&str>,
+            Vec<SessionEntry>,
+            Option<crate::extensions::LiveContextUsage>,
+        ) -> R,
+    ) -> R {
+        let context_window = if self.has_configured_model() {
+            self.limits_model().context_window
+        } else {
+            0
+        };
+        let (leaf, branch, projection) = self.with_session_manager(|sm| {
+            (
+                sm.get_leaf_id().map(str::to_owned),
+                sm.get_branch(None),
+                (context_window > 0).then(|| sm.build_session_projection()),
+            )
+        });
+        let context_usage = projection.as_ref().and_then(|projection| {
+            crate::compaction::live_context_usage_for_branch(
+                projection,
+                &branch,
+                context_window,
+                streaming_delta_tokens,
+            )
+        });
+        read(leaf.as_deref(), branch, context_usage)
+    }
+
     pub fn get_session_stats(&self) -> SessionStats {
         let entries = self.with_session_manager(SessionManager::get_entries);
         let mut user_messages = 0usize;

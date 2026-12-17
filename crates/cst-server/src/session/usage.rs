@@ -6,8 +6,9 @@ use cst_os::Storage;
 use pi_agent::AgentMessage;
 use pi_ai::StopReason;
 use pi_session::{
-    AgentSession, ContextUsage, FileEntry, SessionEntry, SessionManager, context_usage_for_branch,
-    find_latest_response, is_virtual_model, parse_session_entry_line,
+    AgentSession, ContextBreakdown, ContextUsageSource, FileEntry, LiveContextUsage, SessionEntry,
+    SessionManager, find_latest_response, is_virtual_model, live_context_usage_for_branch,
+    parse_session_entry_line,
 };
 use serde::Serialize;
 
@@ -35,13 +36,25 @@ pub struct SessionUsageSummary {
     pub cache_hit_rate: Option<f64>,
 }
 
+impl Default for SessionUsageSummary {
+    fn default() -> Self {
+        Self {
+            scope: "last_assistant",
+            source_entry_id: None,
+            tokens: SessionUsageTokens::default(),
+            cache_hit_rate: None,
+        }
+    }
+}
+
 /// `GET /api/sessions/:id/usage` 响应载荷。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionUsagePayload {
+    pub revision: u64,
     pub session_id: String,
     pub leaf_id: Option<String>,
-    pub context_usage: Option<ContextUsage>,
+    pub context_usage: Option<LiveContextUsage>,
     pub usage: SessionUsageSummary,
 }
 
@@ -114,7 +127,8 @@ pub fn build_session_usage_payload(
     session_id: &str,
     session: &AgentSession,
 ) -> SessionUsagePayload {
-    session.with_context_branch(|leaf_id, branch, context_usage| SessionUsagePayload {
+    session.with_live_context_branch(0, |leaf_id, branch, context_usage| SessionUsagePayload {
+        revision: 0,
         session_id: session_id.to_owned(),
         leaf_id: leaf_id.map(str::to_owned),
         context_usage,
@@ -242,7 +256,7 @@ impl SessionPool {
         }
         let loaded = self.slots.lock().await.get(id).cloned();
         if let Some(slot) = loaded {
-            return Ok(build_session_usage_payload(id, slot.session()));
+            return Ok(slot.context_monitor.current_payload(slot.session()));
         }
 
         let kit = self.host.kit();
@@ -274,7 +288,7 @@ impl SessionPool {
             (
                 manager.get_leaf_id().map(str::to_owned),
                 compute_branch_usage(&branch),
-                context_usage_for_branch(&projection, &branch, window),
+                live_context_usage_for_branch(&projection, &branch, window, 0),
             )
         } else {
             let unflushed = self.read_unflushed_sync(id);
@@ -291,14 +305,18 @@ impl SessionPool {
                 .map(|model| (model.provider, model.model_id))
                 .unwrap_or_else(default_model);
             let window = explicit_model(runtime, &provider, &model_id).context_window;
-            let context = (window > 0).then_some(ContextUsage {
-                tokens: Some(0),
+            let context = (window > 0).then_some(LiveContextUsage {
+                tokens: 0,
                 context_window: window,
-                percent: Some(0.0),
+                percent: 0.0,
+                source: ContextUsageSource::Exact,
+                streaming_delta_tokens: 0,
+                breakdown: ContextBreakdown::default(),
             });
             (None, compute_branch_usage(&[]), context)
         };
         Ok(SessionUsagePayload {
+            revision: 0,
             session_id: id.to_owned(),
             leaf_id,
             context_usage,

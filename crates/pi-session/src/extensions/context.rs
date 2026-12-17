@@ -12,6 +12,36 @@ pub struct ContextUsage {
     pub percent: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextUsageSource {
+    Exact,
+    Hybrid,
+    Estimated,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextBreakdown {
+    pub system: u64,
+    pub messages: u64,
+    pub tool_results: u64,
+    pub compaction_summary: u64,
+    pub branch_summary: u64,
+    pub streaming_delta: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveContextUsage {
+    pub tokens: u64,
+    pub context_window: u64,
+    pub percent: f64,
+    pub source: ContextUsageSource,
+    pub streaming_delta_tokens: u64,
+    pub breakdown: ContextBreakdown,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CompactOptions {
     pub custom_instructions: Option<String>,

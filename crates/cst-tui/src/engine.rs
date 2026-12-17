@@ -5730,6 +5730,10 @@ fn build_status_bar_data(
     let context_window_tokens = ctx_usage
         .and_then(|u| u.get("contextWindow").or_else(|| u.get("limit")))
         .and_then(serde_json::Value::as_u64);
+    let context_estimated = ctx_usage
+        .and_then(|u| u.get("source"))
+        .and_then(serde_json::Value::as_str)
+        == Some("estimated");
 
     let usage = ctx.active_session.and_then(|s| s.usage.as_ref());
     let tokens = usage.and_then(|u| u.get("tokens"));
@@ -5785,6 +5789,7 @@ fn build_status_bar_data(
         status_elapsed_label,
         context_used_tokens,
         context_window_tokens,
+        context_estimated,
         model_provider: provider.to_owned(),
         model_id: model_id.to_owned(),
         thinking_level: thinking.to_owned(),

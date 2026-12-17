@@ -276,6 +276,7 @@ pub struct ComposerView {
     comp_last_pointer: Option<Point<Pixels>>,
     comp_tracker: KbdDynamicBoundsTracker,
     context_popover_open: bool,
+    context_popover_open_epoch: u64,
     context_presence: TransitionState<f32>,
     context_prior_focus: Option<FocusHandle>,
     cached_quota_provider: Option<String>,
@@ -404,6 +405,7 @@ impl ComposerView {
             comp_last_pointer: None,
             comp_tracker: KbdDynamicBoundsTracker::new(),
             context_popover_open: false,
+            context_popover_open_epoch: 0,
             context_presence: TransitionState::default(),
             context_prior_focus: None,
             cached_quota_provider: None,
@@ -1750,6 +1752,7 @@ impl ComposerView {
         self.close_picker();
         self.context_popover_open = !self.context_popover_open;
         if self.context_popover_open {
+            self.context_popover_open_epoch = self.context_popover_open_epoch.wrapping_add(1);
             self.context_prior_focus = window.focused(cx);
             self.context_btn_focus.focus(window, cx);
             self.refresh_quota_for_provider(provider, false, cx);
@@ -3079,11 +3082,16 @@ impl Render for ComposerView {
                 cx,
             ));
 
+        let session_scope = match &self.draft_key {
+            DraftKey::Session(sid) => sid.as_str(),
+            DraftKey::NewSession => "new",
+        };
         let ent_ctx_btn = entity.clone();
         let prov_for_ctx = cur_provider.clone();
         let context_ring = div()
             .on_prepaint(move |bounds, _, _| tr_ctx.set("footer-2", bounds))
             .child(render_context_ring_button(
+                session_scope,
                 percent_opt,
                 &self.context_btn_focus,
                 &palette,
@@ -3257,6 +3265,7 @@ impl Render for ComposerView {
             let ent_retry = entity.clone();
             let ent_acc = entity.clone();
             let prov_retry = cur_provider.clone();
+            let ctx_metric_scope = format!("{session_scope}:{}", self.context_popover_open_epoch);
             gpui::deferred(
                 div()
                     .absolute()
@@ -3265,6 +3274,7 @@ impl Render for ComposerView {
                     .pb(space::SM)
                     .child(render_context_quota_popover(
                         ctx_open,
+                        &ctx_metric_scope,
                         ctx_progress,
                         &cur_provider,
                         context_usage,

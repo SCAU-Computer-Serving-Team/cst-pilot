@@ -199,3 +199,10 @@
 - **结论**：Runbook 沿用宿主权限，从注册表还原 `PATH`（`System32` 优先）、宿主 `%TEMP%`、`.BAT/.CMD` 与 `RemoteSigned` 并剥离凭据；工作目录定在 `.state/tmp`，用 `$host.SetShouldExit` 保输出；单条 `Remove-Item` 抑错仅缺失或占用记跳过；新建清单拒 `cmd`（留旧记录回放）。
 - **依据**：修复 `--sanitize-env` 找不到 `pnpm`、`%TEMP%` 自锁、`Format-Table` 吞输出与误降级 `cmd`。
 - **放弃**：Runbook 降权或裁剪 `PATH`；`-ExecutionPolicy Bypass`。
+
+## ADR-057：会话级实时上下文监看与 `h5jG6d` 同步临界阻尼动效
+
+- **日期 / 状态**：`2026-12-17` · 生效
+- **结论**：每个 `SessionSlot` 挂载 `ContextMonitor`，离散事件即时重算、流式增量按 `350ms` 节流，经会话 SSE 单跳直推带 `revision`、`source` 与分项结构的 `context_usage_updated`；三端 `h5jG6d` 数值与进度条共用临界阻尼弹簧（`ω=14`）加等宽数字渲染，不预估未发草稿。
+- **依据**：消除压缩后空档与双跳拉取延迟，防止数字跳变抖动，并为后续上下文明细与裁剪能力统一底座。
+- **放弃**：轮询 `/usage`；在输入框实时叠加未发草稿预估。
