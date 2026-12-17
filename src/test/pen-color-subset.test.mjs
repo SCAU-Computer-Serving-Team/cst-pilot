@@ -100,9 +100,9 @@ const EXCEPTIONS = {
   // 既有帧 context 记录的深色体系取值
   "E0E0E0": "聊天工作台 HeroUI 表格行描边（主画布既有元件）",
   // cst-pilot-desktop.pen 浮层玻璃与遮罩变量
-  "18181C": "桌面端浮层玻璃与弹窗底色 $bg-glass / $bg-modal（dark）",
+  "1E1E28": "桌面端浮层玻璃与弹窗底色 $bg-glass / $bg-modal（dark）",
   "111114": "桌面端模态遮罩底色 $bg-scrim（light）",
-  "040406": "桌面端模态遮罩底色 $bg-scrim（dark）",
+  "09090D": "桌面端模态遮罩底色 $bg-scrim（dark）",
   // cst-pilot-desktop.pen「00G · 应用图标定稿与品牌视觉」（om887）：品牌图标展示台与阳极黑瓷材质色
   "0C0D10": "om887 品牌图标展示台深色底板",
   "141518": "om887 阳极黑瓷图标底色",

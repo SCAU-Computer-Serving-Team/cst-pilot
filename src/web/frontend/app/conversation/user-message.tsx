@@ -61,16 +61,20 @@ export function UserMessage({
 		if (typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return false;
 		return message.clientMessageId ? messageOutbox().claimEntrance(message.clientMessageId) : fresh;
 	});
+	const [actionsEntering, setActionsEntering] = useState(() => entering);
 	useEffect(() => {
-		if (!entering) return;
+		if (!entering && !actionsEntering) return;
 		const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
 		const sync = () => {
-			if (motion.matches) setEntering(false);
+			if (motion.matches) {
+				setEntering(false);
+				setActionsEntering(false);
+			}
 		};
 		sync();
 		motion.addEventListener("change", sync);
 		return () => motion.removeEventListener("change", sync);
-	}, [entering]);
+	}, [entering, actionsEntering]);
 	const { copied, copy } = useCopyFeedback({
 		onCopied: () => onNotice?.("已复制消息内容"),
 		onError: () => onError?.("无法复制，请检查浏览器权限。"),
@@ -428,7 +432,13 @@ export function UserMessage({
 					)}
 				</div>
 				{!format && !outgoing && (
-					<div className="user-bubble-actions">
+					<div
+						className="user-bubble-actions"
+						data-fresh={actionsEntering || undefined}
+						onAnimationEnd={(event) => {
+							if (event.animationName === "user-actions-in") setActionsEntering(false);
+						}}
+					>
 						{editing ? (
 							<>
 								<ActionTooltip label="取消编辑" isDisabled={tooltipsDisabled}>

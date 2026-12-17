@@ -43,9 +43,9 @@ impl SkyPreset {
             // Both stops (and the colors between them) meet 4.5:1 against the white heading,
             // including when a short or resized window moves the heading down the gradient.
             Self::HomeLight => (rgba(0x1E2A_6CFF).into(), rgba(0x6072_ABFF).into()),
-            Self::HomeDark => (rgba(0x1319_2BFF).into(), rgba(0x0D0D_11FF).into()),
+            Self::HomeDark => (rgba(0x1B22_3DFF).into(), rgba(0x1616_1DFF).into()),
             Self::LoginLight => (rgba(0xE6F2_FFFF).into(), rgba(0x80B3_FFFF).into()),
-            Self::LoginDark => (rgba(0x4A5A_A0FF).into(), rgba(0x1C1C_1CFF).into()),
+            Self::LoginDark => (rgba(0x4A5A_A0FF).into(), rgba(0x1616_1DFF).into()),
         }
     }
 }

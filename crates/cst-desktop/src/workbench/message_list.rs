@@ -632,8 +632,29 @@ fn turn_stable_key(turn: &Turn, turn_idx: usize) -> String {
         .map(TurnEntry::stable_key)
         .or_else(|| turn.summary.as_ref().map(TurnEntry::stable_key))
         .or_else(|| turn.compaction.as_ref().map(TurnEntry::stable_key))
-        .or_else(|| turn.assistants.first().map(TurnEntry::stable_key))
+        .or_else(|| {
+            turn.assistants.first().map(|a| {
+                if a.timestamp_ms > 0 {
+                    format!("asst-ts:{}", a.timestamp_ms)
+                } else {
+                    a.stable_key()
+                }
+            })
+        })
         .unwrap_or_else(|| format!("idx-{turn_idx}"))
+}
+
+/// Stable `MarkdownStreamStore` key for a turn's trailing assistant Markdown block.
+/// Keyed by `(turn_key, assistant_idx)` rather than `entry.id` so `streaming_assistant` ->
+/// `message_end` (`stream-assistant-N`) -> `entry_appended` (`<uuid>`) never recreates the
+/// `TextViewState` entity or replays entrance animations.
+fn final_markdown_stream_key(turn_key: &str, assistant_count: usize) -> String {
+    format!("final:{turn_key}:{}", assistant_count.saturating_sub(1))
+}
+
+/// Stable `MarkdownStreamStore` key for an intermediate visible assistant text block.
+fn visible_text_stream_key(turn_key: &str, seg_idx: usize, part_idx: usize) -> String {
+    format!("mid:{turn_key}:{seg_idx}:{part_idx}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1029,6 +1050,10 @@ pub struct MessageListView {
     markdown_store: MarkdownStreamStore,
     copy_tracker: CopyFeedbackTracker,
     turn_started_instants: BTreeMap<String, Instant>,
+    entrance_seeded_session_id: Option<String>,
+    known_user_keys: BTreeSet<String>,
+    animated_outbox_ids: BTreeSet<String>,
+    active_working_enter_key: Option<(String, String)>,
     attachment_cache: BTreeMap<String, Arc<Image>>,
     attachment_loading: BTreeSet<String>,
     attachment_generation: u64,
@@ -1087,6 +1112,10 @@ impl MessageListView {
             markdown_store: MarkdownStreamStore::default(),
             copy_tracker: CopyFeedbackTracker::default(),
             turn_started_instants: BTreeMap::new(),
+            entrance_seeded_session_id: None,
+            known_user_keys: BTreeSet::new(),
+            animated_outbox_ids: BTreeSet::new(),
+            active_working_enter_key: None,
             attachment_cache: BTreeMap::new(),
             attachment_loading: BTreeSet::new(),
             attachment_generation: 0,
@@ -1238,6 +1267,10 @@ impl MessageListView {
         self.hovered_warnings.clear();
         self.retain_seen_secret_inputs(false, cx);
         self.copy_tracker = CopyFeedbackTracker::default();
+        self.entrance_seeded_session_id = None;
+        self.known_user_keys.clear();
+        self.animated_outbox_ids.clear();
+        self.active_working_enter_key = None;
         self.markdown_store.clear();
         self.turn_started_instants.clear();
         self.live_elapsed_timer_task = None;
@@ -2486,6 +2519,45 @@ impl MessageListView {
                 },
             ));
 
+        let msg_json = user_entry.raw.get("message").unwrap_or(&user_entry.raw);
+        let client_msg_id = msg_json
+            .get("clientMessageId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let outbox_linked = client_msg_id
+            .as_ref()
+            .is_some_and(|cid| self.animated_outbox_ids.contains(cid));
+        let is_fresh_user = !self.known_user_keys.contains(turn_key) || outbox_linked;
+        let enter_key = if let Some(cid) = client_msg_id.filter(|_| outbox_linked) {
+            format!("user:{session_id}:{cid}")
+        } else {
+            format!("user:{session_id}:{turn_key}")
+        };
+        let animated_bubble = motion::animate_user_bubble_enter(
+            enter_key.clone(),
+            div()
+                .w_full()
+                .flex()
+                .justify_end()
+                .child(bubble)
+                .into_any_element(),
+            is_fresh_user,
+            window,
+            cx,
+        );
+        let animated_actions = motion::animate_user_actions_enter(
+            enter_key,
+            div()
+                .w_full()
+                .flex()
+                .justify_end()
+                .child(action_bar)
+                .into_any_element(),
+            is_fresh_user,
+            window,
+            cx,
+        );
+
         div()
             .id(SharedString::from(format!("turn-user-{turn_key}")))
             .test_support()
@@ -2494,8 +2566,8 @@ impl MessageListView {
             .flex_col()
             .items_end()
             .gap(space::XS)
-            .child(bubble)
-            .child(action_bar)
+            .child(animated_bubble)
+            .child(animated_actions)
             .into_any_element()
     }
 
@@ -2810,7 +2882,8 @@ impl MessageListView {
             )));
         }
 
-        outer.into_any_element()
+        let enter_key = format!("user:{session_id}:{mid}");
+        motion::animate_user_bubble_enter(enter_key, outer.into_any_element(), true, window, cx)
     }
 
     fn normal_tool_view(
@@ -3932,6 +4005,12 @@ impl MessageListView {
                                             match &tp.part {
                                                 ConversationPart::Text(txt) => {
                                                     txt.len().hash(&mut h);
+                                                    let sk = visible_text_stream_key(
+                                                        &turn_key, seg_idx, *part_idx,
+                                                    );
+                                                    self.markdown_store
+                                                        .committed_len(&sk)
+                                                        .hash(&mut h);
                                                 }
                                                 ConversationPart::Special { kind, call } => {
                                                     let dkey =
@@ -4009,6 +4088,8 @@ impl MessageListView {
                     messages_generation.hash(&mut h);
                     is_live_turn.hash(&mut h);
                     split.final_text.len().hash(&mut h);
+                    let sk = final_markdown_stream_key(&turn_key, turn.assistants.len());
+                    self.markdown_store.committed_len(&sk).hash(&mut h);
                     let top_gap = next_asst_gap(pushed_user, &mut pushed_assistant);
                     rows.push(MessageListRow {
                         key: format!("f:{turn_key}"),
@@ -4324,6 +4405,7 @@ impl MessageListView {
                     rctx.reduce_motion,
                     palette,
                     entity,
+                    window,
                     cx,
                 )
             }
@@ -4809,7 +4891,15 @@ impl MessageListView {
             .or_insert(now);
         let live_elapsed_ms = now_epoch_ms().saturating_sub(started_ms);
         let label = format!("工作中 {}", format_live_duration_zh(live_elapsed_ms));
-        div()
+        let working_enter_key = match &self.active_working_enter_key {
+            Some((s, k)) if s == session_id => k.clone(),
+            _ => {
+                let k = format!("working:{session_id}:{started_ms}");
+                self.active_working_enter_key = Some((session_id.to_owned(), k.clone()));
+                k
+            }
+        };
+        let row = div()
             .id(SharedString::from(format!(
                 "process-hdr-optimistic-{session_id}"
             )))
@@ -4833,7 +4923,8 @@ impl MessageListView {
                 window,
                 cx,
             ))
-            .into_any_element()
+            .into_any_element();
+        motion::animate_working_row_enter(working_enter_key, row, true, window, cx)
     }
 
     fn ensure_live_elapsed_timer(
@@ -5195,7 +5286,20 @@ impl MessageListView {
                 seg_box = seg_box.child(animated_body);
             }
 
-            seg_box.into_any_element()
+            let seg_el = seg_box.into_any_element();
+            if is_live_turn && seg_idx == 0 {
+                let working_enter_key = match &self.active_working_enter_key {
+                    Some((s, k)) if s == &session.id => k.clone(),
+                    _ => {
+                        let k = format!("working:{}:{turn_key}", session.id);
+                        self.active_working_enter_key = Some((session.id.clone(), k.clone()));
+                        k
+                    }
+                };
+                motion::animate_working_row_enter(working_enter_key, seg_el, true, window, cx)
+            } else {
+                seg_el
+            }
         }
     }
 
@@ -5276,12 +5380,20 @@ impl MessageListView {
                 };
                 match &tp.part {
                     ConversationPart::Text(txt) if !txt.trim().is_empty() => {
-                        let stream_key =
-                            format!("mid:{turn_key}:{}:{seg_idx}:{v_idx}", tp.entry_key);
-                        let md_entity = self.markdown_store.sync_entry(&stream_key, txt, cx);
+                        let stream_key = visible_text_stream_key(&turn_key, seg_idx, v_idx);
+                        // Intermediate visible text already precedes a tool call or image in
+                        // `split_turn`, so it is already complete and must never replay entrance.
+                        let synced = self.markdown_store.sync_entry_paced(
+                            &stream_key,
+                            txt,
+                            false,
+                            reduce_motion,
+                            window,
+                            cx,
+                        );
                         super::markdown_view::render_assistant_markdown_with_copy_notice(
-                            &md_entity,
-                            is_live_turn && tp.is_final_entry,
+                            &synced.entity,
+                            synced.keep_stream_motion,
                             reduce_motion,
                             palette,
                             markdown_style.clone(),
@@ -5413,6 +5525,7 @@ impl MessageListView {
         reduce_motion: bool,
         palette: &DesktopPalette,
         entity: &Entity<Self>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let Some(split) = prepared_turn.split.as_ref() else {
@@ -5422,22 +5535,25 @@ impl MessageListView {
             return div().into_any_element();
         }
         let turn_key = turn_stable_key(&prepared_turn.turn, turn_idx);
-        let stream_key = split
-            .final_entry_id
-            .clone()
-            .unwrap_or_else(|| format!("final:{turn_key}"));
-        let md_entity = self
-            .markdown_store
-            .sync_entry(&stream_key, &split.final_text, cx);
-        super::markdown_view::render_assistant_markdown_with_copy_notice(
-            &md_entity,
+        let stream_key = final_markdown_stream_key(&turn_key, prepared_turn.turn.assistants.len());
+        let synced = self.markdown_store.sync_entry_paced(
+            &stream_key,
+            &split.final_text,
             is_live_turn,
+            reduce_motion,
+            window,
+            cx,
+        );
+        let md_el = super::markdown_view::render_assistant_markdown_with_copy_notice(
+            &synced.entity,
+            synced.keep_stream_motion,
             reduce_motion,
             palette,
             markdown_style.clone(),
             Some(Self::markdown_code_copied_callback(entity)),
         )
-        .into_any_element()
+        .into_any_element();
+        motion::animate_stream_rise_enter(stream_key, md_el, synced.freshly_started, window, cx)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5888,7 +6004,7 @@ impl MessageListView {
                 col.into_any_element()
             }
             ConversationPart::Text(txt) => {
-                let stream_key = format!("proc:{turn_key}:{seg_key}:{}:{part_idx}", tp.entry_key);
+                let stream_key = format!("proc:{turn_key}:{seg_key}:{part_idx}");
                 let md_entity = self.markdown_store.sync_entry(&stream_key, txt, cx);
                 super::markdown_view::render_assistant_markdown_with_copy_notice(
                     &md_entity,
@@ -6326,6 +6442,8 @@ impl Render for MessageListView {
                 .flex()
                 .flex_col();
             for item in &outbox_items {
+                self.animated_outbox_ids
+                    .insert(item.client_message_id.clone());
                 col =
                     col.child(div().w_full().pt(space::GROUP).child(
                         self.render_outbox_bubble(sid, item, &palette, &entity, window, cx),
@@ -6405,6 +6523,26 @@ impl Render for MessageListView {
             &session,
         );
         let turns = &prepared.turns;
+        for item in &outbox_items {
+            self.animated_outbox_ids
+                .insert(item.client_message_id.clone());
+        }
+        if !session.running && optimistic_working_started_ms.is_none() {
+            self.active_working_enter_key = None;
+        }
+        if self.entrance_seeded_session_id.as_deref() != Some(sid.as_str()) {
+            self.entrance_seeded_session_id = Some(sid.clone());
+            self.known_user_keys.clear();
+            for (idx, pt) in turns.iter().enumerate() {
+                if let Some(ref user_entry) = pt.turn.user {
+                    let msg_json = user_entry.raw.get("message").unwrap_or(&user_entry.raw);
+                    let cmid = msg_json.get("clientMessageId").and_then(Value::as_str);
+                    if !cmid.is_some_and(|cid| self.animated_outbox_ids.contains(cid)) {
+                        self.known_user_keys.insert(turn_stable_key(&pt.turn, idx));
+                    }
+                }
+            }
+        }
         let tool_results = prepared.tool_results.as_ref();
         let messages_generation = prepared.messages_generation;
 
@@ -6557,7 +6695,8 @@ impl Render for MessageListView {
                 || revision_changed
                 || live_turn_idx.is_some()
                 || show_optimistic_working
-                || !outbox_items.is_empty())
+                || !outbox_items.is_empty()
+                || self.markdown_store.has_pending_drain())
         {
             self.list_state.scroll_to_end();
         }
@@ -6861,7 +7000,7 @@ impl MessageListView {
                 }
             }
             ConversationPart::Text(txt) => {
-                let stream_key = format!("proc:{turn_key}:{seg_key}:{}:{part_idx}", tp.entry_key);
+                let stream_key = format!("proc:{turn_key}:{seg_key}:{part_idx}");
                 let md_entity = self.markdown_store.sync_entry(&stream_key, txt, cx);
                 super::markdown_view::render_assistant_markdown_inert(
                     &md_entity,
@@ -7840,5 +7979,108 @@ mod tests {
             window.render_frame(cx);
         })
         .unwrap();
+    }
+
+    #[test]
+    fn stream_markdown_key_stays_stable_across_stream_to_persisted_handoff() {
+        let user_entry = serde_json::json!({
+            "id": "u-1",
+            "message": { "role": "user", "content": "测试", "timestamp": 1000 }
+        });
+        let make_snap = |entries: Vec<Value>, streaming: Option<Value>, running: bool, rev: u64| {
+            SessionViewSnapshot {
+                id: "s-stream-key".to_owned(),
+                cwd: None,
+                revision: rev,
+                event_cursor: None,
+                leaf_id: None,
+                running,
+                compacting: false,
+                auto_retry: None,
+                messages: Arc::new(Vec::new()),
+                entries: Arc::new(entries),
+                context_usage: None,
+                usage: None,
+                queue: None,
+                ui: None,
+                bitlocker: None,
+                streaming_assistant: streaming,
+                active_tools: Arc::new(BTreeMap::new()),
+                active_turn_started_ms: Some(1000),
+                runbook_executions: Arc::new(Vec::new()),
+                runbook_exec_available: true,
+                estimated_bytes: 256,
+            }
+        };
+
+        let mut grouped = None;
+        let mut msg_gen = 0u64;
+        let mut prepared = None;
+
+        // 1. Live streaming (`streaming_assistant` without id -> fallback `entry-1`).
+        let s1 = make_snap(
+            vec![user_entry.clone()],
+            Some(serde_json::json!({
+                "role": "assistant",
+                "content": [{ "type": "text", "text": "正在输出回答内容" }],
+                "timestamp": 2000
+            })),
+            true,
+            1,
+        );
+        let p1 = prepare_session_turns(&mut grouped, &mut msg_gen, &mut prepared, &s1);
+        let k1 = final_markdown_stream_key(
+            &turn_stable_key(&p1.turns[0].turn, 0),
+            p1.turns[0].turn.assistants.len(),
+        );
+
+        // 2. `message_end` inserts synthetic `stream-assistant-1` while `running` is still true.
+        let s2 = make_snap(
+            vec![
+                user_entry.clone(),
+                serde_json::json!({
+                    "id": "stream-assistant-1",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{ "type": "text", "text": "正在输出回答内容。" }],
+                        "timestamp": 2000
+                    }
+                }),
+            ],
+            None,
+            true,
+            2,
+        );
+        let p2 = prepare_session_turns(&mut grouped, &mut msg_gen, &mut prepared, &s2);
+        let k2 = final_markdown_stream_key(
+            &turn_stable_key(&p2.turns[0].turn, 0),
+            p2.turns[0].turn.assistants.len(),
+        );
+
+        // 3. `entry_appended` upgrades to real persisted UUID and `agent_settled` ends the turn.
+        let s3 = make_snap(
+            vec![
+                user_entry,
+                serde_json::json!({
+                    "id": "entry-uuid-99",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{ "type": "text", "text": "正在输出回答内容。" }],
+                        "timestamp": 2000
+                    }
+                }),
+            ],
+            None,
+            false,
+            3,
+        );
+        let p3 = prepare_session_turns(&mut grouped, &mut msg_gen, &mut prepared, &s3);
+        let k3 = final_markdown_stream_key(
+            &turn_stable_key(&p3.turns[0].turn, 0),
+            p3.turns[0].turn.assistants.len(),
+        );
+
+        assert_eq!(k1, k2, "stream key must not change on message_end");
+        assert_eq!(k2, k3, "stream key must not change on entry_appended");
     }
 }

@@ -78,6 +78,7 @@ import {
 	type SidebarSearchState,
 	searchLocalPreloadedSessions,
 } from "./sidebar-search";
+import { useSmoothWheel } from "./smooth-wheel";
 import { currentTheme, nextTheme, type Theme, themeLabels } from "./theme";
 import { ActionTooltip } from "./tooltip-group";
 
@@ -494,6 +495,11 @@ export function Sidebar({
 	}
 	const [previewTheme, setPreviewTheme] = useState<Theme>(currentTheme);
 	const topRef = useRef<HTMLDivElement>(null);
+	const recentListRef = useRef<HTMLDivElement>(null);
+	const searchResultsRef = useRef<HTMLDivElement>(null);
+	const searchHasHits = searchState.titleMatches.length > 0 || searchState.contentMatches.length > 0;
+	useSmoothWheel(recentListRef, { attachKey: !hasSearchQuery && recentOpen });
+	useSmoothWheel(searchResultsRef, { attachKey: hasSearchQuery && searchHasHits });
 	const focusSession = useCallback((id?: string) => {
 		requestAnimationFrame(() => {
 			const row = id
@@ -716,7 +722,7 @@ export function Sidebar({
 									</div>
 								)
 							) : (
-								<div className="sidebar-search-results">
+								<div ref={searchResultsRef} className="sidebar-search-results">
 									{searchState.titleMatches.length > 0 && (
 										<section className="sidebar-search-group" aria-label="标题匹配结果">
 											<div className="sidebar-search-group-head">
@@ -880,7 +886,7 @@ export function Sidebar({
 									inert={!recentOpen || undefined}
 									aria-hidden={!recentOpen || undefined}
 								>
-									<div className="sidebar-recent-list">
+									<div ref={recentListRef} className="sidebar-recent-list">
 										{sessions.map((session, index) => (
 											<SessionEntry
 												key={session.id}

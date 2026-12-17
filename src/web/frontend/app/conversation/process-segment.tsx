@@ -12,6 +12,9 @@ import { StreamWords } from "./stream-words";
 import { TranscriptDisclosure, type TranscriptFormat } from "./transcript-disclosure";
 import { hasExpandableProcessItems, mergeConsecutiveToolParts } from "./turn-segments";
 
+const THINKING_SETTLE_MS = 560;
+type ThinkingStreamPhase = "idle" | "live" | "settling" | "done";
+
 function Thinking({
 	part,
 	live,
@@ -23,10 +26,20 @@ function Thinking({
 }) {
 	const [expanded, setExpanded] = useState(format === "png");
 	const [opened, setOpened] = useState(!!format);
-	// 曾经走过流式逐词渲染的思考块在定稿或切入工具后继续保留词节点，避免清空用户选区。
-	const [streamMounted, setStreamMounted] = useState(!format && live);
-	if (!format && live && !streamMounted) setStreamMounted(true);
-	const streaming = !format && live;
+	const isLive = !format && live;
+	// 曾经走过流式逐词渲染的思考块在定稿或切入工具后继续保留词节点，并让尾词 500ms 上浮自然收束。
+	const [phase, setPhase] = useState<ThinkingStreamPhase>(isLive ? "live" : "idle");
+	if (isLive && phase !== "live") setPhase("live");
+	else if (!isLive && phase === "live") setPhase("settling");
+
+	useEffect(() => {
+		if (phase !== "settling") return;
+		const timer = window.setTimeout(() => setPhase("done"), THINKING_SETTLE_MS);
+		return () => window.clearTimeout(timer);
+	}, [phase]);
+
+	const streamMounted = phase !== "idle";
+	const streaming = !format && (phase === "live" || phase === "settling");
 	return (
 		<TranscriptDisclosure
 			format={format}
@@ -46,7 +59,11 @@ function Thinking({
 			}
 		>
 			{opened && !part.redacted && (
-				<section className="tool-text" data-streaming={streaming ? "true" : undefined}>
+				<section
+					className="tool-text"
+					data-streaming={streaming ? "true" : undefined}
+					data-streamed={streamMounted ? "true" : undefined}
+				>
 					<CodeBlock className="tool-raw">
 						{format || !streamMounted ? part.thinking : <StreamWords text={part.thinking} />}
 					</CodeBlock>

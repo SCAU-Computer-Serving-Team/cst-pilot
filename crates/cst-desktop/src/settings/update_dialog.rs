@@ -358,7 +358,15 @@ pub fn render_update_dialog(
         );
     } else {
         let notes_style = build_compact_markdown_style(palette);
-        card = card.child(
+        let (notes_scroll, notes_smooth) = crate::theme::smooth_scroll::keyed_smooth_scroll_pair(
+            "update-dialog-notes-scroll",
+            window,
+            cx,
+        );
+        card = card.child(crate::theme::smooth_scroll::smooth_wheel_scroll(
+            &notes_scroll,
+            &notes_smooth,
+            cx.reduce_motion(),
             div()
                 .id("update-dialog-notes-scroll")
                 .test_support()
@@ -367,12 +375,13 @@ pub fn render_update_dialog(
                 .min_w_0()
                 .max_h(px(240.0))
                 .overflow_y_scroll()
+                .track_scroll(&notes_scroll)
                 .child(render_compact_markdown(
                     notes_markdown,
                     palette,
                     notes_style,
                 )),
-        );
+        ));
     }
 
     if let Some(ref busy_err) = dialog.busy_error {

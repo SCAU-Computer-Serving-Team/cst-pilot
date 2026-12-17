@@ -37,7 +37,9 @@ use crate::theme::kbd_focus::{
     resolve_menu_nav_key,
 };
 use crate::theme::motion::{DesktopTooltipExt as _, IconPressExt as _};
-use crate::theme::smooth_scroll::{SmoothWheelController, smooth_wheel_scroll};
+use crate::theme::smooth_scroll::{
+    EditorSmoothScrollHandle, SmoothWheelController, smooth_wheel_scroll,
+};
 use crate::theme::{
     DesktopPalette, DesktopThemeGlobal, apply_scale, cjk_inline_label, height, motion, radius,
     scale, space,
@@ -269,6 +271,8 @@ pub struct ComposerView {
     last_synced_edit_rev: u64,
     had_active_ime_mark: bool,
     textarea: Entity<TextareaState>,
+    textarea_scroll_handle: EditorSmoothScrollHandle,
+    textarea_smooth_scroll: SmoothWheelController,
     input_height_cache: Entity<ComposerInputHeightCache>,
     queue_motion_cache: Entity<QueueContainerMotionCache>,
     completion: Option<CompletionPopupState>,
@@ -365,11 +369,15 @@ impl ComposerView {
         cx: &mut Context<Self>,
     ) -> Self {
         let placeholder = Self::placeholder_for(&draft_key);
+        let textarea_scroll_handle = EditorSmoothScrollHandle::new();
+        let textarea_renderer = textarea_scroll_handle.capture_renderer();
         let textarea = cx.new(|cx| {
-            TextareaState::new(window, cx)
+            let mut st = TextareaState::new(window, cx)
                 .placeholder(placeholder)
                 .submit_on_enter(true)
-                .auto_grow(1, 8)
+                .auto_grow(1, 8);
+            st.set_scrollbar_renderer(Some(textarea_renderer));
+            st
         });
 
         let attach_btn_focus = cx.focus_handle().tab_stop(true);
@@ -409,6 +417,8 @@ impl ComposerView {
             last_synced_edit_rev: 0,
             had_active_ime_mark: false,
             textarea,
+            textarea_scroll_handle,
+            textarea_smooth_scroll: SmoothWheelController::new(),
             input_height_cache,
             queue_motion_cache,
             completion: None,
@@ -3945,7 +3955,15 @@ impl Render for ComposerView {
                                     }
                                 }
                             })
-                            .child(textarea_element),
+                            .child(
+                                smooth_wheel_scroll(
+                                    &self.textarea_scroll_handle,
+                                    &self.textarea_smooth_scroll,
+                                    cx.reduce_motion(),
+                                    textarea_element,
+                                )
+                                .intercept_capture_lines(true),
+                            ),
                     ),
             )
             .child(action_bar);

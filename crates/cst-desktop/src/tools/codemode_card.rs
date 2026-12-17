@@ -659,8 +659,17 @@ pub fn render_codemode_card<V: 'static>(
             .flex()
             .flex_col();
 
-        if props.source_expanded && vp_settled {
-            viewport = viewport.max_h(px(460.0)).overflow_y_scroll();
+        let vp_scrollable = props.source_expanded && vp_settled;
+        let (vp_scroll, vp_smooth) = crate::theme::smooth_scroll::keyed_smooth_scroll_pair(
+            format!("codemode-code-vp-{}", props.call_id),
+            window,
+            cx,
+        );
+        if vp_scrollable {
+            viewport = viewport
+                .max_h(px(460.0))
+                .overflow_y_scroll()
+                .track_scroll(&vp_scroll);
         } else {
             viewport = viewport.h(px(cur_vp_h)).overflow_hidden();
             if anchor_bottom {
@@ -741,7 +750,17 @@ pub fn render_codemode_card<V: 'static>(
                     );
         }
 
-        page_body = page_body.child(viewport);
+        page_body = page_body.child(if vp_scrollable {
+            crate::theme::smooth_scroll::smooth_wheel_scroll(
+                &vp_scroll,
+                &vp_smooth,
+                cx.reduce_motion(),
+                viewport,
+            )
+            .into_any_element()
+        } else {
+            viewport.into_any_element()
+        });
     }
 
     // 3. Lower band · Backend-parsed real nested tool rows (zero inline error when collapsed;
@@ -1180,11 +1199,18 @@ pub fn render_codemode_card<V: 'static>(
                     .text_size(px(12.0))
                     .line_height(px(18.0))
                     .text_color(palette_copy.text_secondary);
+                let (out_scroll, out_smooth) =
+                    crate::theme::smooth_scroll::keyed_smooth_scroll_pair(
+                        format!("cm-out-box-{call_id_owned}"),
+                        window,
+                        cx,
+                    );
                 let mut out_box = div()
                     .id(SharedString::from(format!("cm-out-box-{call_id_owned}")))
                     .w_full()
                     .max_h(px(280.0))
                     .overflow_y_scroll()
+                    .track_scroll(&out_scroll)
                     .px(space::MD)
                     .py(px(10.0))
                     .rounded(radius::CONTROL)
@@ -1229,7 +1255,12 @@ pub fn render_codemode_card<V: 'static>(
                             .text_color(palette_copy.text_muted)
                             .child(cjk_inline_label("返回内容")),
                     )
-                    .child(out_box)
+                    .child(crate::theme::smooth_scroll::smooth_wheel_scroll(
+                        &out_scroll,
+                        &out_smooth,
+                        cx.reduce_motion(),
+                        out_box,
+                    ))
                     .into_any_element()
             },
         ) {

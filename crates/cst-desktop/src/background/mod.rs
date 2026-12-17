@@ -14,7 +14,7 @@ use gpui_kit::{
 use crate::theme::DesktopPalette;
 
 pub use d3d11_surface::{
-    D3D_FEATURE_LEVEL_11_0_RAW, D3d11FrostedGlassSurface, D3d11SkySurface,
+    D3D_FEATURE_LEVEL_11_0_RAW, D3d11FrostedGlassSurface, D3d11ScrollBlurSurface, D3d11SkySurface,
     SurfaceRuntimeDiagnostics, d3d_is_software_adapter, d3d_sm50_supported,
     reset_d3d11_pipeline_cache, surface_diagnostics,
 };

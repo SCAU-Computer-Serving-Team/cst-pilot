@@ -1,6 +1,7 @@
-// 逐词显现（transitions.dev 30-streaming-text）：拉丁字母与数字成词，其余字符（含中文）逐字成词，空白原样保留。
-// 新词挂载时经 .t-stream-w 的 CSS 动画淡入；已存在的词节点不变，动画不重播。
-const TOKEN = /[A-Za-z0-9]+(?:[.,:'’/+-][A-Za-z0-9]+)*|\s+|./gsu;
+// 逐词显现（Kubai 030 Rise + 词）：拉丁字母与数字成词，中文单字连带闭合标点成词，空白原样保留。
+// 新词挂载时经 .t-stream-w 的 CSS Rise 动画显现；已存在的词节点不变，动画不重播。
+const TOKEN =
+	/[A-Za-z0-9]+(?:[.,:'’/+-][A-Za-z0-9]+)*[，。、；：！？”’）》）】]*|\s+|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}][，。、；：！？”’）》）】]*|./gsu;
 const isSpace = (token: string) => /^\s+$/.test(token);
 const tokens = (text: string) => text.match(TOKEN) ?? [];
 

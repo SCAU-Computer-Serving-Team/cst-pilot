@@ -14,6 +14,7 @@ import { handleContentEditableVerticalArrow } from "../shell/input-shortcuts";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { Notification } from "../shell/notification";
 import { hasOpenDismissiblePanel, usePanelDismiss } from "../shell/panel-dismiss";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 import { usePresenceExit } from "../shell/use-presence-exit";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 import { ComposerActions } from "./composer-actions";
@@ -145,8 +146,10 @@ export function Composer({
 	const [compKbdActive, setCompKbdActive] = useState(true);
 	const clearCompKbd = useCallback(() => setCompKbdActive(false), []);
 	const slashListRef = useRef<HTMLFieldSetElement>(null);
+	const slashBodyRef = useRef<HTMLDivElement>(null);
 	const slashItemRefs = useRef<Map<string, HTMLElement>>(new Map());
 	const fileListRef = useRef<HTMLFieldSetElement>(null);
+	const fileBodyRef = useRef<HTMLDivElement>(null);
 	const fileItemRefs = useRef<Map<string, HTMLElement>>(new Map());
 	const suggestions =
 		chipCount === 0 && suggestionsVisible && /^\/[\w:-]*$/.test(text)
@@ -679,6 +682,15 @@ export function Composer({
 	const filePresence = usePresenceExit(fileSuggestions.length > 0 ? fileSuggestions : null);
 	const renderedSlashSuggestions = slashPresence.value ?? [];
 	const renderedFileSuggestions = filePresence.value ?? [];
+	useSmoothWheel(editorRef);
+	useSmoothWheel(slashListRef, {
+		blurTargetRef: slashBodyRef,
+		attachKey: slashPresence.mounted && renderedSlashSuggestions.length > 0,
+	});
+	useSmoothWheel(fileListRef, {
+		blurTargetRef: fileBodyRef,
+		attachKey: filePresence.mounted && renderedFileSuggestions.length > 0,
+	});
 
 	return (
 		<div className={`composer-shell ${home ? "composer-shell--home" : "composer-shell--chat"}`}>
@@ -873,34 +885,36 @@ export function Composer({
 						aria-hidden={slashPresence.exiting || undefined}
 						aria-label="命令补全"
 					>
-						{([false, true] as const).map((skill) => {
-							const group = renderedSlashSuggestions.filter((item) => item.startsWith("/skill:") === skill);
-							return group.length ? (
-								<div key={String(skill)} className="command-group">
-									<span className="command-group-title">{skill ? "技能" : "命令"}</span>
-									{group.map((item) => (
-										<Button
-											key={item}
-											ref={(node) => {
-												if (node) slashItemRefs.current.set(item, node);
-												else slashItemRefs.current.delete(item);
-											}}
-											className={`command-option ${renderedSlashSuggestions.indexOf(item) === commandIndex ? "command-active" : ""}`}
-											variant="ghost"
-											onPress={() => selectCommand(item)}
-										>
-											{skill ? (
-												<Sparkles size={14} aria-hidden="true" />
-											) : (
-												<Command size={14} aria-hidden="true" />
-											)}
-											<span>{skill ? item.slice("/skill:".length) : item.slice(1)}</span>
-											<small>{commandLabels[item]}</small>
-										</Button>
-									))}
-								</div>
-							) : null;
-						})}
+						<div ref={slashBodyRef} className="command-suggestions-body">
+							{([false, true] as const).map((skill) => {
+								const group = renderedSlashSuggestions.filter((item) => item.startsWith("/skill:") === skill);
+								return group.length ? (
+									<div key={String(skill)} className="command-group">
+										<span className="command-group-title">{skill ? "技能" : "命令"}</span>
+										{group.map((item) => (
+											<Button
+												key={item}
+												ref={(node) => {
+													if (node) slashItemRefs.current.set(item, node);
+													else slashItemRefs.current.delete(item);
+												}}
+												className={`command-option ${renderedSlashSuggestions.indexOf(item) === commandIndex ? "command-active" : ""}`}
+												variant="ghost"
+												onPress={() => selectCommand(item)}
+											>
+												{skill ? (
+													<Sparkles size={14} aria-hidden="true" />
+												) : (
+													<Command size={14} aria-hidden="true" />
+												)}
+												<span>{skill ? item.slice("/skill:".length) : item.slice(1)}</span>
+												<small>{commandLabels[item]}</small>
+											</Button>
+										))}
+									</div>
+								) : null;
+							})}
+						</div>
 						<KbdFocusOverlay
 							containerRef={slashListRef}
 							itemRefs={slashItemRefs}
@@ -927,7 +941,7 @@ export function Composer({
 						aria-hidden={filePresence.exiting || undefined}
 						aria-label="文件引用补全"
 					>
-						<div className="command-group">
+						<div ref={fileBodyRef} className="command-group">
 							<span className="command-group-title">最近文件</span>
 							{renderedFileSuggestions.map((file, index) => (
 								<Button

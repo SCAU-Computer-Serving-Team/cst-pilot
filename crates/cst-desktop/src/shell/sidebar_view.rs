@@ -343,9 +343,9 @@ impl AppShell {
                         progress,
                         active_session_id.as_deref(),
                         &palette,
-                        transparency_enabled,
-                        scale_factor,
                         entity,
+                        window,
+                        cx,
                     ));
                 }
 

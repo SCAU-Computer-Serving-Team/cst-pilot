@@ -1,16 +1,21 @@
 import type { Message } from "./web-state";
 
-// 流式播放节奏（opencode desktop 的追赶式 pacing，持续步进版）：
-// 流式期间每 24ms 步进一批，步长随积压分档（匀速供给→匀速播放，积压大→自动加速追赶）；
-// 消息结束（message_end/agent_end）或重置时立即放行剩余内容。
-const PACE_MS = 24;
-const SNAP_WINDOW = 8;
-const SNAP = /[\s.,!?;:)\]]/;
+// Kubai 030 连续浮点速率缓冲（对齐桌面端 MarkdownStreamStore 与 storybook.html）：
+// 基准 110 字符/秒，0.4s 积压追赶窗口，每帧按 dt*5 平滑调速并吸附到词边界（中文单字+闭合标点 / 拉丁整词）；
+// 消息结束或恢复已生成前缀时立即放行剩余内容，避免重播。
+const DEFAULT_CPS = 110;
+const MIN_CPS = DEFAULT_CPS * 0.4;
+const LAG_WINDOW_SECS = 0.4;
+const RATE_SMOOTHING = 5.0;
+const MAX_DT_SECS = 0.05;
+const FALLBACK_FRAME_MS = 16;
+const MAX_WORD_CHARS = 24;
 
-/** 每步推进的字符数：按积压平滑缩放并小封顶——慢模型稳态 1 字（逐字），快模型稳态 8~12 字（快速打字机），
- * 吞吐上限约 500 字/秒，覆盖 200 token/s 峰值，同时避免任何情况下一次跳出一大串。 */
-export function pacingStep(remaining: number): number {
-	return Math.max(1, Math.min(12, Math.ceil(remaining / 32)));
+const CJK_CHAR = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const CJK_CLOSING_PUNCT = /[，。、；：！？”’）》）】]/;
+
+function isWhitespace(ch: string): boolean {
+	return /\s/.test(ch);
 }
 
 /** 参与播放的字符总量：text 与 thinking 按内容顺序计数；toolCall/图片整体出现不占预算。 */
@@ -50,13 +55,64 @@ export function sliceMessage(message: Message, budget: number): Message {
 	return { ...message, content };
 }
 
-/** 步进终点在 +8 字符窗口内吸附最近的空白或标点，避免把拉丁词切成两半。 */
-export function snapBudget(text: string, budget: number): number {
-	const limit = Math.min(text.length, budget + SNAP_WINDOW);
-	for (let i = limit - 1; i >= budget; i--) {
-		if (SNAP.test(text[i]!)) return i + 1;
+/** 返回不超过 target 的最大 Kubai 词边界位置：中文单字连带闭合标点，拉丁与数字保持整词（超长无空格串按 24 字符切分）。 */
+export function wordBoundaryAtOrBefore(text: string, target: number): number {
+	const total = text.length;
+	if (target <= 0 || total === 0) return 0;
+	if (target >= total) return total;
+
+	let i = 0;
+	let best = 0;
+	while (i < total) {
+		const ch = text[i]!;
+		let next = i + 1;
+		if (isWhitespace(ch)) {
+			while (next < total && ch !== "\n" && text[next] !== "\n" && isWhitespace(text[next]!)) {
+				next += 1;
+			}
+		} else if (CJK_CHAR.test(ch)) {
+			while (next < total && CJK_CLOSING_PUNCT.test(text[next]!)) {
+				next += 1;
+			}
+		} else {
+			while (
+				next < total &&
+				next - i < MAX_WORD_CHARS &&
+				!isWhitespace(text[next]!) &&
+				!CJK_CHAR.test(text[next]!)
+			) {
+				next += 1;
+			}
+			while (next < total && CJK_CLOSING_PUNCT.test(text[next]!)) {
+				next += 1;
+			}
+		}
+		if (next <= target) {
+			best = next;
+			i = next;
+		} else {
+			break;
+		}
 	}
-	return budget;
+	return best;
+}
+
+function firstWordEnd(text: string): number {
+	const total = text.length;
+	if (total === 0) return 0;
+	const ch = text[0]!;
+	let next = 1;
+	if (isWhitespace(ch)) {
+		while (next < total && ch !== "\n" && text[next] !== "\n" && isWhitespace(text[next]!)) next += 1;
+	} else if (CJK_CHAR.test(ch)) {
+		while (next < total && CJK_CLOSING_PUNCT.test(text[next]!)) next += 1;
+	} else {
+		while (next < total && next < MAX_WORD_CHARS && !isWhitespace(text[next]!) && !CJK_CHAR.test(text[next]!)) {
+			next += 1;
+		}
+		while (next < total && CJK_CLOSING_PUNCT.test(text[next]!)) next += 1;
+	}
+	return next;
 }
 
 /** 定时器注入，便于在 node:test 中驱动。 */
@@ -65,22 +121,31 @@ export interface PacerClock {
 	clearTimeout: (handle: unknown) => void;
 }
 
-/** 追赶式播放器：消化突发积压，步长分档推进，直通阈值内立即放行。 */
+function prefersReducedMotion(): boolean {
+	return (
+		typeof window !== "undefined" &&
+		typeof window.matchMedia === "function" &&
+		window.matchMedia("(prefers-reduced-motion: reduce)").matches
+	);
+}
+
+/** Kubai 030 连续速率缓冲播放器：按屏幕刷新率匀速推进并吸附词边界，积压时平滑提速追赶。 */
 export class StreamPacer {
 	private shown = 0;
+	private shownFloat = 0;
+	private rateCps = MIN_CPS;
+	private lastTickMs: number | null = null;
 	private message?: Message;
 	private projected = "";
 	private timer?: unknown;
+	private timerKind: "raf" | "timeout" | null = null;
 
 	private readonly publish: (message: Message) => void;
-	private readonly clock: PacerClock;
+	private readonly customClock?: PacerClock;
 
 	constructor(publish: (message: Message) => void, clock?: PacerClock) {
 		this.publish = publish;
-		this.clock = clock ?? {
-			setTimeout: (callback, ms) => window.setTimeout(callback, ms),
-			clearTimeout: (handle) => window.clearTimeout(handle as number),
-		};
+		this.customClock = clock;
 	}
 
 	/** 恢复已生成的前缀，避免刷新后从首字重播或覆盖请求期间收到的新帧。 */
@@ -97,15 +162,24 @@ export class StreamPacer {
 		this.flush();
 	}
 
-	/** 收到新的全量快照：有未播放内容时立即走一步，并保持 24ms 步进直到追平。 */
+	/** 收到新的全量快照：有未播放内容时立即推进首步，随后按显示刷新率平滑追平。 */
 	update(message: Message): void {
 		if (this.message?.timestamp !== message.timestamp) {
 			this.shown = 0;
+			this.shownFloat = 0;
+			this.rateCps = MIN_CPS;
+			this.lastTickMs = null;
 			this.projected = "";
 		}
 		this.message = message;
 		this.projected = playableText(message);
-		if (this.projected.length > this.shown && this.timer === undefined) this.tick();
+		if (!this.customClock && prefersReducedMotion()) {
+			this.flush();
+			return;
+		}
+		if (this.projected.length > this.shown && this.timer === undefined) {
+			this.tick(true);
+		}
 	}
 
 	/** 放行剩余内容并保留最后一帧，直至结束事件或快照接替。 */
@@ -113,6 +187,7 @@ export class StreamPacer {
 		this.stop();
 		if (this.message) {
 			this.shown = this.projected.length;
+			this.shownFloat = this.shown;
 			this.publish(this.message);
 		}
 	}
@@ -122,25 +197,97 @@ export class StreamPacer {
 		this.message = undefined;
 		this.projected = "";
 		this.shown = 0;
+		this.shownFloat = 0;
+		this.rateCps = MIN_CPS;
+		this.lastTickMs = null;
 	}
 
 	private schedule(): void {
-		this.timer = this.clock.setTimeout(() => {
-			this.timer = undefined;
-			this.tick();
-		}, PACE_MS);
-	}
-	private stop(): void {
-		if (this.timer !== undefined) {
-			this.clock.clearTimeout(this.timer);
-			this.timer = undefined;
+		if (this.customClock) {
+			this.timerKind = "timeout";
+			this.timer = this.customClock.setTimeout(() => {
+				this.timer = undefined;
+				this.timerKind = null;
+				this.tick(false);
+			}, FALLBACK_FRAME_MS);
+			return;
 		}
+		const useRaf =
+			typeof window !== "undefined" &&
+			typeof window.requestAnimationFrame === "function" &&
+			(typeof document === "undefined" || !document.hidden);
+		if (useRaf) {
+			this.timerKind = "raf";
+			this.timer = window.requestAnimationFrame(() => {
+				this.timer = undefined;
+				this.timerKind = null;
+				this.tick(false);
+			});
+			return;
+		}
+		this.timerKind = "timeout";
+		this.timer = window.setTimeout(() => {
+			this.timer = undefined;
+			this.timerKind = null;
+			this.tick(false);
+		}, FALLBACK_FRAME_MS);
 	}
-	private tick(): void {
+
+	private stop(): void {
+		if (this.timer === undefined) return;
+		if (this.customClock) {
+			this.customClock.clearTimeout(this.timer);
+		} else if (this.timerKind === "raf" && typeof window !== "undefined") {
+			window.cancelAnimationFrame(this.timer as number);
+		} else if (typeof window !== "undefined") {
+			window.clearTimeout(this.timer as number);
+		}
+		this.timer = undefined;
+		this.timerKind = null;
+	}
+
+	private sampleDtSecs(): number {
+		if (this.customClock) {
+			return FALLBACK_FRAME_MS / 1000;
+		}
+		const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+		if (this.lastTickMs === null) {
+			this.lastTickMs = now;
+			return FALLBACK_FRAME_MS / 1000;
+		}
+		const dt = Math.min(Math.max((now - this.lastTickMs) / 1000, 0.001), MAX_DT_SECS);
+		this.lastTickMs = now;
+		return dt;
+	}
+
+	private tick(initial: boolean): void {
 		if (!this.message || this.shown >= this.projected.length) return;
-		const next = snapBudget(this.projected, this.shown + pacingStep(this.projected.length - this.shown));
-		this.shown = next;
-		this.publish(sliceMessage(this.message, next));
-		if (next < this.projected.length) this.schedule();
+		const total = this.projected.length;
+		const dt = this.sampleDtSecs();
+		const remaining = Math.max(0, total - this.shownFloat);
+		const targetRate = Math.max(MIN_CPS, remaining / LAG_WINDOW_SECS);
+		this.rateCps += (targetRate - this.rateCps) * Math.min(1, dt * RATE_SMOOTHING);
+		this.shownFloat = Math.min(total, this.shownFloat + this.rateCps * dt);
+		if (total - this.shownFloat < 0.5) {
+			this.shownFloat = total;
+		}
+
+		let next = wordBoundaryAtOrBefore(this.projected, Math.floor(this.shownFloat));
+		if (initial && this.shown === 0 && next === 0) {
+			next = firstWordEnd(this.projected);
+			this.shownFloat = Math.max(this.shownFloat, next);
+		}
+		if (Math.floor(this.shownFloat) >= total) {
+			next = total;
+		}
+		if (next > this.shown) {
+			this.shown = next;
+			this.publish(sliceMessage(this.message, next));
+		}
+		if (this.shown < total) {
+			this.schedule();
+		} else {
+			this.lastTickMs = null;
+		}
 	}
 }

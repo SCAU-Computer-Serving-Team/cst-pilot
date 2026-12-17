@@ -111,7 +111,7 @@ export function AssistantContent({
 									/>
 								) : part.kind === "image" ? (
 									<MessageImage
-										key={`${entry.id}-image-${partIndex}`}
+										key={`${entry.message.timestamp}-image-${partIndex}`}
 										part={part.part}
 										index={qIdx}
 										format={format}
@@ -120,7 +120,7 @@ export function AssistantContent({
 									/>
 								) : part.kind === "text" && part.text.trim() ? (
 									<Markdown
-										key={`${entry.id ?? entry.message.timestamp}-text-${partIndex}`}
+										key={`${entry.message.timestamp}-text-${partIndex}`}
 										text={part.text}
 										live={live && final}
 									/>

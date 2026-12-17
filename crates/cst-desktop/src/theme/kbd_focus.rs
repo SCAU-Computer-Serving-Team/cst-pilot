@@ -24,7 +24,7 @@ const POINTER_MUTEX_THRESHOLD_PX: f32 = 4.0;
 pub fn kbd_bracket_color(palette: &DesktopPalette) -> Hsla {
     match palette.mode {
         ResolvedTheme::Light => rgba(0x1111_14B8).into(),
-        ResolvedTheme::Dark => rgba(0xF2F2_F4C7).into(),
+        ResolvedTheme::Dark => rgba(0xF2F2_F6C7).into(),
     }
 }
 
@@ -48,7 +48,7 @@ pub fn kbd_bracket_danger(palette: &DesktopPalette) -> Hsla {
 pub fn kbd_rail_color(palette: &DesktopPalette) -> Hsla {
     match palette.mode {
         ResolvedTheme::Light => rgba(0x1111_11FF).into(),
-        ResolvedTheme::Dark => rgba(0xF2F2_F4FF).into(),
+        ResolvedTheme::Dark => rgba(0xF2F2_F6FF).into(),
     }
 }
 

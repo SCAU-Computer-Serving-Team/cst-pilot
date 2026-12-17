@@ -2149,7 +2149,7 @@ mod tests {
             now += Duration::from_millis(16);
             let _ = s.on_wheel_lines(now, -3.0, s.current_rows, 200.0, 30, 24.0);
             let step = prev_target - s.target_rows;
-            assert!(step > 3.0 && step <= 3.0 * 2.6 + 1e-6, "step={step}");
+            assert!(step > 3.0 && step <= 3.0 * 3.2 + 1e-6, "step={step}");
         }
         let target_up = s.target_rows;
         assert!(target_up < s.current_rows - 10.0);

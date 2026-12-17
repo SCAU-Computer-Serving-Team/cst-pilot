@@ -5,6 +5,7 @@ import { ModelKeyDialog } from "../auth/model-key-dialog";
 import type { ModelChoice } from "../data/model-selection";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { usePanelDismiss } from "../shell/panel-dismiss";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 import { focusSettingsStop, querySettingsRouteStops } from "./settings-frame";
 import { SettingsSearch } from "./settings-search";
@@ -26,7 +27,9 @@ export function DefaultModelPicker({
 	const [missingKey, setMissingKey] = useState<ModelChoice | null>(null);
 	const triggerRef = useRef<HTMLButtonElement>(null);
 	const listRef = useRef<HTMLFieldSetElement>(null);
+	const listBoxRef = useRef<HTMLDivElement>(null);
 	const itemRefs = useRef<Map<string, HTMLElement>>(new Map());
+	useSmoothWheel(listBoxRef, { attachKey: open });
 	const kbdStyle = useKeyboardFocusStyle();
 	const [focusedId, setFocusedId] = useState<string | null>(null);
 	const [kbdActive, setKbdActive] = useState(false);
@@ -172,6 +175,7 @@ export function DefaultModelPicker({
 								}}
 							>
 								<ListBox
+									ref={listBoxRef}
 									aria-label="默认模型列表"
 									selectionMode="single"
 									selectedKeys={[fullId(model)]}

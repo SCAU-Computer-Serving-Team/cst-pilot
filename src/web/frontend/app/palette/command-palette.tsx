@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type PointerPosition, pointerMoved } from "../shell/keyboard-navigation";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 import {
 	buildCommandEntries,
 	buildQuickOpenEntries,
@@ -114,6 +115,7 @@ export function CommandPalette({
 		[mode, hasActiveSession, sessions, activeSessionId, recentExports],
 	);
 	const entries = useMemo(() => filterPaletteEntries(allEntries, query), [allEntries, query]);
+	useSmoothWheel(listRef, { attachKey: `${mode}:${entries.length > 0}` });
 
 	const groups = useMemo(() => {
 		const grouped: { group: string; items: { entry: PaletteEntry; index: number }[] }[] = [];

@@ -467,6 +467,7 @@ export function Conversation({
 	});
 
 	const smoothWheel = useSmoothWheel(scroll, {
+		blurTargetRef: virtualTrackRef,
 		onUserWheel: (deltaY) => {
 			const el = scroll.current;
 			if (deltaY < 0 && el && canUnfollowScroll(el.scrollHeight, el.clientHeight)) {

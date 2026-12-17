@@ -14,7 +14,8 @@ use crate::background::presets::{
 #[cfg(windows)]
 use crate::shaders::{
     PS_BLUE_HOUR_DXBC, PS_BLUE_SKY_DXBC, PS_FROSTED_BLUR_H_DXBC, PS_FROSTED_BLUR_V_DXBC,
-    PS_FROSTED_COMPOSITE_DXBC, PS_FROSTED_GLASS_DXBC, PS_NIGHT_SKY_DXBC, VS_SURFACE_DXBC,
+    PS_FROSTED_COMPOSITE_DXBC, PS_FROSTED_GLASS_DXBC, PS_NIGHT_SKY_DXBC, PS_SCROLL_BLUR_V_DXBC,
+    VS_SURFACE_DXBC,
 };
 
 /// Minimum Direct3D feature level (`11_0` = `0xb000`) required for `ps_5_0` shaders.
@@ -107,6 +108,17 @@ mod imp {
         slot5: [f32; 4], // [blur_w, blur_h, alloc_bw, alloc_bh]
     }
 
+    #[repr(C, align(16))]
+    #[derive(Debug, Clone, Copy)]
+    struct ScrollBlurUniforms {
+        slot0: [f32; 4], // [origin_x, origin_y, width, height]
+        slot1: [f32; 4], // [viewport_w, viewport_h, blur_y_phys, 0]
+        slot2: [f32; 4], // [cap_left, cap_top, cap_w, cap_h]
+        slot3: [f32; 4], // [alloc_w, alloc_h, 0, 0]
+        slot4: [f32; 4],
+        slot5: [f32; 4],
+    }
+
     struct BlurTargetPair {
         alloc_w: u32,
         alloc_h: u32,
@@ -128,6 +140,7 @@ mod imp {
         ps_frosted_blur_h: ID3D11PixelShader,
         ps_frosted_blur_v: ID3D11PixelShader,
         ps_frosted_composite: ID3D11PixelShader,
+        ps_scroll_blur_v: ID3D11PixelShader,
         cbuffer_96: ID3D11Buffer,
         sampler_linear_clamp: ID3D11SamplerState,
         rasterizer_scissor: ID3D11RasterizerState,
@@ -148,6 +161,15 @@ mod imp {
         backdrop_small_streak: u32,
         blur_targets: Option<BlurTargetPair>,
         blur_small_streak: u32,
+        /// Dedicated single-mip copy target for 1D vertical scroll motion blur so fast scrolling
+        /// never collides with or reallocates frosted-glass mipmapped backdrop textures.
+        scroll_blur_tex: Option<(
+            u32,
+            u32,
+            DXGI_FORMAT,
+            ID3D11Texture2D,
+            ID3D11ShaderResourceView,
+        )>,
     }
 
     // SAFETY: D3D11 resource handles in `DevicePipelines` are only mutated under `PIPELINE_CACHE` Mutex
@@ -203,6 +225,11 @@ mod imp {
                         Some(&mut ps_frosted_composite),
                     )
                     .context("CreatePixelShader(PS_FROSTED_COMPOSITE_DXBC)")?;
+
+                let mut ps_scroll_blur_v = None;
+                device
+                    .CreatePixelShader(PS_SCROLL_BLUR_V_DXBC, None, Some(&mut ps_scroll_blur_v))
+                    .context("CreatePixelShader(PS_SCROLL_BLUR_V_DXBC)")?;
 
                 let cb_desc = D3D11_BUFFER_DESC {
                     ByteWidth: 96,
@@ -276,6 +303,7 @@ mod imp {
                     ps_frosted_blur_h: ps_frosted_blur_h.unwrap(),
                     ps_frosted_blur_v: ps_frosted_blur_v.unwrap(),
                     ps_frosted_composite: ps_frosted_composite.unwrap(),
+                    ps_scroll_blur_v: ps_scroll_blur_v.unwrap(),
                     cbuffer_96: cbuffer_96.unwrap(),
                     sampler_linear_clamp: sampler_linear_clamp.unwrap(),
                     rasterizer_scissor: rasterizer_scissor.unwrap(),
@@ -286,6 +314,7 @@ mod imp {
                     backdrop_small_streak: 0,
                     blur_targets: None,
                     blur_small_streak: 0,
+                    scroll_blur_tex: None,
                 })
             }
         }
@@ -479,6 +508,54 @@ mod imp {
                 self.backdrop_tex =
                     Some((alloc_w, alloc_h, format, has_mips, tex.clone(), srv.clone()));
                 Ok((alloc_w, alloc_h, has_mips, tex, srv))
+            }
+        }
+
+        fn ensure_scroll_blur_tex(
+            &mut self,
+            device: &ID3D11Device,
+            min_w: u32,
+            min_h: u32,
+            format: DXGI_FORMAT,
+        ) -> Result<(u32, u32, ID3D11Texture2D, ID3D11ShaderResourceView)> {
+            if let Some((aw, ah, afmt, ref tex, ref srv)) = self.scroll_blur_tex
+                && aw >= min_w
+                && ah >= min_h
+                && afmt == format
+            {
+                return Ok((aw, ah, tex.clone(), srv.clone()));
+            }
+            let alloc_w = min_w.max(64).div_ceil(256) * 256;
+            let alloc_h = min_h.max(64).div_ceil(256) * 256;
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: alloc_w,
+                Height: alloc_h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            // SAFETY: The live device creates the single-mip scroll blur texture and SRV.
+            unsafe {
+                let mut tex = None;
+                device
+                    .CreateTexture2D(&desc, None, Some(&mut tex))
+                    .context("CreateTexture2D(scroll_blur)")?;
+                let tex = tex.unwrap();
+                let mut srv = None;
+                device
+                    .CreateShaderResourceView(&tex, None, Some(&mut srv))
+                    .context("CreateShaderResourceView(scroll_blur)")?;
+                let srv = srv.unwrap();
+                self.scroll_blur_tex = Some((alloc_w, alloc_h, format, tex.clone(), srv.clone()));
+                Ok((alloc_w, alloc_h, tex, srv))
             }
         }
     }
@@ -1022,6 +1099,131 @@ mod imp {
         FROSTED_DRAW_COUNT.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
+
+    pub(super) fn paint_scroll_blur_v(
+        ctx: &WindowsSurfaceDrawContext,
+        blur_y_px: f32,
+        scale_factor: f32,
+    ) -> Result<()> {
+        IS_SOFTWARE_ADAPTER.store(ctx.is_software_emulated, Ordering::Relaxed);
+        if ctx.feature_level < D3D_FEATURE_LEVEL_11_0_RAW || ctx.is_software_emulated {
+            return Ok(());
+        }
+        let blur_y_phys = (blur_y_px * scale_factor.max(1.0)).clamp(0.0, 2.5);
+        if blur_y_phys < 0.08 {
+            return Ok(());
+        }
+        let Some(scissor) = compute_scissor_rect(ctx) else {
+            return Ok(());
+        };
+        // SAFETY: GPUI keeps the D3D11 device pointer live for the duration of the paint callback.
+        let Some(device) = (unsafe { ID3D11Device::from_raw_borrowed(&ctx.device_raw) }) else {
+            return Ok(());
+        };
+        // SAFETY: GPUI keeps the D3D11 immediate context live for the duration of the paint callback.
+        let Some(d3d_ctx) =
+            (unsafe { ID3D11DeviceContext::from_raw_borrowed(&ctx.device_context_raw) })
+        else {
+            return Ok(());
+        };
+        // SAFETY: GPUI keeps the bound D3D11 render target texture live for the duration of the paint callback.
+        let Some(render_target) =
+            (unsafe { ID3D11Texture2D::from_raw_borrowed(&ctx.render_target_raw) })
+        else {
+            return Ok(());
+        };
+
+        let mut rt_desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: `render_target` is live and `rt_desc` is writable.
+        unsafe { render_target.GetDesc(&mut rt_desc) };
+        if rt_desc.SampleDesc.Count > 1 {
+            return Ok(());
+        }
+
+        let mut cache_guard = PIPELINE_CACHE.lock().expect("d3d11 pipeline lock");
+        let dev_ptr = ctx.device_raw as usize;
+        if cache_guard.as_ref().is_none_or(|p| p.device_ptr != dev_ptr) {
+            *cache_guard = Some(DevicePipelines::build(device, dev_ptr)?);
+        }
+        let pipes = cache_guard.as_mut().expect("built pipelines");
+
+        let vp_w = (ctx.viewport_size[0].round() as u32).max(1);
+        let vp_h = (ctx.viewport_size[1].round() as u32).max(1);
+        let pad_y = (blur_y_phys * 2.5).ceil() as i32;
+
+        let cap_left = scissor.left.clamp(0, vp_w as i32 - 1) as u32;
+        let cap_top = (scissor.top - pad_y).clamp(0, vp_h as i32 - 1) as u32;
+        let cap_right = scissor.right.clamp(cap_left as i32 + 1, vp_w as i32) as u32;
+        let cap_bottom = (scissor.bottom + pad_y).clamp(cap_top as i32 + 1, vp_h as i32) as u32;
+        let cap_w = cap_right - cap_left;
+        let cap_h = cap_bottom - cap_top;
+        if cap_w == 0 || cap_h == 0 {
+            return Ok(());
+        }
+
+        let (alloc_w, alloc_h, backdrop_tex, backdrop_srv) =
+            pipes.ensure_scroll_blur_tex(device, cap_w, cap_h, rt_desc.Format)?;
+
+        let src_box = D3D11_BOX {
+            left: cap_left,
+            top: cap_top,
+            front: 0,
+            right: cap_right,
+            bottom: cap_bottom,
+            back: 1,
+        };
+        let u = ScrollBlurUniforms {
+            slot0: [
+                scissor.left as f32,
+                scissor.top as f32,
+                (scissor.right - scissor.left).max(1) as f32,
+                (scissor.bottom - scissor.top).max(1) as f32,
+            ],
+            slot1: [ctx.viewport_size[0], ctx.viewport_size[1], blur_y_phys, 0.0],
+            slot2: [cap_left as f32, cap_top as f32, cap_w as f32, cap_h as f32],
+            slot3: [alloc_w as f32, alloc_h as f32, 0.0, 0.0],
+            slot4: [0.0; 4],
+            slot5: [0.0; 4],
+        };
+
+        // SAFETY: Captured region fits within both textures, and all D3D11 objects belong to the live device.
+        unsafe {
+            d3d_ctx.CopySubresourceRegion(
+                &backdrop_tex,
+                0,
+                0,
+                0,
+                0,
+                render_target,
+                0,
+                Some(&src_box),
+            );
+            let raw = slice::from_raw_parts(
+                (&u as *const ScrollBlurUniforms).cast::<u8>(),
+                std::mem::size_of::<ScrollBlurUniforms>(),
+            );
+            write_cbuffer_bytes(d3d_ctx, &pipes.cbuffer_96, raw)?;
+
+            let srvs = [Some(backdrop_srv)];
+            let smps = [Some(pipes.sampler_linear_clamp.clone())];
+            let cb = Some(pipes.cbuffer_96.clone());
+
+            d3d_ctx.IASetInputLayout(None);
+            d3d_ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+            d3d_ctx.VSSetShader(&pipes.vs, None);
+            d3d_ctx.PSSetShader(&pipes.ps_scroll_blur_v, None);
+            d3d_ctx.VSSetConstantBuffers(0, Some(slice::from_ref(&cb)));
+            d3d_ctx.PSSetConstantBuffers(0, Some(slice::from_ref(&cb)));
+            d3d_ctx.PSSetShaderResources(0, Some(&srvs));
+            d3d_ctx.PSSetSamplers(0, Some(&smps));
+            d3d_ctx.RSSetState(&pipes.rasterizer_scissor);
+            d3d_ctx.RSSetScissorRects(Some(slice::from_ref(&scissor)));
+            d3d_ctx.OMSetBlendState(None, None, 0xFFFF_FFFF);
+            d3d_ctx.Draw(4, 0);
+        }
+
+        Ok(())
+    }
 }
 
 #[cfg(windows)]
@@ -1058,5 +1260,18 @@ pub struct D3d11FrostedGlassSurface {
 impl WindowsSurfaceRenderer for D3d11FrostedGlassSurface {
     fn paint(&self, ctx: &WindowsSurfaceDrawContext) -> Result<()> {
         imp::paint_frosted_glass(ctx, &self.spec, self.scale_factor)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct D3d11ScrollBlurSurface {
+    pub blur_y_px: f32,
+    pub scale_factor: f32,
+}
+
+#[cfg(windows)]
+impl WindowsSurfaceRenderer for D3d11ScrollBlurSurface {
+    fn paint(&self, ctx: &WindowsSurfaceDrawContext) -> Result<()> {
+        imp::paint_scroll_blur_v(ctx, self.blur_y_px, self.scale_factor)
     }
 }

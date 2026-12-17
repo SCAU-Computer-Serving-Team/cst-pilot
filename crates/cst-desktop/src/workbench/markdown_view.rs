@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{FontWeight, HighlightStyle, Overflow, StyleRefinement, rems};
 use gpui_kit::base::Easing;
@@ -164,53 +164,316 @@ pub fn highlight_code_block(
         .collect()
 }
 
+/// Kubai 030 continuous float pace buffer parameters (`110 ch/s`, `0.4s` backlog window, `0.3s` drain).
+const STREAM_DEFAULT_CPS: f64 = 110.0;
+const STREAM_LAG_SECS: f64 = 0.4;
+const STREAM_DRAIN_SECS: f64 = 0.3;
+/// Keep `TextViewMotion` active past the final `push_str` so trailing words finish their `500ms`
+/// Rise fade naturally instead of snapping to 100% opacity when `is_streaming` flips to `false`.
+const STREAM_FADE_TAIL: Duration = Duration::from_millis(700);
+
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3000..=0x303F | 0x3400..=0x9FFF | 0xFF00..=0xFFEF
+    )
+}
+
+fn is_cjk_closing_punct(ch: char) -> bool {
+    matches!(
+        ch,
+        '，' | '。' | '、' | '；' | '：' | '！' | '？' | '”' | '’' | '）' | '》'
+    )
+}
+
+/// Returns the UTF-8 byte boundary of the last complete word token (CJK char + optional closing
+/// punctuation, Latin/numeric word, or whitespace run) whose char end is `<= target_chars`.
+pub(crate) fn word_boundary_at_or_before(text: &str, target_chars: usize) -> usize {
+    if target_chars == 0 || text.is_empty() {
+        return 0;
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let total = chars.len();
+    if target_chars >= total {
+        return text.len();
+    }
+
+    let mut i = 0usize;
+    let mut best_end_byte = 0usize;
+    while i < total {
+        let (_, ch) = chars[i];
+        let mut next = i + 1;
+        if ch.is_whitespace() {
+            while next < total
+                && ch != '\n'
+                && chars[next].1 != '\n'
+                && chars[next].1.is_whitespace()
+            {
+                next += 1;
+            }
+        } else if is_cjk_char(ch) {
+            while next < total && is_cjk_closing_punct(chars[next].1) {
+                next += 1;
+            }
+        } else {
+            while next < total
+                && next - i < 24
+                && !chars[next].1.is_whitespace()
+                && !is_cjk_char(chars[next].1)
+            {
+                next += 1;
+            }
+            while next < total && is_cjk_closing_punct(chars[next].1) {
+                next += 1;
+            }
+        }
+        let end_byte = if next < total {
+            chars[next].0
+        } else {
+            text.len()
+        };
+        if next <= target_chars {
+            best_end_byte = end_byte;
+            i = next;
+        } else {
+            // If the very first token exceeds `target_chars` (e.g. a long URL), reveal once we pass it
+            // or fall back smoothly on the next frame without ever splitting mid-codepoint.
+            break;
+        }
+    }
+    best_end_byte
+}
+
+struct StreamPaceEntry {
+    committed_text: String,
+    entity: Entity<TextViewState>,
+    shown_chars: f64,
+    rate_cps: f64,
+    last_tick: Instant,
+    last_push_at: Option<Instant>,
+    pending_drain: bool,
+}
+
+/// Result of [`MarkdownStreamStore::sync_entry_paced`].
+pub struct PacedMarkdownSync {
+    pub entity: Entity<TextViewState>,
+    /// True while streaming, draining buffered text, or letting the final `500ms` word fade settle.
+    pub keep_stream_motion: bool,
+    /// True only on the first render of a freshly started live stream block (`<= 24` chars),
+    /// preventing whole-block opacity flashes on handoff, reconnect, or history hydration.
+    pub freshly_started: bool,
+}
+
 /// Maintains stable `Entity<TextViewState>` instances keyed by message/entry ID so streaming
 /// incremental deltas (`push_str`) and snapshot replacements (`set_text`) never recreate the view
-/// or drop active user text selections.
+/// or drop active user text selections, with Kubai 030 continuous word-granular pace buffering.
 #[derive(Default)]
 pub struct MarkdownStreamStore {
-    states: BTreeMap<String, (String, Entity<TextViewState>)>,
+    states: BTreeMap<String, StreamPaceEntry>,
 }
 
 impl MarkdownStreamStore {
-    /// Synchronizes `key` with `markdown_source`, calling `push_str` when `markdown_source` extends
-    /// the previously committed prefix or `set_text` on initial load / full replacement.
+    /// Synchronizes `key` immediately with `markdown_source` (non-streaming / settled / test path).
     pub fn sync_entry(
         &mut self,
         key: &str,
         markdown_source: &str,
         cx: &mut App,
     ) -> Entity<TextViewState> {
-        if let Some((prev_text, entity)) = self.states.get_mut(key) {
-            if prev_text != markdown_source {
-                if !prev_text.is_empty()
-                    && let Some(delta) = markdown_source.strip_prefix(prev_text.as_str())
-                {
-                    let delta_owned = delta.to_owned();
-                    entity.update(cx, |st, cx| {
-                        st.push_str(&delta_owned, cx);
-                    });
-                } else {
-                    let full = markdown_source.to_owned();
-                    entity.update(cx, |st, cx| {
-                        st.set_text(&full, cx);
-                    });
-                }
-                prev_text.clear();
-                prev_text.push_str(markdown_source);
-            }
-            return entity.clone();
+        let now = cx.background_executor().now();
+        let total_chars = markdown_source.chars().count() as f64;
+        if let Some(entry) = self.states.get_mut(key) {
+            Self::commit_source(entry, markdown_source, cx);
+            entry.shown_chars = total_chars;
+            entry.last_tick = now;
+            entry.pending_drain = false;
+            return entry.entity.clone();
         }
-
         let initial = markdown_source.to_owned();
         let entity = cx.new(|cx| {
             TextViewState::markdown(&initial, cx)
                 .selectable(true)
                 .selection_format(SelectionFormat::SourceAcrossStyles)
         });
-        self.states
-            .insert(key.to_owned(), (markdown_source.to_owned(), entity.clone()));
+        self.states.insert(
+            key.to_owned(),
+            StreamPaceEntry {
+                committed_text: initial,
+                entity: entity.clone(),
+                shown_chars: total_chars,
+                rate_cps: STREAM_DEFAULT_CPS * 0.4,
+                last_tick: now,
+                last_push_at: None,
+                pending_drain: false,
+            },
+        );
         entity
+    }
+
+    /// Synchronizes `key` with Kubai 030 continuous float pace buffering (`110 ch/s`, `0.4s` catch-up
+    /// window, `0.3s` end drain) snapped to word boundaries.
+    pub fn sync_entry_paced(
+        &mut self,
+        key: &str,
+        full_source: &str,
+        is_streaming: bool,
+        reduce_motion: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> PacedMarkdownSync {
+        if reduce_motion {
+            return PacedMarkdownSync {
+                entity: self.sync_entry(key, full_source, cx),
+                keep_stream_motion: false,
+                freshly_started: false,
+            };
+        }
+        let now = cx.background_executor().now();
+        let total_chars = full_source.chars().count();
+
+        if !self.states.contains_key(key) {
+            // Reconnect / switching into an already-populated entry: never replay existing history.
+            let should_pace_initial = is_streaming && total_chars <= 24;
+            let initial_slice = if should_pace_initial {
+                let first_end = word_boundary_at_or_before(full_source, 1.max(total_chars.min(2)));
+                &full_source[..first_end]
+            } else {
+                full_source
+            };
+            let initial_chars = initial_slice.chars().count() as f64;
+            let entity = cx.new(|cx| {
+                TextViewState::markdown(initial_slice, cx)
+                    .selectable(true)
+                    .selection_format(SelectionFormat::SourceAcrossStyles)
+            });
+            let still_behind = initial_slice.len() < full_source.len();
+            if still_behind {
+                window.request_animation_frame();
+            }
+            self.states.insert(
+                key.to_owned(),
+                StreamPaceEntry {
+                    committed_text: initial_slice.to_owned(),
+                    entity: entity.clone(),
+                    shown_chars: initial_chars,
+                    rate_cps: STREAM_DEFAULT_CPS * 0.4,
+                    last_tick: now,
+                    last_push_at: should_pace_initial.then_some(now),
+                    pending_drain: still_behind,
+                },
+            );
+            return PacedMarkdownSync {
+                entity,
+                keep_stream_motion: is_streaming || still_behind,
+                freshly_started: should_pace_initial,
+            };
+        }
+
+        let entry = self.states.get_mut(key).expect("entry exists");
+        if !full_source.starts_with(entry.committed_text.as_str()) {
+            Self::commit_source(entry, full_source, cx);
+            entry.shown_chars = total_chars as f64;
+            entry.last_tick = now;
+            entry.pending_drain = false;
+            let fade_tail = entry
+                .last_push_at
+                .is_some_and(|t| now.saturating_duration_since(t) < STREAM_FADE_TAIL);
+            return PacedMarkdownSync {
+                entity: entry.entity.clone(),
+                keep_stream_motion: is_streaming || fade_tail,
+                freshly_started: false,
+            };
+        }
+
+        if entry.committed_text.len() >= full_source.len() {
+            entry.shown_chars = total_chars as f64;
+            entry.last_tick = now;
+            entry.pending_drain = false;
+            let fade_tail = entry
+                .last_push_at
+                .is_some_and(|t| now.saturating_duration_since(t) < STREAM_FADE_TAIL);
+            return PacedMarkdownSync {
+                entity: entry.entity.clone(),
+                keep_stream_motion: is_streaming || fade_tail,
+                freshly_started: false,
+            };
+        }
+
+        let dt = now
+            .saturating_duration_since(entry.last_tick)
+            .as_secs_f64()
+            .clamp(0.001, 0.05);
+        entry.last_tick = now;
+        let window_secs = if is_streaming {
+            STREAM_LAG_SECS
+        } else {
+            STREAM_DRAIN_SECS
+        };
+        let remaining = (total_chars as f64 - entry.shown_chars).max(0.0);
+        let target_rate = (STREAM_DEFAULT_CPS * 0.4).max(remaining / window_secs);
+        entry.rate_cps += (target_rate - entry.rate_cps) * (dt * 5.0).min(1.0);
+        entry.shown_chars = (entry.shown_chars + entry.rate_cps * dt).min(total_chars as f64);
+        if (total_chars as f64) - entry.shown_chars < 0.5 {
+            entry.shown_chars = total_chars as f64;
+        }
+
+        let target_char_count = entry.shown_chars.floor() as usize;
+        let mut target_byte = word_boundary_at_or_before(full_source, target_char_count);
+        if target_byte < entry.committed_text.len() {
+            target_byte = entry.committed_text.len();
+        }
+        if target_char_count >= total_chars {
+            target_byte = full_source.len();
+        }
+        if target_byte > entry.committed_text.len() {
+            Self::commit_source(entry, &full_source[..target_byte], cx);
+            entry.last_push_at = Some(now);
+        }
+
+        let still_behind = entry.committed_text.len() < full_source.len();
+        entry.pending_drain = still_behind;
+        if still_behind {
+            window.request_animation_frame();
+        }
+        let fade_tail = entry
+            .last_push_at
+            .is_some_and(|t| now.saturating_duration_since(t) < STREAM_FADE_TAIL);
+        PacedMarkdownSync {
+            entity: entry.entity.clone(),
+            keep_stream_motion: is_streaming || still_behind || fade_tail,
+            freshly_started: false,
+        }
+    }
+
+    pub fn committed_len(&self, key: &str) -> usize {
+        self.states
+            .get(key)
+            .map_or(0, |entry| entry.committed_text.len())
+    }
+
+    pub fn has_pending_drain(&self) -> bool {
+        self.states.values().any(|entry| entry.pending_drain)
+    }
+
+    fn commit_source(entry: &mut StreamPaceEntry, next_source: &str, cx: &mut App) {
+        if entry.committed_text == next_source {
+            return;
+        }
+        if !entry.committed_text.is_empty()
+            && let Some(delta) = next_source.strip_prefix(entry.committed_text.as_str())
+        {
+            let delta_owned = delta.to_owned();
+            entry.entity.update(cx, |st, cx| {
+                st.push_str(&delta_owned, cx);
+            });
+        } else {
+            let full = next_source.to_owned();
+            entry.entity.update(cx, |st, cx| {
+                st.set_text(&full, cx);
+            });
+        }
+        entry.committed_text.clear();
+        entry.committed_text.push_str(next_source);
     }
 
     pub fn retain_keys(&mut self, live_keys: &BTreeSet<String>) {
@@ -561,10 +824,11 @@ fn render_markdown_surface(
     let state_entity_id = state.entity_id();
     let state_weak = state.downgrade();
     let text_motion = if is_streaming && !reduce_motion {
+        let rise_easing = Easing::cubic_bezier(0.0, 0.0, 0.2, 1.0).unwrap_or(Easing::EaseOut);
         TextViewMotion::default()
-            .with_stream_fade(Duration::from_millis(280))
-            .with_stream_fade_stagger(Duration::from_millis(10))
-            .with_stream_fade_easing(Easing::EaseOut)
+            .with_stream_fade(motion::STREAM_RISE)
+            .with_stream_fade_stagger(Duration::from_millis(12))
+            .with_stream_fade_easing(rise_easing)
     } else {
         TextViewMotion::default()
     };
@@ -1295,5 +1559,26 @@ mod tests {
             wrap_fenced_code_markdown("echo ```hello```"),
             "````\necho ```hello```\n````"
         );
+    }
+
+    #[test]
+    fn word_boundary_groups_cjk_closing_punct_and_latin_words() {
+        let mixed = "你好，Clash Verge。";
+        assert_eq!(&mixed[..word_boundary_at_or_before(mixed, 0)], "");
+        assert_eq!(&mixed[..word_boundary_at_or_before(mixed, 1)], "你");
+        // Keeps closing punctuation attached to the preceding CJK character.
+        assert_eq!(&mixed[..word_boundary_at_or_before(mixed, 2)], "你");
+        assert_eq!(&mixed[..word_boundary_at_or_before(mixed, 3)], "你好，");
+        // Keeps Latin word intact rather than splitting mid-word.
+        assert_eq!(&mixed[..word_boundary_at_or_before(mixed, 5)], "你好，");
+        assert_eq!(
+            &mixed[..word_boundary_at_or_before(mixed, 8)],
+            "你好，Clash"
+        );
+        assert_eq!(
+            &mixed[..word_boundary_at_or_before(mixed, 9)],
+            "你好，Clash "
+        );
+        assert_eq!(&mixed[..word_boundary_at_or_before(mixed, 15)], mixed);
     }
 }

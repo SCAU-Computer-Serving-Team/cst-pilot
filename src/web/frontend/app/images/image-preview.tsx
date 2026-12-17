@@ -5,6 +5,7 @@ import type { CapturedEnvContext } from "../data/types";
 import { isKeyboardActiveDialog, useDialogFocusTrap } from "../shell/dialog-focus";
 import { IconSwap } from "../shell/icon-swap";
 import { readDurationMs, readEasing } from "../shell/motion-tokens";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 import { projectMomentum } from "../shell/use-drawer-gesture";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 import { handleLightboxPanKey } from "./lightbox-pan-key";
@@ -348,6 +349,8 @@ function ImagePreview({
 	const canvasRef = useRef<HTMLDivElement>(null);
 	const slideLayerRef = useRef<HTMLDivElement>(null);
 	const scrim = useRef<HTMLDivElement>(null);
+	const envBodyRef = useRef<HTMLDivElement>(null);
+	useSmoothWheel(envBodyRef, { attachKey: canHaveDrawer && drawerOpen });
 	const requestClose = useRef<(immediate?: boolean) => void>(() => {});
 	const onBeginCloseRef = useRef(onBeginClose);
 	const onCloseRef = useRef(onClose);
@@ -1157,7 +1160,7 @@ function ImagePreview({
 										)}
 									</div>
 								</header>
-								<div className="image-env-drawer-body">
+								<div ref={envBodyRef} className="image-env-drawer-body">
 									{envContext ? (
 										<>
 											<section className="image-env-group">

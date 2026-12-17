@@ -353,6 +353,7 @@ a.context-more[target="_blank"] { cursor: pointer; }
   .composer--home .command-suggestions { max-height: min(320px, calc(50dvh - 32px)); }
 }
 @media (prefers-reduced-motion: reduce) { .command-suggestions, .command-suggestions[data-state] { transition: none; } }
+.command-suggestions-body { display: flex; flex-direction: column; gap: var(--space-micro); }
 .command-group { display: flex; flex-direction: column; gap: var(--space-micro); }
 .file-suggestions { gap: var(--space-micro); }
 .command-group-title { padding: var(--space-tight) var(--space-inline) var(--space-micro); color: var(--text-secondary); font-size: var(--font-caption); line-height: var(--line-caption); }
@@ -501,19 +502,23 @@ a.context-more[target="_blank"] { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
  .chat-loaded[data-linear-text-enter="true"] .markdown :where(p, li, h1, h2, h3, h4, h5, h6, a, blockquote) { animation: none; --linear-text-progress: 1; }
 }
-/* 动效：发送滑入、逐词显现、部件淡入、等待流光。取值一律用 transitions.dev 令牌刻度。 */
-.user-line[data-fresh="true"] .user-bubble { animation: message-rise var(--fast) var(--ease-out) backwards; }
-@keyframes message-rise { from { opacity: 0; transform: translateY(var(--distance-base)); } to { opacity: 1; transform: translateY(0); } }
-.assistant-turn[data-live="true"] .turn-process { animation: part-in var(--fast) var(--ease-out) backwards; }
+/* 动效：首轮发送入场、工作中行错位入场、Kubai 030 Rise + 词流式显现。 */
+.user-line[data-fresh="true"] .user-bubble { transform-origin: bottom right; animation: message-rise var(--normal) var(--ease-out) backwards; }
+@keyframes message-rise { from { opacity: 0; transform: translateY(14px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+.user-bubble-actions[data-fresh="true"] { animation: user-actions-in calc(160ms * var(--motion-scale)) var(--ease-out) calc(90ms * var(--motion-scale)) backwards; }
+@keyframes user-actions-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+.assistant-turn[data-live="true"] .turn-process { animation: working-row-enter var(--duration-open) var(--ease-out) calc(60ms * var(--motion-scale)) backwards; }
+@keyframes working-row-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 .assistant-turn[data-live="true"] .turn-process-body > * { animation: part-in var(--fast) var(--ease-out) backwards; }
 @keyframes part-in { from { opacity: 0; transform: translateY(var(--distance-micro)); } to { opacity: 1; transform: translateY(0); } }
 /* 普通导航与首次进入按组件衔接；快照切页由外壳关闭这组动效。 */
 .app-layout[data-route-entry] :is(.chat-header, .chat-composer-area, .settings-nav, .tree-toolbar) { animation:route-part-in var(--fast) var(--ease-out) backwards; }
 .app-layout[data-route-entry] :is(.account-content, .tree-list, .session-list-content, .settings-route) { animation:text-surface-in var(--fast) var(--ease-out) backwards; }
 @keyframes route-part-in { from { opacity:0; transform:translateY(var(--distance-base)); } to { opacity:1; transform:translateY(0); } }
-/* t-stream-w：流式正文逐词显现（transitions.dev 30-streaming-text，按项目令牌映射） */
-.markdown[data-streaming="true"] .t-stream-w, .thinking-line [data-streaming="true"] .t-stream-w { animation: t-stream-in var(--normal) var(--ease-out) backwards; }
-@keyframes t-stream-in { from { opacity: 0; } to { opacity: 1; } }
+/* t-stream-w：Kubai 030 Rise + 词（500ms cubic-bezier(0,0,0.2,1)，opacity + translateY(2px) + blur(1px)）；定稿后保持 inline-block 避免整段基线与折行跳动。 */
+.markdown[data-streamed="true"] .t-stream-w, .thinking-line [data-streamed="true"] .t-stream-w { display: inline-block; }
+.markdown[data-streaming="true"] .t-stream-w, .thinking-line [data-streaming="true"] .t-stream-w { display: inline-block; animation: t-stream-rise var(--duration-very-slow) cubic-bezier(0, 0, 0.2, 1) backwards; }
+@keyframes t-stream-rise { from { opacity: 0; transform: translateY(2px); filter: blur(1px); } to { opacity: 1; transform: translateY(0); filter: blur(0); } }
 /* 运行反馈：2000ms 沿用 thinking-states 的扫光节奏。 */
 @property --running-glyph-strength { syntax: "<number>"; inherits: false; initial-value: 0; }
 .running-light { display: inline-block; white-space: pre-wrap; font-variant-numeric: tabular-nums; }
@@ -544,7 +549,8 @@ a.context-more[target="_blank"] { cursor: pointer; }
 }
 @keyframes t-shimmer { 0% { background-position: 100% 0; } 100% { background-position: 0% 0; } }
 @media (prefers-reduced-motion: reduce) {
-  .user-line[data-fresh="true"] .user-bubble, .assistant-turn .turn-process, .assistant-turn .turn-process-body > *, .t-stream-w, .t-shimmer::before { animation: none !important; }
+  .user-line[data-fresh="true"] .user-bubble, .user-bubble-actions[data-fresh="true"], .assistant-turn .turn-process, .assistant-turn .turn-process-body > *, .t-stream-w, .t-shimmer::before { animation: none !important; }
+  .markdown[data-streaming="true"] .t-stream-w, .markdown[data-streamed="true"] .t-stream-w, .thinking-line [data-streaming="true"] .t-stream-w, .thinking-line [data-streamed="true"] .t-stream-w { display: inline; transform: none; filter: none; }
   .turn-process-chev { transition: none; }
 }
 .thinking-line { color: var(--text-secondary); width: 100%; max-width: 100%; }
@@ -987,30 +993,30 @@ a.context-more[target="_blank"] { cursor: pointer; }
 :root[data-theme="dark"] .login-sky-feather {
   background: linear-gradient(
     to right,
-    rgba(13, 13, 15, 0) 0%,
-    rgba(13, 13, 15, 0.11) 14%,
-    rgba(13, 13, 15, 0.28) 30%,
-    rgba(13, 13, 15, 0.49) 46%,
-    rgba(13, 13, 15, 0.71) 62%,
-    rgba(13, 13, 15, 0.88) 77%,
-    rgba(13, 13, 15, 0.97) 89%,
-    #0D0D0F 97%,
-    #0D0D0F 100%
+    rgba(22, 22, 29, 0) 0%,
+    rgba(22, 22, 29, 0.11) 14%,
+    rgba(22, 22, 29, 0.28) 30%,
+    rgba(22, 22, 29, 0.49) 46%,
+    rgba(22, 22, 29, 0.71) 62%,
+    rgba(22, 22, 29, 0.88) 77%,
+    rgba(22, 22, 29, 0.97) 89%,
+    #16161D 97%,
+    #16161D 100%
   );
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] .login-sky-feather {
     background: linear-gradient(
       to right,
-      rgba(13, 13, 15, 0) 0%,
-      rgba(13, 13, 15, 0.11) 14%,
-      rgba(13, 13, 15, 0.28) 30%,
-      rgba(13, 13, 15, 0.49) 46%,
-      rgba(13, 13, 15, 0.71) 62%,
-      rgba(13, 13, 15, 0.88) 77%,
-      rgba(13, 13, 15, 0.97) 89%,
-      #0D0D0F 97%,
-      #0D0D0F 100%
+      rgba(22, 22, 29, 0) 0%,
+      rgba(22, 22, 29, 0.11) 14%,
+      rgba(22, 22, 29, 0.28) 30%,
+      rgba(22, 22, 29, 0.49) 46%,
+      rgba(22, 22, 29, 0.71) 62%,
+      rgba(22, 22, 29, 0.88) 77%,
+      rgba(22, 22, 29, 0.97) 89%,
+      #16161D 97%,
+      #16161D 100%
     );
   }
 }
@@ -1127,14 +1133,14 @@ a.context-more[target="_blank"] { cursor: pointer; }
     background: linear-gradient(to bottom, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.82) 55%, #FFFFFF 95%, #FFFFFF 100%);
   }
   :root[data-theme="dark"] .login-sky-feather {
-    background: linear-gradient(to bottom, rgba(13, 13, 15, 0) 0%, rgba(13, 13, 15, 0.82) 55%, #0D0D0F 95%, #0D0D0F 100%);
+    background: linear-gradient(to bottom, rgba(22, 22, 29, 0) 0%, rgba(22, 22, 29, 0.82) 55%, #16161D 95%, #16161D 100%);
   }
   .login-panel { margin-left: 0; width: 100%; }
   .login-top-spacer { flex: 0 0 64px; height: 64px; }
 }
 @media (max-width: 840px) and (prefers-color-scheme: dark) {
   :root[data-theme="system"] .login-sky-feather {
-    background: linear-gradient(to bottom, rgba(13, 13, 15, 0) 0%, rgba(13, 13, 15, 0.82) 55%, #0D0D0F 95%, #0D0D0F 100%);
+    background: linear-gradient(to bottom, rgba(22, 22, 29, 0) 0%, rgba(22, 22, 29, 0.82) 55%, #16161D 95%, #16161D 100%);
   }
 }
 @media (max-width: 960px) {
@@ -1475,19 +1481,19 @@ a.context-more[target="_blank"] { cursor: pointer; }
 :root:has(.home-layout:not([data-home-exit]))::view-transition-group(home-composer) { z-index: 9; }
 ::view-transition-old(home-background) { animation: home-background-out var(--normal) var(--ease-out) both; }
 ::view-transition-new(home-background) { animation: home-background-in var(--normal) var(--ease-out) var(--fast) both; }
-::view-transition-old(home-mark) { animation: home-mark-out calc(var(--normal) * var(--page-transition-time-scale)) var(--ease-out) both; }
+::view-transition-old(home-mark) { animation: home-mark-out calc(var(--fast) * var(--page-transition-time-scale)) var(--ease-out) both; }
 ::view-transition-new(home-mark) { animation: home-mark-in var(--normal) var(--ease-out) var(--fast) both; }
-::view-transition-old(home-greeting) { animation: home-text-out calc(var(--normal) * var(--page-transition-time-scale)) var(--ease-out) both; }
+::view-transition-old(home-greeting) { animation: home-text-out calc(var(--fast) * var(--page-transition-time-scale)) var(--ease-out) both; }
 ::view-transition-new(home-greeting) { animation: home-text-in var(--normal) var(--ease-out) var(--fast) both; }
 ::view-transition-old(home-composer) { animation: composer-out var(--fast) var(--ease-out) both; }
 ::view-transition-old(workspace-composer) { animation: composer-out var(--fast) var(--ease-out) both; }
 ::view-transition-new(home-composer) { animation: composer-in var(--normal) var(--ease-out) var(--fast) both; }
-::view-transition-new(workspace-composer) { animation: composer-in var(--normal) var(--ease-out) var(--fast) both; }
-::view-transition-old(home-footer) { animation: composer-out calc(var(--normal) * var(--page-transition-time-scale)) var(--ease-out) both; }
+::view-transition-new(workspace-composer) { animation: workspace-composer-dock var(--flip-move) var(--ease-in-out) both; }
+::view-transition-old(home-footer) { animation: composer-out calc(var(--fast) * var(--page-transition-time-scale)) var(--ease-out) both; }
 ::view-transition-new(home-footer) { animation: composer-in var(--normal) var(--ease-out) var(--fast) both; }
-::view-transition-new(workspace-header) { animation: workspace-header-in var(--normal) var(--ease-out) var(--fast) both; }
+::view-transition-new(workspace-header) { animation: workspace-header-in var(--normal) var(--ease-out) calc(60ms * var(--motion-scale)) both; }
 ::view-transition-old(workspace-header) { animation: workspace-header-out var(--fast) var(--ease-out) both; }
-::view-transition-new(workspace-messages) { animation: text-surface-in var(--fast) var(--ease-out) var(--fast) both; }
+::view-transition-new(workspace-messages) { animation: text-surface-in var(--fast) var(--ease-out) both; }
 ::view-transition-old(workspace-messages) { animation: text-surface-out var(--duration-micro) var(--ease-out) both; }
 @keyframes home-background-out { to { transform: translate3d(0, -100%, 0); } }
 @keyframes home-background-in { from { transform: translate3d(0, -100%, 0); opacity: 0; } }
@@ -1497,6 +1503,7 @@ a.context-more[target="_blank"] { cursor: pointer; }
 @keyframes home-text-in { from { transform: translateY(calc(-1 * var(--distance-medium))); opacity: 0; } }
 @keyframes composer-out { to { transform: translateY(var(--distance-medium)); opacity: 0; } }
 @keyframes composer-in { from { transform: translateY(var(--distance-medium)); opacity: 0; } }
+@keyframes workspace-composer-dock { from { transform: translateY(-28px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
 @keyframes workspace-header-in { from { transform: translateY(calc(-1 * var(--distance-base))); opacity: 0; } }
 @keyframes workspace-header-out { to { transform: translateY(calc(-1 * var(--distance-base))); opacity: 0; } }
 /* 直达与无快照导航只播放一次导出入场，原生转场结束后不补播。 */

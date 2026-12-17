@@ -13,6 +13,7 @@ import type { InboxSnapshot } from "../data/web-state";
 import { KbdFocusOverlay, type KeyboardFocusTone, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { resolveListNavKey, resolveToolbarNavKey } from "../shell/keyboard-navigation";
 import { readDurationMs, readEasing } from "../shell/motion-tokens";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 import { ActionTooltip } from "../shell/tooltip-group";
 import { useFlipList } from "../shell/use-flip-list";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
@@ -183,6 +184,7 @@ export function QueuePanel({
 
 	const mounted = effectivePresence !== "closed";
 	const isExiting = effectivePresence === "exiting";
+	useSmoothWheel(panelRef, { attachKey: mounted });
 	const displayItems =
 		pending.length > 0 ? pending : isExiting && exitSnapshotRef.current ? exitSnapshotRef.current.items : [];
 	const displayPaused = pending.length > 0 ? effectiveQueue.paused : (exitSnapshotRef.current?.paused ?? false);

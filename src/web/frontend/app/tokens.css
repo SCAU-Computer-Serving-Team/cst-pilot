@@ -296,30 +296,30 @@
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  --bg-shell: #141416;
-  --bg-workspace: #0D0D0F;
-  --bg-surface: #1C1C20;
-  --bg-elevated: #242429;
-  --bg-item-active: #242429;
-  --bg-special: #121215;
-  --bg-glass: #18181C;
-  --bg-modal: #18181CF2;
-  --bg-scrim: #040406;
+  --bg-shell: #101016;
+  --bg-workspace: #16161D;
+  --bg-surface: #21212C;
+  --bg-elevated: #292936;
+  --bg-item-active: #292936;
+  --bg-special: #1B1B24;
+  --bg-glass: #1E1E28;
+  --bg-modal: #1E1E28F2;
+  --bg-scrim: #09090D;
   --bg-track-recess: #00000066;
 
-  --text-primary: #F2F2F4;
-  --text-secondary: #85858B;
-  --text-muted: #636369;
+  --text-primary: #F2F2F6;
+  --text-secondary: #9898A6;
+  --text-muted: #727280;
   --text-welcome: #FFFFFF;
   --text-on-accent: #FFFFFF;
 
-  --border-hairline: #F2F2F41F;
-  --border-subtle: #26262B;
-  --border-strong: #34343A;
+  --border-hairline: #F2F2F61F;
+  --border-subtle: #2A2A36;
+  --border-strong: #393948;
 
   --accent-solid: #3B6BF5;
   --accent-ink: #688FF8;
-  --accent-tint: #192342;
+  --accent-tint: #1D284B;
 
   --status-success: #4CC38A;
   --status-warning: #E4A247;
@@ -331,9 +331,9 @@
   --shadow-thumb: #00000066;
   --highlight-top: #FFFFFF1F;
 
-  --bg-hover: rgba(242, 242, 244, 0.055);
-  --bg-active-press: rgba(242, 242, 244, 0.095);
-  --border-focus: #46464F;
+  --bg-hover: rgba(242, 242, 246, 0.055);
+  --bg-active-press: rgba(242, 242, 246, 0.095);
+  --border-focus: #4B4B5D;
   --accent-solid-hover: #2E5CE6;
   --status-success-tint: rgba(76, 195, 138, 0.16);
   --status-warning-tint: rgba(228, 162, 71, 0.16);
@@ -345,22 +345,22 @@
   --status-danger-tint: rgba(229, 72, 77, 0.22);
   --status-danger-border: rgba(229, 72, 77, 0.44);
 
-  --craft-glass-rgb: 24, 24, 28;
+  --craft-glass-rgb: 30, 30, 40;
   --glass-blur-2: blur(14px) saturate(1.10) brightness(0.25);
   --glass-blur-3: blur(14px) saturate(1.05) brightness(0.35);
   --craft-bg-recess: rgba(0, 0, 0, 0.46);
-  --craft-bg-thumb: #2A2A32;
-  --craft-scrim: rgba(4, 4, 6, 0.38);
+  --craft-bg-thumb: #313140;
+  --craft-scrim: rgba(9, 9, 13, 0.42);
   --craft-lift: 0 2px 4px rgba(0, 0, 0, 0.45), 0 6px 14px rgba(0, 0, 0, 0.32);
   --craft-stack: 0 2px 4px rgba(0, 0, 0, 0.50), 0 10px 22px -2px rgba(0, 0, 0, 0.56), 0 26px 52px -8px rgba(0, 0, 0, 0.72);
   --craft-recess-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.72), 0 1px 0 rgba(255, 255, 255, 0.07);
   --craft-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.10);
 
-  --focus-shadow: 0 0 0 1px rgba(242, 242, 244, 0.045), 0 2px 10px 1px rgba(242, 242, 244, 0.055);
+  --focus-shadow: 0 0 0 1px rgba(242, 242, 246, 0.045), 0 2px 10px 1px rgba(242, 242, 246, 0.055);
   --running-glyph-target: #060B0E;
 
-  --home-fallback: linear-gradient(180deg, #13192B 0%, #0D0D11 100%);
-  --sky-fallback: linear-gradient(180deg, #4A5AA0 0%, #2D3664 55%, #1C1C1C 100%);
+  --home-fallback: linear-gradient(180deg, #1B223D 0%, #16161D 100%);
+  --sky-fallback: linear-gradient(180deg, #4A5AA0 0%, #2D3664 55%, #16161D 100%);
 
   /* 兜底同步 HeroUI 暗色浮层变量，避免默认 Tooltip/Popover 落回浅色底或与 hover 同色 */
   --overlay: var(--bg-glass);
@@ -371,30 +371,30 @@
   :root[data-theme="system"] {
     color-scheme: dark;
 
-    --bg-shell: #141416;
-    --bg-workspace: #0D0D0F;
-    --bg-surface: #1C1C20;
-    --bg-elevated: #242429;
-    --bg-item-active: #242429;
-    --bg-special: #121215;
-    --bg-glass: #18181C;
-    --bg-modal: #18181CF2;
-    --bg-scrim: #040406;
+    --bg-shell: #101016;
+    --bg-workspace: #16161D;
+    --bg-surface: #21212C;
+    --bg-elevated: #292936;
+    --bg-item-active: #292936;
+    --bg-special: #1B1B24;
+    --bg-glass: #1E1E28;
+    --bg-modal: #1E1E28F2;
+    --bg-scrim: #09090D;
     --bg-track-recess: #00000066;
 
-    --text-primary: #F2F2F4;
-    --text-secondary: #85858B;
-    --text-muted: #636369;
+    --text-primary: #F2F2F6;
+    --text-secondary: #9898A6;
+    --text-muted: #727280;
     --text-welcome: #FFFFFF;
     --text-on-accent: #FFFFFF;
 
-    --border-hairline: #F2F2F41F;
-    --border-subtle: #26262B;
-    --border-strong: #34343A;
+    --border-hairline: #F2F2F61F;
+    --border-subtle: #2A2A36;
+    --border-strong: #393948;
 
     --accent-solid: #3B6BF5;
     --accent-ink: #688FF8;
-    --accent-tint: #192342;
+    --accent-tint: #1D284B;
 
     --status-success: #4CC38A;
     --status-warning: #E4A247;
@@ -406,9 +406,9 @@
     --shadow-thumb: #00000066;
     --highlight-top: #FFFFFF1F;
 
-    --bg-hover: rgba(242, 242, 244, 0.055);
-    --bg-active-press: rgba(242, 242, 244, 0.095);
-    --border-focus: #46464F;
+    --bg-hover: rgba(242, 242, 246, 0.055);
+    --bg-active-press: rgba(242, 242, 246, 0.095);
+    --border-focus: #4B4B5D;
     --accent-solid-hover: #2E5CE6;
     --status-success-tint: rgba(76, 195, 138, 0.16);
     --status-warning-tint: rgba(228, 162, 71, 0.16);
@@ -420,22 +420,22 @@
     --status-danger-tint: rgba(229, 72, 77, 0.22);
     --status-danger-border: rgba(229, 72, 77, 0.44);
 
-    --craft-glass-rgb: 24, 24, 28;
+    --craft-glass-rgb: 30, 30, 40;
     --glass-blur-2: blur(14px) saturate(1.10) brightness(0.25);
     --glass-blur-3: blur(14px) saturate(1.05) brightness(0.35);
     --craft-bg-recess: rgba(0, 0, 0, 0.46);
-    --craft-bg-thumb: #2A2A32;
-    --craft-scrim: rgba(4, 4, 6, 0.38);
+    --craft-bg-thumb: #313140;
+    --craft-scrim: rgba(9, 9, 13, 0.42);
     --craft-lift: 0 2px 4px rgba(0, 0, 0, 0.45), 0 6px 14px rgba(0, 0, 0, 0.32);
     --craft-stack: 0 2px 4px rgba(0, 0, 0, 0.50), 0 10px 22px -2px rgba(0, 0, 0, 0.56), 0 26px 52px -8px rgba(0, 0, 0, 0.72);
     --craft-recess-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.72), 0 1px 0 rgba(255, 255, 255, 0.07);
     --craft-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.10);
 
-    --focus-shadow: 0 0 0 1px rgba(242, 242, 244, 0.045), 0 2px 10px 1px rgba(242, 242, 244, 0.055);
+    --focus-shadow: 0 0 0 1px rgba(242, 242, 246, 0.045), 0 2px 10px 1px rgba(242, 242, 246, 0.055);
     --running-glyph-target: #060B0E;
 
-    --home-fallback: linear-gradient(180deg, #13192B 0%, #0D0D11 100%);
-    --sky-fallback: linear-gradient(180deg, #4A5AA0 0%, #2D3664 55%, #1C1C1C 100%);
+    --home-fallback: linear-gradient(180deg, #1B223D 0%, #16161D 100%);
+    --sky-fallback: linear-gradient(180deg, #4A5AA0 0%, #2D3664 55%, #16161D 100%);
 
     /* 兜底同步 HeroUI 在 system 暗色下的浮层变量，避免默认 Tooltip/Popover 落回浅色底或与 hover 同色 */
     --overlay: var(--bg-glass);
@@ -493,14 +493,14 @@
     --scrim-blur: none;
   }
   :root[data-theme="dark"] {
-    --scrim-bg: rgba(4, 4, 6, 0.62);
+    --scrim-bg: rgba(9, 9, 13, 0.62);
   }
 }
 
 /* biome-ignore lint/correctness/noUnknownMediaFeatureName: CSS Media Queries Level 5 标准特性，用于 system 暗色下减少透明度降级。 */
 @media (prefers-reduced-transparency: reduce) and (prefers-color-scheme: dark) {
   :root[data-theme="system"] {
-    --scrim-bg: rgba(4, 4, 6, 0.62);
+    --scrim-bg: rgba(9, 9, 13, 0.62);
   }
 }
 

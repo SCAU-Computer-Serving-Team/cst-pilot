@@ -28,6 +28,7 @@ import { useSettingsResource } from "../settings/use-settings-resource";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { resolveListNavKey } from "../shell/keyboard-navigation";
 import { usePanelDismiss } from "../shell/panel-dismiss";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 import { useFlipList } from "../shell/use-flip-list";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 
@@ -95,6 +96,7 @@ export default function ModelPreferences() {
 	const [dragOverId, setDragOverId] = useState<string | null>(null);
 	const keyboardFocusId = useRef<string | null>(null);
 	const listRoot = useRef<HTMLDivElement>(null);
+	useSmoothWheel(listRoot, { attachKey: hasModelsData });
 	const itemRefs = useRef<Map<string, HTMLElement>>(new Map());
 	const kbdStyle = useKeyboardFocusStyle();
 	const [focusedRowId, setFocusedRowId] = useState<string | null>(null);

@@ -18,6 +18,7 @@ import type { TranscriptFormat } from "../conversation/transcript-disclosure";
 import type { Message } from "../data/web-state";
 import { PreviewableImage } from "../images/image-preview";
 import { IconSwap } from "../shell/icon-swap";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 import { useCopyFeedback } from "../shell/use-copy-feedback";
 import { AnimatedCollapse } from "./animated-collapse";
 import { tokenizeJsLines } from "./codemode-highlight";
@@ -260,6 +261,7 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 	const [slideState, setSlideState] = useState<{ dir: "next" | "prev"; nonce: number } | null>(null);
 	const [measuredCodeH, setMeasuredCodeH] = useState<number | null>(null);
 	const viewportRef = useRef<HTMLDivElement>(null);
+	const outputBoxRef = useRef<HTMLDivElement>(null);
 	const preRef = useRef<HTMLPreElement>(null);
 	const prevStreamingRef = useRef(false);
 	const prevCallIdRef = useRef("");
@@ -286,6 +288,16 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 	const displayCode = view ? view.code || (view.streamingCode ? "// 正在生成脚本…" : "") : "";
 	const streamingCode = Boolean(view?.streamingCode);
 	const collapsedHeight = view ? Math.min(168, Math.max(48, Math.max(1, view.lineCount) * 18 + 24)) : 48;
+	const attachReturnOutput = Boolean(
+		!format &&
+			view &&
+			view.status !== "running" &&
+			view.status !== "pending" &&
+			view.status !== "error" &&
+			view.raw.trim(),
+	);
+	useSmoothWheel(viewportRef, { attachKey: !format && Boolean(displayCode) ? `${callId}:${sourceExpanded}` : "" });
+	useSmoothWheel(outputBoxRef, { attachKey: attachReturnOutput && sourceExpanded ? callId : "" });
 
 	// 实测代码区内容高度用于展开/收起精准过渡（避免 460px 盲区卡顿），并在流式生成期间自动贴底滚动露出最新代码行。
 	useLayoutEffect(() => {
@@ -528,7 +540,7 @@ export const CodemodeGroupCard = memo(function CodemodeGroupCard({
 					<AnimatedCollapse open={sourceExpanded} className="cm-call-collapse">
 						<div className="cm-return-wrap">
 							<span className="cm-return-label">返回内容</span>
-							<div className="cm-detail-box cm-detail-box--output">
+							<div ref={outputBoxRef} className="cm-detail-box cm-detail-box--output">
 								<pre className="cm-detail-text">{view.raw}</pre>
 								<CompactCopyButton value={view.raw} label="复制返回内容" />
 							</div>

@@ -479,10 +479,11 @@ impl AppShell {
         progress: f32,
         active_session_id: Option<&str>,
         palette: &DesktopPalette,
-        _transparency_enabled: bool,
-        scale_factor: f32,
         entity: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut App,
     ) -> impl IntoElement {
+        let scale_factor = window.scale_factor();
         let mut sorted: Vec<_> = self.snapshot.sessions.as_ref().clone();
         sorted.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         if sorted.len() > MAX_RECENT_SIDEBAR_SESSIONS {
@@ -490,11 +491,15 @@ impl AppShell {
         }
 
         let interactive = self.recent_drawer_open;
+        let (rows_scroll, rows_smooth) =
+            crate::theme::smooth_scroll::keyed_smooth_scroll_pair("recent-drawer-rows", window, cx);
         let mut rows = div()
             .id("recent-drawer-rows")
             .relative()
             .max_h(px(320.0))
-            .when(interactive, |el| el.overflow_y_scroll())
+            .when(interactive, |el| {
+                el.overflow_y_scroll().track_scroll(&rows_scroll)
+            })
             .when(!interactive, |el| el.overflow_hidden())
             .flex()
             .flex_col()
@@ -617,7 +622,17 @@ impl AppShell {
                         .flex()
                         .flex_col()
                         .gap(space::MICRO)
-                        .child(rows)
+                        .child(if interactive {
+                            crate::theme::smooth_scroll::smooth_wheel_scroll(
+                                &rows_scroll,
+                                &rows_smooth,
+                                cx.reduce_motion(),
+                                rows,
+                            )
+                            .into_any_element()
+                        } else {
+                            rows.into_any_element()
+                        })
                         .child(
                             div()
                                 .relative()

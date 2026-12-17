@@ -1,9 +1,11 @@
 import { KeyRound, LogOut, ScanQrCode } from "lucide-react";
+import { useRef } from "react";
 import { Link } from "react-router";
 import { loginPath } from "../auth/providers";
 import { formatQuotaBalance } from "../composer/quota-format";
 import { useProviderQuota } from "../composer/use-quota";
 import type { AccountStatus } from "../data/api";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 
 export function AccountView({
 	account,
@@ -20,6 +22,8 @@ export function AccountView({
 	onRetry: () => void;
 	onLogout: () => void;
 }) {
+	const scrollRef = useRef<HTMLDivElement>(null);
+	useSmoothWheel(scrollRef);
 	const usable = !!account?.signedIn && !account.requiresLogin;
 	const { quota, loading: quotaLoading, retry: retryQuota } = useProviderQuota("cstoa", usable);
 	const balance = formatQuotaBalance(quota);
@@ -29,7 +33,7 @@ export function AccountView({
 	const studentId = usable ? (account.profile.studentId ?? placeholder) : placeholder;
 	const name = usable ? (account.profile.name ?? placeholder) : placeholder;
 	return (
-		<div className="settings-content account-content">
+		<div ref={scrollRef} className="settings-content account-content">
 			<header className="account-section-head">
 				<h2>CSTOA 账号</h2>
 			</header>

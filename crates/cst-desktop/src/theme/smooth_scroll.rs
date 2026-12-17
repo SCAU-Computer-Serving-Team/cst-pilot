@@ -4,10 +4,12 @@ use std::time::Instant;
 
 use gpui::{
     AnyElement, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox,
-    HitboxBehavior, InspectorElementId, IntoElement, LayoutId, ListOffset, ListState, Pixels,
-    Point, ScrollDelta, ScrollEvent, Window, point, px,
+    HitboxBehavior, InspectorElementId, IntoElement, LayoutId, ListOffset, ListState,
+    MouseDownEvent, Pixels, Point, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Size,
+    Window, div, point, px,
 };
 use gpui_kit::base::ScrollbarHandle;
+use gpui_kit::base::input::{EditorScrollbarContext, EditorScrollbarRenderer};
 
 /// Virtual coordinate origin used for relative-delta spring integration on variable-height
 /// virtualized lists (`ListState`), keeping spring state strictly away from the `0.0` clamp
@@ -53,10 +55,23 @@ pub struct SmoothScrollPhysics {
 }
 
 impl SmoothScrollPhysics {
-    /// Crisp critically damped spring angular frequency (`~200ms` settle, zero overshoot).
-    pub const SPRING_OMEGA: f64 = 26.0;
+    /// Critically damped spring angular frequency (`omega = 22.0`, zero overshoot).
+    pub const SPRING_OMEGA: f64 = 22.0;
     /// Tighter tracking angular frequency for high-resolution free-spin mouse wheels.
     pub const HIGH_RES_OMEGA: f64 = 36.0;
+    /// Rapid same-direction burst window (`160ms`).
+    pub const BURST_WINDOW_SECS: f64 = 0.16;
+    /// Incremental acceleration per consecutive rapid wheel notch (`1.0x -> 3.2x`).
+    pub const ACCEL_STEP: f64 = 0.28;
+    /// Maximum bounded acceleration multiplier for rapid wheel flicks.
+    pub const MAX_ACCEL_GAIN: f64 = 3.2;
+    /// Reading-speed velocity deadzone (`|vy| <= 1400 px/s` applies `0px` blur so single
+    /// notches and calm browsing stay razor-sharp with zero GPU post-pass).
+    pub const BLUR_DEADZONE_PX_S: f32 = 1400.0;
+    /// Velocity ramp span above deadzone reaching `MAX_DIRECTIONAL_BLUR_Y_PX` (at `4800 px/s`).
+    pub const BLUR_RAMP_SPAN_PX_S: f32 = 3400.0;
+    /// Maximum pure vertical directional motion blur radius (`<= 0.85px`, quadratic onset).
+    pub const MAX_DIRECTIONAL_BLUR_Y_PX: f32 = 0.85;
     /// Initial velocity ratio `k` in `v0 = k * omega * dist`.
     /// Setting `k >= 0.5` ensures peak velocity occurs at `t = 0` (pure ease-out with zero ramp-up
     /// lag) while `k <= 1.0` guarantees strict monotonicity and zero overshoot.
@@ -161,8 +176,8 @@ impl SmoothScrollPhysics {
             self.wheel_streak = 1.0;
             self.omega = Self::HIGH_RES_OMEGA;
         } else {
-            if !reversing && self.last_wheel_dir == dir && wheel_dt < 0.22 {
-                self.wheel_streak = (self.wheel_streak * (-wheel_dt / 0.14).exp() + 1.0).min(7.0);
+            if !reversing && self.last_wheel_dir == dir && wheel_dt <= Self::BURST_WINDOW_SECS {
+                self.wheel_streak = (self.wheel_streak + 1.0).min(12.0);
             } else {
                 self.wheel_streak = 1.0;
             }
@@ -174,7 +189,7 @@ impl SmoothScrollPhysics {
         let accel = if high_res_wheel || self.wheel_streak <= 1.05 {
             1.0
         } else {
-            (1.0 + 0.26 * (self.wheel_streak - 1.0).powf(1.1)).min(2.6)
+            (1.0 + Self::ACCEL_STEP * (self.wheel_streak - 1.0)).min(Self::MAX_ACCEL_GAIN)
         };
 
         let base_target = if was_active {
@@ -424,6 +439,21 @@ impl SmoothScrollPhysics {
             0.0
         }
     }
+
+    /// Velocity-gated pure vertical motion blur radius in logical pixels (`0.0` at rest,
+    /// reading speed `|vy| <= 1400 px/s`, or when `reduce_motion` is enabled). Uses a quadratic
+    /// ramp (`t^2 * 0.85`) so blur enters imperceptibly during fast flicks and never pops on.
+    pub fn directional_blur_y_px(&self, reduce_motion: bool) -> f32 {
+        if reduce_motion || !self.active {
+            return 0.0;
+        }
+        let abs_vy = self.velocity.abs() as f32;
+        if abs_vy <= Self::BLUR_DEADZONE_PX_S {
+            return 0.0;
+        }
+        let t = ((abs_vy - Self::BLUR_DEADZONE_PX_S) / Self::BLUR_RAMP_SPAN_PX_S).clamp(0.0, 1.0);
+        t * t * Self::MAX_DIRECTIONAL_BLUR_Y_PX
+    }
 }
 
 impl Default for SmoothScrollPhysics {
@@ -486,6 +516,10 @@ impl SmoothWheelController {
 
     pub fn is_active(&self) -> bool {
         self.0.borrow().physics.active
+    }
+
+    pub fn directional_blur_y_px(&self, reduce_motion: bool) -> f32 {
+        self.0.borrow().physics.directional_blur_y_px(reduce_motion)
     }
 
     /// Launches an interruptible critically damped spring scroll toward `target_top_px`.
@@ -606,11 +640,79 @@ type SettleCallback = Rc<dyn Fn(SmoothWheelSettle, &mut Window, &mut App)>;
 /// (`ScrollDelta::Lines`) on an inner `overflow_y_scroll` element to a critically damped spring
 /// with rapid-flick acceleration, while passing precision touchpads (`ScrollDelta::Pixels`),
 /// horizontal wheels, nested scroll children, and reduced-motion straight through untouched.
+/// Captures a `gpui-kit` `TextareaState` / `EditorState`'s live [`EditorScrollbarContext`]
+/// through `set_scrollbar_renderer`, adapting the editor's native scroll range to [`SmoothWheelScroll`]
+/// without rendering a visible scrollbar chrome.
+#[derive(Clone, Default)]
+pub struct EditorSmoothScrollHandle(Rc<RefCell<Option<EditorScrollbarContext>>>);
+
+impl EditorSmoothScrollHandle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn capture_renderer(&self) -> EditorScrollbarRenderer {
+        let slot = self.0.clone();
+        Rc::new(move |ctx, _, _| {
+            *slot.borrow_mut() = Some(ctx);
+            div().into_any_element()
+        })
+    }
+}
+
+impl ScrollbarHandle for EditorSmoothScrollHandle {
+    fn viewport_bounds(&self) -> Bounds<Pixels> {
+        self.0
+            .borrow()
+            .as_ref()
+            .map(ScrollbarHandle::viewport_bounds)
+            .unwrap_or_default()
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        self.0
+            .borrow()
+            .as_ref()
+            .map(ScrollbarHandle::content_size)
+            .unwrap_or_default()
+    }
+
+    fn offset(&self) -> Point<Pixels> {
+        self.0
+            .borrow()
+            .as_ref()
+            .map(ScrollbarHandle::offset)
+            .unwrap_or_default()
+    }
+
+    fn set_offset(&self, offset: Point<Pixels>) {
+        if let Some(ctx) = self.0.borrow().as_ref() {
+            ctx.set_offset(offset);
+        }
+    }
+}
+
+/// Returns a window-keyed `(ScrollHandle, SmoothWheelController)` pair for stateless render helpers
+/// that own an `overflow_y_scroll` container.
+pub fn keyed_smooth_scroll_pair(
+    key: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) -> (ScrollHandle, SmoothWheelController) {
+    let state = window.use_keyed_state(
+        SharedString::from(format!("smooth-scroll-pair-{}", key.into())),
+        cx,
+        |_, _| (ScrollHandle::new(), SmoothWheelController::new()),
+    );
+    state.read(cx).clone()
+}
+
 pub struct SmoothWheelScroll<H: ScrollbarHandle + Clone> {
     handle: H,
     controller: SmoothWheelController,
     child: AnyElement,
     reduce_motion: bool,
+    intercept_capture_lines: bool,
     on_wheel: Option<WheelCallback>,
     on_settle: Option<SettleCallback>,
 }
@@ -627,12 +729,20 @@ pub fn smooth_wheel_scroll<H: ScrollbarHandle + Clone>(
         controller: controller.clone(),
         child: child.into_any_element(),
         reduce_motion,
+        intercept_capture_lines: false,
         on_wheel: None,
         on_settle: None,
     }
 }
 
 impl<H: ScrollbarHandle + Clone> SmoothWheelScroll<H> {
+    /// Intercepts discrete `ScrollDelta::Lines` during `DispatchPhase::Capture` before a leaf
+    /// scrollable child (such as `gpui-kit`'s `Textarea`) consumes and stops propagation in bubble.
+    pub fn intercept_capture_lines(mut self, enabled: bool) -> Self {
+        self.intercept_capture_lines = enabled;
+        self
+    }
+
     pub fn on_wheel(
         mut self,
         cb: impl Fn(SmoothWheelEvent, &mut Window, &mut App) + 'static,
@@ -766,7 +876,7 @@ impl<H: ScrollbarHandle + Clone> Element for SmoothWheelScroll<H> {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
         hitbox: &mut Self::PrepaintState,
         window: &mut Window,
@@ -776,6 +886,7 @@ impl<H: ScrollbarHandle + Clone> Element for SmoothWheelScroll<H> {
         let handle = self.handle.clone();
         let controller = self.controller.clone();
         let reduce_motion = self.reduce_motion;
+        let intercept_capture_lines = self.intercept_capture_lines;
         let on_wheel = self.on_wheel.clone();
         let current_view = window.current_view();
         let line_h_px = f32::from(window.line_height()).max(24.0);
@@ -783,8 +894,21 @@ impl<H: ScrollbarHandle + Clone> Element for SmoothWheelScroll<H> {
         let pos_eps = (0.5 / f64::from(window.scale_factor().max(1.0))).clamp(0.2, 0.5);
         let offset_before: Rc<Cell<Option<Point<Pixels>>>> = Rc::new(Cell::new(None));
 
+        let hit_down = hitbox.clone();
+        let ctrl_down = controller.clone();
+        window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture
+                && hit_down.is_hovered(window)
+                && ctrl_down.is_active()
+            {
+                ctrl_down.cancel();
+                cx.notify(current_view);
+            }
+        });
+
         // Register BEFORE painting child:
-        // - Capture runs before child/descendants and records `offset_before`.
+        // - Capture runs before child/descendants and records `offset_before` (or intercepts
+        //   discrete lines early when `intercept_capture_lines` is set for leaf `Textarea`s).
         // - Bubble runs after descendants and after child's built-in `paint_scroll_listener`,
         //   letting nested scrollables (inline edit textarea, popovers) take precedence while
         //   replacing the child's discrete raw wheel jump with the critically damped spring.
@@ -796,7 +920,70 @@ impl<H: ScrollbarHandle + Clone> Element for SmoothWheelScroll<H> {
                 return;
             }
             if phase == DispatchPhase::Capture {
-                offset_before.set(Some(handle.offset()));
+                let before = handle.offset();
+                offset_before.set(Some(before));
+                if intercept_capture_lines
+                    && !reduce_motion
+                    && let ScrollDelta::Lines(pt) = event.delta
+                    && pt.y.abs() > 1e-6
+                {
+                    let max_scroll = max_scroll_y(&handle);
+                    if max_scroll > 0.5 {
+                        let viewport_h = f32::from(handle.viewport_bounds().size.height).max(1.0);
+                        let delta_down_px = -pt.y * line_h_px;
+                        let cur_top = (-f32::from(before.y)).clamp(0.0, max_scroll);
+                        let max_lead =
+                            (f64::from(viewport_h) * 1.8).max(24.0 * f64::from(line_h_px));
+                        let now = cx.background_executor().now();
+                        let (next_top, target_top, animating) = {
+                            let mut st = controller.0.borrow_mut();
+                            st.last_line_h = line_h_px;
+                            st.last_delta_down_px = delta_down_px;
+                            let wheel_dt = st
+                                .physics
+                                .last_wheel_at
+                                .map_or(1.0, |t| now.saturating_duration_since(t).as_secs_f64());
+                            let high_res = is_high_res_line_pulse(pt.y, wheel_dt);
+                            if st.physics.active
+                                && st.last_applied_y.is_some_and(|prev| {
+                                    (cur_top - prev.clamp(0.0, max_scroll)).abs() > 1.5
+                                })
+                            {
+                                st.physics.cancel();
+                            }
+                            let next = st.physics.on_wheel_delta_configured_at(
+                                now,
+                                f64::from(delta_down_px),
+                                f64::from(cur_top),
+                                f64::from(max_scroll),
+                                max_lead,
+                                pos_eps,
+                                dt0,
+                                high_res,
+                            );
+                            let active = st.physics.active;
+                            let target = st.physics.target;
+                            st.last_applied_y = active.then_some(next as f32);
+                            (next as f32, target as f32, active)
+                        };
+                        handle.set_offset(point(before.x, px(-next_top)));
+                        cx.notify(current_view);
+                        if let Some(ref cb) = on_wheel {
+                            cb(
+                                SmoothWheelEvent {
+                                    delta_down_px,
+                                    current_top_px: next_top,
+                                    target_top_px: target_top,
+                                    max_scroll_px: max_scroll,
+                                    animating,
+                                },
+                                window,
+                                cx,
+                            );
+                        }
+                        cx.stop_propagation();
+                    }
+                }
                 return;
             }
             let before = offset_before.take().unwrap_or_else(|| handle.offset());
@@ -911,6 +1098,22 @@ impl<H: ScrollbarHandle + Clone> Element for SmoothWheelScroll<H> {
         });
 
         self.child.paint(window, cx);
+
+        #[cfg(windows)]
+        {
+            let blur_y = self.controller.directional_blur_y_px(self.reduce_motion);
+            if blur_y >= 0.08
+                && crate::background::d3d_sm50_supported()
+                && !crate::background::d3d_is_software_adapter()
+            {
+                let renderer: std::sync::Arc<dyn gpui::WindowsSurfaceRenderer> =
+                    std::sync::Arc::new(crate::background::D3d11ScrollBlurSurface {
+                        blur_y_px: blur_y,
+                        scale_factor: window.scale_factor(),
+                    });
+                window.paint_surface(bounds, renderer);
+            }
+        }
     }
 }
 
@@ -1146,7 +1349,7 @@ impl Element for SmoothWheelList {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
         hitbox: &mut Self::PrepaintState,
         window: &mut Window,
@@ -1162,6 +1365,18 @@ impl Element for SmoothWheelList {
         let dt0 = frame_dt0_secs(window, cx);
         let pos_eps = (0.5 / f64::from(window.scale_factor().max(1.0))).clamp(0.2, 0.5);
         let before_anchor: Rc<Cell<Option<ListOffset>>> = Rc::new(Cell::new(None));
+
+        let hit_down = hitbox.clone();
+        let ctrl_down = controller.clone();
+        window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture
+                && hit_down.is_hovered(window)
+                && ctrl_down.is_active()
+            {
+                ctrl_down.cancel();
+                cx.notify(current_view);
+            }
+        });
 
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if !hitbox.should_handle_scroll(window) {
@@ -1309,6 +1524,22 @@ impl Element for SmoothWheelList {
         });
 
         self.child.paint(window, cx);
+
+        #[cfg(windows)]
+        {
+            let blur_y = self.controller.directional_blur_y_px(self.reduce_motion);
+            if blur_y >= 0.08
+                && crate::background::d3d_sm50_supported()
+                && !crate::background::d3d_is_software_adapter()
+            {
+                let renderer: std::sync::Arc<dyn gpui::WindowsSurfaceRenderer> =
+                    std::sync::Arc::new(crate::background::D3d11ScrollBlurSurface {
+                        blur_y_px: blur_y,
+                        scale_factor: window.scale_factor(),
+                    });
+                window.paint_surface(bounds, renderer);
+            }
+        }
     }
 }
 
@@ -1351,8 +1582,8 @@ mod tests {
         assert!(!p.active);
         assert!((last - 2328.0).abs() < 1e-6);
         assert!(
-            frames <= 45,
-            "single notch should settle crisply within ~270ms at 166Hz, took {frames} frames"
+            frames <= 55,
+            "single notch should settle crisply within ~330ms at 166Hz (omega=22), took {frames} frames"
         );
     }
 
@@ -1388,8 +1619,8 @@ mod tests {
             prev_target = p.target;
         }
         assert!(
-            max_step > 72.0 * 1.6 && max_step <= 72.0 * 2.6 + 1e-6,
-            "rapid flick should accelerate up to 2.6x, got {max_step}"
+            max_step > 72.0 * 1.6 && max_step <= 72.0 * 3.2 + 1e-6,
+            "rapid flick should accelerate up to 3.2x, got {max_step}"
         );
 
         let cur_before_reverse = p.current;
@@ -1400,6 +1631,26 @@ mod tests {
             "reversing wheel direction must immediately cancel prior momentum"
         );
         assert!(p.velocity <= 0.0);
+    }
+
+    #[test]
+    fn directional_blur_respects_deadzone_cap_and_reduce_motion() {
+        let mut p = SmoothScrollPhysics::new();
+        assert_eq!(p.directional_blur_y_px(false), 0.0);
+        p.active = true;
+        p.velocity = 980.0;
+        assert_eq!(p.directional_blur_y_px(false), 0.0);
+        p.velocity = 1400.0;
+        assert_eq!(p.directional_blur_y_px(false), 0.0);
+        p.velocity = -3100.0; // t = 0.5 -> t^2 * 0.85 = 0.2125
+        let mid = p.directional_blur_y_px(false);
+        assert!(
+            (mid - 0.2125).abs() < 0.01,
+            "expected ~0.2125px quadratic blur at 3100 px/s, got {mid}"
+        );
+        assert_eq!(p.directional_blur_y_px(true), 0.0);
+        p.velocity = 9000.0;
+        assert!((p.directional_blur_y_px(false) - 0.85).abs() < 1e-5);
     }
 
     #[test]

@@ -1,15 +1,82 @@
 import { type RefObject, useEffect, useRef } from "react";
 
-const SPRING_OMEGA = 26.0;
+const SPRING_OMEGA = 22.0;
 const HIGH_RES_OMEGA = 36.0;
 const INITIAL_VELOCITY_RATIO = 0.62;
 const RAPID_WINDOW_MS = 160;
-const ACCEL_PER_NOTCH = 0.24;
-const MAX_ACCEL_MULTIPLIER = 2.6;
+const ACCEL_PER_NOTCH = 0.28;
+const MAX_ACCEL_MULTIPLIER = 3.2;
+const BLUR_DEADZONE_PX_S = 1400;
+const BLUR_RAMP_SPAN_PX_S = 3400;
+const MAX_DIRECTIONAL_BLUR_Y_PX = 0.85;
+const BLUR_EPS_PX = 0.05;
 const MAX_DT_SECS = 0.05;
 const DEFAULT_DT0_SECS = 1 / 120;
 const LINE_HEIGHT_PX = 32;
 const WHEEL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+interface VerticalBlurSlot {
+	id: string;
+	feBlur: SVGFEGaussianBlurElement;
+	release: () => void;
+}
+
+let blurSvgRoot: SVGSVGElement | null = null;
+let blurDefsRoot: SVGDefsElement | null = null;
+let blurFilterSeq = 0;
+let blurSlotCount = 0;
+
+function acquireVerticalBlurSlot(): VerticalBlurSlot | null {
+	if (typeof document === "undefined" || !document.body) return null;
+	if (!blurSvgRoot || !blurSvgRoot.isConnected) {
+		const svg = document.createElementNS(SVG_NS, "svg");
+		svg.setAttribute("aria-hidden", "true");
+		svg.setAttribute("data-cst-scroll-blur-defs", "true");
+		svg.style.position = "fixed";
+		svg.style.width = "0";
+		svg.style.height = "0";
+		svg.style.pointerEvents = "none";
+		svg.style.overflow = "hidden";
+		const defs = document.createElementNS(SVG_NS, "defs");
+		svg.appendChild(defs);
+		document.body.appendChild(svg);
+		blurSvgRoot = svg;
+		blurDefsRoot = defs;
+	}
+	const defs = blurDefsRoot;
+	if (!defs) return null;
+	const id = `cst-scroll-blur-${++blurFilterSeq}`;
+	const filter = document.createElementNS(SVG_NS, "filter");
+	filter.setAttribute("id", id);
+	filter.setAttribute("x", "-2%");
+	filter.setAttribute("y", "-6%");
+	filter.setAttribute("width", "104%");
+	filter.setAttribute("height", "112%");
+	filter.setAttribute("color-interpolation-filters", "sRGB");
+	const feBlur = document.createElementNS(SVG_NS, "feGaussianBlur");
+	feBlur.setAttribute("stdDeviation", "0 0");
+	feBlur.setAttribute("edgeMode", "duplicate");
+	filter.appendChild(feBlur);
+	defs.appendChild(filter);
+	blurSlotCount += 1;
+	let released = false;
+	return {
+		id,
+		feBlur,
+		release: () => {
+			if (released) return;
+			released = true;
+			filter.remove();
+			blurSlotCount = Math.max(0, blurSlotCount - 1);
+			if (blurSlotCount === 0 && blurSvgRoot) {
+				blurSvgRoot.remove();
+				blurSvgRoot = null;
+				blurDefsRoot = null;
+			}
+		},
+	};
+}
 
 export type WheelInputKind = "discrete" | "high-res-wheel" | "native";
 
@@ -44,7 +111,8 @@ function normalizeWheelDeltaPx(deltaMode: number, deltaY: number, viewportHeight
 /**
  * Analytical closed-form critically damped spring matching Desktop GPUI and Built-in TUI physics:
  * peak velocity at t=0 (zero ease-in sluggishness), strictly monotonic zero overshoot,
- * bounded rapid-flick acceleration (up to 2.6x), and instant momentum cancellation on reversal.
+ * bounded rapid-flick acceleration (up to 3.2x), instant momentum cancellation on reversal,
+ * and velocity-gated pure vertical motion blur (0px at <=1400px/s, quadratic up to 0.85px on fast flicks).
  */
 export class SmoothWheelPhysics {
 	active = false;
@@ -66,6 +134,19 @@ export class SmoothWheelPhysics {
 		this.lastWheelDir = 0;
 		this.rapidStreak = 0;
 		this.preSteppedDt = 0;
+	}
+
+	/**
+	 * Pure vertical motion-blur radius in CSS pixels: strictly 0px inside reading speeds
+	 * (`|vy| <= 1400 px/s`) or under reduced motion, rising quadratically to `<= 0.85px` during
+	 * fast scroll bursts so normal browsing stays razor-sharp and fast flicks feel silky.
+	 */
+	directionalBlurYPx(reducedMotion: boolean): number {
+		if (reducedMotion || !this.active) return 0;
+		const speed = Math.abs(this.velocity);
+		if (speed <= BLUR_DEADZONE_PX_S) return 0;
+		const t = Math.min(1, (speed - BLUR_DEADZONE_PX_S) / BLUR_RAMP_SPAN_PX_S);
+		return t * t * MAX_DIRECTIONAL_BLUR_Y_PX;
 	}
 
 	private integrate(dt: number): void {
@@ -268,6 +349,8 @@ function canNestedScrollableConsume(target: EventTarget | null, container: HTMLE
 }
 
 export interface SmoothWheelOptions {
+	blurTargetRef?: RefObject<HTMLElement | null>;
+	attachKey?: unknown;
 	onUserWheel?: (deltaY: number) => void;
 	onUserInterrupt?: (source: "pointer" | "touch" | "key", key?: string) => void;
 	onSettle?: (settledTop: number, maxScroll: number, lastDeltaY: number) => void;
@@ -280,13 +363,14 @@ export interface SmoothWheelHandle {
 }
 
 /**
- * Attaches high-refresh-rate critically damped spring mouse-wheel smoothing to a scrollable
- * container while leaving precision trackpads, pinch-zoom, nested scrollables, and
- * `prefers-reduced-motion: reduce` untouched.
+ * Attaches high-refresh-rate critically damped spring mouse-wheel smoothing and velocity-gated
+ * pure vertical motion blur to a scrollable container while leaving precision trackpads,
+ * pinch-zoom, nested scrollables, and `prefers-reduced-motion: reduce` untouched.
  */
 export function useSmoothWheel(ref: RefObject<HTMLElement | null>, options?: SmoothWheelOptions): SmoothWheelHandle {
 	const optionsRef = useRef(options);
 	optionsRef.current = options;
+	const attachKey = options?.attachKey ?? true;
 
 	const stateRef = useRef({
 		physics: new SmoothWheelPhysics(),
@@ -297,10 +381,78 @@ export function useSmoothWheel(ref: RefObject<HTMLElement | null>, options?: Smo
 		estimatedFrameSecs: DEFAULT_DT0_SECS,
 		lastRafTs: null as number | null,
 		settleCallback: null as (() => void) | null,
+		blurSlot: null as VerticalBlurSlot | null,
+		appliedBlurTarget: null as HTMLElement | null,
+		lastBlurAttr: "",
 	});
 
-	const handleRef = useRef<SmoothWheelHandle | null>(null);
-	if (handleRef.current === null) {
+	const controllerRef = useRef<{
+		handle: SmoothWheelHandle;
+		scheduleTick: () => void;
+		syncBlur: (reducedMotion: boolean) => void;
+		releaseBlurSlot: () => void;
+	} | null>(null);
+
+	if (controllerRef.current === null) {
+		const clearBlur = () => {
+			const st = stateRef.current;
+			if (st.appliedBlurTarget) {
+				st.appliedBlurTarget.style.filter = "";
+				st.appliedBlurTarget = null;
+			}
+			if (st.blurSlot && st.lastBlurAttr !== "0 0") {
+				st.blurSlot.feBlur.setAttribute("stdDeviation", "0 0");
+				st.lastBlurAttr = "0 0";
+			}
+		};
+
+		const syncBlur = (reducedMotion: boolean) => {
+			const st = stateRef.current;
+			const blurY = st.physics.directionalBlurYPx(reducedMotion);
+			if (blurY < BLUR_EPS_PX) {
+				clearBlur();
+				return;
+			}
+			const explicitTarget = optionsRef.current?.blurTargetRef;
+			const target = explicitTarget ? explicitTarget.current : ref.current;
+			if (!target || (!explicitTarget && target.classList.contains("tier-2-glass"))) {
+				clearBlur();
+				return;
+			}
+			if (!st.blurSlot) {
+				st.blurSlot = acquireVerticalBlurSlot();
+			}
+			const slot = st.blurSlot;
+			if (!slot) {
+				clearBlur();
+				return;
+			}
+			if (st.appliedBlurTarget && st.appliedBlurTarget !== target) {
+				st.appliedBlurTarget.style.filter = "";
+			}
+			const snapped = Math.round(blurY * 20) / 20;
+			const nextAttr = `0 ${snapped.toFixed(2)}`;
+			if (st.lastBlurAttr !== nextAttr) {
+				slot.feBlur.setAttribute("stdDeviation", nextAttr);
+				st.lastBlurAttr = nextAttr;
+			}
+			const filterUrl = `url(#${slot.id})`;
+			if (st.appliedBlurTarget !== target || target.style.filter !== filterUrl) {
+				target.style.filter = filterUrl;
+				st.appliedBlurTarget = target;
+			}
+		};
+
+		const releaseBlurSlot = () => {
+			clearBlur();
+			const st = stateRef.current;
+			if (st.blurSlot) {
+				st.blurSlot.release();
+				st.blurSlot = null;
+				st.lastBlurAttr = "";
+			}
+		};
+
 		const stop = () => {
 			const st = stateRef.current;
 			if (st.rafId !== null) {
@@ -312,6 +464,7 @@ export function useSmoothWheel(ref: RefObject<HTMLElement | null>, options?: Smo
 			st.lastDeltaY = 0;
 			st.lastRafTs = null;
 			st.settleCallback = null;
+			clearBlur();
 		};
 
 		const scheduleTick = () => {
@@ -350,6 +503,7 @@ export function useSmoothWheel(ref: RefObject<HTMLElement | null>, options?: Smo
 				el.scrollTop = step.position;
 				st.lastAppliedTop = el.scrollTop;
 				if (step.keepGoing) {
+					syncBlur(window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 					st.rafId = requestAnimationFrame(tick);
 				} else {
 					const lastDelta = st.lastDeltaY;
@@ -358,6 +512,7 @@ export function useSmoothWheel(ref: RefObject<HTMLElement | null>, options?: Smo
 					st.lastDeltaY = 0;
 					st.lastRafTs = null;
 					st.settleCallback = null;
+					clearBlur();
 					done?.();
 					optionsRef.current?.onSettle?.(el.scrollTop, maxScroll, lastDelta);
 				}
@@ -365,44 +520,54 @@ export function useSmoothWheel(ref: RefObject<HTMLElement | null>, options?: Smo
 			st.rafId = requestAnimationFrame(tick);
 		};
 
-		handleRef.current = {
-			cancel: stop,
-			isAnimating: () => stateRef.current.physics.active,
-			animateToBottom: (onDone?: () => void) => {
-				const el = ref.current;
-				if (!el) return;
-				stop();
-				const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
-				if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || maxScroll <= 0.5) {
-					el.scrollTop = maxScroll;
-					onDone?.();
-					return;
-				}
-				const runwayCap = Math.max(el.clientHeight * 2.5, 960);
-				let curTop = el.scrollTop;
-				if (maxScroll - curTop > runwayCap) {
-					curTop = Math.max(0, maxScroll - Math.max(el.clientHeight * 1.6, 480));
-					el.scrollTop = curTop;
-				}
-				const st = stateRef.current;
-				const nowMs = performance.now();
-				const dpr = Math.max(window.devicePixelRatio || 1, 1);
-				const posEps = Math.min(Math.max(0.5 / dpr, 0.2), 0.5);
-				const next = st.physics.animateTo(nowMs, curTop, maxScroll, maxScroll, posEps, st.estimatedFrameSecs);
-				if (next === null) {
-					el.scrollTop = maxScroll;
-					onDone?.();
-					return;
-				}
-				st.lastDeltaY = maxScroll - curTop;
-				st.settleCallback = onDone ?? null;
-				el.scrollTop = next;
-				st.lastAppliedTop = el.scrollTop;
-				scheduleTick();
+		controllerRef.current = {
+			scheduleTick,
+			syncBlur,
+			releaseBlurSlot,
+			handle: {
+				cancel: stop,
+				isAnimating: () => stateRef.current.physics.active,
+				animateToBottom: (onDone?: () => void) => {
+					const el = ref.current;
+					if (!el) return;
+					stop();
+					const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+					const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+					if (reduced || maxScroll <= 0.5) {
+						el.scrollTop = maxScroll;
+						onDone?.();
+						return;
+					}
+					const runwayCap = Math.max(el.clientHeight * 2.5, 960);
+					let curTop = el.scrollTop;
+					if (maxScroll - curTop > runwayCap) {
+						curTop = Math.max(0, maxScroll - Math.max(el.clientHeight * 1.6, 480));
+						el.scrollTop = curTop;
+					}
+					const st = stateRef.current;
+					const nowMs = performance.now();
+					const dpr = Math.max(window.devicePixelRatio || 1, 1);
+					const posEps = Math.min(Math.max(0.5 / dpr, 0.2), 0.5);
+					const next = st.physics.animateTo(nowMs, curTop, maxScroll, maxScroll, posEps, st.estimatedFrameSecs);
+					if (next === null) {
+						el.scrollTop = maxScroll;
+						onDone?.();
+						return;
+					}
+					st.lastDeltaY = maxScroll - curTop;
+					st.settleCallback = onDone ?? null;
+					el.scrollTop = next;
+					st.lastAppliedTop = el.scrollTop;
+					syncBlur(false);
+					scheduleTick();
+				},
 			},
 		};
 	}
 
+	const controller = controllerRef.current;
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: attachKey triggers rebinding when conditionally mounted scrollables appear
 	useEffect(() => {
 		const el = ref.current;
 		if (!el) return;
@@ -410,7 +575,7 @@ export function useSmoothWheel(ref: RefObject<HTMLElement | null>, options?: Smo
 		const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 		const cancelAndNotify = (source: "pointer" | "touch" | "key", key?: string) => {
-			handleRef.current?.cancel();
+			controller.handle.cancel();
 			optionsRef.current?.onUserInterrupt?.(source, key);
 		};
 
@@ -418,7 +583,7 @@ export function useSmoothWheel(ref: RefObject<HTMLElement | null>, options?: Smo
 			if (!reducedMotion.matches || !st.physics.active) return;
 			const target = st.physics.target;
 			const done = st.settleCallback;
-			handleRef.current?.cancel();
+			controller.handle.cancel();
 			el.scrollTop = target;
 			done?.();
 		};
@@ -436,20 +601,20 @@ export function useSmoothWheel(ref: RefObject<HTMLElement | null>, options?: Smo
 			optionsRef.current?.onUserWheel?.(deltaPx);
 
 			if (reducedMotion.matches || kind === "native") {
-				handleRef.current?.cancel();
+				controller.handle.cancel();
 				return;
 			}
 
 			const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
 			if (maxScroll <= 0.5) {
-				handleRef.current?.cancel();
+				controller.handle.cancel();
 				return;
 			}
 
 			const curTop = el.scrollTop;
 			const atEdge = (deltaPx < 0 && curTop <= 0.5) || (deltaPx > 0 && curTop >= maxScroll - 0.5);
 			if (atEdge) {
-				handleRef.current?.cancel();
+				controller.handle.cancel();
 				return;
 			}
 
@@ -475,50 +640,10 @@ export function useSmoothWheel(ref: RefObject<HTMLElement | null>, options?: Smo
 			st.settleCallback = null;
 			el.scrollTop = nextTop;
 			st.lastAppliedTop = el.scrollTop;
+			controller.syncBlur(reducedMotion.matches);
 
 			if (st.physics.active) {
-				const tick = (ts: number) => {
-					st.rafId = null;
-					const currentEl = ref.current;
-					if (!currentEl || !st.physics.active) {
-						handleRef.current?.cancel();
-						return;
-					}
-					if (st.lastRafTs !== null) {
-						const interval = (ts - st.lastRafTs) / 1000;
-						if (interval >= 1 / 360 && interval <= 1 / 40) {
-							st.estimatedFrameSecs = st.estimatedFrameSecs * 0.75 + interval * 0.25;
-						}
-					}
-					st.lastRafTs = ts;
-					const actualTop = currentEl.scrollTop;
-					const maxY = Math.max(0, currentEl.scrollHeight - currentEl.clientHeight);
-					if (st.lastAppliedTop !== null && Math.abs(actualTop - st.lastAppliedTop) > 2.5) {
-						handleRef.current?.cancel();
-						return;
-					}
-					const stepDpr = Math.max(window.devicePixelRatio || 1, 1);
-					const stepEps = Math.min(Math.max(0.5 / stepDpr, 0.2), 0.5);
-					const step = st.physics.advanceFrame(ts, maxY, stepEps, 18);
-					if (!step) {
-						handleRef.current?.cancel();
-						return;
-					}
-					currentEl.scrollTop = step.position;
-					st.lastAppliedTop = currentEl.scrollTop;
-					if (step.keepGoing) {
-						st.rafId = requestAnimationFrame(tick);
-					} else {
-						const lastDelta = st.lastDeltaY;
-						st.lastAppliedTop = null;
-						st.lastDeltaY = 0;
-						st.lastRafTs = null;
-						optionsRef.current?.onSettle?.(currentEl.scrollTop, maxY, lastDelta);
-					}
-				};
-				if (st.rafId === null) {
-					st.rafId = requestAnimationFrame(tick);
-				}
+				controller.scheduleTick();
 			}
 		};
 
@@ -537,14 +662,15 @@ export function useSmoothWheel(ref: RefObject<HTMLElement | null>, options?: Smo
 		el.addEventListener("keydown", onKeyDown);
 
 		return () => {
-			handleRef.current?.cancel();
+			controller.handle.cancel();
+			controller.releaseBlurSlot();
 			reducedMotion.removeEventListener("change", onReducedMotionChange);
 			el.removeEventListener("wheel", onWheel);
 			el.removeEventListener("pointerdown", onPointerDown);
 			el.removeEventListener("touchstart", onTouchStart);
 			el.removeEventListener("keydown", onKeyDown);
 		};
-	}, [ref]);
+	}, [ref, attachKey, controller]);
 
-	return handleRef.current;
+	return controller.handle;
 }

@@ -14,6 +14,7 @@ import type { Model } from "../data/web-state";
 import { isModelPickerShortcut } from "../shell/input-shortcuts";
 import { KbdFocusOverlay, useKeyboardFocusStyle, usePointerMutex } from "../shell/kbd-focus";
 import { usePanelDismiss } from "../shell/panel-dismiss";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 import { useWorkspaceShell } from "../shell/workspace-shell-context";
 import {
 	computeModelPickerHeight,
@@ -63,6 +64,7 @@ export function ModelPicker({
 	const modelButton = useRef<HTMLButtonElement>(null);
 	const thinkingButton = useRef<HTMLButtonElement>(null);
 	const listBox = useRef<HTMLDivElement>(null);
+	useSmoothWheel(listBox, { attachKey: open ? `${page}:${listPage}` : "" });
 	const mainContainerRef = useRef<HTMLDivElement>(null);
 	const mainItemRefs = useRef<Map<string, HTMLElement>>(new Map());
 	const optionsItemRefs = useRef<Map<string, HTMLElement>>(new Map());

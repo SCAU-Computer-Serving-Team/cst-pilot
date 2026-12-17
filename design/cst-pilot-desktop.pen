@@ -294,7 +294,7 @@
                               "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "400",
-                              "content": "#F4F4F4 / #141416",
+                              "content": "#F4F4F4 / #101016",
                               "textGrowth": "fixed-width"
                             },
                             {
@@ -388,7 +388,7 @@
                               "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "400",
-                              "content": "#FFFFFF / #0D0D0F",
+                              "content": "#FFFFFF / #16161D",
                               "textGrowth": "fixed-width"
                             },
                             {
@@ -482,7 +482,7 @@
                               "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "400",
-                              "content": "#F4F4F5 / #1C1C20",
+                              "content": "#F4F4F5 / #21212C",
                               "textGrowth": "fixed-width"
                             },
                             {
@@ -576,7 +576,7 @@
                               "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "400",
-                              "content": "#EAEAEB / #242429",
+                              "content": "#EAEAEB / #292936",
                               "textGrowth": "fixed-width"
                             },
                             {
@@ -670,7 +670,7 @@
                               "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "400",
-                              "content": "#FCFCFC / #121215",
+                              "content": "#FCFCFC / #1B1B24",
                               "textGrowth": "fixed-width"
                             },
                             {
@@ -785,7 +785,7 @@
                               "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "400",
-                              "content": "#111111 / #F2F2F4",
+                              "content": "#111111 / #F2F2F6",
                               "textGrowth": "fixed-width"
                             },
                             {
@@ -879,7 +879,7 @@
                               "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "400",
-                              "content": "#6B6B6B / #85858B",
+                              "content": "#6B6B6B / #9898A6",
                               "textGrowth": "fixed-width"
                             },
                             {
@@ -973,7 +973,7 @@
                               "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "400",
-                              "content": "#8A8A8E / #636369",
+                              "content": "#8A8A8E / #727280",
                               "textGrowth": "fixed-width"
                             },
                             {
@@ -1067,7 +1067,7 @@
                               "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "400",
-                              "content": "#E4E4E7 / #26262B",
+                              "content": "#E4E4E7 / #2A2A36",
                               "textGrowth": "fixed-width"
                             },
                             {
@@ -1161,7 +1161,7 @@
                               "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "400",
-                              "content": "#D4D4D8 / #34343A",
+                              "content": "#D4D4D8 / #393948",
                               "textGrowth": "fixed-width"
                             },
                             {
@@ -1464,7 +1464,7 @@
                               "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                               "fontSize": "$font-caption",
                               "fontWeight": "400",
-                              "content": "#EEF2FF / #192342",
+                              "content": "#EEF2FF / #1D284B",
                               "textGrowth": "fixed-width"
                             },
                             {
@@ -16934,39 +16934,39 @@
                             },
                             "colors": [
                               {
-                                "color": "#0D0D0F00",
+                                "color": "#16161D00",
                                 "position": 0
                               },
                               {
-                                "color": "#0D0D0F1C",
+                                "color": "#16161D1C",
                                 "position": 0.14
                               },
                               {
-                                "color": "#0D0D0F47",
+                                "color": "#16161D47",
                                 "position": 0.3
                               },
                               {
-                                "color": "#0D0D0F7D",
+                                "color": "#16161D7D",
                                 "position": 0.46
                               },
                               {
-                                "color": "#0D0D0FB5",
+                                "color": "#16161DB5",
                                 "position": 0.62
                               },
                               {
-                                "color": "#0D0D0FE0",
+                                "color": "#16161DE0",
                                 "position": 0.77
                               },
                               {
-                                "color": "#0D0D0FF7",
+                                "color": "#16161DF7",
                                 "position": 0.89
                               },
                               {
-                                "color": "#0D0D0FFF",
+                                "color": "#16161DFF",
                                 "position": 0.97
                               },
                               {
-                                "color": "#0D0D0FFF",
+                                "color": "#16161DFF",
                                 "position": 1
                               }
                             ]
@@ -17712,7 +17712,7 @@
                           "type": "text",
                           "id": "r3vsEB",
                           "name": "深景标",
-                          "fill": "#636369",
+                          "fill": "#727280",
                           "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                           "fontSize": 10,
                           "fontWeight": "normal",
@@ -19179,9 +19179,9 @@
                               "name": "深色顶栏 16px",
                               "width": "fill_container",
                               "height": 36,
-                              "stroke": "#26262B",
+                              "stroke": "#2A2A36",
                               "strokeWidth": 1,
-                              "fill": "#141416",
+                              "fill": "#101016",
                               "cornerRadius": 6,
                               "padding": [
                                 0,
@@ -19307,7 +19307,7 @@
                                       "type": "text",
                                       "id": "N9ThTj",
                                       "name": "应用名",
-                                      "fill": "#F2F2F4",
+                                      "fill": "#F2F2F6",
                                       "fontFamily": "Source Han Sans CN",
                                       "fontSize": 12,
                                       "fontWeight": "600",
@@ -19319,7 +19319,7 @@
                                   "type": "text",
                                   "id": "tVVz2",
                                   "name": "尺寸标",
-                                  "fill": "#85858B",
+                                  "fill": "#9898A6",
                                   "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
                                   "fontSize": 10,
                                   "fontWeight": "normal",
@@ -127481,7 +127481,7 @@
           "height": 960,
           "stroke": "$border-strong",
           "strokeWidth": 1,
-          "url": "storybook.html#/story/sidebar",
+          "url": "storybook.html#/story/motion-interruptible",
           "cornerRadius": "$radius-row"
         }
       ]
@@ -127577,7 +127577,7 @@
                       "stroke": "$border-subtle",
                       "strokeWidth": 1,
                       "strokeAlignment": "inner",
-                      "fill": "#0D0D0F",
+                      "fill": "#16161D",
                       "cornerRadius": "$radius-control"
                     },
                     {
@@ -127599,7 +127599,7 @@
                       "fontSize": "$font-caption",
                       "fontWeight": "normal",
                       "lineHeight": 1.4,
-                      "content": "$bg-workspace\n#0D0D0F"
+                      "content": "$bg-workspace\n#16161D"
                     }
                   ]
                 },
@@ -127620,7 +127620,7 @@
                       "stroke": "$border-subtle",
                       "strokeWidth": 1,
                       "strokeAlignment": "inner",
-                      "fill": "#1C1C20",
+                      "fill": "#21212C",
                       "cornerRadius": "$radius-control"
                     },
                     {
@@ -127660,7 +127660,7 @@
                       "fontSize": "$font-caption",
                       "fontWeight": "normal",
                       "lineHeight": 1.4,
-                      "content": "$bg-surface\n#1C1C20"
+                      "content": "$bg-surface\n#21212C"
                     }
                   ]
                 },
@@ -127681,7 +127681,7 @@
                       "stroke": "$border-subtle",
                       "strokeWidth": 1,
                       "strokeAlignment": "inner",
-                      "fill": "#242429",
+                      "fill": "#292936",
                       "cornerRadius": "$radius-control"
                     },
                     {
@@ -127721,7 +127721,7 @@
                       "fontSize": "$font-caption",
                       "fontWeight": "normal",
                       "lineHeight": 1.4,
-                      "content": "$bg-item-active\n#242429"
+                      "content": "$bg-item-active\n#292936"
                     }
                   ]
                 },
@@ -132022,7 +132022,7 @@
                             "bottom": 1
                           },
                           "strokeAlignment": "inner",
-                          "fill": "#0D0D0F00",
+                          "fill": "#16161D00",
                           "children": [
                             {
                               "type": "frame",
@@ -132121,7 +132121,7 @@
                             "bottom": 1
                           },
                           "strokeAlignment": "inner",
-                          "fill": "#0D0D0F00",
+                          "fill": "#16161D00",
                           "children": [
                             {
                               "type": "frame",
@@ -132217,7 +132217,7 @@
                           "width": "fill_container",
                           "stroke": "$text-primary",
                           "strokeAlignment": "inner",
-                          "fill": "#0D0D0F00",
+                          "fill": "#16161D00",
                           "children": [
                             {
                               "type": "frame",
@@ -151439,7 +151439,7 @@
           }
         },
         {
-          "value": "#141416",
+          "value": "#101016",
           "theme": {
             "mode": "dark"
           }
@@ -151456,7 +151456,7 @@
           }
         },
         {
-          "value": "#F2F2F4",
+          "value": "#F2F2F6",
           "theme": {
             "mode": "dark"
           }
@@ -151473,7 +151473,7 @@
           }
         },
         {
-          "value": "#85858B",
+          "value": "#9898A6",
           "theme": {
             "mode": "dark"
           }
@@ -151490,7 +151490,7 @@
           }
         },
         {
-          "value": "#242429",
+          "value": "#292936",
           "theme": {
             "mode": "dark"
           }
@@ -151507,7 +151507,7 @@
           }
         },
         {
-          "value": "#242429",
+          "value": "#292936",
           "theme": {
             "mode": "dark"
           }
@@ -151524,7 +151524,7 @@
           }
         },
         {
-          "value": "#636369",
+          "value": "#727280",
           "theme": {
             "mode": "dark"
           }
@@ -151541,7 +151541,7 @@
           }
         },
         {
-          "value": "#F2F2F41F",
+          "value": "#F2F2F61F",
           "theme": {
             "mode": "dark"
           }
@@ -151603,7 +151603,7 @@
           }
         },
         {
-          "value": "#0D0D0F",
+          "value": "#16161D",
           "theme": {
             "mode": "dark"
           }
@@ -151624,7 +151624,7 @@
           }
         },
         {
-          "value": "#1C1C20",
+          "value": "#21212C",
           "theme": {
             "mode": "dark"
           }
@@ -151641,7 +151641,7 @@
           }
         },
         {
-          "value": "#121215",
+          "value": "#1B1B24",
           "theme": {
             "mode": "dark"
           }
@@ -151658,7 +151658,7 @@
           }
         },
         {
-          "value": "#26262B",
+          "value": "#2A2A36",
           "theme": {
             "mode": "dark"
           }
@@ -151675,7 +151675,7 @@
           }
         },
         {
-          "value": "#34343A",
+          "value": "#393948",
           "theme": {
             "mode": "dark"
           }
@@ -151730,7 +151730,7 @@
           }
         },
         {
-          "value": "#192342",
+          "value": "#1D284B",
           "theme": {
             "mode": "dark"
           }
@@ -151887,7 +151887,7 @@
           }
         },
         {
-          "value": "#18181CF2",
+          "value": "#1E1E28F2",
           "theme": {
             "mode": "dark"
           }
@@ -151904,7 +151904,7 @@
           }
         },
         {
-          "value": "#18181C",
+          "value": "#1E1E28",
           "theme": {
             "mode": "dark"
           }
@@ -151921,7 +151921,7 @@
           }
         },
         {
-          "value": "#040406",
+          "value": "#09090D",
           "theme": {
             "mode": "dark"
           }

@@ -102,6 +102,10 @@ pub mod motion {
     pub const WELCOME_MAX_TOTAL: Duration = Duration::from_millis(300);
     pub const WELCOME_STAGGER_STEP: Duration = Duration::from_millis(40);
     pub const SLOW: Duration = Duration::from_millis(340);
+    pub const STREAM_RISE: Duration = Duration::from_millis(500);
+    pub const WORKING_STAGGER: Duration = Duration::from_millis(60);
+    pub const USER_ACTIONS_STAGGER: Duration = Duration::from_millis(90);
+    pub const USER_ACTIONS_ENTER: Duration = Duration::from_millis(160);
     pub const ICON_SWAP_RESTORE: Duration = Duration::from_millis(1600);
     pub const RUNNING_LIGHT_CYCLE: Duration = Duration::from_millis(2000);
     pub const SPINNER_CYCLE: Duration = Duration::from_millis(850);
@@ -170,6 +174,11 @@ pub mod motion {
 
     pub fn ease_spring() -> impl Fn(f32) -> f32 + Copy + 'static {
         cubic_bezier(0.22, 1.12, 0.36, 1.0)
+    }
+
+    /// Kubai 030 stream reveal ease-out (`cubic-bezier(0, 0, 0.2, 1)`).
+    pub fn ease_stream_out() -> impl Fn(f32) -> f32 + Copy + 'static {
+        cubic_bezier(0.0, 0.0, 0.2, 1.0)
     }
 
     /// Scales box shadow alpha cubically (`d^3`) during fade-in so GPUI drop shadows never bleed through translucent panels.
@@ -284,11 +293,119 @@ pub mod motion {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let key = id.into();
+        animate_delayed_glide_enter(
+            format!("special-card-enter-{}", id.into()),
+            el,
+            animate,
+            Duration::ZERO,
+            NORMAL,
+            14.0,
+            ease_out(),
+            window,
+            cx,
+        )
+    }
+
+    /// One-shot first/live user bubble entrance (`240ms` `ease_out`, `+14px -> 0` + fade).
+    pub fn animate_user_bubble_enter(
+        id: impl Into<SharedString>,
+        el: AnyElement,
+        animate: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        animate_delayed_glide_enter(
+            format!("user-bubble-enter-{}", id.into()),
+            el,
+            animate,
+            Duration::ZERO,
+            NORMAL,
+            14.0,
+            ease_out(),
+            window,
+            cx,
+        )
+    }
+
+    /// One-shot staggered user action bar entrance (`+90ms` delay, `160ms` `ease_out`, `+4px -> 0`).
+    pub fn animate_user_actions_enter(
+        id: impl Into<SharedString>,
+        el: AnyElement,
+        animate: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        animate_delayed_glide_enter(
+            format!("user-actions-enter-{}", id.into()),
+            el,
+            animate,
+            USER_ACTIONS_STAGGER,
+            USER_ACTIONS_ENTER,
+            4.0,
+            ease_out(),
+            window,
+            cx,
+        )
+    }
+
+    /// One-shot `"工作中"` status row entrance (`+60ms` stagger, `220ms` `ease_out`, `+8px -> 0`).
+    pub fn animate_working_row_enter(
+        id: impl Into<SharedString>,
+        el: AnyElement,
+        animate: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        animate_delayed_glide_enter(
+            format!("working-row-enter-{}", id.into()),
+            el,
+            animate,
+            WORKING_STAGGER,
+            POPOVER_OPEN,
+            8.0,
+            ease_out(),
+            window,
+            cx,
+        )
+    }
+
+    /// One-shot subtle rise entrance (`500ms` `cubic-bezier(0, 0, 0.2, 1)`, `+2px -> 0`) for newly
+    /// mounted live streaming assistant text blocks, complementing per-word fade.
+    pub fn animate_stream_rise_enter(
+        id: impl Into<SharedString>,
+        el: AnyElement,
+        animate: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        animate_delayed_glide_enter(
+            format!("stream-rise-enter-{}", id.into()),
+            el,
+            animate,
+            Duration::ZERO,
+            STREAM_RISE,
+            2.0,
+            ease_stream_out(),
+            window,
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn animate_delayed_glide_enter(
+        state_key: String,
+        el: AnyElement,
+        animate: bool,
+        delay: Duration,
+        duration: Duration,
+        start_dy_px: f32,
+        curve: impl Fn(f32) -> f32,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
         let reduce_motion = cx.reduce_motion();
         let now = cx.background_executor().now();
-        let state_id = SharedString::from(format!("special-card-enter-{key}"));
-        let state = window.use_keyed_state(state_id, cx, |_, _| {
+        let state = window.use_keyed_state(SharedString::from(state_key), cx, |_, _| {
             if animate && !reduce_motion {
                 Some(now)
             } else {
@@ -299,19 +416,24 @@ pub mod motion {
             state.update(cx, |started, _| *started = None);
             return el;
         }
-        let started_opt = *state.read(cx);
-        let Some(started) = started_opt else {
+        let Some(started) = *state.read(cx) else {
             return el;
         };
         let elapsed = now.saturating_duration_since(started);
-        if elapsed >= NORMAL {
+        let total = delay.saturating_add(duration);
+        if elapsed >= total || duration.is_zero() {
             state.update(cx, |s, _| *s = None);
             return el;
         }
         window.request_animation_frame();
-        let raw = (elapsed.as_secs_f32() / NORMAL.as_secs_f32()).clamp(0.0, 1.0);
-        let t = ease_out()(raw);
-        let dy = snap_device_px(14.0 * (1.0 - t), window.scale_factor());
+        let t = if elapsed <= delay {
+            0.0
+        } else {
+            let local = elapsed.saturating_sub(delay);
+            let raw = (local.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0);
+            curve(raw).clamp(0.0, 1.0)
+        };
+        let dy = snap_device_px(start_dy_px * (1.0 - t), window.scale_factor());
         div()
             .w_full()
             .relative()
@@ -2174,39 +2296,28 @@ pub mod motion {
             match active.kind {
                 RouteTransitionKind::HomeToWorkspace => {
                     let sky_p = eased_window(elapsed, Duration::ZERO, NORMAL, ease_in_out());
-                    let mark_p = eased_window(
-                        elapsed,
-                        Duration::ZERO,
-                        Duration::from_millis(180),
-                        ease_in_out(),
-                    );
-                    let foot_p = eased_window(elapsed, Duration::ZERO, FAST, ease_in_out());
+                    let mark_p = eased_window(elapsed, Duration::ZERO, FAST, ease_out());
+                    let foot_p = eased_window(elapsed, Duration::ZERO, FAST, ease_out());
                     let home_exit_curtain = (elapsed < NORMAL).then_some(HomeExitCurtainSample {
                         sky_progress: sky_p,
                         mark_opacity: (1.0 - mark_p).clamp(0.0, 1.0),
-                        mark_dy: px(snap_device_px(-24.0 * mark_p, sf)),
+                        mark_dy: px(snap_device_px(-18.0 * mark_p, sf)),
                         greeting_opacity: (1.0 - mark_p).clamp(0.0, 1.0),
-                        greeting_dy: px(snap_device_px(-12.0 * mark_p, sf)),
+                        greeting_dy: px(snap_device_px(-10.0 * mark_p, sf)),
                         footer_opacity: (1.0 - foot_p).clamp(0.0, 1.0),
-                        footer_dy: px(snap_device_px(12.0 * foot_p, sf)),
+                        footer_dy: px(snap_device_px(10.0 * foot_p, sf)),
                         frozen_sky_time: active.frozen_sky_time,
                     });
 
                     if dest_is_chat {
                         let hdr_t = eased_window(
                             elapsed,
-                            Duration::from_millis(60),
+                            Duration::from_millis(40),
                             POPOVER_OPEN,
                             ease_out(),
                         );
-                        let msg_t = eased_window(
-                            elapsed,
-                            Duration::from_millis(90),
-                            Duration::from_millis(190),
-                            ease_out(),
-                        );
-                        let cmp_t =
-                            eased_window(elapsed, Duration::from_millis(60), NORMAL, ease_out());
+                        let msg_t = eased_window(elapsed, Duration::ZERO, FAST, ease_out());
+                        let cmp_t = eased_window(elapsed, Duration::ZERO, FLIP_MOVE, ease_in_out());
                         RouteTransitionSample {
                             container_opacity: 1.0,
                             container_dx: px(0.0),
@@ -2217,9 +2328,9 @@ pub mod motion {
                                 header_opacity: 0.01 + 0.99 * hdr_t,
                                 header_dy: px(snap_device_px(-8.0 * (1.0 - hdr_t), sf)),
                                 messages_opacity: 0.01 + 0.99 * msg_t,
-                                messages_dy: px(snap_device_px(6.0 * (1.0 - msg_t), sf)),
-                                composer_opacity: 0.01 + 0.99 * cmp_t,
-                                composer_dy: px(snap_device_px(12.0 * (1.0 - cmp_t), sf)),
+                                messages_dy: px(0.0),
+                                composer_opacity: 1.0,
+                                composer_dy: px(snap_device_px(-28.0 * (1.0 - cmp_t), sf)),
                             }),
                         }
                     } else {
@@ -2434,37 +2545,37 @@ impl DesktopPalette {
     pub fn dark() -> Self {
         Self {
             mode: ResolvedTheme::Dark,
-            bg_shell: c(0x1414_16FF),
-            bg_workspace: c(0x0D0D_0FFF),
-            bg_elevated: c(0x2424_29FF),
-            bg_glass: c(0x1818_1CFF),
-            bg_glass_rgb: [24.0 / 255.0, 24.0 / 255.0, 28.0 / 255.0],
-            bg_scrim: c(0x0404_0661),
-            bg_scrim_rgb: [4.0 / 255.0, 4.0 / 255.0, 6.0 / 255.0],
-            bg_scrim_opacity: 0.38,
-            bg_modal: c(0x1818_1CF2),
-            bg_surface: c(0x1C1C_20FF),
-            bg_special: c(0x1212_15FF),
-            bg_item_hover: c(0xF2F2_F40E),
-            bg_active_press: c(0xF2F2_F418),
-            bg_item_active: c(0x2424_29FF),
+            bg_shell: c(0x1010_16FF),
+            bg_workspace: c(0x1616_1DFF),
+            bg_elevated: c(0x2929_36FF),
+            bg_glass: c(0x1E1E_28FF),
+            bg_glass_rgb: [30.0 / 255.0, 30.0 / 255.0, 40.0 / 255.0],
+            bg_scrim: c(0x0909_0D6B),
+            bg_scrim_rgb: [9.0 / 255.0, 9.0 / 255.0, 13.0 / 255.0],
+            bg_scrim_opacity: 0.42,
+            bg_modal: c(0x1E1E_28F2),
+            bg_surface: c(0x2121_2CFF),
+            bg_special: c(0x1B1B_24FF),
+            bg_item_hover: c(0xF2F2_F60E),
+            bg_active_press: c(0xF2F2_F618),
+            bg_item_active: c(0x2929_36FF),
             bg_track_recess: c(0x0000_0066),
-            border_subtle: c(0x2626_2BFF),
-            border_strong: c(0x3434_3AFF),
-            border_focus: c(0x4646_4FFF),
-            border_hairline: c(0xF2F2_F41F),
+            border_subtle: c(0x2A2A_36FF),
+            border_strong: c(0x3939_48FF),
+            border_focus: c(0x4B4B_5DFF),
+            border_hairline: c(0xF2F2_F61F),
             highlight_top: c(0xFFFF_FF1F),
             shadow_panel_sm: c(0x0000_0066),
             shadow_panel_lg: c(0x0000_0080),
-            text_primary: c(0xF2F2_F4FF),
-            text_secondary: c(0x8585_8BFF),
-            text_muted: c(0x6363_69FF),
+            text_primary: c(0xF2F2_F6FF),
+            text_secondary: c(0x9898_A6FF),
+            text_muted: c(0x7272_80FF),
             text_welcome: c(0xFFFF_FFFF),
             text_on_accent: c(0xFFFF_FFFF),
             accent_solid: c(0x3B6B_F5FF),
             accent_hover: c(0x4E7A_F7FF),
             accent_ink: c(0x688F_F8FF),
-            accent_subtle: c(0x1923_42FF),
+            accent_subtle: c(0x1D28_4BFF),
             status_success: c(0x4CC3_8AFF),
             status_success_subtle: c(0x4CC3_8A29),
             status_warning: c(0xE4A2_47FF),
@@ -2483,8 +2594,8 @@ impl DesktopPalette {
     }
 
     /// Dual-layer outer shadow for the workspace container (`d7oLH`).
-    /// Dark mode uses the recessed `$bg-workspace` well + `1px $border-subtle` ring without a
-    /// heavy dark outer blur that causes 8-bit banding on `#141416` `$bg-shell`.
+    /// Dark mode uses the Eigengrau `#16161D` `$bg-workspace` + `1px $border-subtle` ring without a
+    /// heavy dark outer blur that causes 8-bit banding on `#101016` `$bg-shell`.
     pub fn workspace_shadows(&self) -> Vec<BoxShadow> {
         if self.mode == ResolvedTheme::Dark {
             return Vec::new();
@@ -2662,7 +2773,7 @@ impl DesktopPalette {
         if focused {
             let focus_halo = match self.mode {
                 ResolvedTheme::Light => c(0x1111_140E),
-                ResolvedTheme::Dark => c(0xF2F2_F40E),
+                ResolvedTheme::Dark => c(0xF2F2_F60E),
             };
             shadows.push(BoxShadow {
                 color: focus_halo,
@@ -2683,7 +2794,7 @@ impl DesktopPalette {
         }
         let halo = match self.mode {
             ResolvedTheme::Light => c(0x1111_140E),
-            ResolvedTheme::Dark => c(0xF2F2_F40E),
+            ResolvedTheme::Dark => c(0xF2F2_F60E),
         };
         motion::scale_shadows(
             vec![

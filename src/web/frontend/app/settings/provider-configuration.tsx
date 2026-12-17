@@ -9,6 +9,7 @@ import { apiJson, patchProviderEndpoint } from "../data/api";
 import type { ModelSelectionPayload } from "../data/model-selection";
 import type { Model } from "../data/web-state";
 import { IconSwap } from "../shell/icon-swap";
+import { useSmoothWheel } from "../shell/smooth-wheel";
 import { CredentialDialog } from "./credential-dialog";
 import { toggleModel } from "./model-scope";
 import { SettingsHeading, SettingsSection, useSettingsFeedback } from "./settings-frame";
@@ -100,7 +101,9 @@ export function ProviderConfigurationForm({
 	const [removing, setRemoving] = useState(false);
 	const lock = useRef(false);
 	const mounted = useRef(true);
+	const modelListRef = useRef<HTMLDivElement>(null);
 	const modelsResource = useSettingsResource<ModelSelectionPayload>("/api/models");
+	useSmoothWheel(modelListRef, { attachKey: Boolean(modelsResource.data) });
 	useEffect(() => {
 		mounted.current = true;
 		return () => {
@@ -727,7 +730,12 @@ export function ProviderConfigurationForm({
 							)}
 						</div>
 					)}
-					<div className="settings-flat-list settings-models" role="listbox" aria-label="可用模型列表">
+					<div
+						ref={modelListRef}
+						className="settings-flat-list settings-models"
+						role="listbox"
+						aria-label="可用模型列表"
+					>
 						{providerModels.map((item) => {
 							const itemKey = fullId(item);
 							const enabled = selection === null || selection.includes(itemKey);

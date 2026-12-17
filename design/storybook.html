@@ -28,7 +28,7 @@ SECTION GREP ANCHORS:
   - @section:shell-css:start       Storybook shell, canvas stage, shader-fill & material stage CSS
   - @section:components-css:start  47 master component styles, states & transitions
   - @section:agent-spec:start      Canonical JSON specification manifest (single source of truth)
-  - @section:stories:start         38 static .pen stories + 7 interactive motion specs (grep "@story:<id>")
+  - @section:stories:start         38 static .pen stories + 11 interactive motion specs (grep "@story:<id>")
   - @section:runtime:start         Auto-zoom, blueprint/ruler/grid, spec panel, navigation engine
 
 SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
@@ -50,7 +50,11 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     motion-instant        | 瞬时零延迟       | (interactive spec) | motion-stage  | 0ms + tooltipGroup skip-delay
     motion-interruptible  | 可中断与快关慢开 | (interactive spec) | motion-stage  | asymmetric open/close + reversal
     motion-rhythm         | 编排、流式与停帧 | (interactive spec) | motion-stage  | stagger<=300ms + stream + 0 FPS
+    motion-keyboard-nav   | 方向键选中态     | (interactive spec) | motion-stage  | brackets 3px / rail 3px + 180ms glide
     motion-runbook-orbit  | 流光加载光轨     | (interactive spec) | motion-stage  | Fluent dual-phase + uniform trail + 12 FPS blur
+    motion-first-turn     | 首轮与工作中入场 | (interactive spec) | motion-stage  | composer FLIP + bubble 240ms + working +60ms
+    motion-stream-reveal  | 流式文字动效     | (interactive spec) | motion-stage  | Kubai 030 pace buffer + 3 units + 5 effects
+    motion-scroll-physics | 滚动加速与模糊   | (interactive spec) | motion-stage  | wheel accel + omega 22 + velocity-gated blurY
   [feedback · 浮层与反馈]
     toast             | 顶部通知         | h1BufF             | auto × 40     | toast
     error-banner      | 顶部报错提示     | X2gAh              | auto × 40     | toast
@@ -233,30 +237,30 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   [data-theme="dark"] {
     color-scheme: dark;
     /* --- A. 静态基础颜色令牌（对应 .pen 变量表，.pen 优先级更高） --- */
-    --bg-shell: #141416;
-    --bg-workspace: #0D0D0F;
-    --bg-surface: #1C1C20;
-    --bg-elevated: #242429;
-    --bg-item-active: #242429;
-    --bg-special: #121215;
-    --bg-glass: #18181C;
-    --bg-modal: #18181CF2;
-    --bg-scrim: #040406;
+    --bg-shell: #101016;
+    --bg-workspace: #16161D;
+    --bg-surface: #21212C;
+    --bg-elevated: #292936;
+    --bg-item-active: #292936;
+    --bg-special: #1B1B24;
+    --bg-glass: #1E1E28;
+    --bg-modal: #1E1E28F2;
+    --bg-scrim: #09090D;
     --bg-track-recess: #00000066;
 
-    --text-primary: #F2F2F4;
-    --text-secondary: #85858B;
-    --text-muted: #636369;
+    --text-primary: #F2F2F6;
+    --text-secondary: #9898A6;
+    --text-muted: #727280;
     --text-welcome: #FFFFFF;
     --text-on-accent: #FFFFFF;
 
-    --border-hairline: #F2F2F41F;
-    --border-subtle: #26262B;
-    --border-strong: #34343A;
+    --border-hairline: #F2F2F61F;
+    --border-subtle: #2A2A36;
+    --border-strong: #393948;
 
     --accent-solid: #3B6BF5;
     --accent-ink: #688FF8;
-    --accent-tint: #192342;
+    --accent-tint: #1D284B;
 
     --status-success: #4CC38A;
     --status-warning: #E4A247;
@@ -269,9 +273,9 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     --highlight-top: #FFFFFF1F;
 
     /* --- B. 交互侧瞬态色与 CSS 渲染适配变量（交互侧专属，不属于 .pen 静态范围） --- */
-    --bg-hover: rgba(242, 242, 244, 0.055);
-    --bg-active-press: rgba(242, 242, 244, 0.095);
-    --border-focus: #46464F;
+    --bg-hover: rgba(242, 242, 246, 0.06);
+    --bg-active-press: rgba(242, 242, 246, 0.10);
+    --border-focus: #505064;
     --accent-solid-hover: #4E7AF7;
     --status-success-tint: rgba(76, 195, 138, 0.16);
     --status-warning-tint: rgba(228, 162, 71, 0.16);
@@ -280,32 +284,32 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     --status-danger-tint: rgba(229, 72, 77, 0.22);
     --status-danger-border: rgba(229, 72, 77, 0.44);
 
-    --craft-glass-rgb: 24, 24, 28;
+    --craft-glass-rgb: 30, 30, 40;
     --craft-bg-recess: rgba(0, 0, 0, 0.46);
-    --craft-bg-thumb: #2A2A32;
-    --craft-scrim: rgba(4, 4, 6, 0.38);
+    --craft-bg-thumb: #323241;
+    --craft-scrim: rgba(9, 9, 13, 0.42);
     --craft-lift: 0 2px 4px rgba(0, 0, 0, 0.45), 0 6px 14px rgba(0, 0, 0, 0.32);
     --craft-stack: 0 2px 4px rgba(0, 0, 0, 0.50), 0 10px 22px -2px rgba(0, 0, 0, 0.56), 0 26px 52px -8px rgba(0, 0, 0, 0.72);
     --craft-recess-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.72), 0 1px 0 rgba(255, 255, 255, 0.07);
     --craft-thumb-shadow: 0 1px 3px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.10);
 
-    --focus-shadow: 0 0 0 1px rgba(242, 242, 244, 0.045), 0 2px 10px 1px rgba(242, 242, 244, 0.055);
-    --kbd-bracket-color: rgba(242, 242, 244, 0.78);
+    --focus-shadow: 0 0 0 1px rgba(242, 242, 246, 0.05), 0 2px 10px 1px rgba(242, 242, 246, 0.06);
+    --kbd-bracket-color: rgba(242, 242, 246, 0.80);
     --kbd-bracket-accent: #688FF8;
     --kbd-bracket-danger: #E5484D;
-    --kbd-rail-color: #F2F2F4;
-    --running-glyph-target: #060B0E;
+    --kbd-rail-color: #F2F2F6;
+    --running-glyph-target: #0D0D14;
 
-    /* 工程标尺、双层像素网格与组件测距参考线 (Dark Blueprint) */
-    --ruler-bg: #111216;
-    --ruler-tick: rgba(242, 242, 244, 0.18);
-    --ruler-tick-major: rgba(242, 242, 244, 0.42);
-    --ruler-text: #8E8E96;
+    /* 工程标尺、双层像素网格与组件测距参考线 (Dark Eigengrau Blueprint) */
+    --ruler-bg: #12121A;
+    --ruler-tick: rgba(242, 242, 246, 0.18);
+    --ruler-tick-major: rgba(242, 242, 246, 0.42);
+    --ruler-text: #9494A3;
     --ruler-span-bg: rgba(78, 122, 247, 0.18);
     --ruler-span-edge: #688FF8;
-    --grid-pixel: rgba(242, 242, 244, 0.055);
-    --grid-minor: rgba(242, 242, 244, 0.062);
-    --grid-major: rgba(242, 242, 244, 0.13);
+    --grid-pixel: rgba(242, 242, 246, 0.055);
+    --grid-minor: rgba(242, 242, 246, 0.062);
+    --grid-major: rgba(242, 242, 246, 0.13);
     --grid-origin: rgba(104, 143, 248, 0.30);
     --snap-guide: #60A5FA;
     --cad-line: #60A5FA;
@@ -315,8 +319,8 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     --cad-pill-bg: #152038;
     --cad-pill-border: rgba(96, 165, 250, 0.38);
     --cad-pill-fg: #93C5FD;
-    --cad-ref-bg: rgba(20, 22, 28, 0.94);
-    --cad-ref-fg: #A1A1AA;
+    --cad-ref-bg: rgba(22, 22, 29, 0.94);
+    --cad-ref-fg: #9898A6;
   }
 
   :root {
@@ -3214,7 +3218,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
      4B. 底部非标尺区：规格参数与交互契约面板 (主题实底，可拖拽调节高度)
      ========================================================================== */
   .sb-spec-resizer {
-    height: 5px;
+    height: 7px;
     flex-shrink: 0;
     cursor: ns-resize;
     background: var(--bg-workspace);
@@ -3227,10 +3231,10 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     content: "";
     position: absolute;
     left: 50%;
-    top: 1px;
+    top: 2px;
     transform: translateX(-50%);
-    width: 32px;
-    height: 2px;
+    width: 36px;
+    height: 2.5px;
     border-radius: 999px;
     background: var(--border-strong);
     opacity: 0.55;
@@ -3239,22 +3243,74 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .sb-spec-resizer:hover::after,
   .sb-spec-resizer.is-dragging::after {
     opacity: 1;
-    width: 48px;
+    width: 52px;
     background: var(--accent-solid);
   }
   .sb-spec-panel {
-    height: 264px;
-    min-height: 144px;
-    max-height: 58vh;
+    position: relative;
+    height: 36px;
+    min-height: 36px;
+    max-height: 62vh;
     flex-shrink: 0;
     background: var(--bg-workspace);
     overflow-y: auto;
-    padding: 20px 26px 24px 26px;
+    padding: 16px 26px 22px 26px;
+    transition: height var(--normal) var(--ease-out), padding var(--normal) var(--ease-out), background var(--fast) var(--ease-out);
   }
-  html[data-stage-mode="motion"] .sb-spec-panel {
-    height: 156px;
-    min-height: 112px;
-    padding: 14px 26px 16px 26px;
+  .sb-spec-panel.is-dragging {
+    transition: none !important;
+  }
+  .sb-spec-panel[data-collapsed="true"] {
+    overflow: hidden;
+    padding: 0;
+    user-select: none;
+    cursor: pointer;
+  }
+  .sb-spec-panel[data-collapsed="true"]:hover {
+    background: var(--bg-surface);
+  }
+  .sb-spec-peek {
+    position: absolute;
+    inset: 0;
+    height: 36px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-muted);
+    transition: color var(--fast) var(--ease-out), opacity var(--fast) var(--ease-out);
+  }
+  .sb-spec-panel[data-collapsed="true"]:hover .sb-spec-peek {
+    color: var(--text-primary);
+  }
+  .sb-spec-panel[data-collapsed="false"] .sb-spec-peek {
+    display: none;
+  }
+  .sb-spec-panel[data-collapsed="true"] .sb-spec-layout {
+    opacity: 0;
+    pointer-events: none;
+    visibility: hidden;
+  }
+  .sb-spec-panel .sb-spec-layout {
+    transition: opacity var(--fast) var(--ease-out);
+  }
+  .sb-spec-toggle-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: var(--radius-control);
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--text-muted);
+    transition: color var(--fast) var(--ease-out), background var(--fast) var(--ease-out);
+  }
+  .sb-spec-toggle-btn:hover {
+    color: var(--text-primary);
+    background: var(--bg-hover);
   }
   html:not([data-page="story"]) .sb-spec-resizer,
   html:not([data-page="story"]) .sb-spec-panel,
@@ -5210,6 +5266,355 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     pointer-events: none;
     color: var(--text-muted);
   }
+
+  /* ==========================================================================
+     真实工作区动效舞台：首轮入场 (motion-first-turn)、Kubai 030 流式文字
+     (motion-stream-reveal)、滚动加速度与动态模糊 (motion-scroll-physics)
+     极简无冗余卡片，直接复用 HUkqs / ZWAs1 / CpxAu / VS7mw / tier-2-glass
+     ========================================================================== */
+  .rw-stage {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    background: var(--bg-workspace);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .rw-welcome-bg {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    transition: opacity var(--normal) var(--ease-out);
+  }
+  .rw-welcome-bg[data-hidden="true"] {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .rw-welcome-bg canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .rw-welcome-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding-bottom: 112px;
+    transition: opacity var(--fast) var(--ease-out), transform var(--fast) var(--ease-out);
+  }
+  .rw-welcome-overlay[data-hidden="true"] {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  .rw-welcome-arc {
+    position: absolute;
+    width: 240px;
+    height: 240px;
+    opacity: 0.42;
+    pointer-events: none;
+  }
+  .rw-welcome-title {
+    position: relative;
+    font-size: var(--font-hero);
+    line-height: 48px;
+    font-weight: 600;
+    color: var(--text-welcome);
+    letter-spacing: -0.015em;
+    text-shadow: 0 2px 18px rgba(0, 0, 0, 0.22);
+  }
+  .rw-chat-shell {
+    position: relative;
+    z-index: 3;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .rw-chat-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+    padding: 28px 32px 16px;
+  }
+  .rw-chat-column {
+    width: 100%;
+    max-width: 816px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  .rw-user-turn {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+    transform-origin: bottom right;
+  }
+  .rw-user-turn[data-enter="prep"] {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  .rw-user-turn[data-enter="in"] {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    transition: opacity var(--normal) var(--ease-out), transform var(--normal) var(--ease-out);
+  }
+  .rw-user-actions {
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--text-secondary);
+    transition: opacity var(--fast) var(--ease-out), transform var(--fast) var(--ease-out);
+  }
+  .rw-user-actions[data-enter="prep"] {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  .rw-user-actions[data-enter="in"] {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  .rw-work-block {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+    width: 100%;
+  }
+  .rw-work-block[data-enter="prep"] {
+    opacity: 0;
+    transform: translateY(8px);
+    max-height: 0;
+    overflow: hidden;
+  }
+  .rw-work-block[data-enter="in"] {
+    opacity: 1;
+    transform: translateY(0);
+    max-height: 480px;
+    transition: opacity var(--duration-open) var(--ease-out), transform var(--duration-open) var(--ease-out), max-height var(--normal) var(--ease-out);
+  }
+  .rw-prose {
+    position: relative;
+    width: 100%;
+    font-size: var(--font-body);
+    line-height: 26px;
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+  }
+  .rw-composer-dock {
+    position: relative;
+    z-index: 4;
+    padding: 0 32px 72px;
+    display: flex;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .rw-composer-dock-inner {
+    width: 100%;
+    max-width: 816px;
+    will-change: transform, max-width;
+  }
+  .rw-composer-dock-inner .composer-card {
+    max-width: none;
+    width: 100%;
+  }
+  .rw-composer-dock-inner[data-pos="center"] {
+    max-width: 600px;
+    transform: translateY(var(--rw-center-dy, -196px));
+  }
+  .rw-composer-dock-inner[data-pos="bottom"] {
+    max-width: 816px;
+    transform: translateY(0);
+  }
+  .rw-composer-dock-inner[data-dock-anim="true"] {
+    transition: transform var(--flip-move) var(--ease-in-out), max-width var(--flip-move) var(--ease-in-out);
+  }
+
+  /* 流式文字引擎（1:1 复刻 Kubai 030：连续浮点前沿 + OKLab 色带 + 彩色等宽解码 + 真实字形像素化 + 分组同步轻抬） */
+  .sr-answer-host {
+    position: relative;
+    width: 100%;
+    min-height: 168px;
+  }
+  .sr-answer-text {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    font-size: var(--font-body);
+    line-height: 28px;
+    letter-spacing: 0.01em;
+    color: var(--text-primary);
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+  }
+  .sr-answer-text .sr-ib {
+    display: inline-block;
+  }
+  .sr-answer-text .sr-g {
+    position: relative;
+    color: transparent !important;
+  }
+  .sr-answer-text .sr-g::after {
+    content: attr(data-g);
+    position: absolute;
+    left: 50%;
+    top: 0;
+    transform: translateX(-50%);
+    color: var(--g);
+    opacity: var(--go);
+    pointer-events: none;
+    white-space: pre;
+  }
+  .sr-dust {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 2;
+    pointer-events: none;
+    image-rendering: pixelated;
+  }
+  .sr-think {
+    position: absolute;
+    left: -2px;
+    top: 2px;
+    z-index: 3;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    opacity: 0;
+    transform-origin: 12px 50%;
+    pointer-events: none;
+  }
+  .sr-think-orbit {
+    width: 22px;
+    height: 22px;
+    display: block;
+    flex-shrink: 0;
+  }
+  .sr-think-t {
+    background: linear-gradient(90deg, var(--text-muted) 0 35%, var(--text-primary) 50%, var(--text-muted) 65% 100%) 100% 0 / 300% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 24px;
+  }
+  .sr-msg-actions {
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--text-secondary);
+    transition: opacity var(--fast) var(--ease-out), transform var(--fast) var(--ease-out);
+  }
+  .sr-msg-actions[data-visible="false"] {
+    opacity: 0;
+    transform: translateY(4px);
+    pointer-events: none;
+  }
+
+  /* 极简调参毛玻璃浮层（按需点击 controlsEl 中的「调参」展开） */
+  .rw-tune-wrap {
+    position: relative;
+    display: inline-flex;
+  }
+  .rw-tune-pop {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 10px);
+    width: 280px;
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+    z-index: 45;
+  }
+  .rw-tune-row {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .rw-tune-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+  .rw-tune-head b {
+    font-family: var(--font-mono);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-primary);
+  }
+
+  /* 滚动物理真实舞台 */
+  [data-sp-pane][hidden] {
+    display: none !important;
+  }
+  .sp-center-host {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px 32px 84px;
+  }
+  .sp-scroll-content {
+    will-change: filter;
+  }
+  .rw-ta-row {
+    display: flex;
+    align-items: flex-start;
+    min-height: 24px;
+    width: 100%;
+  }
+  .rw-disc-chev {
+    display: inline-flex;
+    transition: transform var(--normal) var(--ease-out);
+  }
+  .inline-disclosure[data-open="true"] .rw-disc-chev {
+    transform: rotate(90deg);
+  }
+  .rw-disc-body {
+    font-size: 12.5px;
+    line-height: 19px;
+    color: var(--text-muted);
+    padding: 2px 0 4px 10px;
+    border-left: 1px solid var(--border-subtle);
+  }
+  .rw-disc-body[hidden] {
+    display: none;
+  }
+  .rw-model-pop {
+    position: absolute;
+    right: 36px;
+    bottom: calc(100% + 8px);
+    width: 228px;
+    padding: 4px;
+    border-radius: var(--radius-row);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 30;
+  }
   /* (@section:components-css:end) */
 </style>
 </head>
@@ -5401,9 +5806,9 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
           </div>
         </div>
 
-        <!-- 底部非标尺区：可拖拽分隔条 + 左右双栏规格与交互说明面板 (主题背景色) -->
-        <div class="sb-spec-resizer" id="sb-spec-resizer" title="上下拖拽调整高度，双击恢复默认"></div>
-        <section class="sb-spec-panel quiet-scroll" id="sb-spec-panel" aria-label="组件规格与交互说明"></section>
+        <!-- 底部非标尺区：可拖拽分隔条 + 默认收折低位的规格与交互说明抽屉 -->
+        <div class="sb-spec-resizer" id="sb-spec-resizer" title="点击或拖拽"></div>
+        <section class="sb-spec-panel quiet-scroll" id="sb-spec-panel" data-collapsed="true" aria-label="组件规格与交互说明"></section>
 
         <!-- 确认弹窗 sVucQ -->
         <div class="tier-3-scrim" id="modal-scrim" data-open="false" aria-hidden="true">
@@ -5573,12 +5978,14 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       "sidebarShift": { "duration": "240ms", "easing": "--ease-out", "props": ["transform", "opacity"], "deltaX": "24px", "interruptible": true, "reducedMotion": "0ms" },
       "drawer": { "openMs": 240, "closeMs": 150, "easing": "--ease-out", "props": ["transform", "opacity"], "from": "translateX(-100%)", "touchAction": "pan-y pinch-zoom", "gesture": "1:1 pointer follow with momentum projection and mid-rebound regrab", "interruptible": true, "reducedMotion": "0ms" },
       "gestureDismiss": { "targets": ["drawer", "image-preview", "toast"], "tracking": "1:1 pointer", "rubberband": true, "momentumHandoff": true, "midFlightRegrab": true, "frameZeroFocusReturn": true, "reducedMotion": "instant-close" },
-      "scrollSpring": { "omega": 22.0, "damping": "critical (zero overshoot)", "clock": "executor/vsync", "usage": ["wheel-scroll", "scroll-to-bottom", "tui-scroll-badge"], "interruptible": true, "reducedMotion": "instant" },
+      "scrollSpring": { "omega": 22.0, "damping": "critical (zero overshoot)", "clock": "executor/vsync", "burstWindowMs": 160, "accelStep": 0.28, "maxAccelGain": 3.2, "blurDeadzonePxPerSec": 1400, "blurRampSpanPxPerSec": 3400, "blurCurve": "quadratic (t^2)", "maxDirectionalBlurYPx": 0.85, "blurMethodWeb": "SVG feGaussianBlur stdDeviation='0, vy' (filter: none when |vy| <= deadzone or settled)", "blurMethodGpui": "D3D11 1D vertical 9-tap Gaussian directional blur pass with dedicated single-mip texture (bypassed when blurY == 0)", "usage": ["chat-message-list", "composer-textarea-over-192px", "model-picker-list", "session-list", "scroll-to-bottom", "tui-scroll-badge"], "interruptible": true, "reducedMotion": "instant-zero-blur" },
+      "firstTurnEnter": { "composerDockMs": 250, "composerDockEasing": "--ease-in-out", "welcomeExitMs": 150, "bubbleDurationMs": 240, "bubbleEasing": "--ease-out", "bubbleFrom": "translateY(14px) scale(0.985) opacity(0)", "bubbleOrigin": "bottom right", "actionsDelayMs": 90, "actionsDurationMs": 160, "oneShotPerMessage": true, "interruptible": true, "reducedMotion": "fade-150ms-or-instant" },
+      "workingRowEnter": { "staggerAfterUserMs": 60, "durationMs": 220, "easing": "--ease-out", "from": "translateY(8px) opacity(0)", "skipWaitIfTtftUnderMs": 300, "handoff": "runningLight (2000ms linear) + digitOnlyRoll (180ms ease-out)", "oneShotPerTurn": true, "interruptible": true, "reducedMotion": "instant-static" },
       "progressSmooth": { "duration": "240ms", "easing": "--ease-out", "props": ["ratio", "stroke-dashoffset", "width"], "usage": ["context-ring", "update-bar", "bitlocker-volume-bar"], "interruptible": true, "reducedMotion": "0ms" },
       "contextLiveMeter": { "omega": 14.0, "damping": "critical (zero overshoot)", "streamThrottleMs": 350, "props": ["tokens", "percent", "bar-scaleX", "cache-hit-rate"], "usage": ["h5jG6d", "composer-context-ring"], "tabularNums": true, "snapTriggers": ["session-switch", "popover-open", "first-value"], "interruptible": true, "reducedMotion": "0ms" },
       "tooltipGroup": { "initialDelayMs": 400, "openMs": 150, "cooldownMs": 300, "adjacentSwitchMs": 0, "easing": "--ease-out", "props": ["opacity", "transform"], "singleTimerOwner": true, "reducedMotion": "0ms" },
       "welcomeStagger": { "stepMs": 40, "maxTotalMs": 300, "itemDurationMs": 220, "easing": "--ease-out", "props": ["opacity", "transform"], "from": "translateY(10px)", "oneShotPerSession": true, "reducedMotion": "0ms" },
-      "streamAppend": { "containerReplay": false, "preserveSelection": true, "noBlur": true, "reducedMotion": "static" },
+      "streamAppend": { "reference": "Kubai 030 (vibedesign.tips/030-streaming-text/demo)", "paceBuffer": { "flush": "1x per requestAnimationFrame (continuous float cursor S.shown / S.front)", "defaultSpeedCps": 110, "backlogWindowSec": 0.4, "drainOnEndSec": 0.3, "adaptiveFormula": "target = max(0.4*speed, (rec - shown)/0.4); rate += (target - rate) * min(1, dt*5)" }, "units": ["char", "word (CJK 1 char + closing punctuation, default)", "phrase (grouped by shared birth key tk.g)"], "modes": { "soft-edge": { "edgeChars": 18, "colorSpan": 2.4, "tintPct": 85, "hueSpreadDeg": 140, "hueMidDeg": 300, "oklchLight": "L 0.62 C 0.21", "oklchDark": "L 0.80 C 0.15" }, "decode": { "tailChars": 7, "flickerMs": 55, "strengthPct": 55, "hash": "32-bit Murmur(tk.start, floor(age/tick))", "coloredStandIns": "oklch h=300+120*(0.5-t)", "widthMatchedStandIns": true }, "pixel-trail": { "widthChars": 8, "pixelPx": 3, "tonePct": 45, "particles": 2, "particleMs": 240, "alphaCutoff": 105, "baselineMetric": "fontBoundingBoxAscent", "layerOpacityMode": "canvas-level opacity" }, "blur-in": { "durationMs": 400, "blurPx": 1.5, "easing": "cubic-bezier(0, 0, 0.2, 1)", "blurClearsAt": 0.6, "dropFilterAfterClear": true }, "rise": { "recommendedDefault": true, "defaultUnit": "word", "durationMs": 500, "distancePx": 2, "microBlurPx": 1.0, "easing": "cubic-bezier(0, 0, 0.2, 1)", "perTokenInlineBlock": true } }, "waitIndicator": { "roseCurve": "r = cos(3θ), 60 segments, 1.6 rad tapered trail at 2 rad/s", "shimmerCycleSec": 1.6, "skipWaitUnderMs": 300 }, "containerReplay": false, "preserveSelection": true, "zeroLayoutShift": true, "reducedMotion": "fade-150ms-no-blur" },
       "specialCardEnter": { "duration": "240ms", "easing": "--ease-out", "props": ["transform", "opacity"], "from": "translateY(14px)", "oneShotPerCard": true, "reducedMotion": "0ms" },
       "runningLight": { "cycleMs": 2000, "easing": "linear", "props": ["--running-glyph-strength"], "window": "5 glyphs", "pauseOnHidden": true, "digitOnlyRoll": "仅变更十进制位垂直滚动(180ms ease-out ±6px)，静态前缀与未变位保持静止", "reducedMotion": "freeze static" },
       "runbookOrbit": { "cycleMs": 1450, "curve": "Fluent indeterminate dual-phase (cubic-bezier(0.4, 0.0, 0.2, 1.0) head-lead / tail-lag stretch 14%->26% with continuous corner drift)", "trailStyle": "uniform 1.25px perimeter stroke + multi-stop alpha trailing tail + subtle neutral leading-tip glow (no wedge/triangle cutoff)", "activeFps": "vsync 60-240Hz", "blurredFps": "~12 FPS (80ms step, identical visual rendering)", "freezeFps": 0, "freezeTriggers": ["minimized", "hidden", "reduced-motion"] },
@@ -5606,10 +6013,12 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       "sidebarShift": "motion-interruptible",
       "drawer": "motion-interruptible",
       "gestureDismiss": "motion-interruptible",
-      "scrollSpring": "motion-interruptible",
+      "scrollSpring": "motion-scroll-physics",
+      "firstTurnEnter": "motion-first-turn",
+      "workingRowEnter": "motion-first-turn",
       "contextLiveMeter": "motion-interruptible",
       "welcomeStagger": "motion-rhythm",
-      "streamAppend": "motion-rhythm",
+      "streamAppend": "motion-stream-reveal",
       "runningLight": "motion-rhythm",
       "runbookOrbit": "runbook-card",
       "shaderFreeze": "motion-rhythm"
@@ -5627,11 +6036,11 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   },
   "surfaces": {
     "layersBottomToTop": [
-      { "id": "L0", "name": "底层工作区实底", "penId": "workspace", "light": "#FFFFFF (100%)", "dark": "#0D0D0F (100%)", "rule": "主工作区与表单底板永不使用毛玻璃" },
-      { "id": "L1", "name": "模糊遮罩层", "penId": "DZ0Fp", "light": "rgba(17,17,20,0.18) + blur(14px)", "dark": "rgba(4,4,6,0.38) + blur(14px)", "rule": "仅模态弹窗启用，收敛底层视觉焦点" },
+      { "id": "L0", "name": "底层工作区实底", "penId": "workspace", "light": "#FFFFFF (100%)", "dark": "#16161D (100%, Eigengrau)", "rule": "主工作区与表单底板永不使用毛玻璃" },
+      { "id": "L1", "name": "模糊遮罩层", "penId": "DZ0Fp", "light": "rgba(17,17,20,0.18) + blur(14px)", "dark": "rgba(9,9,13,0.42) + blur(14px)", "rule": "仅模态弹窗启用，收敛底层视觉焦点" },
       { "id": "L2", "name": "三层叠栈投影", "penId": "craft-stack", "light": "接触 1-2px + 中距 6-14px + 负扩散漫射 20-38px", "dark": "深色中性三层漫射投影", "rule": "无彩色投影，提供空间抬升深度" },
-      { "id": "L3", "name": "毛玻璃材质基底", "penId": "H2p2z / K3x72", "light": "H2p2z 90-92% / K3x72 95% + blur(14px) saturate(1.10/1.05)", "dark": "rgb(24,24,28) 90-92% / 95% + blur(14px)", "glsl": "design/asset/frosted-glass.glsl (13x13 Gaussian, step<=1.35px)", "rule": "降透明模式自动回退 100% 实底" },
-      { "id": "L4", "name": "顶光与发丝内边", "penId": "highlight + rim", "light": "y=1px #FFFFFF 顶光 + 1px rgba(17,17,17,0.09) 内边", "dark": "y=1px rgba(255,255,255,0.20) 顶光 + 1px rgba(242,242,244,0.10) 内边", "rule": "box-shadow 中顶光排在发丝内边之前，避免压暗顶沿" }
+      { "id": "L3", "name": "毛玻璃材质基底", "penId": "H2p2z / K3x72", "light": "H2p2z 90-92% / K3x72 95% + blur(14px) saturate(1.10/1.05)", "dark": "rgb(30,30,40) 90-92% / 95% + blur(14px)", "glsl": "design/asset/frosted-glass.glsl (13x13 Gaussian, step<=1.35px)", "rule": "降透明模式自动回退 100% 实底" },
+      { "id": "L4", "name": "顶光与发丝内边", "penId": "highlight + rim", "light": "y=1px #FFFFFF 顶光 + 1px rgba(17,17,17,0.09) 内边", "dark": "y=1px rgba(255,255,255,0.20) 顶光 + 1px rgba(242,242,246,0.10) 内边", "rule": "box-shadow 中顶光排在发丝内边之前，避免压暗顶沿" }
     ]
   },
   "penMasters": {
@@ -5712,6 +6121,9 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "motion-rhythm":        { "category": "motion",   "order": 6, "kind": "motion" },
     "motion-keyboard-nav":  { "category": "motion",   "order": 7, "kind": "motion", "zh": "方向键选中态", "en": "Keyboard Selection", "keywords": "方向键 键盘 选中态 淡阴影 导出 分支树 Ctrl+P focus kbd" },
     "motion-runbook-orbit": { "category": "motion",   "order": 8, "kind": "motion", "zh": "流光加载光轨", "en": "Runbook Orbit Light", "keywords": "流光 加载 光轨 边框 缓急 失焦 降帧 拖尾 runbook" },
+    "motion-first-turn":    { "category": "motion",   "order": 9, "kind": "motion", "zh": "首轮与工作中入场", "en": "First Turn & Working", "keywords": "首条消息 首轮 入场 工作中 欢迎页 气泡 错位 发送" },
+    "motion-stream-reveal": { "category": "motion",   "order": 10, "kind": "motion", "zh": "流式文字动效", "en": "Streaming Text (030)", "keywords": "流式 打字 文字 缓冲 blur-in soft-edge decode pixel-trail rise kubai 030" },
+    "motion-scroll-physics":{ "category": "motion",   "order": 11, "kind": "motion", "zh": "滚动加速与模糊", "en": "Scroll Physics & Blur", "keywords": "滚动 加速度 惯性 动态模糊 弹簧 输入框 模型列表 滚轮" },
     "toast":                { "category": "feedback", "order": 1 },
     "error-banner":         { "category": "feedback", "order": 2 },
     "alert-dialog":         { "category": "feedback", "order": 3 },
@@ -5761,6 +6173,9 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "motion-rhythm":        ["welcomeStagger", "streamAppend", "runningLight", "shaderFreeze"],
     "motion-keyboard-nav":  ["kbdNav", "focus", "press"],
     "motion-runbook-orbit": ["runbookOrbit"],
+    "motion-first-turn":    ["firstTurnEnter", "workingRowEnter", "runningLight"],
+    "motion-stream-reveal": ["streamAppend", "runningLight"],
+    "motion-scroll-physics":["scrollSpring"],
     "sidebar":              ["flip", "sidebarShift", "drawer", "gestureDismiss", "popover", "modal", "kbdNav"],
     "topbar":               ["segPill", "modal"],
     "caption-buttons":      ["hover", "modal"],
@@ -5991,6 +6406,21 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       ["常规可选游标", "在「设置 · 常规 → 方向键选中样式」提供「四角 / 游标」轻块选项组；切换为游标后，纵向项显示左侧 3px 圆头竖条，横向项变形为底沿短横条（$kbd-rail-color）"],
       ["平滑滑移动效", "方向键在选项与控件之间切换时，指示器按 180ms ease-out 沿位置、宽高与圆角连续滑移，连按支持中途折返；减少动态回退 0ms"],
       ["键鼠互斥", "按下方向键显现指示器；鼠标发生位移后平滑淡出并交回悬停态，避免界面同时出现两处高亮"]
+    ],
+    "motion-first-turn": [
+      ["首轮衔接", "欢迎页 150ms 淡出，输入框 250ms FLIP 落底；气泡 240ms ease-out 微缩上浮（translateY(14px) scale(0.985)）"],
+      ["工作中入场", "气泡后 +60ms 错位，220ms ease-out 展开，衔接 2000ms 单字扫光与计时"],
+      ["首字保护", "首字 <300ms 跳过等待态；单条消息仅播一次"]
+    ],
+    "motion-stream-reveal": [
+      ["连续缓冲", "rAF 连续浮点前沿在 0.4s 窗内追赶（110 字/秒），流结束 0.3s 排空"],
+      ["Kubai 030 五效", "Soft edge / Decode / Pixel trail / Blur in / Rise，支持字、词、句与完整参数"],
+      ["等待与减动态", "r = cos(3θ) 玫瑰线 + 1.6s 扫光；减少动态关闭模糊、位移与粒子"]
+    ],
+    "motion-scroll-physics": [
+      ["连滚加速", "160ms 同向窗累加 1.0× → 3.2×，反向或点击即刻刹停"],
+      ["临界阻尼", "omega=22.0 零过冲，统一覆盖对话、超 192px 输入框与模型列表"],
+      ["纵向模糊", "|vy| <= 1400 px/s 为 0px；高速按二次曲线平滑叠加 <= 0.85px 纯纵向模糊，停稳即撤"]
     ]
   }
 }
@@ -6025,6 +6455,7 @@ const LUCIDE_PATHS = {
   "eye-off": '<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>',
   "search": '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   "chevron-down": '<path d="m6 9 6 6 6-6"/>',
+  "chevron-up": '<path d="m18 15-6-6-6 6"/>',
   "chevron-right": '<path d="m9 18 6-6-6-6"/>',
   "chevron-left": '<path d="m15 18-6-6 6-6"/>',
   "arrow-left": '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
@@ -6186,6 +6617,131 @@ function glyphLightFrames(index, count) {
     })),
     { offset: 1, "--running-glyph-strength": 0 }
   ];
+}
+
+function rwUserActionsHtml() {
+  return `
+    <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" data-rw-act="copy" aria-label="复制">${icon("copy", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">复制</span></span>
+    <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" data-rw-act="edit" aria-label="修改">${icon("pencil", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">修改</span></span>
+    <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" data-rw-act="regen" aria-label="重新生成">${icon("rotate-ccw", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">重新生成</span></span>
+  `;
+}
+
+function rwAssistantActionsHtml() {
+  return `
+    <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" data-rw-act="copy" aria-label="复制">${icon("copy", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">复制</span></span>
+    <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" data-rw-act="fork" aria-label="分支">${icon("git-fork", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">分支</span></span>
+    <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" data-rw-act="regen" aria-label="重新生成">${icon("rotate-ccw", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">重新生成</span></span>
+  `;
+}
+
+function bindRwActions(container, { getText, onEdit, onRegen, onFork, tips } = {}) {
+  if (!container) return;
+  if (tips) tips.refresh();
+  else bindStoryTooltips(container);
+  container.querySelectorAll("[data-rw-act]").forEach(btn => {
+    if (btn.dataset.rwBound === "true") return;
+    btn.dataset.rwBound = "true";
+    btn.addEventListener("click", () => {
+      const act = btn.dataset.rwAct;
+      if (act === "copy") {
+        const text = (typeof getText === "function" ? getText(btn) : "") || "";
+        if (text) navigator.clipboard?.writeText(text).catch(() => {});
+        const orig = btn.innerHTML;
+        btn.innerHTML = `<span style="color:var(--status-success);display:inline-flex;">${icon("check", 14)}</span>`;
+        setTimeout(() => { btn.innerHTML = orig; }, 1600);
+        showToast({ text: "已复制" });
+      } else if (act === "edit") {
+        if (typeof onEdit === "function") onEdit(btn);
+        else showToast({ text: "已载入编辑" });
+      } else if (act === "regen") {
+        if (typeof onRegen === "function") onRegen(btn);
+        else showToast({ text: "重新生成" });
+      } else if (act === "fork") {
+        if (typeof onFork === "function") onFork(btn);
+        else showToast({ text: "已分支会话" });
+      }
+    });
+  });
+}
+
+function bindRwDisclosure(scopeEl, traceText = "检查虚拟网卡与代理端口 · 3 项完成") {
+  if (!scopeEl) return;
+  scopeEl.querySelectorAll(".inline-disclosure").forEach(btn => {
+    if (btn.dataset.discBound === "true") return;
+    btn.dataset.discBound = "true";
+    btn.dataset.open = "false";
+    let body = btn.nextElementSibling;
+    if (!body || !body.classList.contains("rw-disc-body")) {
+      body = document.createElement("div");
+      body.className = "rw-disc-body";
+      body.hidden = true;
+      body.textContent = btn.dataset.trace || traceText;
+      btn.insertAdjacentElement("afterend", body);
+    }
+    btn.addEventListener("click", () => {
+      const open = btn.dataset.open !== "true";
+      btn.dataset.open = String(open);
+      body.hidden = !open;
+    });
+  });
+}
+
+function bindRwComposerBar(cardEl, { onSend, customModelToggle } = {}) {
+  if (!cardEl) return;
+  const attachBtn = cardEl.querySelector('[data-rw-btn="attach"]');
+  const ctxBtn = cardEl.querySelector('[data-rw-btn="ctx"]');
+  const modelBtn = cardEl.querySelector('[data-rw-btn="model"]');
+  const sendBtn = cardEl.querySelector('[data-rw-btn="send"]');
+
+  attachBtn?.addEventListener("click", () => showToast({ text: "添加附件" }));
+  ctxBtn?.addEventListener("click", () => showToast({ text: "上下文 31% · 62k / 200k" }));
+  if (sendBtn && typeof onSend === "function") {
+    sendBtn.addEventListener("click", onSend);
+  }
+
+  if (modelBtn && !customModelToggle) {
+    const models = ["DeepSeek V4.1 Flash", "DeepSeek V4 Pro", "GPT-5.4", "Claude Sonnet 4.6"];
+    let cur = models[0];
+    let open = false;
+    const popId = "rw-model-pop-" + Math.random().toString(36).slice(2, 7);
+    cardEl.style.position = "relative";
+    const pop = document.createElement("div");
+    pop.className = "tier-2-glass pop-surface rw-model-pop";
+    pop.dataset.dir = "up";
+    pop.dataset.open = "false";
+    const renderPop = () => {
+      pop.innerHTML = models.map(m => `
+        <button type="button" class="menu-row" data-m="${m}" data-selected="${m === cur}">
+          <span style="font-size:13px;">${m}</span>
+          <span style="display:${m === cur ? "inline-flex" : "none"};color:var(--accent-ink);">${icon("check", 13)}</span>
+        </button>
+      `).join("");
+      pop.querySelectorAll("[data-m]").forEach(item => {
+        item.addEventListener("click", () => {
+          cur = item.dataset.m;
+          const lbl = modelBtn.querySelector("[data-rw-model-lbl]");
+          if (lbl) lbl.textContent = cur;
+          setOpen(false, true);
+        });
+      });
+    };
+    const setOpen = (next, restore = false) => {
+      if (open === next) return;
+      open = next;
+      modelBtn.dataset.open = String(open);
+      pop.dataset.open = String(open);
+      if (open) {
+        renderPop();
+        pushSurface(popId, "选择模型", modelBtn, (r) => setOpen(false, r));
+      } else {
+        popSurfaceById(popId, restore);
+      }
+    };
+    cardEl.appendChild(pop);
+    modelBtn.addEventListener("click", (e) => { e.stopPropagation(); setOpen(!open, false); });
+    registerOutsidePopover(pop, modelBtn, () => open, () => setOpen(false, false));
+  }
 }
 
 function createRunningLightController(hostEl) {
@@ -12001,7 +12557,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
       function syncVariant() {
         const isNight = variant === "night";
         frame.setAttribute("data-pen-id", isNight ? "k6JMV" : "jzHSt");
-        frame.style.background = isNight ? "#0D0D0F" : "#FFFFFF";
+        frame.style.background = isNight ? "#16161D" : "#FFFFFF";
         requestAnimationFrame(() => updateSegPill(seg));
       }
 
@@ -13657,6 +14213,1517 @@ Next: 核对开机自启项与后台高负载进程。</div>
       ["均匀拖尾与头光影", "全周维持 1.25px 均匀线宽，通过 18 段透明度曲线生成低透明拖尾与前端 2.5px 中性光晕", "严禁线性锥形三角切角与彩色霓虹发光"],
       ["失焦仅降帧", "窗口可见但失焦时降至 ~12 FPS，透明度、光轨长度与缓急曲线保持 100% 一致", "仅在最小化、完全遮挡或减少动态开启时停在 0 FPS"]
     ]
+  },
+
+  /* @story:motion-first-turn | kind:motion | cat:motion */
+  {
+    id: "motion-first-turn",
+    kind: "motion",
+    zh: "首轮与工作中入场",
+    en: "First Turn & Working",
+    keywords: "首条消息 首轮 入场 工作中 欢迎页 气泡 错位 发送",
+    penIds: [],
+    thumb: `<svg width="156" height="68" viewBox="0 0 156 68" fill="none"><rect x="66" y="10" width="72" height="18" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)"/><path d="M74 19 H124" stroke="var(--text-primary)" stroke-width="1.6" stroke-linecap="round"/><rect x="18" y="36" width="84" height="8" rx="4" fill="var(--accent-tint)"/><path d="M22 40 H86" stroke="var(--accent-ink)" stroke-width="1.5" stroke-linecap="round"/><path d="M18 56 H138" stroke="var(--border-subtle)" stroke-width="1"/></svg>`,
+    mount(stageEl, controlsEl) {
+      let mode = "first"; // first | followup
+      let fastTtft = false;
+      let streaming = false;
+      const timers = [];
+      let rlCtrl = null;
+      let tickInterval = null;
+      let streamRaf = 0;
+      let shaderCtrl = null;
+
+      const clearTurn = () => {
+        while (timers.length) clearTimeout(timers.pop());
+        if (tickInterval) { clearInterval(tickInterval); tickInterval = null; }
+        if (streamRaf) { cancelAnimationFrame(streamRaf); streamRaf = 0; }
+        if (rlCtrl) { rlCtrl.stopAnimations(); rlCtrl = null; }
+        streaming = false;
+      };
+
+      const ringSvg = `<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--border-strong)" stroke-width="2"/><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--accent-solid)" stroke-width="2" stroke-dasharray="34.5" stroke-dashoffset="24" stroke-linecap="round" transform="rotate(-90 7 7)"/></svg>`;
+
+      controlsEl.innerHTML = `
+        <div class="seg-track" id="ft-mode-seg" role="tablist" style="height:28px;">
+          <span class="seg-pill"></span>
+          <button type="button" class="seg-item" data-ft-mode="first" data-active="true" style="height:24px;font-size:12px;">首轮</button>
+          <button type="button" class="seg-item" data-ft-mode="followup" data-active="false" style="height:24px;font-size:12px;">续轮</button>
+        </div>
+        <button type="button" class="tier-1-btn-outline" id="ft-replay-btn" style="height:28px;font-size:12px;gap:6px;">${icon("rotate-ccw", 13)}<span class="cjk">重播</span></button>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;">
+          <button type="button" class="chk-box" id="ft-ttft-chk" data-checked="false">${icon("check", 11)}</button>
+          <span>&lt;300ms</span>
+        </label>
+      `;
+
+      stageEl.innerHTML = `
+        <div class="rw-stage" id="ft-stage">
+          <div class="rw-welcome-bg" id="ft-bg" data-hidden="false">
+            <canvas id="ft-bg-canvas"></canvas>
+          </div>
+
+          <div class="rw-welcome-overlay" id="ft-welcome" data-hidden="false">
+            <svg class="rw-welcome-arc" viewBox="0 0 240 240" fill="none" aria-hidden="true">
+              <path d="M 184 62 A 84 84 0 1 0 184 178" stroke="rgba(255,255,255,0.78)" stroke-width="3.5" stroke-linecap="round"/>
+              <path d="M 168 78 A 62 62 0 1 0 168 162" stroke="rgba(255,255,255,0.48)" stroke-width="2.5" stroke-linecap="round"/>
+            </svg>
+            <div class="rw-welcome-title">我该如何协助您？</div>
+          </div>
+
+          <div class="rw-chat-shell">
+            <div class="rw-chat-scroll" id="ft-scroll">
+              <div class="rw-chat-column" id="ft-feed"></div>
+            </div>
+
+            <div class="rw-composer-dock" id="ft-dock-outer">
+              <div class="rw-composer-dock-inner" id="ft-dock" data-pos="center" data-dock-anim="false">
+                <div class="composer-card" id="ft-composer" data-pen-id="ZWAs1" style="min-height:88px;padding:11px 12px;gap:8px;justify-content:space-between;">
+                  <div class="rw-ta-row"><textarea id="ft-input" class="cmp-input-ta" rows="1" placeholder="输入问题…">你知道我使用的是什么代理软件吗？规则是什么</textarea></div>
+                  <div data-rw-bar style="height:28px;display:flex;align-items:center;justify-content:space-between;">
+                    <span style="display:inline-flex;align-items:center;gap:2px;">
+                      <button type="button" class="btn-icon sm-28" data-rw-btn="attach" aria-label="添加附件">${icon("plus", 16)}</button>
+                    </span>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <div style="display:flex;align-items:center;gap:4px;">
+                        <button type="button" class="btn-icon sm-28" data-rw-btn="ctx" aria-label="上下文">${ringSvg}</button>
+                        <button type="button" class="btn-ghost" data-rw-btn="model" style="height:28px;padding:0 6px;gap:4px;">
+                          <span data-rw-model-lbl style="font-size:12px;color:var(--text-primary);">DeepSeek V4.1 Flash</span>
+                          <span style="font-size:12px;color:var(--text-secondary);">High</span>
+                          <span style="color:var(--text-secondary);display:inline-flex;">${icon("chevron-down", 12)}</span>
+                        </button>
+                      </div>
+                      <button type="button" class="tier-1-btn-primary" id="ft-send-btn" style="width:28px;height:28px;padding:0;" aria-label="发送">${icon("arrow-up", 14)}</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const stageRoot = stageEl.querySelector("#ft-stage");
+      const bgWrap = stageEl.querySelector("#ft-bg");
+      const bgCanvas = stageEl.querySelector("#ft-bg-canvas");
+      const welcomeEl = stageEl.querySelector("#ft-welcome");
+      const feedEl = stageEl.querySelector("#ft-feed");
+      const dockEl = stageEl.querySelector("#ft-dock");
+      const inputEl = stageEl.querySelector("#ft-input");
+      const sendBtn = stageEl.querySelector("#ft-send-btn");
+      const modeSeg = controlsEl.querySelector("#ft-mode-seg");
+      const ttftChk = controlsEl.querySelector("#ft-ttft-chk");
+      const feedTips = bindStoryTooltips(feedEl);
+      bindRwComposerBar(stageEl.querySelector("#ft-composer"));
+
+      const currentVariant = () => (document.documentElement.dataset.theme === "dark" ? "night" : "day");
+      const syncBgSize = () => {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.max(1, Math.round(stageRoot.clientWidth * dpr));
+        const h = Math.max(1, Math.round(stageRoot.clientHeight * dpr));
+        if (bgCanvas.width !== w || bgCanvas.height !== h) {
+          bgCanvas.width = w;
+          bgCanvas.height = h;
+        }
+        const hCss = stageRoot.clientHeight || 680;
+        const targetTopY = Math.round(hCss * 0.5) + 12;
+        const dockTopY = hCss - 72 - 88;
+        const centerDy = Math.min(-48, Math.round(targetTopY - dockTopY));
+        dockEl.style.setProperty("--rw-center-dy", `${centerDy}px`);
+        if (shaderCtrl) shaderCtrl.redraw();
+      };
+
+      syncBgSize();
+      shaderCtrl = mountBlueHourShader(bgCanvas, currentVariant);
+      const ro = new ResizeObserver(syncBgSize);
+      ro.observe(stageRoot);
+      const themeObs = new MutationObserver(() => { if (shaderCtrl) shaderCtrl.redraw(); });
+      themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+      AppState.cleanups.push(() => { clearTurn(); ro.disconnect(); themeObs.disconnect(); shaderCtrl?.destroy(); });
+
+      const DEFAULT_PROMPT = "你知道我使用的是什么代理软件吗？规则是什么";
+      const SAMPLE_REPLY = "当前系统启用了 Clash Verge Rev（TUN 模式），本地端口为 127.0.0.1:7897。规则集按域名分流：国内常见站点与镜像直连，局域网与回环网段自动绕过，海外接口走自动测速组。";
+
+      const setSendState = (busy) => {
+        streaming = busy;
+        sendBtn.innerHTML = busy ? icon("square", 12) : icon("arrow-up", 14);
+        sendBtn.setAttribute("aria-label", busy ? "停止生成" : "发送消息");
+      };
+
+      function resetStage() {
+        clearTurn();
+        setSendState(false);
+        feedEl.innerHTML = "";
+        inputEl.value = DEFAULT_PROMPT;
+        dockEl.dataset.dockAnim = "false";
+        if (mode === "first") {
+          bgWrap.dataset.hidden = "false";
+          welcomeEl.dataset.hidden = "false";
+          dockEl.dataset.pos = "center";
+        } else {
+          bgWrap.dataset.hidden = "true";
+          welcomeEl.dataset.hidden = "true";
+          dockEl.dataset.pos = "bottom";
+          feedEl.innerHTML = `
+            <div class="rw-user-turn" data-enter="in">
+              <div class="um-bubble" data-instant="true" style="max-width:640px;"><span class="um-bubble-text">检查一下本机当前的系统代理和虚拟网卡</span></div>
+              <div class="rw-user-actions" data-enter="in">${rwUserActionsHtml()}</div>
+            </div>
+            <div class="rw-work-block" data-enter="in">
+              <button type="button" class="inline-disclosure" style="height:28px;font-size:14px;">
+                <span>已工作 4 秒</span>
+                <span class="rw-disc-chev">${icon("chevron-right", 14)}</span>
+              </button>
+              <div class="rw-prose">检测到虚拟 TUN 网卡处于活动状态，系统代理未单独接管 HTTP 端口。</div>
+            </div>
+          `;
+          bindRwDisclosure(feedEl);
+          bindRwActions(feedEl, {
+            tips: feedTips,
+            getText: () => "检查一下本机当前的系统代理和虚拟网卡",
+            onEdit: () => { inputEl.value = "检查一下本机当前的系统代理和虚拟网卡"; inputEl.focus(); },
+            onRegen: () => playTurn()
+          });
+        }
+      }
+
+      function playTurn() {
+        const promptText = inputEl.value.trim() || DEFAULT_PROMPT;
+        resetStage();
+        const reduced = AppState.reducedMotion;
+        const slowDiv = AppState.slowMotion ? 4 : 1;
+        setSendState(true);
+        inputEl.value = "";
+        inputEl.placeholder = "继续提问…";
+
+        if (mode === "first") {
+          bgWrap.dataset.hidden = "true";
+          welcomeEl.dataset.hidden = "true";
+          dockEl.dataset.dockAnim = reduced ? "false" : "true";
+          dockEl.offsetHeight;
+          dockEl.dataset.pos = "bottom";
+        }
+
+        const userTurn = document.createElement("div");
+        userTurn.className = "rw-user-turn";
+        userTurn.dataset.enter = reduced ? "in" : "prep";
+        userTurn.innerHTML = `
+          <div class="um-bubble" data-pen-id="CpxAu" data-instant="true" style="max-width:640px;"><span class="um-bubble-text">${escapeHtml(promptText)}</span></div>
+          <div class="rw-user-actions" data-pen-id="SHcR1" data-enter="${reduced ? "in" : "prep"}">${rwUserActionsHtml()}</div>
+        `;
+        feedEl.appendChild(userTurn);
+        const userAct = userTurn.querySelector(".rw-user-actions");
+        bindRwActions(userAct, {
+          tips: feedTips,
+          getText: () => promptText,
+          onEdit: () => { inputEl.value = promptText; inputEl.focus(); },
+          onRegen: () => { inputEl.value = promptText; playTurn(); }
+        });
+        if (!reduced) {
+          userTurn.offsetHeight;
+          requestAnimationFrame(() => { userTurn.dataset.enter = "in"; });
+          timers.push(setTimeout(() => { userAct.dataset.enter = "in"; }, ms(90)));
+        }
+
+        const workBlock = document.createElement("div");
+        workBlock.className = "rw-work-block";
+        workBlock.dataset.enter = reduced ? "in" : "prep";
+        workBlock.innerHTML = `
+          <button type="button" class="inline-disclosure" id="ft-work-btn" style="height:28px;font-size:14px;${fastTtft ? "display:none;" : ""}">
+            <span id="ft-rl-host"></span>
+            <span class="rw-disc-chev">${icon("chevron-right", 14)}</span>
+          </button>
+          <div class="rw-prose" id="ft-reply"></div>
+          <div class="sr-msg-actions" id="ft-msg-act" data-pen-id="VS7mw" data-visible="false">${rwAssistantActionsHtml()}</div>
+        `;
+        feedEl.appendChild(workBlock);
+        bindRwDisclosure(workBlock);
+        const rlHost = workBlock.querySelector("#ft-rl-host");
+        const replyEl = workBlock.querySelector("#ft-reply");
+        const msgAct = workBlock.querySelector("#ft-msg-act");
+        bindRwActions(msgAct, {
+          tips: feedTips,
+          getText: () => replyEl.textContent || SAMPLE_REPLY,
+          onRegen: () => { inputEl.value = promptText; playTurn(); }
+        });
+
+        let sec = 0;
+        if (!fastTtft) {
+          timers.push(setTimeout(() => {
+            if (!reduced) {
+              workBlock.offsetHeight;
+              requestAnimationFrame(() => { workBlock.dataset.enter = "in"; });
+            } else {
+              workBlock.dataset.enter = "in";
+            }
+            rlCtrl = createRunningLightController(rlHost);
+            rlCtrl.update("工作中 0 秒", true);
+            tickInterval = setInterval(() => {
+              sec += 1;
+              rlCtrl?.update(`工作中 ${sec} 秒`, true);
+            }, 1000 * slowDiv);
+          }, ms(60)));
+        } else {
+          workBlock.dataset.enter = "in";
+        }
+
+        const startStreamAt = fastTtft ? ms(180) : ms(720);
+        timers.push(setTimeout(() => {
+          const chars = Array.from(SAMPLE_REPLY);
+          let idx = 0;
+          let lastTs = performance.now();
+          let budget = 0;
+          const cps = reduced ? 9999 : (110 / slowDiv);
+          const tick = (now) => {
+            const dt = Math.min(0.05, (now - lastTs) / 1000);
+            lastTs = now;
+            budget += dt * cps;
+            const take = Math.floor(budget);
+            if (take > 0) {
+              budget -= take;
+              const end = Math.min(chars.length, idx + take);
+              for (let i = idx; i < end; i++) {
+                if (reduced) {
+                  replyEl.appendChild(document.createTextNode(chars[i]));
+                } else {
+                  const sp = document.createElement("span");
+                  sp.textContent = chars[i];
+                  sp.style.opacity = "0";
+                  sp.style.filter = "blur(1.5px)";
+                  sp.style.transition = `opacity ${ms(400)}ms cubic-bezier(0,0,0.2,1), filter ${ms(240)}ms cubic-bezier(0,0,0.2,1)`;
+                  replyEl.appendChild(sp);
+                  requestAnimationFrame(() => { sp.style.opacity = "1"; sp.style.filter = "blur(0px)"; });
+                  timers.push(setTimeout(() => { if (sp.parentNode) sp.replaceWith(document.createTextNode(chars[i])); }, ms(420)));
+                }
+              }
+              idx = end;
+            }
+            if (idx < chars.length) {
+              streamRaf = requestAnimationFrame(tick);
+            } else {
+              streamRaf = 0;
+              if (tickInterval) { clearInterval(tickInterval); tickInterval = null; }
+              if (!fastTtft && rlCtrl) rlCtrl.update(`已工作 ${Math.max(2, sec)} 秒`, false);
+              msgAct.dataset.visible = "true";
+              setSendState(false);
+            }
+          };
+          streamRaf = requestAnimationFrame(tick);
+        }, startStreamAt));
+      }
+
+      modeSeg.querySelectorAll("[data-ft-mode]").forEach(b => {
+        b.addEventListener("click", () => {
+          mode = b.dataset.ftMode;
+          modeSeg.querySelectorAll("[data-ft-mode]").forEach(x => { x.dataset.active = String(x === b); });
+          updateSegPill(modeSeg);
+          resetStage();
+        });
+      });
+      sendBtn.addEventListener("click", () => {
+        if (streaming) { clearTurn(); setSendState(false); }
+        else playTurn();
+      });
+      inputEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          if (!streaming) playTurn();
+        }
+      });
+      controlsEl.querySelector("#ft-replay-btn").addEventListener("click", playTurn);
+      ttftChk.addEventListener("click", () => {
+        fastTtft = !fastTtft;
+        ttftChk.dataset.checked = String(fastTtft);
+      });
+
+      resetStage();
+      requestAnimationFrame(() => updateSegPill(modeSeg));
+    },
+    hosts: {
+      gpui: { note: "首轮欢迎页切入对话时，Blue Hour 着色器淡出，ZWAs1 输入框按 250ms ease-in-out 从 600px 居中落底至 816px；用户气泡与「工作中」行各自绑定一次性 message_id 入场（240ms / +60ms 220ms），切换会话与重渲染不重播。", html: "" },
+      web: { note: "仅使用 GPU transform/opacity 入场（translateY + scale 0.985，严禁 scale(0)），「工作中」行入场后无缝接管 RunningLight 单字扫光与计时，完成后展示 VS7mw 操作栏。", html: "" }
+    },
+    contracts: [
+      ["首轮无瞬移", "欢迎页淡出，输入框 250ms FLIP 落底，气泡 240ms 微缩上浮", "单条消息仅播一次"],
+      ["工作中错位", "气泡后 +60ms 触发 220ms 淡入并衔接扫光；首字 <300ms 跳过等待", "减少动态回退瞬显或轻淡入"]
+    ]
+  },
+
+  /* @story:motion-stream-reveal | kind:motion | cat:motion */
+  {
+    id: "motion-stream-reveal",
+    kind: "motion",
+    zh: "流式文字动效",
+    en: "Streaming Text (030)",
+    keywords: "流式 打字 文字 缓冲 soft-edge decode pixel-trail blur-in rise kubai 030",
+    penIds: [],
+    thumb: `<svg width="156" height="68" viewBox="0 0 156 68" fill="none"><rect x="18" y="16" width="84" height="7" rx="3.5" fill="var(--text-primary)" opacity="0.90"/><rect x="18" y="30" width="68" height="7" rx="3.5" fill="var(--text-primary)" opacity="0.72"/><rect x="88" y="30" width="38" height="7" rx="3.5" fill="var(--accent-ink)" opacity="0.45"/><rect x="18" y="44" width="44" height="7" rx="3.5" fill="var(--text-primary)" opacity="0.35"/></svg>`,
+    mount(stageEl, controlsEl) {
+      const clamp = (v, lo = 0, hi = 1) => Math.min(Math.max(v, lo), hi);
+      const kEaseOut = (t) => sampleCubicBezier(0, 0, 0.2, 1, clamp(t));
+      const kGlide = (t) => sampleCubicBezier(0.22, 1, 0.36, 1, clamp(t));
+      const LAG_S = 0.4;
+      const COLOR_SPAN = 2.4;
+      const HUE_MID = 300;
+      const PARTICLE_MS = 240;
+      const RISE_BLUR = 1.0;
+
+      const SAMPLES = {
+        zh: {
+          ask: "你知道我使用的是什么代理软件吗？规则是什么",
+          answer: "检测到当前系统启用了 Clash Verge Rev（TUN 模式），本地端口为 127.0.0.1:7897。\n\n规则集按三级优先级命中：第一，回环地址与局域网网段直接放行，确保本地桌面端服务与调试接口不受影响；第二，国内常见域名与镜像源走直连通道；第三，海外接口统一经自动测速组转发，当前平均延迟 64ms。",
+          think: "工作中"
+        },
+        en: {
+          ask: "Write the opening of a short story about a lighthouse.",
+          answer: "The lighthouse had not been lit in forty years, yet every night at nine the keeper climbed the stairs. He wiped the glass, checked the brass, and watched the dark sea for a ship that never came. Tonight, far out, a light answered.",
+          think: "Thinking"
+        }
+      };
+
+      const EFFECTS = [
+        {
+          id: "sweep", name: "Soft edge", byLetter: true, unitDef: "char",
+          controls: [
+            { key: "edge",   label: "前沿", min: 2,  max: 40,  step: 1,   def: 18,  fmt: v => `${v} 字` },
+            { key: "tint",   label: "着色", min: 0,  max: 100, step: 1,   def: 85,  fmt: v => `${v}%` },
+            { key: "spread", label: "色相", min: 0,  max: 240, step: 5,   def: 140, fmt: v => `${v}°` }
+          ]
+        },
+        {
+          id: "decode", name: "Decode", byLetter: true, unitDef: "char",
+          controls: [
+            { key: "tail", label: "尾长", min: 2,  max: 30,  step: 1, def: 7,  fmt: v => `${v} 字` },
+            { key: "tick", label: "翻转", min: 20, max: 200, step: 5, def: 55, fmt: v => `${v} ms` },
+            { key: "tint", label: "强度", min: 10, max: 100, step: 1, def: 55, fmt: v => `${v}%` }
+          ]
+        },
+        {
+          id: "pixel", name: "Pixel trail", byLetter: true, unitDef: "char",
+          controls: [
+            { key: "width", label: "宽度", min: 1,   max: 12,  step: 1,   def: 8,  fmt: v => `${v} 字` },
+            { key: "size",  label: "像素", min: 1,   max: 5,   step: 0.5, def: 3,  fmt: v => `${v} px` },
+            { key: "tone",  label: "浓度", min: 10,  max: 100, step: 5,   def: 45, fmt: v => `${v}%` },
+            { key: "bits",  label: "粒子", min: 0,   max: 8,   step: 1,   def: 2,  fmt: v => `${v}` }
+          ]
+        },
+        {
+          id: "blur", name: "Blur in", byLetter: false, unitDef: "char",
+          controls: [
+            { key: "dur",  label: "时长", min: 100, max: 1200, step: 10,  def: 400, fmt: v => `${v} ms` },
+            { key: "blur", label: "模糊", min: 0,   max: 8,    step: 0.5, def: 1.5, fmt: v => `${v} px` }
+          ]
+        },
+        {
+          id: "rise", name: "Rise", byLetter: false, unitDef: "word",
+          controls: [
+            { key: "dur",  label: "时长", min: 100, max: 1200, step: 10,  def: 500, fmt: v => `${v} ms` },
+            { key: "dist", label: "位移", min: 0,   max: 10,   step: 0.5, def: 2,   fmt: v => `${v} px` }
+          ]
+        }
+      ];
+      for (const f of EFFECTS) {
+        f.values = Object.fromEntries(f.controls.map(c => [c.key, c.def]));
+        f.values.unit = f.unitDef;
+        f.values.cps = 110;
+      }
+
+      let curFx = EFFECTS.find(f => f.id === "rise") || EFFECTS[0];
+      let sampleLang = "zh";
+      let showWait = true;
+      let tuneOpen = false;
+      let seed = 1;
+      let runSeq = 0;
+      let rafId = 0;
+      let S = null;
+      let lastHtml = "";
+      let waitState = null; // { t0, totalMs }
+
+      const stopAll = () => {
+        runSeq += 1;
+        if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+        S = null;
+        waitState = null;
+      };
+      AppState.cleanups.push(stopAll);
+
+      const ringSvg = `<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--border-strong)" stroke-width="2"/><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--accent-solid)" stroke-width="2" stroke-dasharray="34.5" stroke-dashoffset="24" stroke-linecap="round" transform="rotate(-90 7 7)"/></svg>`;
+
+      controlsEl.innerHTML = `
+        <div class="seg-track" id="sr-mode-seg" role="tablist" style="height:28px;">
+          <span class="seg-pill"></span>
+          ${EFFECTS.map(f => `<button type="button" class="seg-item" data-sr-mode="${f.id}" data-active="${f.id === curFx.id}" style="height:24px;font-size:12px;padding:0 9px;">${f.name}</button>`).join("")}
+        </div>
+        <div class="seg-track" id="sr-unit-seg" role="tablist" style="height:28px;">
+          <span class="seg-pill"></span>
+          <button type="button" class="seg-item" data-sr-unit="char" data-active="false" style="height:24px;font-size:12px;padding:0 7px;">字</button>
+          <button type="button" class="seg-item" data-sr-unit="word" data-active="true" style="height:24px;font-size:12px;padding:0 7px;">词</button>
+          <button type="button" class="seg-item" data-sr-unit="phrase" data-active="false" style="height:24px;font-size:12px;padding:0 7px;">句</button>
+        </div>
+        <button type="button" class="tier-1-btn-outline" id="sr-replay-btn" style="height:28px;font-size:12px;gap:6px;">${icon("rotate-ccw", 13)}<span class="cjk">重播</span></button>
+        <div class="rw-tune-wrap">
+          <button type="button" class="tier-1-btn-outline" id="sr-tune-btn" style="height:28px;font-size:12px;gap:6px;">${icon("sliders-horizontal", 13)}<span class="cjk">调参</span></button>
+          <div class="tier-2-glass pop-surface rw-tune-pop" id="sr-tune-pop" data-dir="up" data-open="false">
+            <div class="rw-tune-row">
+              <div class="rw-tune-head"><span>速度</span><b id="sr-speed-val">110 字/秒</b></div>
+              <input type="range" class="sb-m-range" id="sr-speed" min="20" max="300" step="5" value="110" />
+            </div>
+            <div id="sr-dyn-params" style="display:flex;flex-direction:column;gap:10px;"></div>
+            <div style="display:flex;align-items:center;justify-content:space-between;padding-top:6px;border-top:1px solid var(--border-subtle);">
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-secondary);">
+                <button type="button" class="chk-box" id="sr-wait-chk" data-checked="true">${icon("check", 11)}</button>
+                <span>等待</span>
+              </label>
+              <span style="display:inline-flex;align-items:center;gap:6px;">
+                <button type="button" class="btn-ghost" id="sr-lang-btn" style="height:24px;font-size:12px;padding:0 6px;">EN</button>
+                <button type="button" class="btn-ghost" id="sr-reset-btn" style="height:24px;font-size:12px;padding:0 6px;">重置</button>
+              </span>
+            </div>
+          </div>
+        </div>
+      `;
+
+      stageEl.innerHTML = `
+        <div class="rw-stage">
+          <div class="rw-chat-shell">
+            <div class="rw-chat-scroll">
+              <div class="rw-chat-column">
+                <div class="rw-user-turn" data-enter="in">
+                  <div class="um-bubble" data-pen-id="CpxAu" data-instant="true" style="max-width:640px;"><span class="um-bubble-text" id="sr-ask-text">${SAMPLES.zh.ask}</span></div>
+                  <div class="rw-user-actions" id="sr-user-act" data-pen-id="SHcR1" data-enter="in">${rwUserActionsHtml()}</div>
+                </div>
+
+                <div class="rw-work-block" data-enter="in">
+                  <div class="sr-answer-host">
+                    <div class="sr-think" id="sr-think">
+                      <canvas class="sr-think-orbit" id="sr-orbit" width="192" height="192"></canvas>
+                      <span class="sr-think-t" id="sr-think-t">${SAMPLES.zh.think}</span>
+                    </div>
+                    <canvas class="sr-dust" id="sr-dust"></canvas>
+                    <div class="sr-answer-text" id="sr-text"></div>
+                  </div>
+                  <div class="sr-msg-actions" id="sr-actions" data-pen-id="VS7mw" data-visible="false">${rwAssistantActionsHtml()}</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="rw-composer-dock">
+              <div class="rw-composer-dock-inner" data-pos="bottom">
+                <div class="composer-card" id="sr-composer" data-pen-id="ZWAs1" style="min-height:88px;padding:11px 12px;gap:8px;justify-content:space-between;">
+                  <div class="rw-ta-row"><textarea id="sr-input" class="cmp-input-ta" rows="1" placeholder="继续提问…"></textarea></div>
+                  <div data-rw-bar style="height:28px;display:flex;align-items:center;justify-content:space-between;">
+                    <button type="button" class="btn-icon sm-28" data-rw-btn="attach" aria-label="添加附件">${icon("plus", 16)}</button>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <div style="display:flex;align-items:center;gap:4px;">
+                        <button type="button" class="btn-icon sm-28" data-rw-btn="ctx" aria-label="上下文">${ringSvg}</button>
+                        <button type="button" class="btn-ghost" data-rw-btn="model" style="height:28px;padding:0 6px;gap:4px;">
+                          <span data-rw-model-lbl style="font-size:12px;color:var(--text-primary);">DeepSeek V4.1 Flash</span>
+                          <span style="font-size:12px;color:var(--text-secondary);">High</span>
+                          <span style="color:var(--text-secondary);display:inline-flex;">${icon("chevron-down", 12)}</span>
+                        </button>
+                      </div>
+                      <button type="button" class="tier-1-btn-primary" id="sr-send-btn" style="width:28px;height:28px;padding:0;" aria-label="停止">${icon("square", 12)}</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const textEl = stageEl.querySelector("#sr-text");
+      const dust = stageEl.querySelector("#sr-dust");
+      const dustCtx = dust.getContext("2d");
+      const thinkEl = stageEl.querySelector("#sr-think");
+      const thinkT = stageEl.querySelector("#sr-think-t");
+      const orbitCtx = stageEl.querySelector("#sr-orbit").getContext("2d");
+      const askTextEl = stageEl.querySelector("#sr-ask-text");
+      const userActEl = stageEl.querySelector("#sr-user-act");
+      const actionsEl = stageEl.querySelector("#sr-actions");
+      const inputEl = stageEl.querySelector("#sr-input");
+      const sendBtn = stageEl.querySelector("#sr-send-btn");
+      const modeSeg = controlsEl.querySelector("#sr-mode-seg");
+      const unitSeg = controlsEl.querySelector("#sr-unit-seg");
+      const tuneBtn = controlsEl.querySelector("#sr-tune-btn");
+      const tunePop = controlsEl.querySelector("#sr-tune-pop");
+      const dynParamsEl = controlsEl.querySelector("#sr-dyn-params");
+      const speedSlider = controlsEl.querySelector("#sr-speed");
+      const speedValEl = controlsEl.querySelector("#sr-speed-val");
+      const waitChk = controlsEl.querySelector("#sr-wait-chk");
+      const langBtn = controlsEl.querySelector("#sr-lang-btn");
+
+      // Exact Kubai PRNG, arrival chunker, tokenizer, phrase grouper & Murmur hash
+      function kRandom(sd) {
+        let a = sd >>> 0;
+        return () => {
+          a = (a + 0x6d2b79f5) >>> 0;
+          let t = a;
+          t = Math.imul(t ^ (t >>> 15), t | 1);
+          t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        };
+      }
+      function arrivals(len, cps, sd) {
+        const r = kRandom(sd);
+        const out = [];
+        let t = 80;
+        let k = 0;
+        while (k < len) {
+          const size = Math.round(2 + r() ** 2 * 30);
+          k = Math.min(len, k + size);
+          out.push({ t, k });
+          let gap = (size / cps) * 1000 * (0.35 + r() * 1.3);
+          if (r() < 0.12) gap += 300 + r() * 300;
+          t += gap;
+        }
+        return out;
+      }
+
+      const CJK = /[\u3000-\u303f\u3400-\u9fff\uff00-\uffef]/;
+      const CLOSE = /[，。、；：！？”’）》]/;
+      const PHRASE_END = /[,.;:!?，。；：！？、\n]$/;
+      const GLYPHS = {
+        en: "acenorsuvxz0235689=+*",
+        thin: "il1!:;|.",
+        zh: "光海夜灯塔船远风雨石门星月山水云火木金土声色影时空心手言行万千百"
+      };
+      const THIN = /[ijlftrI1!.,;:'’"|()\[\]-]/;
+
+      function kHash(a, b) {
+        let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 0x632be5ab, 0xc2b2ae35);
+        h ^= h >>> 13;
+        h = Math.imul(h, 0x27d4eb2f);
+        return (h ^ (h >>> 16)) >>> 0;
+      }
+
+      function tokensOf(text, unit) {
+        const out = [];
+        if (unit === "char") {
+          for (let i = 0; i < text.length; i++) {
+            const ch = text[i];
+            if (/\s/.test(ch)) out.push({ text: ch, start: i, end: i + 1, sp: true });
+            else out.push({ text: ch, start: i, end: i + 1 });
+          }
+          return out;
+        }
+        let i = 0;
+        while (i < text.length) {
+          const ch = text[i];
+          const prev = out[out.length - 1];
+          if (/\s/.test(ch)) {
+            let j = i + 1;
+            while (j < text.length && ch !== "\n" && text[j] !== "\n" && /\s/.test(text[j])) j++;
+            out.push({ text: text.slice(i, j), start: i, end: j, sp: true });
+            i = j;
+          } else if (CJK.test(ch)) {
+            if (CLOSE.test(ch) && prev && !prev.sp) {
+              prev.text += ch;
+              prev.end = i + 1;
+            } else {
+              out.push({ text: ch, start: i, end: i + 1 });
+            }
+            i++;
+          } else {
+            let j = i + 1;
+            while (j < text.length && !/\s/.test(text[j]) && !CJK.test(text[j])) j++;
+            out.push({ text: text.slice(i, j), start: i, end: j });
+            i = j;
+          }
+        }
+        return out;
+      }
+
+      function groupTokens(tokens, chosenUnit, isByChar) {
+        if (chosenUnit === "char") return tokens;
+        if (chosenUnit === "word" && !isByChar) return tokens;
+        let group = [];
+        const close = () => {
+          if (!group.length) return;
+          const g = group[0].start;
+          const ge = group[group.length - 1].end;
+          for (const tk of group) { tk.g = g; tk.ge = ge; }
+          group = [];
+        };
+        for (const tk of tokens) {
+          if (tk.sp) {
+            if (chosenUnit === "word" || tk.text.includes("\n")) close();
+            continue;
+          }
+          if (chosenUnit === "word" && CJK.test(tk.text)) {
+            close();
+            if (!CLOSE.test(tk.text)) {
+              group.push(tk);
+              close();
+            }
+            continue;
+          }
+          group.push(tk);
+          if (chosenUnit === "phrase" && PHRASE_END.test(tk.text)) close();
+        }
+        close();
+        return tokens;
+      }
+
+      // Exact Kubai STYLE map
+      function computeTokenStyle(fxId, tk, ageMs, v, isDark) {
+        const acl = isDark ? 0.80 : 0.62;
+        const acc = isDark ? 0.15 : 0.21;
+        if (fxId === "blur") {
+          const p = kEaseOut(clamp(ageMs / v.dur));
+          if (p >= 1) return {};
+          const b = (1 - kEaseOut(clamp(ageMs / (v.dur * 0.6)))) * v.blur;
+          return { style: `opacity:${p.toFixed(3)}` + (b > 0.05 ? `;filter:blur(${b.toFixed(2)}px)` : "") };
+        }
+        if (fxId === "sweep") {
+          const d = S.front - tk.start;
+          const o = clamp(d / v.edge);
+          const t = clamp(d / (v.edge * COLOR_SPAN));
+          const tint = v.tint * (1 - t * t);
+          if (o >= 1 && tint <= 0.05) return {};
+          const h = (HUE_MID + v.spread * (0.5 - t) + 360) % 360;
+          return { style: `opacity:${o.toFixed(3)};color:color-mix(in oklab,oklch(${acl} ${acc} ${h.toFixed(1)}) ${tint.toFixed(1)}%,var(--text-primary))` };
+        }
+        if (fxId === "decode") {
+          const d = S.front - tk.start;
+          if (d >= v.tail) return {};
+          const t = clamp(d / v.tail);
+          const set = CJK.test(tk.text) ? GLYPHS.zh : THIN.test(tk.text) ? GLYPHS.thin : GLYPHS.en;
+          const g = set[kHash(tk.start, Math.floor(ageMs / v.tick)) % set.length];
+          const h = (HUE_MID + 120 * (0.5 - t) + 360) % 360;
+          const o = (v.tint / 100) * (0.55 + 0.45 * t);
+          return { cls: " sr-g", attrs: ` data-g="${escapeHtml(g)}"`, style: `--g:oklch(${acl} ${acc} ${h.toFixed(1)});--go:${o.toFixed(3)}` };
+        }
+        if (fxId === "pixel") {
+          const d = S.front - tk.start;
+          const pix = d < 1 + v.width ? 2 : d < 1 + v.width + Math.ceil(v.width / 2) ? 1 : 0;
+          if (!pix && ageMs >= PARTICLE_MS) return {};
+          return { attrs: ` data-s="${tk.start}" data-a="${Math.round(ageMs)}" data-p="${pix}"`, style: pix ? "color:transparent" : "" };
+        }
+        if (fxId === "rise") {
+          const p = kEaseOut(clamp(ageMs / v.dur));
+          if (p >= 1) return { cls: " sr-ib" };
+          return { cls: " sr-ib", style: `opacity:${p.toFixed(3)};transform:translateY(${((1 - p) * v.dist).toFixed(2)}px);filter:blur(${((1 - p) * RISE_BLUR).toFixed(2)}px)` };
+        }
+        return {};
+      }
+
+      // Exact Kubai Pixel trail rasterizer (fontBoundingBoxAscent + hard >105 cutoff + canvas-level opacity)
+      const glyphCanvas = document.createElement("canvas");
+      const glyphCtx = glyphCanvas.getContext("2d", { willReadFrequently: true });
+
+      function drawDust() {
+        const w = textEl.offsetWidth + 32;
+        const h = textEl.offsetHeight + 32;
+        const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
+        const cw = Math.max(1, Math.round(w * dpr));
+        const ch = Math.max(1, Math.round(h * dpr));
+        if (dust.width !== cw || dust.height !== ch) {
+          dust.width = cw;
+          dust.height = ch;
+          dust.style.width = `${w}px`;
+          dust.style.height = `${h}px`;
+        }
+        dustCtx.setTransform(1, 0, 0, 1, 0, 0);
+        dustCtx.clearRect(0, 0, cw, ch);
+        if (!S || curFx.id !== "pixel" || AppState.reducedMotion) return;
+
+        const v = curFx.values;
+        dust.style.opacity = String(v.tone / 100);
+        const spans = textEl.querySelectorAll("[data-s]");
+        if (!spans.length) return;
+
+        const cs = getComputedStyle(textEl);
+        const size = parseFloat(cs.fontSize) || 16;
+        const ink = cs.color || "#F2F2F6";
+        dustCtx.font = `${cs.fontWeight} ${size}px ${cs.fontFamily}`;
+        const m = dustCtx.measureText("Hg");
+        const baseline = m.fontBoundingBoxAscent || size * 0.8;
+        dustCtx.imageSmoothingEnabled = false;
+        dustCtx.fillStyle = ink;
+
+        const pixelate = (el, P) => {
+          const gw = Math.max(1, Math.ceil(((el.offsetWidth + 4) * dpr) / P));
+          const gh = Math.max(1, Math.ceil((el.offsetHeight * dpr) / P));
+          glyphCanvas.width = gw;
+          glyphCanvas.height = gh;
+          glyphCtx.clearRect(0, 0, gw, gh);
+          glyphCtx.font = `${cs.fontWeight} ${(size * dpr) / P}px ${cs.fontFamily}`;
+          glyphCtx.fillStyle = ink;
+          glyphCtx.fillText(el.textContent, 0, (baseline * dpr) / P);
+          const img = glyphCtx.getImageData(0, 0, gw, gh);
+          for (let i = 3; i < img.data.length; i += 4) img.data[i] = img.data[i] > 105 ? 255 : 0;
+          glyphCtx.putImageData(img, 0, 0);
+          return { img, gw, gh };
+        };
+
+        const full = Math.max(2, Math.round(v.size * dpr));
+        const half = Math.max(2, Math.round(full / 2));
+        for (const el of spans) {
+          const pix = Number(el.dataset.p);
+          const t = clamp(Number(el.dataset.a) / PARTICLE_MS);
+          const x = Math.round(el.offsetLeft * dpr);
+          const y = Math.round(el.offsetTop * dpr);
+          let g = null;
+          if (pix) {
+            const P = pix === 2 ? full : half;
+            g = pixelate(el, P);
+            dustCtx.drawImage(glyphCanvas, x, y, g.gw * P, g.gh * P);
+            if (P !== full) g = null;
+          }
+          if (!v.bits || t >= 1) continue;
+          if (!g) g = pixelate(el, full);
+          const cells = [];
+          for (let i = 3; i < g.img.data.length; i += 4) if (g.img.data[i]) cells.push((i - 3) / 4);
+          if (!cells.length) continue;
+          const start = Number(el.dataset.s);
+          const e = 1 - (1 - t) ** 2;
+          const b = t < 0.5 ? full : half;
+          for (let k = 0; k < v.bits; k++) {
+            const r = kHash(start, k + 7);
+            const c = cells[r % cells.length];
+            const back = 2 + ((r >>> 8) % 4);
+            const rise = -1 - ((r >>> 12) % 3);
+            const px = x + (c % g.gw) * full - Math.round(back * full * e);
+            const py = y + Math.floor(c / g.gw) * full + Math.round(rise * full * e);
+            dustCtx.fillRect(px, py, b, b);
+          }
+        }
+      }
+
+      // Exact Kubai 60-segment rose curve r = cos(3θ) + 1.6s shimmer wait
+      const rosePt = (u) => {
+        const r = 26 * Math.cos(3 * u);
+        return [32 + r * Math.cos(u), 32 + r * Math.sin(u)];
+      };
+      function drawRose(sec) {
+        const ink = getComputedStyle(textEl).color || "#F2F2F6";
+        orbitCtx.setTransform(3, 0, 0, 3, 0, 0);
+        orbitCtx.clearRect(0, 0, 64, 64);
+        orbitCtx.strokeStyle = ink;
+        orbitCtx.lineCap = "round";
+        orbitCtx.lineJoin = "round";
+        orbitCtx.globalAlpha = 0.18;
+        orbitCtx.lineWidth = 2.4;
+        orbitCtx.beginPath();
+        for (let k = 0; k <= 160; k++) {
+          const p = rosePt((Math.PI * k) / 160);
+          if (k) orbitCtx.lineTo(p[0], p[1]); else orbitCtx.moveTo(p[0], p[1]);
+        }
+        orbitCtx.stroke();
+        if (!AppState.reducedMotion) {
+          const head = sec * 2;
+          const n = 60;
+          let prev = rosePt(head - 1.6);
+          for (let k = 1; k <= n; k++) {
+            const s2 = k / n;
+            const p = rosePt(head - 1.6 + 1.6 * s2);
+            orbitCtx.globalAlpha = s2 ** 1.8;
+            orbitCtx.lineWidth = 0.4 + 7 * s2 ** 0.9;
+            orbitCtx.beginPath();
+            orbitCtx.moveTo(prev[0], prev[1]);
+            orbitCtx.lineTo(p[0], p[1]);
+            orbitCtx.stroke();
+            prev = p;
+          }
+        }
+        orbitCtx.globalAlpha = 1;
+        thinkT.style.backgroundPosition = `${(100 - ((sec % 1.6) / 1.6) * 100).toFixed(2)}% 0`;
+      }
+
+      const setSendBusy = (busy) => {
+        sendBtn.innerHTML = busy ? icon("square", 12) : icon("arrow-up", 14);
+        sendBtn.setAttribute("aria-label", busy ? "停止生成" : "重播");
+      };
+
+      function syncTuneUI() {
+        const v = curFx.values;
+        speedSlider.value = String(v.cps);
+        speedValEl.textContent = `${v.cps} 字/秒`;
+        unitSeg.querySelectorAll("[data-sr-unit]").forEach(b => { b.dataset.active = String(b.dataset.srUnit === v.unit); });
+        requestAnimationFrame(() => updateSegPill(unitSeg));
+
+        dynParamsEl.innerHTML = curFx.controls.map(c => `
+          <div class="rw-tune-row">
+            <div class="rw-tune-head"><span>${c.label}</span><b data-sr-val="${c.key}">${c.fmt(v[c.key])}</b></div>
+            <input type="range" class="sb-m-range" data-sr-param="${c.key}" min="${c.min}" max="${c.max}" step="${c.step}" value="${v[c.key]}" />
+          </div>
+        `).join("");
+
+        dynParamsEl.querySelectorAll("[data-sr-param]").forEach(inp => {
+          const cDef = curFx.controls.find(x => x.key === inp.dataset.srParam);
+          inp.addEventListener("input", () => {
+            v[cDef.key] = Number(inp.value);
+            const out = dynParamsEl.querySelector(`[data-sr-val="${cDef.key}"]`);
+            if (out) out.textContent = cDef.fmt(v[cDef.key]);
+          });
+          inp.addEventListener("change", playStream);
+        });
+      }
+
+      function playStream() {
+        stopAll();
+        const mine = runSeq;
+        textEl.innerHTML = "";
+        lastHtml = "";
+        dustCtx.clearRect(0, 0, dust.width, dust.height);
+        thinkEl.style.opacity = "0";
+        actionsEl.dataset.visible = "false";
+        setSendBusy(true);
+
+        const sample = SAMPLES[sampleLang];
+        const customAsk = inputEl.value.trim();
+        askTextEl.textContent = customAsk || sample.ask;
+        if (customAsk) inputEl.value = "";
+        thinkT.textContent = sample.think;
+
+        const text = sample.answer;
+        const v = curFx.values;
+        const chosen = v.unit;
+        const tokUnit = chosen === "char" || curFx.byLetter ? "char" : "word";
+        const tokens = groupTokens(tokensOf(text, tokUnit), chosen, tokUnit === "char");
+        const ends = tokens.filter(t => !t.sp).map(t => t.ge ?? t.end);
+        const len = text.length;
+        const plan = arrivals(len, v.cps, seed++);
+
+        const WAIT_MS = showWait && !AppState.reducedMotion ? 860 : 0;
+        const startClock = performance.now();
+        let streamT0 = 0;
+        let lastTs = startClock;
+        let rate = v.cps * 0.4;
+        let got = 0;
+        let phase = WAIT_MS > 0 ? "wait" : "stream";
+
+        const initStream = (now) => {
+          phase = "stream";
+          thinkEl.style.opacity = "0";
+          streamT0 = now;
+          lastTs = now;
+          S = { tokens, shown: 0, vis: 0, front: 0, births: new Map(), done: false, doneAt: 0 };
+        };
+        if (phase === "stream") initStream(startClock);
+
+        const tick = (now) => {
+          if (mine !== runSeq) return;
+          const slowDiv = AppState.slowMotion ? 4 : 1;
+          const rawDt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+          lastTs = now;
+          const dt = rawDt / slowDiv;
+
+          if (phase === "wait") {
+            const elapsed = (now - startClock) / slowDiv;
+            drawRose(elapsed / 1000);
+            if (elapsed < 280) {
+              const p = kGlide(elapsed / 280);
+              thinkEl.style.opacity = p.toFixed(3);
+              thinkEl.style.transform = `scale(${(0.9 + 0.1 * p).toFixed(4)})`;
+            } else if (elapsed < WAIT_MS - 200) {
+              thinkEl.style.opacity = "1";
+              thinkEl.style.transform = "scale(1)";
+            } else if (elapsed < WAIT_MS) {
+              const outT = (elapsed - (WAIT_MS - 200)) / 200;
+              thinkEl.style.opacity = Math.max(0, 1 - outT).toFixed(3);
+            } else {
+              initStream(now);
+            }
+            rafId = requestAnimationFrame(tick);
+            return;
+          }
+
+          if (AppState.reducedMotion) {
+            textEl.textContent = text;
+            dustCtx.clearRect(0, 0, dust.width, dust.height);
+            actionsEl.dataset.visible = "true";
+            setSendBusy(false);
+            S = null;
+            rafId = 0;
+            return;
+          }
+
+          const simElapsedMs = (now - streamT0) / slowDiv;
+          while (got < plan.length && plan[got].t <= simElapsedMs) got += 1;
+          const rec = got ? plan[got - 1].k : 0;
+          const target = Math.max(v.cps * 0.4, (rec - S.shown) / LAG_S);
+          rate += (target - rate) * Math.min(1, dt * 5);
+          S.shown = Math.min(rec, S.shown + rate * dt);
+          if (rec >= len && len - S.shown < 0.5) S.shown = len;
+
+          let vis = S.vis;
+          for (const e of ends) { if (e <= S.shown) vis = Math.max(vis, e); else break; }
+          S.vis = S.shown >= len ? len : vis;
+          S.front = S.done ? S.front + Math.max(rate, v.cps) * dt : S.shown;
+
+          if (!S.done && S.vis >= len) {
+            S.done = true;
+            S.doneAt = now;
+          }
+
+          const isDark = document.documentElement.dataset.theme === "dark";
+          let html = "";
+          for (const tk of S.tokens) {
+            if (tk.end > S.vis) break;
+            if (tk.sp) { html += tk.text; continue; }
+            const key = tk.g ?? tk.start;
+            let born = S.births.get(key);
+            if (born == null) { born = now; S.births.set(key, born); }
+            const ageMs = (now - born) / slowDiv;
+            const st = computeTokenStyle(curFx.id, tk, ageMs, v, isDark);
+            if (!st.cls && !st.attrs && !st.style) html += escapeHtml(tk.text);
+            else html += `<span class="sr-t${st.cls || ""}"${st.attrs || ""}${st.style ? ` style="${st.style}"` : ""}>${escapeHtml(tk.text)}</span>`;
+          }
+          if (html !== lastHtml) {
+            textEl.innerHTML = html;
+            lastHtml = html;
+          }
+          drawDust();
+
+          if (S.done) {
+            const edgeLeft = curFx.id === "sweep" ? S.front < len + v.edge * COLOR_SPAN
+              : curFx.id === "decode" ? S.front < len + v.tail
+              : curFx.id === "pixel" ? S.front < len + 1 + v.width + Math.ceil(v.width / 2)
+              : false;
+            const tailMs = { blur: v.dur, sweep: 0, decode: 0, pixel: PARTICLE_MS, rise: v.dur }[curFx.id] || 0;
+            if (!edgeLeft && (now - S.doneAt) / slowDiv >= tailMs) {
+              textEl.textContent = text;
+              dustCtx.clearRect(0, 0, dust.width, dust.height);
+              actionsEl.dataset.visible = "true";
+              setSendBusy(false);
+              S = null;
+              rafId = 0;
+              return;
+            }
+          }
+          rafId = requestAnimationFrame(tick);
+        };
+
+        rafId = requestAnimationFrame(tick);
+      }
+
+      const setTuneOpen = (open, restore = false) => {
+        if (tuneOpen === open) return;
+        tuneOpen = open;
+        tuneBtn.dataset.open = String(open);
+        tunePop.dataset.open = String(open);
+        if (open) pushSurface("sr-tune", "流式参数", tuneBtn, (r) => setTuneOpen(false, r));
+        else popSurfaceById("sr-tune", restore);
+      };
+      tuneBtn.addEventListener("click", (e) => { e.stopPropagation(); setTuneOpen(!tuneOpen, false); });
+      registerOutsidePopover(tunePop, tuneBtn, () => tuneOpen, () => setTuneOpen(false, false));
+
+      modeSeg.querySelectorAll("[data-sr-mode]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          curFx = EFFECTS.find(f => f.id === btn.dataset.srMode) || EFFECTS[0];
+          modeSeg.querySelectorAll("[data-sr-mode]").forEach(b => { b.dataset.active = String(b === btn); });
+          updateSegPill(modeSeg);
+          syncTuneUI();
+          playStream();
+        });
+      });
+
+      unitSeg.querySelectorAll("[data-sr-unit]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          curFx.values.unit = btn.dataset.srUnit;
+          syncTuneUI();
+          playStream();
+        });
+      });
+
+      speedSlider.addEventListener("input", () => {
+        const val = Number(speedSlider.value);
+        for (const f of EFFECTS) f.values.cps = val;
+        speedValEl.textContent = `${val} 字/秒`;
+      });
+      speedSlider.addEventListener("change", playStream);
+
+      waitChk.addEventListener("click", () => {
+        showWait = !showWait;
+        waitChk.dataset.checked = String(showWait);
+        playStream();
+      });
+
+      langBtn.addEventListener("click", () => {
+        sampleLang = sampleLang === "zh" ? "en" : "zh";
+        langBtn.textContent = sampleLang === "zh" ? "EN" : "中文";
+        playStream();
+      });
+
+      controlsEl.querySelector("#sr-replay-btn").addEventListener("click", playStream);
+      controlsEl.querySelector("#sr-reset-btn").addEventListener("click", () => {
+        for (const c of curFx.controls) curFx.values[c.key] = c.def;
+        curFx.values.unit = curFx.unitDef;
+        curFx.values.cps = 110;
+        syncTuneUI();
+        playStream();
+      });
+      sendBtn.addEventListener("click", () => {
+        if (rafId) { stopAll(); setSendBusy(false); actionsEl.dataset.visible = "true"; }
+        else playStream();
+      });
+      inputEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          playStream();
+        }
+      });
+
+      const srTips = bindStoryTooltips(stageEl);
+      bindRwComposerBar(stageEl.querySelector("#sr-composer"));
+      bindRwActions(userActEl, {
+        tips: srTips,
+        getText: () => askTextEl.textContent,
+        onEdit: () => { inputEl.value = askTextEl.textContent; inputEl.focus(); },
+        onRegen: () => playStream()
+      });
+      bindRwActions(actionsEl, {
+        tips: srTips,
+        getText: () => textEl.textContent || SAMPLES[sampleLang].answer,
+        onRegen: () => playStream()
+      });
+
+      syncTuneUI();
+      requestAnimationFrame(() => { updateSegPill(modeSeg); updateSegPill(unitSeg); });
+      playStream();
+    },
+    hosts: {
+      gpui: { note: "GPUI 桌面端基于连续浮点前沿（S.shown / S.front）按 vsync 驱动 TextRun 前沿渲染，完整对应 Kubai 030 五效（Soft edge / Decode / Pixel trail / Blur in / Rise），窗口失焦或隐藏立即 0 FPS 停帧。", html: "" },
+      web: { note: "Web 端直接复刻 Kubai 030 渲染内核：连续浮点缓冲 + OKLab 色带混合 + 按字龄异步彩色解码 + fontBoundingBoxAscent 硬阈值字形像素化与整层透明度 + 分组共享出生时间戳同步轻抬。", html: "" }
+    },
+    contracts: [
+      ["连续缓冲", "rAF 连续前沿 0.4s 平滑追赶，支持字 / 词 / 句，流结束 0.3s 排空", "定稿回落纯文本，零换行偏移"],
+      ["五效与等待", "Soft edge / Decode / Pixel trail / Blur in / Rise 可调；玫瑰线等待 <300ms 跳过", "减少动态关闭模糊、位移与粒子"]
+    ]
+  },
+
+  /* @story:motion-scroll-physics | kind:motion | cat:motion */
+  {
+    id: "motion-scroll-physics",
+    kind: "motion",
+    zh: "滚动加速与模糊",
+    en: "Scroll Physics & Blur",
+    keywords: "滚动 加速度 惯性 动态模糊 弹簧 输入框 模型列表 滚轮",
+    penIds: [],
+    thumb: `<svg width="156" height="68" viewBox="0 0 156 68" fill="none"><rect x="24" y="10" width="108" height="48" rx="6" fill="var(--bg-surface)" stroke="var(--border-subtle)"/><line x1="36" y1="20" x2="112" y2="20" stroke="var(--text-primary)" stroke-width="2" stroke-linecap="round" opacity="0.28"/><line x1="36" y1="30" x2="118" y2="30" stroke="var(--text-primary)" stroke-width="2.6" stroke-linecap="round" opacity="0.72"/><line x1="36" y1="40" x2="104" y2="40" stroke="var(--accent-ink)" stroke-width="2.6" stroke-linecap="round" opacity="0.92"/><rect x="125" y="18" width="3" height="22" rx="1.5" fill="var(--accent-ink)"/></svg>`,
+    mount(stageEl, controlsEl) {
+      let activeRegion = "chat"; // chat | composer | models
+      let selectedModel = "DeepSeek V4.1 Flash";
+      let tuneOpen = false;
+      const cfg = {
+        maxGain: 3.2,
+        accelStep: 0.28,
+        burstWindowMs: 160,
+        deadzone: 1400,
+        maxBlur: 0.85,
+        omega: 22.0
+      };
+
+      const controllers = new Map();
+      const cleanupFns = [];
+      AppState.cleanups.push(() => {
+        for (const c of controllers.values()) c.destroy();
+        controllers.clear();
+        while (cleanupFns.length) cleanupFns.pop()();
+      });
+
+      const ringSvg = `<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--border-strong)" stroke-width="2"/><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--accent-solid)" stroke-width="2" stroke-dasharray="34.5" stroke-dashoffset="24" stroke-linecap="round" transform="rotate(-90 7 7)"/></svg>`;
+
+      controlsEl.innerHTML = `
+        <div class="seg-track" id="sp-region-seg" role="tablist" style="height:28px;">
+          <span class="seg-pill"></span>
+          <button type="button" class="seg-item" data-sp-tab="chat" data-active="true" style="height:24px;font-size:12px;">对话</button>
+          <button type="button" class="seg-item" data-sp-tab="composer" data-active="false" style="height:24px;font-size:12px;">输入框</button>
+          <button type="button" class="seg-item" data-sp-tab="models" data-active="false" style="height:24px;font-size:12px;">模型</button>
+        </div>
+        <button type="button" class="tier-1-btn-outline" id="sp-step-btn" style="height:28px;font-size:12px;">轻滚</button>
+        <button type="button" class="tier-1-btn-outline" id="sp-burst-btn" style="height:28px;font-size:12px;">加速滚</button>
+        <div class="rw-tune-wrap">
+          <button type="button" class="tier-1-btn-outline" id="sp-tune-btn" style="height:28px;font-size:12px;gap:6px;">${icon("sliders-horizontal", 13)}<span class="cjk">调参</span></button>
+          <div class="tier-2-glass pop-surface rw-tune-pop" id="sp-tune-pop" data-dir="up" data-open="false">
+            <div class="rw-tune-head" style="padding-bottom:6px;border-bottom:1px solid var(--border-subtle);justify-content:center;">
+              <b id="sp-live-stat">0 px/s · 1.0× · 0.00px</b>
+            </div>
+            <div class="rw-tune-row">
+              <div class="rw-tune-head"><span>加速度</span><b id="sp-v-gain">3.2×</b></div>
+              <input type="range" class="sb-m-range" id="sp-in-gain" min="1.0" max="4.5" step="0.1" value="3.2" />
+            </div>
+            <div class="rw-tune-row">
+              <div class="rw-tune-head"><span>阈值</span><b id="sp-v-dead">1400 px/s</b></div>
+              <input type="range" class="sb-m-range" id="sp-in-dead" min="400" max="2400" step="100" value="1400" />
+            </div>
+            <div class="rw-tune-row">
+              <div class="rw-tune-head"><span>模糊</span><b id="sp-v-blur">0.85 px</b></div>
+              <input type="range" class="sb-m-range" id="sp-in-blur" min="0" max="2.0" step="0.05" value="0.85" />
+            </div>
+            <div class="rw-tune-row">
+              <div class="rw-tune-head"><span>阻尼</span><b id="sp-v-omega">22</b></div>
+              <input type="range" class="sb-m-range" id="sp-in-omega" min="12" max="32" step="1" value="22" />
+            </div>
+          </div>
+        </div>
+      `;
+
+      const chatTurns = Array.from({ length: 12 }, (_, idx) => {
+        const pair = [
+          ["排查 C 盘空间占用并定位最大目录", "已扫描系统卷标：Windows Update 缓存 14.8 GB，休眠文件 12.1 GB，容器镜像目录 18.4 GB。"],
+          ["列出开机耗时超过 800ms 的后台服务", "发现 3 项高耗时服务：Docker Desktop Service (2.4s)、SearchIndexer (1.3s)、SysMain (0.9s)。"],
+          ["核对当前代理软件 TUN 网卡与 DNS 分流", "Clash Verge Rev 处于 TUN 接管态，Fake-IP 池 198.18.0.1/16，回环与局域网已直连绕过。"],
+          ["校验磁盘 SMART 健康度与 NVMe 温度", "NVMe0 健康余量 96%，当前主控温度 42°C，无介质错误与重映射扇区。"]
+        ][idx % 4];
+        return `
+          <div class="rw-user-turn" data-enter="in">
+            <div class="um-bubble" data-instant="true" style="max-width:640px;"><span class="um-bubble-text">${pair[0]}</span></div>
+            <div class="rw-user-actions" data-enter="in" data-copy-src="${escapeHtml(pair[0])}">${rwUserActionsHtml()}</div>
+          </div>
+          <div class="rw-work-block" data-enter="in">
+            <button type="button" class="inline-disclosure" style="height:28px;font-size:14px;">
+              <span>已工作 ${(idx % 4) + 2} 秒</span>
+              <span class="rw-disc-chev">${icon("chevron-right", 14)}</span>
+            </button>
+            <div class="rw-prose">${pair[1]}</div>
+            <div class="sr-msg-actions" data-visible="true" data-copy-src="${escapeHtml(pair[1])}">${rwAssistantActionsHtml()}</div>
+          </div>
+        `;
+      }).join("");
+
+      const composerText = [
+        "请基于以下本机采集信息排查代理规则冲突：",
+        "1. 虚拟网卡：Meta (Clash Verge Rev TUN), MTU 9000, IPv4 198.18.0.1",
+        "2. 本地监听端口：127.0.0.1:7897 (HTTP/SOCKS5 混用)",
+        "3. 观测现象：curl.exe 访问外部 HTTPS 偶发 SEC_E_UNTRUSTED_ROOT",
+        "4. Node.js fetch 正常，本地回环测试受 HTTP_PROXY 环境变量干扰",
+        "5. 分流规则：DOMAIN-SUFFIX,cn,DIRECT",
+        "6. 分流规则：DOMAIN-SUFFIX,github.com,PROXY-AUTO",
+        "7. 分流规则：IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+        "8. 分流规则：IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+        "9. DNS 上游：223.5.5.5 / 119.29.29.29 (直连) + DoH 1.1.1.1 (代理)",
+        "10. 补充检查：确认 WSL 与宿主机代理路由无环路",
+        "11. 补充检查：核对 Windows Defender 防火墙入站放行记录",
+        "12. 补充检查：确认 7897 端口无多实例抢占句柄",
+        "13. 输出要求：给出安全修复步骤、NO_PROXY 白名单及 PowerShell 5.1 校验命令",
+        "14. 补充记录：本机系统版本 Windows 11 24H2 (26100.3476)",
+        "15. 补充记录：网卡驱动 Realtek PCIe 2.5GbE Family Controller",
+        "16. 补充记录：系统代理开关状态 关闭（仅 TUN 接管）",
+        "17. 补充记录：本地测试服务监听 127.0.0.1:8080 与 127.0.0.1:5173"
+      ].join("\n");
+
+      const modelList = [
+        ["DeepSeek V4.1 Flash", "cstoa"], ["DeepSeek V4 Pro", "cstoa"], ["GPT-5.4", "cstoa"],
+        ["GPT-5.4 Mini", "cstoa"], ["Claude Sonnet 4.6", "cstoa"], ["Claude Opus 4.6", "cstoa"],
+        ["Gemini 3.1 Pro", "cstoa"], ["GPT-5.3 Codex", "openai"], ["GPT-5.2", "openai"],
+        ["o4-mini", "openai"], ["GPT-4.1", "openai"], ["Claude Opus 4.5", "anthropic"],
+        ["Claude Sonnet 4.5", "anthropic"], ["Claude Haiku 4.5", "anthropic"], ["Gemini 2.5 Pro", "google"],
+        ["Gemini 2.5 Flash", "google"], ["Gemini 2.5 Flash Lite", "google"], ["DeepSeek Chat", "deepseek"],
+        ["DeepSeek Reasoner", "deepseek"], ["Qwen3 Coder Plus", "qwen"], ["GLM-4.7", "zhipu"],
+        ["Kimi K2.5", "moonshot"], ["MiniMax M2.5", "minimax"]
+      ];
+
+      stageEl.innerHTML = `
+        <div class="rw-stage">
+          <svg width="0" height="0" style="position:absolute;pointer-events:none;" aria-hidden="true">
+            <defs>
+              <filter id="sp-blur-filter" color-interpolation-filters="sRGB">
+                <feGaussianBlur id="sp-blur-node" in="SourceGraphic" stdDeviation="0 0" edgeMode="duplicate"/>
+              </filter>
+            </defs>
+          </svg>
+
+          <!-- 1. 真实对话流 -->
+          <div class="rw-chat-shell" data-sp-pane="chat">
+            <div class="rw-chat-scroll" id="sp-vp-chat" style="padding-bottom:84px;">
+              <div class="rw-chat-column sp-scroll-content" id="sp-cnt-chat">${chatTurns}</div>
+            </div>
+          </div>
+
+          <!-- 2. 真实 ZWAs1 消息输入框（超 192px 滚动） -->
+          <div class="sp-center-host" data-sp-pane="composer" hidden>
+            <div class="composer-card" id="sp-composer-card" data-pen-id="ZWAs1" style="max-width:600px;padding:11px 12px;gap:8px;">
+              <div class="rw-ta-row"><textarea id="sp-vp-composer" class="cmp-input-ta sp-scroll-content" data-overflow="true" style="height:192px;max-height:192px;overflow-y:auto;" spellcheck="false">${escapeHtml(composerText)}</textarea></div>
+              <div data-rw-bar style="height:28px;display:flex;align-items:center;justify-content:space-between;">
+                <button type="button" class="btn-icon sm-28" data-rw-btn="attach" aria-label="添加附件">${icon("plus", 16)}</button>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <div style="display:flex;align-items:center;gap:4px;">
+                    <button type="button" class="btn-icon sm-28" data-rw-btn="ctx" aria-label="上下文">${ringSvg}</button>
+                    <button type="button" class="btn-ghost" data-rw-btn="model" style="height:28px;padding:0 6px;gap:4px;">
+                      <span data-rw-model-lbl style="font-size:12px;color:var(--text-primary);">DeepSeek V4.1 Flash</span>
+                      <span style="font-size:12px;color:var(--text-secondary);">High</span>
+                      <span style="color:var(--text-secondary);display:inline-flex;">${icon("chevron-down", 12)}</span>
+                    </button>
+                  </div>
+                  <button type="button" class="tier-1-btn-primary" data-rw-btn="send" style="width:28px;height:28px;padding:0;" aria-label="发送">${icon("arrow-up", 14)}</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3. 真实 ZWAs1 + d8zzg 模型选择浮层 -->
+          <div class="sp-center-host" data-sp-pane="models" style="align-items:flex-end;padding-bottom:96px;" hidden>
+            <div style="width:100%;max-width:600px;position:relative;">
+              <div class="composer-card" id="sp-models-card" data-pen-id="ZWAs1" style="position:relative;min-height:88px;padding:11px 12px;gap:8px;justify-content:space-between;">
+                <div class="rw-ta-row"><textarea class="cmp-input-ta" rows="1" placeholder="输入问题…"></textarea></div>
+                <div data-rw-bar style="height:28px;display:flex;align-items:center;justify-content:space-between;">
+                  <button type="button" class="btn-icon sm-28" data-rw-btn="attach" aria-label="添加附件">${icon("plus", 16)}</button>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <div style="display:flex;align-items:center;gap:4px;">
+                      <button type="button" class="btn-icon sm-28" data-rw-btn="ctx" aria-label="上下文">${ringSvg}</button>
+                      <button type="button" class="btn-ghost" id="sp-models-toggle" data-rw-btn="model" data-open="true" style="height:28px;padding:0 6px;gap:4px;background:var(--bg-item-active);">
+                        <span id="sp-cur-model" style="font-size:12px;color:var(--text-primary);">${selectedModel}</span>
+                        <span style="font-size:12px;color:var(--text-secondary);">High</span>
+                        <span style="color:var(--text-secondary);display:inline-flex;">${icon("chevron-down", 12)}</span>
+                      </button>
+                    </div>
+                    <button type="button" class="tier-1-btn-primary" data-rw-btn="send" style="width:28px;height:28px;padding:0;" aria-label="发送">${icon("arrow-up", 14)}</button>
+                  </div>
+                </div>
+                <div class="tier-2-glass pop-surface" id="sp-models-pop" data-dir="up" data-open="true" data-pen-id="d8zzg" style="position:absolute;right:44px;bottom:calc(100% + 8px);width:268px;padding:4px;border-radius:var(--radius-row);z-index:25;">
+                  <button type="button" class="menu-row" id="sp-models-back" style="height:28px;padding:0 8px;justify-content:flex-start;gap:6px;color:var(--text-secondary);font-size:12px;">
+                    ${icon("chevron-left", 13)}<span>模型</span>
+                  </button>
+                  <div style="height:1px;background:var(--border-subtle);margin:2px 0;"></div>
+                  <div id="sp-vp-models" style="height:296px;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--border-strong) transparent;">
+                    <div class="sp-scroll-content" id="sp-cnt-models" style="display:flex;flex-direction:column;gap:2px;">
+                      ${modelList.map(([name, prov]) => `
+                        <button type="button" class="menu-row" data-sp-model="${name}" data-selected="${name === selectedModel}" style="gap:8px;">
+                          <span style="font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${name}</span>
+                          <span style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
+                            <span style="font-size:11px;line-height:16px;color:var(--text-muted);">${prov}</span>
+                            <span data-sp-chk style="display:${name === selectedModel ? "inline-flex" : "none"};color:var(--accent-ink);">${icon("check", 13)}</span>
+                          </span>
+                        </button>
+                      `).join("")}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const blurNode = stageEl.querySelector("#sp-blur-node");
+      const regionSeg = controlsEl.querySelector("#sp-region-seg");
+      const tuneBtn = controlsEl.querySelector("#sp-tune-btn");
+      const tunePop = controlsEl.querySelector("#sp-tune-pop");
+      const liveStatEl = controlsEl.querySelector("#sp-live-stat");
+
+      const updateStat = (vy, gain, blurY) => {
+        if (liveStatEl) liveStatEl.textContent = `${Math.round(Math.abs(vy))} px/s · ${gain.toFixed(1)}× · ${blurY.toFixed(2)}px`;
+      };
+
+      function createScrollPhysics(viewportEl, blurTargetEl) {
+        let pos = viewportEl.scrollTop;
+        let target = pos;
+        let vel = 0;
+        let raf = 0;
+        let lastTs = 0;
+        let lastWheelTs = 0;
+        let lastDir = 0;
+        let burst = 0;
+        let gain = 1.0;
+
+        const maxScroll = () => Math.max(0, viewportEl.scrollHeight - viewportEl.clientHeight);
+        const applyBlur = (absVy) => {
+          if (AppState.reducedMotion || absVy <= cfg.deadzone || cfg.maxBlur <= 0.01) {
+            blurTargetEl.style.filter = "";
+            blurNode.setAttribute("stdDeviation", "0 0");
+            return 0;
+          }
+          const t = Math.min(1, (absVy - cfg.deadzone) / 3400);
+          const blurY = +(Math.round(t * t * cfg.maxBlur * 20) / 20).toFixed(2);
+          if (blurY < 0.05) {
+            blurTargetEl.style.filter = "";
+            blurNode.setAttribute("stdDeviation", "0 0");
+            return 0;
+          }
+          blurNode.setAttribute("stdDeviation", `0 ${blurY}`);
+          blurTargetEl.style.filter = "url(#sp-blur-filter)";
+          return blurY;
+        };
+
+        const step = (now) => {
+          const dtRaw = lastTs ? Math.min(0.032, Math.max(0.001, (now - lastTs) / 1000)) : 0.016;
+          lastTs = now;
+          const dt = dtRaw / (AppState.slowMotion ? 4 : 1);
+          const h = dt / 2;
+          const w = cfg.omega;
+          for (let s = 0; s < 2; s++) {
+            const a = w * w * (target - pos) - 2 * w * vel;
+            vel += a * h;
+            pos += vel * h;
+          }
+          const lim = maxScroll();
+          if (pos <= 0) { pos = 0; if (vel < 0) vel = 0; if (target < 0) target = 0; }
+          if (pos >= lim) { pos = lim; if (vel > 0) vel = 0; if (target > lim) target = lim; }
+          viewportEl.scrollTop = pos;
+
+          const blurY = applyBlur(Math.abs(vel));
+          updateStat(vel, gain, blurY);
+
+          if (Math.abs(target - pos) < 0.35 && Math.abs(vel) < 4) {
+            pos = target; vel = 0; viewportEl.scrollTop = pos;
+            burst = 0; gain = 1.0;
+            applyBlur(0);
+            updateStat(0, 1.0, 0);
+            raf = 0; lastTs = 0;
+            return;
+          }
+          raf = requestAnimationFrame(step);
+        };
+
+        const injectDelta = (deltaY, forceBurst = null) => {
+          const lim = maxScroll();
+          if (lim <= 0) return;
+          if (AppState.reducedMotion) {
+            viewportEl.scrollTop = Math.max(0, Math.min(lim, viewportEl.scrollTop + deltaY));
+            pos = target = viewportEl.scrollTop; vel = 0;
+            applyBlur(0); updateStat(0, 1.0, 0);
+            return;
+          }
+          const now = performance.now();
+          const dir = Math.sign(deltaY);
+          if (dir !== 0 && dir !== lastDir && Math.abs(vel) > 10) {
+            vel = 0; pos = viewportEl.scrollTop; target = pos; burst = 0;
+          }
+          if (forceBurst !== null) burst = forceBurst;
+          else if (now - lastWheelTs <= cfg.burstWindowMs && dir === lastDir) burst = Math.min(12, burst + 1);
+          else burst = 0;
+          lastWheelTs = now;
+          lastDir = dir;
+          gain = Math.min(cfg.maxGain, 1 + burst * cfg.accelStep);
+          pos = viewportEl.scrollTop;
+          target = Math.max(0, Math.min(lim, target + deltaY * gain));
+          if (!raf) { lastTs = 0; raf = requestAnimationFrame(step); }
+        };
+
+        const onWheel = (e) => {
+          const lim = maxScroll();
+          if (lim <= 0) return;
+          const dy = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY;
+          if ((dy < 0 && viewportEl.scrollTop <= 0 && target <= 0) || (dy > 0 && viewportEl.scrollTop >= lim && target >= lim)) return;
+          e.preventDefault();
+          injectDelta(dy);
+        };
+        const onPointerDown = () => {
+          if (raf) { cancelAnimationFrame(raf); raf = 0; }
+          vel = 0; pos = target = viewportEl.scrollTop;
+          applyBlur(0); updateStat(0, 1.0, 0);
+        };
+
+        viewportEl.addEventListener("wheel", onWheel, { passive: false });
+        viewportEl.addEventListener("pointerdown", onPointerDown);
+        return {
+          injectDelta,
+          reset() {
+            if (raf) { cancelAnimationFrame(raf); raf = 0; }
+            vel = 0; burst = 0; gain = 1.0; pos = target = viewportEl.scrollTop;
+            applyBlur(0); updateStat(0, 1.0, 0);
+          },
+          destroy() {
+            if (raf) { cancelAnimationFrame(raf); raf = 0; }
+            viewportEl.removeEventListener("wheel", onWheel);
+            viewportEl.removeEventListener("pointerdown", onPointerDown);
+            blurTargetEl.style.filter = "";
+          }
+        };
+      }
+
+      controllers.set("chat", createScrollPhysics(stageEl.querySelector("#sp-vp-chat"), stageEl.querySelector("#sp-cnt-chat")));
+      controllers.set("composer", createScrollPhysics(stageEl.querySelector("#sp-vp-composer"), stageEl.querySelector("#sp-vp-composer")));
+      controllers.set("models", createScrollPhysics(stageEl.querySelector("#sp-vp-models"), stageEl.querySelector("#sp-cnt-models")));
+
+      bindRwDisclosure(stageEl.querySelector("#sp-cnt-chat"));
+      bindRwActions(stageEl.querySelector("#sp-cnt-chat"), {
+        getText: (btn) => btn.closest("[data-copy-src]")?.dataset.copySrc || ""
+      });
+      bindRwComposerBar(stageEl.querySelector("#sp-composer-card"), {
+        onSend: () => showToast({ text: "已发送" })
+      });
+      bindRwComposerBar(stageEl.querySelector("#sp-models-card"), {
+        customModelToggle: true,
+        onSend: () => showToast({ text: "已发送" })
+      });
+      const modelsToggleBtn = stageEl.querySelector("#sp-models-toggle");
+      const modelsPopEl = stageEl.querySelector("#sp-models-pop");
+      const toggleModelsPop = () => {
+        const next = modelsPopEl.dataset.open !== "true";
+        modelsPopEl.dataset.open = String(next);
+        modelsToggleBtn.dataset.open = String(next);
+        modelsToggleBtn.style.background = next ? "var(--bg-item-active)" : "";
+      };
+      modelsToggleBtn?.addEventListener("click", toggleModelsPop);
+      stageEl.querySelector("#sp-models-back")?.addEventListener("click", toggleModelsPop);
+
+      regionSeg.querySelectorAll("[data-sp-tab]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          controllers.get(activeRegion)?.reset();
+          activeRegion = btn.dataset.spTab;
+          regionSeg.querySelectorAll("[data-sp-tab]").forEach(b => { b.dataset.active = String(b === btn); });
+          updateSegPill(regionSeg);
+          stageEl.querySelectorAll("[data-sp-pane]").forEach(p => { p.hidden = p.dataset.spPane !== activeRegion; });
+        });
+      });
+
+      stageEl.querySelectorAll("[data-sp-model]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          selectedModel = btn.dataset.spModel;
+          const lbl = stageEl.querySelector("#sp-cur-model");
+          if (lbl) lbl.textContent = selectedModel;
+          stageEl.querySelectorAll("[data-sp-model]").forEach(b => {
+            const on = b.dataset.spModel === selectedModel;
+            b.dataset.selected = String(on);
+            const chk = b.querySelector("[data-sp-chk]");
+            if (chk) chk.style.display = on ? "inline-flex" : "none";
+          });
+        });
+      });
+
+      const setTuneOpen = (open, restore = false) => {
+        if (tuneOpen === open) return;
+        tuneOpen = open;
+        tuneBtn.dataset.open = String(open);
+        tunePop.dataset.open = String(open);
+        if (open) pushSurface("sp-tune", "滚动参数", tuneBtn, (r) => setTuneOpen(false, r));
+        else popSurfaceById("sp-tune", restore);
+      };
+      tuneBtn.addEventListener("click", (e) => { e.stopPropagation(); setTuneOpen(!tuneOpen, false); });
+      registerOutsidePopover(tunePop, tuneBtn, () => tuneOpen, () => setTuneOpen(false, false));
+
+      const bindSlider = (id, key, valId, fmt) => {
+        const inp = controlsEl.querySelector(id);
+        const out = controlsEl.querySelector(valId);
+        inp.addEventListener("input", () => { cfg[key] = Number(inp.value); out.textContent = fmt(cfg[key]); });
+      };
+      bindSlider("#sp-in-gain", "maxGain", "#sp-v-gain", v => `${v.toFixed(1)}×`);
+      bindSlider("#sp-in-dead", "deadzone", "#sp-v-dead", v => `${Math.round(v)} px/s`);
+      bindSlider("#sp-in-blur", "maxBlur", "#sp-v-blur", v => `${v.toFixed(2)} px`);
+      bindSlider("#sp-in-omega", "omega", "#sp-v-omega", v => `${Math.round(v)}`);
+
+      controlsEl.querySelector("#sp-step-btn").addEventListener("click", () => {
+        const c = controllers.get(activeRegion);
+        const vp = stageEl.querySelector(`#sp-vp-${activeRegion}`);
+        if (!c || !vp) return;
+        const dir = vp.scrollTop >= vp.scrollHeight - vp.clientHeight - 20 ? -1 : 1;
+        c.injectDelta(dir * 84, 0);
+      });
+      controlsEl.querySelector("#sp-burst-btn").addEventListener("click", () => {
+        const c = controllers.get(activeRegion);
+        const vp = stageEl.querySelector(`#sp-vp-${activeRegion}`);
+        if (!c || !vp) return;
+        const dir = vp.scrollTop >= vp.scrollHeight - vp.clientHeight - 40 ? -1 : 1;
+        for (let k = 0; k < 5; k++) {
+          const tid = setTimeout(() => c.injectDelta(dir * 130, k * 2 + 2), k * 42);
+          cleanupFns.push(() => clearTimeout(tid));
+        }
+      });
+
+      requestAnimationFrame(() => updateSegPill(regionSeg));
+    },
+    hosts: {
+      gpui: { note: "GPUI 桌面端扩展统一 ScrollPhysics 临界阻尼器（omega=22.0），160ms 连滚窗口累加 1.0×→3.2× 加速度并瞬时反向清零；|vy| > 1400 px/s 时按二次曲线叠加 D3D11 1D 纵向 9-tap 高斯模糊（<=0.85px，独立单层纹理避免与毛玻璃争抢），常规阅读与静止跳过滤镜通道。", html: "" },
+      web: { note: "Web 端对消息列表、超 192px 输入框与模型列表统一挂载滚轮加速度 + 临界阻尼循环，仅高速连滚（|vy| > 1400 px/s）按二次曲线挂接 SVG <feGaussianBlur stdDeviation='0, vy'>（<=0.85px），单格慢滚与停稳保持 filter: none。", html: "" }
+    },
+    contracts: [
+      ["连滚加速", "单格 1.0×，160ms 连滚增至 3.2×，临界阻尼（omega=22）无过冲且反向即停", "覆盖对话、超 192px 输入框与模型列表"],
+      ["速度门控模糊", "|vy| <= 1400 px/s 恒 0px；高速按二次曲线平滑施加 <= 0.85px 纯纵向模糊", "单格与停稳即撤 filter: none；减少动态 0px"]
+    ]
   }
 
 ];
@@ -14209,7 +16276,7 @@ AppState.panY = 0;
 AppState.zoom = 1;
 AppState.zoomAuto = true;
 AppState.autoZoomValue = 1;
-AppState.specPanelHeight = 264;
+AppState.specPanelHeight = 36;
 
 function zoomToSliderVal(z) {
   const ratio = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z)) / ZOOM_MIN;
@@ -15307,16 +17374,20 @@ function renderSpecPanel(story, targetEl = null) {
     : `<span style="color:var(--text-muted);font-size:13.5px;">静态（无动效）</span>`;
 
   panel.innerHTML = `
+    <div class="sb-spec-peek" id="sb-spec-peek" role="button" tabindex="0" aria-label="展开更多规范">
+      <span>更多</span>
+      ${icon("chevron-up", 13)}
+    </div>
     <div class="sb-spec-layout">
       <div class="sb-spec-col-meta">
         <div class="sb-spec-col-head">
-          <span>${isMotion ? "动效参数与映射" : "基础规格"}</span>
+          <span>${isMotion ? "参数" : "规格"}</span>
           <span style="display:inline-flex;align-items:center;gap:12px;">
-            <button type="button" class="btn-ghost" id="sb-copy-agent-spec" style="height:26px;font-size:13px;gap:5px;" title="复制此项的结构化 Markdown 规范供 Agent 参考">
-              ${icon("copy", 13)}<span>复制规范</span>
+            <button type="button" class="btn-ghost" id="sb-copy-agent-spec" style="height:26px;font-size:13px;gap:5px;" title="复制规范">
+              ${icon("copy", 13)}<span>复制</span>
             </button>
-            <button type="button" class="ext-link" id="sb-open-tokens-link" style="font-size:14.5px;font-weight:400;">
-              <span>设计令牌说明</span>${icon("arrow-up-right", 15)}
+            <button type="button" class="ext-link" id="sb-open-tokens-link" style="font-size:14px;font-weight:400;">
+              <span>令牌</span>${icon("arrow-up-right", 14)}
             </button>
           </span>
         </div>
@@ -15340,7 +17411,13 @@ function renderSpecPanel(story, targetEl = null) {
       </div>
 
       <div class="sb-spec-col-rules">
-        <div class="sb-spec-col-head"><span>${isMotion ? "动效契约与边界" : "交互说明"}</span></div>
+        <div class="sb-spec-col-head">
+          <span>${isMotion ? "契约" : "说明"}</span>
+          <button type="button" class="sb-spec-toggle-btn" id="sb-spec-toggle-btn" title="收起">
+            <span>收起</span>
+            ${icon("chevron-down", 14)}
+          </button>
+        </div>
         <div class="sb-rule-list">
           ${(story.contracts || []).map(([title, body, bound]) => `
             <div class="sb-rule-item">
@@ -15370,6 +17447,9 @@ function renderSpecPanel(story, targetEl = null) {
     const md = buildAgentStoryMarkdown(story);
     navigator.clipboard?.writeText(md).catch(() => {});
     showToast({ text: `已复制「${story.zh}」Agent 规范`, ignoreSlow: true });
+  });
+  panel.querySelector("#sb-spec-toggle-btn")?.addEventListener("click", () => {
+    window.__toggleSpecPanel?.();
   });
   panel.querySelector("#sb-open-tokens-link")?.addEventListener("click", () => jumpToDesignToken(null));
 }
@@ -16486,9 +18566,8 @@ function initStorybookApp() {
     syncCanvasPrefsForCurrentView();
     applySnapEnabled(true, true);
     applySnapStep(1, true);
-    AppState.specPanelHeight = 264;
-    const sp = document.getElementById("sb-spec-panel");
-    if (sp) sp.style.height = "264px";
+    AppState.specPanelHeight = 36;
+    window.__setSpecPanelHeight?.(36, false);
     AppState.zoomAuto = true;
     renderCurrent(false);
     showToast({ text: "已恢复全部默认偏好" });
@@ -16627,43 +18706,94 @@ function initStorybookApp() {
   window.addEventListener("pointerup", finishCanvasDrag);
   window.addEventListener("pointercancel", finishCanvasDrag);
 
-  // 底部说明面板拖拽调节高度
+  // 底部抽屉：默认收折为「更多」（36px），点击整条抽屉或向上拖拽即可平滑拉起
+  const SPEC_COLLAPSED_H = 36;
+  const SPEC_EXPANDED_H = 264;
   const specResizer = document.getElementById("sb-spec-resizer");
   const specPanel = document.getElementById("sb-spec-panel");
   const mainEl = document.getElementById("sb-workspace");
   let draggingSpec = false;
+  let dragSourceEl = null;
   let dragStartY = 0;
-  let dragStartH = 228;
+  let dragStartH = SPEC_COLLAPSED_H;
+  let dragMoved = false;
 
-  specResizer.addEventListener("pointerdown", (e) => {
+  function setSpecPanelHeight(h, dragging = false) {
+    const maxH = Math.max(220, Math.round((mainEl.clientHeight || 720) * 0.62));
+    const clamped = Math.max(SPEC_COLLAPSED_H, Math.min(maxH, Math.round(h)));
+    const collapsed = clamped <= 60;
+    AppState.specPanelHeight = collapsed && !dragging ? SPEC_COLLAPSED_H : clamped;
+    specPanel.classList.toggle("is-dragging", dragging);
+    specPanel.dataset.collapsed = String(collapsed);
+    specPanel.style.height = `${AppState.specPanelHeight}px`;
+    scheduleBlueprintMeasure(dragging ? 0 : 80);
+    if (!dragging && AppState.zoomAuto && !isNonStoryPage()) {
+      setTimeout(() => {
+        const autoScale = computeAutoZoom(viewport);
+        AppState.autoZoomValue = autoScale;
+        applyZoom(autoScale, true);
+      }, 250);
+    }
+  }
+  window.__setSpecPanelHeight = setSpecPanelHeight;
+  window.__toggleSpecPanel = () => {
+    const isCollapsed = specPanel.dataset.collapsed !== "false";
+    setSpecPanelHeight(isCollapsed ? SPEC_EXPANDED_H : SPEC_COLLAPSED_H, false);
+  };
+  setSpecPanelHeight(SPEC_COLLAPSED_H, false);
+
+  function startSpecPointer(e, sourceEl) {
+    if (e.button !== 0) return;
     draggingSpec = true;
+    dragSourceEl = sourceEl;
     dragStartY = e.clientY;
     dragStartH = specPanel.getBoundingClientRect().height;
+    dragMoved = false;
     specResizer.classList.add("is-dragging");
-    specResizer.setPointerCapture(e.pointerId);
+    specPanel.classList.add("is-dragging");
+    try { sourceEl.setPointerCapture(e.pointerId); } catch {}
     e.preventDefault();
-  });
-  specResizer.addEventListener("pointermove", (e) => {
+  }
+  function moveSpecPointer(e) {
     if (!draggingSpec) return;
-    const maxH = Math.max(200, Math.round((mainEl.clientHeight || 720) * 0.62));
-    const nextH = Math.max(128, Math.min(maxH, Math.round(dragStartH - (e.clientY - dragStartY))));
-    AppState.specPanelHeight = nextH;
-    specPanel.style.height = `${nextH}px`;
-    scheduleBlueprintMeasure(0);
-  });
-  const endSpecDrag = (e) => {
+    const dy = dragStartY - e.clientY;
+    if (!dragMoved && Math.abs(dy) >= 5) dragMoved = true;
+    if (dragMoved) setSpecPanelHeight(dragStartH + dy, true);
+  }
+  function endSpecPointer(e) {
     if (!draggingSpec) return;
+    const wasMoved = dragMoved;
+    const src = dragSourceEl;
     draggingSpec = false;
+    dragSourceEl = null;
     specResizer.classList.remove("is-dragging");
-    try { specResizer.releasePointerCapture(e.pointerId); } catch {}
-    scheduleBlueprintMeasure(60);
-  };
-  specResizer.addEventListener("pointerup", endSpecDrag);
-  specResizer.addEventListener("pointercancel", endSpecDrag);
-  specResizer.addEventListener("dblclick", () => {
-    AppState.specPanelHeight = 264;
-    specPanel.style.height = "264px";
-    scheduleBlueprintMeasure(60);
+    specPanel.classList.remove("is-dragging");
+    try { src?.releasePointerCapture(e.pointerId); } catch {}
+    if (!wasMoved) {
+      window.__toggleSpecPanel();
+      return;
+    }
+    const curH = specPanel.getBoundingClientRect().height;
+    setSpecPanelHeight(curH < 84 ? SPEC_COLLAPSED_H : curH, false);
+  }
+
+  specResizer.addEventListener("pointerdown", (e) => startSpecPointer(e, specResizer));
+  specResizer.addEventListener("pointermove", moveSpecPointer);
+  specResizer.addEventListener("pointerup", endSpecPointer);
+  specResizer.addEventListener("pointercancel", endSpecPointer);
+
+  specPanel.addEventListener("pointerdown", (e) => {
+    if (specPanel.dataset.collapsed !== "true") return;
+    startSpecPointer(e, specPanel);
+  });
+  specPanel.addEventListener("pointermove", moveSpecPointer);
+  specPanel.addEventListener("pointerup", endSpecPointer);
+  specPanel.addEventListener("pointercancel", endSpecPointer);
+  specPanel.addEventListener("keydown", (e) => {
+    if (specPanel.dataset.collapsed === "true" && (e.key === "Enter" || e.key === " ")) {
+      e.preventDefault();
+      window.__toggleSpecPanel();
+    }
   });
 
   // 视口滚动、组件悬停高亮参考线与标尺同步

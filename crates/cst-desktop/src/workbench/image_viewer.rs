@@ -1053,11 +1053,17 @@ fn render_env_context_card(
     drawer = drawer.child(header);
 
     // Scrollable body (`P1-29`: full text, structured 3 sections matching `BMALi` / `dEfYg`)
+    let (body_scroll, body_smooth) = crate::theme::smooth_scroll::keyed_smooth_scroll_pair(
+        "image-lightbox-env-scroll",
+        window,
+        cx,
+    );
     let mut body = div()
         .id("image-lightbox-env-scroll")
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
+        .track_scroll(&body_scroll)
         .flex()
         .flex_col()
         .gap(px(14.0));
@@ -1252,7 +1258,12 @@ fn render_env_context_card(
     }
     body = body.child(sec3);
 
-    drawer.child(body)
+    drawer.child(crate::theme::smooth_scroll::smooth_wheel_scroll(
+        &body_scroll,
+        &body_smooth,
+        cx.reduce_motion(),
+        body,
+    ))
 }
 
 /// Renders the unified dual-queue image lightbox (`cst-pilot-desktop.pen` `Ym16b` / `W2qoUw` / `rbsQe`):

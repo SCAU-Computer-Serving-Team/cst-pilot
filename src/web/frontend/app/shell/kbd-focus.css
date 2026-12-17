@@ -7,18 +7,18 @@
 }
 
 :root[data-theme="dark"] {
-  --kbd-bracket-color: rgba(242, 242, 244, 0.78);
+  --kbd-bracket-color: rgba(242, 242, 246, 0.78);
   --kbd-bracket-accent: #688ff8;
   --kbd-bracket-danger: #e5484d;
-  --kbd-rail-color: #f2f2f4;
+  --kbd-rail-color: #f2f2f6;
 }
 
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] {
-    --kbd-bracket-color: rgba(242, 242, 244, 0.78);
+    --kbd-bracket-color: rgba(242, 242, 246, 0.78);
     --kbd-bracket-accent: #688ff8;
     --kbd-bracket-danger: #e5484d;
-    --kbd-rail-color: #f2f2f4;
+    --kbd-rail-color: #f2f2f6;
   }
 }
 

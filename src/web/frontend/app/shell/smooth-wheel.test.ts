@@ -70,3 +70,39 @@ test("classifyWheelInput separates trackpad, stepped mouse wheel, and free-spin 
 	assert.equal(classifyWheelInput(1, 0, 3, 90), "discrete");
 	assert.equal(classifyWheelInput(1, 0, 0.5, 16), "high-res-wheel");
 });
+
+test("SmoothWheelPhysics directionalBlurYPx enforces deadzone, 0.85px quadratic cap, and reduced motion", () => {
+	const p = new SmoothWheelPhysics();
+	assert.equal(p.directionalBlurYPx(false), 0);
+
+	p.active = true;
+	p.velocity = 1360;
+	assert.equal(p.directionalBlurYPx(false), 0, "single-notch speed below deadzone must stay 0px");
+	p.velocity = -1400;
+	assert.equal(p.directionalBlurYPx(false), 0, "at deadzone boundary must stay 0px");
+
+	p.velocity = 3100;
+	const mid = p.directionalBlurYPx(false);
+	assert.ok(Math.abs(mid - 0.2125) < 1e-6, `expected midpoint quadratic blur 0.2125px, got ${mid}`);
+
+	p.velocity = -6000;
+	assert.ok(Math.abs(p.directionalBlurYPx(false) - 0.85) < 1e-6, "fast scroll caps at 0.85px");
+	assert.equal(p.directionalBlurYPx(true), 0, "reduced motion forces 0px blur");
+
+	p.cancel();
+	assert.equal(p.directionalBlurYPx(false), 0, "cancelled physics clears blur");
+});
+
+test("SmoothWheelPhysics caps rapid flick acceleration at 3.2x", () => {
+	const p = new SmoothWheelPhysics();
+	let now = 4000;
+	let cur = 0;
+	for (let i = 0; i < 12; i++) {
+		cur = p.onWheelDelta(now, 100, cur, 20000, 5000, 0.25, 1 / 120, false);
+		now += 30;
+	}
+	const prevTarget = p.target;
+	p.onWheelDelta(now, 100, p.current, 20000, 5000, 0.25, 1 / 120, false);
+	const step = p.target - prevTarget;
+	assert.ok(Math.abs(step - 320) < 1e-3, `expected capped 3.2x (320px) increment, got ${step}`);
+});

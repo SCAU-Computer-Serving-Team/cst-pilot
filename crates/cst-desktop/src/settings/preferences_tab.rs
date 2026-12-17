@@ -102,7 +102,9 @@ pub struct PreferencesTabView {
     picker_scroll: gpui::ScrollHandle,
     picker_smooth_scroll: SmoothWheelController,
     default_picker_scroll: UniformListScrollHandle,
+    default_picker_smooth_scroll: SmoothWheelController,
     list_scroll: UniformListScrollHandle,
+    list_smooth_scroll: SmoothWheelController,
     list_kbd_active: bool,
     list_last_pointer: Option<Point<Pixels>>,
     list_tracker: KbdDynamicBoundsTracker,
@@ -222,7 +224,9 @@ impl PreferencesTabView {
             picker_scroll: gpui::ScrollHandle::new(),
             picker_smooth_scroll: SmoothWheelController::new(),
             default_picker_scroll: UniformListScrollHandle::new(),
+            default_picker_smooth_scroll: SmoothWheelController::new(),
             list_scroll: UniformListScrollHandle::new(),
+            list_smooth_scroll: SmoothWheelController::new(),
             list_kbd_active: false,
             list_last_pointer: None,
             list_tracker: KbdDynamicBoundsTracker::new(),
@@ -1221,7 +1225,13 @@ impl Render for PreferencesTabView {
                 .w_full()
                 .h(list_h);
                 if default_open {
-                    list.into_any_element()
+                    smooth_wheel_scroll(
+                        &self.default_picker_scroll,
+                        &self.default_picker_smooth_scroll,
+                        cx.reduce_motion(),
+                        list,
+                    )
+                    .into_any_element()
                 } else {
                     list.overflow_hidden().into_any_element()
                 }
@@ -2344,7 +2354,10 @@ impl Render for PreferencesTabView {
             let rows_arc = Arc::new(visible_rows);
             let viewport_h = px((display_row_count.min(PREF_LIST_MAX_VISIBLE_ROWS) as f32)
                 * PREF_LIST_ROW_HEIGHT_PX);
-            list_body = list_body.child(
+            list_body = list_body.child(smooth_wheel_scroll(
+                &self.list_scroll,
+                &self.list_smooth_scroll,
+                cx.reduce_motion(),
                 uniform_list(
                     "pref-models-virtual-list",
                     display_row_count,
@@ -2744,7 +2757,7 @@ impl Render for PreferencesTabView {
                 .track_scroll(&self.list_scroll)
                 .w_full()
                 .h(viewport_h),
-            );
+            ));
             if can_collapse_models {
                 let expanded = self.models_expanded;
                 let toggle_label = if expanded {
