@@ -498,4 +498,44 @@ fn openai_completions_compat_respects_reasoning_effort_templates_and_off_map() {
     let off_mapped_body =
         pi_ai::api::openai_completions::build_completions_params(&off_mapped_model, &context, None);
     assert_eq!(off_mapped_body["reasoning_effort"], "none");
+
+    // 3. ant-ling defaults to deepseek thinking format and keeps "ant-ling" as a deprecated alias
+    let mut ant_ling_default = model_for_test("ant-ling", known_api::OPENAI_COMPLETIONS);
+    ant_ling_default.reasoning = true;
+    let al_on = pi_ai::api::openai_completions::build_completions_params(
+        &ant_ling_default,
+        &context,
+        Some(&on_opts),
+    );
+    assert_eq!(al_on["thinking"], serde_json::json!({ "type": "enabled" }));
+    assert!(al_on.get("reasoning_effort").is_none());
+    let al_off =
+        pi_ai::api::openai_completions::build_completions_params(&ant_ling_default, &context, None);
+    assert_eq!(
+        al_off["thinking"],
+        serde_json::json!({ "type": "disabled" })
+    );
+
+    let mut ant_ling_alias = model_for_test("custom", known_api::OPENAI_COMPLETIONS);
+    ant_ling_alias.reasoning = true;
+    ant_ling_alias.compat = Some(ProviderCompat {
+        supports_reasoning_effort: Some(false),
+        thinking_format: Some("ant-ling".into()),
+        ..Default::default()
+    });
+    let alias_on = pi_ai::api::openai_completions::build_completions_params(
+        &ant_ling_alias,
+        &context,
+        Some(&on_opts),
+    );
+    assert_eq!(
+        alias_on["thinking"],
+        serde_json::json!({ "type": "enabled" })
+    );
+    let alias_off =
+        pi_ai::api::openai_completions::build_completions_params(&ant_ling_alias, &context, None);
+    assert_eq!(
+        alias_off["thinking"],
+        serde_json::json!({ "type": "disabled" })
+    );
 }

@@ -31,7 +31,8 @@
         "maxTokensField": "max_tokens",
         "requiresReasoningContentOnAssistantMessages": true,
         "thinkingFormat": "deepseek",
-        "supportsStrictMode": true
+        "supportsStrictMode": true,
+        "supportsMidConvoSystemMessages": true
       },
       "inputLimits": {
         "images": {
@@ -68,8 +69,7 @@
         "maxTokensField": "max_tokens",
         "requiresReasoningContentOnAssistantMessages": true,
         "thinkingFormat": "deepseek",
-        "supportsStrictMode": true,
-        "supportsMidConvoSystemMessages": true
+        "supportsStrictMode": true
       },
       "thinkingLevelMap": {
         "minimal": null,

@@ -105,13 +105,59 @@ fn builtin_providers_load_and_reject_contradictory_model_types() {
         }
     }
 
+    let ds_pro = models
+        .get_model("deepseek", "deepseek-v4-pro")
+        .expect("deepseek-v4-pro must exist");
+    assert_eq!(
+        ds_flash
+            .compat
+            .as_ref()
+            .and_then(|c| c.supports_mid_convo_system_messages),
+        Some(true)
+    );
+    assert_eq!(
+        ds_pro
+            .compat
+            .as_ref()
+            .and_then(|c| c.supports_mid_convo_system_messages),
+        None
+    );
+
     let vertex = models
-        .get_model("google-vertex", "gemini-2.5-flash")
-        .unwrap();
+        .get_model("google-vertex", "gemini-4-argon")
+        .expect("google-vertex/gemini-4-argon must exist");
     assert_eq!(vertex.api, known_api::GOOGLE_VERTEX);
     assert_eq!(
         pi_ai::get_api_key_env_vars("google-vertex"),
         &["GOOGLE_CLOUD_API_KEY"]
+    );
+
+    assert!(models.get_model("openai", "gpt-6.3-astra").is_some());
+    assert!(models.get_model("openai-codex", "gpt-6.3-astra").is_some());
+    let ant_ling = models
+        .get_model("ant-ling", "Ling-3.1-flash")
+        .expect("ant-ling/Ling-3.1-flash must exist");
+    assert_eq!(
+        ant_ling
+            .compat
+            .as_ref()
+            .and_then(|c| c.thinking_format.as_deref()),
+        Some("deepseek")
+    );
+    assert!(
+        models
+            .get_model("qwen-token-plan-cn", "qwen4-max")
+            .is_some()
+    );
+    assert!(
+        models
+            .get_classifier_model("baseten", "decision-models/baseten-bison-latest")
+            .is_some()
+    );
+    assert!(
+        models
+            .get_classifier_model("opencode-go", "jev-1.14")
+            .is_some()
     );
 
     // - openai-codex is OAuth-only (`api_key: None`)

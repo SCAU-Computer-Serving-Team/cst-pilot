@@ -566,7 +566,7 @@ pub fn build_completions_params(
                     }
                 }
             }
-            "deepseek" => {
+            "deepseek" | "ant-ling" => {
                 if let Some(effort) = mapped_effort {
                     params.insert("thinking".to_owned(), json!({ "type": "enabled" }));
                     if supports_reasoning_effort {
@@ -582,18 +582,6 @@ pub fn build_completions_params(
                 } else if !off_is_disabled {
                     let effort = off_mapped.unwrap_or_else(|| "none".to_owned());
                     params.insert("reasoning".to_owned(), json!({ "effort": effort }));
-                }
-            }
-            "ant-ling" => {
-                if let Some(level) = req_effort {
-                    let model_level = ModelThinkingLevel::from(level);
-                    if let Some(Some(effort)) = model
-                        .thinking_level_map
-                        .as_ref()
-                        .and_then(|m| m.get(&model_level))
-                    {
-                        params.insert("reasoning".to_owned(), json!({ "effort": effort }));
-                    }
                 }
             }
             "together" => {
@@ -693,7 +681,11 @@ fn detect_default_thinking_format(model: &Model) -> &'static str {
     let p = model.provider.as_str();
     let u = model.base_url.as_str();
     let lower_u = u.to_ascii_lowercase();
-    if p == "deepseek" || lower_u.contains("deepseek.com") {
+    if p == "deepseek"
+        || lower_u.contains("deepseek.com")
+        || p == "ant-ling"
+        || u.contains("api.ant-ling.com")
+    {
         "deepseek"
     } else if p == "zai"
         || p == "zai-coding-cn"
@@ -711,8 +703,6 @@ fn detect_default_thinking_format(model: &Model) -> &'static str {
         "qwen"
     } else if p == "together" || u.contains("api.together.ai") || u.contains("api.together.xyz") {
         "together"
-    } else if p == "ant-ling" || u.contains("api.ant-ling.com") {
-        "ant-ling"
     } else if p == "openrouter" || u.contains("openrouter.ai") {
         "openrouter"
     } else {

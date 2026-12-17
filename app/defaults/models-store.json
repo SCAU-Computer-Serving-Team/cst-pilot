@@ -1,6 +1,6 @@
 {
   "deepseek": {
-    "lastModified": 1795996800000,
+    "lastModified": 1797465600000,
     "models": [
       {
         "id": "deepseek-flash",
@@ -33,7 +33,8 @@
           "maxTokensField": "max_tokens",
           "requiresReasoningContentOnAssistantMessages": true,
           "thinkingFormat": "deepseek",
-          "supportsStrictMode": true
+          "supportsStrictMode": true,
+          "supportsMidConvoSystemMessages": true
         },
         "inputLimits": {
           "images": {
@@ -70,8 +71,7 @@
           "maxTokensField": "max_tokens",
           "requiresReasoningContentOnAssistantMessages": true,
           "thinkingFormat": "deepseek",
-          "supportsStrictMode": true,
-          "supportsMidConvoSystemMessages": true
+          "supportsStrictMode": true
         },
         "thinkingLevelMap": {
           "minimal": null,

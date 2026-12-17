@@ -25,9 +25,8 @@
         "supportsReasoningEffort": true
       },
       "thinkingLevelMap": {
-        "off": null,
         "minimal": null,
-        "low": null,
+        "low": "low",
         "medium": null,
         "high": "high",
         "xhigh": null,
@@ -60,7 +59,6 @@
         "supportsReasoningEffort": true
       },
       "thinkingLevelMap": {
-        "off": null,
         "minimal": null,
         "low": null,
         "medium": null,
@@ -95,9 +93,8 @@
         "supportsReasoningEffort": true
       },
       "thinkingLevelMap": {
-        "off": null,
         "minimal": null,
-        "low": null,
+        "low": "low",
         "medium": null,
         "high": "high",
         "xhigh": null,
@@ -131,7 +128,6 @@
         "supportsReasoningEffort": true
       },
       "thinkingLevelMap": {
-        "off": null,
         "minimal": null,
         "low": "low",
         "medium": null,
@@ -177,7 +173,6 @@
         "supportsReasoningEffort": true
       },
       "thinkingLevelMap": {
-        "off": null,
         "minimal": null,
         "low": "low",
         "medium": null,
@@ -290,7 +285,8 @@
         "supportsStrictMode": true,
         "thinkingFormat": "qwen",
         "supportsStore": false,
-        "supportsReasoningEffort": false
+        "supportsReasoningEffort": false,
+        "thinkingTokenBudgetField": "thinking_budget"
       },
       "inputLimits": {
         "images": {
@@ -326,7 +322,8 @@
         "supportsStrictMode": true,
         "thinkingFormat": "qwen",
         "supportsStore": false,
-        "supportsReasoningEffort": false
+        "supportsReasoningEffort": false,
+        "thinkingTokenBudgetField": "thinking_budget"
       },
       "type": "chat"
     },
@@ -353,7 +350,8 @@
         "supportsStrictMode": true,
         "thinkingFormat": "qwen",
         "supportsStore": false,
-        "supportsReasoningEffort": false
+        "supportsReasoningEffort": false,
+        "thinkingTokenBudgetField": "thinking_budget"
       },
       "inputLimits": {
         "images": {
@@ -393,7 +391,6 @@
         "supportsReasoningEffort": true
       },
       "thinkingLevelMap": {
-        "off": null,
         "minimal": null,
         "low": "low",
         "medium": "medium",
@@ -439,7 +436,6 @@
         "supportsReasoningEffort": true
       },
       "thinkingLevelMap": {
-        "off": null,
         "minimal": null,
         "low": "low",
         "medium": "medium",
@@ -459,9 +455,9 @@
       },
       "type": "chat"
     },
-    "chat:qwen4-max-preview": {
-      "id": "qwen4-max-preview",
-      "name": "Qwen4 Max Preview",
+    "chat:qwen4-max": {
+      "id": "qwen4-max",
+      "name": "Qwen4 Max",
       "api": "openai-completions",
       "provider": "qwen-token-plan-individual-cn",
       "baseUrl": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
@@ -477,7 +473,7 @@
         "cacheWrite": 0
       },
       "contextWindow": 1000000,
-      "maxTokens": 393216,
+      "maxTokens": 262144,
       "compat": {
         "supportsStrictMode": true,
         "thinkingFormat": "qwen",
@@ -485,11 +481,11 @@
         "supportsReasoningEffort": true
       },
       "thinkingLevelMap": {
-        "off": null,
+        "off": "none",
         "minimal": null,
         "low": "low",
-        "medium": "medium",
-        "high": null,
+        "medium": null,
+        "high": "high",
         "xhigh": "xhigh",
         "max": null
       },

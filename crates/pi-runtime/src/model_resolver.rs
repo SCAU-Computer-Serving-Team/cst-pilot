@@ -12,13 +12,14 @@ pub const DEFAULT_THINKING_LEVEL: ModelThinkingLevel = ModelThinkingLevel::High;
 /// 各内置服务商的默认对话模型映射（对照 `defaultModelPerProvider`）。
 pub fn default_model_for_provider(provider: &str) -> Option<&'static str> {
     match provider {
-        "ant-ling" => Some("Ring-2.6-1T"),
+        "ant-ling" => Some("Ling-3.1-flash"),
         "anthropic" => Some("claude-opus-5-5"),
         "openai" => Some("gpt-6.2-sol"),
         "openai-codex" => Some("gpt-6.2-sol"),
         "nvidia" => Some("nvidia/nemotron-3.5-super-vl-120b-a12b"),
         "deepseek" => Some("deepseek-v4-pro"),
         "google" => Some("gemini-4-argon"),
+        "google-vertex" => Some("gemini-4-argon"),
         "github-copilot" => Some("gpt-6.1-sol"),
         "openrouter" => Some("moonshotai/kimi-k2.7-code"),
         "vercel-ai-gateway" => Some("zai/glm-5.3"),
@@ -32,12 +33,12 @@ pub fn default_model_for_provider(provider: &str) -> Option<&'static str> {
         "fireworks" => Some("accounts/fireworks/models/kimi-k3"),
         "together" => Some("moonshotai/Kimi-K3"),
         "baseten" => Some("zai-org/GLM-5.3"),
-        "opencode" => Some("kimi-k2.7-code"),
+        "opencode" => Some("kimi-k3.1-pro"),
         "opencode-go" => Some("kimi-k3.1-pro"),
         "kimi-coding" => Some("kimi-for-coding"),
         "meta" => Some("muse-spark-1.3"),
-        "cloudflare-workers-ai" => Some("@cf/moonshotai/kimi-k2.7-code"),
-        "cloudflare-ai-gateway" => Some("workers-ai/@cf/moonshotai/kimi-k2.7-code"),
+        "cloudflare-workers-ai" => Some("@cf/zai-org/glm-5.3"),
+        "cloudflare-ai-gateway" => Some("workers-ai/@cf/zai-org/glm-5.3"),
         "qwen-token-plan"
         | "qwen-token-plan-cn"
         | "qwen-token-plan-individual"
@@ -57,6 +58,7 @@ pub const DEFAULT_PROVIDER_PRIORITY: &[&str] = &[
     "nvidia",
     "deepseek",
     "google",
+    "google-vertex",
     "github-copilot",
     "openrouter",
     "vercel-ai-gateway",

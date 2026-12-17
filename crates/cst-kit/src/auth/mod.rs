@@ -1036,12 +1036,16 @@ mod mask_tests {
         assert_eq!(with_enabled.len(), MAX_VERTEX_PROBE_CANDIDATES);
         assert_eq!(with_enabled[0], "gemini-4-hydrogen");
         assert_eq!(with_enabled[1], "gemini-4-neon");
-        assert!(with_enabled.iter().any(|id| id == "gemini-2.5-flash"));
+        assert!(with_enabled.iter().any(|id| id == "gemini-3-flash-preview"));
 
         let without_enabled = select_vertex_probe_models(&[], &builtin_models, &[]);
         assert_eq!(without_enabled.len(), MAX_VERTEX_PROBE_CANDIDATES);
         assert_eq!(without_enabled[0], "gemini-4-neon");
-        assert!(without_enabled.iter().any(|id| id == "gemini-3.5-flash"));
-        assert!(without_enabled.iter().any(|id| id == "gemini-2.5-flash"));
+        assert!(without_enabled.iter().any(|id| id == "gemini-3.6-flash"));
+        assert!(
+            without_enabled
+                .iter()
+                .any(|id| id == "gemini-3-flash-preview")
+        );
     }
 }

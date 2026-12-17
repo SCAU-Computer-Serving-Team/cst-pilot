@@ -25,9 +25,8 @@
         "supportsReasoningEffort": true
       },
       "thinkingLevelMap": {
-        "off": null,
         "minimal": null,
-        "low": null,
+        "low": "low",
         "medium": null,
         "high": "high",
         "xhigh": null,
@@ -60,7 +59,6 @@
         "supportsReasoningEffort": true
       },
       "thinkingLevelMap": {
-        "off": null,
         "minimal": null,
         "low": null,
         "medium": null,
@@ -95,9 +93,8 @@
         "supportsReasoningEffort": true
       },
       "thinkingLevelMap": {
-        "off": null,
         "minimal": null,
-        "low": null,
+        "low": "low",
         "medium": null,
         "high": "high",
         "xhigh": null,
@@ -131,7 +128,6 @@
         "supportsReasoningEffort": true
       },
       "thinkingLevelMap": {
-        "off": null,
         "minimal": null,
         "low": "low",
         "medium": null,
@@ -177,7 +173,6 @@
         "supportsReasoningEffort": true
       },
       "thinkingLevelMap": {
-        "off": null,
         "minimal": null,
         "low": "low",
         "medium": null,
@@ -197,15 +192,16 @@
       },
       "type": "chat"
     },
-    "chat:glm-5": {
-      "id": "glm-5",
-      "name": "GLM-5",
+    "chat:deepseek-v4.1-flash-1214": {
+      "id": "deepseek-v4.1-flash-1214",
+      "name": "DeepSeek V4.1 Flash 1214",
       "api": "openai-completions",
       "provider": "qwen-token-plan-cn",
       "baseUrl": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
       "reasoning": true,
       "input": [
-        "text"
+        "text",
+        "image"
       ],
       "cost": {
         "input": 0,
@@ -213,8 +209,8 @@
         "cacheRead": 0,
         "cacheWrite": 0
       },
-      "contextWindow": 202752,
-      "maxTokens": 16384,
+      "contextWindow": 1000000,
+      "maxTokens": 384000,
       "compat": {
         "supportsStrictMode": true,
         "thinkingFormat": "qwen",
@@ -223,11 +219,21 @@
       },
       "thinkingLevelMap": {
         "minimal": null,
-        "low": null,
+        "low": "low",
         "medium": null,
         "high": "high",
         "xhigh": null,
         "max": "max"
+      },
+      "inputLimits": {
+        "images": {
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
       },
       "type": "chat"
     },
@@ -335,9 +341,9 @@
       },
       "type": "chat"
     },
-    "chat:kimi-k2.5": {
-      "id": "kimi-k2.5",
-      "name": "Kimi K2.5",
+    "chat:glm-5.4": {
+      "id": "glm-5.4",
+      "name": "GLM-5.4",
       "api": "openai-completions",
       "provider": "qwen-token-plan-cn",
       "baseUrl": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
@@ -352,13 +358,22 @@
         "cacheRead": 0,
         "cacheWrite": 0
       },
-      "contextWindow": 262144,
-      "maxTokens": 98304,
+      "contextWindow": 1048576,
+      "maxTokens": 131072,
       "compat": {
         "supportsStrictMode": true,
         "thinkingFormat": "qwen",
         "supportsStore": false,
-        "supportsReasoningEffort": false
+        "supportsReasoningEffort": true
+      },
+      "thinkingLevelMap": {
+        "off": null,
+        "minimal": null,
+        "low": "low",
+        "medium": null,
+        "high": "high",
+        "xhigh": null,
+        "max": "max"
       },
       "inputLimits": {
         "images": {
@@ -427,7 +442,7 @@
         "cacheWrite": 0
       },
       "contextWindow": 262144,
-      "maxTokens": 262144,
+      "maxTokens": 16384,
       "compat": {
         "supportsStrictMode": true,
         "thinkingFormat": "qwen",
@@ -446,15 +461,16 @@
       },
       "type": "chat"
     },
-    "chat:MiniMax-M2.5": {
-      "id": "MiniMax-M2.5",
-      "name": "MiniMax-M2.5",
+    "chat:kimi-k3.1-pro": {
+      "id": "kimi-k3.1-pro",
+      "name": "Kimi K3.1 Pro",
       "api": "openai-completions",
       "provider": "qwen-token-plan-cn",
       "baseUrl": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
       "reasoning": true,
       "input": [
-        "text"
+        "text",
+        "image"
       ],
       "cost": {
         "input": 0,
@@ -462,13 +478,31 @@
         "cacheRead": 0,
         "cacheWrite": 0
       },
-      "contextWindow": 196608,
-      "maxTokens": 32768,
+      "contextWindow": 1048576,
+      "maxTokens": 1048576,
       "compat": {
         "supportsStrictMode": true,
         "thinkingFormat": "qwen",
         "supportsStore": false,
-        "supportsReasoningEffort": false
+        "supportsReasoningEffort": true
+      },
+      "thinkingLevelMap": {
+        "minimal": null,
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": null,
+        "max": "max"
+      },
+      "inputLimits": {
+        "images": {
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
       },
       "type": "chat"
     },
@@ -495,7 +529,8 @@
         "supportsStrictMode": true,
         "thinkingFormat": "qwen",
         "supportsStore": false,
-        "supportsReasoningEffort": false
+        "supportsReasoningEffort": false,
+        "thinkingTokenBudgetField": "thinking_budget"
       },
       "inputLimits": {
         "images": {
@@ -532,7 +567,8 @@
         "supportsStrictMode": true,
         "thinkingFormat": "qwen",
         "supportsStore": false,
-        "supportsReasoningEffort": false
+        "supportsReasoningEffort": false,
+        "thinkingTokenBudgetField": "thinking_budget"
       },
       "inputLimits": {
         "images": {
@@ -568,7 +604,8 @@
         "supportsStrictMode": true,
         "thinkingFormat": "qwen",
         "supportsStore": false,
-        "supportsReasoningEffort": false
+        "supportsReasoningEffort": false,
+        "thinkingTokenBudgetField": "thinking_budget"
       },
       "type": "chat"
     },
@@ -595,7 +632,8 @@
         "supportsStrictMode": true,
         "thinkingFormat": "qwen",
         "supportsStore": false,
-        "supportsReasoningEffort": false
+        "supportsReasoningEffort": false,
+        "thinkingTokenBudgetField": "thinking_budget"
       },
       "inputLimits": {
         "images": {
@@ -635,7 +673,6 @@
         "supportsReasoningEffort": true
       },
       "thinkingLevelMap": {
-        "off": null,
         "minimal": null,
         "low": "low",
         "medium": "medium",
@@ -681,7 +718,6 @@
         "supportsReasoningEffort": true
       },
       "thinkingLevelMap": {
-        "off": null,
         "minimal": null,
         "low": "low",
         "medium": "medium",
@@ -701,9 +737,9 @@
       },
       "type": "chat"
     },
-    "chat:qwen4-max-preview": {
-      "id": "qwen4-max-preview",
-      "name": "Qwen4 Max Preview",
+    "chat:qwen4-max": {
+      "id": "qwen4-max",
+      "name": "Qwen4 Max",
       "api": "openai-completions",
       "provider": "qwen-token-plan-cn",
       "baseUrl": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
@@ -719,7 +755,7 @@
         "cacheWrite": 0
       },
       "contextWindow": 1000000,
-      "maxTokens": 393216,
+      "maxTokens": 262144,
       "compat": {
         "supportsStrictMode": true,
         "thinkingFormat": "qwen",
@@ -727,11 +763,11 @@
         "supportsReasoningEffort": true
       },
       "thinkingLevelMap": {
-        "off": null,
+        "off": "none",
         "minimal": null,
         "low": "low",
-        "medium": "medium",
-        "high": null,
+        "medium": null,
+        "high": "high",
         "xhigh": "xhigh",
         "max": null
       },

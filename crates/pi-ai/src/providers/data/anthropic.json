@@ -20,9 +20,9 @@
       "contextWindow": 1000000,
       "maxTokens": 128000,
       "thinkingLevelMap": {
-        "off": null,
         "xhigh": "xhigh",
-        "max": "max"
+        "max": "max",
+        "off": null
       },
       "compat": {
         "forceAdaptiveThinking": true,
@@ -90,9 +90,9 @@
       "contextWindow": 1000000,
       "maxTokens": 128000,
       "thinkingLevelMap": {
-        "off": null,
         "xhigh": "xhigh",
-        "max": "max"
+        "max": "max",
+        "off": null
       },
       "compat": {
         "forceAdaptiveThinking": true,
@@ -139,9 +139,9 @@
       "contextWindow": 1000000,
       "maxTokens": 128000,
       "thinkingLevelMap": {
-        "off": null,
         "xhigh": "xhigh",
-        "max": "max"
+        "max": "max",
+        "off": null
       },
       "compat": {
         "forceAdaptiveThinking": true,
@@ -609,13 +609,13 @@
       "contextWindow": 1000000,
       "maxTokens": 128000,
       "thinkingLevelMap": {
-        "off": null,
         "minimal": null,
         "low": "low",
         "medium": "medium",
         "high": "high",
         "xhigh": "xhigh",
-        "max": "max"
+        "max": "max",
+        "off": null
       },
       "compat": {
         "forceAdaptiveThinking": true,
@@ -633,86 +633,6 @@
         "maxRequestBytes": 33554432,
         "images": {
           "maxPerRequest": 600,
-          "resize": {
-            "maxWidth": 2000,
-            "maxHeight": 2000,
-            "maxBytes": 4718592,
-            "jpegQuality": 80
-          }
-        }
-      },
-      "type": "chat"
-    },
-    "chat:claude-sonnet-4-5": {
-      "id": "claude-sonnet-4-5",
-      "name": "Claude Sonnet 4.5 (latest)",
-      "api": "anthropic-messages",
-      "provider": "anthropic",
-      "baseUrl": "https://api.anthropic.com",
-      "reasoning": true,
-      "input": [
-        "text",
-        "image"
-      ],
-      "cost": {
-        "input": 3,
-        "output": 15,
-        "cacheRead": 0.3,
-        "cacheWrite": 3.75
-      },
-      "contextWindow": 200000,
-      "maxTokens": 64000,
-      "compat": {
-        "supportsStrictTools": true
-      },
-      "promptCache": {
-        "short": 300,
-        "long": 3600
-      },
-      "inputLimits": {
-        "maxRequestBytes": 33554432,
-        "images": {
-          "maxPerRequest": 100,
-          "resize": {
-            "maxWidth": 2000,
-            "maxHeight": 2000,
-            "maxBytes": 4718592,
-            "jpegQuality": 80
-          }
-        }
-      },
-      "type": "chat"
-    },
-    "chat:claude-sonnet-4-5-20250929": {
-      "id": "claude-sonnet-4-5-20250929",
-      "name": "Claude Sonnet 4.5",
-      "api": "anthropic-messages",
-      "provider": "anthropic",
-      "baseUrl": "https://api.anthropic.com",
-      "reasoning": true,
-      "input": [
-        "text",
-        "image"
-      ],
-      "cost": {
-        "input": 3,
-        "output": 15,
-        "cacheRead": 0.3,
-        "cacheWrite": 3.75
-      },
-      "contextWindow": 200000,
-      "maxTokens": 64000,
-      "compat": {
-        "supportsStrictTools": true
-      },
-      "promptCache": {
-        "short": 300,
-        "long": 3600
-      },
-      "inputLimits": {
-        "maxRequestBytes": 33554432,
-        "images": {
-          "maxPerRequest": 100,
           "resize": {
             "maxWidth": 2000,
             "maxHeight": 2000,
@@ -833,13 +753,13 @@
       "contextWindow": 1000000,
       "maxTokens": 128000,
       "thinkingLevelMap": {
-        "off": null,
         "minimal": null,
         "low": "low",
         "medium": "medium",
         "high": "high",
         "xhigh": "xhigh",
-        "max": "max"
+        "max": "max",
+        "off": null
       },
       "compat": {
         "forceAdaptiveThinking": true,

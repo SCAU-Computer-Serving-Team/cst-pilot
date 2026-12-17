@@ -908,7 +908,7 @@ async fn vertex_probe_prefers_enabled_models_from_settings_and_falls_back_on_404
     // Without enabled models, 404 on newer models falls back across catalog versions until one succeeds.
     f.write("settings.json", json!({ "enabledModels": [] }));
     let (fallback_url, fallback_paths, fallback_server) =
-        spawn_vertex_probe_mock(Some("gemini-2.5-flash"), None).await;
+        spawn_vertex_probe_mock(Some("gemini-3-flash-preview"), None).await;
     let fallback_res = a
         .probe_api_key_connection(
             cst_kit::auth::ProviderProbeInput {
@@ -930,7 +930,7 @@ async fn vertex_probe_prefers_enabled_models_from_settings_and_falls_back_on_404
     );
     assert_eq!(
         seen.last().map(String::as_str),
-        Some("/v1/publishers/google/models/gemini-2.5-flash:countTokens")
+        Some("/v1/publishers/google/models/gemini-3-flash-preview:countTokens")
     );
 
     // Auth errors (401/403) must fail immediately on the first attempt without trying other models.
