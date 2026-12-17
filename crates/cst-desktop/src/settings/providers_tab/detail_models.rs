@@ -41,7 +41,7 @@ impl ProvidersTabView {
                 };
                 let ctx_spec = format!(
                     "{} 上下文",
-                    format_token_window(m.context_window.unwrap_or(128_000))
+                    format_token_window(m.context_window.unwrap_or(262_144))
                 );
                 let chk_mark = motion::animated_checkbox_mark(
                     format!("prov-chk-{full_id}"),

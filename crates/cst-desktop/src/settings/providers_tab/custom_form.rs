@@ -113,8 +113,8 @@ impl ProvidersTabView {
                 let cw = m
                     .get("contextWindow")
                     .and_then(Value::as_u64)
-                    .unwrap_or(128_000);
-                let mt = m.get("maxTokens").and_then(Value::as_u64).unwrap_or(16_384);
+                    .unwrap_or(262_144);
+                let mt = m.get("maxTokens").and_then(Value::as_u64).unwrap_or(65_536);
                 let reasoning = m.get("reasoning").and_then(Value::as_bool).unwrap_or(false);
                 let image = m.get("image").and_then(Value::as_bool).unwrap_or(false);
                 let id_inp = cx.new(|cx| {
@@ -310,7 +310,7 @@ impl ProvidersTabView {
             reasoning_focus,
             image_focus,
             remove_focus,
-            context_window: 128_000,
+            context_window: 262_144,
             max_tokens: 65_536,
             reasoning: true,
             image: false,

@@ -13,6 +13,8 @@ use tokio_util::sync::CancellationToken;
 use super::{oa::OaClient, storage::JsonFiles};
 const TTL: u64 = 300_000;
 const RETRY: u64 = 30_000;
+const FALLBACK_CONTEXT_WINDOW: u64 = 262_144;
+const FALLBACK_MAX_TOKENS: u64 = 65_536;
 #[derive(Default)]
 struct State {
     entry: Option<ModelsStoreEntry>,
@@ -93,7 +95,7 @@ impl Catalog {
         // Builtins are ordered with first-party providers before aggregators.
         let known = self.official.iter().find(|m| m.id == metadata_id);
         let mut value = json!({"id":id,"name":id,"api":"openai-completions","provider":"cstoa","baseUrl":self.client.model_base(credential),
-            "input":["text"],"reasoning":false,"contextWindow":32768,"maxTokens":4096,
+            "input":["text"],"reasoning":false,"contextWindow":FALLBACK_CONTEXT_WINDOW,"maxTokens":FALLBACK_MAX_TOKENS,
             "cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"compat":{"maxTokensField":"max_tokens","supportsReasoningEffort":false}});
         if let Some(model) = known {
             let serialized = serde_json::to_value(model).map_err(|_| "模型规格编码失败。")?;

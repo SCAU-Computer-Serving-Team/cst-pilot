@@ -337,8 +337,8 @@ impl AuthRuntime {
             .into_iter()
             .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
             .map(|(n, _)| n)
-            .unwrap_or(16384);
-        json!({"contextWindow":262144,"maxTokens":max})
+            .unwrap_or(65_536);
+        json!({"contextWindow":262_144,"maxTokens":max})
     }
     pub fn custom_providers(&self) -> Result<Vec<String>, String> {
         let value = config(
@@ -374,8 +374,8 @@ impl AuthRuntime {
         };
         let models: Vec<Value> = p["models"].as_array().expect("validated").iter().map(|m| json!({
             "id":m["id"],"name":m.get("name").unwrap_or(&m["id"]),
-            "contextWindow":m.get("contextWindow").and_then(Value::as_u64).unwrap_or(128000),
-            "maxTokens":m.get("maxTokens").and_then(Value::as_u64).unwrap_or(16384),
+            "contextWindow":m.get("contextWindow").and_then(Value::as_u64).unwrap_or(262_144),
+            "maxTokens":m.get("maxTokens").and_then(Value::as_u64).unwrap_or(65_536),
             "reasoning":m["reasoning"] == true,
             "image":m["input"].as_array().is_some_and(|v| v.iter().any(|v| v == "image"))
         })).collect();

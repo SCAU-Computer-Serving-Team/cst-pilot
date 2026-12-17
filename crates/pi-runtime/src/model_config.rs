@@ -675,8 +675,8 @@ pub fn model_from_json(
         input_limits: def.input_limits.clone(),
         cost: def.cost.clone().unwrap_or_default(),
         prompt_cache: def.prompt_cache.clone(),
-        context_window: def.context_window.unwrap_or(128_000),
-        max_tokens: def.max_tokens.unwrap_or(16_384),
+        context_window: def.context_window.unwrap_or(262_144),
+        max_tokens: def.max_tokens.unwrap_or(65_536),
         sampling_params: def.sampling_params.clone(),
         sampling_params_by_thinking_level: def.sampling_params_by_thinking_level.clone(),
         headers: merge_string_headers_case_insensitive(

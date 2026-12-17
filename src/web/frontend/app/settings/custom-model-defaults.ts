@@ -1,5 +1,5 @@
 export const DEFAULT_CONTEXT_WINDOW = 256 * 1024;
-export const FALLBACK_MAX_TOKENS = 16384;
+export const FALLBACK_MAX_TOKENS = 64 * 1024;
 
 /** 同频时取较小输出上限，保证目录顺序变化不影响结果。 */
 export function commonOutputLimit(models: { maxTokens?: number }[]): number {

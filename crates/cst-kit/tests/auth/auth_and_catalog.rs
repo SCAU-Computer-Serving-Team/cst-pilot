@@ -173,14 +173,9 @@ async fn api_key_login_preserves_other_services_and_official_specs_without_remot
         assert_eq!(model.compat.as_ref().unwrap().force_adaptive_thinking, None);
         assert_eq!(model.compat.as_ref().unwrap().omit_max_tokens, Some(true));
     }
-    assert_eq!(
-        models
-            .iter()
-            .find(|m| m.id == "new-model")
-            .unwrap()
-            .context_window,
-        32768
-    );
+    let fallback = models.iter().find(|m| m.id == "new-model").unwrap();
+    assert_eq!(fallback.context_window, 262_144);
+    assert_eq!(fallback.max_tokens, 65_536);
     let stored = fixture.json("models-store.json");
     assert_eq!(stored["cstoa"]["etag"].as_str().unwrap().len(), 64);
     assert!(!stored.to_string().contains("test-api-key"));
