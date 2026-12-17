@@ -353,6 +353,46 @@ impl DesktopHarness {
         .expect("switch_view");
     }
 
+    /// Waits on client/server state without forcing an unoptimized GPUI layout and paint pass
+    /// every 25ms, preventing debug-mode frame rendering from starving external Windows child
+    /// processes (e.g. PowerShell 5.1 / WMI) on CI runners.
+    pub async fn wait_for_client(
+        &self,
+        cx: &mut TestAppContext,
+        timeout: Duration,
+        mut ready: impl FnMut() -> bool,
+    ) {
+        self.render_frame(cx);
+        let interval = Duration::from_millis(25);
+        let frame_cadence = Duration::from_millis(500);
+        let deadline = Instant::now() + timeout;
+        let mut last_frame = Instant::now();
+        loop {
+            cx.executor().run_until_parked();
+            if ready() {
+                self.render_frame(cx);
+                return;
+            }
+            if last_frame.elapsed() >= frame_cadence {
+                self.render_frame(cx);
+                last_frame = Instant::now();
+                if ready() {
+                    return;
+                }
+            }
+            assert!(
+                Instant::now() < deadline,
+                "UI condition timed out after {timeout:?}"
+            );
+            let sleep = {
+                let _runtime = self.rt().enter();
+                tokio::time::sleep(interval)
+            };
+            sleep.await;
+            cx.executor().advance_clock(interval);
+        }
+    }
+
     /// Waits until the active session finishes running and contains at least one assistant text
     /// matching `expected_substring`.
     pub async fn wait_for_assistant_text(
@@ -364,7 +404,7 @@ impl DesktopHarness {
         self.record_step(format!("wait_for_assistant_text:{expected_substring}"));
         let client = self.client.clone();
         let needle = expected_substring.to_owned();
-        self.wait_for(cx, timeout, move |_, _| {
+        self.wait_for_client(cx, timeout, move || {
             let snap = client.snapshot();
             let Some(sid) = client.with_workspace(|ws| ws.active_session_id().map(str::to_owned))
             else {

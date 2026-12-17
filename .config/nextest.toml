@@ -47,3 +47,8 @@ junit = { path = "junit.xml" }
 [[profile.ci.overrides]]
 filter = 'package(cst-e2e) & binary(desktop_tui_e2e)'
 test-group = 'desktop-headless-ci'
+
+[[profile.ci.overrides]]
+filter = 'package(cst-e2e) & binary(desktop_tui_e2e) & test(/pwsh_real_execution/)'
+threads-required = 'num-test-threads'
+slow-timeout = { period = "60s", terminate-after = 2 }
