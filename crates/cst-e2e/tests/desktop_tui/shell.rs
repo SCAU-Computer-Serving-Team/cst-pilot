@@ -406,6 +406,9 @@ async fn batch_deletes_new_sessions_without_model_requests(cx: &mut TestAppConte
         app.wait_for_element(cx, "all-sessions-batch-delete-btn", UI)
             .await;
         app.click(cx, "all-sessions-batch-delete-btn");
+        app.wait_for_element(cx, "all-sessions-confirm-batch-delete-btn", UI)
+            .await;
+        app.click(cx, "all-sessions-confirm-batch-delete-btn");
         app.wait_for(cx, UI, |_, cx| {
             !app.shell
                 .read(cx)
