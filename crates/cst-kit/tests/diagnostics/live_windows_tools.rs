@@ -430,16 +430,24 @@ fn live_sys_all_five_scopes() {
     let gpu_ms = t3.elapsed().as_millis();
     let g = &gpu_res["gpu"];
     assert!(!g["adapters"].as_array().unwrap().is_empty());
+    assert!(g["adapterMemory"].is_array());
     for row in g["byGpuPct"].as_array().unwrap() {
         let pct = row["gpuPct"].as_f64().unwrap();
         assert!((0.0..=100.0).contains(&pct));
     }
     println!(
-        "[live] sys(gpu): {}ms, adapters={}, nvidia_is_arr={}, engineSamples={}, counterErrors={}, degraded={:?}",
+        "[live] sys(gpu): {}ms, adapters={}, nvidia_is_arr={}, engineSamples={}, adapterMemory={}, topMem={:?}, counterErrors={}, degraded={:?}",
         gpu_ms,
         g["adapters"].as_array().unwrap().len(),
         g["nvidia"].is_array(),
         g["engineSamples"],
+        g["adapterMemory"],
+        g["byDedicatedMB"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .take(5)
+            .collect::<Vec<_>>(),
         g["counterErrors"],
         g.get("degraded")
     );

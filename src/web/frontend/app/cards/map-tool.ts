@@ -130,6 +130,7 @@ const groupHeadings: Record<string, (entry: Record<string, unknown>, index: numb
 	claims: (_, index) => `主张判断 · ${index + 1}`,
 	pagefile: (entry, index) => `页面文件 · ${firstOf([entry.name], String(index + 1))}`,
 	thermalZones: (entry, index) => `热区 · ${firstOf([entry.zone], String(index + 1))}`,
+	adapterMemory: (entry, index) => `适配器显存 · ${firstOf([entry.adapter], String(index + 1))}`,
 	drivers: (entry, index) => `驱动 · ${firstOf([entry.device], String(index + 1))}`,
 	skippedRoots: (entry, index) => `跳过卷 · ${firstOf([entry.root], String(index + 1))}`,
 };

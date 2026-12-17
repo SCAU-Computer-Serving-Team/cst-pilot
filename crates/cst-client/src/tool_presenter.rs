@@ -631,7 +631,11 @@ fn base_field_title(key: &str) -> Option<&'static str> {
         "ioKBs" => "读写速率",
         "byGpuPct" | "gpuPct" => "GPU 占用",
         "byDedicatedMB" => "显存占用",
+        "adapterMemory" => "适配器显存",
+        "adapter" => "适配器",
         "dedicatedMB" => "显存",
+        "committedMB" => "已提交显存",
+        "sharedMB" => "共享显存",
         "engtypes" => "引擎",
         "adapters" => "显示适配器",
         "driver" | "drivers" => "驱动",
@@ -1107,6 +1111,10 @@ fn group_heading(key: &str, entry: &Map<String, Value>, index: usize) -> Option<
             first_non_empty(&[entry.get("name")], &idx1)
         ),
         "thermalZones" => format!("热区 · {}", first_non_empty(&[entry.get("zone")], &idx1)),
+        "adapterMemory" => format!(
+            "适配器显存 · {}",
+            first_non_empty(&[entry.get("adapter")], &idx1)
+        ),
         "drivers" => format!("驱动 · {}", first_non_empty(&[entry.get("device")], &idx1)),
         "skippedRoots" => format!("跳过卷 · {}", first_non_empty(&[entry.get("root")], &idx1)),
         _ => return None,

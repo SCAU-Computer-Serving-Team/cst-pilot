@@ -211,6 +211,51 @@ fn gpu_uses_busiest_engine_across_adapters_and_filters_one_mib_instances() {
     assert!(value.get("counterErrors").is_none());
 }
 #[test]
+fn gpu_aggregates_local_committed_shared_and_adapter_memory() {
+    let counters = CounterBatch {
+        samples: vec![
+            sample("memory", "pid_42_luid_a_phys_0", 400.0 * 1048576.0),
+            sample("committed", "pid_42_luid_a_phys_0", 1200.0 * 1048576.0),
+            sample("shared", "pid_42_luid_a_phys_0", 30.0 * 1048576.0),
+            // Pure UMA / paged-out process with zero local VRAM still ranks by committed/shared
+            sample("committed", "pid_77_luid_a_phys_0", 600.0 * 1048576.0),
+            sample("shared", "pid_77_luid_a_phys_0", 50.0 * 1048576.0),
+            // Sub-1MiB noise excluded
+            sample("committed", "pid_99_luid_a_phys_0", 200_000.0),
+            sample("adapter_dedicated", "luid_a_phys_0", 8845.0 * 1048576.0),
+            sample("adapter_shared", "luid_a_phys_0", 261.0 * 1048576.0),
+            sample("adapter_committed", "luid_a_phys_0", 9710.0 * 1048576.0),
+        ],
+        errors: vec![],
+    };
+    let value = sys_load::gpu_result(
+        &counters,
+        &[json!({"Name":"RTX","PNPDeviceID":"PCI\\VEN_10DE"})],
+        &[
+            json!({"ProcessId":42,"Name":"dwm.exe"}),
+            json!({"ProcessId":77,"Name":"igpu_app.exe"}),
+        ],
+        10,
+    );
+    let mem = value["byDedicatedMB"].as_array().unwrap();
+    assert_eq!(mem.len(), 2);
+    assert_eq!(mem[0]["name"], "dwm");
+    assert_eq!(mem[0]["dedicatedMB"], 400.0);
+    assert_eq!(mem[0]["committedMB"], 1200.0);
+    assert_eq!(mem[0]["sharedMB"], 30.0);
+    assert_eq!(mem[1]["name"], "igpu_app");
+    assert_eq!(mem[1]["dedicatedMB"], 0.0);
+    assert_eq!(mem[1]["committedMB"], 600.0);
+    assert_eq!(mem[1]["sharedMB"], 50.0);
+
+    let adapters = value["adapterMemory"].as_array().unwrap();
+    assert_eq!(adapters.len(), 1);
+    assert_eq!(adapters[0]["adapter"], "luid_a_phys_0");
+    assert_eq!(adapters[0]["dedicatedMB"], 8845.0);
+    assert_eq!(adapters[0]["sharedMB"], 261.0);
+    assert_eq!(adapters[0]["committedMB"], 9710.0);
+}
+#[test]
 fn gpu_retries_engine_once_and_preserves_nvidia_error() {
     let hardware = Hardware {
         batches: Mutex::new(VecDeque::from([

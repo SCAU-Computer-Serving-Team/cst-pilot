@@ -31,7 +31,7 @@ description: runbook 命令清单管理：新建（plan）、废弃（deprecate�
 4. **双端备份与建目录写法**：向机主桌面与 `<kit_root>\artifacts\<日期>\backups\` 备份时，先执行 `New-Item -ItemType Directory -Force "<完整目录路径>"`（**禁止拆写 `-Path` + `-Name`**），再用 `Copy-Item` 或 `Tee-Object -FilePath "<桌面绝对路径>" | Out-File -Encoding UTF8 "<工具箱绝对路径>"`。`Out-File`/`Copy-Item`/`Add-Content`/`Tee-Object` 仅认受支持参数（如 `Out-File` 禁传 `-Width`/`-Confirm`），目标路径禁含通配符或备用数据流。
 5. **高危红线与专项命令白名单**：
    - `SoftwareDistribution` 须停服务后用 `Rename-Item "C:\Windows\SoftwareDistribution" "SoftwareDistribution.old"`，禁直接 `Remove-Item` 整目录。虚拟内存一律指引在系统设置界面调整，不写入清单。禁用 `schtasks /Change`（改用 `Disable-ScheduledTask`）、`sc.exe create`/`binPath=`、覆盖写 `System32`（`hosts` 等敏感文件只用 `Copy-Item` 备份）、格式化/`diskpart`/改写引导，以及 `disk` 技能 `DO NOT` 路径。
-   - 只读留档与官方管理命令须严格匹配格式：`schtasks` 仅允许 `/query` 紧跟命令后，`manage-bde` 仅认 `-status`、`-status <盘符:>` 或 `-protectors -get <盘符:>`，`reg export`/`save` 禁止导出 `HKLM\SAM`/`SECURITY`/`SYSTEM` 根键与凭据子键，`wsl` 仅允许官方管理子命令（`--status`/`--list`/`--shutdown`/`--terminate`/`--manage`/`--export`/`--import`）。
+   - 只读留档与官方管理命令须严格匹配格式：`schtasks` 仅允许 `/query` 紧跟命令后，`manage-bde` 仅认 `-status`、`-status <盘符:>` 或 `-protectors -get <盘符:>`，`reg export`/`save` 禁止导出配置单元根键与 `HKLM\SAM`/`SECURITY`；`HKLM\SYSTEM` 下仅允许导出 `CurrentControlSet\Control\<子键>`（不含 `LSA`/`SecurePipeServers`），`Services\*` 同样会被拦截（服务配置备份改用 `Get-Service` 或 `sc.exe qc` 导出文本）；`wsl` 仅允许官方管理子命令（`--status`/`--list`/`--shutdown`/`--terminate`/`--manage`/`--export`/`--import`）。
 
 ## 报错原因与恢复
 

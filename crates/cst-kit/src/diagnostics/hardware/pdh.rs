@@ -191,7 +191,18 @@ pub(super) fn sample(
     let specs: &[(&'static str, &'static str)] = match set {
         CounterSet::Gpu => &[
             ("engine", r"\GPU Engine(*)\Utilization Percentage"),
-            ("memory", r"\GPU Process Memory(*)\Dedicated Usage"),
+            ("memory", r"\GPU Process Memory(*)\Local Usage"),
+            ("committed", r"\GPU Process Memory(*)\Total Committed"),
+            ("shared", r"\GPU Process Memory(*)\Shared Usage"),
+            (
+                "adapter_dedicated",
+                r"\GPU Adapter Memory(*)\Dedicated Usage",
+            ),
+            ("adapter_shared", r"\GPU Adapter Memory(*)\Shared Usage"),
+            (
+                "adapter_committed",
+                r"\GPU Adapter Memory(*)\Total Committed",
+            ),
         ],
         CounterSet::Sensor => &[
             ("thermal", r"\Thermal Zone Information(*)\Temperature"),

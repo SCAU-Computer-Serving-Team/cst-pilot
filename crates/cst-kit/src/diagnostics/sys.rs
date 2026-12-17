@@ -616,6 +616,7 @@ pub fn output_schema() -> Value {
                 "properties": {
                     "byGpuPct": { "type": "array", "items": { "type": "object" } },
                     "byDedicatedMB": { "type": "array", "items": { "type": "object" } },
+                    "adapterMemory": { "type": "array", "items": { "type": "object" } },
                     "adapters": { "type": "array", "items": { "type": "object" } },
                     "nvidia": { "type": ["array", "null"], "items": { "type": "object" } },
                     "notice": { "type": "string" }

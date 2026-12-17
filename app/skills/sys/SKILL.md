@@ -14,7 +14,7 @@ description: sys 实时系统状态诊断：整机负载（overview）、进程�
 | `overview` | `uptime` 为对象 `{ bootTime, text, totalHours }`，`mem` 单位为 MiB。单次 `pool.nonpagedMB` 偏高不单独定性驱动泄漏，需结合进程排行与持续变化判断 |
 | `proc` | 约 1.2s 双采差分。瞬间突发负载会低估，采样窗口内新建或退出的进程不入榜，无权限进程 `path` 为 `null` |
 | `io` | `byIo[]` 统计进程全量 I/O 传输字节（含网络与管道，净增量 `<= 0` 或窗口内进出进程不入榜），**不可与 `disks[]` 物理盘吞吐直接相加**。原生采样缺计数时自动回退 WMI |
-| `gpu` | `byGpuPct[]` 取跨适配器最繁忙单引擎最大值，`byDedicatedMB[]` 将同 PID 跨适配器 `> 1 MiB` 显存实例累加（两者口径不同）。`adapters[]` 中 USB 可能是外接显示设备。`nvidia` 无 `nvidia-smi` 时为 `null`，执行或解析失败时为 `{"error": "..."}` 对象。`engineSamples` 为采样样本数，不代表负载进程数 |
+| `gpu` | `byGpuPct[]` 取跨适配器最繁忙单引擎最大值；`byDedicatedMB[]` 统计同 PID 跨适配器 `> 1 MiB` 的常驻本地显存（`Local Usage`，避免 WDDM `Dedicated Usage` 共享句柄虚高），附带已提交显存（`committedMB`）与共享显存（`sharedMB`），核显纯共享场景按已提交/共享排序；`adapterMemory[]` 为各适配器整卡显存（全厂商可用）。`adapters[]` 中 USB 可能是外接显示设备。`nvidia` 无 `nvidia-smi` 时为 `null`，执行或解析失败时为 `{"error": "..."}` 对象。`engineSamples` 为采样样本数，不代表负载进程数 |
 | `sensor` | `thermalZones[]` 仅保留 `-50..=150°C` 有效温度热区（仅有 `passivePct` 无有效温度会被过滤）。`passivePct` 不单独证明过热，低频须结合负载区分省电还是降频 |
 | `ports` | 同进程同端口多地址已合并且 TCP 优先 UDP。传空数组 `ports: []` 等同不过滤返回全量监听。查特定高位端口显式传 `ports: [3306, ...]` 避开 `top`（默认 50）截断。`pid: 0` 或瞬退进程 `process`/`path` 为 `null` |
 

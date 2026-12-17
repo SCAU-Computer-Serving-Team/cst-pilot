@@ -399,11 +399,50 @@ fn gpu_result_with_names(
     names: &HashMap<u64, String>,
     top: usize,
 ) -> Value {
+    #[derive(Default)]
+    struct ProcessMemory {
+        local_mb: f64,
+        committed_mb: f64,
+        shared_mb: f64,
+    }
+    #[derive(Default)]
+    struct AdapterMemory {
+        dedicated_mb: f64,
+        shared_mb: f64,
+        committed_mb: f64,
+    }
+
     let mut engine: BTreeMap<u64, Vec<Value>> = BTreeMap::new();
-    let mut memory: BTreeMap<u64, f64> = BTreeMap::new();
+    let mut memory: BTreeMap<u64, ProcessMemory> = BTreeMap::new();
+    let mut adapter_mem: BTreeMap<String, AdapterMemory> = BTreeMap::new();
     for sample in &counters.samples {
         if !sample.value.is_finite() {
             continue;
+        }
+        match sample.counter.as_str() {
+            "adapter_dedicated" if sample.value > 1048576.0 => {
+                adapter_mem
+                    .entry(sample.instance.clone())
+                    .or_default()
+                    .dedicated_mb += rounded(sample.value / 1048576.0, 0);
+                continue;
+            }
+            "adapter_shared" if sample.value > 1048576.0 => {
+                adapter_mem
+                    .entry(sample.instance.clone())
+                    .or_default()
+                    .shared_mb += rounded(sample.value / 1048576.0, 0);
+                continue;
+            }
+            "adapter_committed" if sample.value > 1048576.0 => {
+                adapter_mem
+                    .entry(sample.instance.clone())
+                    .or_default()
+                    .committed_mb += rounded(sample.value / 1048576.0, 0);
+                continue;
+            }
+            "adapter_dedicated" | "adapter_shared" | "adapter_committed" => continue,
+            _ => {}
         }
         let Some(id) = pid(&sample.instance) else {
             continue;
@@ -432,8 +471,14 @@ fn gpu_result_with_names(
                 .entry(id)
                 .or_default()
                 .push(json!({"adapter":adapter,"type":kind,"gpuPct":pct}));
-        } else if sample.counter == "memory" && sample.value > 1048576.0 {
-            *memory.entry(id).or_default() += rounded(sample.value / 1048576.0, 0);
+        } else if sample.value > 1048576.0 {
+            let mb = rounded(sample.value / 1048576.0, 0);
+            match sample.counter.as_str() {
+                "memory" => memory.entry(id).or_default().local_mb += mb,
+                "committed" => memory.entry(id).or_default().committed_mb += mb,
+                "shared" => memory.entry(id).or_default().shared_mb += mb,
+                _ => {}
+            }
         }
     }
     let mut by_pct:Vec<Value>=engine.into_iter().map(|(id,engines)|{
@@ -443,15 +488,65 @@ fn gpu_result_with_names(
     }).collect();
     let mut by_mem: Vec<Value> = memory
         .into_iter()
-        .map(|(id, mb)| json!({"pid":id,"name":names.get(&id),"dedicatedMB":mb}))
+        .map(|(id, m)| {
+            let mut row = serde_json::Map::new();
+            row.insert("pid".into(), json!(id));
+            row.insert("name".into(), json!(names.get(&id)));
+            row.insert("dedicatedMB".into(), json!(m.local_mb));
+            if m.committed_mb > 0.0 {
+                row.insert("committedMB".into(), json!(m.committed_mb));
+            }
+            if m.shared_mb > 0.0 {
+                row.insert("sharedMB".into(), json!(m.shared_mb));
+            }
+            Value::Object(row)
+        })
         .collect();
     descending(&mut by_pct, "gpuPct");
     by_pct.truncate(top);
-    descending(&mut by_mem, "dedicatedMB");
+    by_mem.sort_by(|a, b| {
+        let key = |v: &Value| {
+            (
+                v["dedicatedMB"].as_f64().unwrap_or(0.0),
+                v["committedMB"].as_f64().unwrap_or(0.0),
+                v["sharedMB"].as_f64().unwrap_or(0.0),
+            )
+        };
+        let (ad, ac, as_) = key(a);
+        let (bd, bc, bs) = key(b);
+        bd.total_cmp(&ad)
+            .then_with(|| bc.total_cmp(&ac))
+            .then_with(|| bs.total_cmp(&as_))
+            .then_with(|| a["pid"].as_u64().cmp(&b["pid"].as_u64()))
+    });
     by_mem.truncate(top);
-    let mut out = json!({"engineSamples":counters.samples.iter().filter(|s|s.counter=="engine").count(),"byGpuPct":by_pct,"byDedicatedMB":by_mem,
+    let mut adapter_memory: Vec<Value> = adapter_mem
+        .into_iter()
+        .map(|(adapter, m)| {
+            json!({
+                "adapter": adapter,
+                "dedicatedMB": m.dedicated_mb,
+                "sharedMB": m.shared_mb,
+                "committedMB": m.committed_mb,
+            })
+        })
+        .collect();
+    adapter_memory.sort_by(|a, b| {
+        let (ad, ac) = (
+            a["dedicatedMB"].as_f64().unwrap_or(0.0),
+            a["committedMB"].as_f64().unwrap_or(0.0),
+        );
+        let (bd, bc) = (
+            b["dedicatedMB"].as_f64().unwrap_or(0.0),
+            b["committedMB"].as_f64().unwrap_or(0.0),
+        );
+        bd.total_cmp(&ad)
+            .then_with(|| bc.total_cmp(&ac))
+            .then_with(|| a["adapter"].as_str().cmp(&b["adapter"].as_str()))
+    });
+    let mut out = json!({"engineSamples":counters.samples.iter().filter(|s|s.counter=="engine").count(),"byGpuPct":by_pct,"byDedicatedMB":by_mem,"adapterMemory":adapter_memory,
         "adapters":adapters.iter().map(|r|json!({"name":r["Name"],"vendor":r["AdapterCompatibility"],"driver":r["DriverVersion"],"status":r["Status"],"bus":r["PNPDeviceID"].as_str().and_then(|v|v.split('\\').next())})).collect::<Vec<_>>(),
-        "notice":"GPU 利用率取每进程跨适配器最繁忙的单一引擎，不累加并行引擎；engines 仅保留非零负载引擎样本。byDedicatedMB 仅聚合大于 1 MiB 的专用显存实例。nvidia 为按 uuid/pciBusId 区分的 NVIDIA 显卡状态，null 表示系统无 nvidia-smi。失败来源见 counterErrors/collectionErrors。"});
+        "notice":"GPU 利用率取每进程跨适配器最繁忙的单一引擎，不累加并行引擎；engines 仅保留非零负载引擎样本。byDedicatedMB 采集进程实际常驻本地显存（GPU Process Memory\\Local Usage，避免 WDDM Dedicated Usage 跨进程共享句柄虚高），同步附带已提交显存（committedMB）与共享显存（sharedMB），仅聚合大于 1 MiB 的实例；adapterMemory 为各适配器整卡显存（GPU Adapter Memory）。nvidia 为按 uuid/pciBusId 区分的 NVIDIA 显卡状态，null 表示系统无 nvidia-smi。失败来源见 counterErrors/collectionErrors。"});
     if !counters.errors.is_empty() {
         out["counterErrors"] = counter_errors(counters);
     }
