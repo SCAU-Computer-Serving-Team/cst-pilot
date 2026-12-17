@@ -104,7 +104,7 @@ test("设置配置使用独立表单页，账号登录保留登录页", () => {
 	assert.equal(new URL(loginPath("cstoa", "oauth"), "http://localhost").pathname, "/login");
 });
 
-test("登录成功按实际服务和方式返回：CSTOA OAuth到账号，其他方式到模型服务", () => {
+test("登录成功按实际服务和方式返回：CSTOA OAuth到账号，其他方式到提供商", () => {
 	assert.equal(loginSuccessPath("cstoa", "oauth", "/account"), "/account");
 	assert.equal(loginSuccessPath("cstoa", "oauth", "/settings#accounts"), "/account");
 	assert.equal(loginSuccessPath("kimi-coding", "oauth", "/account"), "/settings#accounts");

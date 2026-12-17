@@ -31,11 +31,9 @@ export function ProviderPicker({
 			}}
 			isDisabled={disabled || !providers.length}
 		>
-			<Label>模型服务</Label>
+			<Label>提供商</Label>
 			<Select.Trigger ref={trigger} className="login-input">
-				<Select.Value>
-					{providers.find((provider) => provider.id === selected)?.name ?? "选择模型服务"}
-				</Select.Value>
+				<Select.Value>{providers.find((provider) => provider.id === selected)?.name ?? "选择提供商"}</Select.Value>
 				<ChevronDown size={14} aria-hidden="true" />
 			</Select.Trigger>
 			<Select.Popover

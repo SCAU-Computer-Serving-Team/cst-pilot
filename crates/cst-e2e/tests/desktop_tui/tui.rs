@@ -119,7 +119,7 @@ async fn tui_command_overlays_render_against_real_session_and_model_catalog(
             ("/resume", "切换历史会话"),
             ("/model", "选择当前会话模型"),
             ("/thinking", "选择思考强度"),
-            ("/logout", "选择要退出的服务商"),
+            ("/logout", "选择要退出的提供商"),
             ("/name", "重命名当前会话"),
         ] {
             command(app, cx, cmd);
@@ -149,7 +149,7 @@ async fn tui_command_overlays_render_against_real_session_and_model_catalog(
             }
             if cmd == "/logout" {
                 app.press(cx, "enter");
-                assert!(tui_text(app, cx).contains("确认退出服务商"));
+                assert!(tui_text(app, cx).contains("确认退出提供商"));
                 app.press(cx, "escape");
             }
             app.press(cx, "escape");

@@ -516,7 +516,7 @@ impl AuthRuntime {
                 .await
                 .map_err(CustomProviderError::config_unavailable)?;
             return Err(CustomProviderError::invalid(
-                "模型服务无法加载，已保留原配置，请检查参数后重试。",
+                "提供商无法加载，已保留原配置，请检查参数后重试。",
             ));
         }
         self.invalidate_account();
@@ -565,7 +565,7 @@ impl AuthRuntime {
                 .await
                 .map_err(CustomProviderError::config_unavailable)?;
             return Err(CustomProviderError::invalid(
-                "模型服务无法刷新，已保留原配置。",
+                "提供商无法刷新，已保留原配置。",
             ));
         }
         self.invalidate_account();
@@ -880,7 +880,7 @@ impl AuthRuntime {
         base_url: Option<&str>,
     ) -> Result<Option<String>, CustomProviderError> {
         if self.runtime.models().get_provider(provider_id).is_none() {
-            return Err(CustomProviderError::invalid("请求的模型服务不存在"));
+            return Err(CustomProviderError::invalid("请求的提供商不存在"));
         }
         let cleaned = base_url.map(str::trim).filter(|s| !s.is_empty());
         let normalized_set = match cleaned {

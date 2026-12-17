@@ -22,9 +22,9 @@ export default function ProviderConfiguration() {
 				/>
 			) : !state.loading && !state.error ? (
 				<>
-					<SettingsHeading title="模型服务不存在" back />
+					<SettingsHeading title="提供商不存在" back />
 					<p className="settings-empty">
-						请返回<Link to="/settings/add">添加服务</Link>重新选择。
+						请返回<Link to="/settings/add">添加提供商</Link>重新选择。
 					</p>
 				</>
 			) : null}

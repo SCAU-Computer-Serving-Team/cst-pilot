@@ -65,7 +65,7 @@ export function ContextMeter({
 	const { quota: current, loading, retry } = useProviderQuota(provider, open);
 	const showQuota = quotaProviders.has(provider);
 	const balance = formatQuotaBalance(current);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: 模型服务变化会移动触发按钮，打开面板时重新计算视口边界。
+	// biome-ignore lint/correctness/useExhaustiveDependencies: 提供商变化会移动触发按钮，打开面板时重新计算视口边界。
 	useLayoutEffect(() => {
 		if (!open) return;
 		const place = () => {

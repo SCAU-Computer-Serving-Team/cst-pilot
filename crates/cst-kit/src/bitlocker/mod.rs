@@ -107,7 +107,7 @@ pub fn definition_with_host(
         Some("查询 BitLocker、使用本地恢复密码解锁，或经本地确认完整解密。".into());
     tool.prompt_guidelines = Some(vec![
         "unlock 或 decrypt 前先阅读 bitlocker 技能，仅在用户明确要求时执行。".into(),
-        "默认省略 recoveryPassword，让用户在本地隐藏输入。AI 填参会进入模型上下文并可能传送给模型服务商。".into(),
+        "默认省略 recoveryPassword，让用户在本地隐藏输入。AI 填参会进入模型上下文并可能传送给提供商。".into(),
         "缺少密钥时指引 https://aka.ms/myrecoverykey 并匹配密钥 ID；不索取微软账户密码或 Windows PIN。".into(),
         "仅 conversionStatus=0 确认完全解密。unknown 必须实时复查，禁止自动重放、自动解锁、删除保护器或调用 repair-bde。".into(),
     ]);

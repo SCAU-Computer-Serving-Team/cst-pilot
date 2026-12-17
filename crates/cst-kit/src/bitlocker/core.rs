@@ -262,7 +262,7 @@ impl Executor {
                             Some(BitLockerAnswer::Confirm(true))
                         )
                     } else {
-                        confirm(&*ui, "确认 AI 参数解锁", &format!("{}\n恢复密码已进入模型上下文，可能传送给模型服务商。是否使用本次参数解锁此卷？", label(&target)), &cancel).await
+                        confirm(&*ui, "确认 AI 参数解锁", &format!("{}\n恢复密码已进入模型上下文，可能传送给提供商。是否使用本次参数解锁此卷？", label(&target)), &cancel).await
                     };
                     if confirmed { Some(password) } else { None }
                 } else if let Some(channel) = host {

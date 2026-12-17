@@ -145,7 +145,7 @@ pub struct GeneralTabKbdProps {
 
 /// Renders the `常规` settings tab (`cst-pilot-desktop.pen` 「03 · 设置」 `q8TgB`):
 /// Frameless full-width hairline rows (`52px`) with light-chip option groups (`28px` / `4px` radius,
-/// `$bg-surface` + `$border-subtle` active), segmented `默认启动视图` (`erY7S`), `运行日志` (`lgRw8`),
+/// `$bg-surface` + `$border-subtle` active) including `默认启动视图` (`erY7S`), `运行日志` (`lgRw8`),
 /// and `40px` separated `软件更新 当前 vX.Y.Z` hairline status row with `120×4px` progress track.
 #[allow(clippy::too_many_arguments)]
 pub fn render_general_tab(
@@ -568,8 +568,8 @@ pub fn render_general_tab(
         )
         .child(render_gliding_chip_group(
             "settings-update-channel-group",
+            "更新通道选择",
             if channel_beta_active { 1 } else { 0 },
-            false,
             palette,
             window,
             cx,
@@ -649,12 +649,12 @@ pub fn render_general_tab(
                 )
                 .child(render_gliding_chip_group(
                     "settings-theme-group",
+                    "界面主题选择",
                     match desktop_settings.theme {
                         ThemeModeDto::System => 0,
                         ThemeModeDto::Light => 1,
                         ThemeModeDto::Dark => 2,
                     },
-                    false,
                     palette,
                     window,
                     cx,
@@ -725,8 +725,8 @@ pub fn render_general_tab(
                 )
                 .child(render_gliding_chip_group(
                     "settings-kbd-focus-group",
+                    "方向键选中样式选择",
                     if rail_active { 1 } else { 0 },
-                    false,
                     palette,
                     window,
                     cx,
@@ -808,8 +808,8 @@ pub fn render_general_tab(
                 )
                 .child(render_gliding_chip_group(
                     "settings-default-view-group",
+                    "默认启动视图选择",
                     if tui_default_active { 1 } else { 0 },
-                    true,
                     palette,
                     window,
                     cx,
@@ -897,8 +897,8 @@ pub fn render_general_tab(
 
 fn render_gliding_chip_group(
     group_id: &'static str,
+    aria_label: &'static str,
     active_idx: usize,
-    segmented_track: bool,
     palette: &DesktopPalette,
     window: &mut Window,
     cx: &mut App,
@@ -923,7 +923,6 @@ fn render_gliding_chip_group(
 
     let items = build_items(measured, window, cx);
     let item_count = items.len().min(3);
-    let inset_x = if segmented_track { 3.0_f32 } else { 0.0_f32 };
     let rects_capture = rects;
     let count_capture = count_cell;
 
@@ -937,10 +936,7 @@ fn render_gliding_chip_group(
             let first_x = f32::from(chips[0].origin.x);
             let mut changed = count_capture.replace(item_count) != item_count;
             for (i, b) in chips.iter().take(item_count).enumerate() {
-                let next = (
-                    inset_x + f32::from(b.origin.x) - first_x,
-                    f32::from(b.size.width),
-                );
+                let next = (f32::from(b.origin.x) - first_x, f32::from(b.size.width));
                 changed |= rects_capture[i].replace(next) != next;
             }
             if changed {
@@ -948,25 +944,13 @@ fn render_gliding_chip_group(
             }
         })
         .id(group_id)
+        .role(gpui_kit::Role::TabList)
+        .accessibility_id(group_id)
+        .aria_label(aria_label)
         .relative()
         .flex()
-        .items_center();
-
-    if segmented_track {
-        container = container
-            .role(gpui_kit::Role::TabList)
-            .accessibility_id(group_id)
-            .aria_label("默认启动视图选择")
-            .h(px(32.0))
-            .gap(px(2.0))
-            .px(px(3.0))
-            .rounded(radius::CONTROL)
-            .border_1()
-            .border_color(palette.border_subtle)
-            .bg(palette.bg_surface);
-    } else {
-        container = container.gap(space::XS);
-    }
+        .items_center()
+        .gap(space::XS);
 
     if measured {
         let thumb_x = motion::snap_device_px(
@@ -989,38 +973,22 @@ fn render_gliding_chip_group(
             ),
             scale_factor,
         );
-        let thumb = if segmented_track {
-            div()
-                .absolute()
-                .top(px(2.0))
-                .bottom(px(2.0))
-                .left(px(thumb_x))
-                .w(px(thumb_w))
-                .rounded(radius::CONTROL)
-                .bg(palette.bg_elevated)
-        } else {
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left(px(thumb_x))
-                .w(px(thumb_w))
-                .rounded(radius::CONTROL)
-                .bg(palette.bg_surface)
-                .border_1()
-                .border_color(palette.border_subtle)
-        };
+        let thumb = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(thumb_x))
+            .w(px(thumb_w))
+            .rounded(radius::CONTROL)
+            .bg(palette.bg_surface)
+            .border_1()
+            .border_color(palette.border_subtle);
         container = container.child(thumb);
     } else {
         container = container.child(div().absolute());
     }
 
-    let container = container.children(items);
-    if segmented_track {
-        container.test_support().into_any_element()
-    } else {
-        container.into_any_element()
-    }
+    container.children(items).test_support().into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1075,10 +1043,6 @@ fn light_chip_custom(
     cx: &mut App,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let segmented = matches!(
-        id,
-        "settings-default-view-gui" | "settings-default-view-tui"
-    );
     let active_t = motion::animated_state_progress(format!("{id}-fg"), active, window, cx);
     let fg = motion::lerp_hsla(palette.text_secondary, palette.text_primary, active_t);
     let mut base = apply_scale(div(), scale::UI_MEDIUM)
@@ -1089,22 +1053,14 @@ fn light_chip_custom(
         .text_color(fg);
     if paint_static_bg {
         base = base
-            .bg(if segmented {
-                palette.bg_elevated
-            } else {
-                palette.bg_surface
-            })
-            .border_color(if segmented {
-                gpui_kit::transparent_black()
-            } else {
-                palette.border_subtle
-            });
+            .bg(palette.bg_surface)
+            .border_color(palette.border_subtle);
     }
 
     base.id(id)
         .test_support()
         .a11y_tab(id, label, active)
-        .h(if segmented { px(26.0) } else { height::COMPACT })
+        .h(height::COMPACT)
         .px(px(10.0))
         .rounded(radius::CONTROL)
         .flex()

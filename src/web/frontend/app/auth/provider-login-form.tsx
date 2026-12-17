@@ -195,7 +195,7 @@ export function ProviderLoginForm({
 				setProviders(all);
 				setOauthProviders(oauth);
 				if (requestedProvider && !all.some((item) => item.id === requestedProvider)) {
-					setError("请求的模型服务不存在，请重新选择。");
+					setError("请求的提供商不存在，请重新选择。");
 					setMode("api_key");
 					setStep("api_key");
 					setCameFromChoice(false);
@@ -240,7 +240,7 @@ export function ProviderLoginForm({
 			.catch((cause: unknown) => {
 				if (!controller.signal.aborted) {
 					setLoadFailed(true);
-					setError(cause instanceof Error ? cause.message : "无法读取模型服务，请重试。");
+					setError(cause instanceof Error ? cause.message : "无法读取提供商，请重试。");
 				}
 			})
 			.finally(() => {
@@ -773,7 +773,7 @@ export function ProviderLoginForm({
 			<div key="oauth" ref={stackRef} tabIndex={-1} className="login-stack login-step-enter" data-step="oauth">
 				<header className="login-stack-head">
 					<h1>OAuth 登录</h1>
-					<p>选择支持 OAuth 的模型服务完成授权</p>
+					<p>选择支持 OAuth 的提供商完成授权</p>
 				</header>
 				{picker}
 				{error ? (
@@ -796,7 +796,7 @@ export function ProviderLoginForm({
 						}}
 					/>
 				) : (
-					<output className="login-message login-message--inline">暂无支持 OAuth 的模型服务。</output>
+					<output className="login-message login-message--inline">暂无支持 OAuth 的提供商。</output>
 				)}
 			</div>
 		);
@@ -807,7 +807,7 @@ export function ProviderLoginForm({
 		<div key="api_key" ref={stackRef} tabIndex={-1} className="login-stack login-step-enter" data-step="api_key">
 			<header className="login-stack-head">
 				<h1>APIKEY 登录</h1>
-				<p>选择模型服务并填写 APIKEY</p>
+				<p>选择提供商并填写 APIKEY</p>
 			</header>
 			{picker}
 			{error ? (

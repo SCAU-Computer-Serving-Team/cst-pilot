@@ -86,13 +86,13 @@ pub const TUI_SLASH_CATALOG: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         command: "/login",
         usage: "/login [provider]",
-        description: "打开同窗登录与服务商密钥配置",
+        description: "打开同窗登录与提供商密钥配置",
         category: SlashCategory::ModelAuth,
     },
     SlashCommandSpec {
         command: "/logout",
         usage: "/logout [provider]",
-        description: "退出指定已登录服务商",
+        description: "退出指定已登录提供商",
         category: SlashCategory::ModelAuth,
     },
     // View, channel & local terminal controls (6)
@@ -307,9 +307,9 @@ impl TuiPopup {
             Self::SelectThinking { .. } => "选择思考强度（↑↓ 选择 · Enter 切换 · Esc 关闭）",
             Self::LogoutProvider { confirming, .. } => {
                 if confirming.is_some() {
-                    "确认退出服务商（Enter 确认 · Esc 取消）"
+                    "确认退出提供商（Enter 确认 · Esc 取消）"
                 } else {
-                    "选择要退出的服务商（↑↓ 选择 · Enter 继续 · Esc 关闭）"
+                    "选择要退出的提供商（↑↓ 选择 · Enter 继续 · Esc 关闭）"
                 }
             }
             Self::RenameSession { .. } => "重命名当前会话（Enter 提交 · Esc 取消）",

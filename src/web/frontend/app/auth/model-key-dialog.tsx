@@ -108,7 +108,7 @@ export function ModelKeyDialog({
 			)}
 			<p id={descriptionId} className="exit-description">
 				{reason === "initial"
-					? "登录 CSTOA 可直接使用内置模型；其他服务请在模型服务页填写 APIKEY。"
+					? "登录 CSTOA 可直接使用内置模型；其他服务请在「设置 · 提供商」填写 APIKEY。"
 					: reason === "unsent"
 						? "尚未配置 API key。消息未发送，草稿已保留。"
 						: "尚未配置 API key，配置后即可开始对话。"}

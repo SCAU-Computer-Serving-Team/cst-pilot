@@ -214,7 +214,7 @@ pub async fn require_model_credentials(
         .contains(provider);
     if marked_invalid || !runtime.has_configured_auth(provider) {
         return Err(SessionPoolError::CredentialsRequired(format!(
-            "尚未配置 {provider} 的模型服务凭据。请通过 /login 或 Web 模型服务设置完成配置后再发送。"
+            "尚未配置 {provider} 的提供商凭据。请通过 /login 或「设置 · 提供商」完成配置后再发送。"
         )));
     }
     Ok(model)

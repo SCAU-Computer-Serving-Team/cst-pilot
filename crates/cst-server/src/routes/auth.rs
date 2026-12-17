@@ -180,7 +180,7 @@ pub async fn handle_auth_route(
             return Err(ApiError::new(
                 StatusCode::BAD_REQUEST,
                 "invalid_request",
-                "请求的模型服务 ID 无效",
+                "请求的提供商 ID 无效",
             ));
         }
         let api = read_opt_str("api", 64)?;
@@ -229,7 +229,7 @@ pub async fn handle_auth_route(
                         return Err(ApiError::new(
                             StatusCode::CONFLICT,
                             "conflict",
-                            "此模型服务的会话正在执行，请完成后再修改配置",
+                            "此提供商的会话正在执行，请完成后再修改配置",
                         ));
                     }
                     let saved = state
@@ -322,7 +322,7 @@ pub async fn handle_auth_route(
                             return Err(ApiError::new(
                                 StatusCode::CONFLICT,
                                 "conflict",
-                                "此模型服务的会话正在执行，请完成后再移除",
+                                "此提供商的会话正在执行，请完成后再移除",
                             ));
                         }
                         let deleted = state
@@ -423,7 +423,7 @@ pub async fn handle_auth_route(
                     return Err(ApiError::new(
                         StatusCode::BAD_REQUEST,
                         "invalid_request",
-                        "请求的模型服务不支持此登录方式",
+                        "请求的提供商不支持此登录方式",
                     ));
                 }
 
@@ -593,7 +593,7 @@ pub async fn handle_auth_route(
                                                         .and_then(|p| p.auth().api_key.clone())
                                                     else {
                                                         return Err(
-                                                            "该模型服务不支持 API Key 登录"
+                                                            "该提供商不支持 API Key 登录"
                                                                 .to_owned(),
                                                         );
                                                     };
@@ -655,7 +655,7 @@ pub async fn handle_auth_route(
                                                     .has_running_session_for_provider(&pid_task)
                                                     .await
                                                 {
-                                                    return Err("此 Provider 的会话正在执行，请完成后再修改 BaseURL".to_owned());
+                                                    return Err("此提供商的会话正在执行，请完成后再修改服务地址".to_owned());
                                                 }
                                                 let login_res = st
                                                     .host
@@ -829,7 +829,7 @@ pub async fn handle_auth_route(
                     return Err(ApiError::new(
                         StatusCode::BAD_REQUEST,
                         "invalid_request",
-                        "请求的模型服务不存在",
+                        "请求的提供商不存在",
                     ));
                 };
 
@@ -876,7 +876,7 @@ pub async fn handle_auth_route(
                                     return Err(ApiError::new(
                                         StatusCode::CONFLICT,
                                         "conflict",
-                                        "此模型服务的会话正在执行，请完成后再修改服务地址",
+                                        "此提供商的会话正在执行，请完成后再修改服务地址",
                                     ));
                                 }
                                 let saved = st
@@ -921,7 +921,7 @@ pub async fn handle_auth_route(
                         return Err(ApiError::new(
                             StatusCode::BAD_REQUEST,
                             "invalid_request",
-                            "请求的模型服务不支持 API KEY 登录",
+                            "请求的提供商不支持 API KEY 登录",
                         ));
                     }
                     let body = read_json_body(raw_body, 128 * 1024)?;
@@ -1050,10 +1050,8 @@ pub async fn handle_auth_route(
                                                             .lock()
                                                             .expect("secret_used lock");
                                                         if *used {
-                                                            return Err(
-                                                                "该模型服务需要其他登录信息"
-                                                                    .to_owned(),
-                                                            );
+                                                            return Err("该提供商需要其他登录信息"
+                                                                .to_owned());
                                                         }
                                                         *used = true;
                                                         Ok(secret.as_str().to_owned())
@@ -1081,7 +1079,7 @@ pub async fn handle_auth_route(
                                                     }
                                                     AuthPrompt::Select { .. }
                                                     | AuthPrompt::ManualCode { .. } => {
-                                                        Err("该模型服务需要其他登录信息".to_owned())
+                                                        Err("该提供商需要其他登录信息".to_owned())
                                                     }
                                                 }
                                             })
@@ -1105,7 +1103,7 @@ pub async fn handle_auth_route(
                                         return Err(ApiError::new(
                                             StatusCode::CONFLICT,
                                             "conflict",
-                                            "此 Provider 的会话正在执行，请完成后再修改 BaseURL",
+                                            "此提供商的会话正在执行，请完成后再修改服务地址",
                                         ));
                                     }
                                     st.host

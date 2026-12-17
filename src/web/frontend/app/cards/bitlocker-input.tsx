@@ -137,7 +137,7 @@ export function BitLockerInput({ id, request, onDone }: { id: string; request: P
 				</>
 			) : request.kind === "parameter" ? (
 				<p>
-					将使用工具参数中的恢复密码。凭据可能已进入模型上下文并发送给模型服务商，原用户消息也可能留在本地草稿或收件箱。确认后只解锁，不关闭加密。
+					将使用工具参数中的恢复密码。凭据可能已进入模型上下文并发送给提供商，原用户消息也可能留在本地草稿或收件箱。确认后只解锁，不关闭加密。
 				</p>
 			) : (
 				<div className="special-tool-input-group">

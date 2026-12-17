@@ -3555,7 +3555,7 @@ impl TuiEngine {
                         providers.iter().any(|p| p.id.eq_ignore_ascii_case(id))
                     })
                 {
-                    return vec![TuiAction::ShowError(format!("未找到模型服务商：{id}。"))];
+                    return vec![TuiAction::ShowError(format!("未找到提供商：{id}。"))];
                 }
                 self.editor.clear();
                 vec![TuiAction::DraftMutated, TuiAction::NavigateLogin(provider)]
@@ -3584,13 +3584,13 @@ impl TuiEngine {
                     } else {
                         return vec![
                             TuiAction::DraftMutated,
-                            TuiAction::ShowError(format!("未找到已登录的服务商：{p_id}。")),
+                            TuiAction::ShowError(format!("未找到已登录的提供商：{p_id}。")),
                         ];
                     }
                 } else if configured.is_empty() {
                     return vec![
                         TuiAction::DraftMutated,
-                        TuiAction::ShowNotice("当前没有已登录的模型服务。".to_owned()),
+                        TuiAction::ShowNotice("当前没有已登录的提供商。".to_owned()),
                     ];
                 } else {
                     self.popup = Some(TuiPopup::LogoutProvider {

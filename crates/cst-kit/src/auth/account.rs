@@ -169,7 +169,7 @@ impl AuthRuntime {
                     .filter(|m| m.provider == provider)
                     .find_map(|m| quota_endpoint(provider, &m.base_url))
             };
-            endpoint.ok_or_else(|| unsupported(provider, "该模型服务未提供额度查询接口。"))?
+            endpoint.ok_or_else(|| unsupported(provider, "该提供商未提供额度查询接口。"))?
         };
         let kind = if matches!(current, Some(Credential::OAuth(_))) {
             "oauth"
@@ -192,7 +192,7 @@ impl AuthRuntime {
         cancel: CancellationToken,
     ) -> Result<Value, String> {
         if !matches!(provider, "cstoa" | "deepseek" | "opencode-go") {
-            return Ok(unsupported(provider, "该模型服务未提供额度查询接口。"));
+            return Ok(unsupported(provider, "该提供商未提供额度查询接口。"));
         }
         for _ in 0..2 {
             if cancel.is_cancelled() {

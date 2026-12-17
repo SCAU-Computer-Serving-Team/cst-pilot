@@ -1674,7 +1674,7 @@ impl TuiView {
                             Ok(_) => {
                                 let _ = weak.update(cx, |_, cx| {
                                     cx.emit(TuiViewEvent::TopNotice(format!(
-                                        "已退出模型服务：{provider_id}"
+                                        "已退出提供商：{provider_id}"
                                     )));
                                 });
                             }

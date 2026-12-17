@@ -108,7 +108,7 @@ pub fn format_assistant_error_with_retry(
     let prov = provider
         .filter(|s| !s.is_empty())
         .or(retry.provider.as_deref().filter(|s| !s.is_empty()))
-        .unwrap_or("模型服务");
+        .unwrap_or("提供商");
     let effective_err = if raw_err.trim().is_empty() {
         retry.error_message.as_str()
     } else {
