@@ -60,6 +60,7 @@ export type Message = {
 	durationMs?: number;
 	details?: unknown;
 	stopReason?: string;
+	steered?: boolean;
 	errorMessage?: string;
 };
 

@@ -61,6 +61,7 @@ pub struct TurnEntry {
     pub work_started_ms: Option<u64>,
     pub work_ended_ms: Option<u64>,
     pub stop_reason: Option<String>,
+    pub steered: bool,
     pub error_message: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -100,6 +101,7 @@ impl TurnEntry {
             .get("stopReason")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let steered = msg.get("steered").and_then(Value::as_bool).unwrap_or(false);
         let error_message = msg
             .get("errorMessage")
             .and_then(Value::as_str)
@@ -117,6 +119,7 @@ impl TurnEntry {
             work_started_ms,
             work_ended_ms,
             stop_reason,
+            steered,
             error_message,
             provider,
             model,
@@ -563,6 +566,7 @@ pub struct SplitTurnOutput {
     pub final_entry_id: Option<String>,
     pub total_duration_ms: u64,
     pub was_aborted: bool,
+    pub was_steered: bool,
     pub assistant_error: Option<AssistantErrorPresentation>,
 }
 
@@ -580,6 +584,7 @@ pub fn split_turn(assistants: &[TurnEntry]) -> SplitTurnOutput {
     let mut earliest_work_start: Option<u64> = None;
     let mut latest_work_end: Option<u64> = None;
     let mut was_aborted = false;
+    let mut was_steered = false;
     let mut assistant_error = None;
 
     for (index, entry) in assistants.iter().enumerate() {
@@ -595,12 +600,18 @@ pub fn split_turn(assistants: &[TurnEntry]) -> SplitTurnOutput {
             final_entry_id = entry.id.clone();
             if entry.stop_reason.as_deref() == Some("aborted") {
                 was_aborted = true;
-            } else if let Some(ref err_msg) = entry.error_message
-                && !err_msg.trim().is_empty()
-            {
-                assistant_error = Some(format_assistant_error(entry.provider.as_deref(), err_msg));
-            } else if entry.stop_reason.as_deref() == Some("error") {
-                assistant_error = Some(format_assistant_error(entry.provider.as_deref(), ""));
+            } else {
+                if entry.steered {
+                    was_steered = true;
+                }
+                if let Some(ref err_msg) = entry.error_message
+                    && !err_msg.trim().is_empty()
+                {
+                    assistant_error =
+                        Some(format_assistant_error(entry.provider.as_deref(), err_msg));
+                } else if entry.stop_reason.as_deref() == Some("error") {
+                    assistant_error = Some(format_assistant_error(entry.provider.as_deref(), ""));
+                }
             }
         }
 
@@ -651,6 +662,7 @@ pub fn split_turn(assistants: &[TurnEntry]) -> SplitTurnOutput {
         final_entry_id,
         total_duration_ms,
         was_aborted,
+        was_steered,
         assistant_error,
     }
 }
@@ -1313,6 +1325,34 @@ mod tests {
         assert_eq!(turns.len(), 1);
         let split = split_turn(&turns[0].assistants);
         assert!(split.was_aborted);
+        assert!(!split.was_steered);
         assert!(split.assistant_error.is_none());
+    }
+
+    #[test]
+    fn steered_assistant_turn_preserves_text_and_is_not_aborted_or_error() {
+        let raw_entries = vec![
+            json!({
+                "id": "u1",
+                "message": { "role": "user", "content": "检查 C 盘", "timestamp": 100 }
+            }),
+            json!({
+                "id": "a1",
+                "message": {
+                    "role": "assistant",
+                    "timestamp": 101,
+                    "stopReason": "stop",
+                    "steered": true,
+                    "content": [{ "type": "text", "text": "已开始扫描" }]
+                }
+            }),
+        ];
+        let (turns, _) = group_turns_and_results(&raw_entries);
+        assert_eq!(turns.len(), 1);
+        let split = split_turn(&turns[0].assistants);
+        assert!(split.was_steered);
+        assert!(!split.was_aborted);
+        assert!(split.assistant_error.is_none());
+        assert_eq!(split.final_text, "已开始扫描");
     }
 }

@@ -161,6 +161,67 @@ test("a direct submission is never rendered as a queued follow-up", () => {
 	);
 });
 
+test("delivering steer items stay pinned at the top of the queue until committed", () => {
+	const items = [
+		{ id: "q1", status: "pending" as const, delivery: "queue" as const, text: "排队一", sequence: 1, images: [] },
+		{
+			id: "s1",
+			status: "delivering" as const,
+			delivery: "steer" as const,
+			text: "立即插队",
+			sequence: 2,
+			images: [],
+		},
+		{ id: "d1", status: "delivering" as const, delivery: "direct" as const, text: "直发", sequence: 3, images: [] },
+		{ id: "q2", status: "pending" as const, delivery: "queue" as const, text: "排队二", sequence: 4, images: [] },
+	];
+	assert.deepEqual(
+		visibleQueueItems(items).map((item) => item.id),
+		["s1", "q1", "q2"],
+	);
+	const steerOut: OutgoingMessage = {
+		id: "s1",
+		createdAt: 1,
+		fromHome: false,
+		text: "立即插队",
+		serialized: "立即插队",
+		attempted: true,
+		images: [],
+		state: "sending",
+	};
+	const waiting = conversationDelivery([steerOut], items, true, false, new Set());
+	assert.deepEqual(
+		waiting.queueItems.map((item) => item.id),
+		["s1", "q1", "q2"],
+	);
+	assert.deepEqual(waiting.outgoing, []);
+	const committed = conversationDelivery([steerOut], items, true, false, new Set(["s1"]));
+	assert.deepEqual(
+		committed.queueItems.map((item) => item.id),
+		["q1", "q2"],
+	);
+	assert.deepEqual(
+		assistantErrors(
+			{
+				assistants: [
+					{
+						id: "a1",
+						message: {
+							role: "assistant",
+							content: "部分正文",
+							timestamp: 2,
+							stopReason: "stop",
+							steered: true,
+						},
+					},
+				],
+			},
+			false,
+		),
+		[],
+	);
+});
+
 const entry = (
 	role: "user" | "assistant",
 	timestamp: number,

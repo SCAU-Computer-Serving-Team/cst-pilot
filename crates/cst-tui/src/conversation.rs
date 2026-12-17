@@ -2888,6 +2888,7 @@ fn build_real_turn_summary(
     assistant_plain_text: &str,
 ) -> Option<ConvLine> {
     let aborted = msg.get("stopReason").and_then(Value::as_str) == Some("aborted");
+    let steered = !aborted && msg.get("steered").and_then(Value::as_bool) == Some(true);
     let elapsed = msg.get("work").and_then(Value::as_object).and_then(|work| {
         let s = work.get("startedAt").and_then(Value::as_u64)?;
         let e = work.get("endedAt").and_then(Value::as_u64)?;
@@ -2920,7 +2921,10 @@ fn build_real_turn_summary(
     {
         rest_parts.push(format!("缓存 {:.0}%", (hit * 100.0).clamp(0.0, 100.0)));
     }
-    if !aborted && rest_parts.is_empty() && assistant_plain_text.is_empty() {
+    if steered {
+        rest_parts.push("已转向新指令".to_owned());
+    }
+    if !aborted && !steered && rest_parts.is_empty() && assistant_plain_text.is_empty() {
         return None;
     }
 

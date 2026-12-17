@@ -1,8 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use cst_client::{
     ClientError, ClientHandle, ComposerDraft, DraftKey, InlineToken as DraftToken,
@@ -14,7 +15,7 @@ use gpui::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::base::motion::{Transition, TransitionState};
+use gpui_kit::base::motion::{MotionStatus, Transition, TransitionState, transition_with_status};
 use gpui_kit::component::input::{
     Enter, IndentInline, InlineToken as UiInlineToken, InputContent, InputEvent, MoveDown, MoveUp,
     OutdentInline, Textarea, TextareaState,
@@ -49,8 +50,9 @@ use crate::workbench::model_picker::{
     render_model_picker_popover, resolve_scoped_models, thinking_level_label,
 };
 use crate::workbench::queue_bar::{
-    ParsedQueueSnapshot, QueueBarCallbacks, QueueBarKbdProps, QueueMutation, QueueRowAction,
-    VisibleQueueItem, queue_item_action_slots, render_queue_bar,
+    ParsedQueueSnapshot, QueueBarCallbacks, QueueBarKbdProps, QueueBarMotionProps, QueueMutation,
+    QueueRowAction, VisibleQueueItem, expected_queue_slot_height, queue_item_action_slots,
+    render_queue_bar,
 };
 
 #[derive(Debug, Clone)]
@@ -243,12 +245,32 @@ enum CompletionPopupState {
     },
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct ComposerInputHeightCache {
+    last_width: f32,
+    measured_h: f32,
+    snap_next: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+struct QueueContainerMotionCache {
+    session_id: String,
+    initialized: bool,
+    snap_next: bool,
+    measured_count: usize,
+    measured_h: f32,
+    seen_ids: BTreeSet<String>,
+    last_non_empty: Option<ParsedQueueSnapshot>,
+}
+
 pub struct ComposerView {
     client: ClientHandle,
     draft_key: DraftKey,
     last_synced_edit_rev: u64,
     had_active_ime_mark: bool,
     textarea: Entity<TextareaState>,
+    input_height_cache: Entity<ComposerInputHeightCache>,
+    queue_motion_cache: Entity<QueueContainerMotionCache>,
     completion: Option<CompletionPopupState>,
     last_completion: Option<CompletionPopupState>,
     completion_source: Option<(InputContent, usize)>,
@@ -372,12 +394,23 @@ impl ComposerView {
             }
         });
 
+        let input_height_cache = cx.new(|_| ComposerInputHeightCache {
+            snap_next: true,
+            ..Default::default()
+        });
+        let queue_motion_cache = cx.new(|_| QueueContainerMotionCache {
+            snap_next: true,
+            ..Default::default()
+        });
+
         let mut view = Self {
             client,
             draft_key,
             last_synced_edit_rev: 0,
             had_active_ime_mark: false,
             textarea,
+            input_height_cache,
+            queue_motion_cache,
             completion: None,
             last_completion: None,
             completion_source: None,
@@ -478,6 +511,19 @@ impl ComposerView {
         self.context_popover_open = false;
         self.context_prior_focus = None;
         self.had_active_ime_mark = false;
+        self.input_height_cache.update(cx, |s, _| {
+            s.measured_h = 0.0;
+            s.snap_next = true;
+        });
+        self.queue_motion_cache.update(cx, |s, _| {
+            s.session_id.clear();
+            s.initialized = false;
+            s.snap_next = true;
+            s.measured_count = 0;
+            s.measured_h = 0.0;
+            s.seen_ids.clear();
+            s.last_non_empty = None;
+        });
         let ph = Self::placeholder_for(&next_key);
         self.textarea.update(cx, |st, cx| {
             st.set_placeholder(ph, window, cx);
@@ -1712,6 +1758,13 @@ impl ComposerView {
                     }
                     Err(err) => {
                         this.pending_queue_reorder = None;
+                        if this
+                            .queue_receipt
+                            .as_ref()
+                            .is_some_and(|(key, _)| key == &sid)
+                        {
+                            this.queue_receipt = None;
+                        }
                         cx.emit(ComposerHostEvent::ErrorMessage(err.to_string()));
                     }
                 }
@@ -2681,111 +2734,291 @@ impl Render for ComposerView {
 
         let entity = cx.entity();
 
-        // 1. Optional QueueBar (`rnehA`)
+        // 1. Optional QueueBar (`m8vsf` / `rnehA`) with smooth height/opacity reveal & row-enter transitions
         let queue_element = if let DraftKey::Session(ref sid) = self.draft_key {
-            let server_queue =
+            let raw_server_queue =
                 self.queue_snapshot(sid, active_session.as_ref().and_then(|s| s.queue.as_ref()));
+            let server_queue = if let Some(sess) = active_session.as_ref() {
+                raw_server_queue.without_committed_messages(&sess.messages, &sess.entries)
+            } else {
+                raw_server_queue
+            };
             let parsed_queue = self
                 .queue_pending
                 .as_ref()
                 .filter(|(key, queue)| key == sid && queue.version == server_queue.version)
                 .map_or(&server_queue, |(_, projected)| projected);
-            let q1 = (entity.clone(), sid.clone());
-            let q3 = (entity.clone(), sid.clone());
-            let q4 = (entity.clone(), sid.clone());
-            let q_edit = (entity.clone(), sid.clone());
-            let q_key = (entity.clone(), sid.clone(), parsed_queue.clone());
-            let q_move = entity.clone();
-            let queue_focused = self.queue_focus.is_focused(window);
-            let queue_selected_id = self
-                .queue_selected_id
-                .clone()
-                .filter(|id| parsed_queue.items.iter().any(|item| &item.id == id))
-                .or_else(|| parsed_queue.items.first().map(|item| item.id.clone()));
-            render_queue_bar(
-                parsed_queue,
-                sid,
-                &palette,
-                QueueBarKbdProps {
-                    kbd_style,
-                    kbd_active: queue_focused && self.queue_kbd_active,
-                    selected_id: queue_selected_id,
-                    action: self.queue_action,
-                    tracker: self.queue_tracker.clone(),
-                    focus_handle: self.queue_focus.clone(),
-                    on_key_down: Rc::new(move |ev, w, cx| {
-                        q_key.0.update(cx, |this, cx| {
-                            this.handle_queue_key(&q_key.1, &q_key.2, ev, w, cx);
-                        });
-                    }),
-                    on_mouse_move: Rc::new(move |ev, _w, cx| {
-                        q_move.update(cx, |this, cx| {
-                            if this.queue_kbd_active
-                                && pointer_moved_past_threshold(
-                                    &mut this.queue_last_pointer,
-                                    ev.position,
-                                )
-                            {
-                                this.queue_kbd_active = false;
-                                cx.notify();
+
+            let has_live_queue = !parsed_queue.items.is_empty();
+            let session_loaded = active_session.is_some();
+            let (snap_next, measured_count, measured_h, newly_added_ids, exit_snapshot) =
+                self.queue_motion_cache.update(cx, |cache, _| {
+                    if !cache.initialized || cache.session_id != *sid {
+                        cache.session_id = sid.clone();
+                        cache.initialized = session_loaded || has_live_queue;
+                        cache.snap_next = true;
+                        cache.measured_count = 0;
+                        cache.measured_h = 0.0;
+                        cache.seen_ids = parsed_queue.items.iter().map(|i| i.id.clone()).collect();
+                        cache.last_non_empty = has_live_queue.then(|| parsed_queue.clone());
+                        (
+                            true,
+                            0usize,
+                            0.0_f32,
+                            BTreeSet::new(),
+                            cache.last_non_empty.clone(),
+                        )
+                    } else {
+                        let mut added = BTreeSet::new();
+                        if has_live_queue {
+                            for item in &parsed_queue.items {
+                                if !cache.seen_ids.contains(&item.id) {
+                                    added.insert(item.id.clone());
+                                }
                             }
-                        });
-                    }),
-                },
+                            cache.seen_ids =
+                                parsed_queue.items.iter().map(|i| i.id.clone()).collect();
+                            cache.last_non_empty = Some(parsed_queue.clone());
+                        }
+                        (
+                            cache.snap_next,
+                            cache.measured_count,
+                            cache.measured_h,
+                            added,
+                            cache.last_non_empty.clone(),
+                        )
+                    }
+                });
+
+            let target_queue_h = if has_live_queue {
+                if measured_count == parsed_queue.items.len() && measured_h > 1.0 {
+                    measured_h
+                } else {
+                    expected_queue_slot_height(parsed_queue.items.len())
+                }
+            } else {
+                0.0_f32
+            };
+            let snap_now = snap_next || cx.reduce_motion();
+            let queue_h_policy = if snap_now {
+                Transition::new(Duration::ZERO)
+            } else if has_live_queue {
+                Transition::new(motion::RESIZE).ease(motion::ease_out())
+            } else {
+                Transition::new(Duration::from_millis(220)).ease(motion::ease_out())
+            };
+            let queue_op_policy = if snap_now {
+                Transition::new(Duration::ZERO)
+            } else if has_live_queue {
+                Transition::new(motion::FLIP_ENTER).ease(motion::ease_out())
+            } else {
+                Transition::new(motion::SURFACE_CLOSE).ease(motion::ease_out())
+            };
+            let queue_h_mv = transition_with_status(
+                SharedString::from(format!("composer-queue-slot-h-{:?}", entity.entity_id())),
+                target_queue_h,
+                queue_h_policy,
                 window,
                 cx,
-                QueueBarCallbacks {
-                    on_steer: Rc::new(move |id, version, w, cx| {
-                        q1.0.update(cx, |this, cx| {
-                            this.mutate_queue(
-                                q1.1.clone(),
-                                version,
-                                QueueMutation::Steer(id),
-                                w,
-                                cx,
-                            );
-                        });
-                    }),
-                    on_delete: Rc::new(move |id, version, w, cx| {
-                        q3.0.update(cx, |this, cx| {
-                            this.mutate_queue(
-                                q3.1.clone(),
-                                version,
-                                QueueMutation::Delete(id),
-                                w,
-                                cx,
-                            );
-                        });
-                    }),
-                    on_reorder: Rc::new(move |version, ids, w, cx| {
-                        q4.0.update(cx, |this, cx| {
-                            this.mutate_queue(
-                                q4.1.clone(),
-                                version,
-                                QueueMutation::Reorder(ids),
-                                w,
-                                cx,
-                            );
-                        });
-                    }),
-                    on_edit: Rc::new(move |item, version, _w, cx| {
-                        let sid_for_edit = q_edit.1.clone();
-                        q_edit.0.update(cx, |this, cx| {
-                            if this.queue_pending.is_some()
-                                || this.draft_key != DraftKey::Session(sid_for_edit.clone())
-                            {
-                                return;
-                            }
-                            cx.emit(ComposerHostEvent::RequestEditQueueItem {
-                                session_id: sid_for_edit,
-                                item,
-                                version,
+            );
+            let queue_op_mv = transition_with_status(
+                SharedString::from(format!("composer-queue-slot-op-{:?}", entity.entity_id())),
+                if has_live_queue { 1.0_f32 } else { 0.0_f32 },
+                queue_op_policy,
+                window,
+                cx,
+            );
+            if snap_next {
+                self.queue_motion_cache.update(cx, |s, _| {
+                    s.snap_next = false;
+                });
+            }
+
+            let queue_anim_running = matches!(
+                queue_h_mv.status,
+                MotionStatus::Running | MotionStatus::Delayed
+            ) || matches!(
+                queue_op_mv.status,
+                MotionStatus::Running | MotionStatus::Delayed
+            );
+            let anim_queue_h = motion::snap_device_px(queue_h_mv.value.max(0.0), scale_factor);
+            let anim_queue_op = queue_op_mv.value.clamp(0.0, 1.0);
+
+            let display_queue_and_exiting: Option<(&ParsedQueueSnapshot, bool)> = if has_live_queue
+            {
+                Some((parsed_queue, false))
+            } else if anim_queue_h > 0.5 || queue_anim_running {
+                exit_snapshot.as_ref().map(|snap_q| (snap_q, true))
+            } else {
+                if exit_snapshot.is_some() {
+                    self.queue_motion_cache.update(cx, |s, _| {
+                        s.last_non_empty = None;
+                        s.seen_ids.clear();
+                    });
+                }
+                None
+            };
+
+            display_queue_and_exiting.and_then(|(display_queue, exiting)| {
+                let q1 = (entity.clone(), sid.clone());
+                let q3 = (entity.clone(), sid.clone());
+                let q4 = (entity.clone(), sid.clone());
+                let q_edit = (entity.clone(), sid.clone());
+                let q_key = (entity.clone(), sid.clone(), display_queue.clone());
+                let q_move = entity.clone();
+                let queue_focused = !exiting && self.queue_focus.is_focused(window);
+                let queue_selected_id = self
+                    .queue_selected_id
+                    .clone()
+                    .filter(|id| display_queue.items.iter().any(|item| &item.id == id))
+                    .or_else(|| display_queue.items.first().map(|item| item.id.clone()));
+                let bar_el = render_queue_bar(
+                    display_queue,
+                    sid,
+                    &palette,
+                    QueueBarKbdProps {
+                        kbd_style,
+                        kbd_active: queue_focused && self.queue_kbd_active,
+                        selected_id: queue_selected_id,
+                        action: self.queue_action,
+                        tracker: self.queue_tracker.clone(),
+                        focus_handle: self.queue_focus.clone(),
+                        on_key_down: Rc::new(move |ev, w, cx| {
+                            q_key.0.update(cx, |this, cx| {
+                                this.handle_queue_key(&q_key.1, &q_key.2, ev, w, cx);
                             });
+                        }),
+                        on_mouse_move: Rc::new(move |ev, _w, cx| {
+                            q_move.update(cx, |this, cx| {
+                                if this.queue_kbd_active
+                                    && pointer_moved_past_threshold(
+                                        &mut this.queue_last_pointer,
+                                        ev.position,
+                                    )
+                                {
+                                    this.queue_kbd_active = false;
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                    },
+                    QueueBarMotionProps {
+                        exiting,
+                        newly_added_ids: &newly_added_ids,
+                    },
+                    window,
+                    cx,
+                    QueueBarCallbacks {
+                        on_steer: Rc::new(move |id, version, w, cx| {
+                            q1.0.update(cx, |this, cx| {
+                                this.mutate_queue(
+                                    q1.1.clone(),
+                                    version,
+                                    QueueMutation::Steer(id),
+                                    w,
+                                    cx,
+                                );
+                            });
+                        }),
+                        on_delete: Rc::new(move |id, version, w, cx| {
+                            q3.0.update(cx, |this, cx| {
+                                this.mutate_queue(
+                                    q3.1.clone(),
+                                    version,
+                                    QueueMutation::Delete(id),
+                                    w,
+                                    cx,
+                                );
+                            });
+                        }),
+                        on_reorder: Rc::new(move |version, ids, w, cx| {
+                            q4.0.update(cx, |this, cx| {
+                                this.mutate_queue(
+                                    q4.1.clone(),
+                                    version,
+                                    QueueMutation::Reorder(ids),
+                                    w,
+                                    cx,
+                                );
+                            });
+                        }),
+                        on_edit: Rc::new(move |item, version, _w, cx| {
+                            let sid_for_edit = q_edit.1.clone();
+                            q_edit.0.update(cx, |this, cx| {
+                                if this.queue_pending.is_some()
+                                    || this.draft_key != DraftKey::Session(sid_for_edit.clone())
+                                {
+                                    return;
+                                }
+                                cx.emit(ComposerHostEvent::RequestEditQueueItem {
+                                    session_id: sid_for_edit,
+                                    item,
+                                    version,
+                                });
+                            });
+                        }),
+                    },
+                )?;
+
+                let queue_cache_prepaint = self.queue_motion_cache.clone();
+                let live_item_count = display_queue.items.len();
+                let mut inner = div()
+                    .w_full()
+                    .pb(space::MD)
+                    .flex_shrink_0()
+                    .opacity(anim_queue_op)
+                    .child(bar_el);
+                if !exiting {
+                    inner = inner.on_prepaint(move |bounds, window, cx| {
+                        let actual_h = f32::from(bounds.size.height);
+                        if actual_h <= 1.0 {
+                            return;
+                        }
+                        let mut changed = false;
+                        queue_cache_prepaint.update(cx, |s, _| {
+                            if s.measured_count != live_item_count
+                                || (s.measured_h - actual_h).abs() > 0.5
+                            {
+                                s.measured_count = live_item_count;
+                                s.measured_h = actual_h;
+                                if (actual_h - target_queue_h).abs() > 0.5 {
+                                    changed = true;
+                                }
+                            }
                         });
-                    }),
-                },
-            )
+                        if changed {
+                            window.request_animation_frame();
+                        }
+                    });
+                }
+
+                Some(
+                    div()
+                        .w_full()
+                        .h(px(anim_queue_h))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .justify_start()
+                        .flex_shrink_0()
+                        .child(inner),
+                )
+            })
         } else {
+            let _ = transition_with_status(
+                SharedString::from(format!("composer-queue-slot-h-{:?}", entity.entity_id())),
+                0.0_f32,
+                Transition::new(Duration::ZERO),
+                window,
+                cx,
+            );
+            let _ = transition_with_status(
+                SharedString::from(format!("composer-queue-slot-op-{:?}", entity.entity_id())),
+                0.0_f32,
+                Transition::new(Duration::ZERO),
+                window,
+                cx,
+            );
             None
         };
 
@@ -3567,8 +3800,7 @@ impl Render for ComposerView {
             })
             .flex()
             .flex_col()
-            .justify_between()
-            .gap(space::MD)
+            .justify_start()
             .on_action(
                 cx.listener(|this, _: &crate::shell::DismissTopSurface, window, cx| {
                     // `InputBaseState::escape` unmarks active IME composition BEFORE propagating `Escape`;
@@ -3629,21 +3861,95 @@ impl Render for ComposerView {
                 });
             });
 
+        let min_input_h = if has_inline_tokens {
+            32.0_f32
+        } else {
+            f32::from(scale::BODY.line_height)
+        }
+        .max(24.0);
+        let cache_snap = *self.input_height_cache.read(cx);
+        let target_input_h = if cache_snap.measured_h > 1.0 {
+            cache_snap.measured_h.max(min_input_h)
+        } else {
+            min_input_h
+        };
+        let resize_policy = if cache_snap.snap_next || cx.reduce_motion() {
+            Transition::new(Duration::ZERO)
+        } else {
+            Transition::new(motion::RESIZE).ease(motion::ease_out())
+        };
+        let input_h_mv = transition_with_status(
+            SharedString::from(format!("composer-input-resize-h-{:?}", entity.entity_id())),
+            target_input_h,
+            resize_policy,
+            window,
+            cx,
+        );
+        if cache_snap.snap_next && cache_snap.measured_h > 1.0 {
+            self.input_height_cache.update(cx, |s, _| {
+                s.snap_next = false;
+            });
+        }
+        let anim_input_h = motion::snap_device_px(input_h_mv.value, scale_factor).max(min_input_h);
+        let cache_for_prepaint = self.input_height_cache.clone();
+
         if let Some(q) = queue_element {
             card = card.child(q);
         }
+        let mut lower_col = div()
+            .w_full()
+            .min_h(px(64.0))
+            .flex()
+            .flex_col()
+            .justify_between()
+            .gap(space::MD);
         if let Some(th) = thumbs_element {
-            card = card.child(th);
+            lower_col = lower_col.child(th);
         }
-        card = card
+        lower_col = lower_col
             .child(
                 div()
                     .w_full()
-                    .min_h(px(24.0))
+                    .h(px(anim_input_h))
+                    .min_h(px(min_input_h))
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .justify_start()
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(textarea_element),
+                    .child(
+                        div()
+                            .w_full()
+                            .flex_shrink_0()
+                            .on_prepaint(move |bounds, window, cx| {
+                                let actual_h = f32::from(bounds.size.height);
+                                let actual_w = f32::from(bounds.size.width).round();
+                                if actual_h <= 1.0 {
+                                    return;
+                                }
+                                let cur = *cache_for_prepaint.read(cx);
+                                let width_changed =
+                                    cur.last_width > 1.0 && (cur.last_width - actual_w).abs() > 0.5;
+                                let height_changed = (cur.measured_h - actual_h).abs() > 0.5;
+                                if width_changed || height_changed || cur.last_width <= 1.0 {
+                                    let first_measure = cur.measured_h <= 1.0;
+                                    cache_for_prepaint.update(cx, |s, _| {
+                                        s.last_width = actual_w;
+                                        s.measured_h = actual_h;
+                                        if first_measure || width_changed {
+                                            s.snap_next = true;
+                                        }
+                                    });
+                                    if height_changed {
+                                        window.request_animation_frame();
+                                    }
+                                }
+                            })
+                            .child(textarea_element),
+                    ),
             )
             .child(action_bar);
+        card = card.child(lower_col);
         #[cfg(feature = "test-support")]
         if let Some(layer) = crate::ux_probe::bounds_probe_layer("composer", None) {
             card = card.relative().child(layer);

@@ -58,6 +58,7 @@ pub fn faux_assistant_message(
         diagnostics: None,
         usage: Usage::default(),
         stop_reason: stop_reason.unwrap_or(StopReason::Stop),
+        steered: None,
         deferred: None,
         error_message: None,
         raw_stop_reason: None,

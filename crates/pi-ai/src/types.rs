@@ -721,6 +721,8 @@ pub struct AssistantMessage {
     pub diagnostics: Option<Vec<AssistantMessageDiagnostic>>,
     pub usage: Usage,
     pub stop_reason: StopReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steered: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deferred: Option<DeferredHandle>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -748,6 +750,7 @@ impl AssistantMessage {
             diagnostics: None,
             usage: Usage::default(),
             stop_reason: StopReason::Pending,
+            steered: None,
             deferred: None,
             error_message: None,
             raw_stop_reason: None,

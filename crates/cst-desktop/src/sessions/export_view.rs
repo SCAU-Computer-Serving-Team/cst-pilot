@@ -1234,6 +1234,12 @@ impl ExportView {
                             .text_color(doc_palette.text_muted)
                             .child("已停止生成"),
                     );
+                } else if split.was_steered {
+                    turn_box = turn_box.child(
+                        apply_scale(div(), scale::UI)
+                            .text_color(doc_palette.text_muted)
+                            .child("已转向新指令"),
+                    );
                 }
             }
             turn_box.into_any_element()

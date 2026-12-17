@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use pi_ai::{
@@ -15,6 +16,7 @@ use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::validation::{
@@ -858,6 +860,46 @@ pub type PrepareNextTurnFn = Arc<
 
 pub type GetQueuedMessagesFn = Arc<dyn Fn() -> BoxFuture<'static, Vec<AgentMessage>> + Send + Sync>;
 
+pub type HasQueuedMessagesFn = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// 实时 steering 抢占信号：仅当本轮开始后有新的 steering 入队且队列非空时触发流式截断。
+#[derive(Clone)]
+pub struct SteeringPreemptSignal {
+    epoch: Arc<AtomicU64>,
+    notify: Arc<Notify>,
+    has_items: HasQueuedMessagesFn,
+}
+
+impl SteeringPreemptSignal {
+    pub fn new(epoch: Arc<AtomicU64>, notify: Arc<Notify>, has_items: HasQueuedMessagesFn) -> Self {
+        Self {
+            epoch,
+            notify,
+            has_items,
+        }
+    }
+
+    pub fn current_epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    pub fn has_new_since(&self, baseline_epoch: u64) -> bool {
+        self.current_epoch() != baseline_epoch && (self.has_items)()
+    }
+
+    pub async fn wait_for_new_since(&self, baseline_epoch: u64) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.has_new_since(baseline_epoch) {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
 pub type BeforeToolCallFn = Arc<
     dyn for<'a> Fn(
             &'a mut BeforeToolCallContext,
@@ -915,6 +957,7 @@ pub struct AgentLoopConfig {
     pub prepare_request: Option<PrepareRequestFn>,
     pub prepare_next_turn: Option<PrepareNextTurnFn>,
     pub get_steering_messages: Option<GetQueuedMessagesFn>,
+    pub steering_preempt: Option<SteeringPreemptSignal>,
     pub get_follow_up_messages: Option<GetQueuedMessagesFn>,
     pub tool_execution: ToolExecutionMode,
     pub before_tool_call: Option<BeforeToolCallFn>,
@@ -952,6 +995,7 @@ impl AgentLoopConfig {
             prepare_request: None,
             prepare_next_turn: None,
             get_steering_messages: None,
+            steering_preempt: None,
             get_follow_up_messages: None,
             tool_execution: ToolExecutionMode::Parallel,
             before_tool_call: None,
@@ -1103,6 +1147,7 @@ pub fn create_error_assistant_message(
         } else {
             StopReason::Error
         },
+        steered: None,
         deferred: None,
         error_message: Some(error_message.into()),
         raw_stop_reason: None,

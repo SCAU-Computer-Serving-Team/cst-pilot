@@ -214,6 +214,8 @@ struct AgentConfigFields {
 struct AgentInner {
     state: RwLock<MutableAgentState>,
     queues: Mutex<DualQueues>,
+    steering_epoch: Arc<AtomicU64>,
+    steering_notify: Arc<Notify>,
     active_run: Mutex<Option<ActiveRun>>,
     next_run_id: AtomicU64,
     listeners: Mutex<Vec<(u64, AgentListenerFn)>>,
@@ -302,6 +304,8 @@ impl Agent {
                         options.follow_up_mode.unwrap_or(QueueMode::OneAtATime),
                     ),
                 }),
+                steering_epoch: Arc::new(AtomicU64::new(0)),
+                steering_notify: Arc::new(Notify::new()),
                 active_run: Mutex::new(None),
                 next_run_id: AtomicU64::new(1),
                 listeners: Mutex::new(Vec::new()),
@@ -549,6 +553,8 @@ impl Agent {
             .expect("queues lock poisoned")
             .steering
             .enqueue(message.into());
+        self.inner.steering_epoch.fetch_add(1, Ordering::SeqCst);
+        self.inner.steering_notify.notify_waiters();
     }
 
     pub fn follow_up(&self, message: impl Into<AgentMessage>) {
@@ -855,8 +861,9 @@ impl Agent {
 
         let skip_flag = Arc::new(Mutex::new(skip_initial_steering_poll));
         let inner_for_steer = self.inner.clone();
+        let skip_for_get = skip_flag.clone();
         let get_steering: crate::types::GetQueuedMessagesFn = Arc::new(move || {
-            let skip_flag = skip_flag.clone();
+            let skip_flag = skip_for_get.clone();
             let inner = inner_for_steer.clone();
             Box::pin(async move {
                 {
@@ -870,6 +877,23 @@ impl Agent {
                 q.steering.drain()
             })
         });
+
+        let inner_for_preempt = self.inner.clone();
+        let steering_preempt = crate::types::SteeringPreemptSignal::new(
+            self.inner.steering_epoch.clone(),
+            self.inner.steering_notify.clone(),
+            Arc::new(move || {
+                if *skip_flag.lock().expect("skip lock poisoned") {
+                    return false;
+                }
+                inner_for_preempt
+                    .queues
+                    .lock()
+                    .expect("queues lock poisoned")
+                    .steering
+                    .has_items()
+            }),
+        );
 
         let inner_for_follow = self.inner.clone();
         let get_follow_up: crate::types::GetQueuedMessagesFn = Arc::new(move || {
@@ -907,6 +931,7 @@ impl Agent {
             prepare_request: cfg.prepare_request.clone(),
             prepare_next_turn: cfg.prepare_next_turn.clone(),
             get_steering_messages: Some(get_steering),
+            steering_preempt: Some(steering_preempt),
             get_follow_up_messages: Some(get_follow_up),
             tool_execution: cfg.tool_execution,
             before_tool_call: cfg.before_tool_call.clone(),

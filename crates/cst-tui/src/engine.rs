@@ -2534,13 +2534,15 @@ impl TuiEngine {
                             "请先处理当前草稿，再取回排队消息。".into(),
                         )];
                     }
-                    if let Some(cur) = self.selected_queue_id.take()
+                    if let Some(cur) = self.selected_queue_id.as_deref()
                         && let Some(sid) = active_sid
-                        && queue.items.iter().any(|i| i.id == cur)
+                        && queue.items.iter().any(|i| i.id == cur && !i.is_steering())
                     {
+                        let id = cur.to_owned();
+                        self.selected_queue_id = None;
                         return vec![TuiAction::QueueItem {
                             session_id: sid.to_owned(),
-                            id: cur,
+                            id,
                             version: queue.version,
                             operation: QueueOperation::Edit,
                         }];
@@ -2548,12 +2550,15 @@ impl TuiEngine {
                     return Vec::new();
                 }
                 TuiKey::Delete | TuiKey::Backspace if self.selected_queue_id.is_some() => {
-                    if let Some(cur) = self.selected_queue_id.take()
+                    if let Some(cur) = self.selected_queue_id.as_deref()
                         && let Some(sid) = active_sid
+                        && queue.items.iter().any(|i| i.id == cur && !i.is_steering())
                     {
+                        let id = cur.to_owned();
+                        self.selected_queue_id = None;
                         return vec![TuiAction::QueueItem {
                             session_id: sid.to_owned(),
-                            id: cur,
+                            id,
                             version: queue.version,
                             operation: QueueOperation::Remove,
                         }];
@@ -3908,7 +3913,10 @@ impl TuiEngine {
         // 2. Measure attached queue dock, editor & below-composer completion slot
         let visible_queue = ctx
             .active_session
-            .map(|s| ParsedQueueSnapshot::from_json(s.queue.as_ref()))
+            .map(|s| {
+                ParsedQueueSnapshot::from_json(s.queue.as_ref())
+                    .without_committed_messages(&s.messages, &s.entries)
+            })
             .unwrap_or_default();
         if let Some(ref sel_id) = self.selected_queue_id
             && !visible_queue.items.iter().any(|item| &item.id == sel_id)
@@ -4234,13 +4242,22 @@ impl TuiEngine {
                     if queue_header_rows > 0 {
                         let q_count = visible_queue.items.len();
                         let left_hdr = format!("  排队 · {q_count}");
-                        let (right_hdr, right_color) = if selected_queue_ref.is_some() {
+                        let has_steering = visible_queue.has_steering();
+                        let selected_editable = selected_queue_ref.is_some_and(|sel| {
+                            visible_queue
+                                .items
+                                .iter()
+                                .any(|item| item.id == sel && !item.is_steering())
+                        });
+                        let (right_hdr, right_color) = if selected_editable {
                             (
                                 "Alt+Q 取回 · Alt+↑↓ 排序 · Ctrl+Enter 发送  ",
                                 palette.accent_ink,
                             )
+                        } else if has_steering {
+                            ("打断中 · 待工具完成后切入  ", palette.accent_ink)
                         } else {
-                            ("Ctrl+↑ 选中排队项  ", palette.text_muted)
+                            ("消息队列 · Ctrl+↑ 选中  ", palette.text_muted)
                         };
                         let right_cut = truncate_to_width_ellipsis(
                             right_hdr,
@@ -4290,7 +4307,7 @@ impl TuiEngine {
                         row_cursor += 1;
                         let is_sel = selected_queue_ref == Some(item.id.as_str());
                         let is_failed = item.status == "failed";
-                        let is_steer = !is_failed && item.delivery == "steer";
+                        let is_steer = item.is_steering();
                         let row_bg = if is_sel {
                             palette.bg_hover
                         } else {
@@ -4316,13 +4333,18 @@ impl TuiEngine {
                             let tag = if is_failed {
                                 "[投递失败]"
                             } else {
-                                "[steering]"
+                                "↪ [打断中]"
+                            };
+                            let tag_fg = if is_failed {
+                                palette.status_danger
+                            } else {
+                                palette.accent_ink
                             };
                             used_w += tag.width() + 2;
                             spans.push(Span::styled(
                                 tag,
                                 Style::default()
-                                    .fg(palette.user_msg_fg.to_ratatui())
+                                    .fg(tag_fg.to_ratatui())
                                     .bg(row_bg.to_ratatui()),
                             ));
                             spans

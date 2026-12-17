@@ -525,6 +525,7 @@ impl SessionSlot {
             match &event {
                 AgentSessionEvent::AgentStart
                 | AgentSessionEvent::AgentSettled { .. }
+                | AgentSessionEvent::CompactionEnd { .. }
                 | AgentSessionEvent::MessageEnd {
                     message: AgentMessage::User(_),
                 } => {

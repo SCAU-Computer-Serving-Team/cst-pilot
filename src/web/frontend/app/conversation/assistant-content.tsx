@@ -174,6 +174,9 @@ export function AssistantContent({
 						/>
 					)}
 			{last?.message.stopReason === "aborted" && <p className="message-warning">已停止生成</p>}
+			{last?.message.steered && last?.message.stopReason !== "aborted" && (
+				<p className="message-steered">已转向新指令</p>
+			)}
 			{children}
 		</article>
 	);

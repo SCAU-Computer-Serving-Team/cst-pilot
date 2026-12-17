@@ -669,6 +669,9 @@ enum MessageListRowKind {
     TurnAssistantAborted {
         turn_idx: usize,
     },
+    TurnAssistantSteered {
+        turn_idx: usize,
+    },
     TurnAssistantFooter {
         turn_idx: usize,
     },
@@ -4050,6 +4053,17 @@ impl MessageListView {
                         turn_idx: Some(turn_idx),
                         locate_bar: None,
                     });
+                } else if split.was_steered {
+                    let top_gap = next_asst_gap(pushed_user, &mut pushed_assistant);
+                    rows.push(MessageListRow {
+                        key: format!("st:{turn_key}"),
+                        height_sig: 1,
+                        kind: MessageListRowKind::TurnAssistantSteered { turn_idx },
+                        top_gap,
+                        bottom_pad: px(0.0),
+                        turn_idx: Some(turn_idx),
+                        locate_bar: None,
+                    });
                 }
 
                 if !is_live_turn {
@@ -4340,6 +4354,18 @@ impl MessageListView {
                     .test_support()
                     .text_color(palette.text_muted)
                     .child("已停止生成")
+                    .into_any_element()
+            }
+            MessageListRowKind::TurnAssistantSteered { turn_idx } => {
+                let Some(prepared_turn) = turns.get(turn_idx) else {
+                    return div().into_any_element();
+                };
+                let turn_key = turn_stable_key(&prepared_turn.turn, turn_idx);
+                apply_scale(div(), scale::UI)
+                    .id(SharedString::from(format!("assistant-steered-{turn_key}")))
+                    .test_support()
+                    .text_color(palette.text_muted)
+                    .child("已转向新指令")
                     .into_any_element()
             }
             MessageListRowKind::TurnAssistantFooter { turn_idx } => {

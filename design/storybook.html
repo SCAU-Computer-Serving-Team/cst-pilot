@@ -2106,6 +2106,172 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .sb-icon-swap[data-swapped="false"] .sb-swap-b { opacity: 0; transform: scale(0.65); }
   .sb-icon-swap[data-swapped="true"] .sb-swap-a  { opacity: 0; transform: scale(0.65); }
   .sb-icon-swap[data-swapped="true"] .sb-swap-b  { opacity: 1; transform: scale(1); color: var(--status-success); }
+  /* 排队栏转向收敛变形 (rnehA -> RlV6T: 三枚操作钮收敛为 14px 上下文同款加载圆环，无 blur) */
+  .q-head-row {
+    height: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 4px;
+    font-size: 12px;
+    line-height: 16px;
+  }
+  .q-status-slot {
+    position: relative;
+    height: 16px;
+    min-width: 56px;
+    overflow: hidden;
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+  }
+  .q-status-layer {
+    position: absolute;
+    right: 0;
+    top: 0;
+    height: 16px;
+    line-height: 16px;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    transition:
+      opacity calc(150ms * var(--motion-scale)) var(--ease-out),
+      transform calc(180ms * var(--motion-scale)) var(--ease-out);
+  }
+  .q-status-slot[data-steering="false"] .q-status-idle {
+    opacity: 1;
+    transform: translateY(0);
+    color: var(--text-secondary);
+    font-weight: 400;
+    transition-delay: calc(35ms * var(--motion-scale));
+  }
+  .q-status-slot[data-steering="false"] .q-status-steer {
+    opacity: 0;
+    transform: translateY(6px);
+    font-weight: 500;
+    pointer-events: none;
+    transition-delay: 0ms;
+  }
+  .q-status-slot[data-steering="true"] .q-status-idle {
+    opacity: 0;
+    transform: translateY(-6px);
+    color: var(--text-secondary);
+    font-weight: 400;
+    pointer-events: none;
+    transition-delay: 0ms;
+  }
+  .q-status-slot[data-steering="true"] .q-status-steer {
+    opacity: 1;
+    transform: translateY(0);
+    font-weight: 500;
+    transition:
+      opacity calc(180ms * var(--motion-scale)) var(--ease-out) calc(35ms * var(--motion-scale)),
+      transform calc(200ms * var(--motion-scale)) var(--ease-out) calc(35ms * var(--motion-scale));
+  }
+  .q-steer-row {
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 2px 0 4px;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .q-lead-morph {
+    position: relative;
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .q-lead-morph > span {
+    position: absolute;
+    inset: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: opacity var(--fast) var(--ease-out), transform calc(180ms * var(--motion-scale)) var(--ease-out);
+  }
+  .q-steer-row[data-steering="false"] .q-lead-grip  { opacity: 1; transform: scale(1); color: var(--text-muted); }
+  .q-steer-row[data-steering="false"] .q-lead-arrow { opacity: 0; transform: scale(0.72); color: var(--accent-ink); }
+  .q-steer-row[data-steering="true"] .q-lead-grip   { opacity: 0; transform: scale(0.72); color: var(--text-muted); }
+  .q-steer-row[data-steering="true"] .q-lead-arrow  { opacity: 1; transform: scale(1); color: var(--accent-ink); }
+  .q-actions-morph {
+    position: relative;
+    width: 80px;
+    height: 24px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+  }
+  .q-action-btns {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .q-action-btns > .sb-tip-wrap {
+    transition:
+      opacity calc(150ms * var(--motion-scale)) var(--ease-out),
+      transform calc(160ms * var(--motion-scale)) var(--ease-out);
+  }
+  .q-steer-row[data-steering="true"] .q-action-btns {
+    pointer-events: none;
+  }
+  .q-steer-row[data-steering="true"] .q-action-btns > .sb-tip-wrap:nth-child(1) {
+    opacity: 0;
+    transform: translateX(20px) scale(0.74);
+    transition-delay: 0ms;
+  }
+  .q-steer-row[data-steering="true"] .q-action-btns > .sb-tip-wrap:nth-child(2) {
+    opacity: 0;
+    transform: translateX(12px) scale(0.74);
+    transition-delay: calc(18ms * var(--motion-scale));
+  }
+  .q-steer-row[data-steering="true"] .q-action-btns > .sb-tip-wrap:nth-child(3) {
+    opacity: 0;
+    transform: translateX(0px) scale(0.74);
+    transition-delay: calc(32ms * var(--motion-scale));
+  }
+  .q-steer-loader-wrap {
+    position: absolute;
+    right: 0;
+    top: 0;
+    width: 24px;
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    transform: scale(0.78) rotate(-32deg);
+    pointer-events: none;
+    transition:
+      opacity calc(150ms * var(--motion-scale)) var(--ease-out),
+      transform calc(160ms * var(--motion-scale)) var(--ease-out);
+  }
+  .q-steer-row[data-steering="true"] .q-steer-loader-wrap {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+    pointer-events: auto;
+    transition:
+      opacity calc(180ms * var(--motion-scale)) var(--ease-out) calc(45ms * var(--motion-scale)),
+      transform calc(240ms * var(--motion-scale)) var(--ease-spring) calc(45ms * var(--motion-scale));
+  }
+  .q-steer-ring-spin {
+    display: block;
+    animation: spin-linear calc(var(--spinner-dur) * var(--motion-scale)) linear infinite;
+  }
+  [data-reduced-motion="true"] .q-steer-ring-spin {
+    animation: none !important;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .q-steer-ring-spin {
+      animation: none !important;
+    }
+  }
   /* 淡入淡出示例目标 */
   .sb-fade-target {
     padding: 12px 18px;
@@ -4053,6 +4219,85 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     border-color: var(--border-focus);
     box-shadow: inset 0 1px 0 var(--highlight-top), var(--focus-shadow), var(--craft-stack);
   }
+  /* 待发送队列容器平滑伸缩槽（对齐 m8vsf / rnehA 与 .cmp-input-slot：展开与行数增减 300ms ease-out，清空收起 220ms ease-out + 150ms 淡出，支持中途反向） */
+  .cmp-queue-slot {
+    width: 100%;
+    height: var(--cmp-queue-h, 0px);
+    overflow: clip;
+    transition: height calc(var(--duration-resize) * var(--motion-scale)) var(--ease-out);
+  }
+  .cmp-queue-slot[data-presence="exiting"] {
+    pointer-events: none;
+    transition: height calc(220ms * var(--motion-scale)) var(--ease-out);
+  }
+  .cmp-queue-slot[data-instant="true"] {
+    transition: none !important;
+  }
+  .cmp-queue-inner {
+    padding-bottom: 8px;
+    opacity: 1;
+    transition: opacity calc(180ms * var(--motion-scale)) var(--ease-out);
+  }
+  .cmp-queue-slot[data-presence="entering"] > .cmp-queue-inner {
+    opacity: 0;
+  }
+  .cmp-queue-slot[data-presence="exiting"] > .cmp-queue-inner {
+    opacity: 0;
+    transition: opacity calc(150ms * var(--motion-scale)) var(--ease-out);
+  }
+  [data-reduced-motion="true"] .cmp-queue-slot,
+  [data-reduced-motion="true"] .cmp-queue-inner {
+    transition: none !important;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .cmp-queue-slot, .cmp-queue-inner { transition: none !important; }
+  }
+  /* 消息输入框自适应换行过渡槽（对齐 .um-bubble：--duration-resize 300ms ease-out 连续重算高度，上限 192px 内 overflow: clip 防止光标跳变） */
+  .cmp-input-slot {
+    width: 100%;
+    height: var(--cmp-input-h, 24px);
+    min-height: 24px;
+    overflow: clip;
+    transition: height var(--duration-resize) var(--ease-out);
+  }
+  .cmp-input-slot[data-instant="true"] {
+    transition: none !important;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .cmp-input-slot { transition: none; }
+  }
+  .cmp-input-ta {
+    display: block;
+    flex: 1 1 180px;
+    min-width: 180px;
+    min-height: 24px;
+    max-height: 192px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 24px;
+    color: var(--text-primary);
+    resize: none;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    overflow: hidden;
+    scrollbar-width: none;
+    cursor: text;
+  }
+  .cmp-input-ta::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+    display: none;
+  }
+  .cmp-input-ta[data-overflow="true"] {
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
 
   /* 用户消息气泡 CpxAu / 编辑态 sZwTX（对齐模型选择器 .t-resize 机制：CSS 变量驱动宽高，300ms ease-out 连续重算，overflow: clip 防止聚焦滚动跳变，保持 12×16px 内边距） */
   .um-bubble {
@@ -5319,6 +5564,8 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       "chevron": { "duration": "240ms", "easing": "--ease-out", "props": ["transform"], "values": "drop: 0->180deg; disclosure: -90->0deg", "interruptible": true, "reducedMotion": "0ms" },
       "checkStroke": { "checkMs": 340, "uncheckMs": 150, "easing": "--ease-spring", "props": ["stroke-dashoffset"], "interruptible": true, "reducedMotion": "0ms" },
       "iconSwap": { "duration": "240ms", "exitMs": 150, "easing": "--ease-spring", "props": ["opacity", "transform"], "from": "scale(0.65)", "to": "scale(1)", "noBlur": true, "restoreMs": 1600, "interruptible": true, "reducedMotion": "0ms" },
+      "queueSteerMorph": { "exitButtonsMs": 160, "staggerMs": [0, 18, 32], "exitShiftPx": [20, 12, 0], "exitScale": 0.74, "loaderEnterDelayMs": 45, "loaderEnterMs": 240, "loaderEnterEasing": "--ease-spring", "loaderFrom": "scale(0.78) rotate(-32deg)", "loaderRing": "14px ($border-strong track + $accent-solid 108deg arc, 850ms linear)", "leadIconSwap": "grip-vertical -> corner-down-right ($accent-ink, 180ms --ease-out)", "headerStatusRoll": "消息队列 <-> 打断中 (±6px 垂直交叉淡入淡出 150ms/200ms --ease-out, 打断中复用 runningLight 2000ms linear 逐字流光)", "usage": ["rnehA", "QuWTe", "RlV6T"], "noBlur": true, "interruptible": true, "reducedMotion": "instant-static-arc" },
+      "queueContainerResize": { "openAndResizeMs": 300, "collapseMs": 220, "enterFadeMs": 180, "exitFadeMs": 150, "rowEnterMs": 180, "rowEnterFrom": "translateY(6px) opacity(0)", "easing": "--ease-out", "props": ["height", "opacity", "transform"], "usage": ["m8vsf", "rnehA", "queue-panel"], "snapTriggers": ["session-switch", "initial-mount"], "noBlur": true, "interruptible": true, "reducedMotion": "0ms" },
       "segPill": { "duration": "240ms", "easing": "--ease-in-out", "props": ["transform", "width"], "usage": ["topbar-view-mode", "settings-general-theme", "settings-general-kbd-focus", "settings-general-default-view", "provider-login-tabs"], "interruptible": true, "reducedMotion": "0ms" },
       "tabIndicator": { "duration": "240ms", "easing": "--ease-in-out", "props": ["transform", "width"], "interruptible": true, "reducedMotion": "0ms" },
       "flip": { "moveMs": 250, "enterMs": 180, "exitMs": 150, "easing": "--ease-in-out", "props": ["transform", "opacity", "height"], "interruptible": true, "reducedMotion": "skip" },
@@ -5351,6 +5598,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
       "flip": "motion-ease-in-out",
       "checkStroke": "motion-ease-spring",
       "iconSwap": "motion-ease-spring",
+      "queueSteerMorph": "motion-ease-spring",
       "tooltipGroup": "motion-instant",
       "collapse": "motion-interruptible",
       "chevron": "motion-interruptible",
@@ -5524,7 +5772,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     "alert-dialog":         ["modal"],
     "context-menu":         ["popover", "hover", "kbdNav"],
     "menu-item":            ["hover", "kbdNav"],
-    "composer":             ["focus", "flip", "popover", "pageSlide", "progressSmooth", "iconSwap", "tooltipGroup"],
+    "composer":             ["focus", "flip", "popover", "pageSlide", "progressSmooth", "iconSwap", "queueSteerMorph", "runningLight", "tooltipGroup"],
     "user-message":         ["focus", "hover", "iconSwap", "tooltipGroup"],
     "message-actions":      ["runningLight", "iconSwap", "streamAppend", "hover", "tooltipGroup"],
     "compaction-summary":   ["collapse", "chevron", "iconSwap", "runningLight"],
@@ -5640,8 +5888,8 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     ],
     "composer": [
       ["外观与圆角", "工作区实底 $bg-workspace、清晰边框 $border-strong、圆角 8px、内边距 12px"],
-      ["排队栏 (rnehA)", "右侧三个 24px 无框图标钮（立即发送 / 编辑 / 删除）；arrow-up 采用 18px 视觉补偿对齐 14px pencil 与 trash-2"],
-      ["聚焦与动效", "输入聚焦切换 $border-focus 与柔和阴影；增删附件胶囊 250ms 补位，右下双级选择器 300ms 伸缩"]
+      ["排队栏 (m8vsf / rnehA)", "容器出现与增删排队行按 300ms ease-out 平滑伸缩（清空收起 220ms + 150ms 淡出），新增行 180ms 淡入上浮 6px；队列头右侧默认「消息队列」，转向等待时垂直滑切为逐字流光「打断中」（QuWTe），转向行升至队首且三钮收敛为 14px 加载圆环（RlV6T）"],
+      ["聚焦与动效", "输入聚焦切换 $border-focus 与柔和阴影；文本输入自动换行并按 300ms ease-out 平滑伸缩（上限 192px / 8 行，上限内 overflow: clip 防光标跳变）；增删附件胶囊 250ms 补位，右下双级选择器 300ms 伸缩"]
     ],
     "user-message": [
       ["气泡样式", "内边距上下 12px / 左右 16px，圆角 8px，右对齐排版（最大宽 640px）；附带图片时按 120×88px 缩略图排布于文字上方（间距 8px，带环境采集的截图用 $accent-ink 描边）"],
@@ -5781,6 +6029,7 @@ const LUCIDE_PATHS = {
   "chevron-left": '<path d="m15 18-6-6 6-6"/>',
   "arrow-left": '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
   "arrow-up": '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
+  "corner-down-right": '<polyline points="15 10 20 15 15 20"/><path d="M4 4v7a4 4 0 0 0 4 4h12"/>',
   "arrow-down": '<path d="M12 5v14"/><path d="m19 12-7 7-7-7"/>',
   "external-link": '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
   "copy": '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
@@ -7588,11 +7837,15 @@ const STORIES = [
       controlsEl.innerHTML = `
         <button type="button" class="tier-1-btn-outline" id="cmp-add-chip" style="height:28px;font-size:12px;">+ 技能胶囊 (MkfFr)</button>
         <button type="button" class="tier-1-btn-outline" id="cmp-add-img" style="height:28px;font-size:12px;">+ 附图草稿</button>
-        <button type="button" class="tier-1-btn-outline" id="cmp-toggle-q" style="height:28px;font-size:12px;">排队栏 (rnehA)</button>
+        <button type="button" class="tier-1-btn-outline" id="cmp-add-q" style="height:28px;font-size:12px;">+ 排队消息 (m8vsf)</button>
+        <button type="button" class="tier-1-btn-outline" id="cmp-toggle-q" style="height:28px;font-size:12px;">切换排队栏</button>
+        <button type="button" class="tier-1-btn-outline" id="cmp-finish-tool" style="height:28px;font-size:12px;display:none;">模拟工具完成</button>
       `;
 
       /* 14x14 容量进度环 SVG 严格复刻 r7fqB ($border-strong 轨道 + $accent-solid 扇弧) */
       const ringSvg = `<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--border-strong)" stroke-width="2"/><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--accent-solid)" stroke-width="2" stroke-dasharray="34.5" stroke-dashoffset="24" stroke-linecap="round" transform="rotate(-90 7 7)"/></svg>`;
+      /* 14x14 待切入加载环 SVG 严格复刻 RlV6T ($border-strong 轨道 + $accent-solid 108° 弧段匀速旋转) */
+      const steerLoaderSvg = `<svg class="q-steer-ring-spin" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--border-strong)" stroke-width="2"/><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--accent-solid)" stroke-width="2" stroke-dasharray="10.4 24.2" stroke-linecap="round" transform="rotate(-90 7 7)"/></svg>`;
 
       stageEl.innerHTML = `
         <div style="width:100%;max-width:600px;position:relative;">
@@ -7610,13 +7863,17 @@ const STORIES = [
           </div>
 
           <!-- ZWAs1 消息输入框母版 (600 × 88px 基准) -->
-          <div class="composer-card" id="cmp-box" data-pen-id="ZWAs1" style="min-height:88px;padding:11px 12px;gap:8px;justify-content:space-between;">
-            <div id="cmp-queue-slot" style="display:none;"></div>
+          <div class="composer-card" id="cmp-box" data-pen-id="ZWAs1" style="min-height:88px;padding:11px 12px;gap:0;justify-content:flex-start;">
+            <div class="cmp-queue-slot" id="cmp-queue-slot" data-pen-id="m8vsf" data-presence="closed" data-instant="true" style="display:none;--cmp-queue-h:0px;"></div>
+            <div id="cmp-lower" style="display:flex;flex-direction:column;justify-content:space-between;gap:8px;min-height:64px;width:100%;">
             <div id="cmp-thumb-slot" style="display:none;flex-wrap:wrap;gap:8px;"></div>
 
-            <div data-flip-id="composer-row" style="display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-height:24px;">
-              <span id="cmp-chips-slot" style="display:none;flex-wrap:wrap;align-items:center;gap:4px;"></span>
-              <input type="text" id="cmp-input" data-flip-id="composer-input" placeholder="描述这台电脑遇到的问题…" style="flex:1;min-width:180px;height:24px;font-size:16px;line-height:24px;" />
+            <div class="cmp-input-slot" id="cmp-input-slot" data-instant="true">
+              <div data-flip-id="composer-row" id="cmp-input-row" style="display:flex;flex-wrap:wrap;align-items:flex-start;gap:4px;min-height:24px;">
+                <span id="cmp-chips-slot" style="display:none;flex-wrap:wrap;align-items:center;gap:4px;"></span>
+                <textarea id="cmp-input" class="cmp-input-ta" data-flip-id="composer-input" rows="1" placeholder="描述这台电脑遇到的问题…"></textarea>
+              </div>
+              <div class="um-probe-host" aria-hidden="true"><div class="um-probe um-probe--wrap" id="cmp-wrap-probe"></div></div>
             </div>
 
             <!-- QG05v 输入框操作栏 · 28px -->
@@ -7677,11 +7934,15 @@ const STORIES = [
                 </div>
               </div>
             </div>
+            </div>
           </div>
         </div>
       `;
 
       const box = stageEl.querySelector("#cmp-box");
+      const inputSlot = stageEl.querySelector("#cmp-input-slot");
+      const inputRow = stageEl.querySelector("#cmp-input-row");
+      const wrapProbe = stageEl.querySelector("#cmp-wrap-probe");
       const chipsSlot = stageEl.querySelector("#cmp-chips-slot");
       const thumbSlot = stageEl.querySelector("#cmp-thumb-slot");
       const queueSlot = stageEl.querySelector("#cmp-queue-slot");
@@ -7693,26 +7954,238 @@ const STORIES = [
       const modelChev = stageEl.querySelector("#cmp-model-chev");
       const tips = bindStoryTooltips(stageEl);
 
-      function renderInner() {
-        queueSlot.style.display = queue.length ? "block" : "none";
-        queueSlot.innerHTML = queue.length ? `
-          <div data-pen-id="rnehA" style="border-bottom:1px solid var(--border-subtle);padding-bottom:4px;">
-            <div style="height:24px;display:flex;align-items:center;font-size:12px;font-weight:500;color:var(--text-secondary);">排队 · ${queue.length}</div>
-            ${queue.map(q => `
-              <div data-flip-id="q:${q.id}" style="height:30px;display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid var(--border-subtle);">
-                <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:13px;">
-                  <span style="color:var(--text-muted);">${icon("grip-vertical", 13)}</span>
-                  <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(q.text)}</span>
-                </span>
-                <span style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;">
-                  <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" data-steer-q="${q.id}" aria-label="立即发送">${icon("arrow-up", 18)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">立即发送</span></span>
-                  <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" data-edit-q="${q.id}" aria-label="编辑">${icon("pencil", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">编辑</span></span>
-                  <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" data-rm-q="${q.id}" aria-label="删除">${icon("trash-2", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">删除</span></span>
-                </span>
+      const finishToolBtn = controlsEl.querySelector("#cmp-finish-tool");
+      let headerRl = null;
+      const INPUT_MIN_H = 24;
+      const INPUT_MAX_H = 192;
+      let lastInputSlotH = 0;
+      let queueCloseTimer = null;
+      let queueSampleIdx = 0;
+      const queueSamples = [
+        "先跳过 D 盘备份目录，只排查 C 盘系统和用户缓存",
+        "顺便检查虚拟内存 pagefile.sys 当前设在哪个盘",
+        "汇总开机自启项里耗时最长的三个第三方服务",
+        "检查最近 24 小时系统事件日志里的蓝屏与重启记录"
+      ];
+
+      function clearQueueCloseTimer() {
+        if (queueCloseTimer !== null) {
+          window.clearTimeout(queueCloseTimer);
+          queueCloseTimer = null;
+        }
+      }
+      AppState.cleanups.push(clearQueueCloseTimer);
+
+      function syncQueueContainer({ addedIds = [], instant = false } = {}) {
+        clearQueueCloseTimer();
+        if (queue.length > 0) {
+          const wasHidden = queueSlot.style.display === "none" || queueSlot.dataset.presence === "closed";
+          const inner = queueSlot.querySelector(".cmp-queue-inner");
+          queueSlot.style.display = "block";
+          const targetH = inner ? Math.ceil(inner.scrollHeight) : 0;
+          if (instant || AppState.reducedMotion) {
+            queueSlot.dataset.instant = "true";
+            queueSlot.dataset.presence = "open";
+            queueSlot.style.setProperty("--cmp-queue-h", `${targetH}px`);
+            queueSlot.offsetHeight;
+            queueSlot.dataset.instant = "false";
+          } else if (wasHidden) {
+            queueSlot.dataset.instant = "true";
+            queueSlot.dataset.presence = "entering";
+            queueSlot.style.setProperty("--cmp-queue-h", "0px");
+            queueSlot.offsetHeight;
+            queueSlot.dataset.instant = "false";
+            queueSlot.dataset.presence = "open";
+            queueSlot.style.setProperty("--cmp-queue-h", `${targetH}px`);
+          } else {
+            queueSlot.dataset.instant = "false";
+            queueSlot.dataset.presence = "open";
+            queueSlot.style.setProperty("--cmp-queue-h", `${targetH}px`);
+          }
+          if (!instant && !AppState.reducedMotion && addedIds.length) {
+            const dur = ms(180);
+            addedIds.forEach((aid) => {
+              const rowEl = queueSlot.querySelector(`[data-q-id="${aid}"]`);
+              if (rowEl && typeof rowEl.animate === "function") {
+                rowEl.animate(
+                  [{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "translateY(0)" }],
+                  { duration: dur, easing: "cubic-bezier(0.22, 1, 0.36, 1)" }
+                );
+              }
+            });
+          }
+          return;
+        }
+        if (queueSlot.style.display === "none" || queueSlot.dataset.presence === "closed") return;
+        if (instant || AppState.reducedMotion) {
+          queueSlot.dataset.instant = "true";
+          queueSlot.dataset.presence = "closed";
+          queueSlot.style.setProperty("--cmp-queue-h", "0px");
+          queueSlot.style.display = "none";
+          queueSlot.innerHTML = "";
+          return;
+        }
+        queueSlot.dataset.instant = "false";
+        queueSlot.dataset.presence = "exiting";
+        queueSlot.style.setProperty("--cmp-queue-h", "0px");
+        const finishClose = () => {
+          clearQueueCloseTimer();
+          if (queue.length > 0) return;
+          queueSlot.dataset.presence = "closed";
+          queueSlot.style.display = "none";
+          queueSlot.innerHTML = "";
+        };
+        const onEnd = (ev) => {
+          if (ev.target === queueSlot && ev.propertyName === "height") {
+            queueSlot.removeEventListener("transitionend", onEnd);
+            finishClose();
+          }
+        };
+        queueSlot.addEventListener("transitionend", onEnd);
+        queueCloseTimer = window.setTimeout(() => {
+          queueSlot.removeEventListener("transitionend", onEnd);
+          finishClose();
+        }, ms(220) + 60);
+      }
+
+      function syncInputHeight({ instant = false } = {}) {
+        const zoom = inputSlot.closest("#sb-zoom-plane") ? (AppState.zoom || 1) : 1;
+        const taWidth = Math.max(180, Math.floor(inputEl.clientWidth || (inputRow.clientWidth || 576)));
+        const val = inputEl.value;
+        wrapProbe.style.width = `${taWidth}px`;
+        wrapProbe.textContent = val.length === 0 ? " " : (val.endsWith("\n") ? `${val}\u200b` : val);
+        let rawTextH = Math.max(INPUT_MIN_H, Math.ceil(wrapProbe.getBoundingClientRect().height / zoom));
+        inputEl.style.height = `${Math.min(INPUT_MAX_H, rawTextH)}px`;
+        const scrollH = Math.ceil(inputEl.scrollHeight);
+        if (scrollH > rawTextH) {
+          rawTextH = scrollH;
+          inputEl.style.height = `${Math.min(INPUT_MAX_H, rawTextH)}px`;
+        }
+        const overflow = rawTextH > INPUT_MAX_H;
+        inputEl.dataset.overflow = String(overflow);
+        if (!overflow) inputEl.scrollTop = 0;
+
+        const targetSlotH = Math.max(INPUT_MIN_H, Math.ceil(inputRow.scrollHeight));
+        if (targetSlotH === lastInputSlotH && !instant) return;
+        lastInputSlotH = targetSlotH;
+
+        if (instant || AppState.reducedMotion) {
+          inputSlot.dataset.instant = "true";
+          inputSlot.style.setProperty("--cmp-input-h", `${targetSlotH}px`);
+          inputSlot.offsetHeight;
+          inputSlot.dataset.instant = "false";
+        } else {
+          if (inputSlot.dataset.instant !== "false") inputSlot.dataset.instant = "false";
+          inputSlot.style.setProperty("--cmp-input-h", `${targetSlotH}px`);
+        }
+      }
+
+      function detachHeaderRl() {
+        if (!headerRl) return;
+        headerRl.stopAnimations();
+        if (AppState.activeRunningLights) {
+          const idx = AppState.activeRunningLights.indexOf(headerRl);
+          if (idx >= 0) AppState.activeRunningLights.splice(idx, 1);
+        }
+        headerRl = null;
+      }
+      AppState.cleanups.push(detachHeaderRl);
+
+      function updateQueueHeader() {
+        const steerCount = queue.filter(q => q.steering).length;
+        const hasSteering = steerCount > 0;
+        const countEl = queueSlot.querySelector("[data-q-count]");
+        const statusSlot = queueSlot.querySelector("[data-q-status-slot]");
+        if (countEl) countEl.textContent = `排队 · ${queue.length}`;
+        if (statusSlot) statusSlot.dataset.steering = String(hasSteering);
+        if (headerRl) headerRl.update("打断中", hasSteering);
+        finishToolBtn.style.display = hasSteering ? "inline-flex" : "none";
+      }
+
+      function animateQueueRowRemoval(rowEl, mutate) {
+        if (AppState.reducedMotion || !rowEl) {
+          mutate();
+          return;
+        }
+        const scaleHost = queueSlot.closest("#sb-zoom-plane");
+        const sc = scaleHost ? (AppState.zoom || 1) : 1;
+        const rowsBefore = [...queueSlot.querySelectorAll(".q-steer-row")].filter(el => el !== rowEl);
+        const firstTops = new Map(rowsBefore.map(el => [el.dataset.qId, el.getBoundingClientRect().top]));
+        const r = rowEl.getBoundingClientRect();
+        const ghost = rowEl.cloneNode(true);
+        ghost.style.position = "fixed";
+        ghost.style.left = `${r.left}px`;
+        ghost.style.top = `${r.top}px`;
+        ghost.style.width = `${r.width}px`;
+        ghost.style.height = `${r.height}px`;
+        ghost.style.margin = "0";
+        ghost.style.pointerEvents = "none";
+        ghost.style.zIndex = "70";
+        document.body.appendChild(ghost);
+        const exitAnim = ghost.animate(
+          [{ opacity: 1, transform: "scale(1)" }, { opacity: 0, transform: "scale(0.94)" }],
+          { duration: ms(150), easing: "cubic-bezier(0.22, 1, 0.36, 1)", fill: "forwards" }
+        );
+        exitAnim.onfinish = () => ghost.remove();
+
+        mutate();
+
+        const dur = ms(250);
+        queueSlot.querySelectorAll(".q-steer-row").forEach(el => {
+          const prevTop = firstTops.get(el.dataset.qId);
+          if (prevTop == null) return;
+          const dy = (prevTop - el.getBoundingClientRect().top) / sc;
+          if (Math.abs(dy) < 0.5) return;
+          el.animate(
+            [{ transform: `translateY(${dy}px)` }, { transform: "translateY(0)" }],
+            { duration: dur, easing: "cubic-bezier(0.45, 0, 0.55, 1)" }
+          );
+        });
+      }
+
+      function renderInner({ addedQueueIds = [], instantQueue = false } = {}) {
+        detachHeaderRl();
+        const steerCount = queue.filter(q => q.steering).length;
+        const hasSteering = steerCount > 0;
+        finishToolBtn.style.display = hasSteering ? "inline-flex" : "none";
+        if (queue.length > 0) {
+          queueSlot.innerHTML = `
+            <div class="cmp-queue-inner">
+              <div data-pen-id="rnehA" style="border-bottom:1px solid var(--border-subtle);padding-bottom:4px;">
+                <div class="q-head-row">
+                  <span data-q-count style="font-weight:500;color:var(--text-secondary);">排队 · ${queue.length}</span>
+                  <span class="q-status-slot" data-pen-id="QuWTe" data-q-status-slot data-steering="${hasSteering}">
+                    <span class="q-status-layer q-status-idle">消息队列</span>
+                    <span class="q-status-layer q-status-steer"><span data-q-steer-rl>打断中</span></span>
+                  </span>
+                </div>
+                ${queue.map(q => `
+                  <div class="q-steer-row" data-flip-id="q:${q.id}" data-q-id="${q.id}" data-steering="${Boolean(q.steering)}">
+                    <span style="display:inline-flex;align-items:center;gap:6px;min-width:0;font-size:13px;">
+                      <span class="q-lead-morph" aria-hidden="true">
+                        <span class="q-lead-grip">${icon("grip-vertical", 14)}</span>
+                        <span class="q-lead-arrow">${icon("corner-down-right", 14)}</span>
+                      </span>
+                      <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(q.text)}</span>
+                    </span>
+                    <span class="q-actions-morph">
+                      <span class="q-action-btns">
+                        <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" data-steer-q="${q.id}" aria-label="立即发送">${icon("arrow-up", 18)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">立即发送</span></span>
+                        <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" data-edit-q="${q.id}" aria-label="编辑">${icon("pencil", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">编辑</span></span>
+                        <span class="sb-tip-wrap"><button type="button" class="btn-icon xs-24" data-rm-q="${q.id}" aria-label="删除">${icon("trash-2", 14)}</button><span class="sb-tip-bubble" data-open="false" data-instant="false">删除</span></span>
+                      </span>
+                      <span class="q-steer-loader-wrap sb-tip-wrap" data-pen-id="RlV6T" tabindex="-1" aria-label="待工具完成后切入">
+                        ${steerLoaderSvg}
+                        <span class="sb-tip-bubble" data-open="false" data-instant="false">待工具完成后切入</span>
+                      </span>
+                    </span>
+                  </div>
+                `).join("")}
               </div>
-            `).join("")}
-          </div>
-        ` : "";
+            </div>
+          `;
+        }
+        syncQueueContainer({ addedIds: addedQueueIds, instant: instantQueue });
 
         thumbSlot.style.display = thumbs.length ? "flex" : "none";
         thumbSlot.innerHTML = thumbs.map(t => `
@@ -7734,16 +8207,48 @@ const STORIES = [
           </span>
         `).join("");
 
+        const steerRlHost = queueSlot.querySelector("[data-q-steer-rl]");
+        if (steerRlHost) {
+          headerRl = createRunningLightController(steerRlHost);
+          if (!AppState.activeRunningLights) AppState.activeRunningLights = [];
+          AppState.activeRunningLights.push(headerRl);
+          headerRl.update("打断中", hasSteering);
+        }
+
         queueSlot.querySelectorAll("[data-steer-q]").forEach(btn => {
           btn.addEventListener("click", () => {
             const id = btn.dataset.steerQ;
-            const row = btn.closest("[data-flip-id]");
-            runFlipTransition(box, {
-              exitingEl: row,
-              rowId: "composer-row",
-              mutate: () => { queue = queue.filter(x => x.id !== id); renderInner(); }
-            });
-            showToast({ text: "已转为立即发送" });
+            const target = queue.find(x => x.id === id);
+            if (!target || target.steering) return;
+            target.steering = true;
+            const row = btn.closest(".q-steer-row");
+            const container = row?.parentElement;
+            const rowsBefore = container ? [...container.querySelectorAll(".q-steer-row")] : [];
+            const firstTops = new Map(rowsBefore.map(el => [el, el.getBoundingClientRect().top]));
+            const firstNonSteerIdx = queue.findIndex(x => x.id !== id && !x.steering);
+            const curIdx = queue.indexOf(target);
+            if (firstNonSteerIdx >= 0 && curIdx > firstNonSteerIdx) {
+              queue.splice(curIdx, 1);
+              queue.splice(firstNonSteerIdx, 0, target);
+              const anchorEl = container?.querySelector(`[data-q-id="${queue[firstNonSteerIdx + 1]?.id}"]`);
+              if (container && row && anchorEl) container.insertBefore(row, anchorEl);
+            }
+            if (row) row.dataset.steering = "true";
+            updateQueueHeader();
+            if (!AppState.reducedMotion && container) {
+              const scaleHost = container.closest("[data-live-scale]");
+              const sc = scaleHost ? (Number(scaleHost.dataset.liveScale) || 1) : 1;
+              const dur = ms(250);
+              rowsBefore.forEach(el => {
+                const dy = (firstTops.get(el) - el.getBoundingClientRect().top) / sc;
+                if (!dy) return;
+                el.animate(
+                  [{ transform: `translateY(${dy}px)` }, { transform: "translateY(0)" }],
+                  { duration: dur, easing: "cubic-bezier(0.45, 0, 0.55, 1)" }
+                );
+              });
+            }
+            logAction("转向等待", `「${target.text}」三钮收敛为 14px 加载圆环，待工具完成后切入`);
           });
         });
 
@@ -7753,18 +8258,23 @@ const STORIES = [
             const target = queue.find(x => x.id === id);
             if (!target) return;
             const applyBackfill = () => {
-              const row = btn.closest("[data-flip-id]");
-              runFlipTransition(box, {
-                exitingEl: row,
-                rowId: "composer-row",
-                mutate: () => {
+              const row = btn.closest(".q-steer-row");
+              const remains = queue.length > 1;
+              if (remains) {
+                animateQueueRowRemoval(row, () => {
                   queue = queue.filter(x => x.id !== id);
                   chips = [];
                   thumbs = [];
                   inputEl.value = target.text;
                   renderInner();
-                }
-              });
+                });
+              } else {
+                queue = [];
+                chips = [];
+                thumbs = [];
+                inputEl.value = target.text;
+                renderInner();
+              }
               inputEl.focus();
               showToast({ text: "已移出队列并回填至输入框" });
             };
@@ -7788,12 +8298,14 @@ const STORIES = [
         queueSlot.querySelectorAll("[data-rm-q]").forEach(btn => {
           btn.addEventListener("click", () => {
             const id = btn.dataset.rmQ;
-            const row = btn.closest("[data-flip-id]");
-            runFlipTransition(box, {
-              exitingEl: row,
-              rowId: "composer-row",
-              mutate: () => { queue = queue.filter(x => x.id !== id); renderInner(); }
-            });
+            const row = btn.closest(".q-steer-row");
+            const remains = queue.length > 1;
+            if (remains) {
+              animateQueueRowRemoval(row, () => { queue = queue.filter(x => x.id !== id); renderInner(); });
+            } else {
+              queue = [];
+              renderInner();
+            }
           });
         });
         tips.refresh();
@@ -7824,6 +8336,8 @@ const STORIES = [
             inputEl.focus();
           });
         });
+
+        syncInputHeight({ instant: lastInputSlotH === 0 });
       }
 
       const addImg = () => {
@@ -7847,17 +8361,44 @@ const STORIES = [
         });
       });
 
+      controlsEl.querySelector("#cmp-add-q").addEventListener("click", () => {
+        const id = "q-" + Date.now().toString(36).slice(-4) + "-" + queueSampleIdx;
+        const text = queueSamples[queueSampleIdx % queueSamples.length];
+        queueSampleIdx += 1;
+        queue.push({ id, text, steering: false });
+        renderInner({ addedQueueIds: [id] });
+      });
+
       controlsEl.querySelector("#cmp-toggle-q").addEventListener("click", () => {
-        runFlipTransition(box, {
-          rowId: "composer-row",
-          mutate: () => {
-            queue = queue.length ? [] : [
-              { id: "q1", text: "先跳过 D 盘备份目录，只排查 C 盘" },
-              { id: "q2", text: "检查虚拟内存 pagefile.sys 所在卷" }
-            ];
-            renderInner();
-          }
-        });
+        if (queue.length) {
+          queue = [];
+          renderInner();
+        } else {
+          queue = [
+            { id: "q1", text: queueSamples[0], steering: false },
+            { id: "q2", text: queueSamples[1], steering: false }
+          ];
+          renderInner({ addedQueueIds: ["q1", "q2"] });
+        }
+      });
+
+      finishToolBtn.addEventListener("click", () => {
+        const firstSteer = queue.find(x => x.steering);
+        if (!firstSteer) return;
+        const row = queueSlot.querySelector(`[data-q-id="${firstSteer.id}"]`);
+        const remains = queue.length > 1;
+        if (remains && row) {
+          animateQueueRowRemoval(row, () => {
+            queue = queue.filter(x => x.id !== firstSteer.id);
+            row.remove();
+            updateQueueHeader();
+            syncQueueContainer();
+          });
+        } else {
+          queue = [];
+          renderInner();
+        }
+        showToast({ text: "工具已完成，转向指令已切入下一轮" });
       });
 
       const closeSlash = (restore = true) => {
@@ -7894,7 +8435,19 @@ const STORIES = [
       inputEl.addEventListener("input", () => {
         if (inputEl.value.startsWith("/")) openSlash();
         else if (slashOpen) closeSlash(false);
+        syncInputHeight();
       });
+
+      const submitDemo = () => {
+        if (!inputEl.value.trim() && !chips.length && !thumbs.length) return;
+        showToast({ text: "已发送消息" });
+        runFlipTransition(box, {
+          rowId: "composer-row",
+          mutate: () => { inputEl.value = ""; chips = []; thumbs = []; renderInner(); }
+        });
+      };
+
+      stageEl.querySelector("#cmp-send-btn").addEventListener("click", submitDemo);
 
       inputEl.addEventListener("keydown", (e) => {
         if (AppState.imeComposing) {
@@ -7916,14 +8469,21 @@ const STORIES = [
         } else if (e.key === "Enter" && !e.shiftKey) {
           e.preventDefault();
           if (slashOpen) { slashPop.querySelector("[data-pick-skill]")?.click(); return; }
-          if (!inputEl.value.trim() && !chips.length && !thumbs.length) return;
-          showToast({ text: "已发送消息" });
-          runFlipTransition(box, {
-            rowId: "composer-row",
-            mutate: () => { inputEl.value = ""; chips = []; thumbs = []; renderInner(); }
-          });
+          submitDemo();
         }
       });
+
+      if (typeof ResizeObserver !== "undefined") {
+        let lastRowW = Math.floor(inputRow.clientWidth || 576);
+        const ro = new ResizeObserver(() => {
+          const nextRowW = Math.floor(inputRow.clientWidth || 576);
+          if (nextRowW === lastRowW) return;
+          lastRowW = nextRowW;
+          syncInputHeight({ instant: true });
+        });
+        ro.observe(inputRow);
+        AppState.cleanups.push(() => ro.disconnect());
+      }
 
       function syncPickerHeight(page) {
         pickerPages.dataset.activePage = page;
@@ -7999,15 +8559,19 @@ const STORIES = [
     states: [
       { name: "母版初始态", sub: "ZWAs1 (600×88)", html: `<div style="width:220px;padding:10px;border:1px solid var(--border-strong);border-radius:8px;font-size:13px;color:var(--text-secondary);">描述这台电脑遇到的问题…</div>` },
       { name: "聚焦柔和阴影", sub: "Focused", html: `<div class="composer-card" data-force="focus" style="width:220px;padding:10px;font-size:13px;">排查启动耗时</div>` },
-      { name: "行内技能胶囊", sub: "MkfFr (28px)", html: `<span class="skill-chip-mkffr"><span class="skill-chip-icon-slot">${icon("hard-drive",13)}</span><span class="skill-chip-name">disk</span><span class="skill-chip-remove">${icon("x",11)}</span></span>` }
+      { name: "行内技能胶囊", sub: "MkfFr (28px)", html: `<span class="skill-chip-mkffr"><span class="skill-chip-icon-slot">${icon("hard-drive",13)}</span><span class="skill-chip-name">disk</span><span class="skill-chip-remove">${icon("x",11)}</span></span>` },
+      { name: "转向等待行", sub: "RlV6T (14px 环)", html: `<div style="width:236px;height:30px;padding:0 2px 0 4px;border-top:1px solid var(--border-subtle);border-bottom:1px solid var(--border-subtle);display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px;"><span style="display:inline-flex;align-items:center;gap:6px;min-width:0;"><span style="color:var(--accent-ink);display:inline-flex;">${icon("corner-down-right",13)}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">跳过 D 盘备份目录</span></span><span style="width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;"><svg class="q-steer-ring-spin" width="14" height="14" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--border-strong)" stroke-width="2"/><circle cx="7" cy="7" r="5.5" fill="none" stroke="var(--accent-solid)" stroke-width="2" stroke-dasharray="10.4 24.2" stroke-linecap="round" transform="rotate(-90 7 7)"/></svg></span></div>` }
     ],
     hosts: {
       gpui: { note: "600×88px 主页居中或 816px 对话流底部，支持剪贴板截图粘贴与文件拖放。", html: `<span class="mono" style="font-size:12px;">ZWAs1 · 14px 进度环 + 双级面板</span>` },
       web: { note: "同构渲染，单张图片上限 12 MiB，排队区校验 outbox version。", html: `<span class="mono" style="font-size:12px;">Clipboard API + Outbox 乐观入队</span>` }
     },
     contracts: [
-      ["增删元素平滑补位", "删除 MkfFr 胶囊、80×64 缩略图或排队项时，原位副本 150ms 淡出，剩余兄弟与输入框高度 250ms 平滑归位", "行首按 Backspace 整颗移除前序胶囊"],
-      ["输入法与双级面板", "拼音组合态内拦截 Enter/Esc/Tab；右下双级选择器按 300ms 连续伸缩宽高（224–320px，模型列表含服务商）并左右 8px 滑入", "外部点击关闭浮层且不穿透"]
+      ["自适应自动换行", "输入多行文本或 Shift+Enter 换行时，对齐修改聊天气泡机制以 --duration-resize（300ms --ease-out）平滑伸缩高度，上限 192px（8 行）内使用 overflow: clip 防止光标跳变，超出上限默认隐藏滚动条并支持滚轮滚动", "窗口缩放与初始渲染瞬时吸附，发送清空后平滑回缩"],
+      ["排队容器平滑伸缩 (m8vsf)", "队列首次出现与新增/删减排队行按 --duration-resize（300ms --ease-out）平滑伸缩容器高度，与下方文本输入框自适应换行同频；新增行 180ms 淡入上浮 6px；最后一条清空时保留末帧快照 220ms 收起并 150ms 淡出，中途有新排队消息进入即刻从当前高度反向展开", "会话切换与初始挂载瞬时吸附，不播伪展开动画"],
+      ["增删元素平滑补位", "删除 MkfFr 胶囊、80×64 缩略图或排队项时，原位副本 150ms 淡出，剩余兄弟与容器高度平滑归位", "行首按 Backspace 整颗移除前序胶囊"],
+      ["转向三钮收敛变形", "工具在途点击「立即发送」时，队列头右侧「消息队列」按 ±6px 垂直交叉淡入淡出切为「打断中」（复用 runningLight 2000ms 逐字流光）；转向行保留并 FLIP 升至队首，左侧拖拽符换为 corner-down-right（180ms ease-out），右侧三枚操作钮阶梯右移（20/12/0px + scale 0.74）并在 45ms 后由 14px 双环加载器（scale 0.78 rotate -32deg -> 1）平滑接替，悬停提示「待工具完成后切入」；减动效下静态停帧", "流式思考/输出期间转向则直接切断流，旧助手末尾标「已转向新指令」"],
+      ["输入法与双级面板", "拼音组合态内拦截 Enter/Esc/Tab；右下双级选择器按 300ms 连续伸缩宽高（224–320px，模型列表含提供商）并左右 8px 滑入", "外部点击关闭浮层且不穿透"]
     ]
   }
 ,
@@ -9582,6 +10146,7 @@ Next: 核对开机自启项与后台高负载进程。</div>
                   <button type="button" class="btn-icon sm-28" id="cs-copy" title="复制压缩摘要" aria-label="复制压缩摘要" style="flex-shrink:0;">${icon("copy", 14)}</button>
                 </div>
               </div>
+            </div>
             </div>
           </div>
         </div>

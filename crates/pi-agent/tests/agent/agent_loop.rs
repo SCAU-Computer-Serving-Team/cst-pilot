@@ -1180,3 +1180,556 @@ mod panic_settlement_guards {
         }
     }
 }
+
+#[tokio::test]
+async fn steering_preempts_active_stream_cleans_incomplete_blocks_and_continues_immediately() {
+    let call_count = Arc::new(AtomicUsize::new(0));
+    let captured_contexts = Arc::new(Mutex::new(Vec::<Vec<pi_ai::Message>>::new()));
+    let first_stream_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let first_stream_ready = Arc::new(tokio::sync::Notify::new());
+
+    let cc = call_count.clone();
+    let ctxs = captured_contexts.clone();
+    let cancelled_flag = first_stream_cancelled.clone();
+    let ready_notify = first_stream_ready.clone();
+
+    let stream_fn: AgentStreamFn = Arc::new(move |model, transcript, opts| {
+        let idx = cc.fetch_add(1, Ordering::SeqCst);
+        ctxs.lock()
+            .expect("ctx lock")
+            .push(transcript.messages().to_vec());
+        let cancelled_flag = cancelled_flag.clone();
+        let ready_notify = ready_notify.clone();
+
+        Box::pin(async move {
+            let stream = create_assistant_message_event_stream();
+            let writer = stream.clone();
+            if idx == 0 {
+                let token = opts.base.cancel_token.clone();
+                tokio::spawn(async move {
+                    let mut partial = AssistantMessage::new_pending(&model);
+                    writer.push(AssistantMessageEvent::Start {
+                        partial: partial.clone(),
+                    });
+                    // 1. Complete thinking block (should survive)
+                    partial
+                        .content
+                        .push(pi_ai::ContentBlock::Thinking(pi_ai::ThinkingContent {
+                            thinking: "先看整体磁盘".to_owned(),
+                            thinking_signature: Some("sig-ok".to_owned()),
+                            redacted: None,
+                        }));
+                    writer.push(AssistantMessageEvent::ThinkingEnd {
+                        content_index: 0,
+                        content: "先看整体磁盘".to_owned(),
+                        partial: partial.clone(),
+                    });
+                    // 2. Partial prose already shown to user (should survive without text_signature)
+                    partial.content.push(pi_ai::ContentBlock::Text(TextContent {
+                        text: "正在分析 C 盘".to_owned(),
+                        text_signature: Some("incomplete-sig".to_owned()),
+                    }));
+                    writer.push(AssistantMessageEvent::TextDelta {
+                        content_index: 1,
+                        delta: "正在分析 C 盘".to_owned(),
+                        partial: partial.clone(),
+                    });
+                    // 3. Unclosed thinking block & partial ToolCall (both must be stripped)
+                    partial.content.push(pi_ai::ContentBlock::Thinking(
+                        pi_ai::ThinkingContent::new("未闭合思考"),
+                    ));
+                    writer.push(AssistantMessageEvent::ThinkingDelta {
+                        content_index: 2,
+                        delta: "未闭合思考".to_owned(),
+                        partial: partial.clone(),
+                    });
+                    partial
+                        .content
+                        .push(pi_ai::ContentBlock::ToolCall(ToolCall {
+                            id: "call_partial_1".to_owned(),
+                            name: "disk".to_owned(),
+                            arguments: JsonObject::new(),
+                            thought_signature: None,
+                            namespace: None,
+                            arguments_error: None,
+                        }));
+                    writer.push(AssistantMessageEvent::ToolCallDelta {
+                        content_index: 3,
+                        delta: "{\"drive\":\"C".to_owned(),
+                        partial: partial.clone(),
+                    });
+
+                    ready_notify.notify_waiters();
+
+                    // Hold open until cancelled by steering preemption
+                    if let Some(t) = token {
+                        tokio::select! {
+                            _ = t.cancelled() => {
+                                cancelled_flag.store(true, Ordering::SeqCst);
+                            }
+                            _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+                        }
+                    }
+                    writer.end(None);
+                });
+            } else {
+                tokio::spawn(async move {
+                    let mut msg = faux_text_message("已改为检查 D 盘");
+                    msg.model = model.id.clone();
+                    msg.provider = model.provider.clone();
+                    msg.api = model.api.clone();
+                    writer.push(AssistantMessageEvent::Start {
+                        partial: AssistantMessage::new_pending(&model),
+                    });
+                    writer.push(AssistantMessageEvent::Done {
+                        reason: StopReason::Stop,
+                        message: msg,
+                    });
+                    writer.end(None);
+                });
+            }
+            stream
+        })
+    });
+
+    let agent = Agent::new(AgentOptions::new(stream_fn));
+    let steer_agent = agent.clone();
+    let steer_ready = first_stream_ready.clone();
+    let steer_task = tokio::spawn(async move {
+        steer_ready.notified().await;
+        // Let the loop process the pushed partial events
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        steer_agent.steer(UserMessage::new("改查 D 盘"));
+    });
+
+    tokio::time::timeout(Duration::from_secs(3), agent.prompt("检查 C 盘"))
+        .await
+        .expect("steering must preempt hung stream promptly")
+        .expect("agent prompt should finish cleanly after steer");
+    steer_task.await.unwrap();
+
+    assert!(first_stream_cancelled.load(Ordering::SeqCst));
+    assert_eq!(call_count.load(Ordering::SeqCst), 2);
+
+    let messages = agent.state().messages;
+    let assistants: Vec<&AssistantMessage> = messages
+        .iter()
+        .filter_map(AgentMessage::as_assistant)
+        .collect();
+    assert_eq!(assistants.len(), 2);
+
+    let first = assistants[0];
+    assert_eq!(first.stop_reason, StopReason::Stop);
+    assert_eq!(first.steered, Some(true));
+    assert!(first.error_message.is_none());
+    assert_eq!(first.text(), "正在分析 C 盘");
+    assert!(first.tool_calls().is_empty());
+    assert_eq!(first.thinking(), "先看整体磁盘");
+    assert!(
+        first
+            .content
+            .iter()
+            .filter_map(|b| b.as_text())
+            .all(|t| t.text_signature.is_none()),
+        "unclosed text block signature must be cleared"
+    );
+
+    let second = assistants[1];
+    assert_eq!(second.text(), "已改为检查 D 盘");
+    assert_eq!(second.steered, None);
+
+    // Second LLM request sees preserved partial prose + steered user message with no orphan tool calls.
+    let reqs = captured_contexts.lock().expect("ctx lock");
+    assert_eq!(reqs.len(), 2);
+    let second_req = &reqs[1];
+    assert!(
+        second_req.iter().any(|m| matches!(
+            m,
+            pi_ai::Message::Assistant(a) if a.text() == "正在分析 C 盘" && a.tool_calls().is_empty()
+        )),
+        "second request should include cleaned partial assistant prose"
+    );
+    assert!(
+        second_req.iter().any(|m| matches!(
+            m,
+            pi_ai::Message::User(u) if format!("{:?}", u.content).contains("改查 D 盘")
+        )),
+        "second request should include steered user prompt"
+    );
+}
+
+#[tokio::test]
+async fn steering_preempts_thinking_only_stream_and_transform_skips_empty_steered_assistant() {
+    let call_count = Arc::new(AtomicUsize::new(0));
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let cc = call_count.clone();
+    let ready_c = ready.clone();
+
+    let stream_fn: AgentStreamFn = Arc::new(move |model, _transcript, opts| {
+        let idx = cc.fetch_add(1, Ordering::SeqCst);
+        let ready_c = ready_c.clone();
+        Box::pin(async move {
+            let stream = create_assistant_message_event_stream();
+            let writer = stream.clone();
+            if idx == 0 {
+                let token = opts.base.cancel_token.clone();
+                tokio::spawn(async move {
+                    let mut partial = AssistantMessage::new_pending(&model);
+                    writer.push(AssistantMessageEvent::Start {
+                        partial: partial.clone(),
+                    });
+                    partial.content.push(pi_ai::ContentBlock::Thinking(
+                        pi_ai::ThinkingContent::new("仅思考未输出正文"),
+                    ));
+                    writer.push(AssistantMessageEvent::ThinkingDelta {
+                        content_index: 0,
+                        delta: "仅思考未输出正文".to_owned(),
+                        partial: partial.clone(),
+                    });
+                    ready_c.notify_waiters();
+                    if let Some(t) = token {
+                        let _ = tokio::time::timeout(Duration::from_secs(10), t.cancelled()).await;
+                    }
+                    writer.end(None);
+                });
+            } else {
+                tokio::spawn(async move {
+                    let mut msg = faux_text_message("新回答");
+                    msg.model = model.id.clone();
+                    msg.provider = model.provider.clone();
+                    msg.api = model.api.clone();
+                    writer.push(AssistantMessageEvent::Start {
+                        partial: AssistantMessage::new_pending(&model),
+                    });
+                    writer.push(AssistantMessageEvent::Done {
+                        reason: StopReason::Stop,
+                        message: msg,
+                    });
+                    writer.end(None);
+                });
+            }
+            stream
+        })
+    });
+
+    let agent = Agent::new(AgentOptions::new(stream_fn));
+    let steer_agent = agent.clone();
+    let steer_ready = ready.clone();
+    tokio::spawn(async move {
+        steer_ready.notified().await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        steer_agent.steer(UserMessage::new("直接回答新问题"));
+    });
+
+    tokio::time::timeout(Duration::from_secs(3), agent.prompt("旧问题"))
+        .await
+        .expect("should preempt thinking-only stream")
+        .expect("prompt succeeds");
+
+    let assistants: Vec<AssistantMessage> = agent
+        .state()
+        .messages
+        .iter()
+        .filter_map(|m| m.as_assistant().cloned())
+        .collect();
+    assert_eq!(assistants.len(), 2);
+    assert_eq!(assistants[0].steered, Some(true));
+    assert!(assistants[0].content.is_empty());
+
+    let llm_msgs: Vec<pi_ai::Message> = agent
+        .state()
+        .messages
+        .iter()
+        .filter_map(AgentMessage::as_llm_message)
+        .collect();
+    let transformed = pi_ai::transform_messages::<
+        fn(&str, &pi_ai::Model, &AssistantMessage) -> String,
+    >(&llm_msgs, &agent.state().model, None);
+    assert!(
+        !transformed.iter().any(|m| matches!(
+            m,
+            pi_ai::Message::Assistant(a) if a.steered == Some(true) && a.content.is_empty()
+        )),
+        "empty steered assistant message must be omitted from subsequent LLM payloads"
+    );
+}
+
+#[tokio::test]
+async fn steering_during_in_flight_tool_preserves_running_tool_and_skips_unstarted_sequential_tools()
+ {
+    let tool1_started = Arc::new(tokio::sync::Notify::new());
+    let tool1_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let tool1_finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let tool2_ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    let t1_start = tool1_started.clone();
+    let t1_cancel = tool1_cancelled.clone();
+    let t1_done = tool1_finished.clone();
+    let tool1 = AgentTool::new(
+        "slow_step",
+        "Slow step",
+        "Slow in-flight tool",
+        json!({"type": "object"}),
+        Arc::new(move |_id, _args, cancel, _upd| {
+            let t1_start = t1_start.clone();
+            let t1_cancel = t1_cancel.clone();
+            let t1_done = t1_done.clone();
+            Box::pin(async move {
+                t1_start.notify_waiters();
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
+                    t1_cancel.store(true, Ordering::SeqCst);
+                }
+                t1_done.store(true, Ordering::SeqCst);
+                Ok(AgentToolResult::text("step1-complete"))
+            })
+        }),
+    );
+
+    let t2_ran = tool2_ran.clone();
+    let tool2 = AgentTool::new(
+        "second_step",
+        "Second step",
+        "Unstarted sequential tool",
+        json!({"type": "object"}),
+        Arc::new(move |_id, _args, _cancel, _upd| {
+            let t2_ran = t2_ran.clone();
+            Box::pin(async move {
+                t2_ran.store(true, Ordering::SeqCst);
+                Ok(AgentToolResult::text("step2-ran"))
+            })
+        }),
+    );
+
+    let (stream_fn, call_count) = scripted_stream_fn(vec![
+        faux_assistant_message(
+            vec![
+                faux_tool_call("slow_step", JsonObject::new(), Some("c1".to_owned())),
+                faux_tool_call("second_step", JsonObject::new(), Some("c2".to_owned())),
+            ],
+            Some(StopReason::ToolUse),
+        ),
+        faux_text_message("收到转向，按新要求继续"),
+    ]);
+
+    let mut opts = AgentOptions::new(stream_fn);
+    opts.tool_execution = Some(ToolExecutionMode::Sequential);
+    opts.initial_state = Some(pi_agent::AgentInitialState {
+        tools: Some(vec![tool1, tool2]),
+        ..Default::default()
+    });
+    let agent = Agent::new(opts);
+
+    let steer_agent = agent.clone();
+    let wait_t1 = tool1_started.clone();
+    tokio::spawn(async move {
+        wait_t1.notified().await;
+        steer_agent.steer(UserMessage::new("不要跑第二步，改做别的"));
+    });
+
+    tokio::time::timeout(Duration::from_secs(3), agent.prompt("依次执行两步"))
+        .await
+        .expect("tool + steer run finishes promptly")
+        .expect("prompt succeeds");
+
+    assert!(
+        tool1_finished.load(Ordering::SeqCst),
+        "in-flight tool must complete without being killed"
+    );
+    assert!(
+        !tool1_cancelled.load(Ordering::SeqCst),
+        "steering must never cancel the root run token during tool execution"
+    );
+    assert!(
+        !tool2_ran.load(Ordering::SeqCst),
+        "unstarted sequential tool should be skipped once steering arrived"
+    );
+    assert_eq!(call_count.load(Ordering::SeqCst), 2);
+
+    let final_state = agent.state();
+    let tool_results: Vec<&pi_ai::ToolResultMessage> = final_state
+        .messages
+        .iter()
+        .filter_map(AgentMessage::as_tool_result)
+        .collect();
+    assert_eq!(tool_results.len(), 2);
+    assert!(!tool_results[0].is_error);
+    assert!(tool_results[1].is_error);
+}
+
+#[tokio::test]
+async fn steering_finalize_failure_rolls_back_uncommitted_assistant_and_preserves_history() {
+    use pi_ai::ContentBlock;
+    let stream_ready = Arc::new(tokio::sync::Notify::new());
+    let stream_ready_fn = stream_ready.clone();
+    let stream_fn: AgentStreamFn = Arc::new(move |model, _ctx, opts| {
+        let ready = stream_ready_fn.clone();
+        Box::pin(async move {
+            let stream = pi_ai::create_assistant_message_event_stream();
+            let writer = stream.clone();
+            let cancel = opts.base.cancel_token.clone();
+            tokio::spawn(async move {
+                let mut partial = AssistantMessage::new_pending(&model);
+                writer.push(AssistantMessageEvent::Start {
+                    partial: partial.clone(),
+                });
+                partial.content.push(ContentBlock::Text(TextContent::new(
+                    "partial before disk full",
+                )));
+                writer.push(AssistantMessageEvent::TextDelta {
+                    content_index: 0,
+                    delta: "partial before disk full".into(),
+                    partial: partial.clone(),
+                });
+                ready.notify_one();
+                if let Some(token) = cancel {
+                    token.cancelled().await;
+                }
+                partial.stop_reason = StopReason::Aborted;
+                writer.push(AssistantMessageEvent::Error {
+                    reason: StopReason::Aborted,
+                    error: partial.clone(),
+                });
+                writer.end(Some(partial));
+            });
+            stream
+        })
+    });
+
+    let mut opts = AgentOptions::new(stream_fn);
+    opts.finalize_message = Some(Arc::new(|msg, _cancel| {
+        Box::pin(async move {
+            if matches!(msg, AgentMessage::Assistant(_)) {
+                Err("disk full 507".to_owned())
+            } else {
+                Ok(msg)
+            }
+        })
+    }));
+    let agent = Agent::new(opts);
+
+    let steer_agent = agent.clone();
+    let wait_ready = stream_ready.clone();
+    tokio::spawn(async move {
+        wait_ready.notified().await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        steer_agent.steer(UserMessage::new("新的插队指令"));
+    });
+
+    let err = tokio::time::timeout(Duration::from_secs(3), agent.prompt("开始任务"))
+        .await
+        .expect("prompt must settle promptly on finalize error")
+        .expect_err("finalize failure on steered assistant must propagate");
+    assert!(err.contains("disk full 507"), "unexpected error: {err}");
+
+    let state = agent.state();
+    assert!(!state.is_streaming);
+    assert_eq!(
+        state.messages.len(),
+        1,
+        "uncommitted steered assistant must be rolled back from context.messages"
+    );
+    assert_eq!(state.messages[0].role(), "user");
+}
+
+#[tokio::test]
+async fn steering_drops_whitespace_only_text_fragment_after_thinking() {
+    use pi_ai::{ContentBlock, Model, ThinkingContent};
+    let call_count = Arc::new(AtomicUsize::new(0));
+    let call_count_fn = call_count.clone();
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let ready_fn = ready.clone();
+
+    let stream_fn: AgentStreamFn = Arc::new(move |model, ctx, opts| {
+        let n = call_count_fn.fetch_add(1, Ordering::SeqCst);
+        let ready = ready_fn.clone();
+        Box::pin(async move {
+            let stream = pi_ai::create_assistant_message_event_stream();
+            let writer = stream.clone();
+            let cancel = opts.base.cancel_token.clone();
+            if n == 0 {
+                tokio::spawn(async move {
+                    let mut partial = AssistantMessage::new_pending(&model);
+                    writer.push(AssistantMessageEvent::Start {
+                        partial: partial.clone(),
+                    });
+                    partial
+                        .content
+                        .push(ContentBlock::Thinking(ThinkingContent::new("planning...")));
+                    writer.push(AssistantMessageEvent::ThinkingEnd {
+                        content_index: 0,
+                        content: "planning...".into(),
+                        partial: partial.clone(),
+                    });
+                    partial
+                        .content
+                        .push(ContentBlock::Text(TextContent::new("\n   \t")));
+                    writer.push(AssistantMessageEvent::TextDelta {
+                        content_index: 1,
+                        delta: "\n   \t".into(),
+                        partial: partial.clone(),
+                    });
+                    ready.notify_one();
+                    if let Some(token) = cancel {
+                        token.cancelled().await;
+                    }
+                    partial.stop_reason = StopReason::Aborted;
+                    writer.push(AssistantMessageEvent::Error {
+                        reason: StopReason::Aborted,
+                        error: partial.clone(),
+                    });
+                    writer.end(Some(partial));
+                });
+            } else {
+                let transformed = pi_ai::transform_messages::<
+                    fn(&str, &Model, &AssistantMessage) -> String,
+                >(ctx.messages(), &model, None);
+                assert!(
+                    !transformed.iter().any(
+                        |m| matches!(m, pi_ai::Message::Assistant(a) if a.steered == Some(true))
+                    ),
+                    "whitespace-only steered assistant must be omitted from next turn wire messages"
+                );
+                let mut reply = AssistantMessage::new_pending(&model);
+                reply.stop_reason = StopReason::Stop;
+                reply.content = vec![ContentBlock::Text(TextContent::new("已切换处理"))];
+                writer.push(AssistantMessageEvent::Done {
+                    reason: StopReason::Stop,
+                    message: reply.clone(),
+                });
+                writer.end(Some(reply));
+            }
+            stream
+        })
+    });
+
+    let agent = Agent::new(AgentOptions::new(stream_fn));
+    let steer_agent = agent.clone();
+    let wait_ready = ready.clone();
+    tokio::spawn(async move {
+        wait_ready.notified().await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        steer_agent.steer(UserMessage::new("直接切换"));
+    });
+
+    tokio::time::timeout(Duration::from_secs(3), agent.prompt("先想一下"))
+        .await
+        .expect("run finishes promptly")
+        .expect("prompt succeeds");
+
+    let state = agent.state();
+    let assistants: Vec<&AssistantMessage> = state
+        .messages
+        .iter()
+        .filter_map(AgentMessage::as_assistant)
+        .collect();
+    assert_eq!(assistants.len(), 2);
+    assert_eq!(assistants[0].steered, Some(true));
+    assert!(
+        !assistants[0]
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Text(_))),
+        "whitespace-only text block must be dropped from steered assistant"
+    );
+}

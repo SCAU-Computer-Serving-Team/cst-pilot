@@ -753,3 +753,235 @@ mod anthropic_cap_guard {
         }
     }
 }
+
+#[test]
+fn steering_preserves_byte_identical_prompt_cache_prefix_across_all_protocols() {
+    use pi_ai::api::{
+        anthropic_messages::build_anthropic_params, google_generative_ai::build_google_params,
+        openai_completions::build_completions_params, openai_responses::build_responses_params,
+    };
+    use pi_ai::{
+        AssistantMessage, CacheRetention, ContentBlock, Context, Message, Model, ModelCost,
+        ModelInputModality, StopReason, StreamOptions, TextContent, ThinkingContent, Tool,
+        UserMessage, normalize_context,
+    };
+
+    fn make_model(api: &str, provider: &str, id: &str, base_url: &str) -> Model {
+        Model {
+            id: id.into(),
+            name: id.into(),
+            model_type: None,
+            api: api.into(),
+            provider: provider.into(),
+            base_url: base_url.into(),
+            reasoning: true,
+            thinking_level_map: None,
+            input: vec![ModelInputModality::Text],
+            input_limits: None,
+            cost: ModelCost::default(),
+            prompt_cache: None,
+            context_window: 200_000,
+            max_tokens: 16_384,
+            sampling_params: None,
+            sampling_params_by_thinking_level: None,
+            headers: None,
+            compat: None,
+        }
+    }
+
+    let models = vec![
+        make_model(
+            "anthropic-messages",
+            "anthropic",
+            "claude-sonnet-4-5",
+            "https://api.anthropic.com",
+        ),
+        make_model(
+            "openai-responses",
+            "openai",
+            "gpt-5",
+            "https://api.openai.com/v1",
+        ),
+        make_model(
+            "openai-completions",
+            "deepseek",
+            "deepseek-reasoner",
+            "https://api.deepseek.com/v1",
+        ),
+        make_model(
+            "google-generative-ai",
+            "google",
+            "gemini-2.5-pro",
+            "https://generativelanguage.googleapis.com/v1beta",
+        ),
+    ];
+
+    let tool = Tool {
+        name: "read".into(),
+        description: "Read a file".into(),
+        parameters: json!({
+            "type": "object",
+            "properties": { "path": { "type": "string" } },
+            "required": ["path"]
+        }),
+        constrained_sampling: None,
+    };
+
+    let build_wire = |model: &Model, messages: &[Message]| -> JsonValue {
+        let transcript = normalize_context(&Context {
+            system_prompt: Some("Stable system prompt for KV prefix invariance.".into()),
+            messages: messages.to_vec(),
+            tools: Some(vec![tool.clone()]),
+        });
+        let opts = StreamOptions {
+            session_id: Some("sess-cache-invariant-001".into()),
+            cache_retention: Some(CacheRetention::Short),
+            ..Default::default()
+        };
+        match model.api.as_str() {
+            "anthropic-messages" => build_anthropic_params(model, &transcript, Some(&opts)),
+            "openai-responses" => build_responses_params(model, &transcript, Some(&opts)),
+            "openai-completions" => build_completions_params(model, &transcript, Some(&opts)),
+            "google-generative-ai" => build_google_params(model, &transcript, Some(&opts)),
+            other => panic!("unexpected api {other}"),
+        }
+    };
+
+    let wire_messages = |api: &str, payload: &JsonValue| -> Vec<JsonValue> {
+        let key = match api {
+            "openai-responses" => "input",
+            "google-generative-ai" => "contents",
+            _ => "messages",
+        };
+        payload[key].as_array().cloned().expect("wire message list")
+    };
+
+    for model in &models {
+        let mut a0 = AssistantMessage::new_pending(model);
+        a0.stop_reason = StopReason::Stop;
+        a0.content = vec![ContentBlock::Text(TextContent::new("Initial answer."))];
+        a0.timestamp = 100;
+
+        let base_turn1 = vec![
+            Message::User(UserMessage {
+                content: pi_ai::UserContent::Text("First question".into()),
+                timestamp: 50,
+            }),
+            Message::Assistant(a0),
+            Message::User(UserMessage {
+                content: pi_ai::UserContent::Text("Long task to interrupt".into()),
+                timestamp: 200,
+            }),
+        ];
+        let p1 = build_wire(model, &base_turn1);
+        let w1 = wire_messages(&model.api, &p1);
+
+        // Scenario A: Preempted during thinking before any visible prose (empty steered assistant).
+        let mut steered_empty = AssistantMessage::new_pending(model);
+        steered_empty.stop_reason = StopReason::Stop;
+        steered_empty.steered = Some(true);
+        steered_empty.content = Vec::new();
+        steered_empty.timestamp = 250;
+
+        let mut turn2_empty = base_turn1.clone();
+        turn2_empty.push(Message::Assistant(steered_empty));
+        turn2_empty.push(Message::User(UserMessage {
+            content: pi_ai::UserContent::Text("Actually stop and check main.rs".into()),
+            timestamp: 300,
+        }));
+        let p2_empty = build_wire(model, &turn2_empty);
+        let w2_empty = wire_messages(&model.api, &p2_empty);
+
+        assert_eq!(p1.get("system"), p2_empty.get("system"), "{}", model.api);
+        assert_eq!(
+            p1.get("systemInstruction"),
+            p2_empty.get("systemInstruction"),
+            "{}",
+            model.api
+        );
+        assert_eq!(p1.get("tools"), p2_empty.get("tools"), "{}", model.api);
+        assert_eq!(
+            p1.get("prompt_cache_key"),
+            p2_empty.get("prompt_cache_key"),
+            "{}",
+            model.api
+        );
+        assert_eq!(
+            &w2_empty[..w1.len()],
+            &w1[..],
+            "{}: empty steered preemption must preserve 100% byte-identical prefix",
+            model.api
+        );
+
+        // Scenario B: Preempted mid-prose with a completed thinking block whose encrypted/final
+        // signature was never backfilled because the SSE stream was cancelled before completion.
+        let mut steered_partial = AssistantMessage::new_pending(model);
+        steered_partial.stop_reason = StopReason::Stop;
+        steered_partial.steered = Some(true);
+        steered_partial.content = vec![
+            ContentBlock::Thinking(ThinkingContent {
+                thinking: "Half-baked private reasoning".into(),
+                thinking_signature: Some(
+                    json!({
+                        "type": "reasoning",
+                        "id": "rs_unbackfilled_001",
+                        "summary": [{"type": "summary_text", "text": "Half-baked"}]
+                    })
+                    .to_string(),
+                ),
+                redacted: None,
+            }),
+            ContentBlock::Text(TextContent::new("Partial prose before steering")),
+        ];
+        steered_partial.timestamp = 260;
+
+        let mut turn2_partial = base_turn1.clone();
+        turn2_partial.push(Message::Assistant(steered_partial));
+        turn2_partial.push(Message::User(UserMessage {
+            content: pi_ai::UserContent::Text("Switch to plan B".into()),
+            timestamp: 310,
+        }));
+        let p2_partial = build_wire(model, &turn2_partial);
+        let w2_partial = wire_messages(&model.api, &p2_partial);
+
+        assert_eq!(
+            &w2_partial[..w1.len()],
+            &w1[..],
+            "{}: partial steered preemption must preserve 100% byte-identical prefix",
+            model.api
+        );
+        let serialized_suffix = serde_json::to_string(&w2_partial[w1.len()..]).unwrap();
+        assert!(
+            !serialized_suffix.contains("rs_unbackfilled_001")
+                && !serialized_suffix.contains("Half-baked private reasoning"),
+            "{}: steered assistant thinking block must not leak onto wire: {serialized_suffix}",
+            model.api
+        );
+        assert!(
+            serialized_suffix.contains("Partial prose before steering"),
+            "{}: visible partial prose must remain in context",
+            model.api
+        );
+
+        // Forward cache invariance: Turn 3 after Turn 2 completes must keep all Turn 2 items identical.
+        let mut a2 = AssistantMessage::new_pending(model);
+        a2.stop_reason = StopReason::Stop;
+        a2.content = vec![ContentBlock::Text(TextContent::new("Switched to plan B."))];
+        a2.timestamp = 350;
+
+        let mut turn3 = turn2_partial.clone();
+        turn3.push(Message::Assistant(a2));
+        turn3.push(Message::User(UserMessage {
+            content: pi_ai::UserContent::Text("Next step".into()),
+            timestamp: 400,
+        }));
+        let p3 = build_wire(model, &turn3);
+        let w3 = wire_messages(&model.api, &p3);
+        assert_eq!(
+            &w3[..w2_partial.len()],
+            &w2_partial[..],
+            "{}: steered history must stay byte-identical on subsequent turns",
+            model.api
+        );
+    }
+}

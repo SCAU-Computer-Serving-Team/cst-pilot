@@ -1366,4 +1366,92 @@ mod live_context_tests {
         assert_eq!(live.breakdown.streaming_delta, 125);
         assert!((live.percent - (live.tokens as f64 / 100_000.0) * 100.0).abs() < 1e-9);
     }
+
+    #[test]
+    fn zero_usage_steered_assistant_preserves_prior_exact_usage_baseline() {
+        let mut manager = SessionManager::in_memory("/tmp".to_owned(), None, None).unwrap();
+        let _ = manager
+            .append_message(AgentMessage::User(UserMessage {
+                content: UserContent::Text("first prompt".into()),
+                timestamp: 1,
+            }))
+            .unwrap();
+        let mut completed = AssistantMessage {
+            content: vec![ContentBlock::Text(TextContent::new("first answer"))],
+            api: "openai-responses".into(),
+            provider: "openai".into(),
+            model: "gpt-5".into(),
+            response_id: None,
+            response_model: None,
+            usage: Usage {
+                input: 19_500,
+                output: 500,
+                total_tokens: 20_000,
+                ..Usage::default()
+            },
+            stop_reason: StopReason::Stop,
+            raw_stop_reason: None,
+            error_message: None,
+            thinking_level: None,
+            deferred: None,
+            steered: None,
+            timestamp: 2,
+            ..AssistantMessage::new_pending(&pi_ai::Model {
+                id: "gpt-5".into(),
+                name: "gpt-5".into(),
+                model_type: None,
+                api: "openai-responses".into(),
+                provider: "openai".into(),
+                base_url: "https://api.openai.com/v1".into(),
+                reasoning: false,
+                thinking_level_map: None,
+                input: vec![],
+                input_limits: None,
+                cost: pi_ai::ModelCost::default(),
+                prompt_cache: None,
+                context_window: 200_000,
+                max_tokens: 16_384,
+                sampling_params: None,
+                sampling_params_by_thinking_level: None,
+                headers: None,
+                compat: None,
+            })
+        };
+        let _ = manager
+            .append_message(AgentMessage::Assistant(completed.clone()))
+            .unwrap();
+        let _ = manager
+            .append_message(AgentMessage::User(UserMessage {
+                content: UserContent::Text("x".repeat(400)),
+                timestamp: 3,
+            }))
+            .unwrap();
+        completed.content = vec![ContentBlock::Text(TextContent::new("y".repeat(200)))];
+        completed.usage = Usage::default();
+        completed.steered = Some(true);
+        completed.timestamp = 4;
+        let _ = manager
+            .append_message(AgentMessage::Assistant(completed))
+            .unwrap();
+        let _ = manager
+            .append_message(AgentMessage::User(UserMessage {
+                content: UserContent::Text("z".repeat(200)),
+                timestamp: 5,
+            }))
+            .unwrap();
+
+        let branch = manager.get_branch(None);
+        let projection = manager.build_session_projection();
+        let est = estimate_projected_context_tokens(&projection, &branch);
+        assert_eq!(
+            est.usage_tokens, 20_000,
+            "zero-usage steered assistant must keep previous exact usage anchor"
+        );
+        assert_eq!(est.trailing_tokens, 200);
+        assert_eq!(est.tokens, 20_200);
+
+        let live = live_context_usage_for_branch(&projection, &branch, 200_000, 0).unwrap();
+        assert_eq!(live.source, ContextUsageSource::Hybrid);
+        assert_eq!(live.tokens, 20_200);
+    }
 }

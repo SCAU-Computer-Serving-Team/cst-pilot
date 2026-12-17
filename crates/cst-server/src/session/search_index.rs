@@ -1071,6 +1071,7 @@ mod tests {
                 diagnostics: None,
                 usage: Usage::default(),
                 stop_reason: StopReason::Stop,
+                steered: None,
                 deferred: None,
                 error_message: None,
                 raw_stop_reason: None,

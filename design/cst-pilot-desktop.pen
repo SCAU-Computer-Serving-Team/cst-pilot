@@ -21919,7 +21919,7 @@
             "mode": "dark"
           },
           "width": 4128,
-          "height": 12182,
+          "height": 13098,
           "stroke": "$border-subtle",
           "strokeWidth": 2,
           "strokeAlignment": "inner",
@@ -28954,7 +28954,7 @@
               "type": "frame",
               "id": "zdtJ6",
               "x": 64,
-              "y": 6642,
+              "y": 7558,
               "name": "对话中的工具",
               "width": 4000,
               "height": 1154,
@@ -30020,7 +30020,7 @@
               "type": "frame",
               "id": "Ed7xS",
               "x": 64,
-              "y": 7916,
+              "y": 8832,
               "name": "终端",
               "width": 2640,
               "height": 974,
@@ -31960,7 +31960,7 @@
               "type": "frame",
               "id": "juqeU",
               "x": 64,
-              "y": 10324,
+              "y": 11240,
               "name": "状态提示与软件更新",
               "width": 4000,
               "height": 1794,
@@ -34996,7 +34996,7 @@
               "y": 4728,
               "name": "输入与快捷面板",
               "width": 4000,
-              "height": 1900,
+              "height": 2816,
               "layout": "none",
               "children": [
                 {
@@ -38181,6 +38181,17 @@
                                                   "fontWeight": "500",
                                                   "lineHeight": 1.3333,
                                                   "content": "排队 · 2"
+                                                },
+                                                {
+                                                  "type": "text",
+                                                  "id": "Gee45",
+                                                  "name": "队列状态标签",
+                                                  "fill": "$text-secondary",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "消息队列"
                                                 }
                                               ]
                                             },
@@ -42462,6 +42473,1965 @@
                       ]
                     }
                   ]
+                },
+                {
+                  "type": "frame",
+                  "id": "bsxUH",
+                  "x": 0,
+                  "y": 1896,
+                  "name": "对话 · 转向打断（流式截断）",
+                  "theme": {
+                    "mode": "light"
+                  },
+                  "width": 1280,
+                  "height": 800,
+                  "stroke": "$border-strong",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "fill": "$bg-shell",
+                  "cornerRadius": "$radius-row",
+                  "clip": true,
+                  "children": [
+                    {
+                      "id": "EVOcO",
+                      "type": "ref",
+                      "ref": "L081M1",
+                      "name": "通顶侧边栏 · 实例",
+                      "height": "fill_container",
+                      "descendants": {
+                        "rWDPV": {
+                          "fill": "$bg-item-active"
+                        },
+                        "jReIx": {
+                          "fill": "$text-primary",
+                          "fontWeight": "500"
+                        }
+                      }
+                    },
+                    {
+                      "type": "frame",
+                      "id": "C8hTyq",
+                      "name": "右侧工作区列",
+                      "width": "fill_container",
+                      "height": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "id": "OknGy",
+                          "type": "ref",
+                          "ref": "GElS8",
+                          "name": "展开态工作区顶栏 · 实例",
+                          "width": "fill_container"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "NQmxg",
+                          "name": "工作区主体包装",
+                          "width": "fill_container",
+                          "height": "fill_container",
+                          "padding": [
+                            0,
+                            "$space-inline",
+                            "$space-inline",
+                            0
+                          ],
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "XDScp",
+                              "name": "工作区主容器",
+                              "width": "fill_container",
+                              "height": "fill_container",
+                              "effect": [
+                                {
+                                  "type": "shadow",
+                                  "shadowType": "outer",
+                                  "color": "$shadow-panel-sm",
+                                  "offset": {
+                                    "x": 0,
+                                    "y": 2
+                                  },
+                                  "blur": 6
+                                },
+                                {
+                                  "type": "shadow",
+                                  "shadowType": "outer",
+                                  "color": "$shadow-panel-lg",
+                                  "offset": {
+                                    "x": 0,
+                                    "y": 8
+                                  },
+                                  "blur": 24
+                                }
+                              ],
+                              "stroke": "$border-subtle",
+                              "strokeWidth": 1,
+                              "strokeAlignment": "inner",
+                              "fill": "$bg-workspace",
+                              "cornerRadius": "$radius-row",
+                              "layout": "vertical",
+                              "justifyContent": "space_between",
+                              "alignItems": "center",
+                              "clip": true,
+                              "children": [
+                                {
+                                  "id": "bh7tO",
+                                  "type": "ref",
+                                  "ref": "HUkqs",
+                                  "name": "会话标题栏 · 实例",
+                                  "width": "fill_container"
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "oWWbP",
+                                  "name": "运行中消息视口",
+                                  "width": "fill_container",
+                                  "height": "fill_container",
+                                  "layout": "vertical",
+                                  "padding": [
+                                    "$space-group",
+                                    0,
+                                    "$space-section",
+                                    0
+                                  ],
+                                  "alignItems": "center",
+                                  "clip": true,
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "iHVba",
+                                      "name": "对话内容列 · 816px",
+                                      "width": 816,
+                                      "layout": "vertical",
+                                      "gap": "$space-group",
+                                      "children": [
+                                        {
+                                          "id": "N0eriq",
+                                          "type": "ref",
+                                          "ref": "CpxAu",
+                                          "name": "用户消息 · 实例",
+                                          "width": "fill_container",
+                                          "descendants": {
+                                            "L8Maqb": {
+                                              "content": "全盘扫描一下 C 盘和 D 盘的所有大目录占用"
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "s6nga",
+                                          "name": "助手轮次 · 转向打断",
+                                          "width": "fill_container",
+                                          "layout": "vertical",
+                                          "gap": "$space-component",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "G2lW4",
+                                              "name": "首段工作时长 · 已工作 2 秒",
+                                              "width": "fill_container",
+                                              "height": 32,
+                                              "stroke": "$bg-surface",
+                                              "strokeWidth": {
+                                                "bottom": 1
+                                              },
+                                              "gap": "$space-inline",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "G23Dan",
+                                                  "name": "工作时长对齐槽",
+                                                  "padding": [
+                                                    0,
+                                                    0,
+                                                    "$space-micro",
+                                                    0
+                                                  ],
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "RA7oz",
+                                                      "name": "工作时长",
+                                                      "fill": "$text-secondary",
+                                                      "fontFamily": "Source Han Sans CN",
+                                                      "fontSize": "$font-body",
+                                                      "fontWeight": "normal",
+                                                      "lineHeight": 1.5,
+                                                      "content": "已工作 2 秒"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "icon",
+                                                  "id": "j5Kbq",
+                                                  "name": "折叠指示器",
+                                                  "width": 16,
+                                                  "height": 16,
+                                                  "library": "lucide",
+                                                  "icon": "chevron-right",
+                                                  "fill": "$text-secondary"
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "text",
+                                              "id": "ys3eB",
+                                              "name": "中断前已输出正文",
+                                              "width": "fill_container",
+                                              "fill": "$text-primary",
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-body",
+                                              "fontWeight": "normal",
+                                              "lineHeight": 1.5,
+                                              "content": "正在分析 C 盘与 D 盘的根目录占用情况，先从 D:\\Backup 目录开始逐层统计：",
+                                              "textGrowth": "fixed-width"
+                                            },
+                                            {
+                                              "type": "text",
+                                              "id": "a4Gptk",
+                                              "name": "已转向新指令标记",
+                                              "fill": "$text-muted",
+                                              "fontFamily": "Source Han Sans CN",
+                                              "fontSize": "$font-ui",
+                                              "fontWeight": "normal",
+                                              "lineHeight": 1.4286,
+                                              "content": "已转向新指令"
+                                            },
+                                            {
+                                              "id": "yqn8u",
+                                              "type": "ref",
+                                              "ref": "VS7mw",
+                                              "name": "助手操作栏 · 实例"
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "id": "HeRyU",
+                                          "type": "ref",
+                                          "ref": "CpxAu",
+                                          "name": "用户转向消息 · 实例",
+                                          "width": "fill_container",
+                                          "descendants": {
+                                            "L8Maqb": {
+                                              "content": "先跳过 D 盘备份目录，只排查 C 盘系统和用户缓存"
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "VyHAK",
+                                          "name": "运行中助手轮次",
+                                          "width": "fill_container",
+                                          "layout": "vertical",
+                                          "gap": "$space-component",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "g1scwh",
+                                              "name": "正在调用工具头",
+                                              "width": "fill_container",
+                                              "height": 32,
+                                              "stroke": "$bg-surface",
+                                              "strokeWidth": {
+                                                "bottom": 1
+                                              },
+                                              "justifyContent": "space_between",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "sHiWN",
+                                                  "name": "左侧运行状态",
+                                                  "gap": "$space-inline",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "o4DRT",
+                                                      "name": "运行加载图标",
+                                                      "width": 16,
+                                                      "height": 16,
+                                                      "library": "lucide",
+                                                      "icon": "loader-circle",
+                                                      "fill": "$accent-ink"
+                                                    },
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "FqElB",
+                                                      "name": "运行提示对齐槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "jdsfx",
+                                                          "name": "运行提示",
+                                                          "fill": "$text-primary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-body",
+                                                          "fontWeight": "normal",
+                                                          "lineHeight": 1.5,
+                                                          "content": "正在调用 disk 工具"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "text",
+                                                  "id": "TP4UC",
+                                                  "name": "耗时计时",
+                                                  "fill": "$text-secondary",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "0.8s"
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "fbnB2",
+                                              "name": "执行中工具简卡",
+                                              "width": "fill_container",
+                                              "stroke": "$border-subtle",
+                                              "strokeWidth": 1,
+                                              "fill": "$bg-special",
+                                              "cornerRadius": "$radius-row",
+                                              "padding": "$space-component",
+                                              "justifyContent": "space_between",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "sOFj5",
+                                                  "name": "调用命令组",
+                                                  "gap": "$space-inline",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "xabX4",
+                                                      "name": "终端图标",
+                                                      "width": 14,
+                                                      "height": 14,
+                                                      "library": "lucide",
+                                                      "icon": "hard-drive",
+                                                      "fill": "$accent-ink"
+                                                    },
+                                                    {
+                                                      "type": "text",
+                                                      "id": "OJfRI",
+                                                      "name": "调用参数",
+                                                      "fill": "$text-primary",
+                                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                                      "fontSize": "$font-caption",
+                                                      "fontWeight": "normal",
+                                                      "lineHeight": 1.3333,
+                                                      "content": "disk(scope: \"usage\", path: \"C:\\\\Windows\\\\Temp\")"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "U9Hok2",
+                                                  "name": "状态标签对齐槽",
+                                                  "padding": [
+                                                    0,
+                                                    0,
+                                                    "$space-micro",
+                                                    0
+                                                  ],
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "yhzrB",
+                                                      "name": "状态标签",
+                                                      "fill": "$accent-ink",
+                                                      "fontFamily": "Source Han Sans CN",
+                                                      "fontSize": "$font-caption",
+                                                      "fontWeight": "normal",
+                                                      "lineHeight": 1.3333,
+                                                      "content": "采样中"
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "nxRDM",
+                                  "name": "底部输入栏包装",
+                                  "width": "fill_container",
+                                  "layout": "vertical",
+                                  "padding": [
+                                    0,
+                                    0,
+                                    "$space-component",
+                                    0
+                                  ],
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "uK3Am",
+                                      "name": "排队与运行中停止态",
+                                      "width": 816,
+                                      "effect": [
+                                        {
+                                          "type": "shadow",
+                                          "shadowType": "inner",
+                                          "color": "$highlight-top",
+                                          "offset": {
+                                            "x": 0,
+                                            "y": 1
+                                          }
+                                        },
+                                        {
+                                          "type": "shadow",
+                                          "shadowType": "outer",
+                                          "color": "$shadow-panel-sm",
+                                          "offset": {
+                                            "x": 0,
+                                            "y": 1
+                                          },
+                                          "blur": 2
+                                        },
+                                        {
+                                          "type": "shadow",
+                                          "shadowType": "outer",
+                                          "color": "$shadow-panel-sm",
+                                          "offset": {
+                                            "x": 0,
+                                            "y": 4
+                                          },
+                                          "blur": 10
+                                        },
+                                        {
+                                          "type": "shadow",
+                                          "shadowType": "outer",
+                                          "color": "$shadow-panel-lg",
+                                          "offset": {
+                                            "x": 0,
+                                            "y": 12
+                                          },
+                                          "blur": 28
+                                        }
+                                      ],
+                                      "stroke": "$border-strong",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$bg-workspace",
+                                      "cornerRadius": "$radius-row",
+                                      "layout": "vertical",
+                                      "gap": "$space-inline",
+                                      "padding": [
+                                        6,
+                                        "$space-component",
+                                        "$space-component",
+                                        "$space-component"
+                                      ],
+                                      "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "m8vsf",
+                                          "name": "待发送队列容器",
+                                          "width": "fill_container",
+                                          "fill": "$bg-workspace",
+                                          "layout": "vertical",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "TpIio",
+                                              "name": "队列状态头",
+                                              "width": "fill_container",
+                                              "height": 24,
+                                              "stroke": "$border-subtle",
+                                              "strokeWidth": {
+                                                "bottom": 1
+                                              },
+                                              "padding": [
+                                                0,
+                                                "$space-tight"
+                                              ],
+                                              "justifyContent": "space_between",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "R6kvhp",
+                                                  "name": "队列计数",
+                                                  "fill": "$text-secondary",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "排队 · 1"
+                                                },
+                                                {
+                                                  "type": "text",
+                                                  "id": "DPrjT",
+                                                  "name": "队列状态标签",
+                                                  "fill": "$text-secondary",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "消息队列"
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "BeIYb",
+                                              "name": "排队消息行 · 1",
+                                              "width": "fill_container",
+                                              "height": 32,
+                                              "stroke": "$border-subtle",
+                                              "strokeWidth": {
+                                                "bottom": 1
+                                              },
+                                              "padding": [
+                                                0,
+                                                "$space-micro",
+                                                0,
+                                                "$space-tight"
+                                              ],
+                                              "justifyContent": "space_between",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "K4UDH",
+                                                  "name": "左侧拖拽与内容",
+                                                  "gap": "$space-detail",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "scfsA",
+                                                      "name": "拖动排序图标",
+                                                      "width": 14,
+                                                      "height": 14,
+                                                      "library": "lucide",
+                                                      "icon": "grip-vertical",
+                                                      "fill": "$text-muted"
+                                                    },
+                                                    {
+                                                      "type": "text",
+                                                      "id": "MoWJT",
+                                                      "name": "排队文本",
+                                                      "fill": "$text-primary",
+                                                      "fontFamily": "Source Han Sans CN",
+                                                      "fontSize": "$font-ui",
+                                                      "fontWeight": "normal",
+                                                      "lineHeight": 1.4286,
+                                                      "content": "顺便检查虚拟内存 pagefile.sys 当前设在哪个盘"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "FCKJL",
+                                                  "name": "排队操作组",
+                                                  "height": 24,
+                                                  "gap": "$space-tight",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "rQS9w",
+                                                      "name": "立即发送",
+                                                      "width": 24,
+                                                      "height": 24,
+                                                      "cornerRadius": "$radius-control",
+                                                      "justifyContent": "center",
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "icon",
+                                                          "id": "QxKgj",
+                                                          "name": "立即发送图标",
+                                                          "width": 18,
+                                                          "height": 18,
+                                                          "library": "lucide",
+                                                          "icon": "arrow-up",
+                                                          "fill": "$text-secondary"
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "x3h5p",
+                                                      "name": "编辑排队消息",
+                                                      "width": 24,
+                                                      "height": 24,
+                                                      "cornerRadius": "$radius-control",
+                                                      "justifyContent": "center",
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "icon",
+                                                          "id": "rljOF",
+                                                          "name": "编辑图标",
+                                                          "width": 14,
+                                                          "height": 14,
+                                                          "library": "lucide",
+                                                          "icon": "pencil",
+                                                          "fill": "$text-secondary"
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "pBCoD",
+                                                      "name": "删除排队消息",
+                                                      "width": 24,
+                                                      "height": 24,
+                                                      "cornerRadius": "$radius-control",
+                                                      "justifyContent": "center",
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "icon",
+                                                          "id": "hrPVE",
+                                                          "name": "删除图标",
+                                                          "width": 14,
+                                                          "height": 14,
+                                                          "library": "lucide",
+                                                          "icon": "trash-2",
+                                                          "fill": "$text-secondary"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "UoSz7",
+                                          "name": "继续输入占位",
+                                          "width": "fill_container",
+                                          "fill": "$text-secondary",
+                                          "fontFamily": "Source Han Sans CN",
+                                          "fontSize": "$font-body",
+                                          "fontWeight": "normal",
+                                          "lineHeight": 1.5,
+                                          "content": "继续输入以追加排队消息…",
+                                          "textGrowth": "fixed-width"
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "UIgt5",
+                                          "name": "输入框操作栏 · 运行中",
+                                          "width": "fill_container",
+                                          "height": 28,
+                                          "justifyContent": "space_between",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "o2lpzp",
+                                              "name": "左侧操作组",
+                                              "gap": "$space-tight",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "Ku3aS",
+                                                  "name": "添加附件",
+                                                  "width": 28,
+                                                  "height": 28,
+                                                  "cornerRadius": "$radius-control",
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "C2gwVj",
+                                                      "name": "添加附件图标",
+                                                      "width": 16,
+                                                      "height": 16,
+                                                      "library": "lucide",
+                                                      "icon": "plus",
+                                                      "fill": "$text-secondary"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "gtAMg",
+                                                  "name": "框选截图",
+                                                  "width": 28,
+                                                  "height": 28,
+                                                  "cornerRadius": "$radius-control",
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "g5ZnAc",
+                                                      "name": "框选截图图标",
+                                                      "rotation": 90,
+                                                      "width": 16,
+                                                      "height": 16,
+                                                      "library": "lucide",
+                                                      "icon": "scissors",
+                                                      "fill": "$text-secondary"
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "mmZqj",
+                                              "name": "右侧控件组",
+                                              "gap": "$space-inline",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "wociT",
+                                                  "name": "上下文与模型组",
+                                                  "gap": "$space-tight",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "sRoy5",
+                                                      "name": "上下文与额度",
+                                                      "width": 28,
+                                                      "height": 28,
+                                                      "cornerRadius": "$radius-control",
+                                                      "padding": [
+                                                        "$space-micro",
+                                                        0,
+                                                        0,
+                                                        0
+                                                      ],
+                                                      "justifyContent": "center",
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "frame",
+                                                          "id": "eQYBw",
+                                                          "name": "容量进度环",
+                                                          "width": 14,
+                                                          "height": 14,
+                                                          "layout": "none",
+                                                          "children": [
+                                                            {
+                                                              "type": "ellipse",
+                                                              "id": "jXdlF",
+                                                              "x": 0,
+                                                              "y": 0,
+                                                              "name": "进度环轨道",
+                                                              "width": 14,
+                                                              "height": 14,
+                                                              "fill": "$border-strong",
+                                                              "innerRadius": 0.71
+                                                            },
+                                                            {
+                                                              "type": "ellipse",
+                                                              "id": "gv8XT",
+                                                              "x": 0,
+                                                              "y": 0,
+                                                              "name": "进度环已用",
+                                                              "width": 14,
+                                                              "height": 14,
+                                                              "fill": "$accent-solid",
+                                                              "innerRadius": 0.71,
+                                                              "startAngle": 90,
+                                                              "sweepAngle": -54
+                                                            }
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "oBTpu",
+                                                      "name": "模型与思考强度",
+                                                      "height": 28,
+                                                      "cornerRadius": "$radius-control",
+                                                      "gap": "$space-tight",
+                                                      "padding": [
+                                                        0,
+                                                        "$space-detail"
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "frame",
+                                                          "id": "Jy5bD",
+                                                          "name": "当前模型对齐槽",
+                                                          "padding": [
+                                                            0,
+                                                            0,
+                                                            "$space-micro",
+                                                            0
+                                                          ],
+                                                          "alignItems": "center",
+                                                          "children": [
+                                                            {
+                                                              "type": "text",
+                                                              "id": "q620Oj",
+                                                              "name": "当前模型",
+                                                              "fill": "$text-primary",
+                                                              "fontFamily": "Source Han Sans CN",
+                                                              "fontSize": "$font-caption",
+                                                              "fontWeight": "normal",
+                                                              "lineHeight": 1.3333,
+                                                              "content": "deepseek-flash"
+                                                            }
+                                                          ]
+                                                        },
+                                                        {
+                                                          "type": "frame",
+                                                          "id": "CgcFW",
+                                                          "name": "当前思考强度对齐槽",
+                                                          "padding": [
+                                                            0,
+                                                            0,
+                                                            "$space-micro",
+                                                            0
+                                                          ],
+                                                          "alignItems": "center",
+                                                          "children": [
+                                                            {
+                                                              "type": "text",
+                                                              "id": "FfF2k",
+                                                              "name": "当前思考强度",
+                                                              "fill": "$text-secondary",
+                                                              "fontFamily": "Source Han Sans CN",
+                                                              "fontSize": "$font-caption",
+                                                              "fontWeight": "normal",
+                                                              "lineHeight": 1.3333,
+                                                              "content": "High"
+                                                            }
+                                                          ]
+                                                        },
+                                                        {
+                                                          "type": "icon",
+                                                          "id": "Gnyr9",
+                                                          "name": "展开",
+                                                          "width": 12,
+                                                          "height": 12,
+                                                          "library": "lucide",
+                                                          "icon": "chevron-down",
+                                                          "fill": "$text-secondary"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "rOHhl",
+                                                  "name": "按钮 · 停止当前生成",
+                                                  "width": 28,
+                                                  "height": 28,
+                                                  "fill": "$accent-solid",
+                                                  "cornerRadius": "$radius-control",
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "K9xULP",
+                                                      "name": "停止图标",
+                                                      "width": 12,
+                                                      "height": 12,
+                                                      "library": "lucide",
+                                                      "icon": "square",
+                                                      "fill": "$text-on-accent"
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "uXgty",
+                  "x": 0,
+                  "y": 2712,
+                  "name": "画板图注 · 转向打断（流式截断）",
+                  "width": 1280,
+                  "stroke": "$border-subtle",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "fill": "$bg-surface",
+                  "cornerRadius": "$radius-row",
+                  "layout": "vertical",
+                  "gap": "$space-inline",
+                  "padding": [
+                    "$space-component",
+                    "$space-section"
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "vBGu2",
+                      "name": "图注条目",
+                      "width": "fill_container",
+                      "height": 24,
+                      "gap": "$space-component",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "qHAkK",
+                          "name": "状态徽标",
+                          "height": 20,
+                          "stroke": "$border-subtle",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "fill": "$bg-elevated",
+                          "cornerRadius": "$radius-control",
+                          "padding": [
+                            0,
+                            "$space-inline"
+                          ],
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "OVmGg",
+                              "name": "徽标文字",
+                              "fill": "$text-secondary",
+                              "fontFamily": "Source Han Sans CN",
+                              "fontSize": "$font-caption",
+                              "fontWeight": "600",
+                              "lineHeight": 1.3333,
+                              "content": "流式截断"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "u2mAi",
+                          "name": "状态说明",
+                          "fill": "$text-secondary",
+                          "fontFamily": "Source Han Sans CN",
+                          "fontSize": "$font-caption",
+                          "fontWeight": "500",
+                          "lineHeight": 1.3333,
+                          "content": "模型思考或流式输出期间触发转向，立即切断当前响应流并收尾已输出正文（标「已转向新指令」），紧接投入新指令开启下一轮"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "Yibwg",
+                  "x": 1360,
+                  "y": 1896,
+                  "name": "对话 · 转向等待（工具在途）",
+                  "theme": {
+                    "mode": "light"
+                  },
+                  "width": 1280,
+                  "height": 800,
+                  "stroke": "$border-strong",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "fill": "$bg-shell",
+                  "cornerRadius": "$radius-row",
+                  "clip": true,
+                  "children": [
+                    {
+                      "id": "QU3kt",
+                      "type": "ref",
+                      "ref": "L081M1",
+                      "name": "通顶侧边栏 · 实例",
+                      "height": "fill_container",
+                      "descendants": {
+                        "rWDPV": {
+                          "fill": "$bg-item-active"
+                        },
+                        "jReIx": {
+                          "fill": "$text-primary",
+                          "fontWeight": "500"
+                        }
+                      }
+                    },
+                    {
+                      "type": "frame",
+                      "id": "U6N4c",
+                      "name": "右侧工作区列",
+                      "width": "fill_container",
+                      "height": "fill_container",
+                      "layout": "vertical",
+                      "children": [
+                        {
+                          "id": "D1Mmew",
+                          "type": "ref",
+                          "ref": "GElS8",
+                          "name": "展开态工作区顶栏 · 实例",
+                          "width": "fill_container"
+                        },
+                        {
+                          "type": "frame",
+                          "id": "kZEsQ",
+                          "name": "工作区主体包装",
+                          "width": "fill_container",
+                          "height": "fill_container",
+                          "padding": [
+                            0,
+                            "$space-inline",
+                            "$space-inline",
+                            0
+                          ],
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "viUoL",
+                              "name": "工作区主容器",
+                              "width": "fill_container",
+                              "height": "fill_container",
+                              "effect": [
+                                {
+                                  "type": "shadow",
+                                  "shadowType": "outer",
+                                  "color": "$shadow-panel-sm",
+                                  "offset": {
+                                    "x": 0,
+                                    "y": 2
+                                  },
+                                  "blur": 6
+                                },
+                                {
+                                  "type": "shadow",
+                                  "shadowType": "outer",
+                                  "color": "$shadow-panel-lg",
+                                  "offset": {
+                                    "x": 0,
+                                    "y": 8
+                                  },
+                                  "blur": 24
+                                }
+                              ],
+                              "stroke": "$border-subtle",
+                              "strokeWidth": 1,
+                              "strokeAlignment": "inner",
+                              "fill": "$bg-workspace",
+                              "cornerRadius": "$radius-row",
+                              "layout": "vertical",
+                              "justifyContent": "space_between",
+                              "alignItems": "center",
+                              "clip": true,
+                              "children": [
+                                {
+                                  "id": "Xkpqj",
+                                  "type": "ref",
+                                  "ref": "HUkqs",
+                                  "name": "会话标题栏 · 实例",
+                                  "width": "fill_container"
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "gk1Sv",
+                                  "name": "运行中消息视口",
+                                  "width": "fill_container",
+                                  "height": "fill_container",
+                                  "layout": "vertical",
+                                  "padding": [
+                                    "$space-group",
+                                    0,
+                                    "$space-section",
+                                    0
+                                  ],
+                                  "alignItems": "center",
+                                  "clip": true,
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "d65WH7",
+                                      "name": "对话内容列 · 816px",
+                                      "width": 816,
+                                      "layout": "vertical",
+                                      "gap": "$space-group",
+                                      "children": [
+                                        {
+                                          "id": "Zr7O8",
+                                          "type": "ref",
+                                          "ref": "CpxAu",
+                                          "name": "用户消息 · 实例",
+                                          "width": "fill_container",
+                                          "descendants": {
+                                            "L8Maqb": {
+                                              "content": "全盘扫描一下 C 盘和 D 盘的所有大目录占用"
+                                            }
+                                          }
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "FhSQg",
+                                          "name": "运行中助手轮次",
+                                          "width": "fill_container",
+                                          "layout": "vertical",
+                                          "gap": "$space-component",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "vkUpB",
+                                              "name": "正在调用工具头",
+                                              "width": "fill_container",
+                                              "height": 32,
+                                              "stroke": "$bg-surface",
+                                              "strokeWidth": {
+                                                "bottom": 1
+                                              },
+                                              "justifyContent": "space_between",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "QiknM",
+                                                  "name": "左侧运行状态",
+                                                  "gap": "$space-inline",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "QwQ2o",
+                                                      "name": "运行加载图标",
+                                                      "width": 16,
+                                                      "height": 16,
+                                                      "library": "lucide",
+                                                      "icon": "loader-circle",
+                                                      "fill": "$accent-ink"
+                                                    },
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "X2SKC",
+                                                      "name": "运行提示对齐槽",
+                                                      "padding": [
+                                                        0,
+                                                        0,
+                                                        "$space-micro",
+                                                        0
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "text",
+                                                          "id": "gAkzZ",
+                                                          "name": "运行提示",
+                                                          "fill": "$text-primary",
+                                                          "fontFamily": "Source Han Sans CN",
+                                                          "fontSize": "$font-body",
+                                                          "fontWeight": "normal",
+                                                          "lineHeight": 1.5,
+                                                          "content": "正在调用 disk 工具"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "text",
+                                                  "id": "W23xa",
+                                                  "name": "耗时计时",
+                                                  "fill": "$text-secondary",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "normal",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "3.2s"
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "ptAfN",
+                                              "name": "执行中工具简卡",
+                                              "width": "fill_container",
+                                              "stroke": "$border-subtle",
+                                              "strokeWidth": 1,
+                                              "fill": "$bg-special",
+                                              "cornerRadius": "$radius-row",
+                                              "padding": "$space-component",
+                                              "justifyContent": "space_between",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "ezuyZ",
+                                                  "name": "调用命令组",
+                                                  "gap": "$space-inline",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "X0bcVP",
+                                                      "name": "终端图标",
+                                                      "width": 14,
+                                                      "height": 14,
+                                                      "library": "lucide",
+                                                      "icon": "hard-drive",
+                                                      "fill": "$accent-ink"
+                                                    },
+                                                    {
+                                                      "type": "text",
+                                                      "id": "O7jcO9",
+                                                      "name": "调用参数",
+                                                      "fill": "$text-primary",
+                                                      "fontFamily": "JetBrainsMonoNL Nerd Font Mono",
+                                                      "fontSize": "$font-caption",
+                                                      "fontWeight": "normal",
+                                                      "lineHeight": 1.3333,
+                                                      "content": "disk(scope: \"usage\", path: \"C:\\\\\")"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "YujCO",
+                                                  "name": "状态标签对齐槽",
+                                                  "padding": [
+                                                    0,
+                                                    0,
+                                                    "$space-micro",
+                                                    0
+                                                  ],
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "text",
+                                                      "id": "z5JJrn",
+                                                      "name": "状态标签",
+                                                      "fill": "$accent-ink",
+                                                      "fontFamily": "Source Han Sans CN",
+                                                      "fontSize": "$font-caption",
+                                                      "fontWeight": "normal",
+                                                      "lineHeight": 1.3333,
+                                                      "content": "采样中"
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "tZpXk",
+                                  "name": "底部输入栏包装",
+                                  "width": "fill_container",
+                                  "layout": "vertical",
+                                  "padding": [
+                                    0,
+                                    0,
+                                    "$space-component",
+                                    0
+                                  ],
+                                  "alignItems": "center",
+                                  "children": [
+                                    {
+                                      "type": "frame",
+                                      "id": "stCwW",
+                                      "name": "排队与运行中停止态",
+                                      "width": 816,
+                                      "effect": [
+                                        {
+                                          "type": "shadow",
+                                          "shadowType": "inner",
+                                          "color": "$highlight-top",
+                                          "offset": {
+                                            "x": 0,
+                                            "y": 1
+                                          }
+                                        },
+                                        {
+                                          "type": "shadow",
+                                          "shadowType": "outer",
+                                          "color": "$shadow-panel-sm",
+                                          "offset": {
+                                            "x": 0,
+                                            "y": 1
+                                          },
+                                          "blur": 2
+                                        },
+                                        {
+                                          "type": "shadow",
+                                          "shadowType": "outer",
+                                          "color": "$shadow-panel-sm",
+                                          "offset": {
+                                            "x": 0,
+                                            "y": 4
+                                          },
+                                          "blur": 10
+                                        },
+                                        {
+                                          "type": "shadow",
+                                          "shadowType": "outer",
+                                          "color": "$shadow-panel-lg",
+                                          "offset": {
+                                            "x": 0,
+                                            "y": 12
+                                          },
+                                          "blur": 28
+                                        }
+                                      ],
+                                      "stroke": "$border-strong",
+                                      "strokeWidth": 1,
+                                      "strokeAlignment": "inner",
+                                      "fill": "$bg-workspace",
+                                      "cornerRadius": "$radius-row",
+                                      "layout": "vertical",
+                                      "gap": "$space-inline",
+                                      "padding": [
+                                        6,
+                                        "$space-component",
+                                        "$space-component",
+                                        "$space-component"
+                                      ],
+                                      "children": [
+                                        {
+                                          "type": "frame",
+                                          "id": "Dwp5v",
+                                          "name": "待发送队列容器",
+                                          "width": "fill_container",
+                                          "fill": "$bg-workspace",
+                                          "layout": "vertical",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "ZzfT4",
+                                              "name": "队列状态头",
+                                              "width": "fill_container",
+                                              "height": 24,
+                                              "stroke": "$border-subtle",
+                                              "strokeWidth": {
+                                                "bottom": 1
+                                              },
+                                              "padding": [
+                                                0,
+                                                "$space-tight"
+                                              ],
+                                              "justifyContent": "space_between",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "text",
+                                                  "id": "DhvRP",
+                                                  "name": "队列计数",
+                                                  "fill": "$text-secondary",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "排队 · 2"
+                                                },
+                                                {
+                                                  "type": "text",
+                                                  "id": "QuWTe",
+                                                  "name": "队列状态标签 · 打断中",
+                                                  "fill": "$text-primary",
+                                                  "fontFamily": "Source Han Sans CN",
+                                                  "fontSize": "$font-caption",
+                                                  "fontWeight": "500",
+                                                  "lineHeight": 1.3333,
+                                                  "content": "打断中"
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "D9l3V",
+                                              "name": "转向等待消息行 · 1",
+                                              "width": "fill_container",
+                                              "height": 32,
+                                              "stroke": "$border-subtle",
+                                              "strokeWidth": {
+                                                "bottom": 1
+                                              },
+                                              "padding": [
+                                                0,
+                                                "$space-micro",
+                                                0,
+                                                "$space-tight"
+                                              ],
+                                              "justifyContent": "space_between",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "UKlIw",
+                                                  "name": "左侧拖拽与内容",
+                                                  "gap": "$space-detail",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "xhpj5",
+                                                      "name": "转向切入图标",
+                                                      "width": 14,
+                                                      "height": 14,
+                                                      "library": "lucide",
+                                                      "icon": "corner-down-right",
+                                                      "fill": "$accent-ink"
+                                                    },
+                                                    {
+                                                      "type": "text",
+                                                      "id": "h4iBy2",
+                                                      "name": "排队文本",
+                                                      "fill": "$text-primary",
+                                                      "fontFamily": "Source Han Sans CN",
+                                                      "fontSize": "$font-ui",
+                                                      "fontWeight": "normal",
+                                                      "lineHeight": 1.4286,
+                                                      "content": "先跳过 D 盘备份目录，只排查 C 盘系统和用户缓存"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "u0emJn",
+                                                  "name": "待切入加载环槽",
+                                                  "width": 24,
+                                                  "height": 24,
+                                                  "cornerRadius": "$radius-control",
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "RlV6T",
+                                                      "name": "待切入加载环",
+                                                      "width": 14,
+                                                      "height": 14,
+                                                      "layout": "none",
+                                                      "children": [
+                                                        {
+                                                          "type": "ellipse",
+                                                          "id": "G5WpqU",
+                                                          "x": 0,
+                                                          "y": 0,
+                                                          "name": "加载环轨道",
+                                                          "width": 14,
+                                                          "height": 14,
+                                                          "fill": "$border-strong",
+                                                          "innerRadius": 0.71
+                                                        },
+                                                        {
+                                                          "type": "ellipse",
+                                                          "id": "C63OVD",
+                                                          "x": 0,
+                                                          "y": 0,
+                                                          "name": "加载环弧段",
+                                                          "width": 14,
+                                                          "height": 14,
+                                                          "fill": "$accent-solid",
+                                                          "innerRadius": 0.71,
+                                                          "startAngle": 90,
+                                                          "sweepAngle": -108
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "Z3Zwa",
+                                              "name": "排队消息行 · 2",
+                                              "width": "fill_container",
+                                              "height": 32,
+                                              "stroke": "$border-subtle",
+                                              "strokeWidth": {
+                                                "bottom": 1
+                                              },
+                                              "padding": [
+                                                0,
+                                                "$space-micro",
+                                                0,
+                                                "$space-tight"
+                                              ],
+                                              "justifyContent": "space_between",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "j8yWo",
+                                                  "name": "左侧拖拽与内容",
+                                                  "gap": "$space-detail",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "dxM8D",
+                                                      "name": "拖动排序图标",
+                                                      "width": 14,
+                                                      "height": 14,
+                                                      "library": "lucide",
+                                                      "icon": "grip-vertical",
+                                                      "fill": "$text-muted"
+                                                    },
+                                                    {
+                                                      "type": "text",
+                                                      "id": "cGPiq",
+                                                      "name": "排队文本",
+                                                      "fill": "$text-primary",
+                                                      "fontFamily": "Source Han Sans CN",
+                                                      "fontSize": "$font-ui",
+                                                      "fontWeight": "normal",
+                                                      "lineHeight": 1.4286,
+                                                      "content": "顺便检查虚拟内存 pagefile.sys 当前设在哪个盘"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "WXzai",
+                                                  "name": "排队操作组",
+                                                  "height": 24,
+                                                  "gap": "$space-tight",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "s2dPT",
+                                                      "name": "立即发送",
+                                                      "width": 24,
+                                                      "height": 24,
+                                                      "cornerRadius": "$radius-control",
+                                                      "justifyContent": "center",
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "icon",
+                                                          "id": "g3E7z",
+                                                          "name": "立即发送图标",
+                                                          "width": 18,
+                                                          "height": 18,
+                                                          "library": "lucide",
+                                                          "icon": "arrow-up",
+                                                          "fill": "$text-secondary"
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "O48vi",
+                                                      "name": "编辑排队消息",
+                                                      "width": 24,
+                                                      "height": 24,
+                                                      "cornerRadius": "$radius-control",
+                                                      "justifyContent": "center",
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "icon",
+                                                          "id": "n6F2tv",
+                                                          "name": "编辑图标",
+                                                          "width": 14,
+                                                          "height": 14,
+                                                          "library": "lucide",
+                                                          "icon": "pencil",
+                                                          "fill": "$text-secondary"
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "ynZQJ",
+                                                      "name": "删除排队消息",
+                                                      "width": 24,
+                                                      "height": 24,
+                                                      "cornerRadius": "$radius-control",
+                                                      "justifyContent": "center",
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "icon",
+                                                          "id": "yV9Nq",
+                                                          "name": "删除图标",
+                                                          "width": 14,
+                                                          "height": 14,
+                                                          "library": "lucide",
+                                                          "icon": "trash-2",
+                                                          "fill": "$text-secondary"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        },
+                                        {
+                                          "type": "text",
+                                          "id": "T5iJ9P",
+                                          "name": "继续输入占位",
+                                          "width": "fill_container",
+                                          "fill": "$text-secondary",
+                                          "fontFamily": "Source Han Sans CN",
+                                          "fontSize": "$font-body",
+                                          "fontWeight": "normal",
+                                          "lineHeight": 1.5,
+                                          "content": "继续输入以追加排队消息…",
+                                          "textGrowth": "fixed-width"
+                                        },
+                                        {
+                                          "type": "frame",
+                                          "id": "rNQGc",
+                                          "name": "输入框操作栏 · 运行中",
+                                          "width": "fill_container",
+                                          "height": 28,
+                                          "justifyContent": "space_between",
+                                          "alignItems": "center",
+                                          "children": [
+                                            {
+                                              "type": "frame",
+                                              "id": "R7NI0",
+                                              "name": "左侧操作组",
+                                              "gap": "$space-tight",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "oV9Ge",
+                                                  "name": "添加附件",
+                                                  "width": 28,
+                                                  "height": 28,
+                                                  "cornerRadius": "$radius-control",
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "D14fN",
+                                                      "name": "添加附件图标",
+                                                      "width": 16,
+                                                      "height": 16,
+                                                      "library": "lucide",
+                                                      "icon": "plus",
+                                                      "fill": "$text-secondary"
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "wqdhc",
+                                                  "name": "框选截图",
+                                                  "width": 28,
+                                                  "height": 28,
+                                                  "cornerRadius": "$radius-control",
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "HmgsD",
+                                                      "name": "框选截图图标",
+                                                      "rotation": 90,
+                                                      "width": 16,
+                                                      "height": 16,
+                                                      "library": "lucide",
+                                                      "icon": "scissors",
+                                                      "fill": "$text-secondary"
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "mIc7U",
+                                              "name": "右侧控件组",
+                                              "gap": "$space-inline",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "ju3bk",
+                                                  "name": "上下文与模型组",
+                                                  "gap": "$space-tight",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "NTHGM",
+                                                      "name": "上下文与额度",
+                                                      "width": 28,
+                                                      "height": 28,
+                                                      "cornerRadius": "$radius-control",
+                                                      "padding": [
+                                                        "$space-micro",
+                                                        0,
+                                                        0,
+                                                        0
+                                                      ],
+                                                      "justifyContent": "center",
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "frame",
+                                                          "id": "jKGdC",
+                                                          "name": "容量进度环",
+                                                          "width": 14,
+                                                          "height": 14,
+                                                          "layout": "none",
+                                                          "children": [
+                                                            {
+                                                              "type": "ellipse",
+                                                              "id": "YKWMn",
+                                                              "x": 0,
+                                                              "y": 0,
+                                                              "name": "进度环轨道",
+                                                              "width": 14,
+                                                              "height": 14,
+                                                              "fill": "$border-strong",
+                                                              "innerRadius": 0.71
+                                                            },
+                                                            {
+                                                              "type": "ellipse",
+                                                              "id": "MR1zT",
+                                                              "x": 0,
+                                                              "y": 0,
+                                                              "name": "进度环已用",
+                                                              "width": 14,
+                                                              "height": 14,
+                                                              "fill": "$accent-solid",
+                                                              "innerRadius": 0.71,
+                                                              "startAngle": 90,
+                                                              "sweepAngle": -54
+                                                            }
+                                                          ]
+                                                        }
+                                                      ]
+                                                    },
+                                                    {
+                                                      "type": "frame",
+                                                      "id": "HCY5v",
+                                                      "name": "模型与思考强度",
+                                                      "height": 28,
+                                                      "cornerRadius": "$radius-control",
+                                                      "gap": "$space-tight",
+                                                      "padding": [
+                                                        0,
+                                                        "$space-detail"
+                                                      ],
+                                                      "alignItems": "center",
+                                                      "children": [
+                                                        {
+                                                          "type": "frame",
+                                                          "id": "FFYgR",
+                                                          "name": "当前模型对齐槽",
+                                                          "padding": [
+                                                            0,
+                                                            0,
+                                                            "$space-micro",
+                                                            0
+                                                          ],
+                                                          "alignItems": "center",
+                                                          "children": [
+                                                            {
+                                                              "type": "text",
+                                                              "id": "N9b1Ji",
+                                                              "name": "当前模型",
+                                                              "fill": "$text-primary",
+                                                              "fontFamily": "Source Han Sans CN",
+                                                              "fontSize": "$font-caption",
+                                                              "fontWeight": "normal",
+                                                              "lineHeight": 1.3333,
+                                                              "content": "deepseek-flash"
+                                                            }
+                                                          ]
+                                                        },
+                                                        {
+                                                          "type": "frame",
+                                                          "id": "vCiUB",
+                                                          "name": "当前思考强度对齐槽",
+                                                          "padding": [
+                                                            0,
+                                                            0,
+                                                            "$space-micro",
+                                                            0
+                                                          ],
+                                                          "alignItems": "center",
+                                                          "children": [
+                                                            {
+                                                              "type": "text",
+                                                              "id": "f3F2jc",
+                                                              "name": "当前思考强度",
+                                                              "fill": "$text-secondary",
+                                                              "fontFamily": "Source Han Sans CN",
+                                                              "fontSize": "$font-caption",
+                                                              "fontWeight": "normal",
+                                                              "lineHeight": 1.3333,
+                                                              "content": "High"
+                                                            }
+                                                          ]
+                                                        },
+                                                        {
+                                                          "type": "icon",
+                                                          "id": "PDZbF",
+                                                          "name": "展开",
+                                                          "width": 12,
+                                                          "height": 12,
+                                                          "library": "lucide",
+                                                          "icon": "chevron-down",
+                                                          "fill": "$text-secondary"
+                                                        }
+                                                      ]
+                                                    }
+                                                  ]
+                                                },
+                                                {
+                                                  "type": "frame",
+                                                  "id": "NRyJr",
+                                                  "name": "按钮 · 停止当前生成",
+                                                  "width": 28,
+                                                  "height": 28,
+                                                  "fill": "$accent-solid",
+                                                  "cornerRadius": "$radius-control",
+                                                  "justifyContent": "center",
+                                                  "alignItems": "center",
+                                                  "children": [
+                                                    {
+                                                      "type": "icon",
+                                                      "id": "K5ehrL",
+                                                      "name": "停止图标",
+                                                      "width": 12,
+                                                      "height": 12,
+                                                      "library": "lucide",
+                                                      "icon": "square",
+                                                      "fill": "$text-on-accent"
+                                                    }
+                                                  ]
+                                                }
+                                              ]
+                                            }
+                                          ]
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "frame",
+                  "id": "XMGFf",
+                  "x": 1360,
+                  "y": 2712,
+                  "name": "画板图注 · 转向等待（工具在途）",
+                  "width": 1280,
+                  "stroke": "$border-subtle",
+                  "strokeWidth": 1,
+                  "strokeAlignment": "inner",
+                  "fill": "$bg-surface",
+                  "cornerRadius": "$radius-row",
+                  "layout": "vertical",
+                  "gap": "$space-inline",
+                  "padding": [
+                    "$space-component",
+                    "$space-section"
+                  ],
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "ceZvk",
+                      "name": "图注条目",
+                      "width": "fill_container",
+                      "height": 24,
+                      "gap": "$space-component",
+                      "alignItems": "center",
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "j5s3Ml",
+                          "name": "状态徽标",
+                          "height": 20,
+                          "stroke": "$border-subtle",
+                          "strokeWidth": 1,
+                          "strokeAlignment": "inner",
+                          "fill": "$bg-elevated",
+                          "cornerRadius": "$radius-control",
+                          "padding": [
+                            0,
+                            "$space-inline"
+                          ],
+                          "justifyContent": "center",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "A9u5Wr",
+                              "name": "徽标文字",
+                              "fill": "$text-secondary",
+                              "fontFamily": "Source Han Sans CN",
+                              "fontSize": "$font-caption",
+                              "fontWeight": "600",
+                              "lineHeight": 1.3333,
+                              "content": "工具在途"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "text",
+                          "id": "TUThi",
+                          "name": "状态说明",
+                          "fill": "$text-secondary",
+                          "fontFamily": "Source Han Sans CN",
+                          "fontSize": "$font-caption",
+                          "fontWeight": "500",
+                          "lineHeight": 1.3333,
+                          "content": "工具执行期间触发转向不中止在途工具，队列头右侧「消息队列」平滑切为带流光动效的「打断中」；转向项保留队首，右侧三钮收敛为 14px 加载圆环"
+                        }
+                      ]
+                    }
+                  ]
                 }
               ]
             },
@@ -42469,7 +44439,7 @@
               "type": "frame",
               "id": "KsR0v",
               "x": 64,
-              "y": 9010,
+              "y": 9926,
               "name": "仪表盘",
               "width": 4000,
               "height": 1194,
@@ -125511,7 +127481,7 @@
           "height": 960,
           "stroke": "$border-strong",
           "strokeWidth": 1,
-          "url": "storybook.html#/story/user-message",
+          "url": "storybook.html#/story/sidebar",
           "cornerRadius": "$radius-row"
         }
       ]

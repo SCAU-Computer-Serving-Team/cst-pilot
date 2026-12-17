@@ -651,3 +651,270 @@ async fn cold_start_inbox_recovery_preserves_newly_accepted_image_attachment() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn steer_racing_natural_turn_end_rolls_back_to_pending_and_runs_ahead_of_queued_items() {
+    struct TurnEndRaceExec {
+        busy: AtomicBool,
+        streaming: AtomicBool,
+        steer_calls: std::sync::atomic::AtomicUsize,
+        prompt_events: Mutex<Vec<String>>,
+        accepted_ids: Mutex<Vec<String>>,
+        fail_steer_with_turn_end: AtomicBool,
+    }
+
+    impl InboxExecutor for TurnEndRaceExec {
+        fn is_busy(&self) -> bool {
+            self.busy.load(Ordering::SeqCst)
+        }
+        fn is_streaming(&self) -> bool {
+            self.streaming.load(Ordering::SeqCst)
+        }
+        fn prompt(
+            &self,
+            text: String,
+            _images: Vec<ImageRef>,
+            _skill: Option<String>,
+            message_id: String,
+        ) -> BoxFuture<'static, Result<(), String>> {
+            self.accepted_ids.lock().unwrap().push(message_id.clone());
+            self.prompt_events
+                .lock()
+                .unwrap()
+                .push(format!("{message_id}:{text}"));
+            Box::pin(async { Ok(()) })
+        }
+        fn steer(
+            &self,
+            _text: String,
+            _images: Vec<ImageRef>,
+            _skill: Option<String>,
+            _message_id: String,
+        ) -> BoxFuture<'static, Result<(), String>> {
+            self.steer_calls.fetch_add(1, Ordering::SeqCst);
+            let fail = self.fail_steer_with_turn_end.load(Ordering::SeqCst);
+            // Simulate turn ending right as steer enters: streaming turns false while session is still settling (busy=true).
+            self.streaming.store(false, Ordering::SeqCst);
+            Box::pin(async move {
+                if fail {
+                    Err("本轮对话已结束，消息未插入。".to_owned())
+                } else {
+                    Ok(())
+                }
+            })
+        }
+        fn was_accepted(&self, id: &str) -> bool {
+            self.accepted_ids.lock().unwrap().iter().any(|x| x == id)
+        }
+    }
+
+    // Race A: `steer()` hits Err("本轮对话已结束，消息未插入。") while settling (`busy=true, streaming=false`).
+    let dir_a = std::env::temp_dir().join(format!("cst-server-steer-race-a-{}", Uuid::new_v4()));
+    let exec_a = Arc::new(TurnEndRaceExec {
+        busy: AtomicBool::new(true),
+        streaming: AtomicBool::new(true),
+        steer_calls: std::sync::atomic::AtomicUsize::new(0),
+        prompt_events: Mutex::new(Vec::new()),
+        accepted_ids: Mutex::new(Vec::new()),
+        fail_steer_with_turn_end: AtomicBool::new(true),
+    });
+    let inbox_a = SessionInbox::new(&dir_a, "race-a", exec_a.clone(), None).unwrap();
+    inbox_a
+        .accept("q-old", "older queued", Delivery::Queue, vec![], None)
+        .await
+        .unwrap();
+    inbox_a
+        .accept("q-steer", "promoted steer", Delivery::Steer, vec![], None)
+        .await
+        .unwrap();
+
+    // Wait for steer rollback to Pending while session is still settling (busy=true, streaming=false).
+    let rolled_back = wait_for_item_status(&inbox_a, "q-steer", ItemStatus::Pending).await;
+    assert_eq!(rolled_back.items[1].error, None);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(
+        exec_a.steer_calls.load(Ordering::SeqCst),
+        1,
+        "must not spin calling steer() while busy && !streaming"
+    );
+
+    // Once settlement finishes (`busy=false`), wake inbox -> promoted steer runs FIRST via prompt(), then older queue item.
+    exec_a.busy.store(false, Ordering::SeqCst);
+    inbox_a.wake();
+    let _ = wait_for_item_status(&inbox_a, "q-steer", ItemStatus::Delivered).await;
+    let _ = wait_for_item_status(&inbox_a, "q-old", ItemStatus::Delivered).await;
+    assert_eq!(
+        *exec_a.prompt_events.lock().unwrap(),
+        vec![
+            "q-steer:promoted steer".to_owned(),
+            "q-old:older queued".to_owned(),
+        ]
+    );
+    inbox_a.close().await;
+    let _ = fs::remove_dir_all(&dir_a);
+
+    // Race B: `steer()` returned Ok(()) (awaiting_steers), then turn settled naturally without consuming it (`!paused`).
+    let dir_b = std::env::temp_dir().join(format!("cst-server-steer-race-b-{}", Uuid::new_v4()));
+    let exec_b = Arc::new(TurnEndRaceExec {
+        busy: AtomicBool::new(true),
+        streaming: AtomicBool::new(true),
+        steer_calls: std::sync::atomic::AtomicUsize::new(0),
+        prompt_events: Mutex::new(Vec::new()),
+        accepted_ids: Mutex::new(Vec::new()),
+        fail_steer_with_turn_end: AtomicBool::new(false),
+    });
+    let inbox_b = SessionInbox::new(&dir_b, "race-b", exec_b.clone(), None).unwrap();
+    inbox_b
+        .accept("q-steer-b", "awaiting steer", Delivery::Steer, vec![], None)
+        .await
+        .unwrap();
+    let _ = wait_for_item_status(&inbox_b, "q-steer-b", ItemStatus::Pending).await;
+    exec_b.busy.store(false, Ordering::SeqCst);
+    inbox_b.wake();
+    let _ = wait_for_item_status(&inbox_b, "q-steer-b", ItemStatus::Delivered).await;
+    assert_eq!(
+        *exec_b.prompt_events.lock().unwrap(),
+        vec!["q-steer-b:awaiting steer".to_owned()]
+    );
+    inbox_b.close().await;
+    let _ = fs::remove_dir_all(&dir_b);
+}
+
+#[tokio::test]
+async fn stop_while_steer_pending_or_delivering_demotes_or_fails_safely_and_preserves_images() {
+    struct StopSteerExec {
+        busy: AtomicBool,
+        streaming: AtomicBool,
+        prompt_events: Mutex<Vec<String>>,
+        accepted_ids: Mutex<Vec<String>>,
+    }
+
+    impl InboxExecutor for StopSteerExec {
+        fn is_busy(&self) -> bool {
+            self.busy.load(Ordering::SeqCst)
+        }
+        fn is_streaming(&self) -> bool {
+            self.streaming.load(Ordering::SeqCst)
+        }
+        fn prompt(
+            &self,
+            text: String,
+            _images: Vec<ImageRef>,
+            _skill: Option<String>,
+            message_id: String,
+        ) -> BoxFuture<'static, Result<(), String>> {
+            self.accepted_ids.lock().unwrap().push(message_id.clone());
+            self.prompt_events
+                .lock()
+                .unwrap()
+                .push(format!("{message_id}:{text}"));
+            Box::pin(async { Ok(()) })
+        }
+        fn steer(
+            &self,
+            _text: String,
+            _images: Vec<ImageRef>,
+            _skill: Option<String>,
+            _message_id: String,
+        ) -> BoxFuture<'static, Result<(), String>> {
+            // Accepted into awaiting_steers, not yet committed to session JSONL.
+            Box::pin(async { Ok(()) })
+        }
+        fn was_accepted(&self, id: &str) -> bool {
+            self.accepted_ids.lock().unwrap().iter().any(|x| x == id)
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!("cst-server-stop-steer-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let images = ImageStore::new(dir.join("attachments"));
+    let exec = Arc::new(StopSteerExec {
+        busy: AtomicBool::new(true),
+        streaming: AtomicBool::new(true),
+        prompt_events: Mutex::new(Vec::new()),
+        accepted_ids: Mutex::new(Vec::new()),
+    });
+    let sid = "stop-steer-sess";
+    let inbox = SessionInbox::new(&dir, sid, exec.clone(), None)
+        .unwrap()
+        .with_image_store(images.clone());
+
+    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let raw_images = json!([{ "mimeType": "image/png", "data": png_b64 }]);
+    let s1 = inbox
+        .accept_with_raw_images(
+            "steer-img",
+            "with image",
+            Delivery::Steer,
+            &raw_images,
+            None,
+        )
+        .await
+        .unwrap();
+    let img_id = s1.images[0].id.clone();
+    let _ = wait_for_item_status(&inbox, "steer-img", ItemStatus::Delivering).await;
+
+    // Match real Stop order (`routes/sessions.rs`): pause inbox BEFORE aborting the active stream.
+    inbox.pause().await.unwrap();
+    exec.streaming.store(false, Ordering::SeqCst);
+    inbox.wake();
+
+    let after_stop = wait_for_item_status(&inbox, "steer-img", ItemStatus::Failed).await;
+    assert!(after_stop.paused);
+    let bytes = images
+        .read(sid, &img_id)
+        .await
+        .expect("Failed steer item's staged image must remain on disk for retry");
+    assert!(!bytes.is_empty());
+
+    // A not-yet-dispatched Pending+Steer item (e.g. during busy && !streaming settling/compacting)
+    // must be demoted back to Pending+Queue on `pause()` so no spinning "打断中" row remains paused.
+    let _ = inbox
+        .accept(
+            "steer-pending",
+            "not dispatched yet",
+            Delivery::Steer,
+            vec![],
+            None,
+        )
+        .await
+        .unwrap();
+    inbox.pause().await.unwrap();
+    let paused_snap = inbox.snapshot().await.unwrap();
+    let pending_item = paused_snap
+        .items
+        .iter()
+        .find(|i| i.id == "steer-pending")
+        .unwrap();
+    assert_eq!(pending_item.status, ItemStatus::Pending);
+    assert_eq!(
+        pending_item.delivery,
+        ItemDelivery::Queue,
+        "pause() must demote Pending+Steer back to Queue so no spinning 打断中 remains while paused"
+    );
+
+    // User retries the failed steer item after session becomes idle -> executes cleanly.
+    exec.busy.store(false, Ordering::SeqCst);
+    inbox
+        .change(
+            "steer-img",
+            paused_snap.version,
+            QueueEdit {
+                retry: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let _ = wait_for_item_status(&inbox, "steer-img", ItemStatus::Delivered).await;
+    assert!(
+        exec.prompt_events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e == "steer-img:with image")
+    );
+
+    inbox.close().await;
+    let _ = fs::remove_dir_all(&dir);
+}

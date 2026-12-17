@@ -7,6 +7,7 @@ type TreeMessage = {
 	role: string;
 	content?: unknown;
 	stopReason?: string;
+	steered?: boolean;
 	errorMessage?: string;
 	toolCallId?: string;
 	toolName?: string;
@@ -93,7 +94,7 @@ export function visibleByDefault(entry: TreeEntry, leafId: string | null): boole
 	if (entry.type === "message" && entry.message?.role === "assistant" && entry.id !== leafId) {
 		const hasText = textContent(entry.message.content).trim().length > 0;
 		const stop = entry.message.stopReason;
-		const errorOrAborted = !!stop && stop !== "stop" && stop !== "toolUse";
+		const errorOrAborted = Boolean(entry.message.steered) || (!!stop && stop !== "stop" && stop !== "toolUse");
 		if (!hasText && !errorOrAborted) return false;
 	}
 	return true;
@@ -362,6 +363,7 @@ export function rowText(
 			const text = shorten(textContent(message.content));
 			if (text) return { kind: "assistant", role: "assistant:", text };
 			if (message.stopReason === "aborted") return { kind: "assistant", role: "assistant:", text: "（已停止）" };
+			if (message.steered) return { kind: "assistant", role: "assistant:", text: "（已转向新指令）" };
 			if (message.errorMessage)
 				return { kind: "assistant", role: "assistant:", text: shorten(message.errorMessage, 80) };
 			return { kind: "assistant", role: "assistant:", text: "（无文本回复）" };

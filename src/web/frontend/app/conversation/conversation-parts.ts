@@ -55,9 +55,22 @@ export function orderedParts(content: ContentPart[]): ConversationPart[] {
 	return parts;
 }
 
-/** Show pending queue items and failures the user can recover or remove. */
+/** Returns true when a queue entry is an active steering interrupt waiting to cut in. */
+export function isSteeringQueueItem(item: Pick<QueueItem, "status" | "delivery">): boolean {
+	return item.delivery === "steer" && (item.status === "delivering" || item.status === "pending");
+}
+
+/** Show active steering items (pinned first), pending queue items, and recoverable failures. */
 export function visibleQueueItems(items: readonly QueueItem[]): QueueItem[] {
-	return items.filter((item) => item.status === "failed" || (item.status === "pending" && item.delivery !== "direct"));
+	const visible = items.filter(
+		(item) =>
+			item.status === "failed" ||
+			isSteeringQueueItem(item) ||
+			(item.status === "pending" && item.delivery !== "direct"),
+	);
+	const steering = visible.filter(isSteeringQueueItem);
+	if (!steering.length) return visible;
+	return [...steering, ...visible.filter((item) => !isSteeringQueueItem(item))];
 }
 
 /** 投递期间，气泡与队列只展示一处。 */

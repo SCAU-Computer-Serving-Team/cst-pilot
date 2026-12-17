@@ -1,5 +1,5 @@
 use std::any::Any;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -21,8 +21,8 @@ use crate::types::{
     AfterToolCallContext, AfterToolCallFn, AgentContext, AgentEvent, AgentLoopConfig, AgentMessage,
     AgentStreamFn, AgentTool, AgentToolCallOutcome, AgentToolResult, AgentTurnContext,
     AgentTurnDecision, BeforeToolCallContext, BeforeToolCallFn, BoxFuture, PrepareNextTurnContext,
-    PrepareRequestContext, ToolExecutionMode, create_error_assistant_message,
-    get_agent_current_tools,
+    PrepareRequestContext, SteeringPreemptSignal, ToolExecutionMode,
+    create_error_assistant_message, get_agent_current_tools,
 };
 use crate::validation::validate_tool_arguments;
 
@@ -355,6 +355,11 @@ async fn run_loop(
                 emit(AgentEvent::TurnStart).await;
             }
 
+            let turn_steer_baseline = config
+                .steering_preempt
+                .as_ref()
+                .map(SteeringPreemptSignal::current_epoch);
+
             let combined_pending =
                 [prepared_messages.as_slice(), pending_messages.as_slice()].concat();
             for message in declare_tool_changes(current_context, &combined_pending) {
@@ -413,6 +418,7 @@ async fn run_loop(
                 current_context,
                 &config,
                 cancel_token.clone(),
+                turn_steer_baseline,
                 &emit,
                 &stream_fn,
             )
@@ -487,6 +493,7 @@ async fn run_loop(
                         &tool_calls,
                         &config,
                         cancel_token.clone(),
+                        turn_steer_baseline,
                         &emit,
                     )
                     .await
@@ -699,13 +706,58 @@ fn with_tool_changes(message: &SystemMessage, changes: &ToolStateChanges) -> Sys
 // Stream Assistant Response
 // =============================================================================
 
+fn has_new_steer(config: &AgentLoopConfig, baseline: Option<u64>) -> bool {
+    matches!(
+        (config.steering_preempt.as_ref(), baseline),
+        (Some(sig), Some(base)) if sig.has_new_since(base)
+    )
+}
+
+async fn wait_for_new_steer(config: &AgentLoopConfig, baseline: Option<u64>) {
+    if let (Some(sig), Some(base)) = (config.steering_preempt.as_ref(), baseline) {
+        sig.wait_for_new_since(base).await;
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
+async fn wait_optional_cancel(token: Option<&CancellationToken>) {
+    if let Some(token) = token {
+        token.cancelled().await;
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
 async fn stream_assistant_response(
     context: &mut AgentContext,
     config: &AgentLoopConfig,
     cancel_token: Option<CancellationToken>,
+    steer_baseline: Option<u64>,
     emit: &AgentEventSink,
     stream_fn: &AgentStreamFn,
 ) -> Result<AssistantMessage, String> {
+    let requested_thinking_level = config
+        .reasoning
+        .map(ModelThinkingLevel::from)
+        .unwrap_or(ModelThinkingLevel::Off);
+
+    if !cancel_token
+        .as_ref()
+        .is_some_and(CancellationToken::is_cancelled)
+        && has_new_steer(config, steer_baseline)
+    {
+        let steered_msg = build_steered_assistant_message(
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &config.model,
+            requested_thinking_level,
+        );
+        return finish_assistant_message(context, steered_msg, false, config, cancel_token, emit)
+            .await;
+    }
+
     let mut messages = context.messages.clone();
     if let Some(transform) = &config.transform_context {
         messages = transform(messages, cancel_token.clone()).await;
@@ -747,9 +799,14 @@ async fn stream_assistant_response(
     let default_id = default_agent_identity();
     let merged_identity = merge_client_identity([Some(&default_id), config.identity.as_ref()]);
 
+    let stream_cancel = match &cancel_token {
+        Some(parent) => parent.child_token(),
+        None => CancellationToken::new(),
+    };
+
     let stream_options = SimpleStreamOptions {
         base: StreamOptions {
-            cancel_token: cancel_token.clone(),
+            cancel_token: Some(stream_cancel.clone()),
             api_key: resolved_api_key,
             env: None,
             headers: config.headers.clone(),
@@ -781,15 +838,23 @@ async fn stream_assistant_response(
 
     const CANCEL_GRACE: Duration = Duration::from_millis(50);
 
-    let requested_thinking_level = config
-        .reasoning
-        .map(ModelThinkingLevel::from)
-        .unwrap_or(ModelThinkingLevel::Off);
-
     let mut cancel_deadline: Option<tokio::time::Instant> = cancel_token
         .as_ref()
         .filter(|t| t.is_cancelled())
         .map(|_| tokio::time::Instant::now() + CANCEL_GRACE);
+
+    if cancel_deadline.is_none() && has_new_steer(config, steer_baseline) {
+        stream_cancel.cancel();
+        let steered_msg = build_steered_assistant_message(
+            None,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+            &config.model,
+            requested_thinking_level,
+        );
+        return finish_assistant_message(context, steered_msg, false, config, cancel_token, emit)
+            .await;
+    }
 
     let stream_fut = stream_fn(config.model.clone(), llm_context, stream_options);
     let mut response = if let Some(deadline) = cancel_deadline {
@@ -809,11 +874,11 @@ async fn stream_assistant_response(
                 .await;
             }
         }
-    } else if let Some(token) = &cancel_token {
+    } else if cancel_token.is_some() || steer_baseline.is_some() {
         let mut pinned_fut = std::pin::pin!(stream_fut);
         tokio::select! {
-            res = &mut pinned_fut => res,
-            _ = token.cancelled() => {
+            biased;
+            _ = wait_optional_cancel(cancel_token.as_ref()) => {
                 let deadline = *cancel_deadline.get_or_insert_with(|| tokio::time::Instant::now() + CANCEL_GRACE);
                 match tokio::time::timeout_at(deadline, &mut pinned_fut).await {
                     Ok(res) => res,
@@ -835,6 +900,26 @@ async fn stream_assistant_response(
                     }
                 }
             }
+            _ = wait_for_new_steer(config, steer_baseline) => {
+                stream_cancel.cancel();
+                let steered_msg = build_steered_assistant_message(
+                    None,
+                    &BTreeSet::new(),
+                    &BTreeSet::new(),
+                    &config.model,
+                    requested_thinking_level,
+                );
+                return finish_assistant_message(
+                    context,
+                    steered_msg,
+                    false,
+                    config,
+                    cancel_token,
+                    emit,
+                )
+                .await;
+            }
+            res = &mut pinned_fut => res,
         }
     } else {
         stream_fut.await
@@ -842,10 +927,32 @@ async fn stream_assistant_response(
 
     let mut added_partial = false;
     let mut latest_partial: Option<AssistantMessage> = None;
+    let mut completed_thinking_indices: BTreeSet<usize> = BTreeSet::new();
+    let mut completed_text_indices: BTreeSet<usize> = BTreeSet::new();
 
     loop {
         if cancel_deadline.is_none() && cancel_token.as_ref().is_some_and(|t| t.is_cancelled()) {
             cancel_deadline = Some(tokio::time::Instant::now() + CANCEL_GRACE);
+        }
+        if cancel_deadline.is_none() && has_new_steer(config, steer_baseline) {
+            stream_cancel.cancel();
+            drop(response);
+            let steered_msg = build_steered_assistant_message(
+                latest_partial,
+                &completed_thinking_indices,
+                &completed_text_indices,
+                &config.model,
+                requested_thinking_level,
+            );
+            return finish_assistant_message(
+                context,
+                steered_msg,
+                added_partial,
+                config,
+                cancel_token,
+                emit,
+            )
+            .await;
         }
 
         let next_event = if let Some(deadline) = cancel_deadline {
@@ -856,15 +963,36 @@ async fn stream_assistant_response(
                     .await
                     .unwrap_or(None)
             }
-        } else if let Some(token) = &cancel_token {
+        } else if cancel_token.is_some() || steer_baseline.is_some() {
             tokio::select! {
-                ev = response.next() => ev,
-                _ = token.cancelled() => {
+                biased;
+                _ = wait_optional_cancel(cancel_token.as_ref()) => {
                     let deadline = *cancel_deadline.get_or_insert_with(|| tokio::time::Instant::now() + CANCEL_GRACE);
                     tokio::time::timeout_at(deadline, response.next())
                         .await
                         .unwrap_or(None)
                 }
+                _ = wait_for_new_steer(config, steer_baseline) => {
+                    stream_cancel.cancel();
+                    drop(response);
+                    let steered_msg = build_steered_assistant_message(
+                        latest_partial,
+                        &completed_thinking_indices,
+                        &completed_text_indices,
+                        &config.model,
+                        requested_thinking_level,
+                    );
+                    return finish_assistant_message(
+                        context,
+                        steered_msg,
+                        added_partial,
+                        config,
+                        cancel_token,
+                        emit,
+                    )
+                    .await;
+                }
+                ev = response.next() => ev,
             }
         } else {
             response.next().await
@@ -899,6 +1027,11 @@ async fn stream_assistant_response(
             | AssistantMessageEvent::ToolCallStart { partial, .. }
             | AssistantMessageEvent::ToolCallDelta { partial, .. }
             | AssistantMessageEvent::ToolCallEnd { partial, .. } => {
+                if let AssistantMessageEvent::ThinkingEnd { content_index, .. } = &event {
+                    completed_thinking_indices.insert(*content_index);
+                } else if let AssistantMessageEvent::TextEnd { content_index, .. } = &event {
+                    completed_text_indices.insert(*content_index);
+                }
                 latest_partial = Some(partial.clone());
                 if added_partial {
                     if let Some(last) = context.messages.last_mut() {
@@ -919,6 +1052,29 @@ async fn stream_assistant_response(
                 message: ev_msg, ..
             }
             | AssistantMessageEvent::Error { error: ev_msg, .. } => {
+                if ev_msg.stop_reason == StopReason::Aborted
+                    && !cancel_token
+                        .as_ref()
+                        .is_some_and(CancellationToken::is_cancelled)
+                    && has_new_steer(config, steer_baseline)
+                {
+                    let steered_msg = build_steered_assistant_message(
+                        latest_partial,
+                        &completed_thinking_indices,
+                        &completed_text_indices,
+                        &config.model,
+                        requested_thinking_level,
+                    );
+                    return finish_assistant_message(
+                        context,
+                        steered_msg,
+                        added_partial,
+                        config,
+                        cancel_token,
+                        emit,
+                    )
+                    .await;
+                }
                 let ev_fallback = ev_msg.clone();
                 let mut final_message = if let Some(deadline) = cancel_deadline {
                     if tokio::time::Instant::now() >= deadline {
@@ -947,6 +1103,27 @@ async fn stream_assistant_response(
 
     if cancel_deadline.is_none() && cancel_token.as_ref().is_some_and(|t| t.is_cancelled()) {
         cancel_deadline = Some(tokio::time::Instant::now() + CANCEL_GRACE);
+    }
+
+    if cancel_deadline.is_none() && has_new_steer(config, steer_baseline) {
+        stream_cancel.cancel();
+        drop(response);
+        let steered_msg = build_steered_assistant_message(
+            latest_partial,
+            &completed_thinking_indices,
+            &completed_text_indices,
+            &config.model,
+            requested_thinking_level,
+        );
+        return finish_assistant_message(
+            context,
+            steered_msg,
+            added_partial,
+            config,
+            cancel_token,
+            emit,
+        )
+        .await;
     }
 
     let mut final_message = if let Some(deadline) = cancel_deadline {
@@ -1042,6 +1219,46 @@ fn build_aborted_assistant_message(
         msg.thinking_level = Some(requested_thinking_level);
         msg
     }
+}
+
+fn build_steered_assistant_message(
+    latest_partial: Option<AssistantMessage>,
+    completed_thinking_indices: &BTreeSet<usize>,
+    completed_text_indices: &BTreeSet<usize>,
+    model: &pi_ai::Model,
+    requested_thinking_level: ModelThinkingLevel,
+) -> AssistantMessage {
+    let mut msg = latest_partial.unwrap_or_else(|| AssistantMessage::new_pending(model));
+    let mut cleaned = Vec::with_capacity(msg.content.len());
+    for (idx, block) in msg.content.into_iter().enumerate() {
+        match block {
+            ContentBlock::Text(mut text) => {
+                if !completed_text_indices.contains(&idx) {
+                    text.text_signature = None;
+                }
+                if !text.text.trim().is_empty() {
+                    cleaned.push(ContentBlock::Text(text));
+                }
+            }
+            ContentBlock::Thinking(thinking) => {
+                if completed_thinking_indices.contains(&idx)
+                    && (thinking.redacted == Some(true)
+                        || thinking.thinking_signature.is_some()
+                        || !thinking.thinking.trim().is_empty())
+                {
+                    cleaned.push(ContentBlock::Thinking(thinking));
+                }
+            }
+            ContentBlock::ToolCall(_) => {}
+        }
+    }
+    msg.content = cleaned;
+    msg.stop_reason = StopReason::Stop;
+    msg.steered = Some(true);
+    msg.error_message = None;
+    msg.deferred = None;
+    msg.thinking_level = Some(requested_thinking_level);
+    msg
 }
 
 // =============================================================================
@@ -1165,6 +1382,7 @@ async fn execute_tool_calls(
     tool_calls: &[ToolCall],
     config: &AgentLoopConfig,
     cancel_token: Option<CancellationToken>,
+    steer_baseline: Option<u64>,
     emit: &AgentEventSink,
 ) -> Result<bool, String> {
     let has_sequential_tool = tool_calls.iter().any(|tc| {
@@ -1184,6 +1402,7 @@ async fn execute_tool_calls(
             tool_calls,
             config,
             cancel_token,
+            steer_baseline,
             emit,
         )
         .await
@@ -1211,6 +1430,7 @@ async fn execute_tool_calls_sequential(
     tool_calls: &[ToolCall],
     config: &AgentLoopConfig,
     cancel_token: Option<CancellationToken>,
+    steer_baseline: Option<u64>,
     emit: &AgentEventSink,
 ) -> Result<bool, String> {
     let hooks = ToolCallHooks {
@@ -1219,7 +1439,7 @@ async fn execute_tool_calls_sequential(
     };
     let mut finalized_calls = Vec::new();
 
-    for tool_call in tool_calls {
+    for (idx, tool_call) in tool_calls.iter().enumerate() {
         emit(AgentEvent::ToolExecutionStart {
             tool_call_id: tool_call.id.clone(),
             tool_name: tool_call.name.clone(),
@@ -1278,6 +1498,41 @@ async fn execute_tool_calls_sequential(
         finalized_calls.push(finalized);
 
         if cancel_token.as_ref().is_some_and(|t| t.is_cancelled()) {
+            break;
+        }
+        if idx + 1 < tool_calls.len() && has_new_steer(config, steer_baseline) {
+            for skipped in &tool_calls[idx + 1..] {
+                emit(AgentEvent::ToolExecutionStart {
+                    tool_call_id: skipped.id.clone(),
+                    tool_name: skipped.name.clone(),
+                    args: JsonValue::Object(skipped.arguments.clone()),
+                    parent_tool_call_id: None,
+                })
+                .await;
+                let outcome = AgentToolCallOutcome {
+                    tool_call: skipped.clone(),
+                    result: AgentToolResult::error_text(
+                        "Tool call was skipped because the user sent a new steering instruction.",
+                    ),
+                    is_error: true,
+                    duration_ms: None,
+                };
+                emit_tool_execution_end(&outcome, emit).await;
+                let tr_msg = create_tool_result_message(&outcome);
+                let final_tr = finalize_and_emit_tool_result_message(
+                    tr_msg,
+                    config,
+                    cancel_token.clone(),
+                    emit,
+                )
+                .await?;
+                current_context
+                    .messages
+                    .push(AgentMessage::ToolResult(final_tr.clone()));
+                new_messages.push(AgentMessage::ToolResult(final_tr.clone()));
+                tool_results.push(final_tr);
+                finalized_calls.push(outcome);
+            }
             break;
         }
     }

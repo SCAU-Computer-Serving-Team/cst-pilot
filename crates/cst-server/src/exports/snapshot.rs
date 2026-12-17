@@ -280,9 +280,11 @@ pub fn build_export_snapshot_from_entries(
             other => other,
         };
 
+        let is_steered = msg.get("steered").and_then(Value::as_bool) == Some(true);
         if role == "assistant"
             && filtered_content.as_array().is_some_and(Vec::is_empty)
             && msg.get("errorMessage").is_none()
+            && !is_steered
             && !matches!(
                 msg.get("stopReason").and_then(Value::as_str),
                 Some("aborted" | "error")
@@ -304,6 +306,9 @@ pub fn build_export_snapshot_from_entries(
             }
             if let Some(sr) = msg.get("stopReason") {
                 msg_obj.insert("stopReason".to_owned(), sr.clone());
+            }
+            if is_steered {
+                msg_obj.insert("steered".to_owned(), json!(true));
             }
             if let Some(em) = msg.get("errorMessage") {
                 msg_obj.insert("errorMessage".to_owned(), em.clone());

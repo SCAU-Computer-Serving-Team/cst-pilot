@@ -26,6 +26,7 @@ pub fn read_unresolved_inbox_count_sync(path: &Path) -> usize {
 }
 
 pub const MAX_MESSAGE_TEXT_CHARS: usize = 100_000;
+const STEER_TURN_ENDED_ERROR: &str = "本轮对话已结束，消息未插入。";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -594,11 +595,23 @@ impl SessionInbox {
     pub async fn pause(&self) -> Result<(), InboxError> {
         let mut guard = self.serial.lock().await;
         let current = self.ensure_loaded(&mut guard).await?.clone();
+        // Demote any not-yet-dispatched `Pending + Steer` back to `Queue` so pausing/stopping
+        // never leaves an uneditable spinning "打断中" row in a paused inbox.
+        let items = current
+            .items
+            .into_iter()
+            .map(|mut item| {
+                if item.status == ItemStatus::Pending && item.delivery == ItemDelivery::Steer {
+                    item.delivery = ItemDelivery::Queue;
+                }
+                item
+            })
+            .collect();
         let next = InboxSnapshot {
             version: current.version + 1,
             next_sequence: current.next_sequence,
             paused: true,
-            items: current.items,
+            items,
         };
         self.save_locked(&mut guard, next).await
     }
@@ -808,6 +821,7 @@ impl SessionInbox {
                 let mut current = current_ref.clone();
                 let mut finished = Vec::new();
                 let mut released = HashSet::new();
+                let mut rolled_back_to_pending = Vec::new();
                 {
                     let coord = self.coord.lock().expect("dispatch coord");
                     if !coord.awaiting_steers.is_empty() {
@@ -823,10 +837,19 @@ impl SessionInbox {
                                     img.env_context = None;
                                 }
                             } else if !streaming {
-                                entry.status = ItemStatus::Failed;
-                                entry.error = Some("本轮对话已结束，消息未插入。".to_owned());
-                                for img in &entry.images {
-                                    released.insert(img.id.clone());
+                                if current.paused {
+                                    entry.status = ItemStatus::Failed;
+                                    entry.error = Some(STEER_TURN_ENDED_ERROR.to_owned());
+                                    for img in &entry.images {
+                                        released.insert(img.id.clone());
+                                    }
+                                } else {
+                                    // Turn ended naturally before the queued steer was consumed:
+                                    // roll back to Pending so it immediately runs as the next prompt.
+                                    entry.status = ItemStatus::Pending;
+                                    entry.uncertain = None;
+                                    entry.error = None;
+                                    rolled_back_to_pending.push(entry.id.clone());
                                 }
                             } else {
                                 continue;
@@ -840,18 +863,30 @@ impl SessionInbox {
                     if self.save_locked(&mut guard, current.clone()).await.is_err() {
                         return;
                     }
-                    self.prune_unreferenced_images_locked(&current, Some(released))
-                        .await;
+                    if !released.is_empty() {
+                        self.prune_unreferenced_images_locked(&current, Some(released))
+                            .await;
+                    }
                     let mut coord = self.coord.lock().expect("dispatch coord");
                     for id in finished {
                         self.executor.release_input(&id);
                         coord.awaiting_steers.remove(&id);
+                    }
+                    drop(coord);
+                    for id in rolled_back_to_pending {
+                        self.emit_inbox_transition(
+                            &id,
+                            "pending",
+                            cst_collect::SeverityLevel::Debug,
+                            None,
+                        );
                     }
                 }
                 if current.paused {
                     None
                 } else {
                     let session_busy = self.executor.is_busy();
+                    let streaming = self.executor.is_streaming();
                     let is_prompting = self.prompting.load(Ordering::SeqCst);
                     // Wait for the initial prompt's attachment preparation before allowing steer to overtake it.
                     if is_prompting && !session_busy {
@@ -887,16 +922,43 @@ impl SessionInbox {
                             }
                             self.coord.lock().expect("dispatch coord").wake_requested = true;
                             None
+                        } else if busy && !streaming {
+                            // Session is settling/compacting/running bash without an active agent stream:
+                            // wait until idle instead of dispatching a steer that cannot enter a closed turn.
+                            None
                         } else {
-                            let candidate = current
-                                .items
-                                .iter()
-                                .find(|item| {
+                            let candidate = if busy {
+                                current.items.iter().find(|item| {
                                     item.status == ItemStatus::Pending
                                         && item.uncertain != Some(true)
-                                        && (item.delivery == ItemDelivery::Steer || !busy)
+                                        && item.delivery == ItemDelivery::Steer
                                 })
-                                .cloned();
+                            } else {
+                                // Never let a queued steer overtake an initial idle `Direct` prompt,
+                                // while still running promoted `Steer` items ahead of older `Queue` items.
+                                current
+                                    .items
+                                    .iter()
+                                    .find(|item| {
+                                        item.status == ItemStatus::Pending
+                                            && item.uncertain != Some(true)
+                                            && item.delivery == ItemDelivery::Direct
+                                    })
+                                    .or_else(|| {
+                                        current.items.iter().find(|item| {
+                                            item.status == ItemStatus::Pending
+                                                && item.uncertain != Some(true)
+                                                && item.delivery == ItemDelivery::Steer
+                                        })
+                                    })
+                                    .or_else(|| {
+                                        current.items.iter().find(|item| {
+                                            item.status == ItemStatus::Pending
+                                                && item.uncertain != Some(true)
+                                        })
+                                    })
+                            }
+                            .cloned();
                             match candidate {
                                 Some(mut item) => {
                                     item.status = ItemStatus::Delivering;
@@ -1010,6 +1072,11 @@ impl SessionInbox {
         };
         let mut updated = current.clone();
         updated.version += 1;
+        let rolled_back_for_turn_end = steering
+            && !accepted
+            && !updated.paused
+            && !self.executor.is_streaming()
+            && error.as_deref() == Some(STEER_TURN_ENDED_ERROR);
         let mut released: HashSet<String> = HashSet::new();
         if let Some(entry) = updated.items.iter_mut().find(|entry| entry.id == item.id) {
             entry.status = if accepted {
@@ -1018,11 +1085,17 @@ impl SessionInbox {
                     img.env_context = None;
                 }
                 ItemStatus::Delivered
+            } else if rolled_back_for_turn_end {
+                ItemStatus::Pending
             } else {
                 ItemStatus::Failed
             };
             entry.uncertain = None;
-            entry.error = if accepted { None } else { error.clone() };
+            entry.error = if accepted || rolled_back_for_turn_end {
+                None
+            } else {
+                error.clone()
+            };
         }
         if self.save_locked(&mut guard, updated.clone()).await.is_err() {
             return false;
@@ -1031,15 +1104,26 @@ impl SessionInbox {
             self.prune_unreferenced_images_locked(&updated, Some(released))
                 .await;
         }
+        let status_label = if accepted {
+            "delivered"
+        } else if rolled_back_for_turn_end {
+            "pending"
+        } else {
+            "failed"
+        };
         self.emit_inbox_transition(
             &item.id,
-            if accepted { "delivered" } else { "failed" },
-            if error.is_some() {
+            status_label,
+            if error.is_some() && !rolled_back_for_turn_end {
                 cst_collect::SeverityLevel::Warn
             } else {
                 cst_collect::SeverityLevel::Info
             },
-            error.as_deref(),
+            if rolled_back_for_turn_end {
+                None
+            } else {
+                error.as_deref()
+            },
         );
         true
     }

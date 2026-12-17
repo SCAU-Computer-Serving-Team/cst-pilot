@@ -953,7 +953,13 @@ impl TuiTreePanel {
                 .raw
                 .pointer("/message/stopReason")
                 .and_then(Value::as_str);
-            let is_err_or_aborted = stop_reason.is_some_and(|r| r != "stop" && r != "toolUse");
+            let steered = entry
+                .raw
+                .pointer("/message/steered")
+                .and_then(Value::as_bool)
+                == Some(true);
+            let is_err_or_aborted =
+                steered || stop_reason.is_some_and(|r| r != "stop" && r != "toolUse");
             if !has_text && !is_err_or_aborted {
                 return false;
             }
@@ -1350,6 +1356,13 @@ impl TuiTreePanel {
                             == Some("aborted")
                         {
                             out.push(("(已中止)".to_owned(), palette.text_muted, false));
+                        } else if entry
+                            .raw
+                            .pointer("/message/steered")
+                            .and_then(Value::as_bool)
+                            == Some(true)
+                        {
+                            out.push(("(已转向新指令)".to_owned(), palette.text_muted, false));
                         } else if let Some(err) = entry
                             .raw
                             .pointer("/message/errorMessage")

@@ -412,7 +412,8 @@ fn entry_visible_by_default(
     {
         let has_text = !extract_message_text(msg).trim().is_empty();
         let stop = msg.get("stopReason").and_then(Value::as_str);
-        let error_or_aborted = matches!(stop, Some(s) if s != "stop" && s != "toolUse");
+        let steered = msg.get("steered").and_then(Value::as_bool) == Some(true);
+        let error_or_aborted = steered || matches!(stop, Some(s) if s != "stop" && s != "toolUse");
         if !has_text && !error_or_aborted {
             return false;
         }
@@ -809,6 +810,8 @@ fn present_tree_row(
                     txt
                 } else if msg.get("stopReason").and_then(Value::as_str) == Some("aborted") {
                     "（已停止）".to_owned()
+                } else if msg.get("steered").and_then(Value::as_bool) == Some(true) {
+                    "（已转向新指令）".to_owned()
                 } else if let Some(err) = msg
                     .get("errorMessage")
                     .and_then(Value::as_str)

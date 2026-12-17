@@ -510,12 +510,13 @@ where
                 let is_same_model = assistant_msg.provider == model.provider
                     && assistant_msg.api == model.api
                     && assistant_msg.model == model.id;
+                let is_steered = assistant_msg.steered == Some(true);
 
                 let mut transformed_content = Vec::with_capacity(assistant_msg.content.len());
                 for block in &assistant_msg.content {
                     match block {
                         ContentBlock::Thinking(thinking) => {
-                            if !is_same_model {
+                            if !is_same_model || is_steered {
                                 continue;
                             }
                             if thinking.redacted == Some(true)
@@ -608,6 +609,15 @@ where
                     assistant_msg.stop_reason,
                     StopReason::Error | StopReason::Aborted
                 ) {
+                    continue;
+                }
+                if assistant_msg.steered == Some(true)
+                    && !assistant_msg.content.iter().any(|b| match b {
+                        ContentBlock::Text(t) => !t.text.trim().is_empty(),
+                        ContentBlock::ToolCall(_) => true,
+                        ContentBlock::Thinking(_) => false,
+                    })
+                {
                     continue;
                 }
 

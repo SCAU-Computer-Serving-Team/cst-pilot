@@ -1,6 +1,6 @@
 import { Button } from "@heroui/react";
 import { AlertTriangle, Check, Command, FileText, Layers, PencilLine, Sparkles, X } from "lucide-react";
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import { ModelKeyDialog } from "../auth/model-key-dialog";
 import { type CapturedGroupItem, useFloatingCaptures } from "../capture/floating-capture-context";
@@ -68,6 +68,8 @@ const commandLabels: Record<string, string> = {
 	"/skill:web-search": "联网检索错误码与技术资料",
 };
 const knownCommands = Object.keys(commandLabels);
+const COMPOSER_INPUT_MIN_H = 24;
+const COMPOSER_INPUT_MAX_H = 192;
 
 export function Composer({
 	home = false,
@@ -152,7 +154,45 @@ export function Composer({
 			: [];
 	// `@` 文件引用：光标位于行尾的 @query 时列出项目文件。
 	const fileMatch = filesVisible ? /(?:^|\s)@([^\s@]*)$/.exec(text) : null;
+	const inputSlotRef = useRef<HTMLDivElement>(null);
 	const editorRef = useRef<HTMLDivElement>(null);
+	const lastInputHeightRef = useRef(0);
+	const lastInputDraftKeyRef = useRef(draftKey);
+	const syncInputSlotHeight = useCallback((instant: boolean) => {
+		const slotEl = inputSlotRef.current;
+		const editorEl = editorRef.current;
+		if (!slotEl || !editorEl) return;
+		const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+		const prevOverflow = editorEl.dataset.overflow === "true";
+		let rawH: number;
+		if (prevOverflow) {
+			const clampedScrollH = Math.ceil(editorEl.scrollHeight);
+			if (clampedScrollH > COMPOSER_INPUT_MAX_H) {
+				rawH = clampedScrollH;
+			} else {
+				editorEl.dataset.overflow = "false";
+				rawH = Math.ceil(editorEl.scrollHeight);
+			}
+		} else {
+			rawH = Math.ceil(editorEl.scrollHeight);
+		}
+		const overflow = rawH > COMPOSER_INPUT_MAX_H;
+		editorEl.dataset.overflow = String(overflow);
+		if (!overflow) editorEl.scrollTop = 0;
+		const targetH = Math.min(COMPOSER_INPUT_MAX_H, Math.max(COMPOSER_INPUT_MIN_H, rawH));
+		const isFirstMeasure = lastInputHeightRef.current <= 0;
+		if (!instant && !isFirstMeasure && Math.abs(lastInputHeightRef.current - targetH) <= 0.5) return;
+		lastInputHeightRef.current = targetH;
+		if (instant || isFirstMeasure || reduced) {
+			slotEl.dataset.sizing = "instant";
+			slotEl.style.setProperty("--composer-input-h", `${targetH}px`);
+			void slotEl.offsetHeight;
+			slotEl.dataset.sizing = "active";
+		} else {
+			if (slotEl.dataset.sizing !== "active") slotEl.dataset.sizing = "active";
+			slotEl.style.setProperty("--composer-input-h", `${targetH}px`);
+		}
+	}, []);
 	function readEditor(withChips: boolean): string {
 		return readEditorContent(editorRef.current, withChips);
 	}
@@ -171,7 +211,31 @@ export function Composer({
 		setSuggestionsVisible(true);
 		setFilesVisible(true);
 		sessionStorage.setItem(draftKey, readEditor(true));
+		syncInputSlotHeight(false);
 	}
+	useLayoutEffect(() => {
+		const switchedDraft = lastInputDraftKeyRef.current !== draftKey;
+		if (switchedDraft) {
+			lastInputDraftKeyRef.current = draftKey;
+			lastInputHeightRef.current = 0;
+		}
+		void text;
+		void chipCount;
+		syncInputSlotHeight(switchedDraft);
+	}, [draftKey, text, chipCount, syncInputSlotHeight]);
+	useEffect(() => {
+		const slotEl = inputSlotRef.current;
+		if (!slotEl || typeof ResizeObserver === "undefined") return;
+		let lastWidth = Math.floor(slotEl.clientWidth);
+		const ro = new ResizeObserver(() => {
+			const nextWidth = Math.floor(slotEl.clientWidth);
+			if (nextWidth === lastWidth) return;
+			lastWidth = nextWidth;
+			syncInputSlotHeight(true);
+		});
+		ro.observe(slotEl);
+		return () => ro.disconnect();
+	}, [syncInputSlotHeight]);
 	function caretToEnd() {
 		const root = editorRef.current;
 		if (!root) return;
@@ -764,33 +828,38 @@ export function Composer({
 						</Button>
 					</div>
 				)}
-				{/* biome-ignore lint/a11y/useSemanticElements: 多行富文本输入没有等价的原生元素，contenteditable + textbox 是标准模式 */}
-				<div
-					ref={editorRef}
-					className="composer-input"
-					role="textbox"
-					aria-multiline="true"
-					aria-label="消息"
-					tabIndex={0}
-					contentEditable
-					suppressContentEditableWarning
-					data-placeholder={
-						home
-							? "描述这台电脑遇到的问题…"
-							: summaryTag
-								? "写下总结时要保留什么，回车开始总结…"
-								: queueActive
-									? "继续输入以追加排队消息…"
-									: "继续提问，或补充这台电脑的情况…"
-					}
-					onInput={syncFromEditor}
-					onKeyDown={keyDown}
-					onPaste={paste}
-					onClick={(event) => {
-						const button = (event.target as HTMLElement).closest<HTMLElement>(".chip-remove");
-						if (button) removeChip(button);
-					}}
-				/>
+				<div ref={inputSlotRef} className="composer-input-slot" data-sizing="instant">
+					{/* biome-ignore lint/a11y/useSemanticElements: 多行富文本输入没有等价的原生元素，contenteditable + textbox 是标准模式 */}
+					<div
+						ref={editorRef}
+						className="composer-input"
+						role="textbox"
+						aria-multiline="true"
+						aria-label="消息"
+						tabIndex={0}
+						contentEditable
+						suppressContentEditableWarning
+						data-overflow="false"
+						data-placeholder={
+							home
+								? "描述这台电脑遇到的问题…"
+								: summaryTag
+									? "写下总结时要保留什么，回车开始总结…"
+									: queueActive
+										? "继续输入以追加排队消息…"
+										: "继续提问，或补充这台电脑的情况…"
+						}
+						onInput={syncFromEditor}
+						onCompositionUpdate={() => syncInputSlotHeight(false)}
+						onCompositionEnd={() => syncInputSlotHeight(false)}
+						onKeyDown={keyDown}
+						onPaste={paste}
+						onClick={(event) => {
+							const button = (event.target as HTMLElement).closest<HTMLElement>(".chip-remove");
+							if (button) removeChip(button);
+						}}
+					/>
+				</div>
 				{slashPresence.mounted && renderedSlashSuggestions.length > 0 && (
 					<fieldset
 						ref={(node) => {
