@@ -124,10 +124,48 @@ async fn both_credential_modes_use_real_chat_completions_routes_and_bearer_heade
                     ),
                     ..Default::default()
                 },
-                auth,
+                auth.clone(),
             )
             .await
             .unwrap();
+        assert!(
+            auth.runtime().get_model("cstoa", "test-chat").is_some(),
+            "opening the first session must preserve CSTOA dynamic models on the shared runtime"
+        );
+        assert!(
+            session
+                .created
+                .model_runtime
+                .get_model("cstoa", "test-chat")
+                .is_some(),
+            "first session runtime must keep CSTOA dynamic models immediately after creation"
+        );
+        let second_session = Kit::new(&fixture.0)
+            .unwrap()
+            .create_session_with_auth(
+                CreateAgentSessionOptions {
+                    session_manager: Some(
+                        SessionManager::in_memory(fixture.0.to_string_lossy(), None, None).unwrap(),
+                    ),
+                    ..Default::default()
+                },
+                auth.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            second_session
+                .created
+                .model_runtime
+                .get_model("cstoa", "test-chat")
+                .is_some(),
+            "concurrent isolated session view must preserve CSTOA dynamic models"
+        );
+        second_session.shutdown().await.unwrap();
+        assert!(
+            auth.runtime().get_model("cstoa", "test-chat").is_some(),
+            "closing a session must not clear CSTOA dynamic models on the host runtime"
+        );
         session
             .created
             .session

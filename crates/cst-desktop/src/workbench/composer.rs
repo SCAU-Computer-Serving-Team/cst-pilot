@@ -1667,6 +1667,22 @@ impl ComposerView {
                         });
                     }
                     Err(err) => {
+                        // When `POST /api/sessions` already succeeded and bound the failed
+                        // message to the new session's outbox before `POST /messages` failed,
+                        // navigate into that session so the user can see and retry/edit it
+                        // instead of remaining stranded on an empty welcome screen.
+                        if target_key == DraftKey::NewSession
+                            && let Some(created_sid) = this
+                                .client
+                                .with_workspace(|ws| ws.active_session_id().map(str::to_owned))
+                            && this
+                                .client
+                                .with_outbox(|ob| !ob.session_items(&created_sid).is_empty())
+                        {
+                            cx.emit(ComposerHostEvent::SubmittedToSession {
+                                session_id: created_sid,
+                            });
+                        }
                         cx.emit(ComposerHostEvent::ErrorMessage(err.to_string()));
                     }
                 }

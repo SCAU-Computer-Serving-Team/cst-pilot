@@ -157,7 +157,6 @@ pub(crate) fn current_tool_execution_ids() -> Option<(String, String, String)> {
 
 #[derive(Clone)]
 struct AuthHooks {
-    provider: pi_ai::Provider,
     accounts: Arc<crate::auth::account::AccountService>,
     stop: CancellationToken,
     wake: Arc<tokio::sync::Notify>,
@@ -879,7 +878,6 @@ async fn open_session_inner(
     let session_options = kit.session_options_with_auth(
         hosted.session,
         Some(AuthHooks {
-            provider: auth.provider()?,
             accounts: auth.accounts.clone(),
             stop: session_stop.clone(),
             wake,
@@ -1502,7 +1500,9 @@ impl Extension for CstPilotExtension {
         self.env_hook.register(api);
         crate::image_context::ImageContextHook::register(api);
         if let Some(hooks) = &self.auth {
-            api.register_provider(hooks.provider.clone());
+            // `hosted.session.model_runtime` already carries the canonical `cstoa` provider
+            // and its refreshed dynamic catalog across shared and forked session views;
+            // re-registering via `ExtensionCatalog` would overwrite or detach it on close.
             let wake = hooks.wake.clone();
             api.on_lifecycle("agent_start", move |_, _| {
                 wake.notify_one();

@@ -134,6 +134,9 @@ impl AuthRuntime {
             .filter(|k| !k.is_empty())
     }
     pub fn provider(&self) -> Result<Provider, String> {
+        if let Some(existing) = self.runtime.models().get_provider("cstoa") {
+            return Ok(existing);
+        }
         provider::create(self.files.clone(), self.catalog.clone(), self.channel)
     }
     pub async fn login(
