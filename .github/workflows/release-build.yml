@@ -1,0 +1,306 @@
+name: Release Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 发行版本号（例如 v0.8.2）
+        type: string
+        required: true
+      channel:
+        description: 在线更新通道
+        type: choice
+        default: stable
+        options:
+          - stable
+          - beta
+          - disabled
+      sign_mode:
+        description: Windows 可执行文件签名方式
+        type: choice
+        default: unsigned
+        options:
+          - unsigned
+          - signpath
+      signing_policy:
+        description: SignPath 签名策略 slug（仅 sign_mode=signpath 生效）
+        type: string
+        default: release-signing
+      create_draft_release:
+        description: 构建完成后自动创建 GitHub Release 草稿（不公开，需人工核对后发布）
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-build-${{ inputs.version }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-x64:
+    name: 构建 Windows x64 便携发行包
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: '0'
+      CST_STRICT_KEYLESS_BUILD: '1'
+      PI_OFFLINE: '1'
+    steps:
+      - name: 校验输入参数
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_SIGN_MODE: ${{ inputs.sign_mode }}
+          INPUT_SIGN_POLICY: ${{ inputs.signing_policy }}
+          SIGNPATH_ORG: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          HAS_SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+        run: |
+          if ($env:INPUT_VERSION -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "版本号格式无效：$env:INPUT_VERSION（预期形如 v0.8.2 或 v0.8.2-beta.1）"
+          }
+          if ($env:INPUT_CHANNEL -notin @('stable', 'beta', 'disabled')) {
+            throw "不支持的更新通道：$env:INPUT_CHANNEL"
+          }
+          if ($env:INPUT_SIGN_MODE -notin @('unsigned', 'signpath')) {
+            throw "不支持的签名模式：$env:INPUT_SIGN_MODE"
+          }
+          if ($env:INPUT_SIGN_MODE -eq 'signpath') {
+            if ($env:INPUT_SIGN_POLICY -notmatch '^[a-z0-9][a-z0-9-]{0,63}$') {
+              throw "SignPath 签名策略 slug 无效：$env:INPUT_SIGN_POLICY"
+            }
+            if ([string]::IsNullOrWhiteSpace($env:SIGNPATH_ORG)) {
+              throw "sign_mode=signpath 需要先在仓库 Variables 中配置 SIGNPATH_ORGANIZATION_ID"
+            }
+            if ($env:HAS_SIGNPATH_TOKEN -ne 'true') {
+              throw "sign_mode=signpath 需要先在仓库 Secrets 中配置 SIGNPATH_API_TOKEN"
+            }
+          }
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 校验干净工作树
+        shell: pwsh
+        run: |
+          $dirty = git status --porcelain=v1 --untracked-files=all
+          if ($dirty) {
+            throw "检出工作树非干净状态：$dirty"
+          }
+
+      - name: 固定 vendor 依赖时间戳以命中依赖缓存
+        shell: pwsh
+        run: |
+          $epoch = [DateTime]::SpecifyKind([DateTime]::new(2020, 1, 1, 0, 0, 0), [DateTimeKind]::Utc)
+          Get-ChildItem -Path vendor -Recurse -File | ForEach-Object { $_.LastWriteTimeUtc = $epoch }
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.99.1'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: src/web/frontend/package-lock.json
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: rust-release-registry-1.99.1-${{ hashFiles('Cargo.lock', 'vendor/**') }}
+          restore-keys: |
+            rust-release-registry-1.99.1-
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            design/fonts
+            assets/fonts
+          key: fonts-${{ hashFiles('src/web/frontend/scripts/prepare-fonts.mjs') }}
+
+      - name: 安装前端依赖并准备共享字体
+        shell: pwsh
+        run: |
+          npm ci --prefix src/web/frontend --ignore-scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node src/web/frontend/scripts/prepare-fonts.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 无私钥预编译 xtask
+        shell: pwsh
+        run: |
+          Remove-Item Env:CST_RELEASE_PRIVATE_KEY_FILE, Env:CST_RELEASE_ADMIN_TOKEN -ErrorAction SilentlyContinue
+          cargo build --release -p xtask --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 构建待签名发行目录（xtask dist --stage-only）
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP 'cst-release-dist'
+          if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+          "DIST_OUT_DIR=$outDir" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+          $distArgs = @(
+            'dist',
+            '--out', $outDir,
+            '--version', $env:INPUT_VERSION,
+            '--profile', 'dist',
+            '--channel', $env:INPUT_CHANNEL,
+            '--strict-keyless-env',
+            '--stage-only'
+          )
+          if ($env:INPUT_CHANNEL -ne 'disabled') {
+            $distArgs += '--require-update-config'
+          }
+          & .\target\release\xtask.exe @distArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 收集待签名可执行文件（仅 SignPath 模式）
+        if: inputs.sign_mode == 'signpath'
+        shell: pwsh
+        run: |
+          $stageExes = Join-Path $env:RUNNER_TEMP 'cst-unsigned-exes'
+          if (Test-Path $stageExes) { Remove-Item -Recurse -Force $stageExes }
+          New-Item -ItemType Directory -Force -Path (Join-Path $stageExes 'app') | Out-Null
+          $kitDir = Join-Path $env:DIST_OUT_DIR 'cst-pilot'
+          Copy-Item (Join-Path $kitDir 'cst-pilot.exe') (Join-Path $stageExes 'cst-pilot.exe')
+          Copy-Item (Join-Path $kitDir 'app\cst-server.exe') (Join-Path $stageExes 'app\cst-server.exe')
+          Copy-Item (Join-Path $kitDir 'app\cst-updater.exe') (Join-Path $stageExes 'app\cst-updater.exe')
+          "UNSIGNED_EXES_DIR=$stageExes" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: 上传待签名可执行文件供 SignPath 拉取
+        id: upload-unsigned-exes
+        if: inputs.sign_mode == 'signpath'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cst-pilot-${{ inputs.version }}-unsigned-exes
+          path: ${{ env.UNSIGNED_EXES_DIR }}
+          retention-days: 1
+
+      - name: 提交 SignPath Windows 代码签名请求（需人工审批）
+        if: inputs.sign_mode == 'signpath'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'cst-pilot' }}
+          signing-policy-slug: ${{ inputs.signing_policy }}
+          github-artifact-id: ${{ steps.upload-unsigned-exes.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: ${{ runner.temp }}/cst-signed-exes
+
+      - name: 回填已签名可执行文件（仅 SignPath 模式）
+        if: inputs.sign_mode == 'signpath'
+        shell: pwsh
+        run: |
+          $signedRoot = Join-Path $env:RUNNER_TEMP 'cst-signed-exes'
+          $kitDir = Join-Path $env:DIST_OUT_DIR 'cst-pilot'
+          $zips = @(Get-ChildItem -Path $signedRoot -Filter '*.zip' -File -ErrorAction SilentlyContinue)
+          if ($zips.Count -eq 1) {
+            $extractDir = Join-Path $env:RUNNER_TEMP 'cst-signed-extracted'
+            if (Test-Path $extractDir) { Remove-Item -Recurse -Force $extractDir }
+            Expand-Archive -LiteralPath $zips[0].FullName -DestinationPath $extractDir -Force
+            $signedRoot = $extractDir
+          }
+          foreach ($rel in @('cst-pilot.exe', 'app\cst-server.exe', 'app\cst-updater.exe')) {
+            $src = Join-Path $signedRoot $rel
+            if (-not (Test-Path -LiteralPath $src)) {
+              throw "SignPath 返回产物缺少 $rel"
+            }
+            Copy-Item -LiteralPath $src -Destination (Join-Path $kitDir $rel) -Force
+          }
+
+      - name: 核验树完整性、签名状态并封装最终 ZIP 与构建证明（xtask pack-dist）
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_SIGN_MODE: ${{ inputs.sign_mode }}
+        run: |
+          $packArgs = @(
+            'pack-dist',
+            '--out', $env:DIST_OUT_DIR,
+            '--version', $env:INPUT_VERSION,
+            '--strict-keyless-env'
+          )
+          if ($env:INPUT_SIGN_MODE -eq 'signpath') {
+            $packArgs += '--require-authenticode'
+          }
+          & .\target\release\xtask.exe @packArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 输出产物摘要与复核信息
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_SIGN_MODE: ${{ inputs.sign_mode }}
+        run: |
+          $zipName = "cst-pilot-$($env:INPUT_VERSION)-windows-x64.zip"
+          $zipPath = Join-Path $env:DIST_OUT_DIR $zipName
+          $attName = "cst-pilot-$($env:INPUT_VERSION)-windows-x64.attestation.json"
+          $attPath = Join-Path $env:DIST_OUT_DIR $attName
+          $zipSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $commit = (git rev-parse HEAD).Trim().ToLowerInvariant()
+
+          $summary = @(
+            "### CST Pilot $($env:INPUT_VERSION) 构建完成",
+            "",
+            "| 项目 | 值 |",
+            "|---|---|",
+            "| Commit | ``$commit`` |",
+            "| 更新通道 | ``$($env:INPUT_CHANNEL)`` |",
+            "| Windows 代码签名 | ``$($env:INPUT_SIGN_MODE)`` |",
+            "| ZIP 文件 | ``$zipName`` |",
+            "| ZIP SHA-256 | ``$zipSha`` |"
+          )
+          if (Test-Path -LiteralPath $attPath) {
+            $attSha = (Get-FileHash -LiteralPath $attPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $summary += "| Attestation SHA-256 | ``$attSha`` |"
+          }
+          $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: 上传发行包与构建证明 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cst-pilot-${{ inputs.version }}-windows-x64-${{ inputs.sign_mode }}
+          path: ${{ env.DIST_OUT_DIR }}/cst-pilot-${{ inputs.version }}-windows-x64.*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 创建 GitHub Release 草稿（可选）
+        if: inputs.create_draft_release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_SIGN_MODE: ${{ inputs.sign_mode }}
+        run: |
+          $zipPath = Join-Path $env:DIST_OUT_DIR "cst-pilot-$($env:INPUT_VERSION)-windows-x64.zip"
+          $attPath = Join-Path $env:DIST_OUT_DIR "cst-pilot-$($env:INPUT_VERSION)-windows-x64.attestation.json"
+          $assets = @($zipPath)
+          if (Test-Path -LiteralPath $attPath) {
+            $assets += $attPath
+          }
+          $ghArgs = @(
+            'release', 'create', $env:INPUT_VERSION,
+            '--draft',
+            '--title', "CST Pilot $($env:INPUT_VERSION)",
+            '--notes', "Built via GitHub Actions ($($env:INPUT_CHANNEL) / $($env:INPUT_SIGN_MODE)). 请核对构建摘要与更新说明后手动发布。"
+          )
+          if ($env:INPUT_CHANNEL -eq 'beta') {
+            $ghArgs += '--prerelease'
+          }
+          & gh @ghArgs @assets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

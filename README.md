@@ -107,6 +107,7 @@ pwsh -NoProfile -File scripts/dev/cargo-safe.ps1 test --workspace --locked
 ## 隐私与许可
 
 - **匿名遥测**：默认启用，未登录时使用匿名安装签名，不采集对话正文、凭据与机主文件名，可在设置或 `data/config/telemetry.json` 中关闭，字段边界见 [信息收集契约](doc/contract.md)。
+- **构建与代码签名**：正式发行包通过本仓库无私钥工作流 [release-build.yml](.github/workflows/release-build.yml) 从公开源码构建并附带 `SHA256SUMS` 与构建证明；工作流支持接入开源 Windows 代码签名（SignPath.io / SignPath Foundation），维护者人工审批后方可执行签名，软件内原位更新另经内置 Ed25519 公钥双重验签。
 - **开源许可**：采用 [MIT 许可证](LICENSE)，第三方声明见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。项目名称中的 **pilot** 致敬所基于的开源项目 [pi](https://github.com/earendil-works/pi)。
 
 [更新记录](CHANGELOG.md) · [项目总览](doc/OVERVIEW.md) 

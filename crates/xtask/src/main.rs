@@ -14,6 +14,7 @@ use cst_updater::layout::{
     REQUIRED_FONT_FILES, REQUIRED_SKILL_NAMES, SERVER_EXE_PATH, SHA256SUMS_PATH,
     SYSTEM_PROMPT_REL_PATH, UPDATER_EXE_PATH,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
@@ -44,7 +45,7 @@ fn scrub_or_reject_build_secrets_at_entry() -> Result<(), String> {
     let Some(subcmd) = raw_args.first().map(String::as_str) else {
         return Ok(());
     };
-    if !matches!(subcmd, "dist" | "verify-tree") {
+    if !matches!(subcmd, "dist" | "pack-dist" | "verify-tree") {
         return Ok(());
     }
     let strict_flag = raw_args.iter().any(|a| a == "--strict-keyless-env");
@@ -77,12 +78,13 @@ fn run() -> Result<(), String> {
     let Some(cmd) = args.next() else {
         print_usage();
         return Err(
-            "缺少子命令（支持 dist / verify-tree / keygen / sign-release / publish-release / release）。"
+            "缺少子命令（支持 dist / pack-dist / verify-tree / keygen / sign-release / publish-release / release）。"
                 .into(),
         );
     };
     match cmd.as_str() {
         "dist" => run_dist(args),
+        "pack-dist" => run_pack_dist(args),
         "verify-tree" => run_verify_tree(args),
         "keygen" => release::run_keygen(args),
         "sign-release" => release::run_sign_release(args),
@@ -155,8 +157,25 @@ fn run_verify_tree(raw_args: impl Iterator<Item = String>) -> Result<(), String>
 
 fn print_usage() {
     eprintln!(
-        "Usage (pre-compile xtask in a keyless shell first via `cargo build --release -p xtask --locked`):\n  xtask dist --out <dir> [--version <vX.Y.Z>] [--profile release|dist] [--channel stable|beta|disabled] [--require-update-config] [--strict-keyless-env] [--skip-web-build] [--skip-cargo-build] [--skip-smoke] [--no-zip]\n  xtask verify-tree [--strict-keyless-env] <dir> [version]\n  xtask keygen --out <key-file>\n  xtask sign-release [--dist-dir <dir>] --zip <path> --attestation <path> --expected-attestation-sha256 <64-hex> --expected-commit <40-hex> --min-upgradable <vX.Y.Z> --out <manifest.signed.json> [--version <vX.Y.Z>] [--base-url <url>] [--notes-file <md> | --notes <text>] [--private-key-file <path>]\n  xtask publish-release --manifest <path> --zip <path> --admin-url <url> [--channel stable|beta] [--no-activate] [--public-base-url <url>] [--public-manifest-url <url>] [--public-archive-url <url>] [--public-key <base64>]\n  xtask release --package <zip-or-dir> --min-upgradable <vX.Y.Z> [--channel stable|beta] [--attestation <path> --expected-attestation-sha256 <64-hex> --expected-commit <40-hex> | --expected-archive-sha256 <64-hex>] [--version <vX.Y.Z>] [--notes-file <md> | --notes <text>] [--private-key-file <path>] [--out-manifest <path>] [--ssh-host <alias> [--ssh-remote-port <port>] | --admin-url <url>] [--public-base-url <url>] [--no-activate] [--dry-run]"
+        "Usage (pre-compile xtask in a keyless shell first via `cargo build --release -p xtask --locked`):\n  xtask dist --out <dir> [--version <vX.Y.Z>] [--profile release|dist] [--channel stable|beta|disabled] [--require-update-config] [--strict-keyless-env] [--stage-only] [--skip-web-build] [--skip-cargo-build] [--skip-smoke] [--no-zip]\n  xtask pack-dist --out <dir> [--version <vX.Y.Z>] [--strict-keyless-env] [--require-authenticode] [--skip-smoke]\n  xtask verify-tree [--strict-keyless-env] <dir> [version]\n  xtask keygen --out <key-file>\n  xtask sign-release [--dist-dir <dir>] --zip <path> --attestation <path> --expected-attestation-sha256 <64-hex> --expected-commit <40-hex> --min-upgradable <vX.Y.Z> --out <manifest.signed.json> [--version <vX.Y.Z>] [--base-url <url>] [--notes-file <md> | --notes <text>] [--private-key-file <path>]\n  xtask publish-release --manifest <path> --zip <path> --admin-url <url> [--channel stable|beta] [--no-activate] [--public-base-url <url>] [--public-manifest-url <url>] [--public-archive-url <url>] [--public-key <base64>]\n  xtask release --package <zip-or-dir> --min-upgradable <vX.Y.Z> [--channel stable|beta] [--attestation <path> --expected-attestation-sha256 <64-hex> --expected-commit <40-hex> | --expected-archive-sha256 <64-hex>] [--version <vX.Y.Z>] [--notes-file <md> | --notes <text>] [--private-key-file <path>] [--out-manifest <path>] [--ssh-host <alias> [--ssh-remote-port <port>] | --admin-url <url>] [--public-base-url <url>] [--no-activate] [--dry-run]"
     );
+}
+
+const SIGNABLE_EXECUTABLES: [&str; 3] = ["cst-pilot.exe", SERVER_EXE_PATH, UPDATER_EXE_PATH];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DistStageManifest {
+    schema_version: u32,
+    version: String,
+    profile: String,
+    built_at: String,
+    git_commit: Option<String>,
+    update_enabled: bool,
+    manifest_url: Option<String>,
+    update_public_key_b64: Option<String>,
+    update_public_key_fingerprint: Option<String>,
+    immutable_files: BTreeMap<String, String>,
 }
 
 struct DistArgs {
@@ -166,6 +185,7 @@ struct DistArgs {
     channel: Option<release::DistChannel>,
     require_update_config: bool,
     strict_keyless_env: bool,
+    stage_only: bool,
     skip_web_build: bool,
     skip_cargo_build: bool,
     skip_smoke: bool,
@@ -179,6 +199,7 @@ fn parse_dist_args(mut args: impl Iterator<Item = String>) -> Result<DistArgs, S
     let mut channel: Option<release::DistChannel> = None;
     let mut require_update_config = false;
     let mut strict_keyless_env = false;
+    let mut stage_only = false;
     let mut skip_web_build = false;
     let mut skip_cargo_build = false;
     let mut skip_smoke = false;
@@ -209,6 +230,7 @@ fn parse_dist_args(mut args: impl Iterator<Item = String>) -> Result<DistArgs, S
             }
             "--require-update-config" => require_update_config = true,
             "--strict-keyless-env" => strict_keyless_env = true,
+            "--stage-only" => stage_only = true,
             "--skip-web-build" => skip_web_build = true,
             "--skip-cargo-build" => skip_cargo_build = true,
             "--skip-smoke" => skip_smoke = true,
@@ -222,6 +244,11 @@ fn parse_dist_args(mut args: impl Iterator<Item = String>) -> Result<DistArgs, S
     if require_update_config && skip_cargo_build {
         return Err("--require-update-config 不能与 --skip-cargo-build 同时使用，必须使用本次环境变量重新编译全部二进制。".into());
     }
+    if stage_only && !make_zip {
+        return Err(
+            "--stage-only 不能与 --no-zip 同时使用；请通过 `xtask pack-dist` 完成最终封包。".into(),
+        );
+    }
     cst_updater::manifest::version(&version)?;
     Ok(DistArgs {
         out_dir,
@@ -230,11 +257,183 @@ fn parse_dist_args(mut args: impl Iterator<Item = String>) -> Result<DistArgs, S
         channel,
         require_update_config,
         strict_keyless_env,
+        stage_only,
         skip_web_build,
         skip_cargo_build,
         skip_smoke,
         make_zip,
     })
+}
+
+struct PackDistArgs {
+    out_dir: PathBuf,
+    version: String,
+    strict_keyless_env: bool,
+    require_authenticode: bool,
+    skip_smoke: bool,
+}
+
+fn parse_pack_dist_args(mut args: impl Iterator<Item = String>) -> Result<PackDistArgs, String> {
+    let mut out_dir: Option<PathBuf> = None;
+    let mut version = format!("v{}", env!("CARGO_PKG_VERSION"));
+    let mut strict_keyless_env = false;
+    let mut require_authenticode = false;
+    let mut skip_smoke = false;
+
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--out" => {
+                let raw = args.next().ok_or("--out 需要输出目录路径。")?;
+                out_dir = Some(PathBuf::from(raw));
+            }
+            "--version" => {
+                version = args.next().ok_or("--version 需要版本号。")?;
+            }
+            "--strict-keyless-env" => strict_keyless_env = true,
+            "--require-authenticode" => require_authenticode = true,
+            "--skip-smoke" => skip_smoke = true,
+            other => return Err(format!("未知的 pack-dist 参数：{other}")),
+        }
+    }
+
+    let out_dir =
+        out_dir.ok_or("必须通过 --out <dir> 指定 `xtask dist --stage-only` 的输出目录。")?;
+    cst_updater::manifest::version(&version)?;
+    Ok(PackDistArgs {
+        out_dir,
+        version,
+        strict_keyless_env,
+        require_authenticode,
+        skip_smoke,
+    })
+}
+
+fn stage_manifest_path(out_dir: &Path, version: &str) -> PathBuf {
+    out_dir.join(format!("cst-pilot-{version}-windows-x64.stage.json"))
+}
+
+fn extract_immutable_files(sums: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    sums.iter()
+        .filter(|(k, _)| !SIGNABLE_EXECUTABLES.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+fn verify_stage_immutable_files(
+    expected: &BTreeMap<String, String>,
+    actual_sums: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let actual_immutable = extract_immutable_files(actual_sums);
+    for (path, expected_hash) in expected {
+        match actual_immutable.get(path) {
+            Some(actual_hash) if actual_hash == expected_hash => {}
+            Some(actual_hash) => {
+                return Err(format!(
+                    "非可执行文件在签名阶段发生篡改：{path}（预期 {expected_hash}，实际 {actual_hash}）"
+                ));
+            }
+            None => {
+                return Err(format!("签名后缺少预期发行文件：{path}"));
+            }
+        }
+    }
+    for path in actual_immutable.keys() {
+        if !expected.contains_key(path) {
+            return Err(format!("签名后出现未登记的额外文件：{path}"));
+        }
+    }
+    Ok(())
+}
+
+fn verify_pe64_has_authenticode_table(bytes: &[u8], label: &str) -> Result<(), String> {
+    if bytes.len() < 0x180 || &bytes[0..2] != b"MZ" {
+        return Err(format!("{label} 不是有效的 Windows PE 可执行文件。"));
+    }
+    let pe_offset =
+        u32::from_le_bytes([bytes[0x3c], bytes[0x3d], bytes[0x3e], bytes[0x3f]]) as usize;
+    let opt_offset = pe_offset
+        .checked_add(24)
+        .ok_or_else(|| format!("{label} PE 头偏移溢出。"))?;
+    if opt_offset.saturating_add(152) > bytes.len() || &bytes[pe_offset..pe_offset + 4] != b"PE\0\0"
+    {
+        return Err(format!("{label} 缺少完整的 PE64 可选头。"));
+    }
+    let magic = u16::from_le_bytes([bytes[opt_offset], bytes[opt_offset + 1]]);
+    if magic != 0x020B {
+        return Err(format!("{label} 不是 PE32+（64 位）可执行文件。"));
+    }
+    let num_rva_and_sizes = u32::from_le_bytes([
+        bytes[opt_offset + 108],
+        bytes[opt_offset + 109],
+        bytes[opt_offset + 110],
+        bytes[opt_offset + 111],
+    ]);
+    if num_rva_and_sizes <= 4 {
+        return Err(format!("{label} 缺少 PE 安全证书目录表。"));
+    }
+    let sec_entry = opt_offset + 112 + 4 * 8;
+    let cert_offset = u32::from_le_bytes([
+        bytes[sec_entry],
+        bytes[sec_entry + 1],
+        bytes[sec_entry + 2],
+        bytes[sec_entry + 3],
+    ]) as u64;
+    let cert_size = u32::from_le_bytes([
+        bytes[sec_entry + 4],
+        bytes[sec_entry + 5],
+        bytes[sec_entry + 6],
+        bytes[sec_entry + 7],
+    ]) as u64;
+    if cert_offset == 0 || cert_size < 8 {
+        return Err(format!("{label} 未包含 Windows Authenticode 数字签名。"));
+    }
+    let end = cert_offset
+        .checked_add(cert_size)
+        .ok_or_else(|| format!("{label} PE 证书表偏移溢出。"))?;
+    if end > bytes.len() as u64 {
+        return Err(format!("{label} PE 证书表超出文件边界。"));
+    }
+    Ok(())
+}
+
+fn verify_authenticode_signature(path: &Path, label: &str) -> Result<(), String> {
+    let bytes = fs::read(path).map_err(|e| format!("无法读取待校验签名的文件 {label}：{e}"))?;
+    verify_pe64_has_authenticode_table(&bytes, label)?;
+    #[cfg(windows)]
+    {
+        let sys_dir = cst_os::system_directory()?;
+        let ps = sys_dir.join("WindowsPowerShell/v1.0/powershell.exe");
+        let mut cmd = Command::new(ps);
+        strip_release_secrets(&mut cmd);
+        let output = cmd
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$sig = Get-AuthenticodeSignature -LiteralPath $env:CST_SIGN_CHECK_PATH; Write-Output ($sig.Status.ToString() + '|' + $sig.StatusMessage)",
+            ])
+            .env("CST_SIGN_CHECK_PATH", path)
+            .output()
+            .map_err(|e| format!("无法调用 PowerShell 核验 {label} 数字签名：{e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "PowerShell 核验 {label} 数字签名失败：{}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        let line = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if !line.starts_with("Valid|") {
+            return Err(format!(
+                "{label} Windows Authenticode 签名校验未通过：{line}"
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        Err("校验 Windows Authenticode 数字签名信任链必须在 Windows 环境运行。".into())
+    }
 }
 
 fn repo_root() -> Result<PathBuf, String> {
@@ -251,10 +450,11 @@ fn validate_dist_update_build_flags(
     skip_cargo_build: bool,
     skip_web_build: bool,
     make_zip: bool,
+    stage_only: bool,
 ) -> Result<(), String> {
-    if has_update_config && (skip_cargo_build || skip_web_build || !make_zip) {
+    if has_update_config && (skip_cargo_build || skip_web_build || (!make_zip && !stage_only)) {
         return Err(
-            "启用在线更新打包时禁止使用 --skip-cargo-build、--skip-web-build 或 --no-zip（仅本地调试可指定 --channel disabled）；正式构建必须从干净源码全量编译并产出 ZIP 与构建证明。"
+            "启用在线更新打包时禁止使用 --skip-cargo-build、--skip-web-build 或 --no-zip（仅本地调试可指定 --channel disabled，外部代码签名请使用 --stage-only + pack-dist）；正式构建必须从干净源码全量编译并产出 ZIP 与构建证明。"
                 .into(),
         );
     }
@@ -334,6 +534,7 @@ fn run_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
         args.skip_cargo_build,
         args.skip_web_build,
         args.make_zip,
+        args.stage_only,
     )?;
     let root = repo_root()?;
     // Online-update builds never hold any private key; instead they lock to an unmodified Git
@@ -627,86 +828,62 @@ fn run_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
         kit_dir.display()
     );
 
-    // 5. Smoke the final package (or a temporary copy with --no-zip).
-    // 6. Package ZIP archive
-    if args.make_zip {
-        let zip_name = format!("cst-pilot-{}-windows-x64.zip", args.version);
-        let zip_path = args.out_dir.join(&zip_name);
-        println!("[xtask] Packaging {}...", zip_path.display());
-        write_release_zip(&kit_dir, &zip_path, &sums)?;
-        if !args.skip_smoke {
-            let temp = SmokeDir::new()?;
-            let smoke_kit = temp.0.join("cst-pilot");
-            fs::create_dir_all(&smoke_kit)
-                .map_err(|e| format!("无法创建冒烟解压目录 {}：{e}", smoke_kit.display()))?;
-            cst_updater::verify::extract_clean_dist_archive(
-                &zip_path,
-                &smoke_kit,
-                cst_updater::manifest::MAX_UNPACKED_BYTES,
-            )?;
-            smoke_release(
-                &smoke_kit,
-                &args.version,
-                update_cfg
-                    .as_ref()
-                    .map(|cfg| cfg.public_key_fingerprint.as_str()),
-            )?;
-        }
-        let zip_bytes = fs::read(&zip_path).map_err(|e| format!("读取发行 ZIP 失败：{e}"))?;
-        let zip_hash = format!("{:x}", Sha256::digest(&zip_bytes));
-        println!(
-            "[xtask] ZIP ready: {} ({:.2} MiB, sha256={})",
-            zip_path.display(),
-            zip_bytes.len() as f64 / (1024.0 * 1024.0),
-            zip_hash
-        );
-        if let Some(cfg) = &update_cfg {
+    // 5. Stage-only exit (for external Authenticode signing before final `xtask pack-dist`).
+    if args.stage_only {
+        if update_cfg.is_some() {
             let expected_head = pre_build_clean_head
                 .as_deref()
                 .ok_or("缺少构建前干净工作树 HEAD 记录。")?;
             let post_build_head = verify_clean_git_head(&root)?;
             if post_build_head != expected_head {
                 return Err(format!(
-                    "构建过程中 Git HEAD 发生变化（{expected_head} -> {post_build_head}），拒绝产出构建证明。"
+                    "构建过程中 Git HEAD 发生变化（{expected_head} -> {post_build_head}），拒绝产出待签名阶段清单。"
                 ));
             }
-            let attestation_path = args.out_dir.join(format!(
-                "cst-pilot-{}-windows-x64.attestation.json",
-                args.version
-            ));
-            let sums_hash = format!("{:x}", Sha256::digest(sums_text.as_bytes()));
-            let updater_hash = sums
-                .get(UPDATER_EXE_PATH)
-                .cloned()
-                .ok_or_else(|| format!("SHA256SUMS 缺少 {UPDATER_EXE_PATH}。"))?;
-            let server_hash = sums
-                .get(SERVER_EXE_PATH)
-                .cloned()
-                .ok_or_else(|| format!("SHA256SUMS 缺少 {SERVER_EXE_PATH}。"))?;
-            let attestation = release::BuildAttestation {
-                schema_version: 1,
-                version: args.version.clone(),
-                platform: "windows-x86_64".to_owned(),
-                built_at: built_at.clone(),
-                git_commit: post_build_head.clone(),
-                update_enabled: true,
-                manifest_url: cfg.manifest_url.clone(),
-                update_public_key_fingerprint: cfg.public_key_fingerprint.clone(),
-                verified_key_probe: true,
-                archive_filename: zip_name,
-                archive_size: zip_bytes.len() as u64,
-                archive_sha256: zip_hash,
-                unpacked_size: total_bytes,
-                sha256_sums_sha256: sums_hash,
-                updater_exe_sha256: updater_hash,
-                server_exe_sha256: server_hash,
-            };
-            let att_sha256 = release::write_build_attestation(&attestation_path, &attestation)?;
-            println!(
-                "[xtask] Build attestation ready: {} (sha256={att_sha256}, commit={post_build_head})",
-                attestation_path.display()
-            );
         }
+        let stage = DistStageManifest {
+            schema_version: 1,
+            version: args.version.clone(),
+            profile: args.profile.clone(),
+            built_at,
+            git_commit: pre_build_clean_head,
+            update_enabled: update_cfg.is_some(),
+            manifest_url: update_cfg.as_ref().map(|c| c.manifest_url.clone()),
+            update_public_key_b64: update_cfg.as_ref().map(|c| c.public_key_b64.clone()),
+            update_public_key_fingerprint: update_cfg
+                .as_ref()
+                .map(|c| c.public_key_fingerprint.clone()),
+            immutable_files: extract_immutable_files(&sums),
+        };
+        let stage_path = stage_manifest_path(&args.out_dir, &args.version);
+        let mut stage_bytes =
+            serde_json::to_vec_pretty(&stage).map_err(|_| "阶段清单序列化失败。".to_owned())?;
+        stage_bytes.push(b'\n');
+        fs::write(&stage_path, &stage_bytes)
+            .map_err(|e| format!("无法写入待签名阶段清单 {}：{e}", stage_path.display()))?;
+        println!(
+            "[xtask] Stage ready for external code signing: {} (stage={})",
+            kit_dir.display(),
+            stage_path.display()
+        );
+        return Ok(());
+    }
+
+    // 6. Package ZIP archive, run smoke check, and emit build attestation.
+    if args.make_zip {
+        finalize_release_package(
+            &root,
+            &args.out_dir,
+            &kit_dir,
+            &args.version,
+            &built_at,
+            pre_build_clean_head.as_deref(),
+            update_cfg.as_ref(),
+            &sums,
+            &sums_text,
+            total_bytes,
+            args.skip_smoke,
+        )?;
     } else if !args.skip_smoke {
         let temp = SmokeDir::new()?;
         copy_dir_filtered(&kit_dir, &temp.0, |_| true)?;
@@ -719,6 +896,201 @@ fn run_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
         )?;
     }
 
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_release_package(
+    root: &Path,
+    out_dir: &Path,
+    kit_dir: &Path,
+    version: &str,
+    built_at: &str,
+    expected_clean_head: Option<&str>,
+    update_cfg: Option<&release::UpdateBuildConfig>,
+    sums: &BTreeMap<String, String>,
+    sums_text: &str,
+    total_bytes: u64,
+    skip_smoke: bool,
+) -> Result<(), String> {
+    let zip_name = format!("cst-pilot-{version}-windows-x64.zip");
+    let zip_path = out_dir.join(&zip_name);
+    println!("[xtask] Packaging {}...", zip_path.display());
+    write_release_zip(kit_dir, &zip_path, sums)?;
+    if !skip_smoke {
+        let temp = SmokeDir::new()?;
+        let smoke_kit = temp.0.join("cst-pilot");
+        fs::create_dir_all(&smoke_kit)
+            .map_err(|e| format!("无法创建冒烟解压目录 {}：{e}", smoke_kit.display()))?;
+        cst_updater::verify::extract_clean_dist_archive(
+            &zip_path,
+            &smoke_kit,
+            cst_updater::manifest::MAX_UNPACKED_BYTES,
+        )?;
+        smoke_release(
+            &smoke_kit,
+            version,
+            update_cfg.map(|cfg| cfg.public_key_fingerprint.as_str()),
+        )?;
+    }
+    let zip_bytes = fs::read(&zip_path).map_err(|e| format!("读取发行 ZIP 失败：{e}"))?;
+    let zip_hash = format!("{:x}", Sha256::digest(&zip_bytes));
+    println!(
+        "[xtask] ZIP ready: {} ({:.2} MiB, sha256={})",
+        zip_path.display(),
+        zip_bytes.len() as f64 / (1024.0 * 1024.0),
+        zip_hash
+    );
+    if let Some(cfg) = update_cfg {
+        let expected_head = expected_clean_head.ok_or("缺少构建前干净工作树 HEAD 记录。")?;
+        let post_build_head = verify_clean_git_head(root)?;
+        if post_build_head != expected_head {
+            return Err(format!(
+                "构建过程中 Git HEAD 发生变化（{expected_head} -> {post_build_head}），拒绝产出构建证明。"
+            ));
+        }
+        let attestation_path =
+            out_dir.join(format!("cst-pilot-{version}-windows-x64.attestation.json"));
+        let sums_hash = format!("{:x}", Sha256::digest(sums_text.as_bytes()));
+        let updater_hash = sums
+            .get(UPDATER_EXE_PATH)
+            .cloned()
+            .ok_or_else(|| format!("SHA256SUMS 缺少 {UPDATER_EXE_PATH}。"))?;
+        let server_hash = sums
+            .get(SERVER_EXE_PATH)
+            .cloned()
+            .ok_or_else(|| format!("SHA256SUMS 缺少 {SERVER_EXE_PATH}。"))?;
+        let attestation = release::BuildAttestation {
+            schema_version: 1,
+            version: version.to_owned(),
+            platform: "windows-x86_64".to_owned(),
+            built_at: built_at.to_owned(),
+            git_commit: post_build_head.clone(),
+            update_enabled: true,
+            manifest_url: cfg.manifest_url.clone(),
+            update_public_key_fingerprint: cfg.public_key_fingerprint.clone(),
+            verified_key_probe: true,
+            archive_filename: zip_name,
+            archive_size: zip_bytes.len() as u64,
+            archive_sha256: zip_hash,
+            unpacked_size: total_bytes,
+            sha256_sums_sha256: sums_hash,
+            updater_exe_sha256: updater_hash,
+            server_exe_sha256: server_hash,
+        };
+        let att_sha256 = release::write_build_attestation(&attestation_path, &attestation)?;
+        println!(
+            "[xtask] Build attestation ready: {} (sha256={att_sha256}, commit={post_build_head})",
+            attestation_path.display()
+        );
+    }
+    Ok(())
+}
+
+fn run_pack_dist(raw_args: impl Iterator<Item = String>) -> Result<(), String> {
+    let args = parse_pack_dist_args(raw_args)?;
+    if args.strict_keyless_env {
+        check_build_env_secret_vars(
+            env::var_os(release::ENV_PRIVATE_KEY_FILE).is_some(),
+            env::var_os(release::ENV_ADMIN_TOKEN).is_some(),
+        )?;
+    }
+    let root = repo_root()?;
+    let stage_path = stage_manifest_path(&args.out_dir, &args.version);
+    let stage_bytes = fs::read(&stage_path).map_err(|e| {
+        format!(
+            "无法读取待签名阶段清单 {}（请先运行 `xtask dist --stage-only`）：{e}",
+            stage_path.display()
+        )
+    })?;
+    let stage: DistStageManifest =
+        serde_json::from_slice(&stage_bytes).map_err(|e| format!("阶段清单 JSON 无效：{e}"))?;
+    if stage.schema_version != 1 {
+        return Err(format!("不支持的阶段清单版本：{}", stage.schema_version));
+    }
+    if stage.version != args.version {
+        return Err(format!(
+            "阶段清单版本（{}）与命令行版本（{}）不一致。",
+            stage.version, args.version
+        ));
+    }
+
+    let update_cfg = if stage.update_enabled {
+        let manifest_url = stage
+            .manifest_url
+            .clone()
+            .ok_or("阶段清单缺少 manifestUrl。")?;
+        let public_key_b64 = stage
+            .update_public_key_b64
+            .clone()
+            .ok_or("阶段清单缺少 updatePublicKeyB64。")?;
+        let public_key_fingerprint = stage
+            .update_public_key_fingerprint
+            .clone()
+            .ok_or("阶段清单缺少 updatePublicKeyFingerprint。")?;
+        Some(release::UpdateBuildConfig {
+            manifest_url,
+            public_key_b64,
+            public_key_fingerprint,
+        })
+    } else {
+        None
+    };
+
+    let kit_dir = args.out_dir.join("cst-pilot");
+    if !kit_dir.is_dir() {
+        return Err(format!("待封包发行目录不存在：{}", kit_dir.display()));
+    }
+
+    for rel in SIGNABLE_EXECUTABLES {
+        let exe_path = kit_dir.join(rel);
+        let bin_bytes =
+            fs::read(&exe_path).map_err(|e| format!("无法读取发行二进制 {rel}：{e}"))?;
+        release::verify_pe64_windows_gui_binary(&bin_bytes, rel)?;
+        if args.require_authenticode {
+            verify_authenticode_signature(&exe_path, rel)?;
+        }
+    }
+
+    if let Some(cfg) = &update_cfg {
+        release::verify_static_binary_update_root(
+            &kit_dir,
+            &cfg.manifest_url,
+            &cfg.public_key_b64,
+        )?;
+        release::verify_binaries_key_fingerprint(&kit_dir, &cfg.public_key_fingerprint)?;
+    } else {
+        release::verify_binaries_update_disabled(&kit_dir)?;
+    }
+
+    println!("[xtask] Re-validating signed release tree and recomputing SHA256SUMS...");
+    let sums = cst_updater::verify::scan_clean_dist_tree(&kit_dir, &stage.version)?;
+    verify_stage_immutable_files(&stage.immutable_files, &sums)?;
+    release::verify_canonical_release_defaults(&kit_dir)?;
+    release::verify_pwsh_bootstrap_pair(&kit_dir)?;
+    let sums_text = format_sums(&sums);
+    fs::write(kit_dir.join(SHA256SUMS_PATH), sums_text.as_bytes())
+        .map_err(|e| format!("无法重写 {SHA256SUMS_PATH}：{e}"))?;
+
+    let mut all_paths: Vec<String> = sums.keys().cloned().collect();
+    all_paths.push(SHA256SUMS_PATH.to_owned());
+    let total_bytes = release::write_zip_entries_unpacked_size(&kit_dir, &all_paths)?;
+
+    finalize_release_package(
+        &root,
+        &args.out_dir,
+        &kit_dir,
+        &stage.version,
+        &stage.built_at,
+        stage.git_commit.as_deref(),
+        update_cfg.as_ref(),
+        &sums,
+        &sums_text,
+        total_bytes,
+        args.skip_smoke,
+    )?;
+
+    let _ = fs::remove_file(&stage_path);
     Ok(())
 }
 
@@ -1020,12 +1392,14 @@ mod tests {
 
     #[test]
     fn dist_rejects_skip_build_or_no_zip_whenever_update_config_is_present() {
-        assert!(validate_dist_update_build_flags(true, true, false, true).is_err());
-        assert!(validate_dist_update_build_flags(true, false, true, true).is_err());
-        assert!(validate_dist_update_build_flags(true, false, false, false).is_err());
-        assert!(validate_dist_update_build_flags(true, false, false, true).is_ok());
-        assert!(validate_dist_update_build_flags(false, true, true, false).is_ok());
-        assert!(validate_dist_update_build_flags(false, false, false, true).is_ok());
+        assert!(validate_dist_update_build_flags(true, true, false, true, false).is_err());
+        assert!(validate_dist_update_build_flags(true, false, true, true, false).is_err());
+        assert!(validate_dist_update_build_flags(true, false, false, false, false).is_err());
+        assert!(validate_dist_update_build_flags(true, false, false, true, false).is_ok());
+        assert!(validate_dist_update_build_flags(true, false, false, true, true).is_ok());
+        assert!(validate_dist_update_build_flags(true, true, false, true, true).is_err());
+        assert!(validate_dist_update_build_flags(false, true, true, false, false).is_ok());
+        assert!(validate_dist_update_build_flags(false, false, false, true, false).is_ok());
     }
 
     #[test]
@@ -1089,5 +1463,104 @@ mod tests {
         assert!(parsed.strict_keyless_env);
 
         assert!(parse_verify_tree_args(["--unknown"].into_iter().map(str::to_owned)).is_err());
+    }
+
+    #[test]
+    fn parse_stage_only_and_pack_dist_args_enforce_constraints() {
+        let staged = parse_dist_args(
+            [
+                "--out",
+                "E:\\tmp\\dist",
+                "--channel",
+                "stable",
+                "--stage-only",
+                "--strict-keyless-env",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .expect("valid stage-only dist args");
+        assert!(staged.stage_only);
+        assert!(staged.strict_keyless_env);
+
+        assert!(
+            parse_dist_args(
+                ["--out", "E:\\tmp\\dist", "--stage-only", "--no-zip"]
+                    .into_iter()
+                    .map(str::to_owned),
+            )
+            .is_err()
+        );
+
+        let pack = parse_pack_dist_args(
+            [
+                "--out",
+                "E:\\tmp\\dist",
+                "--version",
+                "v0.8.2",
+                "--strict-keyless-env",
+                "--require-authenticode",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        )
+        .expect("valid pack-dist args");
+        assert_eq!(pack.version, "v0.8.2");
+        assert!(pack.strict_keyless_env);
+        assert!(pack.require_authenticode);
+        assert!(!pack.skip_smoke);
+    }
+
+    #[test]
+    fn stage_immutable_file_check_allows_signed_exes_and_blocks_non_exe_tampering() {
+        let mut initial = BTreeMap::new();
+        initial.insert("cst-pilot.exe".to_owned(), "aaa".to_owned());
+        initial.insert(SERVER_EXE_PATH.to_owned(), "bbb".to_owned());
+        initial.insert(UPDATER_EXE_PATH.to_owned(), "ccc".to_owned());
+        initial.insert("VERSION".to_owned(), "111".to_owned());
+        initial.insert("app/tools/pwsh-bootstrap.ps1".to_owned(), "222".to_owned());
+        let expected_immutable = extract_immutable_files(&initial);
+
+        let mut signed = initial.clone();
+        signed.insert("cst-pilot.exe".to_owned(), "aaa_signed".to_owned());
+        signed.insert(SERVER_EXE_PATH.to_owned(), "bbb_signed".to_owned());
+        signed.insert(UPDATER_EXE_PATH.to_owned(), "ccc_signed".to_owned());
+        assert!(verify_stage_immutable_files(&expected_immutable, &signed).is_ok());
+
+        let mut tampered = signed.clone();
+        tampered.insert(
+            "app/tools/pwsh-bootstrap.ps1".to_owned(),
+            "tampered".to_owned(),
+        );
+        assert!(verify_stage_immutable_files(&expected_immutable, &tampered).is_err());
+
+        let mut extra = signed;
+        extra.insert("app/injected.txt".to_owned(), "999".to_owned());
+        assert!(verify_stage_immutable_files(&expected_immutable, &extra).is_err());
+    }
+
+    #[test]
+    fn pe64_authenticode_table_validator_rejects_unsigned_and_accepts_bounded_cert() {
+        let mut pe = vec![0u8; 0x300];
+        pe[0..2].copy_from_slice(b"MZ");
+        let pe_off: u32 = 0x80;
+        pe[0x3c..0x40].copy_from_slice(&pe_off.to_le_bytes());
+        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        let opt_off = 0x80 + 24;
+        pe[opt_off..opt_off + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
+        pe[opt_off + 108..opt_off + 112].copy_from_slice(&16u32.to_le_bytes());
+
+        // Unsigned (cert offset/size = 0) -> error
+        assert!(verify_pe64_has_authenticode_table(&pe, "test.exe").is_err());
+
+        // Out-of-bounds cert table -> error
+        let sec_entry = opt_off + 112 + 4 * 8;
+        pe[sec_entry..sec_entry + 4].copy_from_slice(&0x280u32.to_le_bytes());
+        pe[sec_entry + 4..sec_entry + 8].copy_from_slice(&0x100u32.to_le_bytes());
+        assert!(verify_pe64_has_authenticode_table(&pe, "test.exe").is_err());
+
+        // Valid bounded cert table -> ok
+        pe[sec_entry + 4..sec_entry + 8].copy_from_slice(&0x80u32.to_le_bytes());
+        assert!(verify_pe64_has_authenticode_table(&pe, "test.exe").is_ok());
     }
 }

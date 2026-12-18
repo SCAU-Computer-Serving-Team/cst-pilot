@@ -18,7 +18,7 @@ description: Sign, verify, upload, and activate a CST-Pilot Windows x64 portable
 
 ## 2. 构建、离线预演与 SSH 直连上线
 
-1. **按需从干净 `main` 构建**（产物存放在仓库外临时目录，正式无密钥构建机附加 `--strict-keyless-env`）：
+1. **优先使用 GitHub Actions 无私钥发版构建**（[release-build.yml](../../../.github/workflows/release-build.yml)，支持 `unsigned` 与 `signpath` 签名模式，产出 `.zip` 与 `.attestation.json`；下载至 `E:/tmp/<YYYY-MM-DD>/dist` 后核对 Actions Summary 中的 `commit` 与 `Attestation SHA-256`）。仅本地离线应急时从干净 `main` 构建（正式无密钥构建机附加 `--strict-keyless-env`；需插入外部 Authenticode 签名时拆分为 `xtask dist --stage-only` + `xtask pack-dist --require-authenticode`）：
    ```powershell
    .\target\release\xtask.exe dist --out E:/tmp/<YYYY-MM-DD>/dist --version vX.Y.Z --profile dist --channel stable
    ```
