@@ -19,6 +19,7 @@ pub use pagination::{ExportPage, export_pages};
 pub use render::{
     CAPTURE_EXPORT_DOCUMENT_JS, CaptureScreenshotFastParams, ChromiumoxideRenderer, ExportEmitFn,
     ExportRenderer, MEASURE_EXPORT_DOCUMENT_JS, ScreenshotClip, create_chromiumoxide_renderer,
+    create_chromiumoxide_renderer_with_hub,
 };
 pub use snapshot::{
     ExportFileEntry, ExportJobRecord, ExportOptions, MAX_EXPORT_SNAPSHOT_BYTES, artifact_date,

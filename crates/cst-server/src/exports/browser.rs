@@ -1,3 +1,5 @@
+#[cfg(any(windows, test))]
+use std::ffi::OsString;
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -11,8 +13,13 @@ use chromiumoxide::cdp::browser_protocol::emulation::MediaFeature;
 use chromiumoxide::cdp::browser_protocol::target::{
     CreateBrowserContextParams, CreateTargetParams,
 };
+#[cfg(windows)]
+use chromiumoxide::handler::HandlerConfig;
 use chromiumoxide::handler::viewport::Viewport;
 use chromiumoxide::page::Page;
+#[cfg(windows)]
+use cst_os::UnelevatedChildOutcome;
+use cst_os::UnelevatedChildProcess;
 use futures_util::StreamExt;
 use regex::Regex;
 use tokio::sync::{Mutex as AsyncMutex, Notify};
@@ -22,11 +29,27 @@ use uuid::Uuid;
 
 use crate::error::{ServiceError, ServiceErrorKind};
 
-#[derive(Debug, Clone)]
+const MAX_DIAGNOSTIC_DETAIL_CHARS: usize = 400;
+#[cfg(any(windows, test))]
+const MAX_LAUNCH_LOG_TAIL_BYTES: usize = 4096;
+
+#[derive(Clone)]
 pub struct ExportBrowserOptions {
     pub work_dir: PathBuf,
     pub executable_path: Option<PathBuf>,
     pub idle_ms: u64,
+    pub collection_hub: Option<Arc<cst_collect::CollectionHub>>,
+}
+
+impl std::fmt::Debug for ExportBrowserOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExportBrowserOptions")
+            .field("work_dir", &self.work_dir)
+            .field("executable_path", &self.executable_path)
+            .field("idle_ms", &self.idle_ms)
+            .field("has_collection_hub", &self.collection_hub.is_some())
+            .finish()
+    }
 }
 
 impl ExportBrowserOptions {
@@ -35,8 +58,158 @@ impl ExportBrowserOptions {
             work_dir: work_dir.into(),
             executable_path: None,
             idle_ms: 30_000,
+            collection_hub: None,
         }
     }
+
+    pub fn with_collection_hub(mut self, hub: Arc<cst_collect::CollectionHub>) -> Self {
+        self.collection_hub = Some(hub);
+        self
+    }
+}
+
+fn export_viewport() -> Viewport {
+    Viewport {
+        width: 1240,
+        height: 3200,
+        device_scale_factor: Some(2.0),
+        emulating_mobile: false,
+        is_landscape: false,
+        has_touch: false,
+    }
+}
+
+pub fn launch_failed_message_with_policy(allow_env_override: bool) -> &'static str {
+    if allow_env_override {
+        "导出浏览器无法启动，请检查浏览器版本、运行权限或 CST_EXPORT_BROWSER 路径，详细原因已写入诊断日志。"
+    } else {
+        "导出浏览器无法启动，请检查本机 Edge / Chrome 版本或运行权限，详细原因已写入诊断日志。"
+    }
+}
+
+pub fn incompatible_browser_message_with_policy(allow_env_override: bool) -> &'static str {
+    if allow_env_override {
+        "导出需要 Chromium 111 或更新版本，请更新 Edge / Chrome 或设置 CST_EXPORT_BROWSER。"
+    } else {
+        "导出需要 Chromium 111 或更新版本，请更新本机 Microsoft Edge 或 Google Chrome。"
+    }
+}
+
+fn launch_failed_error() -> ServiceError {
+    ServiceError::new(
+        ServiceErrorKind::Unavailable,
+        "export_browser_launch_failed",
+        launch_failed_message_with_policy(cfg!(debug_assertions)),
+    )
+}
+
+fn incompatible_browser_error() -> ServiceError {
+    ServiceError::new(
+        ServiceErrorKind::Unavailable,
+        "export_browser_incompatible",
+        incompatible_browser_message_with_policy(cfg!(debug_assertions)),
+    )
+}
+
+fn format_diagnostic_detail(raw: &str) -> String {
+    let redacted = cst_collect::redact_hard_credentials(raw);
+    let compact = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = compact.chars();
+    let truncated: String = chars.by_ref().take(MAX_DIAGNOSTIC_DETAIL_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{truncated}...")
+    } else {
+        truncated
+    }
+}
+
+#[cfg(any(windows, test))]
+async fn read_launch_log_tail(path: &Path) -> Option<String> {
+    let bytes = tokio::fs::read(path).await.ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    let slice = if bytes.len() > MAX_LAUNCH_LOG_TAIL_BYTES {
+        &bytes[bytes.len() - MAX_LAUNCH_LOG_TAIL_BYTES..]
+    } else {
+        &bytes[..]
+    };
+    let text = String::from_utf8_lossy(slice);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+#[cfg(any(windows, test))]
+fn parse_devtools_active_port(content: &str) -> Option<String> {
+    let mut lines = content.lines().map(str::trim).filter(|l| !l.is_empty());
+    let port: u16 = lines.next()?.parse().ok()?;
+    if port == 0 {
+        return None;
+    }
+    let ws_path = lines.next()?;
+    if !ws_path.starts_with("/devtools/browser/")
+        || ws_path.len() > 256
+        || !ws_path
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b.is_ascii_whitespace())
+    {
+        return None;
+    }
+    Some(format!("ws://127.0.0.1:{port}{ws_path}"))
+}
+
+#[cfg(any(windows, test))]
+fn build_unelevated_browser_args(profile: &Path, log_file: &Path) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
+        "--disable-background-networking",
+        "--enable-features=NetworkService,NetworkServiceInProcess",
+        "--disable-background-timer-throttling",
+        "--disable-backgrounding-occluded-windows",
+        "--disable-breakpad",
+        "--disable-client-side-phishing-detection",
+        "--disable-component-extensions-with-background-pages",
+        "--disable-default-apps",
+        "--disable-dev-shm-usage",
+        "--disable-features=TranslateUI",
+        "--disable-hang-monitor",
+        "--disable-ipc-flooding-protection",
+        "--disable-popup-blocking",
+        "--disable-prompt-on-repost",
+        "--disable-renderer-backgrounding",
+        "--disable-sync",
+        "--force-color-profile=srgb",
+        "--metrics-recording-only",
+        "--no-first-run",
+        "--enable-automation",
+        "--password-store=basic",
+        "--use-mock-keychain",
+        "--enable-blink-features=IdleDetection",
+        "--lang=en_US",
+        "--disable-component-update",
+        "--remote-debugging-port=0",
+        "--disable-extensions",
+        "--headless=new",
+        "--hide-scrollbars",
+        "--mute-audio",
+        "--enable-logging",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+
+    let mut user_data_arg = OsString::from("--user-data-dir=");
+    user_data_arg.push(profile.as_os_str());
+    args.push(user_data_arg);
+
+    let mut log_file_arg = OsString::from("--log-file=");
+    log_file_arg.push(log_file.as_os_str());
+    args.push(log_file_arg);
+
+    args
 }
 
 pub fn resolve_browser_candidates(explicit: Option<&Path>) -> Result<Vec<PathBuf>, ServiceError> {
@@ -178,6 +351,7 @@ async fn remove_dir_retry(path: &Path) {
 pub struct BrowserLease {
     id: u64,
     browser: AsyncMutex<Browser>,
+    owned_child: Mutex<Option<UnelevatedChildProcess>>,
     profile: PathBuf,
     pid: Option<u32>,
     alive: Arc<AtomicBool>,
@@ -189,8 +363,26 @@ impl BrowserLease {
         self.pid
     }
 
+    fn owned_child_exited(&self) -> bool {
+        self.owned_child
+            .lock()
+            .expect("owned child lock")
+            .as_ref()
+            .is_some_and(UnelevatedChildProcess::has_exited)
+    }
+
+    fn terminate_owned_child(&self) {
+        if let Some(child) = self.owned_child.lock().expect("owned child lock").as_ref() {
+            child.terminate();
+        }
+    }
+
     pub async fn is_connected(&self) -> bool {
         if !self.alive.load(Ordering::SeqCst) {
+            return false;
+        }
+        if self.owned_child_exited() {
+            self.alive.store(false, Ordering::SeqCst);
             return false;
         }
         let mut guard = self.browser.lock().await;
@@ -204,6 +396,7 @@ impl BrowserLease {
     pub async fn kill_process(&self) {
         self.alive.store(false, Ordering::SeqCst);
         kill_process_tree(self.pid).await;
+        self.terminate_owned_child();
         let mut guard = self.browser.lock().await;
         let _ = guard.kill().await;
     }
@@ -260,16 +453,24 @@ impl BrowserLease {
 
     async fn dispose(&self) {
         self.alive.store(false, Ordering::SeqCst);
+        let has_owned_child = self.owned_child.lock().expect("owned child lock").is_some();
         {
             let mut guard = self.browser.lock().await;
             let close_res = tokio::time::timeout(Duration::from_secs(5), async {
                 let close_ok = guard.close().await.is_ok();
-                let _ = guard.wait().await;
+                if has_owned_child {
+                    while !self.owned_child_exited() {
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                    }
+                } else {
+                    let _ = guard.wait().await;
+                }
                 close_ok
             })
             .await;
             if !matches!(close_res, Ok(true)) {
                 kill_process_tree(self.pid).await;
+                self.terminate_owned_child();
                 let _ = guard.kill().await;
             }
         }
@@ -278,6 +479,8 @@ impl BrowserLease {
             handle.abort();
             let _ = handle.await;
         }
+        // Release process & job handles before retrying profile removal so no handle pins files.
+        let _ = self.owned_child.lock().expect("owned child lock").take();
         remove_dir_retry(&self.profile).await;
     }
 }
@@ -326,6 +529,45 @@ impl ExportBrowser {
         }
     }
 
+    fn emit_browser_diagnostic(
+        &self,
+        level: cst_collect::SeverityLevel,
+        stage: &'static str,
+        mode: &str,
+        executable: Option<&Path>,
+        detail: &str,
+    ) {
+        let Some(ref hub) = self.options.collection_hub else {
+            return;
+        };
+        let exe_label = executable
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "browser".to_owned());
+        let sanitized_detail = format_diagnostic_detail(detail);
+        let summary =
+            format!("导出浏览器启动异常（{exe_label} / {mode} / {stage}）：{sanitized_detail}");
+        cst_collect::emit_collected!(
+            hub,
+            cst_collect::EventDomain::Server,
+            level,
+            "export.browser_launch",
+            summary => |d| d
+                .with_attributes(cst_collect::CollectedPayload::server(
+                    cst_collect::ServerAttributes {
+                        export_stage: Some(stage.to_owned()),
+                        ..Default::default()
+                    },
+                ))
+                .with_error(cst_collect::ErrorDetail::with_code(
+                    "export_browser_launch",
+                    "export_browser",
+                    stage,
+                    format!("{exe_label} ({mode}): {sanitized_detail}"),
+                ))
+        );
+    }
+
     async fn launch_once(&self, lease_id: u64) -> Result<Arc<BrowserLease>, ServiceError> {
         let cached = self
             .working_executable
@@ -339,6 +581,7 @@ impl ExportBrowser {
             let p = candidates.remove(pos);
             candidates.insert(0, p);
         }
+        let total_candidates = candidates.len();
         let mut last_err: Option<ServiceError> = None;
         for executable in candidates {
             match self.launch_with_executable(lease_id, &executable).await {
@@ -352,13 +595,144 @@ impl ExportBrowser {
                 Err(err) => last_err = Some(err),
             }
         }
-        Err(last_err.unwrap_or_else(|| {
-            ServiceError::new(
-                ServiceErrorKind::Unavailable,
-                "export_browser_launch_failed",
-                "导出浏览器无法启动，请检查浏览器版本、运行权限或 CST_EXPORT_BROWSER 路径。",
-            )
-        }))
+        self.emit_browser_diagnostic(
+            cst_collect::SeverityLevel::Error,
+            "all_candidates_failed",
+            "exhausted",
+            None,
+            &format!("已尝试 {total_candidates} 个候选浏览器，均无法启动"),
+        );
+        Err(last_err.unwrap_or_else(launch_failed_error))
+    }
+
+    #[cfg(windows)]
+    async fn connect_unelevated_browser(
+        child: &UnelevatedChildProcess,
+        profile: &Path,
+        log_file: &Path,
+        launch_timeout: Duration,
+    ) -> Result<(Browser, chromiumoxide::Handler), (&'static str, String)> {
+        let deadline = tokio::time::Instant::now() + launch_timeout;
+        let port_file = profile.join("DevToolsActivePort");
+        let ws_url = loop {
+            if let Some(code) = child.try_exit_code() {
+                let tail = read_launch_log_tail(log_file).await.unwrap_or_default();
+                let detail = if tail.is_empty() {
+                    format!("进程提前退出（退出码 0x{code:x} / {code}）")
+                } else {
+                    format!("进程提前退出（退出码 0x{code:x} / {code}）：{tail}")
+                };
+                return Err(("browser_exited_early", detail));
+            }
+            if let Ok(content) = tokio::fs::read_to_string(&port_file).await
+                && let Some(url) = parse_devtools_active_port(&content)
+            {
+                break url;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                let tail = read_launch_log_tail(log_file).await.unwrap_or_default();
+                let detail = if tail.is_empty() {
+                    format!(
+                        "等待 DevToolsActivePort 超时（{}ms）",
+                        launch_timeout.as_millis()
+                    )
+                } else {
+                    format!(
+                        "等待 DevToolsActivePort 超时（{}ms）：{tail}",
+                        launch_timeout.as_millis()
+                    )
+                };
+                return Err(("launch_timeout", detail));
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+
+        let handler_config = HandlerConfig {
+            ignore_https_errors: true,
+            ignore_invalid_messages: true,
+            viewport: Some(export_viewport()),
+            context_ids: Vec::new(),
+            request_timeout: Duration::from_secs(30),
+            request_intercept: false,
+            cache_enabled: true,
+        };
+
+        loop {
+            match Browser::connect_with_config(ws_url.clone(), handler_config.clone()).await {
+                Ok(pair) => return Ok(pair),
+                Err(err) => {
+                    let connect_err = err.to_string();
+                    if let Some(code) = child.try_exit_code() {
+                        let tail = read_launch_log_tail(log_file).await.unwrap_or_default();
+                        return Err((
+                            "connect_cdp",
+                            format!(
+                                "连接 CDP 期间进程退出（退出码 0x{code:x} / {code}，{connect_err}）{tail}"
+                            ),
+                        ));
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        let tail = read_launch_log_tail(log_file).await.unwrap_or_default();
+                        return Err((
+                            "connect_cdp",
+                            if tail.is_empty() {
+                                format!("连接 CDP WebSocket 失败：{connect_err}")
+                            } else {
+                                format!("连接 CDP WebSocket 失败：{connect_err}；{tail}")
+                            },
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        }
+    }
+
+    async fn launch_direct_browser(
+        &self,
+        executable: &Path,
+        profile: &Path,
+        no_de_elevate: bool,
+        mode_label: &str,
+    ) -> Result<(Browser, chromiumoxide::Handler), ServiceError> {
+        let mut builder = BrowserConfig::builder()
+            .chrome_executable(executable)
+            .user_data_dir(profile)
+            .new_headless_mode()
+            .launch_timeout(Duration::from_secs(10))
+            .request_timeout(Duration::from_secs(30))
+            .viewport(export_viewport())
+            .args(["disable-component-update"]);
+        if no_de_elevate {
+            builder = builder.arg("do-not-de-elevate");
+        }
+        let config = match builder.build() {
+            Ok(c) => c,
+            Err(err) => {
+                self.emit_browser_diagnostic(
+                    cst_collect::SeverityLevel::Warn,
+                    "config_build",
+                    mode_label,
+                    Some(executable),
+                    &err,
+                );
+                return Err(launch_failed_error());
+            }
+        };
+
+        match Browser::launch(config).await {
+            Ok(pair) => Ok(pair),
+            Err(err) => {
+                self.emit_browser_diagnostic(
+                    cst_collect::SeverityLevel::Warn,
+                    "browser_launch",
+                    mode_label,
+                    Some(executable),
+                    &err.to_string(),
+                );
+                Err(launch_failed_error())
+            }
+        }
     }
 
     async fn launch_with_executable(
@@ -366,68 +740,178 @@ impl ExportBrowser {
         lease_id: u64,
         executable: &Path,
     ) -> Result<Arc<BrowserLease>, ServiceError> {
-        tokio::fs::create_dir_all(&self.options.work_dir)
-            .await
-            .map_err(|_| {
-                ServiceError::new(
-                    ServiceErrorKind::Unavailable,
-                    "export_browser_launch_failed",
-                    "导出浏览器无法启动，请检查浏览器版本、运行权限或 CST_EXPORT_BROWSER 路径。",
-                )
-            })?;
+        if let Err(err) = tokio::fs::create_dir_all(&self.options.work_dir).await {
+            self.emit_browser_diagnostic(
+                cst_collect::SeverityLevel::Warn,
+                "mkdir_work_dir",
+                "init",
+                Some(executable),
+                &err.to_string(),
+            );
+            return Err(launch_failed_error());
+        }
         let profile = self
             .options
             .work_dir
             .join(format!("browser-{}", Uuid::new_v4()));
-        tokio::fs::create_dir_all(&profile).await.map_err(|_| {
-            ServiceError::new(
-                ServiceErrorKind::Unavailable,
-                "export_browser_launch_failed",
-                "导出浏览器无法启动，请检查浏览器版本、运行权限或 CST_EXPORT_BROWSER 路径。",
-            )
-        })?;
+        if let Err(err) = tokio::fs::create_dir_all(&profile).await {
+            self.emit_browser_diagnostic(
+                cst_collect::SeverityLevel::Warn,
+                "mkdir_profile",
+                "init",
+                Some(executable),
+                &err.to_string(),
+            );
+            return Err(launch_failed_error());
+        }
 
-        let config = match BrowserConfig::builder()
-            .chrome_executable(executable)
-            .user_data_dir(&profile)
-            .new_headless_mode()
-            .launch_timeout(Duration::from_secs(10))
-            .request_timeout(Duration::from_secs(30))
-            .viewport(Viewport {
-                width: 1240,
-                height: 3200,
-                device_scale_factor: Some(2.0),
-                emulating_mobile: false,
-                is_landscape: false,
-                has_touch: false,
-            })
-            .args(["disable-component-update"])
-            .build()
-        {
-            Ok(c) => c,
-            Err(_) => {
-                remove_dir_retry(&profile).await;
-                return Err(ServiceError::new(
-                    ServiceErrorKind::Unavailable,
-                    "export_browser_launch_failed",
-                    "导出浏览器无法启动，请检查浏览器版本、运行权限或 CST_EXPORT_BROWSER 路径。",
-                ));
+        let canonical_exe = tokio::fs::canonicalize(executable)
+            .await
+            .map(|p| cst_os::strip_windows_verbatim_prefix(&p))
+            .unwrap_or_else(|_| executable.to_path_buf());
+
+        let (mut browser, mut handler, owned_child, launch_mode) = {
+            #[cfg(windows)]
+            {
+                let log_file = profile.join("browser-launch.log");
+                let launch_args = build_unelevated_browser_args(&profile, &log_file);
+                match cst_os::spawn_unelevated_child(&canonical_exe, &launch_args, &profile) {
+                    Ok(UnelevatedChildOutcome::Spawned(child)) => {
+                        let mode = child.strategy().as_str();
+                        if let Some(detail) = child.fallback_detail() {
+                            self.emit_browser_diagnostic(
+                                cst_collect::SeverityLevel::Debug,
+                                "deelevate_strategy_fallback",
+                                mode,
+                                Some(&canonical_exe),
+                                detail,
+                            );
+                        }
+                        match Self::connect_unelevated_browser(
+                            &child,
+                            &profile,
+                            &log_file,
+                            Duration::from_secs(10),
+                        )
+                        .await
+                        {
+                            Ok((b, h)) => {
+                                if let Some(ref hub) = self.options.collection_hub {
+                                    let exe_label = canonical_exe
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| "browser".to_owned());
+                                    cst_collect::emit_collected!(
+                                        hub,
+                                        cst_collect::EventDomain::Server,
+                                        cst_collect::SeverityLevel::Debug,
+                                        "export.browser_ready",
+                                        format!(
+                                            "导出浏览器已降权就绪（{exe_label} / {mode} / pid={}）",
+                                            child.pid()
+                                        ) => |d| d.with_attributes(
+                                            cst_collect::CollectedPayload::server(
+                                                cst_collect::ServerAttributes {
+                                                    export_stage: Some("browser_ready".to_owned()),
+                                                    ..Default::default()
+                                                },
+                                            ),
+                                        )
+                                    );
+                                }
+                                (b, h, Some(child), mode)
+                            }
+                            Err((stage, detail)) => {
+                                let pid = child.pid();
+                                child.terminate();
+                                kill_process_tree(Some(pid)).await;
+                                drop(child);
+                                self.emit_browser_diagnostic(
+                                    cst_collect::SeverityLevel::Warn,
+                                    stage,
+                                    mode,
+                                    Some(&canonical_exe),
+                                    &detail,
+                                );
+                                remove_dir_retry(&profile).await;
+                                return Err(launch_failed_error());
+                            }
+                        }
+                    }
+                    Ok(UnelevatedChildOutcome::NotElevated) => {
+                        match self
+                            .launch_direct_browser(&canonical_exe, &profile, false, "direct")
+                            .await
+                        {
+                            Ok((b, h)) => (b, h, None, "direct"),
+                            Err(err) => {
+                                remove_dir_retry(&profile).await;
+                                return Err(err);
+                            }
+                        }
+                    }
+                    Ok(UnelevatedChildOutcome::NoSplitTokenElevated) => {
+                        match self
+                            .launch_direct_browser(
+                                &canonical_exe,
+                                &profile,
+                                true,
+                                "direct_no_deelevate",
+                            )
+                            .await
+                        {
+                            Ok((b, h)) => (b, h, None, "direct_no_deelevate"),
+                            Err(err) => {
+                                remove_dir_retry(&profile).await;
+                                return Err(err);
+                            }
+                        }
+                    }
+                    Err(deelevate_err) => {
+                        self.emit_browser_diagnostic(
+                            cst_collect::SeverityLevel::Warn,
+                            "deelevate_fallback",
+                            "deelevate_failed",
+                            Some(&canonical_exe),
+                            &format!("降权启动不可用，回退直连模式：{deelevate_err}"),
+                        );
+                        match self
+                            .launch_direct_browser(
+                                &canonical_exe,
+                                &profile,
+                                true,
+                                "fallback_no_deelevate",
+                            )
+                            .await
+                        {
+                            Ok((b, h)) => (b, h, None, "fallback_no_deelevate"),
+                            Err(err) => {
+                                remove_dir_retry(&profile).await;
+                                return Err(err);
+                            }
+                        }
+                    }
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                match self
+                    .launch_direct_browser(&canonical_exe, &profile, false, "direct")
+                    .await
+                {
+                    Ok((b, h)) => (b, h, None, "direct"),
+                    Err(err) => {
+                        remove_dir_retry(&profile).await;
+                        return Err(err);
+                    }
+                }
             }
         };
 
-        let (mut browser, mut handler) = match Browser::launch(config).await {
-            Ok(pair) => pair,
-            Err(_) => {
-                remove_dir_retry(&profile).await;
-                return Err(ServiceError::new(
-                    ServiceErrorKind::Unavailable,
-                    "export_browser_launch_failed",
-                    "导出浏览器无法启动，请检查浏览器版本、运行权限或 CST_EXPORT_BROWSER 路径。",
-                ));
-            }
-        };
-
-        let pid = browser.get_mut_child().and_then(|c| c.as_mut_inner().id());
+        let pid = owned_child
+            .as_ref()
+            .map(UnelevatedChildProcess::pid)
+            .or_else(|| browser.get_mut_child().and_then(|c| c.as_mut_inner().id()));
         let alive = Arc::new(AtomicBool::new(true));
         let alive_for_handler = alive.clone();
         let handler_task = tokio::spawn(async move {
@@ -442,6 +926,7 @@ impl ExportBrowser {
         let lease = Arc::new(BrowserLease {
             id: lease_id,
             browser: AsyncMutex::new(browser),
+            owned_child: Mutex::new(owned_child),
             profile,
             pid,
             alive,
@@ -456,22 +941,28 @@ impl ExportBrowser {
             Ok(ver) => {
                 let major = parse_chromium_major(&ver.product).unwrap_or(0);
                 if major < 111 {
+                    self.emit_browser_diagnostic(
+                        cst_collect::SeverityLevel::Warn,
+                        "version_incompatible",
+                        launch_mode,
+                        Some(&canonical_exe),
+                        &format!("浏览器版本过低：{}", ver.product),
+                    );
                     lease.dispose().await;
-                    return Err(ServiceError::new(
-                        ServiceErrorKind::Unavailable,
-                        "export_browser_incompatible",
-                        "导出需要 Chromium 111 或更新版本，请更新 Edge / Chrome 或设置 CST_EXPORT_BROWSER。",
-                    ));
+                    return Err(incompatible_browser_error());
                 }
                 Ok(lease)
             }
-            Err(_) => {
+            Err(err) => {
+                self.emit_browser_diagnostic(
+                    cst_collect::SeverityLevel::Warn,
+                    "version_check",
+                    launch_mode,
+                    Some(&canonical_exe),
+                    &err.to_string(),
+                );
                 lease.dispose().await;
-                Err(ServiceError::new(
-                    ServiceErrorKind::Unavailable,
-                    "export_browser_launch_failed",
-                    "导出浏览器无法启动，请检查浏览器版本、运行权限或 CST_EXPORT_BROWSER 路径。",
-                ))
+                Err(launch_failed_error())
             }
         }
     }
@@ -793,5 +1284,240 @@ impl ExportBrowser {
         for h in handles {
             let _ = h.await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    struct MemorySubscriber {
+        events: StdMutex<Vec<cst_collect::CollectedEvent>>,
+    }
+
+    impl cst_collect::EventSubscriber for MemorySubscriber {
+        fn filter(&self) -> cst_collect::SubscriptionFilter {
+            cst_collect::SubscriptionFilter::all(cst_collect::SeverityLevel::Debug)
+        }
+
+        fn on_collected_event(&self, event: &cst_collect::CollectedEvent) {
+            self.events.lock().unwrap().push(event.clone());
+        }
+    }
+
+    #[test]
+    fn parse_devtools_active_port_validates_port_and_ws_path() {
+        assert_eq!(
+            parse_devtools_active_port("54459\r\n/devtools/browser/abc-123\r\n"),
+            Some("ws://127.0.0.1:54459/devtools/browser/abc-123".to_owned())
+        );
+        assert_eq!(
+            parse_devtools_active_port("\n  9222 \n  /devtools/browser/01234567-89ab\n"),
+            Some("ws://127.0.0.1:9222/devtools/browser/01234567-89ab".to_owned())
+        );
+        assert_eq!(parse_devtools_active_port("0\n/devtools/browser/abc"), None);
+        assert_eq!(
+            parse_devtools_active_port("not-a-port\n/devtools/browser/abc"),
+            None
+        );
+        assert_eq!(parse_devtools_active_port("9222\n/devtools/page/abc"), None);
+        assert_eq!(
+            parse_devtools_active_port("9222\n/devtools/browser/bad path"),
+            None
+        );
+        assert_eq!(parse_devtools_active_port("9222\n"), None);
+        assert_eq!(parse_devtools_active_port(""), None);
+    }
+
+    #[test]
+    fn format_diagnostic_detail_redacts_secrets_and_truncates_utf8_safely() {
+        let raw = format!(
+            "  Bearer secret-token-123\n  http://127.0.0.1:8080/?ticket=topsecret&ok=1  {}",
+            "中".repeat(500)
+        );
+        let formatted = format_diagnostic_detail(&raw);
+        assert!(!formatted.contains("secret-token-123"));
+        assert!(!formatted.contains("topsecret"));
+        assert!(!formatted.contains('\n'));
+        assert!(formatted.ends_with("..."));
+        assert!(formatted.chars().count() <= MAX_DIAGNOSTIC_DETAIL_CHARS + 3);
+    }
+
+    #[test]
+    fn launch_and_incompatible_messages_respect_env_override_policy() {
+        assert!(!launch_failed_message_with_policy(false).contains("CST_EXPORT_BROWSER"));
+        assert!(launch_failed_message_with_policy(true).contains("CST_EXPORT_BROWSER"));
+        assert!(!incompatible_browser_message_with_policy(false).contains("CST_EXPORT_BROWSER"));
+        assert!(incompatible_browser_message_with_policy(true).contains("CST_EXPORT_BROWSER"));
+    }
+
+    #[test]
+    fn build_unelevated_browser_args_includes_headless_port_profile_and_log() {
+        let profile = Path::new(r"E:\tmp\2026-12-18\browser-profile");
+        let log = profile.join("browser-launch.log");
+        let args: Vec<String> = build_unelevated_browser_args(profile, &log)
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.iter().any(|a| a == "--headless=new"));
+        assert!(args.iter().any(|a| a == "--remote-debugging-port=0"));
+        assert!(args.iter().any(|a| a == "--enable-automation"));
+        assert!(args.iter().any(|a| a == "--enable-logging"));
+        assert!(
+            args.iter()
+                .any(|a| a == &format!("--user-data-dir={}", profile.display()))
+        );
+        assert!(
+            args.iter()
+                .any(|a| a == &format!("--log-file={}", log.display()))
+        );
+    }
+
+    #[tokio::test]
+    async fn read_launch_log_tail_reads_tail_and_handles_missing_file() {
+        let dir = std::env::temp_dir().join(format!("cst-browser-log-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("missing.log");
+        assert!(read_launch_log_tail(&missing).await.is_none());
+
+        let log = dir.join("browser-launch.log");
+        let content = format!("{}TAIL_MARKER", "a".repeat(MAX_LAUNCH_LOG_TAIL_BYTES + 128));
+        fs::write(&log, content).unwrap();
+        let tail = read_launch_log_tail(&log).await.expect("tail present");
+        assert!(tail.ends_with("TAIL_MARKER"));
+        assert!(tail.len() <= MAX_LAUNCH_LOG_TAIL_BYTES);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn browser_launch_failure_emits_diagnostic_event_with_detail() {
+        let dir = std::env::temp_dir().join(format!("cst-browser-diag-{}", Uuid::new_v4()));
+        let work_dir = dir.join("work");
+        let fake_exe = dir.join("fake-browser.exe");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&fake_exe, b"not-a-valid-pe-binary").unwrap();
+
+        let hub = cst_collect::CollectionHub::new(
+            cst_collect::ProcessRole::Server,
+            std::process::id(),
+            "test-instance",
+            Arc::new(cst_collect::fallback_utc_rfc3339_millis),
+        );
+        let sub = Arc::new(MemorySubscriber {
+            events: StdMutex::new(Vec::new()),
+        });
+        let _guard = hub.subscribe(sub.clone());
+
+        let mut opts = ExportBrowserOptions::new(&work_dir).with_collection_hub(hub);
+        opts.executable_path = Some(fake_exe);
+        let browser = ExportBrowser::new(opts);
+
+        let err = browser
+            .run(CancellationToken::new(), |_page, _lease| async { Ok(()) })
+            .await
+            .expect_err("invalid browser executable must fail");
+        assert_eq!(err.code, "export_browser_launch_failed");
+
+        let events = sub.events.lock().unwrap();
+        assert!(
+            events.iter().any(|e| {
+                e.event_name == "export.browser_launch"
+                    && e.error
+                        .as_ref()
+                        .is_some_and(|detail| !detail.error_message.trim().is_empty())
+            }),
+            "expected export.browser_launch diagnostic event with non-empty detail, got: {:?}",
+            *events
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn devtools_active_port_connect_config_preserves_viewport_and_version() {
+        let Ok(candidates) = resolve_browser_candidates(None) else {
+            return;
+        };
+        let exe = candidates[0].clone();
+        let dir = std::env::temp_dir().join(format!("cst-browser-ws-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let log_file = dir.join("browser-launch.log");
+        let args = build_unelevated_browser_args(&dir, &log_file);
+
+        let mut child = std::process::Command::new(&exe)
+            .args(&args)
+            .current_dir(&dir)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn local browser");
+        let pid = child.id();
+
+        let port_file = dir.join("DevToolsActivePort");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let ws_url = loop {
+            if let Ok(content) = tokio::fs::read_to_string(&port_file).await
+                && let Some(url) = parse_devtools_active_port(&content)
+            {
+                break url;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for DevToolsActivePort"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        };
+
+        let handler_config = HandlerConfig {
+            ignore_https_errors: true,
+            ignore_invalid_messages: true,
+            viewport: Some(export_viewport()),
+            context_ids: Vec::new(),
+            request_timeout: Duration::from_secs(30),
+            request_intercept: false,
+            cache_enabled: true,
+        };
+        let (mut browser, mut handler) = Browser::connect_with_config(ws_url, handler_config)
+            .await
+            .expect("connect_with_config via DevToolsActivePort");
+        let handler_task = tokio::spawn(async move {
+            while let Some(ev) = handler.next().await {
+                if ev.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let ver = browser.version().await.expect("version");
+        assert!(parse_chromium_major(&ver.product).unwrap_or(0) >= 111);
+
+        let ctx = browser
+            .create_browser_context(CreateBrowserContextParams::default())
+            .await
+            .expect("create context");
+        let target = CreateTargetParams::builder()
+            .url("about:blank")
+            .browser_context_id(ctx.clone())
+            .build()
+            .unwrap();
+        let page = browser.new_page(target).await.expect("new page");
+        let metrics: (u32, f64) = page
+            .evaluate("[window.innerWidth, window.devicePixelRatio]")
+            .await
+            .unwrap()
+            .into_value()
+            .unwrap();
+        assert_eq!(metrics.0, 1240);
+        assert!((metrics.1 - 2.0).abs() < 0.01);
+
+        let _ = browser.dispose_browser_context(ctx).await;
+        let _ = browser.close().await;
+        handler_task.abort();
+        let _ = handler_task.await;
+        kill_process_tree(Some(pid)).await;
+        let _ = child.wait();
+        remove_dir_retry(&dir).await;
     }
 }

@@ -567,3 +567,15 @@ pub fn create_chromiumoxide_renderer(
     let renderer = ChromiumoxideRenderer::new(origin, ExportBrowserOptions::new(work_dir))?;
     Ok(Arc::new(renderer))
 }
+
+pub fn create_chromiumoxide_renderer_with_hub(
+    origin: &str,
+    work_dir: impl Into<std::path::PathBuf>,
+    hub: Arc<cst_collect::CollectionHub>,
+) -> Result<Arc<dyn ExportRenderer>, ServiceError> {
+    let renderer = ChromiumoxideRenderer::new(
+        origin,
+        ExportBrowserOptions::new(work_dir).with_collection_hub(hub),
+    )?;
+    Ok(Arc::new(renderer))
+}

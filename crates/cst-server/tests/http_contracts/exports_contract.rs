@@ -1069,6 +1069,140 @@ async fn chromiumoxide_browser_reuse_context_isolation_crash_recovery_and_render
     srv_task.abort();
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn elevated_export_browser_spawns_unelevated_medium_il_child_and_exports_png() {
+    if !cst_os::is_elevated().unwrap_or(false) {
+        return;
+    }
+
+    let candidates = cst_server::exports::browser::resolve_browser_candidates(None)
+        .expect("at least one local Chromium browser must be installed");
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let origin = format!("http://127.0.0.1:{port}");
+    let html_state: Arc<Mutex<String>> = Arc::new(Mutex::new(
+        r#"<!DOCTYPE html><html data-export-receiver="ready"><script>addEventListener('message',()=>{document.documentElement.dataset.exportState='ready'})</script><style>body{margin:0}.export-message{width:100%}</style><main class="export-document"><section class="export-message" style="height:1800px;background:rgb(190,30,20)"></section><section class="export-message" style="height:2500px;background:rgb(30,180,40)"></section></main></html>"#.to_owned(),
+    ));
+    let html_for_srv = html_state.clone();
+    let srv_task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let html = html_for_srv.lock().unwrap().clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let body = html.into_bytes();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            });
+        }
+    });
+
+    struct PrintSub;
+    impl cst_collect::EventSubscriber for PrintSub {
+        fn filter(&self) -> cst_collect::SubscriptionFilter {
+            cst_collect::SubscriptionFilter::all(cst_collect::SeverityLevel::Debug)
+        }
+        fn on_collected_event(&self, event: &cst_collect::CollectedEvent) {
+            eprintln!(
+                "DIAG_EVENT name={} level={:?} msg={} err={:?}",
+                event.event_name, event.level, event.message, event.error
+            );
+        }
+    }
+
+    let hub = cst_collect::CollectionHub::new(
+        cst_collect::ProcessRole::Server,
+        std::process::id(),
+        "elevated-test",
+        Arc::new(cst_collect::fallback_utc_rfc3339_millis),
+    );
+    let _sub_guard = hub.subscribe(Arc::new(PrintSub));
+
+    for exe in candidates {
+        let dir = TempDirGuard::new("export-elevated");
+        let work_dir = dir.path().join("work");
+        let mut browser_opts =
+            ExportBrowserOptions::new(&work_dir).with_collection_hub(hub.clone());
+        browser_opts.executable_path = Some(exe.clone());
+
+        let browser = ExportBrowser::new(browser_opts.clone());
+        let cancel = CancellationToken::new();
+        let pid = browser
+            .run(cancel.clone(), |page, lease| async move {
+                page.goto("about:blank").await.unwrap();
+                Ok(lease.pid().expect("spawned browser pid"))
+            })
+            .await
+            .unwrap_or_else(|e| panic!("elevated launch failed for {}: {:?}", exe.display(), e));
+
+        let child_token = cst_os::query_process_token_info(pid)
+            .expect("query child token")
+            .expect("child process alive");
+        eprintln!(
+            "CHILD_TOKEN exe={} pid={} elevated={} session={}",
+            exe.display(),
+            pid,
+            child_token.elevated,
+            child_token.session_id,
+        );
+        assert!(
+            !child_token.elevated,
+            "export browser {} (pid={pid}) must be de-elevated under UAC elevated server",
+            exe.display()
+        );
+        browser.close().await;
+        assert_eq!(fs::read_dir(&work_dir).unwrap().count(), 0);
+
+        let renderer = ChromiumoxideRenderer::new(&origin, browser_opts).unwrap();
+        let png_snap = fixture_snapshot("png");
+        let mut pages: Vec<Vec<u8>> = Vec::new();
+        {
+            let pages_ref = &mut pages;
+            let mut emit = |ext: &'static str,
+                            bytes: Vec<u8>|
+             -> pi_agent::BoxFuture<
+                '_,
+                Result<(), cst_server::error::ServiceError>,
+            > {
+                assert_eq!(ext, "png");
+                pages_ref.push(bytes);
+                Box::pin(async { Ok(()) })
+            };
+            renderer
+                .render(&png_snap, &mut emit, CancellationToken::new())
+                .await
+                .unwrap_or_else(|e| {
+                    panic!("elevated PNG render failed for {}: {:?}", exe.display(), e)
+                });
+        }
+        assert_eq!(
+            pages.len(),
+            2,
+            "expected 2 PNG slices for {}",
+            exe.display()
+        );
+        for png in &pages {
+            let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
+            assert_eq!(width, 2480);
+        }
+        renderer.close().await;
+        println!(
+            "ELEVATED_EXPORT_PASS exe={} child_pid={} child_elevated={} png_pages={}",
+            exe.display(),
+            pid,
+            child_token.elevated,
+            pages.len()
+        );
+    }
+
+    srv_task.abort();
+}
+
 #[test]
 fn artifact_sessions_dir_rejects_ntfs_junction_escape() {
     let dir = TempDirGuard::new("export-junction");

@@ -17,8 +17,8 @@ use crate::discovery::{
 };
 use crate::error::{MutationError, ServiceError, ServiceErrorKind};
 use crate::exports::{
-    ExportDirectoryOpenerFn, ExportRenderer, SessionExportStore, create_chromiumoxide_renderer,
-    default_export_directory_opener,
+    ExportDirectoryOpenerFn, ExportRenderer, SessionExportStore,
+    create_chromiumoxide_renderer_with_hub, default_export_directory_opener,
 };
 use crate::locks::KeyedLocks;
 use crate::mode::{CallerIdentity, ModeController, ModeControllerConfig};
@@ -242,9 +242,10 @@ impl ServerState {
         let metadata_dir = strip_windows_verbatim_prefix(&host.kit().exports_dir());
         let initial_origin = format!("http://127.0.0.1:{initial_port}");
         let export_renderer = config.export_renderer.clone().unwrap_or_else(|| {
-            create_chromiumoxide_renderer(
+            create_chromiumoxide_renderer_with_hub(
                 &initial_origin,
                 metadata_dir.join("work").join("browsers"),
+                host.collection_hub().clone(),
             )
             .expect("default export renderer")
         });
