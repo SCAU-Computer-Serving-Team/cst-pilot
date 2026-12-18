@@ -1,4 +1,8 @@
-use std::{cell::Cell, rc::Rc, sync::atomic::Ordering};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use anyhow::Context as _;
 use gpui_util::ResultExt;
@@ -1441,8 +1445,10 @@ impl WindowsWindowInner {
     }
 
     fn handle_vsync_msg(&self, handle: HWND) -> Option<isize> {
-        // Clear before drawing so any VSync tick arriving during this frame is never lost.
-        self.state.vsync_pending.store(false, Ordering::Release);
+        // Keep `vsync_pending` armed until `draw_window` finishes so a slow GPU frame
+        // cannot queue a back-to-back `WM_GPUI_VSYNC` in `QS_POSTMESSAGE` and starve
+        // lower-priority hardware input (`QS_INPUT`).
+        let _reset_vsync = ResetVsyncPending(&self.state.vsync_pending);
         if self.state.in_size_move_loop.get()
             && !self.state.resizing_in_loop.get()
             && self.state.pending_move_notify.get()
@@ -1972,6 +1978,14 @@ fn get_frame_thicknessy(dpi: u32) -> i32 {
     resize_frame_thickness + padding_thickness
 }
 
+struct ResetVsyncPending<'a>(&'a AtomicBool);
+
+impl Drop for ResetVsyncPending<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 fn should_apply_cursor_change(
     prev_cursor: Option<HCURSOR>,
     next_cursor: Option<HCURSOR>,
@@ -2008,7 +2022,9 @@ fn notify_frame_changed(handle: HWND) {
 
 #[cfg(test)]
 mod cursor_change_tests {
-    use super::should_apply_cursor_change;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::{ResetVsyncPending, should_apply_cursor_change};
     use windows::Win32::UI::WindowsAndMessaging::HCURSOR;
 
     #[test]
@@ -2022,5 +2038,15 @@ mod cursor_change_tests {
         assert!(!should_apply_cursor_change(arrow, open_hand, true, false));
         assert!(should_apply_cursor_change(arrow, None, false, false));
         assert!(should_apply_cursor_change(None, open_hand, false, false));
+    }
+
+    #[test]
+    fn reset_vsync_pending_stays_armed_until_scope_exits() {
+        let pending = AtomicBool::new(true);
+        {
+            let _guard = ResetVsyncPending(&pending);
+            assert!(pending.load(Ordering::Acquire));
+        }
+        assert!(!pending.load(Ordering::Acquire));
     }
 }

@@ -601,6 +601,18 @@ impl Platform for WindowsPlatform {
         let mut msg = MSG::default();
         unsafe {
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                if msg.message == WM_GPUI_VSYNC {
+                    // Win32 serves posted messages (`WM_GPUI_VSYNC`) before hardware input
+                    // (`QS_INPUT`). Drain pending discrete input first so slow frames on
+                    // low-end GPUs never starve clicks or typing while keeping mouse-move
+                    // delivery bounded so 1000Hz+ mice cannot starve frame presentation.
+                    drain_pending_input_messages(|input_msg| {
+                        if !self.inner.translate_accelerator(input_msg) {
+                            _ = TranslateMessage(input_msg);
+                            DispatchMessageW(input_msg);
+                        }
+                    });
+                }
                 if !self.inner.translate_accelerator(&msg) {
                     _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -1831,6 +1843,108 @@ fn handle_gpu_device_lost(
     Ok(())
 }
 
+const MAX_PRE_VSYNC_INPUT_MESSAGES: usize = 32;
+const MAX_COALESCED_MOUSE_MOVES: usize = 16;
+
+/// Drains pending keyboard and mouse input messages before dispatching a posted
+/// `WM_GPUI_VSYNC` tick. Coalesces consecutive `WM_MOUSEMOVE` messages so high-polling-rate
+/// mice never starve frame presentation, while guaranteeing discrete clicks, wheels, and
+/// keystrokes are always delivered ahead of back-to-back VSync ticks in chronological order.
+unsafe fn drain_pending_input_messages(mut dispatch: impl FnMut(&MSG)) -> usize {
+    let mut drained = 0;
+    let mut pending_mouse_move: Option<MSG> = None;
+    let mut coalesced_mouse_moves = 0usize;
+    let mut nc_mouse_move_seen = false;
+
+    while drained < MAX_PRE_VSYNC_INPUT_MESSAGES {
+        let mut input_msg = MSG::default();
+        if unsafe { PeekMessageW(&mut input_msg, None, WM_KEYFIRST, WM_KEYLAST, PM_REMOVE) }
+            .as_bool()
+        {
+            dispatch(&input_msg);
+            drained += 1;
+            continue;
+        }
+        if unsafe {
+            PeekMessageW(
+                &mut input_msg,
+                None,
+                WM_NCMOUSEMOVE,
+                WM_NCXBUTTONDBLCLK,
+                PM_NOREMOVE,
+            )
+        }
+        .as_bool()
+        {
+            let is_nc_move = input_msg.message == WM_NCMOUSEMOVE;
+            if !is_nc_move || !nc_mouse_move_seen {
+                if unsafe {
+                    PeekMessageW(
+                        &mut input_msg,
+                        None,
+                        WM_NCMOUSEMOVE,
+                        WM_NCXBUTTONDBLCLK,
+                        PM_REMOVE,
+                    )
+                }
+                .as_bool()
+                {
+                    nc_mouse_move_seen |= input_msg.message == WM_NCMOUSEMOVE;
+                    if let Some(mv) = pending_mouse_move.take() {
+                        dispatch(&mv);
+                        drained += 1;
+                    }
+                    dispatch(&input_msg);
+                    drained += 1;
+                    continue;
+                }
+            }
+        }
+        if unsafe {
+            PeekMessageW(
+                &mut input_msg,
+                None,
+                WM_MOUSEFIRST,
+                WM_MOUSELAST,
+                PM_NOREMOVE,
+            )
+        }
+        .as_bool()
+        {
+            if input_msg.message == WM_MOUSEMOVE {
+                if coalesced_mouse_moves < MAX_COALESCED_MOUSE_MOVES
+                    && unsafe {
+                        PeekMessageW(&mut input_msg, None, WM_MOUSEMOVE, WM_MOUSEMOVE, PM_REMOVE)
+                    }
+                    .as_bool()
+                {
+                    pending_mouse_move = Some(input_msg);
+                    coalesced_mouse_moves += 1;
+                    continue;
+                }
+            } else if unsafe {
+                PeekMessageW(&mut input_msg, None, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE)
+            }
+            .as_bool()
+            {
+                if let Some(mv) = pending_mouse_move.take() {
+                    dispatch(&mv);
+                    drained += 1;
+                }
+                dispatch(&input_msg);
+                drained += 1;
+                continue;
+            }
+        }
+        break;
+    }
+    if let Some(mv) = pending_mouse_move.take() {
+        dispatch(&mv);
+        drained += 1;
+    }
+    drained
+}
+
 const PLATFORM_WINDOW_CLASS_NAME: PCWSTR = w!("Zed::PlatformWindow");
 
 fn register_platform_window_class() {
@@ -1948,7 +2062,14 @@ mod tests {
     };
     use windows::core::{PCWSTR, PWSTR};
 
-    use super::{encode_restart_arguments, username_and_password};
+    use super::{drain_pending_input_messages, encode_restart_arguments, username_and_password};
+    use crate::WM_GPUI_VSYNC;
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, PostMessageW, WINDOW_STYLE,
+        WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WS_EX_TOOLWINDOW,
+    };
+    use windows::core::w;
 
     #[test]
     fn test_read_credential_with_username() {
@@ -2043,5 +2164,81 @@ mod tests {
                 vec![12],
             )),
         );
+    }
+
+    #[test]
+    fn test_drain_pending_input_before_vsync_delivers_discrete_input_and_caps_mouse_moves() {
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                None,
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("create test window")
+        };
+
+        unsafe {
+            // Queue a VSync tick alongside discrete keyboard/click input and repeated mouse moves.
+            PostMessageW(Some(hwnd), WM_GPUI_VSYNC, WPARAM(0), LPARAM(0)).unwrap();
+            PostMessageW(Some(hwnd), WM_MOUSEMOVE, WPARAM(0), LPARAM(1)).unwrap();
+            PostMessageW(Some(hwnd), WM_MOUSEMOVE, WPARAM(0), LPARAM(2)).unwrap();
+            PostMessageW(Some(hwnd), WM_LBUTTONDOWN, WPARAM(0), LPARAM(3)).unwrap();
+            PostMessageW(Some(hwnd), WM_NCLBUTTONDOWN, WPARAM(0), LPARAM(4)).unwrap();
+            PostMessageW(Some(hwnd), WM_KEYDOWN, WPARAM(0x41), LPARAM(0)).unwrap();
+        }
+
+        let mut drained_msgs = Vec::new();
+        let count = unsafe {
+            drain_pending_input_messages(|msg| {
+                drained_msgs.push((msg.message, msg.lParam.0));
+            })
+        };
+
+        // Keyboard, non-client click, client click, and the latest coalesced mouse move are all
+        // drained before VSync while leaving WM_GPUI_VSYNC untouched in the queue.
+        assert!(drained_msgs.iter().any(|&(m, _)| m == WM_KEYDOWN));
+        assert!(drained_msgs.iter().any(|&(m, _)| m == WM_NCLBUTTONDOWN));
+        let move_pos = drained_msgs
+            .iter()
+            .position(|&(m, lp)| m == WM_MOUSEMOVE && lp == 2)
+            .expect("latest coalesced WM_MOUSEMOVE should be dispatched");
+        let click_pos = drained_msgs
+            .iter()
+            .position(|&(m, lp)| m == WM_LBUTTONDOWN && lp == 3)
+            .expect("WM_LBUTTONDOWN behind consecutive mouse moves must be dispatched");
+        assert!(
+            move_pos < click_pos,
+            "coalesced mouse move must precede the click"
+        );
+        assert_eq!(
+            drained_msgs
+                .iter()
+                .filter(|&&(m, _)| m == WM_MOUSEMOVE)
+                .count(),
+            1
+        );
+        assert_eq!(count, drained_msgs.len());
+
+        // Drain the remaining messages so the test thread queue stays clean.
+        let mut msg = MSG::default();
+        let mut saw_vsync = false;
+        unsafe {
+            while PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_GPUI_VSYNC {
+                    saw_vsync = true;
+                }
+            }
+            let _ = DestroyWindow(hwnd);
+        }
+        assert!(saw_vsync, "WM_GPUI_VSYNC must remain untouched in queue");
     }
 }
