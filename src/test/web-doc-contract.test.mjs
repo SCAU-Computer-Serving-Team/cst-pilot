@@ -23,7 +23,7 @@ async function collectMarkdown(directory) {
 const files = [
   ...(await collectMarkdown(resolve(root, 'doc'))),
   ...(await collectMarkdown(resolve(root, 'design/asset'))),
-  ...['README.md', 'CHANGELOG.md', 'DESIGN.md', 'AGENTS.md', 'THIRD-PARTY-NOTICES.md'].map(name => resolve(root, name)),
+  ...['README.md', 'PRIVACY.md', 'CHANGELOG.md', 'DESIGN.md', 'AGENTS.md', 'THIRD-PARTY-NOTICES.md'].map(name => resolve(root, name)),
 ];
 const slug = text => text.toLowerCase().replace(/`/g, '').replace(/[^\p{L}\p{N}_\- ]/gu, '').replace(/ /g, '-');
 
