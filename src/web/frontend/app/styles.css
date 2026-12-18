@@ -79,7 +79,6 @@ a:focus-visible, button:focus-visible, summary:focus-visible, .markdown-table:fo
 .sidebar-session-visual.selected, .sidebar-session-visual[data-selected] { color: var(--text-primary); font-weight: 500; }
 .sidebar-session-visual[data-disabled] { opacity: 0.45; }
 .sidebar-session-visual span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sidebar-session-running-dot { flex: 0 0 6px; width: 6px; height: 6px; border-radius: var(--radius-full); background: var(--accent-solid); }
 .sidebar-empty { padding: var(--space-inline) var(--space-component); margin: 0; color: var(--text-secondary); font-size: var(--font-ui); line-height: var(--line-ui); }
 /* 侧栏底栏 fMdf9：对齐桌面端（无顶边框；左侧账号按钮 + 右侧 32×32 设置按钮） */
 .sidebar-footer { flex-shrink: 0; padding-top: var(--space-inline); }

@@ -73,8 +73,8 @@ use crate::shell::search_state::{
     ExpandAction, SEARCH_PAGE_SIZE, SidebarSearchState, search_local_preloaded_sessions,
 };
 use crate::shell::sidebar::{
-    ShellRoute, SidebarCallbacks, filter_recent_sidebar_sessions, render_sidebar,
-    render_sidebar_exiting,
+    CompletedUnreadTracker, ShellRoute, SidebarCallbacks, filter_recent_sidebar_sessions,
+    render_sidebar, render_sidebar_exiting,
 };
 use crate::shell::topbar::{TopbarCallbacks, render_topbar, render_window_caption_controls};
 use crate::shell::window_bounds::{
@@ -236,6 +236,7 @@ pub struct AppShell {
     sidebar_pending_save: Option<bool>,
     sidebar_batch_mode: bool,
     sidebar_selected_ids: BTreeSet<String>,
+    completed_unread: CompletedUnreadTracker,
     sidebar_context_menu: Option<(String, Point<Pixels>)>,
     sidebar_menu_prior_focus: Option<FocusHandle>,
     sidebar_menu_focus: FocusHandle,

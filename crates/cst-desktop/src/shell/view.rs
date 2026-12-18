@@ -12,6 +12,7 @@ impl Render for AppShell {
         let viewport_size = window.viewport_size();
 
         let sidebar_sessions = self.all_sessions_view.read(cx).visible_sessions();
+        self.completed_unread.retain_existing(&sidebar_sessions);
         self.sidebar_selected_ids
             .retain(|id| sidebar_sessions.iter().any(|session| &session.id == id));
         if self
@@ -73,6 +74,9 @@ impl Render for AppShell {
         let (active_session_id, active_view) = self
             .client
             .with_workspace(|ws| (ws.active_session_id().map(str::to_owned), ws.active_view()));
+        if active_chat && let Some(ref sid) = active_session_id {
+            self.completed_unread.mark_read(sid);
+        }
 
         if self.tooltip_session != active_session_id {
             self.tooltip_session.clone_from(&active_session_id);

@@ -53,3 +53,78 @@ export function groupSessions<T extends { updatedAt?: string }>(sessions: readon
 	}
 	return groups.filter((group) => group.sessions.length > 0);
 }
+
+export type CompletedUnreadSnapshot = {
+	runningIds: ReadonlySet<string>;
+	unreadIds: ReadonlySet<string>;
+};
+
+export function createCompletedUnreadSnapshot(): CompletedUnreadSnapshot {
+	return { runningIds: new Set(), unreadIds: new Set() };
+}
+
+/** 仅匹配会话正文对话页 `/s/:id`，子页 `/tree`、`/export` 返回 null。 */
+export function activeChatSessionIdFromPath(pathname: string): string | null {
+	const match = /^\/s\/([^/]+)\/?$/.exec(pathname);
+	if (!match) return null;
+	try {
+		return decodeURIComponent(match[1]);
+	} catch {
+		return match[1];
+	}
+}
+
+function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+	if (a.size !== b.size) return false;
+	for (const item of a) {
+		if (!b.has(item)) return false;
+	}
+	return true;
+}
+
+/**
+ * 同步后台完成未读集合（与桌面端 `CompletedUnreadTracker::reconcile` 对齐）：
+ * - 非当前对话会话由 `running: true` 转为 `running: false` 时记入未读集合；
+ * - 会话重新开始运行、切入其对话正文或被移除时立即清除未读标记。
+ */
+export function reconcileCompletedUnread(
+	prev: CompletedUnreadSnapshot,
+	sessions: readonly { id: string; running?: boolean }[],
+	activeChatSessionId: string | null,
+): CompletedUnreadSnapshot {
+	const nextRunning = new Set<string>();
+	const nextUnread = new Set<string>(prev.unreadIds);
+	const present = new Set<string>();
+
+	for (const session of sessions) {
+		present.add(session.id);
+		const isActiveChat = activeChatSessionId === session.id;
+		if (session.running) {
+			nextRunning.add(session.id);
+			nextUnread.delete(session.id);
+		} else if (isActiveChat) {
+			nextUnread.delete(session.id);
+		} else if (prev.runningIds.has(session.id)) {
+			nextUnread.add(session.id);
+		}
+	}
+
+	for (const id of nextUnread) {
+		if (!present.has(id)) nextUnread.delete(id);
+	}
+	if (activeChatSessionId) {
+		nextUnread.delete(activeChatSessionId);
+	}
+
+	if (sameStringSet(prev.runningIds, nextRunning) && sameStringSet(prev.unreadIds, nextUnread)) {
+		return prev;
+	}
+	return { runningIds: nextRunning, unreadIds: nextUnread };
+}
+
+export function markCompletedSessionRead(prev: CompletedUnreadSnapshot, sessionId: string): CompletedUnreadSnapshot {
+	if (!prev.unreadIds.has(sessionId)) return prev;
+	const nextUnread = new Set(prev.unreadIds);
+	nextUnread.delete(sessionId);
+	return { runningIds: prev.runningIds, unreadIds: nextUnread };
+}

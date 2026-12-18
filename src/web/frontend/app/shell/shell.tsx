@@ -61,7 +61,15 @@ import { sampleSessions } from "./sample-sessions";
 import { matchQuery } from "./search-matcher";
 import { SessionActionsOverlay, useSessionActions } from "./session-actions";
 import { SessionEntry } from "./session-entry";
-import { filterRecentSessions, RECENT_SESSION_LIMIT } from "./session-list";
+import {
+	activeChatSessionIdFromPath,
+	type CompletedUnreadSnapshot,
+	createCompletedUnreadSnapshot,
+	filterRecentSessions,
+	markCompletedSessionRead,
+	RECENT_SESSION_LIMIT,
+	reconcileCompletedUnread,
+} from "./session-list";
 import { SessionManagementToolbar } from "./session-management";
 import { useWorkspaceSessions } from "./sessions-context";
 import {
@@ -186,6 +194,15 @@ export function Sidebar({
 	}, [startup, ready]);
 	const sourceSessions = preview ? sampleSessions : state.sessions;
 	const activeSessionId = useMemo(() => extractActiveSessionId(location.pathname), [location.pathname]);
+	const activeChatSessionId = useMemo(() => activeChatSessionIdFromPath(location.pathname), [location.pathname]);
+	const [completedUnread, setCompletedUnread] = useState<CompletedUnreadSnapshot>(createCompletedUnreadSnapshot);
+	useEffect(() => {
+		if (preview) {
+			setCompletedUnread(createCompletedUnreadSnapshot());
+			return;
+		}
+		setCompletedUnread((prev) => reconcileCompletedUnread(prev, state.sessions, activeChatSessionId));
+	}, [preview, state.sessions, activeChatSessionId]);
 	const sessions = useMemo(() => filterRecentSessions(sourceSessions, "", RECENT_SESSION_LIMIT), [sourceSessions]);
 	const hasSearchQuery = searchQuery.trim().length > 0;
 
@@ -902,6 +919,7 @@ export function Sidebar({
 												inactive={!recentOpen || inactive}
 												preview={preview}
 												showMoreButton
+												completedUnread={completedUnread.unreadIds.has(session.id)}
 												menuOpen={actions.menu?.id === session.id}
 												viewTransition={
 													location.pathname.startsWith("/settings") ||
@@ -911,7 +929,10 @@ export function Sidebar({
 													setMenu(null);
 													management.toggle(session.id);
 												}}
-												onNavigate={() => onNavigate?.()}
+												onNavigate={() => {
+													setCompletedUnread((prev) => markCompletedSessionRead(prev, session.id));
+													onNavigate?.();
+												}}
 												onOpenMenu={(x, y, toggle) => openSessionMenu(session, x, y, toggle)}
 											/>
 										))}

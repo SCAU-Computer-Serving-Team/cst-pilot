@@ -44,10 +44,16 @@ impl AppShell {
             let s10 = entity.clone();
             let s11 = entity.clone();
 
+            let context_menu_sid = self
+                .sidebar_context_menu
+                .as_ref()
+                .map(|(id, _)| id.as_str());
             let sidebar_el = render_sidebar(
                 self.route,
                 active_session_id,
                 &sidebar_sessions,
+                self.completed_unread.unread_ids(),
+                context_menu_sid,
                 window,
                 cx,
                 &self.sidebar_search_input,
@@ -225,6 +231,7 @@ impl AppShell {
                 self.route,
                 active_session_id,
                 &sidebar_sessions,
+                self.completed_unread.unread_ids(),
                 &search_query,
                 self.sidebar_batch_mode,
                 &self.sidebar_selected_ids,

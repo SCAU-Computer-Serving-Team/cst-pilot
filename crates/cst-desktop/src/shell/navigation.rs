@@ -75,6 +75,15 @@ impl AppShell {
         cx.notify();
     }
 
+    pub(super) fn active_chat_session_id(&self) -> Option<String> {
+        if self.route == ShellRoute::Session && self.session_subview == SessionSubView::Chat {
+            self.client
+                .with_workspace(|ws| ws.active_session_id().map(str::to_owned))
+        } else {
+            None
+        }
+    }
+
     pub(super) fn shows_tui(&self) -> bool {
         (self.route == ShellRoute::Home
             || (self.route == ShellRoute::Session && self.session_subview == SessionSubView::Chat))
@@ -246,6 +255,9 @@ impl AppShell {
         }
         self.route = route;
         self.session_subview = subview;
+        if let Some(active_sid) = self.active_chat_session_id() {
+            self.completed_unread.mark_read(&active_sid);
+        }
         let show_tui = self.shows_tui() && !self.client.snapshot().channel_mode.is_web_active();
         self.tui_view
             .update(cx, |tv, cx| tv.set_surface_visible(show_tui, cx));
@@ -458,6 +470,7 @@ impl AppShell {
     pub(super) fn activate_session_by_id(&mut self, session_id: String, cx: &mut Context<Self>) {
         #[cfg(feature = "test-support")]
         crate::ux_probe::mark_input("session_switch");
+        self.completed_unread.mark_read(&session_id);
         self.set_route(ShellRoute::Session, cx);
         self.recent_drawer_open = false;
         self.recent_drawer_prior_focus = None;

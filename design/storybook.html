@@ -62,7 +62,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     context-menu      | 右键菜单         | UWt8w              | 200 × auto    | popover, focusStack
     menu-item         | 菜单项           | UyJBj              | 208 × 32      | hover
   [app · 窗口与对话]
-    sidebar           | 左侧边栏         | L081M1, h5AY3      | 232 × 760     | flip, sidebarShift, popover, modal
+    sidebar           | 左侧边栏         | L081M1, h5AY3, r01Oq | 248 × 760     | flip, sidebarShift, popover, modal
     topbar            | 窗口顶栏         | GElS8, MKlBE       | 1048/1280×40  | segPill, modal
     caption-buttons   | 窗口控制钮       | T1U1Xf             | 120 × 40      | hover, modal
     chat-header       | 对话标题栏       | HUkqs              | 1040 × 44     | popover
@@ -493,7 +493,7 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .sb-hud-toggle > span:not(:has(svg)):not(.mono):not(.cjk),
   .sb-ruler-trigger > span:not(:has(svg)):not(.drop-chevron):not(.mono):not(.cjk),
   .sb-visual-opt-btn > span:not(:has(svg)):not(.sb-debug-dot):not(.drop-chevron):not(.cjk),
-  .sidebar-row-item > span:not(:has(svg)):not(.chk-box):not(.mono):not(.cjk),
+  .sidebar-row-item > span:not(:has(svg)):not(.chk-box):not(.sidebar-row-trailing):not(.mono):not(.cjk),
   .session-row-master > span:not(:has(svg)):not(.mono):not(.cjk),
   .toast-item > span:not(:has(svg)):not(.mono):not(.cjk),
   .inline-disclosure > span:not(:has(svg)):not(.mono):not(.cjk):not(.drop-chevron):not(.disc-chevron),
@@ -4582,6 +4582,8 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     border-radius: 4px;
     display: flex;
     align-items: center;
+    justify-content: space-between;
+    gap: 8px;
     overflow: hidden;
     transition: background var(--fast) var(--ease-out);
   }
@@ -4599,7 +4601,8 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
   .sidebar-managing .sidebar-row-chk { opacity: 1; transform: scale(1); pointer-events: auto; }
   .sidebar-row-label {
     display: block;
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -4607,6 +4610,35 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     transition: transform var(--normal) var(--ease-out), width var(--normal) var(--ease-out);
   }
   .sidebar-managing .sidebar-row-label { transform: translateX(24px); width: calc(100% - 24px); }
+  .sidebar-row-trailing {
+    position: relative;
+    width: 20px;
+    height: 20px;
+    flex: 0 0 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .sidebar-row-unread-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-full);
+    background: var(--accent-solid);
+    transition: opacity var(--fast) var(--ease-out);
+  }
+  .sidebar-row-more {
+    position: absolute;
+    inset: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    opacity: 0;
+    transition: opacity var(--fast) var(--ease-out);
+  }
+  .sidebar-row-item:hover .sidebar-row-unread-dot { opacity: 0; }
+  .sidebar-row-item:hover .sidebar-row-more { opacity: 1; }
+  .sidebar-managing .sidebar-row-trailing { display: none; }
 
   .settings-tabs-bar {
     position: relative;
@@ -6044,8 +6076,9 @@ SIDEBAR GROUPS & QUICK INDEX (grep "@story:<id>"):
     ]
   },
   "penMasters": {
-    "L081M1": "232 × 760 px",
-    "h5AY3":  "232 × 760 px",
+    "L081M1": "248 × 760 px",
+    "h5AY3":  "248 × 760 px",
+    "r01Oq":  "216 × 36 px",
     "T1U1Xf": "120 × 40 px",
     "GElS8":  "1048 × 40 px",
     "MKlBE":  "1280 × 40 px",
@@ -7400,16 +7433,16 @@ function mountRunbookOrbitClock(stage, { paint, running = () => true, blurred, s
 
 const STORIES = [
   
-  /* @story:sidebar | pen:L081M1,h5AY3 | cat:layout */
+  /* @story:sidebar | pen:L081M1,h5AY3,r01Oq | cat:layout */
   {
     id: "sidebar",
     category: "00A",
     zh: "侧边栏",
     en: "Sidebar",
-    penIds: ["L081M1", "h5AY3"],
+    penIds: ["L081M1", "h5AY3", "r01Oq"],
     meta: [
-      ["母版尺寸", "232 × 760px · 内边距 0 16 12 16"],
-      ["填充与选中", "$bg-shell · 行高 32px · 选中 $bg-item-active"]
+      ["母版尺寸", "248 × 760px · 内边距 0 16 12 16"],
+      ["填充与状态", "$bg-shell · 行高 36px · 选中 $bg-item-active · 后台完成未读右侧 6×6 $accent-solid 蓝点"]
     ],
     thumb: `
       <div style="width:168px;padding:8px 10px;border-radius:6px;background:var(--bg-shell);border:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:4px;font-size:11px;">
@@ -7423,6 +7456,7 @@ const STORIES = [
       let simulate409 = false;
       let activeId = "s1";
       let checked = new Set(["s2", "s3"]);
+      let unreadIds = new Set(["s2"]);
       let items = [
         { id: "s1", title: "C 盘空间与硬盘信息" },
         { id: "s2", title: "风扇狂转还降频" },
@@ -7436,6 +7470,9 @@ const STORIES = [
       controlsEl.innerHTML = `
         <button type="button" class="tier-1-btn-outline" id="sb00a-mode-btn" style="height:28px;font-size:12px;">
           <span id="sb00a-mode-txt">多选态 h5AY3</span>
+        </button>
+        <button type="button" class="tier-1-btn-outline" id="sb00a-unread-btn" style="height:28px;font-size:12px;">
+          <span>模拟后台完成</span>
         </button>
         <label style="display:inline-flex;align-items:center;gap:6px;">
           <button type="button" class="chk-box" id="sb00a-409-chk" data-checked="false">${icon("check", 11)}</button>
@@ -7546,12 +7583,17 @@ const STORIES = [
         listEl.innerHTML = visible.map(it => {
           const isChecked = checked.has(it.id);
           const isSel = managing ? isChecked : (!navActive && activeId === it.id);
+          const isUnread = !managing && unreadIds.has(it.id) && !isSel;
           const textColor = isSel ? "var(--text-primary)" : "var(--text-secondary)";
           const weight = isSel ? "500" : "400";
           return `
             <button type="button" class="sidebar-row-item" data-row-id="${it.id}" data-selected="${isSel}">
               <span class="chk-box sidebar-row-chk" data-checked="${isChecked}">${icon("check", 11)}</span>
               <span class="sidebar-row-label" style="font-size:16px;text-align:left;color:${textColor};font-weight:${weight};">${escapeHtml(it.title)}</span>
+              <span class="sidebar-row-trailing" aria-hidden="true">
+                ${isUnread ? `<span class="sidebar-row-unread-dot"></span>` : ""}
+                <span class="sidebar-row-more">${icon("ellipsis", 14)}</span>
+              </span>
             </button>
           `;
         }).join("");
@@ -7565,6 +7607,7 @@ const STORIES = [
             } else {
               navActive = null;
               activeId = id;
+              unreadIds.delete(id);
               showToast({ text: `切入会话：${items.find(x => x.id === id)?.title}` });
             }
             renderRows();
@@ -7575,6 +7618,14 @@ const STORIES = [
       controlsEl.querySelector("#sb00a-mode-btn").addEventListener("click", () => {
         managing = !managing;
         renderRows();
+      });
+      controlsEl.querySelector("#sb00a-unread-btn").addEventListener("click", () => {
+        const bgItem = items.find(x => x.id !== activeId && !unreadIds.has(x.id)) || items.find(x => x.id !== activeId);
+        if (bgItem) {
+          unreadIds.add(bgItem.id);
+          logAction("后台完成 r01Oq", `标记右侧未读蓝点 ${bgItem.id}`);
+          renderRows();
+        }
       });
       controlsEl.querySelector("#sb00a-409-chk").addEventListener("click", (e) => {
         simulate409 = !simulate409;
@@ -7691,16 +7742,18 @@ const STORIES = [
       renderRows();
     },
     states: [
-      { name: "常规会话行", sub: "L081M1", html: `<div class="sidebar-row-item" style="width:196px;color:var(--text-secondary);">C 盘空间与硬盘信息</div>` },
-      { name: "悬停态", sub: "Hover", html: `<div class="sidebar-row-item" style="width:196px;background:var(--bg-hover);color:var(--text-primary);">风扇狂转还降频</div>` },
+      { name: "常规会话行", sub: "L081M1", html: `<div class="sidebar-row-item" style="width:196px;color:var(--text-secondary);"><span class="sidebar-row-label">C 盘空间与硬盘信息</span></div>` },
+      { name: "完成未读态", sub: "r01Oq · 右侧 6×6 蓝点", html: `<div class="sidebar-row-item" style="width:196px;color:var(--text-secondary);"><span class="sidebar-row-label">风扇狂转还降频</span><span class="sidebar-row-trailing" aria-hidden="true"><span class="sidebar-row-unread-dot"></span></span></div>` },
+      { name: "悬停态", sub: "Hover · 蓝点切 ⋯", html: `<div class="sidebar-row-item" style="width:196px;background:var(--bg-hover);color:var(--text-primary);"><span class="sidebar-row-label">风扇狂转还降频</span><span class="sidebar-row-trailing" aria-hidden="true"><span class="sidebar-row-more" style="opacity:1;">${icon("ellipsis",14)}</span></span></div>` },
       { name: "多选未选", sub: "h5AY3 + XtKij", html: `<div class="sidebar-managing" style="width:196px;"><div class="sidebar-row-item"><span class="chk-box sidebar-row-chk" data-checked="false">${icon("check",11)}</span><span class="sidebar-row-label" style="color:var(--text-secondary);">C 盘空间与硬盘信息</span></div></div>` },
       { name: "多选已选", sub: "h5AY3 + i3VjFz", html: `<div class="sidebar-managing" style="width:196px;"><div class="sidebar-row-item" data-selected="true"><span class="chk-box sidebar-row-chk" data-checked="true">${icon("check",11)}</span><span class="sidebar-row-label" style="font-weight:500;">风扇狂转还降频</span></div></div>` }
     ],
     hosts: {
-      gpui: { note: "232px 通顶固定宽，搜索栏支持实时过滤近期会话，底部固定 T 首字母圆头像与设置。", html: `<span class="mono" style="font-size:12px;">L081M1 / h5AY3 · 232 × 760px</span>` },
-      web: { note: "宽屏同构 232px 常驻，窄视口切换为左侧滑出抽屉层。", html: `<span class="mono" style="font-size:12px;">同构 232px · 窄视口抽屉化</span>` }
+      gpui: { note: "248px 通顶固定宽，搜索栏支持实时过滤近期会话，底部固定 T 首字母圆头像与设置。", html: `<span class="mono" style="font-size:12px;">L081M1 / h5AY3 / r01Oq · 248 × 760px</span>` },
+      web: { note: "宽屏同构 248px 常驻，窄视口切换为左侧滑出抽屉层。", html: `<span class="mono" style="font-size:12px;">同构 248px · 窄视口抽屉化</span>` }
     },
     contracts: [
+      ["后台完成未读", "后台非当前会话由运行中变为完成时，在行右侧 20×20 槽位居中展示 6×6 $accent-solid 蓝点；运行中会话左侧不展示圆点", "切入该会话立即清除；悬停行时 150ms ease-out 淡出蓝点并切换为 ⋯ 菜单钮；进入多选态隐藏"],
       ["多选移位", "切入 h5AY3 时会话文本右移 24px 露出 16×16 复选框，点击整行翻转勾选而不切路由", "点击新建对话或切往仪表盘/全部会话时自动清空未提交多选"],
       ["乐观批量删除", "确认后立即平滑移除条目；遇到运行中会话返回 409 时仅回滚冲突行并弹顶部报错条", "不因单条冲突中断其余空闲会话的删除"]
     ]

@@ -6405,10 +6405,12 @@
                                           "width": "fill_container",
                                           "height": 36,
                                           "cornerRadius": "$radius-control",
+                                          "gap": "$space-inline",
                                           "padding": [
                                             0,
                                             "$space-component"
                                           ],
+                                          "justifyContent": "space_between",
                                           "alignItems": "center",
                                           "children": [
                                             {
@@ -6433,6 +6435,29 @@
                                                   "fontWeight": "normal",
                                                   "lineHeight": 1.5,
                                                   "content": "风扇狂转还降频"
+                                                }
+                                              ]
+                                            },
+                                            {
+                                              "type": "frame",
+                                              "id": "LJpMs",
+                                              "x": 0,
+                                              "y": 0,
+                                              "name": "完成未读指示槽",
+                                              "enabled": false,
+                                              "width": 20,
+                                              "height": 20,
+                                              "justifyContent": "center",
+                                              "alignItems": "center",
+                                              "children": [
+                                                {
+                                                  "type": "frame",
+                                                  "id": "X7mNS",
+                                                  "name": "完成未读蓝点",
+                                                  "width": 6,
+                                                  "height": 6,
+                                                  "fill": "$accent-solid",
+                                                  "cornerRadius": "$radius-full"
                                                 }
                                               ]
                                             }
@@ -7363,6 +7388,7 @@
                       "id": "b9vSo",
                       "name": "顶栏与标题栏母版列",
                       "width": "fill_container",
+                      "height": "fill_container",
                       "layout": "vertical",
                       "gap": "$space-section",
                       "children": [
@@ -8211,6 +8237,69 @@
                               ]
                             }
                           ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "I7O2w9",
+                          "name": "侧栏会话行 · 完成未读",
+                          "width": 216,
+                          "height": 36,
+                          "cornerRadius": "$radius-control",
+                          "reusable": true,
+                          "gap": "$space-inline",
+                          "padding": [
+                            0,
+                            "$space-component"
+                          ],
+                          "justifyContent": "space_between",
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "jR72j",
+                              "name": "会话标题对齐槽",
+                              "padding": [
+                                0,
+                                0,
+                                "$space-micro",
+                                0
+                              ],
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "F8H6b",
+                                  "name": "会话标题",
+                                  "fill": "$text-secondary",
+                                  "fontFamily": "Source Han Sans CN",
+                                  "fontSize": "$font-body",
+                                  "fontWeight": "normal",
+                                  "lineHeight": 1.5,
+                                  "content": "风扇狂转还降频"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "frame",
+                              "id": "VElmo",
+                              "name": "完成未读指示槽",
+                              "width": 20,
+                              "height": 20,
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "frame",
+                                  "id": "OWgTA",
+                                  "name": "完成未读蓝点",
+                                  "width": 6,
+                                  "height": 6,
+                                  "fill": "$accent-solid",
+                                  "cornerRadius": "$radius-full"
+                                }
+                              ]
+                            }
+                          ]
                         }
                       ]
                     }
@@ -8289,6 +8378,7 @@
                       "id": "CgiOd",
                       "name": "顶栏与标题栏母版列",
                       "width": "fill_container",
+                      "height": "fill_container",
                       "layout": "vertical",
                       "gap": "$space-section",
                       "children": [
@@ -8321,6 +8411,12 @@
                           "type": "ref",
                           "ref": "ZWAs1",
                           "name": "消息输入框 · 深色"
+                        },
+                        {
+                          "id": "CnAah",
+                          "type": "ref",
+                          "ref": "I7O2w9",
+                          "name": "侧栏会话行 · 完成未读 · 深色"
                         }
                       ]
                     }
@@ -19012,6 +19108,9 @@
                         "jReIx": {
                           "fontWeight": "500",
                           "fill": "$text-primary"
+                        },
+                        "LJpMs": {
+                          "enabled": true
                         }
                       }
                     },
@@ -80814,6 +80913,9 @@
                       "descendants": {
                         "rWDPV": {
                           "fill": "$bg-item-active"
+                        },
+                        "LJpMs": {
+                          "enabled": true
                         }
                       }
                     },

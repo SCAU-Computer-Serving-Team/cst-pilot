@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	activeChatSessionIdFromPath,
+	createCompletedUnreadSnapshot,
 	displaySessionTitle,
 	filterRecentSessions,
 	groupSessions,
+	markCompletedSessionRead,
 	orderedSessions,
 	RECENT_SESSION_LIMIT,
+	reconcileCompletedUnread,
 } from "./session-list.ts";
 
 test("会话按更新时间倒序，同时间保持顺序，不改动来源", () => {
@@ -94,4 +98,74 @@ test("displaySessionTitle 兼容缺省、null 与空白标题且不抛异常", (
 	assert.equal(displaySessionTitle(""), "新对话");
 	assert.equal(displaySessionTitle("   "), "新对话");
 	assert.equal(displaySessionTitle("  磁盘清理排查  "), "磁盘清理排查");
+});
+
+test("后台会话从运行中变为完成时记入未读集合，当前会话、重跑与删除均不误标", () => {
+	assert.equal(activeChatSessionIdFromPath("/s/abc"), "abc");
+	assert.equal(activeChatSessionIdFromPath("/s/abc/"), "abc");
+	assert.equal(activeChatSessionIdFromPath("/s/abc/tree"), null);
+	assert.equal(activeChatSessionIdFromPath("/s/abc/export"), null);
+	assert.equal(activeChatSessionIdFromPath("/"), null);
+
+	let snap = createCompletedUnreadSnapshot();
+	snap = reconcileCompletedUnread(
+		snap,
+		[
+			{ id: "s1", running: false },
+			{ id: "s2", running: true },
+			{ id: "s3", running: true },
+		],
+		"s3",
+	);
+	assert.deepEqual([...snap.unreadIds], []);
+
+	// s2 在后台完成 -> 记入未读；s3 为当前正文会话 -> 不记入未读
+	snap = reconcileCompletedUnread(
+		snap,
+		[
+			{ id: "s1", running: false },
+			{ id: "s2", running: false },
+			{ id: "s3", running: false },
+		],
+		"s3",
+	);
+	assert.deepEqual([...snap.unreadIds], ["s2"]);
+
+	// 再次相同快照保持引用稳定
+	const same = reconcileCompletedUnread(
+		snap,
+		[
+			{ id: "s1", running: false },
+			{ id: "s2", running: false },
+			{ id: "s3", running: false },
+		],
+		"s3",
+	);
+	assert.equal(same, snap);
+
+	// 切入 s2 或主动标记已读后立即清除
+	const readSnap = markCompletedSessionRead(snap, "s2");
+	assert.deepEqual([...readSnap.unreadIds], []);
+
+	// 未读会话重新进入运行中时清除未读，再次在后台完成后重新点亮，删除时回收
+	snap = reconcileCompletedUnread(
+		snap,
+		[
+			{ id: "s1", running: false },
+			{ id: "s2", running: true },
+		],
+		null,
+	);
+	assert.deepEqual([...snap.unreadIds], []);
+	snap = reconcileCompletedUnread(
+		snap,
+		[
+			{ id: "s1", running: false },
+			{ id: "s2", running: false },
+		],
+		null,
+	);
+	assert.deepEqual([...snap.unreadIds], ["s2"]);
+	snap = reconcileCompletedUnread(snap, [{ id: "s1", running: false }], null);
+	assert.deepEqual([...snap.unreadIds], []);
 });

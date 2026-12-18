@@ -30,6 +30,7 @@ export function SessionEntry({
 	index,
 	viewTransition,
 	showMoreButton = false,
+	completedUnread = false,
 	menuOpen = false,
 	onToggle,
 	onNavigate,
@@ -45,6 +46,7 @@ export function SessionEntry({
 	index: number;
 	viewTransition?: boolean;
 	showMoreButton?: boolean;
+	completedUnread?: boolean;
 	menuOpen?: boolean;
 	onToggle: () => void;
 	onNavigate?: (event: MouseEvent<HTMLAnchorElement>) => void;
@@ -151,6 +153,7 @@ export function SessionEntry({
 	}
 
 	const title = displaySessionTitle(session.title);
+	const showUnreadDot = !managing && !active && !captureDropActive && completedUnread;
 	return (
 		<div
 			ref={rowRef}
@@ -171,7 +174,6 @@ export function SessionEntry({
 				<span className="session-check-control">
 					<Check size={12} />
 				</span>
-				{!managing && session.running && <span className="sidebar-session-running-dot" aria-hidden="true" />}
 				<span className="sidebar-selection-text">{title}</span>
 				{captureDropActive && <span className="sidebar-capture-drop-hint">松开插入</span>}
 			</div>
@@ -253,8 +255,9 @@ export function SessionEntry({
 							onNavigate?.(event);
 						}}
 					>
-						<span className="sidebar-session-sr">{session.running ? `${title}（运行中）` : title}</span>
+						<span className="sidebar-session-sr">{showUnreadDot ? `${title}（已完成）` : title}</span>
 					</Link>
+					{showUnreadDot && <span className="sidebar-session-unread-dot" aria-hidden="true" />}
 					{showMoreButton && !preview && (
 						<button
 							type="button"

@@ -91,13 +91,80 @@ pub fn filter_recent_sidebar_sessions(
     sorted
 }
 
-/// Full-height `248px` sidebar (`cst-pilot-desktop.pen` 「01 · 工作台」 master `L081M1` / `h5AY3`
+/// Tracks sessions that transitioned from `running = true` to `running = false` while not
+/// currently viewed in the active chat surface, surfacing a right-side `$accent-solid` unread dot.
+#[derive(Debug, Default, Clone)]
+pub struct CompletedUnreadTracker {
+    running_ids: BTreeSet<String>,
+    unread_ids: BTreeSet<String>,
+}
+
+impl CompletedUnreadTracker {
+    pub fn from_sessions(sessions: &[SessionSummary]) -> Self {
+        let running_ids = sessions
+            .iter()
+            .filter(|s| s.running)
+            .map(|s| s.id.clone())
+            .collect();
+        Self {
+            running_ids,
+            unread_ids: BTreeSet::new(),
+        }
+    }
+
+    pub fn unread_ids(&self) -> &BTreeSet<String> {
+        &self.unread_ids
+    }
+
+    pub fn mark_read(&mut self, session_id: &str) -> bool {
+        self.unread_ids.remove(session_id)
+    }
+
+    pub fn retain_existing(&mut self, sessions: &[SessionSummary]) {
+        let present: BTreeSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+        self.unread_ids.retain(|id| present.contains(id.as_str()));
+    }
+
+    pub fn reconcile(
+        &mut self,
+        sessions: &[SessionSummary],
+        active_chat_session_id: Option<&str>,
+    ) -> bool {
+        let prev_unread = self.unread_ids.clone();
+        let mut next_running = BTreeSet::new();
+        let mut present = BTreeSet::new();
+
+        for sess in sessions {
+            present.insert(sess.id.as_str());
+            let is_active_chat = active_chat_session_id == Some(sess.id.as_str());
+            if sess.running {
+                next_running.insert(sess.id.clone());
+                self.unread_ids.remove(&sess.id);
+            } else if is_active_chat {
+                self.unread_ids.remove(&sess.id);
+            } else if self.running_ids.contains(&sess.id) {
+                self.unread_ids.insert(sess.id.clone());
+            }
+        }
+
+        self.unread_ids.retain(|id| present.contains(id.as_str()));
+        if let Some(active_id) = active_chat_session_id {
+            self.unread_ids.remove(active_id);
+        }
+        self.running_ids = next_running;
+        self.unread_ids != prev_unread
+    }
+}
+
+/// Full-height `248px` sidebar (`cst-pilot-desktop.pen` 「01 · 工作台」 master `L081M1` / `h5AY3` / `r01Oq`
 /// & 「02 · 会话管理」 `TZgxW` search state).
 #[allow(clippy::too_many_arguments)]
 pub fn render_sidebar(
     route: ShellRoute,
     active_session_id: Option<&str>,
     sessions: &[SessionSummary],
+    unread_completed_ids: &BTreeSet<String>,
+    context_menu_session_id: Option<&str>,
     window: &mut Window,
     cx: &mut App,
     search_input: &Entity<InputState>,
@@ -331,10 +398,17 @@ pub fn render_sidebar(
                 )
             });
 
+            let is_unread =
+                !batch_mode && !is_active && !is_drop_target && unread_completed_ids.contains(&sid);
             if batch_mode {
                 row = row.a11y_checkbox(row_a11y_id, title_text.clone(), is_checked);
             } else {
-                row = row.a11y_listitem(row_a11y_id, title_text.clone(), is_active);
+                let row_a11y_label = if is_unread {
+                    SharedString::from(format!("{title_text}（已完成）"))
+                } else {
+                    title_text.clone()
+                };
+                row = row.a11y_listitem(row_a11y_id, row_a11y_label, is_active);
             }
 
             if let Some(mark_opt) = chk_mark {
@@ -377,15 +451,14 @@ pub fn render_sidebar(
             let focus = window.use_keyed_state(menu_btn_id.clone(), cx, |_, cx| {
                 cx.focus_handle().tab_stop(true)
             });
+            let is_menu_open = context_menu_session_id == Some(sid.as_str());
+            let menu_btn_focused = focus.read(cx).is_focused(window);
+            let trailing_reveal_t = if is_menu_open || menu_btn_focused {
+                1.0
+            } else {
+                row_hover_t
+            };
             row = row
-                .children(sess.running.then(|| {
-                    div()
-                        .w(px(6.0))
-                        .h(px(6.0))
-                        .rounded_full()
-                        .bg(palette.accent_solid)
-                        .flex_shrink_0()
-                }))
                 .child(
                     div()
                         .flex_1()
@@ -409,7 +482,8 @@ pub fn render_sidebar(
                         .test_support()
                         .a11y_button(menu_btn_id, menu_btn_label)
                         .track_focus(focus.read(cx))
-                        .ml(space::MD)
+                        .relative()
+                        .ml(space::SM)
                         .w(px(20.0))
                         .h(px(20.0))
                         .rounded(radius::CONTROL)
@@ -422,12 +496,28 @@ pub fn render_sidebar(
                             (on_menu_btn)(sid_menu.clone(), ev.position(), window, cx);
                             cx.stop_propagation();
                         })
+                        .children((is_unread && trailing_reveal_t < 0.999).then(|| {
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(1.0 - trailing_reveal_t)
+                                .child(
+                                    div()
+                                        .w(px(6.0))
+                                        .h(px(6.0))
+                                        .rounded_full()
+                                        .bg(palette.accent_solid),
+                                )
+                        }))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .opacity(row_hover_t)
+                                .opacity(trailing_reveal_t)
                                 .child(
                                     Icon::new(IconName::Ellipsis)
                                         .size(px(14.0))
@@ -1017,6 +1107,7 @@ pub fn render_sidebar_exiting(
     route: ShellRoute,
     active_session_id: Option<&str>,
     sessions: &[SessionSummary],
+    unread_completed_ids: &BTreeSet<String>,
     search_query: &str,
     batch_mode: bool,
     selected_ids: &BTreeSet<String>,
@@ -1084,7 +1175,7 @@ pub fn render_sidebar_exiting(
                 .text_color(row_text_color)
                 .flex()
                 .items_center()
-                .gap(space::MD);
+                .gap(if batch_mode { space::MD } else { space::SM });
             if batch_mode {
                 row = row.child(
                     div()
@@ -1113,22 +1204,31 @@ pub fn render_sidebar_exiting(
                         })),
                 );
             }
+            let is_unread = !batch_mode && !is_active && unread_completed_ids.contains(&sess.id);
             recent_list = recent_list.child(
-                row.children(sess.running.then(|| {
-                    div()
-                        .w(px(6.0))
-                        .h(px(6.0))
-                        .rounded_full()
-                        .bg(palette.accent_solid)
-                        .flex_shrink_0()
-                }))
-                .child(
+                row.child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .child(cjk_inline_label(title_text)),
-                ),
+                )
+                .children(is_unread.then(|| {
+                    div()
+                        .w(px(20.0))
+                        .h(px(20.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .w(px(6.0))
+                                .h(px(6.0))
+                                .rounded_full()
+                                .bg(palette.accent_solid),
+                        )
+                })),
             );
         }
     }
@@ -1898,3 +1998,57 @@ trait DivCondExt: Sized {
 }
 
 impl<E> DivCondExt for E {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sess(id: &str, running: bool) -> SessionSummary {
+        SessionSummary {
+            id: id.to_owned(),
+            title: id.to_owned(),
+            updated_at: None,
+            running,
+        }
+    }
+
+    #[test]
+    fn completed_unread_marks_only_background_sessions_finishing_a_run() {
+        let initial = vec![sess("s1", false), sess("s2", true)];
+        let mut tracker = CompletedUnreadTracker::from_sessions(&initial);
+        assert!(tracker.unread_ids().is_empty());
+
+        // s2 finishes while user is viewing s1 -> s2 becomes unread.
+        let changed = tracker.reconcile(&[sess("s1", false), sess("s2", false)], Some("s1"));
+        assert!(changed);
+        assert!(tracker.unread_ids().contains("s2"));
+        assert!(!tracker.unread_ids().contains("s1"));
+
+        // Switching to s2 clears unread.
+        assert!(tracker.mark_read("s2"));
+        assert!(tracker.unread_ids().is_empty());
+    }
+
+    #[test]
+    fn completed_unread_does_not_mark_active_chat_or_restarted_or_deleted_sessions() {
+        let mut tracker =
+            CompletedUnreadTracker::from_sessions(&[sess("s1", true), sess("s2", true)]);
+
+        // Active chat s1 finishes -> no unread dot. s2 finishes while viewing s1 -> unread dot.
+        tracker.reconcile(&[sess("s1", false), sess("s2", false)], Some("s1"));
+        assert!(!tracker.unread_ids().contains("s1"));
+        assert!(tracker.unread_ids().contains("s2"));
+
+        // s2 starts running again -> clears unread dot until it completes again.
+        tracker.reconcile(&[sess("s1", false), sess("s2", true)], Some("s1"));
+        assert!(tracker.unread_ids().is_empty());
+
+        // s2 finishes again while user is on Home (None) -> unread dot appears.
+        tracker.reconcile(&[sess("s1", false), sess("s2", false)], None);
+        assert!(tracker.unread_ids().contains("s2"));
+
+        // Deleting s2 removes it from unread set.
+        tracker.reconcile(&[sess("s1", false)], None);
+        assert!(tracker.unread_ids().is_empty());
+    }
+}

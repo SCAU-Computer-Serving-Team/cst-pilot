@@ -501,6 +501,24 @@
 .sidebar-recent-list .sidebar-session-row:has(.sidebar-session-select[data-selected]) {
   background: var(--bg-item-active);
 }
+.sidebar-session-unread-dot {
+  position: absolute;
+  z-index: 2;
+  right: 15px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--accent-solid);
+  transform: translateY(-50%);
+  pointer-events: none;
+  transition: opacity var(--fast) var(--ease-out);
+}
+.sidebar-session-row:hover .sidebar-session-unread-dot,
+.sidebar-session-row:focus-within .sidebar-session-unread-dot,
+.sidebar-session-row[data-menu-open="true"] .sidebar-session-unread-dot {
+  opacity: 0;
+}
 .sidebar-session-more {
   position: absolute;
   z-index: 2;
@@ -525,6 +543,18 @@
   .sidebar-session-more {
     opacity: 1;
     pointer-events: auto;
+  }
+  .sidebar-session-unread-dot {
+    right: 34px;
+    opacity: 1;
+  }
+  .sidebar-session-row:has(.sidebar-session-unread-dot) .sidebar-session-visual:not(.sidebar-session-visual--select) {
+    padding-right: 48px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sidebar-session-unread-dot {
+    transition: none;
   }
 }
 

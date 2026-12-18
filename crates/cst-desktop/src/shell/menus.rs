@@ -518,10 +518,16 @@ impl AppShell {
                 let sid = sess.id.clone();
                 let is_active = matches!(self.route, ShellRoute::Session)
                     && active_session_id == Some(sid.as_str());
+                let is_unread = !is_active && self.completed_unread.unread_ids().contains(&sid);
                 let title = if sess.title.trim().is_empty() {
                     SharedString::from("新对话")
                 } else {
                     SharedString::from(sess.title.clone())
+                };
+                let drawer_row_label = if is_unread {
+                    SharedString::from(format!("{title}（已完成）"))
+                } else {
+                    title.clone()
                 };
                 let drawer_row_id = SharedString::from(format!("drawer-session-{sid}"));
                 let ent = entity.clone();
@@ -550,16 +556,35 @@ impl AppShell {
                     })
                     .flex()
                     .items_center()
+                    .justify_between()
+                    .gap(space::SM)
                     .child(
                         div()
-                            .w_full()
+                            .flex_1()
+                            .min_w_0()
                             .truncate()
-                            .child(cjk_inline_label(title.clone())),
+                            .child(cjk_inline_label(title)),
                     )
+                    .children(is_unread.then(|| {
+                        div()
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .w(px(6.0))
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(palette.accent_solid),
+                            )
+                    }))
                     .map(|el| {
                         if interactive {
                             el.test_support()
-                                .a11y_listitem(drawer_row_id, title, is_active)
+                                .a11y_listitem(drawer_row_id, drawer_row_label, is_active)
                                 .hover(|s| {
                                     s.bg(palette.bg_item_hover).text_color(palette.text_primary)
                                 })

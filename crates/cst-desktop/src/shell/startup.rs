@@ -165,6 +165,7 @@ impl AppShell {
         let tooltip_overlay = motion::DesktopTooltips::install(window, cx);
 
         let initial_capture_rev = initial_snapshot.capture_revision;
+        let completed_unread = CompletedUnreadTracker::from_sessions(&initial_snapshot.sessions);
         let mut shell = Self {
             client,
             snapshot: initial_snapshot,
@@ -208,6 +209,7 @@ impl AppShell {
             sidebar_pending_save: None,
             sidebar_batch_mode: false,
             sidebar_selected_ids: BTreeSet::new(),
+            completed_unread,
             sidebar_context_menu: None,
             sidebar_menu_prior_focus: None,
             sidebar_menu_focus: cx.focus_handle(),
@@ -735,8 +737,13 @@ impl AppShell {
                     }
                     let sessions_changed =
                         !std::sync::Arc::ptr_eq(&prev_snap.sessions, &this.snapshot.sessions);
-                    if sessions_changed && this.sidebar_search.is_active() {
-                        this.on_sidebar_search_changed(cx);
+                    if sessions_changed {
+                        let active_chat_sid = this.active_chat_session_id();
+                        this.completed_unread
+                            .reconcile(&this.snapshot.sessions, active_chat_sid.as_deref());
+                        if this.sidebar_search.is_active() {
+                            this.on_sidebar_search_changed(cx);
+                        }
                     }
                     cx.notify();
                 });
