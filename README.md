@@ -31,7 +31,7 @@
 
 ## 快速开始
 
-1. 前往 [cst-pilot.cstoa.top](https://cst-pilot.cstoa.top/) 或 [GitHub Releases](https://github.com/SCAU-Computer-Serving-Team/cst-pilot/releases/latest) 下载 `cst-pilot-v0.8.0-windows-x64.zip`（适用于 Windows 10 / 11 x64）。
+1. 前往 [cst-pilot.cstoa.top](https://cst-pilot.cstoa.top/) 或 [GitHub Releases](https://github.com/SCAU-Computer-Serving-Team/cst-pilot/releases/latest) 下载 `cst-pilot-v0.8.1-windows-x64.zip`（适用于 Windows 10 / 11 x64）。
 2. 解压到新目录后双击运行 `cst-pilot.exe`；使用说明与开源协议位于 `docs/`。
 3. 安装包不包含模型密钥，可在设置页配置提供商 API Key、自定义网关或使用 CSTOA 扫码登录。
 
