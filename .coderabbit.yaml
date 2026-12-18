@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+language: zh-CN
+
+reviews:
+  profile: chill
+  # 将改动摘要写入 CodeRabbit 评论区，不改写 PR 正文描述
+  high_level_summary: true
+  high_level_summary_in_walkthrough: true
+  review_status: true
+  collapse_walkthrough: true
+  poem: false
+  # 仅发表审阅意见，不自动改 PR 标签、审阅者或审批状态
+  auto_apply_labels: false
+  auto_assign_reviewers: false
+  auto_approvals:
+    enabled: false
+  # Draft 与常规 PR 在首次创建及每次后续推送时均自动审阅，且不自动暂停
+  auto_review:
+    enabled: true
+    drafts: true
+    auto_incremental_review: true
+    auto_pause_after_reviewed_commits: 0
+    ignore_title_keywords: []
+    base_branches:
+      - ".*"
+  # 关闭所有会自动生成代码、推送提交或创建修复 PR 的操作
+  finishing_touches:
+    unit_tests:
+      enabled: false
+    simplify:
+      enabled: false
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+
+chat:
+  auto_reply: true
